@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Repository;
@@ -35,13 +36,19 @@ namespace DssHarness.Core.Repository;
 /// owner - a person, another command - leaves a directory git answers for by whatever repository encloses it, and the
 /// fact is dropped, so the asking finds what the directory is now, and finds it anew should a <c>.git</c> be put back.
 /// </para>
+/// <para>
+/// What is kept of an agent's repository is served only while its configuration file and the file naming the objects it
+/// borrows hold what they held as it was found (<see cref="StampOf"/>), read as it is served: its mark, its borrowing and
+/// where it is are what git and the tool read in those two, and they lie where the agent's own work, a hook or another
+/// command may write. One of them changed drops everything kept of the tree, and git is asked again.
+/// </para>
 /// </remarks>
 public sealed class SessionTrees
 {
     private readonly ConcurrentDictionary<string, HarnessLayout> _layouts;
     private readonly ConcurrentDictionary<string, GitLocation> _locations;
     private readonly ConcurrentDictionary<string, string> _objects;
-    private readonly ConcurrentDictionary<string, AgentRepositoryMark> _agents;
+    private readonly ConcurrentDictionary<string, (AgentRepositoryMark Mark, string Stamp)> _agents;
 
     private SessionTrees()
     {
@@ -49,7 +56,7 @@ public sealed class SessionTrees
         _layouts = new ConcurrentDictionary<string, HarnessLayout>(byRoot);
         _locations = new ConcurrentDictionary<string, GitLocation>(byRoot);
         _objects = new ConcurrentDictionary<string, string>(byRoot);
-        _agents = new ConcurrentDictionary<string, AgentRepositoryMark>(byRoot);
+        _agents = new ConcurrentDictionary<string, (AgentRepositoryMark Mark, string Stamp)>(byRoot);
     }
 
     private static readonly AsyncLocal<CommandScope?> Command = new();
@@ -114,7 +121,7 @@ public sealed class SessionTrees
     /// <param name="path">The tree's root.</param>
     /// <param name="fileSystem">Looks for the tree's <c>.git</c>.</param>
     public AgentRepositoryMark? LentMarkOf(string path, IFileSystem fileSystem)
-        => Served(_agents, path, fileSystem, out var mark) ? mark : null;
+        => Served(_agents, path, fileSystem, out var agent) ? agent.Mark : null;
 
     /// <summary>
     /// Keeps that the tree at <paramref name="path"/> carries <paramref name="mark"/> and borrows the objects of the main
@@ -124,11 +131,58 @@ public sealed class SessionTrees
     /// </summary>
     /// <param name="path">The tree's root.</param>
     /// <param name="mark">Its mark, as its configuration file holds it.</param>
-    public void KeepLentMark(string path, AgentRepositoryMark mark)
+    /// <param name="stamp">What the tree's own files held before its mark was read and git asked (<see cref="StampOf"/>); null where they could not be read, and nothing is kept.</param>
+    public void KeepLentMark(string path, AgentRepositoryMark mark, string? stamp)
     {
         ArgumentNullException.ThrowIfNull(mark);
 
-        _agents[Whole(path)] = mark;
+        if (stamp is not null)
+        {
+            _agents[Whole(path)] = (mark, stamp);
+        }
+    }
+
+    /// <summary>
+    /// Keeps what the making of the agent's repository at <paramref name="path"/> proved of it before it answered: its mark,
+    /// that it borrows the objects of the main checkout the mark names, and where git places it.
+    /// </summary>
+    /// <param name="path">The tree's root.</param>
+    /// <param name="proved">What the making proved.</param>
+    internal void KeepMade(string path, AgentRepositoryProof proved)
+    {
+        ArgumentNullException.ThrowIfNull(proved);
+
+        // The mark first: what is kept of the tree beside it is served by its stamp.
+        _agents[Whole(path)] = (proved.Mark, proved.Stamp);
+        _locations[Whole(path)] = proved.Location;
+    }
+
+    /// <summary>
+    /// What the two files that make the tree at <paramref name="path"/> an agent's repository hold - its own
+    /// <c>.git/config</c>, which marks it and may name its work tree, and <c>.git/objects/info/alternates</c>, which names
+    /// the objects it borrows - as one digest; null where either cannot be read, or there is no such configuration. Each is
+    /// read as the mark is (<see cref="AgentRepositoryMark.Read"/>): a <c>.git</c> that is a link is never followed.
+    /// </summary>
+    /// <param name="path">The tree's root.</param>
+    /// <param name="fileSystem">Reads the files.</param>
+    public static string? StampOf(string path, IFileSystem fileSystem)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        try
+        {
+            return Of("config") is { } configuration ? $"{configuration} {Of(Path.Combine("objects", "info", "alternates"))}" : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+
+        string? Of(string file)
+            => GitDirectoryFiles.Read(fileSystem, path, Path.Combine(path, GitFile.Name, file), workWrites: _ => true) is { } bytes
+                ? FileContentHash.Of(bytes)
+                : null;
     }
 
     /// <summary>
@@ -254,7 +308,8 @@ public sealed class SessionTrees
     /// <summary>
     /// Whether <paramref name="facts"/> hold one for the root <paramref name="path"/> that can be served: kept, and the root
     /// still holding its own <c>.git</c>. One whose root no longer does is dropped - that one, never one kept for the root
-    /// meanwhile - so the root is asked anew from here on.
+    /// meanwhile - so the root is asked anew from here on; and so is everything kept of an agent's repository whose own files
+    /// changed since it was found (<see cref="StampOf"/>).
     /// </summary>
     private bool Served<T>(ConcurrentDictionary<string, T> facts, string path, IFileSystem fileSystem, [MaybeNullWhen(false)] out T fact)
     {
@@ -269,7 +324,17 @@ public sealed class SessionTrees
 
         if (WorktreeInspector.HoldsOwnGitOrUnlooked(fileSystem, root))
         {
-            return true;
+            if (!_agents.TryGetValue(root, out var agent) || string.Equals(agent.Stamp, StampOf(root, fileSystem), StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            _ = _layouts.TryRemove(root, out _);
+            _ = _locations.TryRemove(root, out _);
+            _ = _objects.TryRemove(root, out _);
+            _ = _agents.TryRemove(new KeyValuePair<string, (AgentRepositoryMark Mark, string Stamp)>(root, agent));
+            fact = default;
+            return false;
         }
 
         _ = facts.TryRemove(new KeyValuePair<string, T>(root, fact));

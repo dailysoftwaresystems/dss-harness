@@ -792,7 +792,20 @@ public sealed partial class TestTallyTests
             at += System.Text.Encoding.UTF8.GetByteCount(line) + 1;
         }
 
-        return PhaseParsers.CountsOf(numbered, PhaseParsers.ForTests(new HarnessConfig(), runner, null), ended, cut);
+        var parsers = PhaseParsers.ForTests(new HarnessConfig(), runner, null);
+        var counted = PhaseParsers.Counting(parsers);
+        (long? Done, long? Total) running = (null, null);
+
+        foreach (var line in numbered)
+        {
+            running = counted.Read(line.Text, line.Number);
+        }
+
+        // Counted a line at a time, as a call's progress shows them, they are what the same lines tell read as one log.
+        var told = PhaseParsers.CountsOf(numbered, parsers, ended: false);
+        Assert.Equal((told.Passed + (told.Failed ?? 0) + (told.Skipped ?? 0), told.Total), running);
+
+        return PhaseParsers.CountsOf(numbered, parsers, ended, cut);
     }
 
     /// <summary>The counts in one line, each untold one with why.</summary>

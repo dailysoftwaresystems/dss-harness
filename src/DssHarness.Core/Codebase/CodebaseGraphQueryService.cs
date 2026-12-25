@@ -204,7 +204,7 @@ public sealed class CodebaseGraphQueryService(
             if (read is null && query.Agent is not null)
             {
                 // The view is not made yet: say so, and answer the base, so the reader is never left with nothing where the base stands.
-                read = await _graph.ReadOnlyAsync(run, null, cancellationToken).ConfigureAwait(false);
+                read = await _graph.ReadOnlyAsync(run, null, GraphAgentsWork.OfTheRun(context, null), cancellationToken).ConfigureAwait(false);
 
                 if (read is not null)
                 {
@@ -262,7 +262,7 @@ public sealed class CodebaseGraphQueryService(
     {
         try
         {
-            return await _graph.ReadOnlyAsync(run, agent, cancellationToken).ConfigureAwait(false);
+            return await _graph.ReadOnlyAsync(run, agent, GraphAgentsWork.OfTheRun(context, agent), cancellationToken).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.OffItsBase && agent is not null)
         {
@@ -279,7 +279,7 @@ public sealed class CodebaseGraphQueryService(
             }
         }
 
-        return await _graph.ReadOnlyAsync(run, agent, cancellationToken).ConfigureAwait(false);
+        return await _graph.ReadOnlyAsync(run, agent, GraphAgentsWork.OfTheRun(context, agent), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

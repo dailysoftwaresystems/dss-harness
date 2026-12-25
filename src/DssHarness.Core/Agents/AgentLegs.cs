@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Agents;
@@ -25,6 +26,9 @@ public sealed record AgentLegs
 
     /// <summary>Answers one <c>run_runner</c> call: runs the runner it names, as a run step runs it; null where the repository declares no runner.</summary>
     public Func<AgentRunnerCall, CancellationToken, Task<AgentLegRun>>? RunRunner { get; init; }
+
+    /// <summary>What <c>run_program</c> and <c>run_programs</c> run one program inside; null where the agent's ground gives them none.</summary>
+    public AgentPrograms? Programs { get; init; }
 
     /// <summary>The runners the repository declares, by name, in its order: what <c>run_runner</c>'s schema takes.</summary>
     public IReadOnlyList<string> Runners { get; init; } = [];
@@ -271,7 +275,7 @@ public static class AgentLegCalls
             ["additionalProperties"] = false,
             ["required"] = new JsonArray("leg"),
             ["properties"] = new JsonObject { ["leg"] = LegChosen(legs, "The leg whose tests to list, one this run's configuration declares.") },
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>
@@ -376,7 +380,7 @@ public static class AgentLegCalls
                 ["legs"] = LegsMember(legs, legSets, "The legs to build, each a leg or a leg set this run's configuration declares."),
                 ["keep_going"] = new JsonObject { ["type"] = "boolean", ["description"] = "Whether each leg's build goes on past the units that fail to build, so every one is named." },
             },
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
 
     /// <summary>
     /// A leg tool's <c>legs</c>: at least one, each one of <paramref name="legs"/> and <paramref name="legSets"/> where they
@@ -443,7 +447,7 @@ public static class AgentLegCalls
                     "The legs it runs on, each a leg or a leg set this run's configuration declares - among the runner's own where it names them; the runner's own where it is left out."),
                 ["inputs"] = AgentRunnerInputs.Member(runners, inputs),
             },
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>
@@ -480,13 +484,13 @@ public static class AgentLegCalls
         ArgumentNullException.ThrowIfNull(asked);
         ArgumentNullException.ThrowIfNull(run);
 
-        var said = (JsonObject)asked.DeepClone();
+        var said = (JsonObject)asked.Copy();
 
         if (run.Output is { } output)
         {
             foreach (var (name, value) in output)
             {
-                said[name] = value?.DeepClone();
+                said[name] = value?.Copy();
             }
         }
         else

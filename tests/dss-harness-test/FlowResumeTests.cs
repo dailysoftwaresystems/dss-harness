@@ -54,6 +54,87 @@ public sealed class FlowResumeTests
         => new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
 
     /// <summary>
+    /// A step's output is the run's however deep it nests - 1,001 levels, one past the most .NET writes left to itself, and
+    /// 20,000: kept on one line in its file and in the step's record, for an indent a level would make a file grow as the square of the depth, and
+    /// no file of the run past what a few copies of it take, read into a question's words, written with the run's records, taken up from them, read again by the steps after
+    /// it and said by the run's report. Done in a child, so a reading or a writing that went one call per level would end that
+    /// child, never this run.
+    /// </summary>
+    [Fact]
+    public async Task AStepsOutput_IsTheRuns_HoweverDeepItNests()
+    {
+        var answer = await ChildRun.MethodAsync(typeof(FlowResumeTests), nameof(OutputDeep), Token);
+
+        Assert.Equal(new ChildRunAnswer(0, "1001: Paused, asked whole, on one line, in its record, taken up, Paused, read whole, reported whole\n20000: Paused, asked whole, on one line, in its record, taken up, Paused, read whole, reported whole\n", string.Empty), answer);
+    }
+
+    /// <summary><see cref="AStepsOutput_IsTheRuns_HoweverDeepItNests"/>'s child.</summary>
+    private static async Task<string> OutputDeep()
+    {
+        var said = new System.Text.StringBuilder();
+
+        foreach (var deep in new[] { 1_001, 20_000 })
+        {
+            using var temp = new TempDirectory();
+            var definition = Parse("""
+                name: flow
+                steps:
+                  - name: think
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+                  - name: hold
+                    type: pause
+                    question: "go on with {think.tree}?"
+                    options: [go]
+                    dependsOn: [think]
+                  - name: after
+                    type: pause
+                    question: "and on with {think.tree}?"
+                    options: [go]
+                    dependsOn: [hold]
+                """);
+            var tree = new string('[', deep) + new string(']', deep);
+            var (harness, layout, records) = Records("r1", temp.Path, definition);
+
+            using (records)
+            {
+                var first = TestAdvice.Coordinator(
+                    definition,
+                    new Runner().On("think", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: DssHarness.Core.Json.JsonDepth.ParseNode($"{{\"tree\":{tree}}}"))),
+                    new RunnerFacts(),
+                    records: records);
+                said.Append(System.Globalization.CultureInfo.InvariantCulture, $"{deep}: {(await first.EndsAsync(Token)).Status}, {(first.OpenQuestions.Single().Problem.Contains(tree, StringComparison.Ordinal) ? "asked whole" : first.OpenQuestions.Single().Problem)}, ");
+            }
+
+            var state = TakeUp(harness, layout, definition);
+            var kept = File.ReadAllText(Assert.Single(Directory.GetFiles(temp.Path, OrchestratorLayout.StepOutputFileName, SearchOption.AllDirectories)));
+            said.Append(kept == $"{{\"tree\":{tree}}}\n" ? "on one line, " : "kept otherwise, ");
+            var record = File.ReadAllText(Assert.Single(Directory.GetFiles(temp.Path, OrchestratorLayout.StepRecordFileName, SearchOption.AllDirectories), file => file.Contains("think", StringComparison.Ordinal) || File.ReadAllText(file).Contains(tree, StringComparison.Ordinal)));
+            said.Append(record.Contains($"\n  \"output\": {{\"tree\":{tree}}},\n", StringComparison.Ordinal) ? "in its record, " : "in its record otherwise, ");
+            said.Append(Directory.GetFiles(temp.Path, "*", SearchOption.AllDirectories).Where(file => new FileInfo(file).Length > 100_000 + (4L * tree.Length)).Select(Path.GetFileName).ToList() is [_, ..] large ? $"too large: {string.Join(", ", large)}, " : string.Empty).Append("taken up, ");
+
+            using (var again = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition)))
+            {
+                var second = TestAdvice.Coordinator(
+                    definition,
+                    new Runner(),
+                    new RunnerFacts(),
+                    resume: state,
+                    records: again);
+                Assert.True(second.TryAnswer("q1", "go", null, out var problem), problem);
+                said.Append((await second.EndsAsync(Token)).Status).Append(", ").Append(second.OpenQuestions.Single().Problem.Contains(tree, StringComparison.Ordinal) ? "read whole, " : $"read {second.OpenQuestions.Single().Problem}, ");
+            }
+
+            var flow = harness.OrchestrationStore.ReadFlow(layout)!;
+            var reported = System.Text.Json.JsonSerializer.Serialize(flow, DssHarness.Core.Output.ReportJson.LineOptions);
+            said.Append(reported.Contains(tree, StringComparison.Ordinal) ? "reported whole\n" : "reported otherwise\n");
+        }
+
+        return said.ToString();
+    }
+
+    /// <summary>
     /// A take-up goes on with the definition the resume read once it claimed the run, handed to it, never reading
     /// 'definition.json' again: one gone since that read takes nothing from the resume. Red where the take-up reads the
     /// definition again (FlowResume.Load), which refuses the run as one holding no definition to go on with.

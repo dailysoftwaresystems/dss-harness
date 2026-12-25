@@ -220,6 +220,20 @@ public interface ITestShardStrategy
     ProgramsReached Reached(TestListing listing, AffectedAnswer answer) => ProgramsReached.None;
 
     /// <summary>
+    /// The units of <paramref name="listing"/> of the projects <paramref name="lack"/> has taken whole, whether or not the graph
+    /// knows a test they run: those whose files hold one of the projects' (<see cref="TestUnit.Sources"/>), or, where its runner
+    /// lists by types, those of a type they declare. Never one of another project: a unit that says neither is none.
+    /// </summary>
+    /// <param name="listing">What the strategy listed of the leg's tests.</param>
+    /// <param name="lack">What was lacking, with the projects' files and types.</param>
+    IEnumerable<TestUnit> OfProjects(TestListing listing, AffectedLack lack)
+    {
+        ArgumentNullException.ThrowIfNull(lack);
+
+        return SourceFiles.OfAny(listing, lack.Files);
+    }
+
+    /// <summary>
     /// The test frameworks its runner runs, as the codebase graph names them (<see cref="Codebase.CodeTestFrameworks"/>): a
     /// test the graph says is of others alone, which no unit of its listing holds, is another leg's, and no doubt of this
     /// one's (<see cref="AffectedTests.Units"/>). None where its runner may run a test of any framework - a form of the

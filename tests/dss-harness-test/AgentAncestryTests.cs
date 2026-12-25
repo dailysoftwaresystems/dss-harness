@@ -95,6 +95,64 @@ public sealed class AgentAncestryTests
     }
 
     /// <summary>
+    /// A command reached through a link is under the engine that runs the same file: the runtime names this process's file
+    /// by the path it was started by, and Windows' table by the path the link leads to, for the command and the engine
+    /// alike, so the engine is told by the file the table names for this process too.
+    /// </summary>
+    [Fact]
+    public void AnEngineOfThisCommandsOwnFile_IsItsAncestor_WhateverLinkTheCommandWasStartedThrough()
+    {
+        const string Started = @"C:\linked\dssharness.exe";
+        const string Held = @"D:\build\dssharness.exe";
+        var engine = new SampledProcess(10, null, "dssharness", Early, Started + " run-orchestrator implementation", Held);
+        var command = new SampledProcess(Current, 10, "dssharness", Early.AddMinutes(1), Started + " run-side-task x", Held);
+
+        Assert.Equal(
+            (new AgentAncestryAnswer(engine, null), new AgentAncestryAnswer(null, null)),
+            (AgentAncestry.Of(new ProcessTableReading([engine, command], null), Current, Started, StringComparison.OrdinalIgnoreCase, windows: true, Files),
+                AgentAncestry.Of(new ProcessTableReading([engine with { Executable = @"D:\other\dssharness.exe" }, command], null), Current, Started, StringComparison.OrdinalIgnoreCase, windows: true, Files)));
+    }
+
+    /// <summary>
+    /// An engine whose program file is moved while it runs, as an update moves it out of its own way, is an ancestor of the
+    /// tool's still: this Windows machine's own table names the file it was started from, beside the store the package is
+    /// kept in, whatever the file is called now.
+    /// </summary>
+    [Fact]
+    public async Task AnEngineWhoseFileIsMovedWhileItRuns_IsAnAncestorStill()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows alone lets a running program's file be moved and names it by its new place.");
+
+        using var temp = new TempDirectory();
+        var installed = temp.Combine("tools", ToolPackage.Command + ".exe");
+        Directory.CreateDirectory(temp.Combine("tools", ".store", ToolPackage.Id.ToLowerInvariant()));
+        File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), installed);
+
+        // It sends to this machine alone, and goes on until it is ended.
+        using var engine = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(installed, "-t 127.0.0.1") { UseShellExecute = false, RedirectStandardOutput = true })!;
+
+        try
+        {
+            File.Move(installed, temp.Combine("moved.tmp"));
+
+            var platform = new HostPlatform();
+            var read = await ProcessTableFactory.Create(platform, new HarnessFactory().ProcessRunner).ReadAsync(TestContext.Current.CancellationToken);
+            var listed = Assert.Single(read.Processes, process => process.Id == engine.Id);
+            var command = new SampledProcess(int.MaxValue - 5, engine.Id, "dssharness", null, "dssharness run-side-task x", @"C:\elsewhere\dssharness.exe");
+
+            Assert.Equal(Path.Combine(LinkPaths.Resolve(temp.Combine("tools")), ToolPackage.Command + ".exe"), listed.Executable, ignoreCase: true);
+            Assert.Equal(
+                new AgentAncestryAnswer(listed, null),
+                AgentAncestry.Of(new ProcessTableReading([listed, command], null), command.Id, null, platform.PathComparison, windows: true, Files));
+        }
+        finally
+        {
+            engine.Kill();
+            await engine.WaitForExitAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
     /// A launcher of the tool's name started the command - a script whose process runs its shell, another program's shim
     /// kept apart from the package - and starts the tool as its child: it is no process of the tool's, and a person's own
     /// command is not refused for it. The engine, a host of the package that is not this command's file, still is.
@@ -213,10 +271,10 @@ public sealed class AgentAncestryTests
     [Fact]
     public void ATreeThatCouldNotBeRead_SaysWhy()
     {
-        var byNames = new ProcessTableReading([new SampledProcess(Current, null, "dssharness", null, null)], "the process table could not be read from WMI through PowerShell (it exited 1)");
+        var byNames = new ProcessTableReading([new SampledProcess(Current, null, "dssharness", null, null)], "the process table could not be read: Windows did not give its list of processes");
 
         Assert.Equal(
-            new AgentAncestryAnswer(null, "which processes started this one could not be read - the process table could not be read from WMI through PowerShell (it exited 1) -"),
+            new AgentAncestryAnswer(null, "which processes started this one could not be read - the process table could not be read: Windows did not give its list of processes -"),
             AgentAncestry.Of(byNames, Current, null, StringComparison.Ordinal, windows: false, Files));
         Assert.Equal(
             new AgentAncestryAnswer(null, "which processes started this one could not be read - the process table does not hold this process -"),

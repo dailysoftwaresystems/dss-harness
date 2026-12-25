@@ -7963,13 +7963,15 @@ public sealed class FlowServiceTests
         /// What a pause answers of the run's steps is read once, as it answers - its wait reads the run's facts alone, which
         /// name none - and said only of the pause it waited for: the machine step it left running named; none where another
         /// session took the run up between the wait's last look and that read, whose steps are its own; and where the steps
-        /// cannot be read the run is paused all the same, why they could not be said after the answer's words.
+        /// cannot be read the run is paused all the same, why they could not be said after the answer's words. An agent's step still
+        /// running then, whose agent had answered as the pause was taken, is no machine step, and is not named as one.
         /// </summary>
-        /// <param name="meanwhile">What comes between the wait's last look and the read of the steps: nothing, another session's write, or a failure of that read.</param>
+        /// <param name="meanwhile">What comes between the wait's last look and the read of the steps: nothing - the step left running a machine's, or an agent's that answered -, another session's write, or a failure of that read.</param>
         [Theory]
         [InlineData("nothing")]
         [InlineData("taken up")]
         [InlineData("unread")]
+        [InlineData("an agent's answer")]
         public async Task APauseAnswered_NamesTheStepsItLeftRunning_ReadAsItAnswers(string meanwhile)
         {
             var (repository, finished, runner) = await ServiceAsync();
@@ -7984,7 +7986,7 @@ public sealed class FlowServiceTests
             var files = new Signalling(repository.Harness.FileSystem);
             var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
             var done = store.ReadFlow(run)!;
-            var running = done with { Status = nameof(FlowRunStatus.Running), Steps = [.. done.Steps.Select(step => step.Step == "two" ? step with { State = nameof(FlowInstanceState.Running) } : step)] };
+            var running = done with { Status = nameof(FlowRunStatus.Running), Steps = [.. done.Steps.Select(step => step.Step == "two" ? step with { State = nameof(FlowInstanceState.Running), Type = meanwhile == "an agent's answer" ? "reason" : step.Type } : step)] };
             var at = DateTimeOffset.UnixEpoch;
 
             store.WriteFlow(run, running);
@@ -12138,6 +12140,328 @@ public sealed class FlowServiceTests
                     + "its engine ended before it took the pause, which was taken back, so nothing was paused",
                 outcome.Message);
             Assert.False(File.Exists(run.StopFile));
+        }
+
+        /// <summary>
+        /// The wait of a pause, of a stop and of an answer handed over looks again where another program holds a file of the run it
+        /// reads - a scanner, a backup -, saying so once and naming the file, and goes on from what the file says once it is let go.
+        /// Red where a held file ends the wait with the exit of a file that could not be read.
+        /// </summary>
+        /// <param name="command">The command that waits.</param>
+        /// <param name="record">The file held: the run's state, or its owner.</param>
+        [Theory]
+        [InlineData("pause", "state")]
+        [InlineData("pause", "owner")]
+        [InlineData("stop", "owner")]
+        [InlineData("answer", "owner")]
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public async Task AWaitWhoseFileAnotherProgramHolds_LooksAgain_SayingSoOnce(string command, string record)
+        {
+            Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a read for another program's hold.");
+
+            var (repository, runner) = await RepositoryAsync(command == "answer" ? HoldingFlow : OneStep);
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var store = repository.Harness.OrchestrationStore;
+            var engines = new Engines(repository.Harness.Identity);
+            var clock = new TimerClock();
+            var service = Service(repository.Harness, runner, clock, FlowTimings.Default, identity: engines);
+            var file = record == "state" ? run.FlowFile : run.OwnerFile;
+            store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+            if (command != "answer")
+            {
+                store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+            }
+
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            var waiting = command switch
+            {
+                "pause" => service.PauseAsync(repository.Path, "r1", all: false, json: false, cancel.Token),
+                "stop" => service.StopAsync(repository.Path, "r1", now: false, json: false, cancel.Token),
+                _ => service.AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: cancel.Token),
+            };
+            var every = command == "pause" ? FlowTimings.Default.WatchEvery : Waits.LooksAgainEvery;
+            await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+
+            // Nothing of the run is open while the command waits on its clock.
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                await clock.AdvanceAsync(every);
+                await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+                await clock.AdvanceAsync(every);
+                await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+                Assert.False(waiting.IsCompleted);
+            }
+
+            var said = $"held by another program, so '{file}' could not be read (The process cannot access the file '{file}' because it is being used by another process)";
+            var line = Assert.Single((repository.Harness.StandardOutput.ToString() + repository.Harness.StandardError).Split('\n'), one => one.Contains("another program", StringComparison.Ordinal)).TrimEnd('\r');
+            Assert.EndsWith(
+                command switch
+                {
+                    "pause" => $"waits for the pause of run 'r1', {said}",
+                    "stop" => $"has waited 1s for run 'r1' to stop, {said}",
+                    _ => $"has waited 1s for the engine running 'r1' to take 'go' for question 'q1', {said}",
+                },
+                line,
+                StringComparison.Ordinal);
+
+            if (command == "answer")
+            {
+                await cancel.CancelAsync();
+                Assert.Equal(
+                    (HarnessExit.Cancelled, "waiting for the engine running 'r1' to take 'go' for question 'q1' was cancelled; the answer stays handed over, and the engine takes it at its poll"),
+                    Said(await waiting.WaitAsync(Bound, Token)));
+                return;
+            }
+
+            engines.Alive = false;
+            await clock.AdvanceAsync(every);
+
+            Assert.Equal(
+                (HarnessExit.Refused, "run 'r1' was left running: its engine has gone without ending it - a crash, or stop-orchestrator --now - and resume-orchestrator goes on from the records; "
+                    + $"its engine ended before it took the {command}, which was taken back, so nothing was {(command == "pause" ? "paused" : "stopped")}"),
+                Said(await waiting.WaitAsync(Bound, Token)));
+            Assert.False(File.Exists(run.StopFile));
+
+            static (int, string) Said(CommandOutcome outcome) => (outcome.ExitCode, outcome.Message);
+        }
+
+        /// <summary>
+        /// A file of the run that stands and that this user may not read ends the wait at once, as a failure of its own: no wait
+        /// gives a right. Red where a denial is taken for another program's hold, which the wait would look past without end.
+        /// </summary>
+        /// <param name="command">The command that waits.</param>
+        [Theory]
+        [InlineData("pause")]
+        [InlineData("stop")]
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public async Task AWaitWhoseFileThisUserMayNotRead_IsAnsweredAtOnce(string command)
+        {
+            Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows' own rights are what is denied here.");
+
+            var (repository, runner) = await RepositoryAsync(OneStep);
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var store = repository.Harness.OrchestrationStore;
+            var engines = new Engines(repository.Harness.Identity);
+            var clock = new TimerClock();
+            var service = Service(repository.Harness, runner, clock, FlowTimings.Default, identity: engines);
+            store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+            store.WriteFlow(run, store.ReadFlow(run)! with { Status = nameof(FlowRunStatus.Running) });
+
+            var waiting = command == "pause"
+                ? service.PauseAsync(repository.Path, "r1", all: false, json: false, Token)
+                : service.StopAsync(repository.Path, "r1", now: false, json: false, Token);
+            await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+            CommandOutcome outcome;
+
+            using (PhysicalFileSystemTests.Denied(new FileInfo(run.OwnerFile), System.Security.AccessControl.FileSystemRights.ReadData))
+            {
+                await clock.AdvanceAsync(command == "pause" ? FlowTimings.Default.WatchEvery : Waits.LooksAgainEvery);
+                outcome = await waiting.WaitAsync(Bound, Token);
+            }
+
+            Assert.Equal(
+                (HarnessExit.FileFailed, $"waiting for the {command} of 'r1' could not read how the run stands; the {command} stays asked, and the engine takes it at its poll, or the run's next session as it begins"),
+                (outcome.ExitCode, outcome.Message));
+            Assert.Contains($"'{run.OwnerFile}', {OrchestrationStore.OwnerKind}, could not be read: Access to the path '{run.OwnerFile}' is denied. Nothing was changed.", outcome.Details!);
+            Assert.DoesNotContain("another program", repository.Harness.StandardOutput.ToString() + repository.Harness.StandardError, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A pause, a stop and an answer read the run's record and its owner once another program lets them go, so a scanner at
+        /// either as the command begins refuses none: the command says what the run is. Red where the look before anything is asked
+        /// takes a held file for its answer.
+        /// </summary>
+        /// <param name="command">The command.</param>
+        /// <param name="record">The file held: the run's record, or its owner.</param>
+        [Theory]
+        [InlineData("pause", "record")]
+        [InlineData("pause", "owner")]
+        [InlineData("stop", "record")]
+        [InlineData("stop", "owner")]
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public async Task ACommandWhoseRunAnotherProgramHoldsAsItBegins_ReadsItOnceItIsLetGo(string command, string record)
+        {
+            Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a read for another program's hold.");
+
+            var (repository, runner) = await RepositoryAsync(OneStep);
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var file = record == "record" ? run.RecordFile : run.OwnerFile;
+            var engines = new Engines(repository.Harness.Identity) { Alive = false };
+            repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+            using var files = new HeldUntilRead(repository.Harness.FileSystem, file);
+            var service = Service(repository.Harness, runner, fileSystem: files, identity: engines);
+            var outcome = await (command == "pause"
+                ? service.PauseAsync(repository.Path, "r1", all: false, json: false, Token)
+                : service.StopAsync(repository.Path, "r1", now: false, json: false, Token)).WaitAsync(Bound, Token);
+
+            Assert.Equal((HarnessExit.Refused, $"run 'r1' is not being run by an engine: there is nothing to {command}"), (outcome.ExitCode, outcome.Message));
+            Assert.Equal(1, files.Refused);
+        }
+
+        /// <summary>
+        /// An answer and an amendment weigh what they are asked against the run's records once another program lets each go: a
+        /// scanner at one as the command reads it changes no word of what the command says. Red where the first read's refusal
+        /// is the command's.
+        /// </summary>
+        /// <param name="command">The command.</param>
+        /// <param name="record">The record held.</param>
+        [Theory]
+        [InlineData("answer", "questions")]
+        [InlineData("amend", "definition")]
+        [InlineData("amend", "state")]
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public async Task ACommandWhoseRecordAnotherProgramHolds_SaysWhatItWouldHaveSaid(string command, string record)
+        {
+            Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a read for another program's hold.");
+
+            var (repository, service, runner) = await AmendedAsync();
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: ["request=build the thing"], json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var file = record switch { "questions" => run.QuestionsFile, "definition" => run.DefinitionFile, _ => run.FlowFile };
+
+            Task<CommandOutcome> Asked(HeldFlowService asked)
+                => command == "answer"
+                    ? asked.AnswerAsync(repository.Path, "r1", "no-such-answer", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token)
+                    : asked.AmendAsync(repository.Path, "r1", "do it so", textFile: null, json: false, item: "nothing-of-it", cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var free = await Asked(service);
+            using var files = new HeldUntilRead(repository.Harness.FileSystem, file);
+            var held = await Asked(Service(repository.Harness, runner, fileSystem: files));
+
+            Assert.Equal(HarnessExit.UsageError, free.ExitCode);
+            Assert.Equal((free.ExitCode, free.Message), (held.ExitCode, held.Message));
+            Assert.Equal(1, files.Refused);
+        }
+
+        /// <summary>
+        /// The wait on an answer handed over answers by what its own look read the run make of it: a scanner at the questions
+        /// just after - drawn by the write of that very refusal - never turns it into an answer handed over. Red where the
+        /// questions are read again and a held file is taken for nothing weighed.
+        /// </summary>
+        [Fact]
+        public async Task AnAnswerTheRunRefused_IsSaidRefused_ThoughItsQuestionsAreHeldJustAfter()
+        {
+            var (repository, runner) = await RepositoryAsync(HoldingFlow);
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var store = repository.Harness.OrchestrationStore;
+            var engines = new Engines(repository.Harness.Identity);
+            var clock = new TimerClock();
+            var files = new HeldPast(repository.Harness.FileSystem, run.QuestionsFile);
+            store.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+
+            var waiting = Service(repository.Harness, runner, clock, FlowTimings.Default, fileSystem: files, identity: engines)
+                .AnswerAsync(repository.Path, "r1", "go", question: null, text: null, textFile: null, again: false, json: false, cancellationToken: Token);
+            await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+
+            // How often one look opens them, then the look that reads the refusal, past which they are held for good.
+            var before = files.Opens;
+            await clock.AdvanceAsync(Waits.LooksAgainEvery);
+            await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+            var aLook = files.Opens - before;
+            Assert.NotEqual(0, aLook);
+
+            var entry = Assert.Single(store.ReadInbox(run)!.Answers);
+            store.WriteFlowQuestions(run, store.ReadFlowQuestions(run)! with { Refused = [new FlowRefusedAnswer(entry.Id, "q1", "go", DateTimeOffset.UtcNow, "it came too late")] });
+            files.HeldFrom = files.Opens + aLook;
+            await clock.AdvanceAsync(Waits.LooksAgainEvery);
+
+            var outcome = await waiting.WaitAsync(Bound, Token);
+
+            Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+            Assert.Contains("it came too late", outcome.Message + string.Join('\n', outcome.Details ?? []), StringComparison.Ordinal);
+        }
+
+        /// <summary>The real file system, whose opening of <paramref name="path"/> another program's hold refuses from the opening <see cref="HeldFrom"/> on.</summary>
+        private sealed class HeldPast(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+        {
+            public int Opens { get; private set; }
+
+            public int HeldFrom { get; set; } = int.MaxValue;
+
+            public override Stream OpenRead(string asked)
+                => asked != path ? base.OpenRead(asked) : Opens++ >= HeldFrom ? throw HeldReads.Refusal() : base.OpenRead(asked);
+        }
+
+        /// <summary>A file another program holds, sharing nothing of it, until this process's first read of it is refused for that.</summary>
+        internal sealed class HeldUntilRead(IFileSystem inner, string path) : PassThroughFileSystem(inner), IDisposable
+        {
+            private readonly FileStream _holder = new(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+            /// <summary>How many reads of it the hold refused.</summary>
+            public int Refused { get; private set; }
+
+            public override Stream OpenRead(string asked)
+            {
+                try
+                {
+                    return base.OpenRead(asked);
+                }
+                catch (IOException held) when (FileHolds.HeldElsewhere(held))
+                {
+                    Refused++;
+                    _holder.Dispose();
+                    throw;
+                }
+            }
+
+            public void Dispose() => _holder.Dispose();
+        }
+
+        /// <summary>
+        /// An engine read live whose owner another program holds as the wait asks whether it still runs is not taken for gone, nor
+        /// the wait ended: nothing says it ended. Red where that question raises the hold.
+        /// </summary>
+        [Fact]
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public async Task AnEngineWhoseOwnerIsHeldAsItIsAskedWhetherItLives_IsTakenForLiveStill()
+        {
+            Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses a read for another program's hold.");
+
+            var (repository, runner) = await RepositoryAsync(OneStep);
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await Service(repository.Harness, runner).RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+            var run = RunOf(repository);
+            var engines = new Engines(repository.Harness.Identity);
+            repository.Harness.OrchestrationStore.WriteOwner(run, new RunOwner(engines.CurrentMachine, Engines.Engine, DateTimeOffset.UtcNow, "its start"));
+            var owner = new FlowRunOwner(repository.Harness.OrchestrationStore, engines);
+            var liveness = owner.Liveness(run);
+
+            using (new FileStream(run.OwnerFile, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Assert.True(liveness.IsAlive(Engines.Engine, "its start"));
+                Assert.Equal((true, run.OwnerFile), (FlowRunOwner.HolderOrHold(() => owner.Holder(run)) is { AsLooked: var looked, Stamp: var stamp } ? (looked, stamp) : default));
+            }
+
+            Assert.Equal((true, false), (liveness.IsAlive(Engines.Engine, "its start"), liveness.IsAlive(Engines.Engine, "another start")));
         }
 
         /// <summary>
@@ -20848,7 +21172,7 @@ public sealed class FlowServiceTests
             var run = RunOf(repository);
             var harness = repository.Harness;
             var guarded = await harness.OrchestratorService.DeleteAsync(repository.Path, "r1", deleteEvidence: false, Token);
-            var graph = new DssHarness.Core.Codebase.CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System));
+            var graph = new DssHarness.Core.Codebase.CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System), harness.GraphToolchains(harness.FileSystem));
             _ = await graph.SyncAsync(new DssHarness.Core.Codebase.CodebaseGraphSync(new DssHarness.Core.Repository.HarnessLayout(repository.Path, repository.Path), run, DssHarness.Core.Codebase.CodebaseGraphShape.Default, "worktrees", Rebuild: false, "test"), Token);
             Assert.True(File.Exists(run.GraphManifestFile));
             Assert.NotEmpty(Directory.EnumerateFiles(run.GraphExtractsDirectory, "*", SearchOption.AllDirectories));

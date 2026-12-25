@@ -163,6 +163,52 @@ public sealed class FlowStepsLogTests
     }
 
     /// <summary>
+    /// A reader that follows a run (<see cref="SpeltRun.Follower"/>) reads what the log says past its last reading alone, and
+    /// says of the run what a reader of the whole log says: a first line damaged since is not read again by it, and fails the
+    /// whole reading, which is why a run held to its records is read whole as its session ends (<see cref="StepsLogHeld"/>). A
+    /// log made anew, shorter, is read from its start.
+    /// </summary>
+    [Fact]
+    public void AFollowerOfARun_ReadsEachLineOnce_AndSaysWhatAWholeReadingSays()
+    {
+        using var temp = new TempDirectory();
+        var run = Run(temp);
+        var follower = new SpeltRun.Follower(run);
+        var steps = Steps(("one", FlowInstanceState.Done), ("two", FlowInstanceState.NotStarted));
+
+        Assert.Null(follower.Now());
+
+        using (var records = Session(run))
+        {
+            Write(records, Snapshot(steps));
+            Assert.Equal(Read(run), Said(follower.Now()!));
+
+            steps = steps.Put(Step("two", FlowInstanceState.Running)).Put(Step("three", FlowInstanceState.NotStarted));
+            Write(records, Snapshot(steps), "two");
+            Write(records, Snapshot(steps.Without("two")), "two");
+        }
+
+        var whole = Read(run);
+        var bytes = File.ReadAllBytes(run.StepsFile);
+        bytes[0] = (byte)'x';
+        File.WriteAllBytes(run.StepsFile, bytes);
+
+        Assert.Equal(whole, Said(follower.Now()!));
+        Assert.Null(SpeltRun.StateOf(run));
+
+        File.Delete(run.StepsFile);
+        File.Delete(run.FlowFile);
+
+        using (var anew = Session(run))
+        {
+            Write(anew, Snapshot(Steps(("four", FlowInstanceState.NotStarted))));
+        }
+
+        Assert.Equal(Read(run), Said(follower.Now()!));
+        Assert.Equal(["four"], follower.Now()!.Steps.Select(step => step.Instance));
+    }
+
+    /// <summary>
     /// What one change of a run writes, and what is read to write it, is the same at ten steps, at a thousand and at ten
     /// thousand, to the byte: the line of the step that changed, the step's own record, and the run's facts, where the number of
     /// the log's bytes alone is longer; and none of the log is read for it.

@@ -539,18 +539,29 @@ public sealed class WorktreeService(
     }
 
     /// <summary>Creates the worktree at <paramref name="address"/>, whose names were checked already.</summary>
-    private Task<WorktreeOutcome> CreateAtCoreAsync(
+    private async Task<WorktreeOutcome> CreateAtCoreAsync(
         HarnessContext context,
         WorktreeAddress address,
         CancellationToken cancellationToken)
-        => ForgettingAsync(
-            address.PathUnder(context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root)),
-            () => MakeAtAsync(context, address, cancellationToken));
+    {
+        var path = address.PathUnder(context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root));
+        AgentRepositoryProof? proved = null;
+        var made = await ForgettingAsync(path, () => MakeAtAsync(context, address, proof => proved = proof, cancellationToken)).ConfigureAwait(false);
 
-    /// <summary>Makes the worktree at <paramref name="address"/> (<see cref="CreateAtCoreAsync"/>).</summary>
+        // What was known of a tree there before is forgotten; what the making proved of the one that is there now is kept.
+        if (proved is not null)
+        {
+            SessionTrees.OfSession()?.KeepMade(path, proved);
+        }
+
+        return made;
+    }
+
+    /// <summary>Makes the worktree at <paramref name="address"/> (<see cref="CreateAtCoreAsync"/>), telling <paramref name="proves"/> what the making of an agent's repository proved of it.</summary>
     private async Task<WorktreeOutcome> MakeAtAsync(
         HarnessContext context,
         WorktreeAddress address,
+        Action<AgentRepositoryProof?> proves,
         CancellationToken cancellationToken)
     {
         var layout = context.Layout;
@@ -607,16 +618,19 @@ public sealed class WorktreeService(
         // run's start check asks too, so a run that passed its start never fails here on a worktree it needs. Where no
         // limit holds a path, nothing is listed for one.
         //
-        // The main checkout's HEAD is read once, for the room its files take and for the making of an agent's tree at it:
-        // nothing between the two moves it, and the tree is made at the very commit whose files were counted.
+        // The main checkout's HEAD is read once, for the room its files take and for the making of an agent's tree at it, with
+        // what else that making asks of the checkout: the tree is made at the very commit whose files were counted.
         int files;
         string? head = null;
+        var repositories = new AgentRepositories(_gitClient, _fileSystem);
+        AgentRepositorySource? source = null;
 
         try
         {
             if (_pathBudget.Bounds(settings.PathLimit))
             {
-                head = await _gitClient.ResolveCommitAsync(layout.MainCheckoutRoot, "HEAD", cancellationToken).ConfigureAwait(false);
+                source = address.IsNested ? await repositories.SourceAsync(layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false) : null;
+                head = source?.Head ?? await _gitClient.ResolveCommitAsync(layout.MainCheckoutRoot, "HEAD", cancellationToken).ConfigureAwait(false);
             }
 
             files = head is not null
@@ -650,8 +664,8 @@ public sealed class WorktreeService(
             // An orchestrator's agent's worktree is a repository of its own (AgentRepositories), never one of git's linked
             // worktrees, which share the main checkout's refs and objects with whatever runs in them. Its making keeps the
             // commit it is made at alive first, and takes back whatever it made where it fails.
-            var made = await new AgentRepositories(_gitClient, _fileSystem)
-                .MakeAsync(layout.MainCheckoutRoot, address, path, cancellationToken, head)
+            var made = await repositories
+                .MakeAsync(layout.MainCheckoutRoot, address, path, cancellationToken, source)
                 .ConfigureAwait(false);
 
             if (made.Failure is { } failure)
@@ -660,6 +674,7 @@ public sealed class WorktreeService(
             }
 
             baseCommit = made.BaseCommit;
+            proves(made.Proved);
         }
         else
         {
@@ -2084,20 +2099,10 @@ public sealed class WorktreeService(
             return true;
         }
 
-        var listings = new List<WorktreeListing>();
+        var listed = names.OrderBy(worktree => worktree.Name, StringComparer.Ordinal).ToList();
+        var bases = await WorktreeKeepalive.ReadBasesAsync(_gitClient, context.Layout.MainCheckoutRoot, [.. listed.Select(worktree => worktree.Name)], cancellationToken).ConfigureAwait(false);
 
-        foreach (var (name, path, kind) in names.OrderBy(worktree => worktree.Name, StringComparer.Ordinal))
-        {
-            listings.Add(new WorktreeListing(
-                name,
-                await WorktreeKeepalive.ReadBaseAsync(_gitClient, context.Layout.MainCheckoutRoot, name, cancellationToken).ConfigureAwait(false))
-            {
-                Path = path,
-                Kind = kind,
-            });
-        }
-
-        return listings;
+        return [.. listed.Select((worktree, at) => new WorktreeListing(worktree.Name, bases[at]) { Path = worktree.Path, Kind = worktree.Kind })];
     }
 
     /// <summary>The directories directly in <paramref name="directory"/>; one that cannot be looked in raises, named as <paramref name="what"/>.</summary>

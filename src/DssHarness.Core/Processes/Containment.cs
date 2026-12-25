@@ -979,29 +979,20 @@ internal static class Containment
 
     /// <summary>
     /// When the process <paramref name="id"/> names was made, on Windows, as the walk orders a creator and its child, where
-    /// it is the very process a reading listed as created at <paramref name="created"/>: its sequence number, read from a
-    /// handle opened to ask it, whose own creation time is the listed one to the microsecond - all a creation date WMI
-    /// gives holds -; its creation time alone where none could be opened, or the id is another's since. The one reading of
-    /// a listed process's order: the walk's chain of parents and the process table's relation of which process started
-    /// which (<see cref="Platform.ProcessTable"/>) both make it.
+    /// it is the very process the list holds as created at <paramref name="created"/>: its sequence number, read from a
+    /// handle opened to ask it, whose own creation time is the listed one; its creation time alone where none could be
+    /// opened, or the id is another's since. The process table orders the two by the same rule, from the one handle it
+    /// reads each process through (<see cref="Platform.WindowsProcesses"/>).
     /// </summary>
     /// <param name="id">The process's id.</param>
-    /// <param name="created">When the reading listed it created, as a file time.</param>
-    internal static CreationOrder OrderOf(int id, long created) => OrderOf(id, created, ProcessEnds.Machine.Made);
-
-    /// <summary>
-    /// <see cref="OrderOf(int, long)"/>, the opened process's own order read by <paramref name="made"/>: the machine's, or
-    /// a test's standing in for a clock that stepped (<see cref="ProcessEnds.Made"/>).
-    /// </summary>
+    /// <param name="created">When the list holds it created, as a file time.</param>
+    /// <param name="made">Reads the opened process's own order: the machine's, or a test's standing in for a clock that stepped (<see cref="ProcessEnds.Made"/>).</param>
     private static CreationOrder OrderOf(int id, long created, Func<int, SafeProcessHandle, CreationOrder> made)
     {
         using var read = Opened(id, Windows.ReadCreation, out _);
 
-        return new CreationOrder(created, read is not null && made(id, read) is var order && order.Created / FileTimeMicrosecond == created / FileTimeMicrosecond ? order.Sequence : null);
+        return new CreationOrder(created, read is not null && made(id, read) is var order && order.Created == created ? order.Sequence : null);
     }
-
-    /// <summary>A microsecond, in a file time's hundreds of nanoseconds.</summary>
-    private const long FileTimeMicrosecond = 10;
 
     /// <summary>
     /// The sequence number Windows gave the process <paramref name="handle"/> holds as it created it (ProcessSequenceNumber):
@@ -1994,6 +1985,9 @@ internal static class Containment
         private readonly IdOfFunction _groupOf;
         private readonly UnsetFunction _unset;
 
+        /// <summary>How macOS becomes a program with no signal's action half kept; <see langword="null"/> on Linux, whose <c>execv</c> keeps none so.</summary>
+        private readonly CleanBecoming? _clean;
+
         private Posix(IntPtr library)
         {
             _startSession = Bound<StartSessionFunction>(library, "setsid");
@@ -2005,6 +1999,7 @@ internal static class Containment
             _sessionOf = Bound<IdOfFunction>(library, "getsid");
             _groupOf = Bound<IdOfFunction>(library, "getpgid");
             _unset = Bound<UnsetFunction>(library, "unsetenv");
+            _clean = OperatingSystem.IsMacOS() ? new CleanBecoming(library) : null;
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = true)]
@@ -2076,7 +2071,9 @@ internal static class Containment
         /// <summary>
         /// Becomes the program by its whole path, its own name first among <paramref name="arguments"/>,
         /// with nothing looked up and nothing run in its place; of a success there is no return, so
-        /// this is the failure number the C library reports.
+        /// this is the failure number the C library reports. A signal this process catches is at its default in the
+        /// program, with none of the flags it was caught with: by Linux's <c>execv</c> itself, and by
+        /// <see cref="CleanBecoming"/> on macOS.
         /// </summary>
         public int Become(string program, IReadOnlyList<string> arguments)
         {
@@ -2097,6 +2094,11 @@ internal static class Containment
                     Marshal.WriteIntPtr(plain, index * IntPtr.Size, spelled[index]);
                 }
 
+                if (_clean is not null)
+                {
+                    return _clean.Become(program, plain);
+                }
+
                 _ = _become(program, plain);
 
                 return Marshal.GetLastPInvokeError();
@@ -2110,6 +2112,127 @@ internal static class Containment
 
                 Marshal.FreeHGlobal(plain);
             }
+        }
+    }
+
+    /// <summary>
+    /// How a process becomes a program on macOS, whose <c>execv</c> puts a caught signal back at its default and keeps the
+    /// flags it was caught with: the program, and every process it starts, then begins with a default action flagged as a
+    /// handler that takes the signal's particulars (<c>SA_SIGINFO</c>). A .NET runtime before 10.0.13 calls that handler,
+    /// which is none, once the signal it stops its threads for a collection with seems to come from another process
+    /// (dotnet/runtime issue 132581, mended by its pull request 133177), and ends of it: signal 11.
+    /// </summary>
+    /// <remarks>
+    /// The same call that becomes the program - <c>posix_spawn</c> told to replace this process (<c>POSIX_SPAWN_SETEXEC</c>) -
+    /// puts each signal it is named back whole, its flags with it. Put back by a call of its own before the program is
+    /// become, a signal of this runtime's coming between the two would end this process. Every signal is named but one that is
+    /// ignored: one at its default here may have come with such flags from what started this process. An ignored one goes to
+    /// the program as <c>execv</c> hands it on; so do the signals held back, the session, the open files, the working
+    /// directory, the limits and the environment. Both calls refuse a program with the same number.
+    /// </remarks>
+    private sealed class CleanBecoming(IntPtr library)
+    {
+        /// <summary><c>POSIX_SPAWN_SETSIGDEF</c>: the signals the attributes name start at their default.</summary>
+        private const short DefaultSignals = 0x0004;
+
+        /// <summary><c>POSIX_SPAWN_SETEXEC</c>, macOS' own: this process becomes the program, and no other is made.</summary>
+        private const short InPlace = 0x0040;
+
+        /// <summary><c>SIG_IGN</c>: the action of a signal that is ignored.</summary>
+        private const nint Ignored = 1;
+
+        /// <summary>The last signal macOS numbers, from 1.</summary>
+        private const int LastSignal = 31;
+
+        private readonly ActionFunction _action = Bound<ActionFunction>("sigaction", library);
+        private readonly AttributesFunction _make = Bound<AttributesFunction>("posix_spawnattr_init", library);
+        private readonly AttributesFunction _destroy = Bound<AttributesFunction>("posix_spawnattr_destroy", library);
+        private readonly FlagsFunction _setFlags = Bound<FlagsFunction>("posix_spawnattr_setflags", library);
+        private readonly SignalsFunction _setDefaults = Bound<SignalsFunction>("posix_spawnattr_setsigdefault", library);
+        private readonly SpawnFunction _spawn = Bound<SpawnFunction>("posix_spawn", library);
+        private readonly EnvironmentFunction _environment = Bound<EnvironmentFunction>("_NSGetEnviron", library);
+
+        /// <summary><c>sigaction</c>, asked with no action to set.</summary>
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int ActionFunction(int signal, IntPtr set, out SignalAction action);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int AttributesFunction(ref IntPtr attributes);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int FlagsFunction(ref IntPtr attributes, short flags);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int SignalsFunction(ref IntPtr attributes, ref uint signals);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int SpawnFunction(IntPtr id, [MarshalAs(UnmanagedType.LPUTF8Str)] string program, IntPtr fileActions, ref IntPtr attributes, IntPtr arguments, IntPtr environment);
+
+        /// <summary>Where the C library's own environment is, which <c>execv</c> hands on and <c>unsetenv</c> takes from.</summary>
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate IntPtr EnvironmentFunction();
+
+        /// <summary>Becomes <paramref name="program"/> with <paramref name="arguments"/>; of a success there is no return, so this is the number it was refused with.</summary>
+        /// <param name="program">The program, by its whole path.</param>
+        /// <param name="arguments">Its arguments, its own name first, ended by a null pointer.</param>
+        public int Become(string program, IntPtr arguments)
+        {
+            var attributes = IntPtr.Zero;
+
+            if (_make(ref attributes) is var unmade and not 0)
+            {
+                return unmade;
+            }
+
+            try
+            {
+                var heeded = Heeded();
+
+                if (_setDefaults(ref attributes, ref heeded) is var unnamed and not 0)
+                {
+                    return unnamed;
+                }
+
+                if (_setFlags(ref attributes, InPlace | DefaultSignals) is var unset and not 0)
+                {
+                    return unset;
+                }
+
+                return _spawn(IntPtr.Zero, program, IntPtr.Zero, ref attributes, arguments, Marshal.ReadIntPtr(_environment()));
+            }
+            finally
+            {
+                _ = _destroy(ref attributes);
+            }
+        }
+
+        /// <summary>The signals this process does not ignore, a bit each from the first.</summary>
+        private uint Heeded()
+        {
+            var heeded = 0u;
+
+            for (var signal = 1; signal <= LastSignal; signal++)
+            {
+                if (_action(signal, IntPtr.Zero, out var action) == 0 && action.Handler != Ignored)
+                {
+                    heeded |= 1u << (signal - 1);
+                }
+            }
+
+            return heeded;
+        }
+
+        private static T Bound<T>(string name, IntPtr library)
+            where T : Delegate
+            => Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(library, name));
+
+        /// <summary>macOS' <c>struct sigaction</c>.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private readonly struct SignalAction
+        {
+            public readonly nint Handler;
+            public readonly uint Mask;
+            public readonly int Flags;
         }
     }
 

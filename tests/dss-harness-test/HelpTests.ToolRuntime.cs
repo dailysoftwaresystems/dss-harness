@@ -41,8 +41,8 @@ public sealed partial class HelpTests
             "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); git_history (read); harness_read (read); create_file (write, alone "
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
-                + "alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn); "
-                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); search_issues (read); list_slices (read); file_issue (write); amend_issue (write); close_issue (write); the run's graph and search_issues wherever the run gives them,",
+                + "alone in its turn); web_fetch (web); web_download (web); web_search (web); graph (read); measure (run, alone in its turn); "
+                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); run_program (run, alone in its turn); run_programs (run, alone in its turn); search_issues (read); list_slices (read); note_slice (write); file_issue (write); amend_issue (write); close_issue (write); the run's graph and search_issues wherever the run gives them,",
             prose,
             StringComparison.Ordinal);
 
@@ -65,7 +65,18 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains("its links followed as the system follows them, through a directory this process may pass and not list too (one whose links cannot be followed, whose way it cannot hold, or whose text on the way the system takes as no path, refused as undecided, and under an isolation so is one through a place that moved while it was judged, or by a name the system gives that leads elsewhere, and every path on a volume that cannot tell a file from every other - FAT, or a share that passes no file's number - so an isolated agent's reads on such a volume are refused, naming why) and held to the agent's roots", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "No tool runs a command: the leg tools - measure, list_tests, build_leg and run_runner, under run, given where the repository declares legs "
+            "web_download fetches a file of any type and size by the same fetch - each address decided and recorded the same way before "
+                + "it is asked - and keeps it in the main checkout's .downloads/<run>-<start>/ - its own for ever, by when its record says it began - a root every agent of the run reads and none writes, "
+                + "named by half its content's sha256 and the name its server gave it, else its address's last part, of which only letters, "
+                + "digits, '.', '_' and '-' are kept: its bytes, as they were sent, go to disk as they come, hashed on the way, and the file "
+                + "is put in place whole or not at all, with no right to be run where a system keeps one; the same bytes again are the file kept already. It "
+                + "answers with the path to give the other tools as it is, the type, the size and the sha256, never the bytes; it is "
+                + "refused, nothing asked, where git does not ignore .downloads, naming init, and a disk with no room for the file ends "
+                + "the step (16), naming the directory.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "No tool runs a command line. The leg tools - measure, list_tests, build_leg and run_runner, under run, given where the repository declares legs "
                 + "('help workflows') - build, test and run only what config.json declares, through the harness's own services as a leg step "
                 + "does, each bounded as a leg step is - its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; "
                 + "agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying "
@@ -221,7 +232,7 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "No tool runs a command: the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner`, under `run`, given where the repository declares "
+            "No tool runs a command line. The leg tools - `measure`, `list_tests`, `build_leg` and `run_runner`, under `run`, given where the repository declares "
                 + "legs - build, test and run only what `config.json` declares, through the harness's own services as a leg step does, each bounded "
                 + "as a leg step is - its legs' own bounds, the step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` "
                 + "and `maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to delete. A call of a tool an "

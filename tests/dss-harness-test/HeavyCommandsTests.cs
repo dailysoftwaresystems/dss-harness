@@ -4107,6 +4107,18 @@ public sealed class HeavyCommandsTests : IDisposable
         Assert.Equal(new CommandsRun(heavy, null), HeavyCommands.Read(["npm", "run", "ci"], Place(_temp.Path)));
     }
 
+    /// <summary>A project's package.json that writes a script's name twice reads as npm reads it, the last standing: red where it is one that does not read.</summary>
+    [Fact]
+    public void AProjectFileThatWritesAScriptTwice_ReadsAsItsLast()
+    {
+        _temp.WriteFile("package.json", """{ "scripts": { "test": "echo", "test": "jest" } }""");
+
+        var read = Core.Testing.Shards.ProjectScripts.Read(_harness.FileSystem, Path.Combine(_temp.Path, "package.json"));
+
+        Assert.Null(read.Unread);
+        Assert.Equal([KeyValuePair.Create("test", "jest")], read.Scripts);
+    }
+
     /// <summary>
     /// A project's package.json that is there but does not read - its text does not parse, its read fails - tells nothing of
     /// the scripts a command of its package manager runs: heavy by the manager's name, never read as a project with none,

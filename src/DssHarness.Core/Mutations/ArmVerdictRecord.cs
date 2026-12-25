@@ -761,7 +761,7 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
 
         try
         {
-            document = node.Deserialize<Document>(DocumentReading) ?? throw new JsonException("it holds null");
+            document = node.ReadAs<Document>(DocumentReading) ?? throw new JsonException("it holds null");
         }
         catch (JsonException)
         {

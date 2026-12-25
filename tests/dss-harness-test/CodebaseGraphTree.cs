@@ -98,6 +98,9 @@ internal sealed class CodebaseGraphTree : IDisposable
     /// <summary>What a repository's tree's project says (<see cref="RepositoryAsync"/>): an SDK project with xUnit's, whose tests its C# files hold.</summary>
     public static MsbuildProject RepositoryBuild => new() { Packages = ["xunit.v3"] };
 
+    /// <summary>What the project of a repository's tree of the files <paramref name="paths"/> says: <see cref="RepositoryBuild"/>, of the SDK that compiles Razor's files too where one of them is.</summary>
+    public static MsbuildProject RepositoryBuildOf(IEnumerable<string> paths) => RepositoryBuild with { Razor = paths.Any(RazorDouble.Is) };
+
     /// <summary>
     /// The tree of <paramref name="files"/> as a repository holds them, committed and synced over this build's implementations:
     /// where one of them is C#, with the project that compiles its C# files at its root (<see cref="RepositoryProject"/>, an SDK
@@ -111,7 +114,7 @@ internal sealed class CodebaseGraphTree : IDisposable
 
         if (files.Any(file => file.Path.EndsWith(".cs", StringComparison.Ordinal)))
         {
-            tree.Project(RepositoryProject, RepositoryBuild);
+            tree.Project(RepositoryProject, RepositoryBuildOf(files.Select(file => file.Path)));
         }
 
         foreach (var (path, text) in files)
@@ -337,7 +340,7 @@ internal sealed class CodebaseGraphTree : IDisposable
     /// </summary>
     public async Task<CodebaseGraphRead?> ReadOnlyAsync(string? agent = null)
     {
-        var read = await _service.ReadOnlyAsync(Run, agent, _token);
+        var read = await _service.ReadOnlyAsync(Run, agent, AgentsWork, _token);
 
         if (read is not null)
         {
@@ -416,12 +419,18 @@ internal sealed class CodebaseGraphTree : IDisposable
 
     /// <summary>The sync of <paramref name="agent"/>'s view of <paramref name="worktree"/> - the base's where it names none - as the tests ask the service.</summary>
     public CodebaseGraphSync Request(string? agent = null, string? worktree = null, bool rebuild = false)
-        => new(Layout, Run, _shape, WorktreesRoot, rebuild, "graph#1") { Worktree = agent is null ? null : new CodebaseGraphWorktree(agent, worktree!) };
+        => new(Layout, Run, _shape, WorktreesRoot, rebuild, "graph#1") { Worktree = agent is null ? null : new CodebaseGraphWorktree(agent, worktree!), AgentsWork = AgentsWork };
+
+    /// <summary>What says the tree may hold agents' work, as each request says it; null, a person's own.</summary>
+    public GraphAgentsWork? AgentsWork { get; set; }
+
+    /// <summary>What decides the isolation of the toolchain of a tree whose request says it holds agents' work; none is held unless a test's answer says one.</summary>
+    public TestIsolation Isolation { get; set; } = new();
 
     private CodebaseGraphService Made()
         => _files is { } files
-            ? new(_git, files, new OrchestrationStore(files, Output), _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(files, new OrchestrationStore(files, Output)))
-            : new(_git, Harness.FileSystem, Store, _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(Harness.FileSystem, Store));
+            ? new(_git, files, new OrchestrationStore(files, Output), _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(files, new OrchestrationStore(files, Output)), new GraphToolchains(Isolation, files, WindowsDouble.Disks(), Harness.Platform, Output, Store, _git))
+            : new(_git, Harness.FileSystem, Store, _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(Harness.FileSystem, Store), new GraphToolchains(Isolation, Harness.FileSystem, WindowsDouble.Disks(), Harness.Platform, Output, Store, _git));
 
     /// <summary>
     /// The resolvers the service is given: those the test chose, or this build's of the languages the implementations it chose
@@ -429,17 +438,35 @@ internal sealed class CodebaseGraphTree : IDisposable
     /// </summary>
     private CodeGraphResolvers Resolvers(IFileSystem files, OrchestrationStore store)
     {
-        var machine = new Machine((CSharpProjects.Dotnet, Msbuild), (ToyToolchain.Program, ToyToolchain));
+        var machine = new Machine(_dart, (CSharpProjects.Dotnet, Msbuild), (ToyToolchain.Program, ToyToolchain));
         return _resolvers is { } chosen
             ? new CodeGraphResolvers(chosen, machine)
             : new CodeGraphResolvers([.. CodeGraphResolvers.OfThisBuild(machine, files, store, TestHost.System).All.Where(resolver => _registry.Find(resolver.Language) is not null)], machine);
     }
 
     /// <summary>
-    /// The machine the tree's resolvers run on: each program one of <paramref name="toolchains"/> answers sent to it, and any
-    /// other not found, as a machine without it says - never one of the real machine's.
+    /// The tree with this machine's own Dart SDK, whose analyzer binds its Dart files, and its package <paramref name="name"/> resolved as pub
+    /// resolves one - <c>package:test</c> a few lines beside the tree. Skips the row where the machine has none (<see cref="DartTree.Need"/>).
     /// </summary>
-    private sealed class Machine(params (string Program, IProcessRunner Runner)[] toolchains) : IProcessRunner
+    /// <param name="name">The package's name.</param>
+    public CodebaseGraphTree WithDart(string name)
+    {
+        DartTree.Need(Harness.ProcessRunner);
+        _dart = Harness.ProcessRunner;
+        Write("pubspec.yaml", $"name: {name}\nenvironment: {{sdk: ^3.5.0}}\n");
+        DartTree.WriteConfig(Tree, (name, Tree), ("test", DartTree.WriteTestPackage(_worktrees.Path)));
+        Exclude(".dart_tool/");
+        return Restarted();
+    }
+
+    private IProcessRunner? _dart;
+
+    /// <summary>
+    /// The machine the tree's resolvers run on: each program one of <paramref name="toolchains"/> answers sent to it, and any
+    /// other not found, as a machine without it says - never one of the real machine's, but its Dart SDK through
+    /// <paramref name="dart"/>, where the tree is one of Dart's that is bound (<see cref="WithDart"/>).
+    /// </summary>
+    private sealed class Machine(IProcessRunner? dart, params (string Program, IProcessRunner Runner)[] toolchains) : IProcessRunner
     {
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -455,7 +482,8 @@ internal sealed class CodebaseGraphTree : IDisposable
         /// <summary>What a run sees on this machine: the tree's build tool's (<see cref="MsbuildDouble.Sees"/>), never the process's the rows run in, which another of them may change.</summary>
         public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment) => Of(CSharpProjects.Dotnet)!.Sees(environment);
 
-        private IProcessRunner? Of(string program) => toolchains.FirstOrDefault(toolchain => toolchain.Program == program).Runner;
+        private IProcessRunner? Of(string program)
+            => toolchains.FirstOrDefault(toolchain => toolchain.Program == program).Runner ?? (Path.GetFileNameWithoutExtension(program) is "dart" or "flutter" ? dart : null);
     }
 }
 
@@ -545,7 +573,8 @@ internal sealed class ToyToolchain : IProcessRunner
 /// <param name="unbound">The files no build of the toy language binds, each with why.</param>
 /// <param name="installs">Whether it installs its projects before it binds their files.</param>
 /// <param name="keeps">Whether it hands back the very extract the graph holds bound under its tag.</param>
-internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDictionary<string, string>? unbound = null, bool installs = false, bool keeps = false) : ICodeGraphResolver
+/// <param name="also">Another language's files it binds with the toy's (<see cref="ToyExtractor"/> of that name), a call bound to what either declares; null for none.</param>
+internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDictionary<string, string>? unbound = null, bool installs = false, bool keeps = false, string? also = null) : ICodeGraphResolver
 {
     /// <summary>What begins the tag of every file it binds, the key of what its binding read after it.</summary>
     public const string Tag = "bound:toy:";
@@ -564,6 +593,11 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
 
     public string Language => "toy";
 
+    public IReadOnlyList<string> Languages { get; } = also is null ? ["toy"] : ["toy", also];
+
+    /// <summary>The node each of its languages would name a declaration of <paramref name="name"/> by.</summary>
+    private IEnumerable<string> Named(string name) => Languages.Select(language => $"{language}:{name}");
+
     public IResolverPreparationEntry? Preparation => installs ? ToyInstall.Entry : null;
 
     /// <summary>
@@ -581,7 +615,7 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
 
         var projects = Projects(tree);
         var loose = DssHarness.Core.Work.Each(tree.Entries)
-            .Where(entry => entry.Value.Language == Language && entry.Value.Extract is not null && entry.Value.Settings?.StartsWith(Tag, StringComparison.Ordinal) != true)
+            .Where(entry => Languages.Contains(entry.Value.Language) && entry.Value.Extract is not null && entry.Value.Settings?.StartsWith(Tag, StringComparison.Ordinal) != true)
             .Select(entry => ProjectOf(projects, entry.Key))
             .OfType<string>()
             .ToHashSet(StringComparer.Ordinal);
@@ -597,6 +631,42 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
         {
             return Task.FromResult(Bound(request));
         }
+    }
+
+    /// <summary>Each file of the version, and each other whose names lead elsewhere among the side's files than its last bind left them, bound by what those declare.</summary>
+    public Task<IReadOnlyDictionary<string, FileExtract>> BindVersionAsync(CodeGraphVersion version, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(version);
+
+        var files = DssHarness.Core.Work.Each(version.Side.Entries)
+            .Where(entry => Languages.Contains(entry.Value.Language))
+            .Select(entry => (Path: entry.Key, Extract: version.Held(entry.Key)))
+            .Where(file => file.Extract is not null)
+            .ToList();
+        var declared = files.SelectMany(file => file.Extract!.Nodes).Select(node => node.Id.Whole()).ToHashSet(StringComparer.Ordinal);
+        var bound = new Dictionary<string, FileExtract>(StringComparer.Ordinal);
+
+        foreach (var (path, extract) in files)
+        {
+            var was = version.Was?.Invoke(path);
+            var why = unbound?.GetValueOrDefault(path) ?? was?.Dynamic.FirstOrDefault(mark => mark.Kind == CodeGraphResolverMarks.Unbound)?.Why;
+            var edges = extract!.Nodes.SelectMany(node => _said[node.Id.Whole()]).ToList();
+            var its = why is not null ? extract.UnboundBy(why) : extract with
+            {
+                Bound = true,
+                References = [.. extract.References.Select(reference => reference with { Targets = [.. Named(reference.Name).Where(declared.Contains)] })],
+                Edges = edges.Count > 0 ? edges : null,
+            };
+
+            if (version.Texts.ContainsKey(path) || !Targets(its).SequenceEqual(Targets(extract), StringComparer.Ordinal))
+            {
+                bound[path] = its;
+            }
+        }
+
+        return Task.FromResult<IReadOnlyDictionary<string, FileExtract>>(bound);
+
+        static IEnumerable<string> Targets(FileExtract of) => of.References.Select(reference => string.Join('|', reference.Targets ?? []));
     }
 
     /// <summary>What it binds of <paramref name="request"/>: each file it asks of (<see cref="Asked"/>), keyed and bound.</summary>
@@ -624,7 +694,7 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
             // declares it, and each edge said of its nodes.
             var tag = why is not null
                 ? installs ? Unbound + Digest(why) : Tag + Digest("unbound\n" + why)
-                : Tag + Digest(string.Join('\n', extract.References.Select(reference => $"{reference.Name}\0{held.Declares($"toy:{reference.Name}")}")
+                : Tag + Digest(string.Join('\n', extract.References.Select(reference => $"{reference.Name}\0{string.Join(',', Named(reference.Name).Select(held.Declares))}")
                     .Concat(edges.Select(edge => $"{edge.From}\0{edge.To}\0{edge.Kind}\0{edge.Line}"))));
 
             // Told a change, a file it does not name, bound under the key it would be given now, keeps the binding the graph holds.
@@ -649,7 +719,7 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
                 extract with
                 {
                     Bound = true,
-                    References = [.. extract.References.Select(reference => reference with { Targets = held.Declares($"toy:{reference.Name}") ? [$"toy:{reference.Name}"] : [] })],
+                    References = [.. extract.References.Select(reference => reference with { Targets = [.. Named(reference.Name).Where(held.Declares)] })],
                     Edges = edges.Count > 0 ? edges : null,
 
                     // What the graph holds of a file is what it last bound: a mark a binding before gave is no mark of this one.
@@ -671,13 +741,13 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
     {
         if (installs || request.Changed is not { } changed || !_held.TryGetValue(request.Place, out var held))
         {
-            var whole = _held[request.Place] = new ToyHeld();
+            var whole = _held[request.Place] = new ToyHeld(Named);
 
             foreach (var (path, entry) in request.Entries)
             {
                 DssHarness.Core.Work.Step();
 
-                if (string.Equals(entry.Language, Language, StringComparison.Ordinal) && request.Held(path) is { } extract)
+                if (Languages.Contains(entry.Language) && request.Held(path) is { } extract)
                 {
                     whole.Put(path, extract);
                 }
@@ -696,7 +766,7 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
             DssHarness.Core.Work.Step();
             held.Remove(path, before);
 
-            if (request.Entries.TryGetValue(path, out var entry) && string.Equals(entry.Language, Language, StringComparison.Ordinal) && request.Held(path) is { } extract)
+            if (request.Entries.TryGetValue(path, out var entry) && Languages.Contains(entry.Language) && request.Held(path) is { } extract)
             {
                 held.Put(path, extract, before);
                 asked.Add(path);
@@ -726,7 +796,7 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
     /// What it holds of a place's toy files as its last bind left them: each file's extract, how many files declare each node,
     /// and the files naming each node - put right by each path a change names, so it asks of what the change reaches alone.
     /// </summary>
-    private sealed class ToyHeld
+    private sealed class ToyHeld(Func<string, IEnumerable<string>> named)
     {
         private readonly Dictionary<string, FileExtract> _extracts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _declared = new(StringComparer.Ordinal);
@@ -760,8 +830,11 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
             foreach (var reference in extract.References)
             {
                 DssHarness.Core.Work.Step();
-                var id = $"toy:{reference.Name}";
-                (_naming.TryGetValue(id, out var files) ? files : _naming[id] = new HashSet<string>(StringComparer.Ordinal)).Add(path);
+
+                foreach (var id in named(reference.Name))
+                {
+                    (_naming.TryGetValue(id, out var files) ? files : _naming[id] = new HashSet<string>(StringComparer.Ordinal)).Add(path);
+                }
             }
         }
 
@@ -792,9 +865,12 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
             {
                 DssHarness.Core.Work.Step();
 
-                if (_naming.TryGetValue($"toy:{reference.Name}", out var files) && files.Remove(path) && files.Count == 0)
+                foreach (var id in named(reference.Name))
                 {
-                    _naming.Remove($"toy:{reference.Name}");
+                    if (_naming.TryGetValue(id, out var files) && files.Remove(path) && files.Count == 0)
+                    {
+                        _naming.Remove(id);
+                    }
                 }
             }
         }
@@ -852,7 +928,8 @@ internal sealed class ToyResolver(IReadOnlyList<ExtractEdge> said, IReadOnlyDict
 /// one that says <c>hold</c> waits for <see cref="Gate"/> where it is set. A member's lines, and its type's, run to the last
 /// line under it.
 /// </summary>
-internal sealed class ToyExtractor : ICodeGraphExtractor
+/// <param name="language">The language's name, which its files' extension and its nodes' ids are of: another than the toy's is a second language written as it is.</param>
+internal sealed class ToyExtractor(string language = "toy") : ICodeGraphExtractor
 {
     /// <summary>The kind of the mark a <c>find</c> line makes.</summary>
     public const string Finding = "reflection";
@@ -868,11 +945,11 @@ internal sealed class ToyExtractor : ICodeGraphExtractor
     /// <summary>How many files it has read.</summary>
     public int Reads => _reads;
 
-    public string Language => "toy";
+    public string Language => language;
 
     public int Version { get; set; } = 1;
 
-    public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".toy");
+    public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions($".{language}");
 
     public bool Outlines => false;
 
@@ -909,12 +986,12 @@ internal sealed class ToyExtractor : ICodeGraphExtractor
             if (lines[at].StartsWith("class ", StringComparison.Ordinal))
             {
                 var name = lines[at]["class ".Length..];
-                nodes.Add(new ExtractNode($"toy:{name}", CodeNodeKinds.Type, name, name, line, line, lines[at]));
+                nodes.Add(new ExtractNode($"{language}:{name}", CodeNodeKinds.Type, name, name, line, line, lines[at]));
                 (type, member) = (nodes.Count - 1, -1);
             }
             else if (lines[at] == "wrong")
             {
-                nodes.Add(new ExtractNode("toy:Wrong", CodeNodeKinds.Type, "Wrong", "Wrong", line, line + 8, "wrong"));
+                nodes.Add(new ExtractNode($"{language}:Wrong", CodeNodeKinds.Type, "Wrong", "Wrong", line, line + 8, "wrong"));
             }
             else if ((lines[at].StartsWith("def ", StringComparison.Ordinal) || lines[at].StartsWith("test ", StringComparison.Ordinal)) && type >= 0)
             {

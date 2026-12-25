@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Waiting;
@@ -86,7 +87,25 @@ public readonly record struct WaitMoved(long At, string? Progress);
 /// <see langword="null"/> where the record has none.
 /// </param>
 /// <param name="Name">The holder as a line names it: <c>pid 4242 (dssharness run)</c>.</param>
-public sealed record WaitHolder(int ProcessId, string? Stamp, string Name);
+public sealed record WaitHolder(int ProcessId, string? Stamp, string Name)
+{
+    /// <summary>
+    /// Whether the look that found the holder is all that tells of it, so nothing is asked whether it lives: it holds for as
+    /// long as each look finds it. False for a process, which may end holding what it held.
+    /// </summary>
+    public bool AsLooked { get; private init; }
+
+    /// <summary>
+    /// The program that holds a file a look had to read (<see cref="FileHeld"/>), whose process Windows does not say: told
+    /// from any other holder by the file.
+    /// </summary>
+    /// <param name="held">The file.</param>
+    public static WaitHolder OfAFile(FileHeld held)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        return new(0, held.Path, held.Holder) { AsLooked = true };
+    }
+}
 
 /// <summary>How a wait ended, what it gave, and how long it lasted.</summary>
 /// <typeparam name="T">What the wait gives.</typeparam>

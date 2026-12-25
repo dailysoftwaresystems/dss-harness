@@ -216,7 +216,7 @@ public sealed class CodebaseAffectedDoubtTests
     }
 
     /// <summary>
-    /// A file its resolver binds to nothing - its project's restore failed - is named once, in its resolver's words, whatever
+    /// A file its resolver binds to nothing where its project binds others is named once, in its resolver's words, whatever
     /// changes, and chooses no test: neither one of its own, nor one that a name it writes would reach.
     /// </summary>
     [Fact]
@@ -253,6 +253,236 @@ public sealed class CodebaseAffectedDoubtTests
             Assert.Empty(changed.Unbounded);
             Assert.Equal(changes, changed.Untested);
         }
+    }
+
+    private const string Sdkless = "the SDK is not installed here: install it";
+
+    /// <summary>The tests <paramref name="affected"/> reaches, by the type and the name of each.</summary>
+    private static IEnumerable<string> Tests(CodebaseAffected affected) => affected.Tests.Select(test => test.Qualified).Order(StringComparer.Ordinal);
+
+    /// <summary>
+    /// A library bound to nothing whole, whose tests are in another project, bound: a change of it runs every test of what is built
+    /// on it, at any remove, and is said once with the projects taken whole; a project that is not built on it runs nothing for it,
+    /// and says its own doubt as ever. A change that does not come to it runs none of them and says nothing of it. Red where a lacking project's
+    /// change runs its own tests alone.
+    /// </summary>
+    [Fact]
+    public void AChangeOfALibraryBoundToNothing_RunsEveryTestOfWhatIsBuiltOnIt_AndNoOthers()
+    {
+        const string Other = "tests/Other/OtherTests.cs";
+        const string Mid = "src/Mid/Mid.cs";
+        var lack = new ExtractLack("csharp", Sdkless) { Project = "src/Shop/Shop.csproj" };
+        var tree = AffectedTree.Of(
+            [
+                .. Projects.Where(file => file.Path != "tests/Shop/Shop.Tests.csproj"),
+                ("src/Mid/Mid.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../Shop/Shop.csproj\" /></ItemGroup></Project>\n"),
+                (Mid, "public class Mid { }\n"),
+                ("tests/Shop/Shop.Tests.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../../src/Mid/Mid.csproj\" /></ItemGroup></Project>\n"),
+                (Cart, "public class Cart { public void Add() { } }\n"),
+            ])
+            .Lacking(Cart, lack)
+            .Unbound(Other, "no project's build compiles it");
+        var unbound = $"unbound {Other}: it is bound by no build - no project's build compiles it - so what it names that is not bound chooses no test";
+
+        var affected = tree.Affected(Cart, "csharp:Cart.Add()");
+
+        Assert.Equal(["ShopTests.Shops"], Tests(affected));
+        Assert.Equal(
+            [
+                $"lacking src/Mid/Mid.csproj: csharp in 'src/Shop/Shop.csproj' is bound to nothing here, so nothing says which tests the changes reach through it, and every test of 'src/Mid/Mid.csproj', 'src/Shop/Shop.csproj' and 'tests/Shop/Shop.Tests.csproj' runs: {Sdkless}",
+                unbound,
+            ],
+            Doubts(affected));
+        Assert.Empty(affected.Untested);
+        var reached = Assert.Single(affected.Lacking);
+        Assert.Equal((lack, Mid + "," + Cart + ",tests/Shop/ShopTests.cs", "Cart,Mid,ShopTests"), (reached.Lack, string.Join(',', reached.Files.Where(file => file.EndsWith(".cs", StringComparison.Ordinal))), string.Join(',', reached.Types.Select(type => string.Join('+', type.Types)).Order(StringComparer.Ordinal))));
+        Assert.Contains("is bound to nothing here", string.Join("; ", affected.PathOf(affected.Tests[0]).Select(step => step.Said)), StringComparison.Ordinal);
+
+        // What is built on it is bound, and nothing of the library changed.
+        var beside = tree.Affected(Mid);
+        Assert.Empty(beside.Lacking);
+        Assert.Equal([unbound], Doubts(beside));
+        Assert.Empty(CodebaseAffected.Of(tree.Queries, [], []).Lacking);
+    }
+
+    /// <summary>
+    /// A test project bound to nothing whole is taken whole where a project it is built on changed, a document of it not among
+    /// what may be; and a library bound to nothing that no project is built on, and that has no test, is said, its change to reach no test.
+    /// </summary>
+    [Fact]
+    public void AProjectBoundToNothing_IsTakenWhole_WhereWhatItIsBuiltOnChanged_AndOneWithNoTestIsSaid()
+    {
+        const string Suite = "tests/Shop/ShopTests.cs";
+        (string, string)[] files = [.. Projects, (Cart, "public class Cart { public void Add() { } }\n"), ("src/Shop/README.md", "# Shop\n"), ("src/Lone/Lone.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>\n"), ("src/Lone/Lone.cs", "public class Lone { }\n")];
+        var tree = AffectedTree.Of(files)
+            .Lacking(Suite, new ExtractLack("csharp", Sdkless) { Project = "tests/Shop/Shop.Tests.csproj" })
+            .Lacking("src/Lone/Lone.cs", new ExtractLack("csharp", Sdkless) { Project = "src/Lone/Lone.csproj" });
+
+        var built = tree.Affected(Cart);
+        Assert.Equal(["ShopTests.Shops"], Tests(built));
+        Assert.Equal(["tests/Shop/Shop.Tests.csproj"], Assert.Single(built.Lacking).Projects);
+        Assert.Empty(built.Untested);
+
+        Assert.Empty(tree.Affected("src/Shop/README.md").Lacking);
+        Assert.Empty(Tests(tree.Affected("tests/Other/OtherTests.cs")).Except(["OtherTests.Other"]));
+
+        var lone = tree.Affected("src/Lone/Lone.cs");
+        Assert.Empty(lone.Tests);
+        Assert.Equal(["src/Lone/Lone.csproj"], Assert.Single(lone.Lacking).Projects);
+        Assert.Equal(["src/Lone/Lone.cs"], lone.Untested.Select(change => change.Path));
+    }
+
+    /// <summary>
+    /// A project whose reference a file it imports holds, or is by a value the build computes, may be built on a library bound to
+    /// nothing: a change of the library takes it whole, saying so of it - each project that imports such a file, and none beside. One whose build tool told what it
+    /// references is built on that alone, whatever its files do not tell. Red where the references the project files write are all that is followed.
+    /// </summary>
+    [Fact]
+    public void AProjectWhoseFilesDoNotTellWhatItIsBuiltOn_IsTakenWholeWithALibraryBoundToNothing_UnlessItsBuildToolTold()
+    {
+        const string Props = "<Project><ItemGroup><ProjectReference Include=\"$(MSBuildThisFileDirectory)../src/Shop/Shop.csproj\" /></ItemGroup></Project>\n";
+        const string Computed = "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"$(ShopProject)\" /></ItemGroup></Project>\n";
+        const string Alone = "alone/Alone.Tests.csproj", Test = "tests/Shop/Shop.Tests.csproj", Other = "tests/Other/Other.Tests.csproj", By = "by/By.Tests.csproj";
+        var tree = AffectedTree.Of(
+            [
+                .. Projects.Where(file => file.Path != Test),
+                (Test, Sdk), ("tests/Directory.Build.props", Props),
+                (By, Computed), ("by/ByTests.cs", "public class ByTests { [Fact] public void By() { } }\n"),
+                (Alone, Sdk), ("alone/AloneTests.cs", "public class AloneTests { [Fact] public void Alone() { } }\n"),
+                (Cart, "public class Cart { public void Add() { } }\n"),
+            ])
+            .Lacking(Cart, new ExtractLack("csharp", Sdkless) { Project = "src/Shop/Shop.csproj" });
+
+        var affected = tree.Affected(Cart, "csharp:Cart.Add()");
+
+        Assert.Equal(["ByTests.By", "OtherTests.Other", "ShopTests.Shops"], Tests(affected));
+        var reached = Assert.Single(affected.Lacking);
+        Assert.Equal([By, "src/Shop/Shop.csproj", Other, Test], reached.Projects);
+        Assert.Equal([By, Other, Test], reached.Unseen);
+        Assert.Contains($"runs - '{By}', '{Other}' and '{Test}' as what they are built on is not all told by their project files: {Sdkless}", Assert.Single(affected.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.Lacking).Why, StringComparison.Ordinal);
+
+        var told = tree
+            .Building(Test, new ExtractBuilt("csharp", [], []) { References = ["src/Shop/Shop.csproj"] })
+            .Building(Other, new ExtractBuilt("csharp", [], []) { References = [] })
+            .Building(By, new ExtractBuilt("csharp", [], []) { References = [] })
+            .Affected(Cart, "csharp:Cart.Add()");
+
+        Assert.Equal(["ShopTests.Shops"], Tests(told));
+        Assert.Empty(Assert.Single(told.Lacking).Unseen);
+
+        // Nothing of the library changed: what may be built on it is as any project.
+        Assert.Empty(tree.Affected("alone/AloneTests.cs").Lacking);
+    }
+
+    /// <summary>
+    /// A Python project is built on another whose name it writes among its dependencies, in any spelling Python takes for it, and on one a
+    /// module of which its code imports, though it writes no dependency; one that does neither is not. So a change of the
+    /// other, bound to nothing, takes those whole. Red where a Python project's dependents are none.
+    /// </summary>
+    [Fact]
+    public void APythonProjectBoundToNothing_TakesWholeEachThatDependsOnItByName_AndEachThatImportsIt_AndNoOther()
+    {
+        const string Library = "lib/shoplib/cart.py";
+        var tree = AffectedTree.Of(
+            ("lib/pyproject.toml", "[project]\nname = \"Shop_Lib\"\n"),
+            ("lib/shoplib/__init__.py", ""),
+            (Library, "def total():\n    return 1\n"),
+            ("app/pyproject.toml", "[project]\nname = \"app\"\ndependencies = [\"shop.lib>=1.0; python_version > '3.8'\"]\n"),
+            ("app/tests/test_app.py", "def test_app():\n    assert True\n"),
+            ("cli/pyproject.toml", "[project]\nname = \"cli\"\n"),
+            ("cli/tests/test_cli.py", "from shoplib import cart\n\ndef test_cli():\n    assert cart\n"),
+            ("cli/tests/test_help.py", "def test_help():\n    assert True\n"),
+            ("other/pyproject.toml", "[project]\nname = \"other\"\ndependencies = [\"shop-lib-extra\"]\n"),
+            ("other/tests/test_other.py", "def test_other():\n    assert True\n"))
+            .Lacking(Library, new ExtractLack("python", "Python is not installed here: install it") { Project = "lib/pyproject.toml" });
+
+        var affected = tree.Affected(Library);
+
+        Assert.Equal(["app/tests/test_app.py", "cli/tests/test_cli.py", "cli/tests/test_help.py"], affected.Tests.Select(test => test.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(["app/pyproject.toml", "cli/pyproject.toml", "lib/pyproject.toml"], Assert.Single(affected.Lacking).Projects);
+        Assert.Empty(tree.Affected("other/tests/test_other.py").Lacking);
+    }
+
+    /// <summary>
+    /// A Python project is built on each its requirements.txt installs from a directory of the tree, whatever that one is called, and a change of
+    /// the other, bound to nothing, takes it whole, and what is built on it; one whose requirements name the other by its name alone, or a directory of no project, is not. Never a link:
+    /// bound, the other takes nothing. Red where a requirements.txt says nothing of what a project is built on.
+    /// </summary>
+    [Fact]
+    public void APythonProjectBoundToNothing_TakesWholeEachWhoseRequirementsInstallItFromItsDirectory_AndNoOther()
+    {
+        const string Library = "libs/shop/shoplib/cart.py";
+        (string, string)[] files =
+        [
+            ("libs/shop/pyproject.toml", "[project]\nname = \"shop-lib\"\n"),
+            ("libs/shop/shoplib/__init__.py", ""),
+            (Library, "def total():\n    return 1\n"),
+            ("app/pyproject.toml", "[project]\nname = \"app\"\n"),
+            ("app/requirements.txt", "requests\n-e ../libs/shop[dev]\n"),
+            ("app/tests/test_app.py", "def test_app():\n    assert True\n"),
+            ("cli/setup.cfg", "[metadata]\nname = cli\n"),
+            ("cli/requirements.txt", "app @ file:../app\n"),
+            ("cli/tests/test_cli.py", "def test_cli():\n    assert True\n"),
+            ("other/pyproject.toml", "[project]\nname = \"other\"\n"),
+            ("other/requirements.txt", "shop-lib\n../libs\n"),
+            ("other/tests/test_other.py", "def test_other():\n    assert True\n"),
+        ];
+        var tree = AffectedTree.Of(files).Lacking(Library, new ExtractLack("python", "Python is not installed here: install it") { Project = "libs/shop/pyproject.toml" });
+
+        var affected = tree.Affected(Library);
+
+        Assert.Equal(["app/tests/test_app.py", "cli/tests/test_cli.py"], affected.Tests.Select(test => test.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(["app/pyproject.toml", "cli/setup.cfg", "libs/shop/pyproject.toml"], Assert.Single(affected.Lacking).Projects);
+        Assert.Empty(AffectedTree.Of(files).Affected(Library).Tests);
+    }
+
+    /// <summary>
+    /// Of two TypeScript projects under one npm package, one bound to nothing: a change of the other, bound, takes nothing whole, as
+    /// the package both are of is not bound to nothing for it; and a change of the first takes the first whole, and what is built on the package, but
+    /// not the other. Red where each project that holds a file bound to nothing is taken for one.
+    /// </summary>
+    [Fact]
+    public void AProjectOfAnotherKind_ThatHoldsAProjectBoundToNothing_IsPassedThrough_AndNotTakenWhole()
+    {
+        const string First = "shop/apps/a/a.ts", Second = "shop/apps/b/b.ts";
+        var tree = AffectedTree.Of(
+            ("shop/package.json", "{ \"name\": \"shop\" }\n"),
+            ("shop/apps/a/tsconfig.json", "{}\n"),
+            (First, "export function a() { return 1; }\n"),
+            ("shop/apps/b/tsconfig.json", "{}\n"),
+            (Second, "export function b() { return 1; }\n"),
+            ("web/package.json", "{ \"name\": \"web\", \"dependencies\": { \"shop\": \"file:../shop\" } }\n"),
+            ("web/web.ts", "export function web() { return 1; }\n"))
+            .Lacking(First, new ExtractLack("typescript", "node is not installed here: install it") { Project = "shop/apps/a/tsconfig.json" });
+
+        Assert.Empty(tree.Affected(Second).Lacking);
+        Assert.Equal(["shop/apps/a/tsconfig.json", "web/package.json"], Assert.Single(tree.Affected(First).Lacking).Projects);
+    }
+
+    /// <summary>
+    /// Where no project the graph reads holds a file bound to nothing, nothing says what is built on it: a change of it is said
+    /// once, with its language, for the legs that may run what is (<see cref="CodebaseAffected.Unstated"/>), and leaves no test of itself; a change of a project beside it says nothing.
+    /// </summary>
+    [Fact]
+    public void AChangeOfAFileInNoProject_BoundToNothing_IsSaidForTheLegsThatMayRunWhatIsBuiltOnIt()
+    {
+        var lack = new ExtractLack("python", "Python is not installed here: install it");
+        var tree = AffectedTree.Of([.. Projects, (Cart, "public class Cart { public void Add() { } }\n"), ("tools/a.py", "def a():\n    pass\n"), ("tools/b.py", "def b():\n    pass\n")])
+            .Lacking("tools/a.py", lack)
+            .Lacking("tools/b.py", lack);
+
+        var affected = tree.Affected("tools/a.py");
+
+        Assert.Equal(
+            "lacking tools/a.py: python is bound to nothing here, it changed, and no project file the graph reads says what is built on it, so every test runs of a leg that builds python, or whose project's folder holds it, and of every leg where none is such: Python is not installed here: install it",
+            Assert.Single(Doubts(affected)));
+        Assert.Empty(affected.Unbounded);
+        Assert.Empty(affected.Untested);
+        var unstated = Assert.Single(affected.Unstated);
+        Assert.Equal((lack, "tools/a.py", "python"), (unstated.Lack, Assert.Single(unstated.Files), Assert.Single(unstated.Languages)));
+        Assert.Equal(["tools/a.py"], Assert.Single(tree.Affected("tools/a.py").Unstated).Files);
+        Assert.Empty(tree.Affected(Cart).Unstated);
+        Assert.Empty(tree.Affected(Cart).Lacking);
     }
 
     /// <summary>
@@ -446,7 +676,7 @@ public sealed class CodebaseAffectedDoubtTests
     /// <summary>Every kind of doubt is listed once.</summary>
     [Fact]
     public void EveryKindOfDoubt_IsListedOnce()
-        => Assert.Equal(["unheld", "notRead", "unreadLanguage", "unreadCode", "untold", "unbound"], GraphAffectedDoubts.All);
+        => Assert.Equal(["unheld", "notRead", "unreadLanguage", "unreadCode", "untold", "unbound", "lacking"], GraphAffectedDoubts.All);
 
     /// <summary>Each doubt a line: its kind, what it is of, and why.</summary>
     internal static IReadOnlyList<string> Doubts(CodebaseAffected affected)

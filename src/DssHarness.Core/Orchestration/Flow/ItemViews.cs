@@ -44,6 +44,9 @@ public enum ItemToldKind
     /// <summary>A tool call that wrote files of the item's tree.</summary>
     Edit,
 
+    /// <summary>How far a tool call under way is: told of one with no answer yet, and no part of what a later reading goes on from.</summary>
+    Progress,
+
     /// <summary>Something that happened to the work: a retry, another model, a refusal, an answer sent back.</summary>
     Note,
 
@@ -61,7 +64,10 @@ public sealed record ItemTold(ItemToldKind Kind, string Step, string Text, DateT
     /// <summary>A call's or an edit's: the call as the stream holds it, its input and its answer whole; null for every other.</summary>
     public ToolCallFinished? Call { get; init; }
 
-    /// <summary>A call's or an edit's: the tool, as the runtime names it (<see cref="AgentStreamCalls.ToolOf"/>).</summary>
+    /// <summary>A progress': the newest state of the call; null for every other.</summary>
+    public ToolCallProgressed? Progress { get; init; }
+
+    /// <summary>A call's, an edit's or a progress': the tool, as the runtime names it (<see cref="AgentStreamCalls.ToolOf"/>).</summary>
     public string? Tool { get; init; }
 
     /// <summary>An edit's: the paths it named.</summary>

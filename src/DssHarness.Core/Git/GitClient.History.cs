@@ -34,12 +34,15 @@ public sealed partial class GitClient
     /// <summary>What the copy's record of its HEAD's moves says of one a sync made.</summary>
     private const string HeadMovedBy = "dssharness sync: moved to the commit of the tree synced";
 
-    public async Task<GitHistoryWanted> DescribeHistoryAsync(string directory, bool whole, CancellationToken cancellationToken = default)
+    public async Task<GitHistoryWanted> DescribeHistoryAsync(string directory, bool whole, CancellationToken cancellationToken = default, bool ofASubmodule = false)
         => new(
-            await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false),
+            await ResolveCommitAsync(directory, "HEAD", fetches: !ofASubmodule, cancellationToken).ConfigureAwait(false),
             whole,
             await ObjectFormatAsync(directory, cancellationToken).ConfigureAwait(false),
-            await ListShallowAsync(directory, cancellationToken).ConfigureAwait(false));
+            await ListShallowAsync(directory, cancellationToken).ConfigureAwait(false))
+        {
+            OfASubmodule = ofASubmodule,
+        };
 
     public async Task<GitHistoryPack> PackHistoryAsync(
         string directory,
@@ -107,6 +110,7 @@ public sealed partial class GitClient
                         indexFile: null,
                         revisions.ToString(),
                         cancellationToken,
+                        fetches: !wanted.OfASubmodule,
                         outputTo: pack)
                     .ConfigureAwait(false);
                 pack.Finish();
@@ -294,10 +298,13 @@ public sealed partial class GitClient
         };
     }
 
-    public async Task ReceiveHistoryAsync(string directory, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default)
+    public async Task ReceiveHistoryAsync(string directory, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default, string? within = null)
     {
         ArgumentNullException.ThrowIfNull(piece);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
+
+        // What every write is held from: the copy's root, or the git directory the caller found its '.git' to name.
+        var top = within ?? directory;
 
         var incoming = await IncomingAsync(directory, cancellationToken).ConfigureAwait(false);
         var kept = PiecesOf(incoming, pack);
@@ -305,7 +312,7 @@ public sealed partial class GitClient
         // Cleared, and each piece kept, held from the copy's root, as every write into a copy is (UnfollowedFiles): a link at
         // '.git', or on the way below it, is never followed, and a file on the way is told as what it is. Where git keeps it
         // outside the copy, its '.git' is no directory of the copy's own: told so, nothing written.
-        if (Outside(directory, kept))
+        if (Outside(top, kept))
         {
             throw SyncRefusals.Unwritten(
                 $"A piece of the history sent to '{directory}' could not be kept at '{kept}'",
@@ -317,7 +324,7 @@ public sealed partial class GitClient
             try
             {
                 // Passing over one not there; every pack an earlier sync left aside goes with it.
-                UnfollowedFiles.DeleteDirectory(_fileSystem, directory, incoming);
+                UnfollowedFiles.DeleteDirectory(_fileSystem, top, incoming);
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
@@ -331,7 +338,7 @@ public sealed partial class GitClient
         {
             // As every piece arriving in a copy is kept (ArrivingPieces): each a file of its own in the pack's directory of
             // pieces, made where it is not there, every piece looking again at what stands on its way.
-            PiecesSent(directory).Keep(offset, piece, hold: () => _fileSystem.Hold(directory, kept, make: true));
+            PiecesSent(directory).Keep(offset, piece, hold: () => _fileSystem.Hold(top, kept, make: true));
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -340,29 +347,31 @@ public sealed partial class GitClient
         }
     }
 
-    public async Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default)
+    public async Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default, string? within = null)
     {
         ArgumentNullException.ThrowIfNull(taken);
+
+        var top = within ?? directory;
 
         var kept = await IncomingAsync(directory, cancellationToken).ConfigureAwait(false);
         GitHeadMoved moved;
 
         try
         {
-            moved = await TakeAsync(directory, taken, taken.Pack is null ? null : Joined(directory, kept, taken.Pack), cancellationToken)
+            moved = await TakeAsync(directory, taken, taken.Pack is null ? null : Joined(directory, top, kept, taken.Pack), cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
         {
             // What could not be taken is sent again whole, and its first piece clears this, or says why it cannot: the
             // failure of the take is what is said here.
-            DiscardDirectory(directory, kept);
+            DiscardDirectory(top, kept);
             throw;
         }
 
         // Taken, what was kept aside has served. Left where it could not be removed, it is said: it is the size of
         // what was sent.
-        return DiscardDirectory(directory, kept) is { } why
+        return DiscardDirectory(top, kept) is { } why
             ? moved with { LeftAside = $"'{kept}', where the pack sent was kept until it was taken, could not be removed: {why}. {GitHeadMoved.ClearedNext}" }
             : moved;
     }
@@ -387,7 +396,7 @@ public sealed partial class GitClient
     /// Its pieces are no pack sent; or it could not be written, the refusal of a copy that could not be written
     /// (<see cref="SyncRefusals.Unwritten"/>).
     /// </exception>
-    private string Joined(string directory, string incoming, string pack)
+    private string Joined(string directory, string top, string incoming, string pack)
     {
         var kept = PiecesOf(incoming, pack);
         var file = kept + PackSuffix;
@@ -398,7 +407,7 @@ public sealed partial class GitClient
 
             try
             {
-                pieces = _fileSystem.Hold(directory, kept, make: false);
+                pieces = _fileSystem.Hold(top, kept, make: false);
             }
             catch (DirectoryNotFoundException ex) when (ex is not NoDirectoryOnTheWayException)
             {
@@ -410,7 +419,7 @@ public sealed partial class GitClient
             {
                 var arrived = PiecesSent(directory).Arrived(pieces);
 
-                UnfollowedFiles.Write(_fileSystem, directory, file, stream => ArrivingPieces.Join(pieces, arrived.Names, stream));
+                UnfollowedFiles.Write(_fileSystem, top, file, stream => ArrivingPieces.Join(pieces, arrived.Names, stream));
             }
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))

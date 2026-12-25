@@ -9,6 +9,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
@@ -60,6 +61,7 @@ public sealed record AffectedProofRequest : LegCommandRequest
 /// <param name="toolchains">Reads the compilers a leg's build identified.</param>
 /// <param name="graph">The one graph service every graph is read and written by.</param>
 /// <param name="fileSystem">Reads and writes the copy's sites, the arm's sides and the proof's records.</param>
+/// <param name="platform">How this machine compares paths.</param>
 /// <param name="output">Says each arm's verdict as it is reached.</param>
 public sealed class AffectedProof(
     IHarnessContextLoader contextLoader,
@@ -70,6 +72,7 @@ public sealed class AffectedProof(
     CMakeToolchainReader toolchains,
     ICodebaseGraphService graph,
     IFileSystem fileSystem,
+    IHostPlatform platform,
     IHarnessOutput output)
 {
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
@@ -126,7 +129,7 @@ public sealed class AffectedProof(
         var context = await _contextLoader.LoadAsync(request.Directory, cancellationToken).ConfigureAwait(false);
         var arms = await _listings.ReadAsync(context, request.ArmNames, CommandName, cancellationToken, sweeps: false).ConfigureAwait(false);
         var records = Path.Combine(context.Layout.RunDirectory(runId.Value), RecordsDirectoryName);
-        var proof = new Proving(this, context, arms, records, runId);
+        var proof = new Proving(this, context, arms, records, runId, request.Isolation is not null ? new GraphAgentsWork(context.Config, context.Layout) : GraphAgentsWork.OfCheckout(context, platform));
 
         _output.Info(CommandName, $"records: '{records}'");
 
@@ -393,8 +396,8 @@ public sealed class AffectedProof(
     /// <summary>Seconds as a line says them.</summary>
     private static string Seconds(double seconds) => $"{seconds.ToString("0.0", CultureInfo.InvariantCulture)} s";
 
-    /// <summary>One proof, from its context and registry to each leg's line.</summary>
-    private sealed class Proving(AffectedProof owner, HarnessContext context, SweepArms arms, string records, RunId runId)
+    /// <summary>One proof, from its context and registry to each leg's line; of a tree whose legs run isolated, or one below the worktrees root, as one that may hold agents' work.</summary>
+    private sealed class Proving(AffectedProof owner, HarnessContext context, SweepArms arms, string records, RunId runId, GraphAgentsWork? agentsWork)
     {
         /// <summary>The proof's own graph, under its records: the tree's base, and a view of each leg's copy.</summary>
         private readonly OrchestratorLayout _proofGraph = OrchestratorLayout.RecordLessGraph($"{CommandName}-{runId.Value}", records);
@@ -559,6 +562,7 @@ public sealed class AffectedProof(
                     $"{CommandName}: arm '{arm.Id}' on leg '{leg.Name}'")
                 {
                     Worktree = new CodebaseGraphWorktree($"leg-{leg.Name}", leg.HostTreeRoot),
+                    AgentsWork = agentsWork,
                 },
                 arm.Id,
                 made,

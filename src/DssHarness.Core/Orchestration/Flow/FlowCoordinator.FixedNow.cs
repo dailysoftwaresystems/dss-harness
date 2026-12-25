@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -124,7 +125,7 @@ public sealed partial class FlowCoordinator
 
             var now = IsFixedNow(triage) ? BlockerOf(triage)?.ToJson() : null;
 
-            if (!JsonNode.DeepEquals(now, triage.Output[FlowBlocker.Member]))
+            if (!JsonWalk.Same(now, triage.Output[FlowBlocker.Member]))
             {
                 triage.Output = With(triage.Output, (FlowBlocker.Member, now));
                 WriteStepRecordOf(triage);

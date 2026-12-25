@@ -100,7 +100,7 @@ public sealed record GraphEdge(GraphCard Card, string Confidence)
 /// <param name="Uses">The members it reads or writes without calling them.</param>
 /// <param name="Reads">The files it reads, each file of a folder or a pattern among them.</param>
 /// <param name="Includes">What it imports, names as a project or takes in.</param>
-/// <param name="Parts">The other parts of its declaration: a view and the type its <c>x:Class</c> names, a component and its code-behind.</param>
+/// <param name="Parts">The other parts of its declaration: a view and the type its <c>x:Class</c> names.</param>
 public sealed record GraphEdges(
     IReadOnlyList<GraphEdge> Callers,
     IReadOnlyList<GraphEdge> Callees,
@@ -320,8 +320,8 @@ public static class GraphRelations
     public const string Reads = "reads";
 
     /// <summary>
-    /// The other parts of the node's declaration - a view and the type its <c>x:Class</c> names, a component and its
-    /// code-behind - which every other relation walks as the node itself.
+    /// The other parts of the node's declaration - a view and the type its <c>x:Class</c> names -
+    /// which every other relation walks as the node itself.
     /// </summary>
     public const string Parts = "parts";
 

@@ -257,13 +257,19 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
 
         var administrativeDirectory = identity.AdministrativeDirectory!;
         var ownRepository = identity.Membership == WorktreeMembership.AgentRepository;
-        var status = await _gitClient.GetStatusAsync(path, hostCopies, cancellationToken).ConfigureAwait(false);
+
+
+        // A repository of its own is told its HEAD with its status, for its commits are counted from HEAD as it is when they
+        // are; a linked worktree's are counted from the commit read here, which is asked for as late as it can be.
+        var (status, atStatus) = ownRepository
+            ? await _gitClient.GetStatusAtHeadAsync(path, hostCopies, cancellationToken).ConfigureAwait(false)
+            : new GitStatusAtHead(await _gitClient.GetStatusAsync(path, hostCopies, cancellationToken).ConfigureAwait(false), Head: null);
         var index = await _gitClient.ListIndexAsync(path, cancellationToken).ConfigureAwait(false);
 
         List<WorktreeChange> changes = [.. status.Select(entry => WorktreeChange.At(entry.Path.Quoted))];
         changes.AddRange((await FindHiddenEditsAsync(path, index, cancellationToken).ConfigureAwait(false)).Select(WorktreeChange.At));
 
-        var head = await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false);
+        var head = ownRepository ? atStatus : await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false);
         var commits = head is null ? 0
             : ownRepository ? await CountOwnCommitsAsync(path, cancellationToken).ConfigureAwait(false)
             : await CountUnreferencedCommitsAsync(path, mainCheckoutRoot, head, administrativeDirectory, cancellationToken).ConfigureAwait(false);
@@ -314,18 +320,19 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     {
         ArgumentNullException.ThrowIfNull(identity);
 
-        var status = await _gitClient.GetStatusAsync(path, hostCopies, cancellationToken).ConfigureAwait(false);
-        List<WorktreeChange> changes = [.. status.Select(entry => WorktreeChange.At(entry.Path.Quoted))];
-
         if (identity.Membership != WorktreeMembership.AgentRepository)
         {
-            return new WorktreeFindings(changes, 0, null, [], ReadLockReason(identity.AdministrativeDirectory!), HoldsSubmodules: false);
+            var listed = await _gitClient.GetStatusAsync(path, hostCopies, cancellationToken).ConfigureAwait(false);
+
+            return new WorktreeFindings(Changes(listed), 0, null, [], ReadLockReason(identity.AdministrativeDirectory!), HoldsSubmodules: false);
         }
 
-        var head = await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false);
+        var (status, head) = await _gitClient.GetStatusAtHeadAsync(path, hostCopies, cancellationToken).ConfigureAwait(false);
         var commits = head is null ? 0 : await CountOwnCommitsAsync(path, cancellationToken).ConfigureAwait(false);
 
-        return new WorktreeFindings(changes, commits, head, [], LockReason: null, HoldsSubmodules: false) { OwnRepository = true };
+        return new WorktreeFindings(Changes(status), commits, head, [], LockReason: null, HoldsSubmodules: false) { OwnRepository = true };
+
+        static List<WorktreeChange> Changes(IReadOnlyList<GitStatusEntry> entries) => [.. entries.Select(entry => WorktreeChange.At(entry.Path.Quoted))];
     }
 
     /// <summary>

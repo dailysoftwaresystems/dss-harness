@@ -55,7 +55,7 @@ public static class CtestEntries
 
         try
         {
-            using var document = JsonDepth.ParseDocument(json);
+            var document = JsonDepth.ParseDocument(json);
 
             var root = document.RootElement;
 
@@ -378,7 +378,7 @@ public static class CtestEntries
     /// A property's value as ctest writes it: one string, one number, one boolean or a list of strings; and anything else -
     /// the requirements of <c>RESOURCE_GROUPS</c> - by its JSON, so no property of one test leaves every test unread.
     /// </summary>
-    private static CtestValue ValueOf(JsonElement value) => value.ValueKind switch
+    private static CtestValue ValueOf(JsonPart value) => value.ValueKind switch
     {
         JsonValueKind.String => CtestValue.Of(value.GetString()!),
         JsonValueKind.Number => CtestValue.Of(value.GetDouble()),

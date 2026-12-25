@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -116,7 +117,7 @@ public static class LegsReports
     /// <param name="exitCode">The code the command exits with.</param>
     /// <param name="summary">The line it ends on.</param>
     public static string Stopped(int exitCode, string summary)
-        => ReportJson.Stopped(exitCode, summary, JsonSerializer.SerializeToNode(Document(new LegsReport([], [], Named: false)), JsonOptions)!.AsObject());
+        => ReportJson.Stopped(exitCode, summary, JsonDepth.ToNode(Document(new LegsReport([], [], Named: false)), JsonOptions)!.AsObject());
 
     /// <summary>The one document of <c>legs --json</c>: where each leg is placed, and what each host is.</summary>
     private static object Document(LegsReport report) => new

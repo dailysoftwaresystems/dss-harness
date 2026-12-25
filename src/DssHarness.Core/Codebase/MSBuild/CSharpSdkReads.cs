@@ -246,7 +246,7 @@ internal static class CSharpSdkReads
 
         try
         {
-            using var document = Json.JsonDepth.ParseDocument(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            var document = Json.JsonDepth.ParseDocument(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
             if (document.RootElement is not { ValueKind: JsonValueKind.Object } root || !root.TryGetProperty("sdk", out var sdk) || sdk.ValueKind != JsonValueKind.Object || !sdk.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Array)
             {

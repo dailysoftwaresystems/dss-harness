@@ -156,6 +156,67 @@ public sealed class BuildToolsTests
     }
 
     /// <summary>
+    /// The runner that holds every test runner is given mypy and pytest, by the variable the suite reads: each package at one
+    /// version held to a checksum, its installer told to take none that is not.
+    /// </summary>
+    [Fact]
+    public void TheRunnerOfTheTestRunners_IsGivenPythonsCheckers_EachHeldToItsChecksum()
+    {
+        var step = WorkflowFiles.StepNamed("test.yml", "Test runners");
+        var packages = File.ReadAllLines(Path.Combine(Prose.RepositoryRoot(), ".github", "test-runners", "python.txt")).Where(line => !line.StartsWith('#')).ToList();
+
+        Assert.Contains("if: matrix.os == 'ubuntu-latest'", WorkflowFiles.StepNamed("test.yml", "Python"));
+        Assert.Contains("\"$runners/python/bin/python\" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt", step);
+        Assert.Contains("echo \"DSSHARNESS_TESTS_PYTHON=$runners/python/bin/python\" >> \"$GITHUB_ENV\"", step);
+        Assert.All(packages, line => Assert.Matches("^[a-z_]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$", line));
+        Assert.Equal(["mypy", "pytest"], packages.Select(line => line.Split('=')[0]).Where(name => name is "mypy" or "pytest"));
+    }
+
+    /// <summary>
+    /// Linux and Windows on x86_64 are given TypeScript's two compilers, the one of 7 with that system's own program of the same
+    /// release, and Linux pyright, by the variables the suite reads: each is set whatever was laid out, and the tests of a
+    /// compiler whose variable names none fail, on Windows too, which holds not every test runner.
+    /// </summary>
+    [Fact]
+    public void LinuxAndWindows_AreGivenTypeScriptsCompilers_AndSaySo()
+    {
+        var step = WorkflowFiles.StepNamed("test.yml", "Packages of npm");
+        var packages = step.SkipWhile(line => line != "PACKAGES: |").Skip(1).TakeWhile(line => line != "run: |").ToList();
+
+        Assert.Contains("if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'", step);
+        Assert.All(packages, line => Assert.Matches("^(both|Linux|Windows) [a-z0-9@/-]+ [0-9.]+ [0-9a-f]{128} [a-z0-9-]+$", line));
+        Assert.Equal(
+            ["Linux pyright pyright", "both typescript typescript-6", "both typescript typescript-7", "Linux @typescript/typescript-linux-x64 typescript-7", "Windows @typescript/typescript-win32-x64 typescript-7"],
+            packages.Select(line => line.Split(' ')).Select(said => $"{said[0]} {said[1]} {said[4]}"));
+        Assert.Single(packages.Where(line => line.EndsWith(" typescript-7", StringComparison.Ordinal)).Select(line => line.Split(' ')[2]).Distinct(StringComparer.Ordinal));
+        Assert.Contains("[ \"$RUNNER_OS\" != Linux ] || echo \"DSSHARNESS_TESTS_PYRIGHT=$at/pyright\" >> \"$GITHUB_ENV\"", step);
+        Assert.Contains("echo \"DSSHARNESS_TYPESCRIPT_6=$at/typescript-6/node_modules\" >> \"$GITHUB_ENV\"", step);
+        Assert.Contains("echo \"DSSHARNESS_TYPESCRIPT_7=$at/typescript-7/node_modules\" >> \"$GITHUB_ENV\"", step);
+    }
+
+    /// <summary>
+    /// One runner the suite is dealt to, and no other, is given a real libclang, by the variable the suite reads: a release
+    /// of LLVM's own held to its checksum before anything of it is unpacked, as each program the workflow downloads is.
+    /// </summary>
+    [Fact]
+    public void OneRunner_IsGivenALibclang_AndEveryDownloadIsHeldToItsChecksum()
+    {
+        var step = WorkflowFiles.StepNamed("test.yml", "libclang").ToList();
+        var test = WorkflowFiles.Job("test.yml", "test").ToList();
+
+        Assert.Contains("if: matrix.os == 'windows-latest'", step);
+        Assert.Contains(WorkflowFiles.StepNamed("test.yml", "Deal"), line => line.StartsWith("windows-latest ", StringComparison.Ordinal));
+        Assert.Contains("echo \"DSSHARNESS_TESTS_LIBCLANG=$(cygpath -w \"$PWD/bin/libclang.dll\")\" >> \"$GITHUB_ENV\"", step);
+        Assert.InRange(step.FindIndex(line => line.EndsWith("| sha256sum --check", StringComparison.Ordinal)), 0, step.FindIndex(line => line.StartsWith("zstd -dc ", StringComparison.Ordinal)));
+        Assert.InRange(test.IndexOf("- name: libclang"), 0, test.IndexOf("- name: Test"));
+
+        // A download of several lines is one that names its file, then its address, then the check of its checksum.
+        var downloads = Enumerable.Range(0, test.Count).Where(line => test[line].StartsWith("curl ", StringComparison.Ordinal)).ToList();
+        Assert.Equal(4, downloads.Count);
+        Assert.All(downloads, line => Assert.Matches(@"\| sha(256|512)sum --check$", test[test[line].EndsWith('\\') ? line + 2 : line + 1]));
+    }
+
+    /// <summary>
     /// Each workflow that runs this suite says its runner is meant to hold every build tool, by the very variable the
     /// suite reads, on the very step that runs it in the job that runs its tests: spelt otherwise there, or set on
     /// another step, every real build would again be skipped green on a runner that lost a tool - which is all the

@@ -297,7 +297,7 @@ public sealed class JasmineShards : ITestShardStrategy
     {
         try
         {
-            return JsonDepth.ParseNode(text) is JsonArray roots ? [.. roots.SelectMany(root => Named(root as JsonObject, []))] : null;
+            return JsonDepth.ParseNode(text, JsonDepth.LastStands) is JsonArray roots ? [.. roots.SelectMany(root => Named(root as JsonObject, []))] : null;
         }
         catch (JsonException)
         {

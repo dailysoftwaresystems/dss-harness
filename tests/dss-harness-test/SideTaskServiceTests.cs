@@ -460,6 +460,7 @@ public sealed class SideTaskServiceTests
         public Task<DssHarness.Core.Codebase.CodebaseGraphRead?> ReadOnlyAsync(
             DssHarness.Core.Orchestration.OrchestratorLayout run,
             string? agent,
+            DssHarness.Core.Codebase.GraphAgentsWork? agentsWork,
             CancellationToken cancellationToken = default)
             => Task.FromResult<DssHarness.Core.Codebase.CodebaseGraphRead?>(null);
 
@@ -498,7 +499,8 @@ public sealed class SideTaskServiceTests
             new RunningToolDouble(),
             harness.Output,
             TimeProvider.System,
-            DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System));
+            DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System),
+            harness.GraphToolchains(harness.FileSystem));
 
     /// <summary>
     /// A side-task has its own codebase graph, under its records: opened - synced whole - before its first message is
@@ -581,7 +583,9 @@ public sealed class SideTaskServiceTests
         var (_, plain, none, unlegged, _) = await RepoAsync();
         _ = await none.RunAsync(new SideTaskCall(plain.Path, Prompt: "hello", Model: "glm-5.4", Json: false), Token);
 
-        Assert.Null(Assert.Single(unlegged.Runs).Legs);
+        var given = Assert.Single(unlegged.Runs).Legs!;
+        Assert.Equal((null, null, null, null), (given.Measure, given.ListTests, given.Build, given.RunRunner));
+        Assert.True(given.Programs!.WritesTree);
     }
 
     /// <summary>
@@ -680,9 +684,9 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(kit.Main, Path.Combine("src", "Two", "Widget.cs"), "namespace Two;\n\npublic sealed class Widget\n{\n}\n");
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
-        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), new() { Worktrees = new() { Root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root) } });
         await graph.OpenAsync(Token);
-        using var read = (await kit.Harness.CodebaseGraph.ReadOnlyAsync(SideTaskLayout.Of(repository, "t1").AsGraph, null, Token))!;
+        using var read = (await kit.Harness.CodebaseGraph.ReadOnlyAsync(SideTaskLayout.Of(repository, "t1").AsGraph, null, null, Token))!;
         var view = new DssHarness.Core.Codebase.CodebaseGraphQueries(read);
         var widgets = view.Find("Widget", "type", null, 10, 0).Cards.OrderBy(card => card.Id, StringComparer.Ordinal).ToList();
 
@@ -713,7 +717,7 @@ public sealed class SideTaskServiceTests
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
         var layout = SideTaskLayout.Of(repository, "t1");
-        var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, layout, Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, layout, new() { Worktrees = new() { Root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root) } });
         await graph.OpenAsync(Token);
 
         Assert.Single(Directory.EnumerateFiles(layout.AsGraph.GraphSyncsDirectory));
@@ -738,7 +742,7 @@ public sealed class SideTaskServiceTests
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
         var layout = SideTaskLayout.Of(repository, "t1");
-        var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, layout, Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, layout, new() { Worktrees = new() { Root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root) } });
         await graph.OpenAsync(Token);
         var support = graph.Support(SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
         var written = Path.Combine(kit.Main, "src", "One", "Gadget.cs");
@@ -767,7 +771,7 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n");
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
-        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), new() { Worktrees = new() { Root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root) } });
         await graph.OpenAsync(Token);
         var ground = SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None);
         var first = graph.Support(ground)!.Tool!;
@@ -795,7 +799,7 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(kit.Main, Path.Combine("src", "One", "Widget.cs"), "namespace One;\n\npublic sealed class Widget\n{\n}\n");
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
-        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), new() { Worktrees = new() { Root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root) } });
         await graph.OpenAsync(Token);
         var ground = SideTaskPolicy.Ground(repository, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None);
         var first = graph.Support(ground)!.Tool!;
@@ -826,7 +830,7 @@ public sealed class SideTaskServiceTests
         OrchestrationKit.Write(kit.Main, Path.Combine("src", "Two", "Widget.cs"), "namespace Two;\n\npublic sealed class Widget\n{\n}\n");
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var repository = new DssHarness.Core.Repository.HarnessLayout(kit.Main, kit.Main);
-        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), Path.Combine(kit.Main, OrchestrationKit.Settings.Root));
+        using var graph = new SideTaskGraph(kit.Harness.CodebaseGraph, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.OrchestrationStore, TimeProvider.System, repository, SideTaskLayout.Of(repository, "t1"), new() { Worktrees = new() { Root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root) } });
         await graph.OpenAsync(Token);
 
         // The tool is made once, after the first message, and the chat goes on with it.
@@ -1041,8 +1045,8 @@ public sealed class SideTaskServiceTests
         public Task DropViewAsync(DssHarness.Core.Orchestration.OrchestratorLayout run, string agent, CancellationToken cancellationToken = default)
             => inner.DropViewAsync(run, agent, cancellationToken);
 
-        public async Task<DssHarness.Core.Codebase.CodebaseGraphRead?> ReadOnlyAsync(DssHarness.Core.Orchestration.OrchestratorLayout run, string? agent, CancellationToken cancellationToken = default)
-            => await inner.ReadOnlyAsync(run, agent, cancellationToken) is { } read
+        public async Task<DssHarness.Core.Codebase.CodebaseGraphRead?> ReadOnlyAsync(DssHarness.Core.Orchestration.OrchestratorLayout run, string? agent, DssHarness.Core.Codebase.GraphAgentsWork? agentsWork, CancellationToken cancellationToken = default)
+            => await inner.ReadOnlyAsync(run, agent, agentsWork, cancellationToken) is { } read
                 ? new DssHarness.Core.Codebase.CodebaseGraphRead(read.View, read.Root, read.Head, new AskedFiles(read.Files, asked), linked: null, new Dictionary<string, DssHarness.Core.Codebase.FileExtract>(StringComparer.Ordinal), () => read.Symbols, (path, _, _) => read.Extract(path), read.Join, holding: read)
                 : null;
 
@@ -1182,7 +1186,7 @@ public sealed class SideTaskServiceTests
         public Task DropViewAsync(DssHarness.Core.Orchestration.OrchestratorLayout run, string agent, CancellationToken cancellationToken = default)
             => Task.FromException(failure);
 
-        public Task<DssHarness.Core.Codebase.CodebaseGraphRead?> ReadOnlyAsync(DssHarness.Core.Orchestration.OrchestratorLayout run, string? agent, CancellationToken cancellationToken = default)
+        public Task<DssHarness.Core.Codebase.CodebaseGraphRead?> ReadOnlyAsync(DssHarness.Core.Orchestration.OrchestratorLayout run, string? agent, DssHarness.Core.Codebase.GraphAgentsWork? agentsWork, CancellationToken cancellationToken = default)
             => Task.FromException<DssHarness.Core.Codebase.CodebaseGraphRead?>(failure);
 
         public Task<IReadOnlyList<string>> DifferingAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, string baseCommit, CancellationToken cancellationToken = default)
@@ -2025,6 +2029,9 @@ public sealed class SideTaskServiceTests
         Assert.Equal(SideTaskService.AgentSystemPrompt, run.SystemPrompt);
         Assert.Equal(temp.Path, run.Workspace.WorkingDirectory);
         Assert.Equal(temp.Path, run.Workspace.MainCheckout);
+        Assert.Equal(
+            DssHarness.Core.Repository.RunDownloads.OfSideTask(temp.Path, "one", new SideTaskStore(harness.FileSystem).Read(LayoutOf(temp, "one"))!.Began),
+            run.Workspace.Downloads);
         Assert.Equal(directory, run.StepDirectory);
         Assert.Null(run.Output);
         Assert.Null(run.Limits.MaxTurns);

@@ -1,5 +1,6 @@
 using DssHarness.Core.Application;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 using DssHarness.Core.Web.Index;
@@ -183,9 +184,9 @@ public sealed class WebSearchKindsTests
     [Fact]
     public void ACredential_IsSentWhereItSays()
     {
-        static WebSearchCredential Of(string json) => WebSearchCredential.Of(System.Text.Json.JsonDocument.Parse(json).RootElement);
+        static WebSearchCredential Of(string json) => WebSearchCredential.Of(JsonDepth.ParseDocument(json).RootElement);
 
-        Assert.Empty(WebSearchCredential.Problems(System.Text.Json.JsonDocument.Parse("""{ "From": "ENV", "Name": "KEY", "Header": "X-Key" }""").RootElement));
+        Assert.Empty(WebSearchCredential.Problems(JsonDepth.ParseDocument("""{ "From": "ENV", "Name": "KEY", "Header": "X-Key" }""").RootElement));
         Assert.Equal(new WebSearchCredential("env", "KEY", null, "X-Key", "{credential}"), Of("""{ "From": "ENV", "Name": "KEY", "Header": "X-Key" }"""));
 
         Assert.Equal(new WebSearchCredential("env", "KEY", "key", null, "{credential}"), Of("""{ "from": "env", "name": "KEY", "query": "key" }"""));

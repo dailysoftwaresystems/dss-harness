@@ -703,7 +703,7 @@ public sealed partial class CodebaseGraphToolTests
 
             Assert.Equal("landmark", queries.AtLine("web/page.html", 2)!.SubKind);
             Assert.Equal(("vue:src/Cart.vue", CodeNodeKinds.Type), (queries.AtLine("src/Cart.vue", 2)!.Id, queries.AtLine("src/Cart.vue", 2)!.Kind));
-            Assert.Equal(["razor:src.Pages._Total", "razor:src.Pages._Total"], new[] { 1, 2 }.Select(line => queries.AtLine("src/Pages/_Total.cshtml", line)!.Id));
+            Assert.Equal(["csharp:/Demo/AspNetCoreGeneratedDocument.src_Pages__Total", "csharp:/Demo/AspNetCoreGeneratedDocument.src_Pages__Total"], new[] { 1, 2 }.Select(line => queries.AtLine("src/Pages/_Total.cshtml", line)!.Id));
             Assert.Equal(["python:tools/run.py.(module)", "python:tools.run.go", "python:tools/run.py.(module)"], new[] { 1, 4, 6 }.Select(line => queries.AtLine("tools/run.py", line)!.Id));
             Assert.Equal("Demo", Qualified("src/One.cs", 1));
 

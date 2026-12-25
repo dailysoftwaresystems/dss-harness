@@ -106,7 +106,14 @@ public static partial class HelpTopics
             + "no binding of, one whose binding is refused, and each "
             + "of a resolver that fails bound to nothing with why, asked again at the next sync, never linked by a name: "
             + string.Join("; ", CodeGraphResolvers.LanguagesOfThisBuild)
-            + " (help codebase-graph-languages says how). Every other language links by the names its code writes, as follows, until "
+            + " (help codebase-graph-languages says how). Where what binds a language is not installed here, or fails, 'init' and the "
+            + "graph's step say so, with what to do about it, and a change that comes to a project it was missing for runs every test of it "
+            + "and of each project built on it (help affected-tests). What it starts of the toolchain of a tree that may hold agents' work - an "
+            + "agent's worktree, a side-task's tree, a checkout below the worktrees root, the main tree once a run folded into it, and until what an earlier run folded there is committed - runs inside the isolation "
+            + "their builds do (help agent-clients): it writes that tree, a cache of the isolation's own and folders the graph gives it alone, reads "
+            + "the user's NuGet packages in place, and reaches no credential place; and no compiler is loaded from where agents write, a cache of the isolation's among it, or from where that cannot be told. Where "
+            + "agentPolicy.isolation is required and this machine has none, nothing of it is started, and that is what is missing; under preferred it "
+            + "runs without, said once a tree. A person's own tree is asked as their build of it is. Every other language links by the names its code writes, as follows, until "
             + "its resolver is written. "
             + $"An edge says how sure it is: {CodeConfidences.Exact} where the code itself says where to look, "
             + $"{CodeConfidences.Unique} where one declaration has that name and arity, {CodeConfidences.Candidates} where two or "
@@ -490,7 +497,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "It serves the checkout it is started in, or the one -C names, and is given alone. Standard output holds the protocol and nothing else; what the command says goes to standard error. "
+            "It serves the checkout it is started in, or the one -C names, and is given alone. Standard output holds the protocol and nothing else; what the command says goes to standard error. A call whose client gives a progressToken is told of as it runs, by the files read of how many. "
             + "A line that is no message is answered with JSON-RPC's error, a call that fails with why, and the server goes on. Between calls it holds the graph in memory, and gives back what an edit's compiling took. It ends once its input is closed, which stops a call still running.");
 
         return builder.ToString();

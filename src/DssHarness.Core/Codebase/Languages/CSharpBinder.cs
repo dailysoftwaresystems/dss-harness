@@ -38,12 +38,14 @@ public static partial class CSharpBinder
     /// </summary>
     /// <param name="input">The file.</param>
     /// <param name="why">Why no compilation binds it, in the build tool's or the restore's own words where they said it.</param>
-    public static FileExtract UnboundOf(CodeFileInput input, string why)
+    /// <param name="lack">What its whole project lacked to be bound (<see cref="FileExtract.Lack"/>); null where it is not of a project none of whose builds compiles.</param>
+    public static FileExtract UnboundOf(CodeFileInput input, string why, ExtractLack? lack = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrEmpty(why);
 
-        return CSharpExtractor.Read(CSharpExtractor.Name, input).UnboundBy(why).WithDigests(input.Text);
+        var read = CSharpRazor.Is(input.Path) ? RazorExtractor.Read(input, null).Whole : CSharpExtractor.Read(CSharpExtractor.Name, input);
+        return (lack is null ? read.UnboundBy(why) : read.UnboundBy(lack)).WithDigests(input.Text);
     }
 
     /// <summary>
@@ -79,7 +81,7 @@ public static partial class CSharpBinder
     /// <param name="root">The tree's root, which <paramref name="repository"/>'s paths are from.</param>
     /// <param name="repository">
     /// The files of the repository whose declarations the graph links, by their paths from <paramref name="root"/>: what its
-    /// listing holds and reads (<see cref="CodeGraphTree.Linked"/>), as the listing spells them, under the comparer the bind
+    /// listing holds and reads (<see cref="CodeGraphTree.Linked(string)"/>), as the listing spells them, under the comparer the bind
     /// compares paths by (<see cref="FileSystem.PathCase"/>). Any other source a build compiles - what a build or a generator wrote,
     /// below the root or not - declares no node: what it declares is reached through, and what it reaches itself is its project's.
     /// </param>
@@ -116,6 +118,8 @@ public static partial class CSharpBinder
         var attributes = new CSharpAttributeClasses();
         var models = new TreeModels(compiled);
         var arguments = new CSharpFixtureArguments(models.Of, bases);
+        var sourced = new CSharpSourced(compiled, root, repository, assemblies.Paths);
+        var razors = new ConcurrentDictionary<(string Path, string Unit), Lazy<CSharpRazorFile>>();
 
         foreach (var path in known.Paths)
         {
@@ -193,7 +197,7 @@ public static partial class CSharpBinder
             {
                 Work.Step();
 
-                if (PathOf(root, repository, tree.FilePath, assemblies.Paths) is not { } path)
+                if (sourced.PathOf(tree) is not { } path)
                 {
                     unwritten.Add((own, compilation, tree, without));
                     continue;
@@ -206,7 +210,7 @@ public static partial class CSharpBinder
                     continue;
                 }
 
-                written.Add(new Heading(path, build, compilation, tree, partly, without, own));
+                written.Add(new Heading(path, build, compilation, tree, partly, without, own) { Razor = sourced.RazorAt(tree) });
             }
         }
 
@@ -220,7 +224,7 @@ public static partial class CSharpBinder
             {
                 var heads = Sites(file.Compilation, file.Tree);
                 CSharpExtractor.Heads(new CodeFileInput(file.Path, CodeText.Of(file.Tree.GetText().ToString())), file.Tree.GetCompilationUnitRoot(), heads);
-                return (Declared: heads.Declarations.Select(one => (one.Key.SpanStart, one.Value.Whole())).ToList(), heads.Collections);
+                return (Declared: DeclaredIn(file, heads).ToList(), heads.Collections);
             },
             cancellationToken,
             together);
@@ -285,7 +289,7 @@ public static partial class CSharpBinder
             {
                 Work.Step();
 
-                if (PathOf(root, repository, tree.FilePath, assemblies.Paths) is null)
+                if (sourced.PathOf(tree) is null)
                 {
                     continue;
                 }
@@ -344,7 +348,7 @@ public static partial class CSharpBinder
                 var text = CodeText.Of(file.Tree.GetText().ToString());
                 var made = BoundOf(file, text);
                 made = joined is null ? made : Joined(joined, made);
-                joined = made with { Extract = made.Extract.WithDigests(text) };
+                joined = made with { Extract = made.Extract.WithDigests(file.Razor?.Source.Text ?? text) };
             }
 
             return joined!;
@@ -354,11 +358,63 @@ public static partial class CSharpBinder
         {
             var sites = Sites(file.Compilation, file.Tree);
             var each = new Read(file.Path, Extracted(file.Path, file.Build, file.Tree, file.Partly, text, sites), sites, file.Without, null);
-            Declare(file.Path, sites.Declarations.Select(one => (one.Key.SpanStart, one.Value.Whole())));
-            var binding = new Binding(each, text, root, repository, assemblies, declared, collections, sources, once[file.Compilation], across);
+            Declare(file.Path, DeclaredIn(file, sites));
+            var binding = new Binding(each, text, root, sourced, assemblies, declared, collections, sources, once[file.Compilation], across);
             var made = new Made(binding.Bound(), binding.Sites());
+
+            if (file.Razor is { } razor)
+            {
+                var (extract, at) = RazorOf(file, sites).Placed(razor, made.Extract, [.. made.Sites.Select(site => site?.Start)], RazorOf(file, sites).Folded(sites.Declarations), ImportsOf(file));
+                made = new Made(extract, [.. at.Select(place => place is { } there ? new MadeAt(there, 0, 0) : (MadeAt?)null)]);
+            }
+
             sites.LetGo();
             return made;
+        }
+
+        // What the file's reading declares, each by where the file writes it: of a Razor file, what its generator wrote is
+        // the file's own by the file's node it is, and the class it is compiled to begins it.
+        IEnumerable<(int At, string Id)> DeclaredIn(Heading file, CSharpReadSites sites)
+        {
+            if (file.Razor is not { } razor)
+            {
+                return sites.Declarations.Select(one => (one.Key.SpanStart, one.Value.Whole()));
+            }
+
+            var its = RazorOf(file, sites);
+            var folded = its.Folded(sites.Declarations);
+            return sites.Declarations.Select(one => (razor.KeyOf(one.Key.SpanStart), folded[one.Value].Whole())).Prepend((0, its.Class.Whole()));
+        }
+
+        // The Razor file as its build's unit compiles it, read once however many trees its generator wrote of it.
+        CSharpRazorFile RazorOf(Heading file, CSharpReadSites sites)
+        {
+            var unit = units.Of(file.Compilation.Assembly);
+            return razors.GetOrAdd((file.Path, unit), at => new Lazy<CSharpRazorFile>(() => new CSharpRazorFile(at.Path, file.Razor!.Source, at.Unit, CSharpRazorFile.TypeOf(file.Tree, sites.Model) ?? CodeGraphIds.FileName(at.Path)))).Value;
+        }
+
+        // The class of each file whose directives reach the Razor file, from its project's folder down to its own, by its name.
+        IReadOnlyList<(string Name, string Id)> ImportsOf(Heading file)
+        {
+            var name = CSharpRazor.ImportsOf(file.Path);
+            var above = CodeGraphIds.DirectoryOf(PathOf(root, file.Build.Project, assemblies.Paths) ?? string.Empty);
+            var imports = new List<(string Name, string Id)>();
+
+            for (var folder = CodeGraphIds.DirectoryOf(file.Path); ; folder = CodeGraphIds.DirectoryOf(folder))
+            {
+                Work.Step();
+                var path = folder.Length == 0 ? name : $"{folder}/{name}";
+
+                if (!string.Equals(path, file.Path, StringComparison.Ordinal) && declared.Of(CSharpIds.AssemblyOf(CSharpIds.Assembly(units.Of(file.Compilation.Assembly)).Keyed(QualifiedName.Of(name), space: false).Whole()), path, 0) is { } id)
+                {
+                    imports.Add((name[..name.IndexOf('.', StringComparison.Ordinal)], id));
+                }
+
+                if (folder.Length <= above.Length)
+                {
+                    return imports;
+                }
+            }
         }
 
         // What the own code of a project says by one source of it that is no file of the repository's.
@@ -370,7 +426,7 @@ public static partial class CSharpBinder
             var sites = Sites(source.Compilation, source.Tree);
             var said = new OwnCode();
             var each = new Read(name, CSharpExtractor.Read(new CodeFileInput(name, text), source.Tree.GetCompilationUnitRoot(), sites), sites, source.Without, said);
-            new Binding(each, text, root, repository, assemblies, declared, collections, sources, once[source.Compilation], across, owning: true).AddOwn();
+            new Binding(each, text, root, sourced, assemblies, declared, collections, sources, once[source.Compilation], across, owning: true).AddOwn();
             sites.LetGo();
             return said;
         }
@@ -412,7 +468,7 @@ public static partial class CSharpBinder
             return extract with
             {
                 Nodes = [.. extract.Nodes.Select(node => at.TryGetValue(node.Id, out var start) ? node with { At = start } : node)],
-                Surface = new ExtractSurface([BuildOf(build, root, assemblies.Paths)], new CSharpSurface(tree.GetCompilationUnitRoot(), new CSharpMeaning(sites.Model, attributes)).Rows) { Also = also.Count == 0 ? null : also },
+                Surface = new ExtractSurface([BuildOf(build, root, assemblies.Paths)], new CSharpSurface(tree.GetCompilationUnitRoot(), new CSharpMeaning(sites.Model, attributes), sourced.KeysOf(tree)).Rows) { Also = also.Count == 0 ? null : also },
             };
         }
 
@@ -839,7 +895,11 @@ public static partial class CSharpBinder
     }
 
     /// <summary>A file of the repository's a build compiles that the bind binds, its heads read: what its reading and its binding are made with.</summary>
-    private sealed record Heading(string Path, CSharpCompiled Build, Compilation Compilation, SyntaxTree Tree, IReadOnlyList<ExtractDynamic> Partly, string? Without, OwnCode Owner);
+    private sealed record Heading(string Path, CSharpCompiled Build, Compilation Compilation, SyntaxTree Tree, IReadOnlyList<ExtractDynamic> Partly, string? Without, OwnCode Owner)
+    {
+        /// <summary>What the tree is of the Razor file at the path, where its build's Razor generator wrote it; null of a C# file.</summary>
+        public CSharpRazorTree? Razor { get; init; }
+    }
 
     /// <summary>
     /// One build's read of one file of the repository's, and what its build is compiled without, said after a reference's error,; null where nothing.
@@ -1090,7 +1150,7 @@ public static partial class CSharpBinder
     /// (<paramref name="owning"/>), what it reaches is added to its project's own code, the read's
     /// (<see cref="Read.Owner"/>, <see cref="AddOwn"/>); false for one that is.
     /// </summary>
-    private sealed partial class Binding(Read read, CodeText text, string root, HashSet<string> repository, CSharpAssemblies assemblies, CompilerIds declared, IReadOnlyDictionary<(Compilation Compilation, CollectionKey Key), List<string>> collections, CSharpDataSources sources, CompilationReads once, Dictionary<IAssemblySymbol, CSharpAcross> across, bool owning = false)
+    private sealed partial class Binding(Read read, CodeText text, string root, CSharpSourced sourced, CSharpAssemblies assemblies, CompilerIds declared, IReadOnlyDictionary<(Compilation Compilation, CollectionKey Key), List<string>> collections, CSharpDataSources sources, CompilationReads once, Dictionary<IAssemblySymbol, CSharpAcross> across, bool owning = false)
     {
         /// <summary>Each tree's path from the root, once asked; null for one below no root.</summary>
         private readonly Dictionary<SyntaxTree, string?> _paths = [];
@@ -3222,7 +3282,7 @@ public static partial class CSharpBinder
         {
             foreach (var (tree, start) in DeconstructedBy(at))
             {
-                if (TreePath(tree) is { } path && declared.Of(read.Sites.Units.Of(holder), path, start) is { } id)
+                if (TreePath(tree) is { } path && declared.Of(read.Sites.Units.Of(holder), path, sourced.KeyOf(tree, start)) is { } id)
                 {
                     yield return id;
                 }
@@ -3253,7 +3313,7 @@ public static partial class CSharpBinder
             {
                 Work.Step();
 
-                if (PathOf(root, repository, file, assemblies.Paths) is { } path && declared.Of(read.Sites.Units.Of(at), path, start) is { } id)
+                if (PathOf(root, sourced.Repository, file, assemblies.Paths) is { } path && declared.Of(read.Sites.Units.Of(at), path, start) is { } id)
                 {
                     nodes.Add(id);
                 }
@@ -3443,7 +3503,7 @@ public static partial class CSharpBinder
                     {
                         Work.Step();
 
-                        if (TreePath(reference.SyntaxTree) is { } path && declared.Of(read.Sites.Units.Of(part), path, reference.Span.Start) is { } id && held.Add(id))
+                        if (TreePath(reference.SyntaxTree) is { } path && declared.Of(read.Sites.Units.Of(part), path, sourced.KeyOf(reference.SyntaxTree, reference.Span.Start)) is { } id && held.Add(id))
                         {
                             ids.Add(id);
                         }
@@ -3454,12 +3514,12 @@ public static partial class CSharpBinder
             }
         }
 
-        /// <summary>The path of <paramref name="tree"/>'s file from the root; null where it is below none.</summary>
+        /// <summary>The path from the root of the file of the repository's <paramref name="tree"/> is of (<see cref="CSharpSourced"/>); null where it is of none.</summary>
         private string? TreePath(SyntaxTree tree)
         {
             if (!_paths.TryGetValue(tree, out var path))
             {
-                _paths[tree] = path = PathOf(root, repository, tree.FilePath, assemblies.Paths);
+                _paths[tree] = path = sourced.PathOf(tree);
             }
 
             return path;

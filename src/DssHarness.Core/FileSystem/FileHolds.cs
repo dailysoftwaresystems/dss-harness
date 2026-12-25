@@ -91,8 +91,82 @@ public static class FileHolds
     /// </summary>
     /// <param name="refusal">What the look or the open raised.</param>
     /// <param name="path">The file.</param>
-    public static bool DeniedAsItWent(Exception refusal, string path)
-        => OperatingSystem.IsWindows() && refusal is UnauthorizedAccessException && WindowsHolds.AfterADenial(Path.GetFullPath(path)) == DeniedName.Gone;
+    /// <param name="followed">
+    /// Whether what was refused follows a link at the path, as an open of a file does: what the link leads to is asked then.
+    /// A look at what is at the path itself follows none, and a link that stands is never gone to it.
+    /// </param>
+    public static bool DeniedAsItWent(Exception refusal, string path, bool followed = false)
+        => OperatingSystem.IsWindows() && refusal is UnauthorizedAccessException && WindowsHolds.AfterADenial(Path.GetFullPath(path), followed) == DeniedName.Gone;
+
+    /// <summary>
+    /// What is raised where something was to be made at <paramref name="path"/>, which is being deleted: Windows' own number for
+    /// another program's hold, which keeps the name until it is let go, so a caller that waits for a hold waits for this.
+    /// </summary>
+    /// <param name="path">What is being deleted, or lies in what is.</param>
+    internal static IOException StillGoing(string path)
+        => new(
+            $"'{path}' is being deleted, or lies in what is, and nothing can be made there until the last program at it lets go of it.",
+            OperatingSystem.IsWindows() ? WindowsHolds.HResultOf(WindowsHolds.SharingViolation) : 0);
+
+    /// <summary>
+    /// Whether <paramref name="path"/>, or a directory on its way, is being deleted (<see cref="BeingDeleted"/>): asked of what
+    /// could not be made there, up to the first that stands.
+    /// </summary>
+    /// <param name="path">The path.</param>
+    internal static bool BeingDeletedOnTheWay(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        for (var at = Path.GetFullPath(path); !string.IsNullOrEmpty(at); at = Path.GetDirectoryName(at))
+        {
+            if (BeingDeleted(at))
+            {
+                return true;
+            }
+
+            if (Directory.Exists(at))
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// What <paramref name="look"/> answers of <paramref name="path"/>, Windows' denial of what is gone
+    /// (<see cref="DeniedAsItWent"/>) raised as what it is, as every other system raises it: not there, never a right this user
+    /// lacks. What stands and is denied is raised as it came.
+    /// </summary>
+    /// <typeparam name="T">What the look answers.</typeparam>
+    /// <param name="path">What is looked at.</param>
+    /// <param name="look">The look.</param>
+    /// <param name="directory">Whether a directory is what must be there: raised as one not found, else as a file.</param>
+    /// <param name="followed">Whether the look follows a link at the path.</param>
+    /// <exception cref="FileNotFoundException">It is gone, and a file was to be there.</exception>
+    /// <exception cref="DirectoryNotFoundException">It is gone, and a directory was to be there.</exception>
+    internal static T OrNotThere<T>(string path, Func<T> look, bool directory, bool followed)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+
+        try
+        {
+            return look();
+        }
+        catch (UnauthorizedAccessException denied)
+        {
+            if (!DeniedAsItWent(denied, path, followed))
+            {
+                throw;
+            }
+
+            var said = $"'{path}' is not there: it is being deleted, or in a directory that is.";
+            throw directory ? new DirectoryNotFoundException(said, denied) : new FileNotFoundException(said, path, denied);
+        }
+    }
 
     /// <summary>
     /// Whether the name <paramref name="path"/> is kept by a file being deleted, which takes no other there until the last handle to it

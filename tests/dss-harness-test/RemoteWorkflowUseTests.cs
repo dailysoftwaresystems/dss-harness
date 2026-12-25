@@ -2908,7 +2908,7 @@ public sealed class RemoteWorkflowUseTests
         const string Agent = "---\nname: reviewer\ndescription: reviews the paths\n---\nYou review.\n";
         const string Schema = """{ "type": "object", "properties": { "done": { "type": "boolean" } }, "required": ["done"], "additionalProperties": false }""";
         const string Rule = "Run(npm *)";
-        const string Why = ", which this build no longer reads: no agent runs a command - the leg tools run only what config.json declares; it is dropped, and the run goes on without it";
+        const string Why = ", which this build no longer reads: no agent runs a command line, and no rule narrows which program its run capability runs; it is dropped, and the run goes on without it";
         using var temp = new TempDirectory();
         var (remote, cache, fetcher, _) = Fixture(temp);
         var began = await remote.CommitAsync(("security-review.yml", Fixing), ("agents/reviewer.md", Agent), ("prompts/fix.md", "Fix the paths.\n"), ("schemas/fix.json", Schema));
@@ -2973,7 +2973,7 @@ public sealed class RemoteWorkflowUseTests
         var afresh = Assert.Single((await validation.CheckAsync(repository.Path, FlowServiceTests.Workflow, Token)).Workflows);
 
         Assert.False(afresh.Holds);
-        Assert.Contains(afresh.Lines, line => line.Contains($"'{Rule}' is no longer read: no agent runs a command", StringComparison.Ordinal));
+        Assert.Contains(afresh.Lines, line => line.Contains($"'{Rule}' is no longer read: no agent runs a command line", StringComparison.Ordinal));
         Assert.Empty(afresh.Dropped);
     }
 

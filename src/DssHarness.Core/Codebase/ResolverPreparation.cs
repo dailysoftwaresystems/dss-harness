@@ -112,7 +112,9 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
     }
 
     /// <summary>
-    /// Prepares <paramref name="project"/> by <paramref name="entry"/>: nothing where it is ready, else the entry's command run
+    /// Prepares what <paramref name="project"/> is prepared as by <paramref name="entry"/> - the project itself, or the file it
+    /// shares with others that one command prepares them all by (<see cref="IResolverPreparationEntry.UnitOf"/>), called the
+    /// project from here on: nothing where it is ready, else the entry's command run
     /// once, from the project's folder - or, where what that command needs cannot be told, nothing run - its answer kept with
     /// what the project's readiness stands on then (<see cref="IResolverPreparationEntry.StandingAsync"/>), so a project asked
     /// again is not prepared again while that holds; one whose files moved since - another process's preparation of it among
@@ -136,6 +138,7 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
         ArgumentException.ThrowIfNullOrEmpty(root);
 
         Work.Step();
+        project = entry.UnitOf(project, root);
 
         var kept = _prepared.TryGetValue((entry.Language, project), out var done);
 
@@ -301,6 +304,15 @@ public interface IResolverPreparationEntry
     /// <summary>The settings the toolchain's command runs with, beside the tool's own environment without its secret-shaped names: the language's own, set by its entry alone.</summary>
     IReadOnlyDictionary<string, string> Environment { get; }
 
+    /// <summary>
+    /// The file <paramref name="project"/> is prepared by: what each other member here is asked of, beside which its command runs,
+    /// and which what it ran is said of - so projects that share one are prepared once. The project itself where its language
+    /// prepares each by itself; a workspace's lock file, of the many projects one install lays the packages of.
+    /// </summary>
+    /// <param name="project">The project file's full path, as the resolver's judgement names it (<see cref="CodeGraphJudgement.Projects"/>).</param>
+    /// <param name="root">The tree's root, no file above which is one.</param>
+    string UnitOf(string project, string root) => project;
+
     /// <summary>Whether the project at <paramref name="project"/> is ready for its resolver, as its toolchain says where it keeps what preparing it writes.</summary>
     /// <param name="project">The project file's full path.</param>
     /// <param name="cancellationToken">Stops what it asks its toolchain.</param>
@@ -356,15 +368,15 @@ public abstract record ResolverCommand
     }
 
     /// <summary>
-    /// No command is run: what the toolchain's command needs cannot be told. It keeps that command as far as it is told as
-    /// words to show alone, so nothing of it can be run.
+    /// No command is run: what the toolchain's command needs cannot be told, or it is the person's own to run, as one that asks
+    /// a network the graph never does. It keeps that command as far as it is told as words to show alone, so nothing of it can be run.
     /// </summary>
     public sealed record Untold : ResolverCommand
     {
         /// <summary>The command <paramref name="program"/> <paramref name="told"/>, as far as it is told, not run for <paramref name="why"/>.</summary>
         /// <param name="program">The program it would run.</param>
         /// <param name="told">Its arguments as far as they are told.</param>
-        /// <param name="why">Why it is not run: what it needs that cannot be told.</param>
+        /// <param name="why">Why it is not run: what it needs that cannot be told, or whose it is to run.</param>
         public Untold(string program, IReadOnlyList<string> told, string why)
         {
             ArgumentException.ThrowIfNullOrEmpty(program);
@@ -585,7 +597,7 @@ public static class ResolverChildren
 
         try
         {
-            var result = await runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
+            var result = await runner.RunAsync(GraphToolchain.Held(request), cancellationToken).ConfigureAwait(false);
             return (result, result.Succeeded ? null : Said(result));
         }
         catch (ProgramStartException ex)
@@ -610,16 +622,24 @@ public static class ResolverChildren
             return "it did not end in time";
         }
 
-        var lines = (result.StandardOutput + "\n" + result.StandardError).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return SaidIn(result.StandardOutput, result.StandardError) ?? string.Create(CultureInfo.InvariantCulture, $"it exited with {result.ExitCode}");
+    }
+
+    /// <summary>What a child that failed said on its streams, as <see cref="Said"/> reads them; null where it said nothing.</summary>
+    /// <param name="output">What it wrote to its output.</param>
+    /// <param name="error">What it wrote to its error stream.</param>
+    internal static string? SaidIn(string output, string error)
+    {
+        var lines = (output + "\n" + error).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var errors = lines.Where(line => line.Contains(": error ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("error ", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.Ordinal).ToList();
-        var written = result.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(line => !IsAddress(line)).ToList();
+        var written = error.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(line => !IsAddress(line)).ToList();
         var said = lines.Where(line => !IsAddress(line)).ToList();
 
         return errors.Count > 0 ? ReportText.Apart(errors)
             : written.Count > 0 ? ReportText.Apart(written)
             : said.Count > 0 ? said[^1]
-            : string.Create(CultureInfo.InvariantCulture, $"it exited with {result.ExitCode}");
+            : null;
     }
 
     /// <summary>Whether <paramref name="line"/> is a web address alone - one a child's message points to for more, which says nothing of its failure.</summary>

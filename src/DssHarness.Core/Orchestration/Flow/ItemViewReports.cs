@@ -147,7 +147,7 @@ public static class ItemViewReports
         static bool Empty(JsonNode? value) => value is null or JsonArray { Count: 0 } || (value is JsonValue held && held.TryGetValue<string>(out var text) && text.Length == 0);
     }
 
-    private static string Text(JsonNode? value) => value is JsonValue held && held.TryGetValue<string>(out var text) ? text : value?.ToJsonString(JsonStateFile.LineOptions) ?? "null";
+    private static string Text(JsonNode? value) => value is JsonValue held && held.TryGetValue<string>(out var text) ? text : value?.ToText(JsonStateFile.LineOptions) ?? "null";
 
     /// <summary>What a transcript tells as it is followed, as a terminal is given it (<see cref="ReportText.Visible"/>).</summary>
     /// <param name="told">What it tells.</param>
@@ -166,6 +166,7 @@ public static class ItemViewReports
         ItemToldKind.Thinking => $"thinking: {one.Text}",
         ItemToldKind.Call => $"call: {one.Text}",
         ItemToldKind.Edit => $"edit: {one.Text}",
+        ItemToldKind.Progress => $"now: {one.Text}",
         ItemToldKind.Note => $"note: {one.Text}",
         ItemToldKind.Ended => $"ended: {one.Text}",
         _ => one.Text,
@@ -200,7 +201,7 @@ public static class ItemViewReports
             ["state"] = view.State,
             ["ended"] = view.Ended,
             ["folded"] = view.Folded,
-            ["planned"] = view.Named.Planned?.DeepClone(),
+            ["planned"] = view.Named.Planned?.Copy(),
             ["agents"] = new JsonArray([.. view.Agents.Select(agent => (JsonNode?)agent)]),
             ["steps"] = new JsonArray([.. view.Steps.Select(step => new JsonObject
             {
@@ -246,6 +247,7 @@ public static class ItemViewReports
                 ["paths"] = new JsonArray([.. one.Paths.Select(path => (JsonNode?)path)]),
             }
             : null,
+        ["progress"] = one.Progress is { } progress ? OrchestratorStateReports.ProgressNode(progress) : null,
     };
 
     private static string? Moment(DateTimeOffset? at) => at is { } moment ? FlowTimeConverter.Written(moment) : null;

@@ -102,8 +102,6 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         public IReadOnlyList<ExtractEdge>? Edges { get; init; }
 
-        public string? FolderScope { get; init; }
-
         public string? Generated { get; init; }
 
         public IReadOnlyList<StoredDynamic> Dynamic { get; init; } = [];
@@ -133,6 +131,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool ProjectsUnseen { get; init; }
 
         public string? Unread { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExtractLack? Lack { get; init; }
 
         public IReadOnlyList<StoredListed>? Groups { get; init; }
 
@@ -170,6 +171,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public IReadOnlyList<string>? LayoutRoots { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<string>? ProjectsAt { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public IReadOnlyList<string>? Sees { get; init; }
@@ -294,6 +298,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 References = [.. (extract.References ?? []).Select(reference => new StoredReference(Place(reference.From, $"a reference to '{reference.Name}' is made from"), reference.Kind, reference.Name, reference.Line)
                 {
                     Arity = reference.Arity,
+                    At = reference.At,
                     Probe = reference.Probe,
                     Around = reference.Around,
                     Generator = reference.Generator,
@@ -308,10 +313,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 })],
                 Bound = extract.Bound,
                 Edges = extract.Edges,
-                FolderScope = extract.FolderScope,
                 Generated = extract.Generated,
                 Dynamic = [.. extract.Dynamic.Select(mark => StoredDynamic.Of(mark, mark.Node is { } node ? Place(node, string.Create(CultureInfo.InvariantCulture, $"its mark at line {mark.Line} stands in")) : null))],
-                Built = extract.Built is { } built ? new StoredBuilt(built.Language, built.Reaches, built.Files) { Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => StoredDynamic.Of(mark, null) with { Generated = mark.Node?.Whole() })] : null, Edges = built.Edges, Types = built.Types } : null,
+                Built = extract.Built is { } built ? new StoredBuilt(built.Language, built.Reaches, built.Files) { Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => StoredDynamic.Of(mark, null) with { Generated = mark.Node?.Whole() })] : null, Edges = built.Edges, Types = built.Types, References = built.References } : null,
                 Literals = extract.Literals is { } literals
                     ? [.. literals.Select(literal => new StoredLiteral(literal.Value, [.. literal.Places.Select(place => new StoredPlace(place.Line) { Joined = place.Joined, Node = place.Node is { } node ? Place(node, $"its literal '{literal.Value}' is held by") : null, Binds = place.Binds })]))]
                     : null,
@@ -333,6 +337,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 SaysOfCode = extract.SaysOfCode,
                 ProjectsUnseen = extract.ProjectsUnseen,
                 Unread = extract.Unread,
+                Lack = extract.Lack,
                 Groups = groups.Count > 0 ? groups : null,
                 Tags = tags.Count > 0 ? tags : null,
                 Published = extract.Published,
@@ -346,6 +351,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Gives = extract.Gives,
                 PublishesTaken = extract.PublishesTaken,
                 LayoutRoots = extract.LayoutRoots,
+                ProjectsAt = extract.ProjectsAt,
                 Sees = extract.Sees,
                 Builds = extract.Builds,
                 Surface = extract.Surface,
@@ -536,6 +542,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 References = [.. References.Select((reference, at) => new ExtractReference(IdAt(reference.From, $"reference {at.ToString(CultureInfo.InvariantCulture)} is made from"), reference.Kind, reference.Name, reference.Line)
                 {
                     Arity = reference.Arity,
+                    At = reference.At,
                     Probe = reference.Probe,
                     Around = reference.Around,
                     Generator = reference.Generator,
@@ -553,10 +560,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 })],
                 Bound = Bound,
                 Edges = Edges,
-                FolderScope = FolderScope,
                 Generated = Generated,
                 Dynamic = [.. Dynamic.Select((mark, at) => mark.Mark(mark.Node is { } node ? IdAt(node, $"mark {at.ToString(CultureInfo.InvariantCulture)} stands in") : null))],
-                Built = Built is { } built ? new ExtractBuilt(built.Language, built.Reaches, built.Files) { Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => mark.Mark(mark.Generated is { } generated ? QualifiedName.Of(generated) : null))] : null, Edges = built.Edges, Types = built.Types } : null,
+                Built = Built is { } built ? new ExtractBuilt(built.Language, built.Reaches, built.Files) { Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => mark.Mark(mark.Generated is { } generated ? QualifiedName.Of(generated) : null))] : null, Edges = built.Edges, Types = built.Types, References = built.References } : null,
                 Literals = Literals is null ? null : [.. Literals.Select(literal => new ExtractLiteral(literal.Value, [.. literal.Places.Select(place => new ExtractLiteralPlace(place.Line) { Joined = place.Joined, Node = place.Node is { } node ? IdAt(node, $"a place of the literal '{literal.Value}' is held by") : null, Binds = place.Binds })]))],
                 Paths = Paths is null ? null : [.. Paths.Select((path, at) => new ExtractPath(path.Names, path.Line)
                 {
@@ -574,6 +580,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 SaysOfCode = SaysOfCode,
                 ProjectsUnseen = ProjectsUnseen,
                 Unread = Unread,
+                Lack = Lack,
                 Published = Published,
                 BoundWithin = BoundWithin,
                 KindsApart = KindsApart,
@@ -585,6 +592,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Gives = Gives,
                 PublishesTaken = PublishesTaken,
                 LayoutRoots = LayoutRoots,
+                ProjectsAt = ProjectsAt,
                 Sees = Sees,
                 Builds = Builds,
                 Surface = Surface,
@@ -752,6 +760,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
     {
         public int? Arity { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? At { get; init; }
+
         public StoredQualifier? Qualifier { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -831,6 +842,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<ExtractBuiltType>? Types { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<string>? References { get; init; }
     }
 
     /// <summary>One place of a literal as its record holds it: the node that holds it by its place.</summary>

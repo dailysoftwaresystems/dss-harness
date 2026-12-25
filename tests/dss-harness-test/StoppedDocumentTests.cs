@@ -46,6 +46,7 @@ public sealed class StoppedDocumentTests
         ["resume-orchestrator"] = FlowDocument,
         ["answer-orchestrator"] = FlowDocument,
         ["amend-orchestrator-request"] = FlowDocument,
+        ["note-agent"] = FlowDocument,
         ["pause-orchestrator"] = FlowDocument,
         ["stop-orchestrator"] = FlowDocument,
         ["ask-orchestrator-status"] = AskDocument,

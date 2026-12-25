@@ -46,6 +46,28 @@ public sealed class HollowedMountsTests : IDisposable
     }
 
     /// <summary>
+    /// A main checkout on a Windows drive, worked from a WSL distribution, keeps what a run downloaded read where the drive's
+    /// mount is made anew without the user's credentials: the directory that holds it is bound back whole, whatever is
+    /// downloaded after the launch among it.
+    /// </summary>
+    [Fact]
+    public void WhatARunDownloaded_OnADriveMadeAnew_IsReadStill()
+    {
+        Make($"{Ssh}/id", "/mnt/c/Users/u/app/.downloads/r1-20261225-123005/a.zip");
+
+        var made = Of([Ssh], [("/mnt/c", @"C:\")], over: null);
+
+        var mount = Assert.Single(made.Mounts);
+        Assert.Contains(new HollowedEntry("/mnt/c/Users/u/app", HollowedAs.Read, null), mount.Entries);
+        Assert.DoesNotContain(mount.Entries, entry => entry.Path.Contains(".ssh", StringComparison.Ordinal));
+
+        // Work that writes in the checkout keeps the drive as it is: the credentials alone are hidden, at their own spelling.
+        var standing = Of([Ssh], [("/mnt/c", @"C:\")], over: null, stands: ["/mnt/c/Users/u/app"]);
+        Assert.Empty(standing.Mounts);
+        Assert.Equal([Ssh], standing.Openings.Select(opening => opening.Path));
+    }
+
+    /// <summary>
     /// What a mount opens that nothing tells is said, never guessed: a letter where that machine told none, and a share whose
     /// machine is not told - and what stands on it at the end of a place's path is hidden all the same, as no better word is
     /// there, which is said too, of no place that is not there; the place's own drive, whose letter is one with the place's, is told.

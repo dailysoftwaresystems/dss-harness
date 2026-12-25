@@ -337,7 +337,7 @@ public sealed class AgentIsolationTests
             config,
             definition: null,
             new WorkflowStep { Name = "think", Type = "reason" },
-            new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory),
+            new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory) { Downloads = RunDownloads.OfRun(kit.Main, kit.Layout.Name, DateTimeOffset.UnixEpoch) },
             webSearchGiven: false,
             new HiddenGround([claude], [], []));
 
@@ -420,8 +420,11 @@ public sealed class AgentIsolationTests
         Assert.Equal(claudeCodeWrites.OrderBy(write => write.Path, StringComparer.Ordinal), claudeCode.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
         Assert.Equal(claudeCode.Writes.OrderBy(write => IsolationProfile.Depth(write.Path)), claudeCode.Writes);
 
-        // The run's inputs, the copies of the files its own file inputs named, are read as the agent's roots are.
-        Assert.Equal([worktree, kit.Main, work, kit.Layout.InputsDirectory], claudeCode.Reads);
+        // The run's inputs, the copies of the files its own file inputs named, and what its agents downloaded are read as the
+        // agent's roots are, and written by nothing inside.
+        var downloaded = RunDownloads.OfRun(kit.Main, kit.Layout.Name, DateTimeOffset.UnixEpoch).Directory;
+        Assert.Equal([worktree, kit.Main, work, kit.Layout.InputsDirectory, downloaded], claudeCode.Reads);
+        Assert.False(claudeCode.Writable(downloaded));
         Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(caches), .. AgentIsolation.GitVariables], claudeCode.Environment);
         Assert.Empty(claudeCode.Reopened);
         Assert.True(Directory.Exists(Path.Combine(own, "modules")) && Directory.Exists(Path.Combine(own, "refs", "replace")) && Directory.Exists(Path.Combine(own, "worktrees")) && Directory.Exists(caches));
@@ -572,7 +575,7 @@ public sealed class AgentIsolationTests
                 new IsolatedPath(claude + ".json", Directory: false),
                 .. UserCredentials.Of(new HarnessConfig(), home.Path, new HostPlatform().Current, _ => null, new SystemKept(null)).Cast<HiddenPlace>().Select(credential => new IsolatedPath(credential.Path, credential.Directory)),
             ],
-            hidden);
+            hidden.Places);
     }
 
     /// <summary>
@@ -603,7 +606,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             [new IsolatedPath(Path.Combine(real, "credentials"), Directory: false)],
-            hidden.Where(place => place.Path.StartsWith(kept.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
+            hidden.Places.Where(place => place.Path.StartsWith(kept.Path + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -698,6 +701,7 @@ public sealed class AgentIsolationTests
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, ".git", "deeper.config"), Directory: false, Writable: false), writes);
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.DirectoryName), Directory: true, Writable: false), writes);
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.SideTasksDirectoryName), Directory: true, Writable: false), writes);
+        Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.DownloadsDirectoryName), Directory: true, Writable: false), writes);
         Assert.DoesNotContain(writes, write => write.Path == records || Path.GetFileName(write.Path) == HarnessLayout.SyncedCopyMarkerName);
         Assert.False(Directory.Exists(records), records);
         Assert.False(File.Exists(Path.Combine(kit.Main, HarnessLayout.DirectoryName, HarnessLayout.SyncedCopyMarkerName)));
@@ -2873,7 +2877,7 @@ public sealed class AgentIsolationTests
 
         using var leg = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
 
-        Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept(isolation.Hidden(config, kit.Main).Select(place => place.Path)));
+        Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept(isolation.Hidden(config, kit.Main).Places.Select(place => place.Path)));
         Assert.Contains(new IsolatedPath(keys, Directory: true), leg.Profile!.Hidden);
         Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept((await launch.HiddenAsync(config, new HarnessLayout(kit.Main, kit.Main), Token)).CredentialPlaces.Select(place => place.Path)));
     }

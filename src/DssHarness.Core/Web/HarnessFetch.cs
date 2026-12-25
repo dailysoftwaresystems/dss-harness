@@ -21,7 +21,8 @@ namespace DssHarness.Core.Web;
 /// waited for for as long as it moves, its silence told and ended at the reader's stall bound
 /// (<see cref="WebFetchGate.Stall"/>) or its stop, a decision and a turn waited for apart; read whole, streamed into the
 /// reader's writer where it names one (<see cref="WebFetchAsk.Into"/>); text alone - <c>text/*</c>, JSON and XML, and a
-/// gzip of text where the reader asks - read as the reader asks (<see cref="WebFetchAsk"/>): a page's HTML reduced to its
+/// gzip of text where the reader asks, and any type at all where its bytes are kept as they came
+/// (<see cref="WebFetchAsk.Keep"/>) - read as the reader asks (<see cref="WebFetchAsk"/>): a page's HTML reduced to its
 /// text, read into its parts or kept as its markup; no cookie, no proxy, nothing of the tool's environment and no
 /// credential of the machine's sent, under a fixed <c>User-Agent</c> that names the tool - a search source's own key alone
 /// where its asker gives one (<see cref="WebFetchAsk.Key"/>), to the scheme, host and port first asked, one its source's
@@ -46,6 +47,9 @@ public sealed class HarnessFetch : IDisposable
     private readonly string _userAgent;
     private readonly Lazy<HttpMessageInvoker> _client;
 
+    /// <summary>What sends the request of a file kept as it came (<see cref="WebFetchAsk.Keep"/>): nothing it is sent is decoded on the way.</summary>
+    private readonly Lazy<HttpMessageInvoker> _undecoded;
+
     /// <summary>Fetches over this machine's own network, its names looked up by <paramref name="names"/>.</summary>
     /// <param name="identity">The tool, whose name and version the <c>User-Agent</c> says.</param>
     /// <param name="names">Finds a host's addresses.</param>
@@ -68,6 +72,7 @@ public sealed class HarnessFetch : IDisposable
         _clock = clock ?? TimeProvider.System;
         _userAgent = $"{ToolPackage.Command}/{identity.Current.Version} (+{ToolPackage.ProjectUrl})";
         _client = new(() => new HttpMessageInvoker(handler ?? Connecting(names), disposeHandler: true), LazyThreadSafetyMode.ExecutionAndPublication);
+        _undecoded = handler is not null ? _client : new(() => new HttpMessageInvoker(Connecting(names, decoded: false), disposeHandler: true), LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
     /// <summary>
@@ -79,7 +84,8 @@ public sealed class HarnessFetch : IDisposable
     /// socket alone, for a request of the fetch speaks HTTP/1.1 and goes through no proxy.
     /// </summary>
     /// <param name="names">Finds a host's addresses.</param>
-    internal static SocketsHttpHandler Connecting(IWebNames names)
+    /// <param name="decoded">Whether an answer sent compressed is decoded as it is read; false for a file kept as it came.</param>
+    internal static SocketsHttpHandler Connecting(IWebNames names, bool decoded = true)
     {
         ArgumentNullException.ThrowIfNull(names);
 
@@ -90,7 +96,7 @@ public sealed class HarnessFetch : IDisposable
             UseProxy = false,
             Credentials = null,
             PreAuthenticate = false,
-            AutomaticDecompression = DecompressionMethods.All,
+            AutomaticDecompression = decoded ? DecompressionMethods.All : DecompressionMethods.None,
             ConnectTimeout = Timeout.InfiniteTimeSpan,
             ConnectCallback = (context, cancellationToken) => ConnectAsync(names, context.DnsEndPoint, cancellationToken),
         };
@@ -223,6 +229,11 @@ public sealed class HarnessFetch : IDisposable
         {
             _client.Value.Dispose();
         }
+
+        if (_undecoded.IsValueCreated)
+        {
+            _undecoded.Value.Dispose();
+        }
     }
 
     /// <summary>The headers a request itself says - which tool asks, of which host, how much and of what type - which no asker sends of its own.</summary>
@@ -280,6 +291,12 @@ public sealed class HarnessFetch : IDisposable
             request.RequestUri = new Uri(uri.GetLeftPart(UriPartial.Query) + (uri.Query.Length > 0 ? "&" : "?") + Uri.EscapeDataString(parameter.Name) + "=" + Uri.EscapeDataString(parameter.Value));
         }
 
+        // A file is asked for as it is: a server that compresses it on the way would have its bytes, and their hash, be others.
+        if (ask.Keep is not null)
+        {
+            Say(request, "Accept-Encoding", "identity");
+        }
+
         Say(request, "Accept", accept ?? ask.Accept ?? "text/html, text/plain;q=0.9, application/json;q=0.9, application/xml;q=0.8, text/*;q=0.7");
 
         // The asker's own headers, never one the request itself says: the body's type goes with the body.
@@ -303,7 +320,7 @@ public sealed class HarnessFetch : IDisposable
 
         try
         {
-            response = await _client.Value.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            response = await (ask.Keep is null ? _client : _undecoded).Value.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -362,6 +379,11 @@ public sealed class HarnessFetch : IDisposable
                 : Uri.TryCreate(uri, location, out var next)
                     ? WebHop.Redirected(said, status, next.AbsoluteUri)
                     : WebHop.Failed(said, $"a redirect ({status.ToString(CultureInfo.InvariantCulture)}) to '{location.OriginalString}', which reads as no address", status);
+        }
+
+        if (ask.Keep is { } keep)
+        {
+            return await KeptAsync(said, keep, response, moved, cancellationToken).ConfigureAwait(false);
         }
 
         // Refused unread where the asker's own protocol bounds what it reads, and the answer's size is past it: said in why,
@@ -457,6 +479,63 @@ public sealed class HarnessFetch : IDisposable
             return WebHop.Failed(said, $"its body could not be read: {ex.Message.TrimEnd('.')}", status, type);
         }
     }
+
+    /// <summary>
+    /// Hands an answer's bytes, as they come and whatever their type, to what keeps them (<see cref="WebFetchAsk.Keep"/>): the
+    /// answer of a file alone, for a page that says there is none, or holds a part of one, is no file. What the keeper itself
+    /// fails at is its own failure, raised through; a body that ends early, or cannot be read, is the answer's.
+    /// </summary>
+    private static async Task<WebHop> KeptAsync(string said, Func<WebKeeping, Task> keep, HttpResponseMessage response, Action<int> moved, CancellationToken cancellationToken)
+    {
+        var status = (int)response.StatusCode;
+        var type = response.Content.Headers.ContentType?.MediaType;
+
+        if (status is not (200 or 203))
+        {
+            return WebHop.Failed(said, $"it answered {status.ToString(CultureInfo.InvariantCulture)}, which gives no file", status, type);
+        }
+
+        var read = 0L;
+        await using var body = new FetchStream(await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), ReadOnlyMemory<byte>.Empty, moved);
+
+        async Task CopyAsync(Stream into)
+        {
+            var chunk = new byte[Chunk];
+
+            while (await NextAsync().ConfigureAwait(false) is var count and > 0)
+            {
+                await into.WriteAsync(chunk.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+                read += count;
+            }
+
+            async Task<int> NextAsync()
+            {
+                try
+                {
+                    return await body.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is HttpRequestException)
+                {
+                    // A read the wait's stop ended, said by the transport as a failure of its own, is the stop it is.
+                    throw cancellationToken.IsCancellationRequested ? new OperationCanceledException(ex.Message, ex, cancellationToken) : new BodyUnreadException(ex);
+                }
+            }
+        }
+
+        try
+        {
+            await keep(new WebKeeping(said, HeadersOf(response), CopyAsync, cancellationToken)).ConfigureAwait(false);
+        }
+        catch (BodyUnreadException unread)
+        {
+            return WebHop.Failed(said, $"its body could not be read: {unread.InnerException!.Message.TrimEnd('.')}", status, type, read);
+        }
+
+        return WebHop.Read(said, status, type, read, null);
+    }
+
+    /// <summary>A body that could not be read to its end, told apart from what failed in whoever keeps it.</summary>
+    private sealed class BodyUnreadException(Exception why) : IOException(why.Message, why);
 
     /// <summary>Whether an answer of <paramref name="type"/> from <paramref name="uri"/> is a gzip: said so, or bytes of no type said under a name ending in <c>.gz</c>.</summary>
     private static bool IsGzip(string? type, Uri uri)
@@ -1020,6 +1099,13 @@ public sealed record WebFetchAsk
     /// </summary>
     public TextWriter? Into { get; init; }
 
+    /// <summary>
+    /// What keeps the answer's bytes, whatever their type, as they came: nothing is read as text, and no more than a piece
+    /// is held at a time. Called once, for the answer the redirects ended at and only where it gives a file (200, 203); the
+    /// answer is read where it asks for it (<see cref="WebKeeping.CopyAsync"/>). <see langword="null"/> where the answer is read.
+    /// </summary>
+    public Func<WebKeeping, Task>? Keep { get; init; }
+
     /// <summary>The request's method: <c>GET</c> where none is said, or <c>POST</c> with <see cref="Body"/> - a search source's request.</summary>
     public string Method { get; init; } = "GET";
 
@@ -1042,6 +1128,13 @@ public sealed record WebFetchAsk
     /// </summary>
     public WebFetchKey? Key { get; init; }
 }
+
+/// <summary>An answer whose bytes are to be kept as they came (<see cref="WebFetchAsk.Keep"/>).</summary>
+/// <param name="Address">The address that answered, the redirects followed.</param>
+/// <param name="Headers">The headers it was answered with, by name in any case.</param>
+/// <param name="CopyAsync">Writes every byte of it, as it comes, into the stream it is given.</param>
+/// <param name="Stop">Stops it: the fetch's stop, and its bound on the answer's silence.</param>
+public sealed record WebKeeping(string Address, IReadOnlyDictionary<string, string> Headers, Func<Stream, Task> CopyAsync, CancellationToken Stop);
 
 /// <summary>A key a search source is sent: the header or query parameter it is sent as, its value, which no text made of it says, and where alone it goes.</summary>
 /// <param name="Name">The header's name, or the query parameter's.</param>

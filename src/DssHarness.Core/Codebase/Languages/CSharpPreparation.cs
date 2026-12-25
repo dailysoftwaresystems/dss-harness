@@ -273,7 +273,7 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
         try
         {
             using var stream = fileSystem.OpenRead(path);
-            return JsonDepth.ParseStream(stream);
+            return JsonDepth.ParseStream(stream, JsonDepth.LastStands);
         }
         catch (JsonException)
         {
@@ -309,6 +309,13 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
         }
 
         var (folder, why) = packages is null ? asker.PackagesOf(project) : (packages, null);
+
+        // Inside the isolation its restore keeps them in a cache of the isolation's own, which may hold none yet: it takes each
+        // from the user's own, read and never written.
+        if (GraphToolchain.Current?.Packages is { } held && folder is not null && PathContainment.AreSame(held.Isolated, folder, PathCase.ComparisonOf(PathCase.Comparer)))
+        {
+            folder = held.Own;
+        }
 
         return folder is null
             ? new ResolverCommand.Untold(CSharpProjects.Dotnet, restore, $"the folder its restore keeps its packages in, which it would restore from alone, cannot be told: {why}")

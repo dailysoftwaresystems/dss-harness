@@ -271,6 +271,7 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
         {
             Build = build,
             CommandLine = parsed,
+            Razor = generated?.Razor is { } files ? made.Where(files.ContainsKey).ToDictionary(file => file, file => files[file], StringComparer.Ordinal) : null,
         };
     }
 
@@ -541,7 +542,7 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
         => (generated ? TextOf(fileSystem, path) : Read(path)) is { } text ? CSharpSyntaxTree.ParseText(SourceText.From(text), options, path) : null;
 
     /// <summary>The text of the file at <paramref name="path"/>, the version's where these are made of one that holds it (<see cref="Version"/>); null where it is not there.</summary>
-    private string? Read(string path) => Version is { } version && version.Texts.TryGetValue(path, out var text) ? text : Reads.TextOf(path);
+    internal string? Read(string path) => Version is { } version && version.Texts.TryGetValue(path, out var text) ? text : Reads.TextOf(path);
 
     /// <summary>The text of the source at <paramref name="path"/> as <paramref name="fileSystem"/> holds it (<see cref="SourceReads.TextOf(IFileSystem, string)"/>); null where it is not there.</summary>
     /// <param name="fileSystem">The file system the source is read through.</param>
@@ -868,7 +869,7 @@ public sealed class CSharpCompiling
 
         return _built[_plans[project][build]].Compilation is { } compilation
             && DocumentationCommentId.GetSymbolsForDeclarationId(documented, compilation).FirstOrDefault(symbol => SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly)) is { } declared
-                ? new CompilerDeclared([.. CSharpBinder.SpotsOf(declared).Select(spot => (spot.Tree.FilePath, spot.At))], CSharpBinder.ItsTypes(declared))
+                ? new CompilerDeclared([.. CSharpBinder.SpotsOf(declared).Select(spot => _built[_plans[project][build]].Razor.Spot(spot.Tree, spot.At))], CSharpBinder.ItsTypes(declared))
                 : CompilerDeclared.Nowhere;
     }
 
@@ -1180,6 +1181,7 @@ public sealed class CSharpCompiling
             Outputs = outputs,
             Unreferenced = unreferenced,
             Across = across,
+            Razor = CSharpRazorTrees.Of(plan.Razor, _compilations.Paths, _compilations.Read),
             Untold = untold,
             Unkept = unkept,
             Refused = refused,
@@ -1297,6 +1299,12 @@ public sealed record CSharpPlanned(string Project, string TargetFramework, IRead
     /// - whether or not the build compiles; null where it does not read, or the build tool gave none.
     /// </summary>
     public CSharpCommandLineArguments? CommandLine { get; init; }
+
+    /// <summary>Each of <see cref="Generated"/> that is of a Razor file, with that file, both by their full paths (<see cref="CSharpGenerated.Razor"/>); null where none is.</summary>
+    public IReadOnlyDictionary<string, string>? Razor { get; init; }
+
+    /// <summary>The files a build compiles of the repository's, among others: its sources, and each Razor file what its generator wrote of is compiled.</summary>
+    internal IEnumerable<string> Compiled => Razor is null ? Sources : Sources.Concat(Razor.Values.Distinct(StringComparer.Ordinal));
 }
 
 /// <summary>
@@ -1454,6 +1462,9 @@ public sealed record CSharpCompiled(string Project, string TargetFramework, CSha
 
     /// <summary>Each project of the repository another compiler compiles that the compilation references, by the metadata that compiler emits of it.</summary>
     internal IReadOnlyList<CSharpAcross> Across { get; init; } = [];
+
+    /// <summary>The trees of the compilation that are what the SDK's Razor generator wrote of a file.</summary>
+    internal CSharpRazorTrees Razor { get; init; } = CSharpRazorTrees.None;
 
     /// <summary>Whether it stands for a project not read, as its plan says (<see cref="CSharpPlanned.ProjectUnread"/>): no compilation, its project's why.</summary>
     public bool ProjectUnread { get; init; }

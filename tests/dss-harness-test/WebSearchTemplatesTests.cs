@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Json;
 using DssHarness.Core.Web.Search;
 
 namespace DssHarness.Tests;
@@ -85,7 +86,7 @@ public sealed class WebSearchTemplatesTests
     [Fact]
     public void AFieldsTemplate_ReadsItsPaths()
     {
-        using var document = JsonDocument.Parse("""{ "base": "https://a.test", "items": [ { "path": "/x", "tags": ["c#", 5, true, null, {}], "a}b": "brace", "a{b": "open", "it's}": "quote", "n": null } ] }""");
+        var document = JsonDepth.ParseDocument("""{ "base": "https://a.test", "items": [ { "path": "/x", "tags": ["c#", 5, true, null, {}], "a}b": "brace", "a{b": "open", "it's}": "quote", "n": null } ] }""");
         var item = document.RootElement.GetProperty("items")[0];
 
         Assert.Equal("https://a.test/x", WebItemTemplate.Parse("{$.base}{@.path}").Fill(item, document.RootElement));

@@ -62,6 +62,74 @@ public sealed class ContainExecTests
     }
 
     /// <summary>
+    /// A program started through the step, contained or apart from the terminal, begins with the signals ignored and held back
+    /// that one started directly does, and every other whole at its default: no flag and no mask of a handler that is gone. macOS'
+    /// <c>execv</c> keeps the flags of a signal the step's own runtime caught, and a .NET runtime before 10.0.13 ends of them.
+    /// Read by a program with no runtime of its own that would set an action first. A direct start hands on what this test's
+    /// process was itself started with, so its defaults are held to whole ones too.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AProgramStartedThroughTheStep_BeginsWithEverySignalItDoesNotIgnore_WholeAtItsDefault(bool contained)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "signals and their actions are the C library's; Windows starts no program with any.");
+        Assert.SkipUnless(File.Exists("/usr/bin/perl"), "no /usr/bin/perl is here to read the actions a program begins with.");
+
+        const string Read = """
+            use POSIX ();
+
+            my $held = POSIX::SigSet->new;
+            POSIX::sigprocmask(POSIX::SIG_BLOCK(), POSIX::SigSet->new, $held);
+
+            for my $signal (1 .. $ARGV[0]) {
+                my $action = POSIX::SigAction->new;
+                next unless defined POSIX::sigaction($signal, undef, $action);
+                my @masked = $action->mask ? grep { $action->mask->ismember($_) } 1 .. $ARGV[0] : ();
+                printf "%d %s flags %d masks %s held %d\n", $signal, $action->handler, $action->flags, join(',', @masked), $held->ismember($signal);
+            }
+            """;
+        var signals = OperatingSystem.IsMacOS() ? 31 : 64;
+        var asked = new ProcessRequest { FileName = "/usr/bin/perl", Arguments = ["-e", Read, signals.ToString(CultureInfo.InvariantCulture)] };
+
+        var direct = await ContainingRunner().RunAsync(asked, TestContext.Current.CancellationToken).WaitAsync(LongBound, TestContext.Current.CancellationToken);
+        var through = await ContainingRunner().RunAsync(
+            asked with { Contained = contained, ApartFromTerminal = !contained },
+            TestContext.Current.CancellationToken).WaitAsync(LongBound, TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, string.Empty), (direct.ExitCode, direct.StandardError));
+
+        var whole = direct.StandardOutput.Split('\n').Select(line => line.Split(' ') is [var signal, "DEFAULT", .., var held]
+            ? $"{signal} DEFAULT flags 0 masks  held {held}"
+            : line).ToArray();
+
+        Assert.Contains($"{(OperatingSystem.IsMacOS() ? 30 : 10)} DEFAULT flags 0 masks  held 0", whole);
+        Assert.Equal((0, string.Empty), (through.ExitCode, through.StandardError));
+        Assert.Equal(whole, through.StandardOutput.Split('\n'));
+    }
+
+    /// <summary>
+    /// A .NET program started through the step goes on where another process sends it the signal its runtime stops its
+    /// threads with, as it does where a child of its own ends while a collection begins: on macOS a runtime before 10.0.13
+    /// ended there, signal 11, where the step had left that signal's default flagged as a handler.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADotNetProgramStartedThroughTheStep_GoesOn_WhereAnotherProcessSignalsItsRuntime(bool contained)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "the runtime takes SIGUSR1 as its own on macOS alone; elsewhere it is at its default, which ends a process.");
+
+        var result = await ContainingRunner().RunAsync(
+            Child("signalled-by-another") with { Contained = contained, ApartFromTerminal = !contained },
+            TestContext.Current.CancellationToken).WaitAsync(LongBound, TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (0, string.Concat(Enumerable.Range(1, 5).Select(sent => $"went on after {sent.ToString(CultureInfo.InvariantCulture)}\n"))),
+            (result.ExitCode, result.StandardOutput));
+    }
+
+    /// <summary>
     /// A child started as children always were is in the group and session of the one that started
     /// it: containment is asked for, never imposed, and a leg typed by hand runs as it always ran.
     /// </summary>

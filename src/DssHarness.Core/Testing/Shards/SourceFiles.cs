@@ -100,7 +100,16 @@ internal sealed class SourceFiles(IFileSystem files, string start)
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(test);
 
-        IReadOnlyList<string> files = test.Files.Count > 0 ? test.Files : [test.Path];
+        return OfAny(listing, test.Files.Count > 0 ? test.Files : [test.Path]);
+    }
+
+    /// <summary>The units of <paramref name="listing"/> whose files hold one of <paramref name="files"/>, each once.</summary>
+    /// <param name="listing">What the strategy listed.</param>
+    /// <param name="files">Files, from the tree's root, with <c>/</c> between.</param>
+    public static IEnumerable<TestUnit> OfAny(TestListing listing, IEnumerable<string> files)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(files);
 
         return files.SelectMany(file => ListingIndex.OfFile(listing, file)).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
     }

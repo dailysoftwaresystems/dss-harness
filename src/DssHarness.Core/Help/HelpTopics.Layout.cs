@@ -79,7 +79,7 @@ public static partial class HelpTopics
             "ignored; an agent's record, seed, the bytes it shares, rows, the rows applied, kept evidence"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.AgentsDirectoryName}/<agent>/{OrchestratorLayout.StepsDirectoryName}/<step-key>/",
             "ignored; one step the agent runs, or that runs in or for its worktree: everything of the step, its "
-            + $"{OrchestratorLayout.HandoffFileName} where one stopped it, its {OrchestratorLayout.StepToldFileName} where a plan update told it (a line for each "
+            + $"{OrchestratorLayout.HandoffFileName} where one stopped it, its {OrchestratorLayout.StepToldFileName} where a plan update told it, or its agent was given a note (a line for each "
             + $"telling and each taking out of one, written once, its {OrchestratorLayout.StepRecordFileName} naming how far it reads), and for a reason step the {OrchestratorLayout.PolicyFileName} it started under - the agents' "
             + "configuration read when each step starts, as its prompts are, so an edit of config.json reaches the steps "
             + "that start after it and never one under way - and, where its writes narrow its worktree, the "
@@ -228,6 +228,13 @@ public static partial class HelpTopics
             "ignored; on Linux and macOS: a session or process group what one of the side-task's leg tool calls starts "
             + "leads while anything is in it, ended by the next run-side-task of the side-task - before anything of it runs - "
             + "and by list-side-tasks, once its starter has gone, by one that runs outside it"),
+        ($"{HarnessLayout.DownloadsDirectoryName}/",
+            $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the files agents download with {DssHarness.Core.Agents.Runtime.AgentTools.WebDownload}, a directory for "
+            + "each run and each side-task, in the main checkout, never sent to a host by sync and left there when its run is deleted"),
+        ($"{HarnessLayout.DownloadsDirectoryName}/<run>-<start>/",
+            "ignored; the files the agents of one run downloaded, or one side-task (side-task-<task>-<start>), its own for ever: "
+            + "<start> is when its record says it began, in UTC, and .run says whose it is; each file named by half its content's sha256 and the "
+            + "name its server gave it, or its address's last part: read by every agent of the run, written by the tool alone"),
         ($"{HarnessLayout.MutationsDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the tree's mutation workers, in every tree, never "
             + $"sent to a host by sync ('{ToolPackage.Command} help mutations')"),
@@ -352,8 +359,8 @@ public static partial class HelpTopics
         builder.AppendLine("below it. A path git will not answer about - one beyond a symbolic link - is named");
         builder.AppendLine("with git's reason, and the rest are still asked. runs is ignored by name, with no");
         builder.AppendLine("trailing slash, so one kept on another disk through a link is ignored as the link");
-        builder.AppendLine($"it is. The worktrees root, the orchestrators directory, {HarnessLayout.MutationsDirectoryName}, {HarnessLayout.LegsDirectoryName}");
-        builder.AppendLine($"and {HarnessLayout.SideTasksDirectoryName} are kept in git by their placeholders, so each reads as not ignored itself while");
+        builder.AppendLine($"it is. The worktrees root, the orchestrators directory, {HarnessLayout.MutationsDirectoryName}, {HarnessLayout.LegsDirectoryName},");
+        builder.AppendLine($"{HarnessLayout.SideTasksDirectoryName} and {HarnessLayout.DownloadsDirectoryName} are kept in git by their placeholders, so each reads as not ignored itself while");
         builder.AppendLine("everything made in it is, and none can be a link: init names one it finds, and");
         builder.AppendLine("writes nothing through it. Sync withholds each by name. Each copy in them is a");
         builder.AppendLine("whole copy of the tree, so a program of the repository's own that walks the tree");

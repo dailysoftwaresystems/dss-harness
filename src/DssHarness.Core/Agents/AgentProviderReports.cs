@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -32,7 +33,7 @@ public static class AgentProviderReports
 
         if (json)
         {
-            var document = Document(list).ToJsonString(JsonOptions);
+            var document = Document(list).ToText(JsonOptions);
 
             return CommandOutcome.Ok(message) with { Data = [document], Quiet = true };
         }
@@ -55,7 +56,7 @@ public static class AgentProviderReports
 
         if (json)
         {
-            return CommandOutcome.Ok("the agent sections as init writes them into a new config") with { Data = [TemplateDocument(text).ToJsonString(JsonOptions)], Quiet = true };
+            return CommandOutcome.Ok("the agent sections as init writes them into a new config") with { Data = [TemplateDocument(text).ToText(JsonOptions)], Quiet = true };
         }
 
         return CommandOutcome.Ok("the agent sections as init writes them into a new config", [text]);

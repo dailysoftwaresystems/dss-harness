@@ -16,7 +16,7 @@ Implemented today: `init`, `verify-git`, `create-worktree`, `delete-worktree`,
 `list-worktree`, the orchestrator commands (`create-orchestrator`, `delete-orchestrator`,
 `list-orchestrator`, `create-agent`, `seed-agent`, `refresh-agent`, `rebase-agent`,
 `fold-agent`, `delete-agent`), the run commands (`run-orchestrator`, `resume-orchestrator`,
-`answer-orchestrator`, `amend-orchestrator-request`, `pause-orchestrator`, `stop-orchestrator`, `ask-orchestrator-status`, `ask-orchestrator`, `read-orchestrator-report`, `read-orchestrator-state`, `analyze-orchestrator-report`; the steps `FlowStepRunners.Served` lists are served - `orient`, `graphify-codebase`, `validate-plan`, `create-agent`, `reason`, `build`, `test`, `run`, `check-mutations`, `shard-form`, `anchor-balance`, `anchor-citations`, `class-closure`, `route-findings`, `review-delta`, `ci-read`, `ci-wait`, `fold`, `delete-agent`, `refresh`, `rebase`, `commit`, `push`, `pull-request` - and a step of any other type fails until its runner lands), the side-task commands (`run-side-task`, `list-side-tasks`), `validate-workflow`, `export-workflow`, `list-agent-providers`, `check-root-litter`, the anchor commands (`write-anchor`, `set-anchor`,
+`answer-orchestrator`, `amend-orchestrator-request`, `note-agent`, `pause-orchestrator`, `stop-orchestrator`, `ask-orchestrator-status`, `ask-orchestrator`, `read-orchestrator-report`, `read-orchestrator-state`, `analyze-orchestrator-report`; the steps `FlowStepRunners.Served` lists are served - `orient`, `graphify-codebase`, `validate-plan`, `create-agent`, `reason`, `build`, `test`, `run`, `check-mutations`, `shard-form`, `anchor-balance`, `anchor-citations`, `class-closure`, `route-findings`, `review-delta`, `ci-read`, `ci-wait`, `fold`, `delete-agent`, `refresh`, `rebase`, `commit`, `push`, `pull-request` - and a step of any other type fails until its runner lands), the side-task commands (`run-side-task`, `list-side-tasks`), `validate-workflow`, `export-workflow`, `list-agent-providers`, `check-root-litter`, the anchor commands (`write-anchor`, `set-anchor`,
 `read-anchor`, `read-anchors`, `check-anchor-balance`, `check-anchor-arms`, `check-anchor-citations`),
 `fix-line-endings`, `check-ci-legs`, `legs`, `host-exec`, `install-missing-tools`,
 `update-tool`, `sync`, `build`, `test`, `run`, `check-mutations`, `read-run-state`, `stop-run`, `query-codebase-graph`, `clean`, `up`,
@@ -191,7 +191,14 @@ console or `IHarnessOutput`; and nothing in them branches on the operating syste
 
 Four owners gained members of the same kind. A one-line message names every item that fits its room and says where the
 whole list is (`Output\Names.Line`). JSON is read, written and walked at any depth (`Json\JsonDepth`, and
-`Json\JsonWalk` on an explicit stack, each place's path spelt only when it is asked for). A stream is hashed as it is
+`Json\JsonWalk` on an explicit stack, each place's path spelt only when it is asked for): a node is made text, copied and
+compared by them alone (`ToText`, `ToWords`, `Copy`, `Same`), one a record holds is read and written by the options
+`JsonDepth.Serializer` makes, one read as a record by `ReadAs` and a record made one by `ToNode`, for .NET's own go one call
+per level. A node is made of its text in time linear in the text at any depth (`ParseNode`, `ParseUtf8`,
+`ParseStream`): .NET's own, its members made as they are asked for, where the text nests no deeper than 64, and past that
+one made bottom up. A text asked for its values alone is a `JsonText` (`ParseDocument`), as linear, where .NET's
+`JsonDocument` costs the square of the depth; an object that writes a name twice breaks its document (`JsonNameTwiceException`), but in the files, the
+reports and the messages other programs write, where the last stands, as JavaScript keeps it (`JsonDepth.LastStands`). A stream is hashed as it is
 read (`FileContentHash.OfStreamAsync`) - SHA-256 is taken there alone - a digest made as its bytes are read, written or
 copied (`FileContentHash.Running`, `FileContentHash.Of`), and one compared or summed as bytes (`FileContentHash.BytesOf`, of what a stream holds `FileContentHash.BytesOfStream`) -
 a digest is spelt from its bytes there alone, a sum of digests too (`FileContentHash.Spelt`, `OrderFreeSum`), and cut to
@@ -283,9 +290,16 @@ hidden places alike - is judged by the one the isolation was held with (`HeldIso
 
 A file is read through one stream (`IFileSystem.OpenRead`), one that is being deleted, or is in a directory that is,
 not found on every system. Windows denies its open in the words of a right denied, so the name is asked once what
-became of it (`WindowsHolds.AfterADenial`), and one that stands is never said to be gone; one being deleted that a
-link leads to stays denied there, for the link stands. The look at what is at a path, the append to a log that must be
-there and the removal of a claim nothing holds ask the same (`FileHolds.DeniedAsItWent`); an open that makes a file
+became of it (`WindowsHolds.AfterADenial`), and one that stands is never said to be gone; asked as the open that was
+denied asks, so one being deleted that a link leads to is not found by that link, as where a link leads nowhere, while a
+look at the link itself finds it standing. The look at what is at a path, the append to a log that must be
+there and the removal of a claim nothing holds ask the same (`FileHolds.DeniedAsItWent`), and so do a listing, a file's
+or a directory's times and the name of what a path opens (`FileHolds.OrNotThere`); a listing of all below passes over a
+directory there that is being deleted, which Windows refuses to open though it lists it still (`DirectoryWalk`); and a
+directory asked to be made where one is being deleted is refused as another program's hold, which it is
+(`FileHolds.StillGoing`), never said to stand, as the runtime says of a name still listed. In a directory held, every look, open
+and removal of an entry that must be there reads Windows' own status of a deletion under way (`WindowsHeld.ErrorOf`), of
+the entry or of the directory held itself, so nothing is asked a second time; an open that makes a file
 where none is stays denied, for Windows makes none while the one before it goes. A file is written whole by one of two
 atomic writes, each writing a temporary file beside the target and renaming it over the target:
 `IFileSystem.WriteAtomic`, handed a stream and its caller's stop, for
@@ -494,7 +508,7 @@ it ends the verb 13 naming the place, beside the lines that say what was written
 checkout's `commondir` said to lead git to another repository's own files (`AgentIsolation.GitPlacesAsync`),
 nor the codebase graph's sync after an agent's write taken for a sync that failed - the write stands, its
 call is kept and ended as answered, and the place is raised after it, on every client
-(`AfterWrites.SyncGraphAsync`, `AgentToolRuntime.RaiseFollowed`, Claude Code's served call answered as an
+(`AfterWrites.SyncGraphAsync`, `AgentToolRuntime.RaiseMet`, Claude Code's served call answered as an
 error first), nor a record, a log or a page of the map the orchestration store keeps taken for one that
 could not be read or a page the disk would not give back (`OrchestrationStore`: its `Kind`, `ReadOrWhy`,
 `ReadLog` and `MapPage`), nor the journals of the runs a host keeps taken for ones its sweep cannot list, judge or
@@ -702,9 +716,18 @@ full path of the program it runs, which is how an update tells a session of the 
 it would replace from a program of the same name installed elsewhere - a command line need
 not name its program by a path at all, and a process may write its own name and line over, as
 node running Claude Code calls itself `claude` on Linux and macOS.
-Windows publishes it through WMI, Linux through `/proc`, macOS through `ps` - whose name for a
-process is the first word it was started with, never its program - and libproc's
-`proc_pidpath`, which names the program. The kernel's own answers (`IProcessKernel`: `/proc`'s
+Windows keeps it as one list, read in place (`WindowsProcesses`, over `SystemProcessList`), Linux
+publishes it through `/proc`, macOS through `ps` - whose name for a process is the first word it was
+started with, never its program - and libproc's `proc_pidpath`, which names the program. Windows'
+list gives each process's name, creator and creation time; its command line and the file it runs are
+asked of the process through one handle, taken only where the handle's creation time is the listed
+one - an id given out again since tells nothing of the process listed - and unknown where Windows
+refuses the handle, as another account's process does to a tool not running elevated. No program is
+started for it: read through PowerShell and WMI, one sample took seconds. The file is the one the
+process was started from, each link followed: asked by the name the system kept as it started, a
+device's, and told as a path by what each device is mounted as (`WindowsDevices`) - a file moved while
+it runs, as an update moves a program out of its own way, is still named where it was, so an engine
+stays known for the tool's. The kernel's own answers (`IProcessKernel`: `/proc`'s
 files, libproc's path) sit behind a seam of their own, so a test scripts the ones a machine
 cannot be made to give - another user's program, which Linux keeps from this user, a process
 that ended, a zombie - and the table carries each as none. Behind the
@@ -935,13 +958,23 @@ and its start on any system, so the runner - the one owner of processes - starts
 through a copy of this tool that puts itself there first: the hidden `contain-exec` command, which
 on Linux and macOS makes itself the leader of a new session and process group (`setsid`) and then
 becomes the program by its whole path (`execv`, under the same process id - never `execvp`, which
-runs a file with no interpreter line under `/bin/sh` where any other start refuses it), and on
+runs a file with no interpreter line under `/bin/sh` where any other start refuses it; on macOS
+`posix_spawn` told to replace the process, for the signals' sake), and on
 Windows joins the named job
 object the runner made and starts the program in a process group of its own, handing the streams
 it was given on to it. The step says nothing on the runner's channel until the runner writes it
 one byte saying its connection was taken (`ContainExec.Taken`), so a step seen to end with its
 connection not taken said nothing, however late the system would have handed over a connection
-made just before its end, and is given up at once. On Windows the job is ended as the child ends or is stopped, and every
+made just before its end, and is given up at once. A program started through the step begins with
+every signal either ignored, as the step was started ignoring it, or whole at its default. Linux's `execv` puts a caught signal back whole; macOS'
+puts its action back at the default and keeps the flags it was caught with, which the program and
+all it starts inherit, and a .NET runtime before 10.0.13 then calls a handler that is none and ends
+with signal 11 (dotnet/runtime issue 132581) once the signal it stops its threads with seems to come
+from another process, as it can while a child of its own ends. So on macOS the step becomes the
+program by `posix_spawn` with `POSIX_SPAWN_SETEXEC` and `POSIX_SPAWN_SETSIGDEF` for each signal the
+step's process does not ignore (`Containment.CleanBecoming`): in the one call, since a signal of the step's
+own runtime coming between a reset and an `execv` would end the step. An ignored signal stays
+ignored, and everything else goes to the program as `execv` hands it on. On Windows the job is ended as the child ends or is stopped, and every
 member goes with it - one whose own security refuses another its end among them, since the job's end asks nothing of
 it, and each is waited for by a handle that only waits and asks when it was created; and since its members also end when its last handle closes, what a killed
 engine leaves behind ends with it there. On Linux and macOS the runner ends the child's session as
@@ -1580,7 +1613,20 @@ it was asked, and an agent's repository's mark where its main checkout lends it 
 found by the locator or by the telling of an agent's repository (`AgentRepositories.IsAtAsync`),
 and taken by the other, so a tree a deletion tells and then loads is located by its mark and its
 git directory with git asked nothing more (`SessionTrees.AgentTreeOf`) - and the
-files of each commit a tree is made at, by the commit's id (`WorktreeRoom.ForFilesAsync`). Its
+files of each commit a tree is made at, by the commit's id (`WorktreeRoom.ForFilesAsync`), with
+those of the last commit a fold listed whole. The making of an agent's repository checks it before
+it answers, and what it proved - the mark, the borrowing, where git places it - is kept from there
+(`SessionTrees.KeepMade`), so none of it is asked again of a tree nothing touched. What is kept of
+an agent's repository lies in two files its own work may write, `.git/config` and
+`.git/objects/info/alternates`: their digest is taken before git is asked and compared each time
+the fact is served (`SessionTrees.StampOf`), and one changed - by the agent, a hook, another
+command - drops everything kept of the tree, and git is asked again. What a tree's work moves is
+never kept: its HEAD, its status, its index, its commits, its refs and its configuration are asked
+at each need, and only joined where one git tells them together - a tree's status with the commit
+its HEAD names (`GetStatusAtHeadAsync`, `ReadStatusAtHeadAsync`, `ListWorkingFilesAtHeadAsync`),
+where it is with that commit (`GetLocationAtHeadAsync`), what an agent's repository is made from
+(`AgentRepositories.SourceAsync`), the commits many refs name (`ResolveCommitsAsync`), the deletion
+of a worktree's two records (`DeleteRefsAsync`). Its
 configuration is still read where it always is, for it is the tree's file. A
 tree the session makes, deletes or makes again is dropped by the one owner of the making and the
 deleting of trees (`WorktreeService`), and found anew by the next asking; what was kept of a tree
@@ -1931,7 +1977,9 @@ characters of the Windows path budget, and a repository whose build paths are lo
 that fits; a shorter root such as `.worktrees` buys those characters back. The budget is still
 checked against the real path, so a shorter root never hides an overrun — it only makes one
 avoidable. What lies below a worktree is reckoned by one owner, `WorktreeRoom`, which a run's
-start asks too, so a run that passed its start never fails on a worktree it needs: the deeper of
+start asks too, so a run that passed its start never fails on a worktree it needs - and which says what of the disk one takes
+(`OnDiskAsync`: what git writes of the commit, `IGitClient.SizeOfCheckOutAsync` - the paths a sparse main checkout keeps, as its index marks them, and a Git LFS file by the size its pointer names, where the configuration has it written - with nothing fetched for it: a file a partial clone lacks has no size there, and is counted apart and said once; an agent's tree borrows the main checkout's objects), which a run asks before it makes each
+(`AgentTreeRooms`); for the path, the deeper of
 the longest file the repository tracks at the main checkout's HEAD, where every worktree is made,
 and - where a leg builds on this machine - `build/<variant>` for the longest variant with
 `worktrees.pathBudgetReserve` below it; where no leg builds here, the reserve guesses at nothing
@@ -1965,7 +2013,7 @@ worktrees where nothing withholds or ignores them, and an entry would protect no
 
 **The root is kept in git by a placeholder, and everything made in it is ignored.** `init` writes
 `/<root>/*` and `!/<root>/.gitkeep` for it and creates the placeholder, as it does for the
-orchestrators directory, `.orchestrators`, for the side-tasks' records, `.side-tasks`, for the slots
+orchestrators directory, `.orchestrators`, for the side-tasks' records, `.side-tasks`, for what agents download, `.downloads`, for the slots
 every tree keeps its own copies in, `.m` for a sweep's workers and `.legs` for the copies its
 legs work in - the layout's one list of them, `HarnessLayout.RootSlots` - and for the harness
 directories a person fills by hand
@@ -1981,12 +2029,12 @@ accepted now: a directory holding a tracked file never reads as ignored itself, 
 check-ignore <root>` answers *not ignored* while every worktree inside it is ignored, and the root
 can no longer be kept on another disk through a link, which git would list as an untracked entry
 and keep nothing behind; `init` names such a link and writes nothing through it. Sync does not
-depend on either answer: it withholds the configured root, `.orchestrators`, `.m`, `.legs`
-and `.side-tasks` by name, whatever git says, and never deletes them in a copy, and its guard against a
+depend on either answer: it withholds the configured root, `.orchestrators`, `.m`, `.legs`,
+`.side-tasks` and `.downloads` by name, whatever git says, and never deletes them in a copy, and its guard against a
 withheld path that stopped being ignored takes each placeholder, untracked until it is committed,
 as the harness's own - any other untracked file there still refuses, named as the worktrees root,
 or the slot whose ignore rule init writes, it is. The root may not be `.git`, `.orchestrators`,
-`.m`, `.legs`, `.side-tasks` or `.mutations`, or inside any of them - the never-transfer floor, built from
+`.m`, `.legs`, `.side-tasks`, `.downloads` or `.mutations`, or inside any of them - the never-transfer floor, built from
 the layout's root slots (`HarnessLayout.NamedRootSlots`) and the former ones
 (`HarnessLayout.FormerRootSlots`), so a slot the layout gains joins it. Each copy kept in `.m` or `.legs` is a whole
 copy of the tree, so a repository's own program that walks the tree from its root must leave out
@@ -2261,7 +2309,8 @@ checkout's common directory where relative to git-lfs - rooted with no drive too
 there (`GitClient.Placed`'s `rootedBelowFrom`) - by the one reading of a place git prints - one no reader can tell refuses
 the making, naming the setting to set - so a file git-lfs
 keeps is checked out from there, and one changed inside the isolation cannot be added), a partial
-clone's extension, and the mark. The main checkout's `shallow` and `info/sparse-checkout` are
+clone's extension, and the mark. The main checkout's `core.sparseCheckout`, which git keeps in a file of that work tree's own no include reads, is written in
+this repository's configuration; its `shallow` and `info/sparse-checkout` are
 copied, and its HEAD is checked out detached: no ref but its HEAD, no branch left in the main
 checkout. What git itself keeps of the main checkout does not apply in it: its `.git/hooks`
 (`core.hooksPath` still does), its branches (`git branch -a` lists none), an `includeIf` of its
@@ -2849,7 +2898,8 @@ leg's run there raised - a lost connection, a stop - that end is kept, and what 
 failure, then every place (`DispatchedShards.Beside`), in the
 code they mean together - a stop's kept, and a refusal of the run's own (a configuration's `12`, an argument's `10`), any
 other end refused, `13`, as a place among them makes it (`KnownCauses.MeaningAmong`).
-An agent runs no program of its own: its leg
+A program an agent runs by `run_program`
+takes one where it is heavy, by the same reading, and the agent's leg
 tools build, test and run legs through the services above, which take these slots as a leg step's do. What is heavy has one owner, `HeavyCommands`, which asks
 the two recognitions there are: each shard strategy's `Matches`, whose runner names the unit, then each build adapter's
 `Builds` - its own program as its phases start it (`cmake` but its `-E`, `-P`, `--install` and `--find-package` modes;
@@ -3193,8 +3243,8 @@ A program is known by its name in any case (`ProgramTable.Name`): its last segme
 read as Windows reaches a program by it (`WindowsNames.Trimmed`), `.exe`, `.cmd` and `.dll` among the ends folded away,
 and a short name such as `GHCLI~1` read as the long name the machine it runs on gives it (`ProgramFiles.LongName`, the
 one owner of it, which the heavy check and a set-up's confinement read through, by the file system's own answer,
-`IFileSystem.FinalPathAt`; the word as it is off Windows). No agent's command is read, for no agent runs one: an agent
-builds, tests and runs legs through its leg tools alone.
+`IFileSystem.FinalPathAt`; the word as it is off Windows). An agent's program is read by the same table (`AgentProgramRule`,
+below), as one program with its words and never as a command line.
 This tool (`ToolRunners.NamesThisTool`: its command or its package's name, in any case, by any path, with a version
 after `@`, run by `dotnet tool run`, `dotnet tool exec` or `dnx`, or as dotnet runs a local tool, `dotnet dssharness`)
 is never held so - it takes its own slots, and under one its legs would be admitted only behind their own command's -
@@ -3532,7 +3582,8 @@ contents, which `--force` deletes with it. A directory with a `.git` of its own 
 no worktree at is what a removal left when git's record went and something in it could not, or a mutation worker an
 earlier version of this tool kept beside an agent's worktree, which `clean --former-workers` removes: nothing else here
 can tell what it holds, so `list-worktree` says it as a person's to look in and delete, and delete-orchestrator
-refuses, exit 13, changing nothing, until it is gone. Where git cannot list its worktrees, nothing is deleted. delete-orchestrator removes
+refuses, exit 13, changing nothing, until it is gone. Where git cannot list its worktrees, nothing is deleted. What the run's
+agents downloaded stays in the main checkout's `.downloads/<run>-<start>/`, which the deletion's answer names (`OrchestratorDeleted.DownloadsKept`). delete-orchestrator removes
 every record last - each agent's after the rest of that agent, the orchestrator's after its agents, and the mark beside
 the orchestrator's (`agent.json.deleting`) after it - so a removal that
 stops part way (exit 21, or - where a place the harness cannot look into stopped it - the code of the end that met the
@@ -3787,7 +3838,7 @@ an older tool reads.
 ### Seeding and folding
 
 The seed is the main tree's uncommitted state handed to the agent when it is made - every path git status lists,
-less `TreeFloor`: `.git`, `.orchestrators`, `.m`, `.legs`, `.side-tasks`, `.mutations` and the worktrees root, asserted where the copying
+less `TreeFloor`: `.git`, `.orchestrators`, `.m`, `.legs`, `.side-tasks`, `.downloads`, `.mutations` and the worktrees root, asserted where the copying
 happens rather than left
 to ignore rules a repository can edit away - each changed file copied into its worktree, with the copy's SHA-256 and,
 where the platform has one, its execute bit, and each deletion made there too and recorded as absent. `seed.json` is
@@ -5554,7 +5605,19 @@ walk looks at the first in line for each seat it gives, never at those that wait
 count kept as each issue is judged (`CountWhoWaits`), so what makes the fix's agent is asked again as the first step comes to
 wait and as the last no longer does; and the idle agents of a work item or a group no stopped step works in (`_idleIn`) are
 paused as a first step is stopped there, their records naming that item or group, and judged no more as that step goes on
-and another is stopped: only a step that is to run in one, or a seat it takes, turns it. A step sent back that made a read-only agent
+and another is stopped: only a step that is to run in one, or a seat it takes, turns it. As paused agents keep their worktrees, no count bounds those a run holds: the disk does. Before a step that makes one starts - a
+create-agent step, or a reason step given an agent of its own, whose tree is not there yet - the run claims its room (`FlowCoordinator.DiskRoom.cs`,
+`IAgentTreeRoom.Take`) in the very record the machine's heavy legs claim theirs in (`MachineDispatchQueue.ClaimForATree`), so two trees started
+in one pass, two runs' or a tree and a build never count the same free room; the claim is given back once the tree is made or was not
+(`CreateAgentRunner.MakeAsync`, and again as the step ends), and one whose process died is dropped as any is. Where it does not fit, beside what `admission.minFreeGiB` leaves
+free where a section declares admission, every step that makes a tree waits under one cause, in no seat (`FlowWaits.Disk`: what is needed, what is
+free, who claimed the rest and what frees it), written as the wait begins: asked again at each pass and, while anything runs, every 15 seconds (`RoomFloorWatch.Every`),
+for what frees a disk tells no run. Where nothing of the run is at work, the wait goes on while another run or build of the machine
+holds the room (`LookOnceMoreAtTheDisk`), its words saying which as that turns: one that claims of it, or a run at work that holds worktrees on that filesystem, which says so in
+the same record by a claim of no bytes (`HoldTrees`), as an older build reads any claim. A run that can itself only wait takes that word back first (`IAgentTreeRoom.Works`), so two never wait for each other.
+Where none holds it, `FailStalled` fails the step with what was read then and its
+`onFailure` decides, so the wait is told and never stands still. A room that cannot be read holds up nothing, and is said once. Nothing of it but the wait's words is in the
+run's records: a session that takes the run up asks anew. A step sent back that made a read-only agent
 of its own goes on in the agent of the very visit that was stopped (`FlowCoordinator.SentBackIn`: the last before it that
 began, in the same scope, or, for a handler, for the same ending): the visit is given it as it is made (`GoOnInItsAgent`), so
 it claims that agent's tree before it starts, and from the redirect until that visit is over nothing deletes the agent
@@ -5665,7 +5728,13 @@ where an earlier redirect has left the reporter by its turn, `ApplyRedirect`). A
 to end and then, once it fixed the issue, takes a visit of its own (`SettleNamedIssues`, a step of every pass, `FixOf`) - as
 one to an issue fixed already does at once, a join its refusal takes (`Joining.Due`) - whose
 steps read in `{source.joinedTo}` what that visit did - the issue it joined, by its id, title and where, the visit, and
-the remedy items its checks read. Where the issue it joined ends without a fix - listed, owed the next round,
+the remedy items its checks read. One such visit fixes every join that came too late for the same one: where another of them was given it
+already, and it has not begun its diagnosis, the next joins that one instead (`JoinsTheOpener`), its record's `joins` naming it from then and
+`joinedFirst` the triage its own answer named - so what it waits for, its step's rerun, the counts and a session that takes the run up read it as
+any join, and the visit's steps read it in `{source.joined}`. One that comes once that visit diagnoses, or while a person is asked of its bound,
+takes the next, and so does one that comes while the other's own visit is not made yet and waits for another visit - a step of which the same issue may stop next -
+or that stops a step of a visit at work itself: the two would wait round. A late join given a visit of its own is said to join the triage that visit was late for, past any
+on the way, in the very write that says its fix is its own (`fixedAlone`), so wherever the process ends it is never read as fixed by a visit that was told nothing of it. Where the issue it joined ends without a fix - listed, owed the next round,
 unproven, a duplicate, a triage that failed, was skipped or never ran, or a fix given up - the joined issue is triaged
 again on its own: `SettleNamedIssues` raises a triage of the same step for it, as its reporter's report raised the first, the
 records saying why, and its join holds the issue no more (`HoldsIssue`); a triage that began after that issue had
@@ -6296,7 +6365,7 @@ text), and `ClaudeCodeUpdateService` - the second caller of the shared `ProgramU
 the one version it names: never elevated, never beside a running session of that installation
 (`ClaudeCodeInstall.SessionsAsync`, the one rule of which processes count: a process whose
 program, or a path on whose command line, lies under the package's directory - read as text
-first, links followed only for a process called `claude` or `node` whose text did not say, each
+first, the package's own links followed once, a process's only where it is called `claude` or `node` and its text did not say, each
 path once per reading, off the caller's thread, waited for however long it takes and told every
 `Waits.SaidEvery` as a line of the asker's command (`ProgramWait`), never counted a session for
 being slow -; a `claude` whose
@@ -6316,7 +6385,7 @@ policy, `Agents\Policy\AgentPolicy`, the same on every client: everything is all
 places no agent reaches and the restrictions, which only ever refuse, from every source at once -
 `agentPolicy.restrictions` in config.json, a workflow's definitions and its steps - and never
 remove one another's. It decides what a call names - a file tool's path, a search's place, a page's
-address - and nothing else: no agent runs a command, Claude Code's own file and shell tools run in no
+address - and nothing else: the program of a `run_program` call is judged by its own rule (`AgentProgramRule`), its arguments' paths as reads, Claude Code's own file and shell tools run in no
 launch (`ClaudeToolDecider.NoLaunchRuns`), and the builds, tests and runners the leg tools run are
 the configuration's, read by the heavy check (`ProgramTable`, above) and a set-up's confinement
 (`SetUpConfinement`, below) alone. A restriction is one string (`Write(.github/**)` and `Read(secrets/**)`, path patterns as
@@ -6719,7 +6788,19 @@ holds what is told of a page to what that document tells, over pages made at ran
 rule of an end and what was met on its way out (`KnownCauses.BesideFailure`), as a search's are (`HarnessWebSearch`),
 so a stop stays a stop and a place keeps its name; its redirects a chain (`Walks\Chain`) that ends at its first revisit, an answer read while it moves
 (`Waits.WhileMovingAsync`) and streamed whole into the writer its asker gives it (`WebFetchAsk.Into`,
-`WebBlocks.PageAsync`), a protocol's own most - a sitemap's 50 MiB - the one size it is held to.
+`WebBlocks.PageAsync`), or, whatever its type, handed as bytes to what keeps it (`WebFetchAsk.Keep`), asked for with no
+compression and decoded nowhere, so what is hashed is what was sent; a protocol's own most - a sitemap's 50 MiB - the one size it is held to.
+`web_download` keeps a file so (`AgentToolRuntime.DownloadAsync`): in the run's folder of the main checkout's `.downloads`
+(`RunDownloads`), named by the run's name and when its record says it began - `side-task-` before a side-task's - for a name
+is free again once its run is deleted, and what that run downloaded stays; its `.run` says whose it is to the last digit, and
+a folder that is another's is refused, never shared. The folder outlives the worktree of the agent that asked, a read root of every step's
+ground (`AgentStepGround`) and among the tool's state, so no agent writes it; under the name `WebFileName` makes of the
+content's hash and a stranger's word for it; through the directory held (`HeldDirectory.WriteNamedAsync`), so no link is
+followed, nothing half made is left by a stop or a failure, and no file there is written over; refused before an address is asked where
+git does not ignore the slot (`SlotIgnored`). No room on the disk is raised once the call is answered
+(`AgentToolRuntime.RaiseMet`), on every client, and ends the step 16. A process ended from outside as it writes leaves the
+file it had begun, named `download.tmp-`: the run's next download, or its deletion, takes it away where no other download of
+the run writes just then - each holds `.run` by the system's own lock while it does, which a process that ends lets go of.
 `ResultLines.Writer` (`ResultLinesWriter`) writes text into a call's answer as lines;
 `ResultLines.RewriteAsync` puts a kept page inside its block where it lies, and `WebBlocks.Page(TextWriter,
 address, status, Action<TextWriter>)` writes the block into a writer. A turn runs its reads together, as many at once as
@@ -7417,7 +7498,7 @@ class, invariant, home, sites before and after, searches citing the tool calls t
 the pin, the arm, each neighbour and its measurement, the closing claim), each class's arm in its own entry; where the
 repository declares legs, each reason step - and each side-task - whose agent runs is given the leg tools (`AgentLegs`
 on the step's request and run, each standing alone in its turn): `measure`, `list_tests`, `build_leg` and, where the
-repository declares runners, `run_runner`, each by its row of the registry - `AgentTools.GivenOn`, the ground's tools given `run`
+repository declares runners, `run_runner`, and whatever it declares `run_program` and `run_programs`, each by its row of the registry - `AgentTools.GivenOn`, the ground's tools given `run`
 - the one rule the engine gives them by, the tool runtime offers them by and the Claude Code client serves them by, so
 no launch is told to take a tool its server does not list. One builder makes them for every ground (`FlowLegTools`, over `ITestLegs`,
 `IBuildLegs` and `IRunnerLegs`): a reason step's (`ReasonStepRunner`) and a side-task's turn by turn, by the ground the
@@ -8406,7 +8487,7 @@ of a repository whose git directory the work writes whole, every branch, tag, st
 reflogs; the push step sends the newest commit the
 run's records hold, never what the branch names later - an execution's own temporary directory, under the
 isolation's own (`UserState.IsolationDirectory`, then `tmp/`, `IsolationCaches.TempDirectory`, taken away when it
-ends; none where the mechanism gives one, `OwnTemp`), a launch keeping none, for no agent runs a command - and the
+ends; none where the mechanism gives one, `OwnTemp`), a launch keeping none, for no agent runs a command line - and the
 declared
 tool caches (`IsolationCaches.Declared`, each variable
 pointed into the directory of the child's write scope under `caches/`, `IsolationCaches.Prepared`: one for each set of
@@ -9431,6 +9512,35 @@ tree cannot be read taken as no person's), and reads the cache alone and writes 
 refusing what the cache does not hold saying what made the command an agent's and where a person fills the cache instead
 (`AgentAncestryAnswer.Why`, `AgentAncestryAnswer.APersonsShell`).
 
+`run_program` and `run_programs` run one program with its words, or a list of them in turn until the first that fails
+(`AgentToolRuntime.Programs.cs`), each as a contained phase whose log is the call's. What they run inside comes with
+the run's leg tools (`AgentLegs.Programs`, an `AgentPrograms` that `FlowLegTools` builds from the agent's own ground,
+`ExecutionGrounds.OfProgram`): the tree is written only where the agent writes it, narrowed to no paths, and where it
+is not and the machine has no isolation the program is refused in either mode. `AgentProgramRule` judges the program,
+and the file it judged is the file started: a shell by its name, by the file its links lead to and by a script's `#!`;
+a program of the table (`ProgramTable`) that only starts another or hands its words to a shell; `git` and this tool,
+which have tools of their own. Before anything there is opened, a path is told by its text and its links' to lie on
+this machine's own drives (`ProgramGround.OnAShare`, `ConfinedPaths.Misspelled`). The verbs and options by which a
+program starts another are one table (`AgentProgramStarts`): a program they tell is judged as the one the call names
+is, link by link of a chain, and where they tell none the call is refused; the same table holds the everyday programs
+that do their own work, and what
+may be given of what was fetched another (`AgentProgramData`): a word that names a place under `.downloads`, found as the
+system opens it (`AgentProgramPlaces`), is refused to every program and every option but those the table says only read,
+and the agent's own script or program, told by the table and never by what stands on the disk. A name and the file it leads to are each judged with all the words, but a shim's
+(`AgentProgramRule.Shims`), which does what the name it is started by says; a script's `#!` line, `env -S` parted, is
+judged with every word of it, the script and the call's own after it. Where the machine has no isolation only a
+program the tables hold as doing its own work, or one of the agent's own tree, is run (`ProgramJudged.Known`). What a
+refusal of a shell guards is an agent's word read by a shell's grammar, or a shell script an agent wrote: so an
+installed `#!` script (pyenv's shims, `mvn`) is run, its words reaching it as an argument list, one that leads into a
+place an agent's work can write (`ProgramGround.Agents`: the main checkout, the worktrees root, the agent's roots, the
+temporary directory, the isolation's own) is refused, and a Windows batch file is refused wherever it lies, for
+`cmd.exe` reads its words. The PATH the program is found on and given leaves out each directory in such a place
+(`AgentProgramRule.PathOutside`). Every row of the table is judged one way or refused, so a row added to it is refused
+until it is read here. A list of names cannot be complete - a copy of a shell under another name, or a shell a program
+starts by itself, is not told - and what holds those is the isolation. `AgentProgramPaths` reads which part of an
+argument is a path, each held to the agent's roots and asked of its policy as a read; the `web` capability and the
+`Web(...)` rules hold the harness's own fetches, never what a program does.
+
 The same owner decides the isolation of the tool's own executions of what the agents wrote
 (`IAgentIsolation.ForExecutionAsync`, an `ExecutionIsolation`, from an `ExecutionGround` that `ExecutionGrounds` alone
 builds, `IsolationGround.Of` making the builder's ground of it): the profile a launch's is - the machine read-only,
@@ -9873,7 +9983,8 @@ in the channel, or kept for the next session - is left to that answer by every e
 of as it reads the answer): a stop marks it draining with no bound to wait, so the answer ends it stopped, what it chose
 and named kept or said kept nowhere; its time limit lets it end as it answered; and a safe pause and a plan update ask a
 reason step of it for no handoff turn, its answer ending it as it answered - under a pause that says all as well, where a
-machine step is stopped. A safe pause - and a plan update that ends a step in order - hands a reason step off by one path
+machine step is stopped; still running in the record as the pause completes, it is named among the machine steps left in
+progress by no command (`FlowFile.MachineStepsRunning`). A safe pause - and a plan update that ends a step in order - hands a reason step off by one path
 (`FlowCoordinator.HandoffTurnAsync`): the agent is asked in its own conversation (`FlowTelling.Ask`, the attempt's
 `AgentHandoffSignal`, which the client answers by ending the attempt after the handoff turn), its runner is waited for
 within `handoffSeconds` - all the steps at once - and ended where it outlives them or a stop comes, then waited for
@@ -11232,9 +11343,16 @@ answer made; where that rule refuses the round all the same - only of records a 
 is given up with why, each owed piece never carried out, `FlowCoordinator.GiveUpWhatIsOwed`, never left owed). Each ends again once the work in it has: it takes a failure of that work by its own
 policy and draws the new visit of a group in it that is run again, it gathers its members' lists and reads a use's outputs
 anew, its handlers are raised anew, and what depends on it waits until then. What it had ended with is undone - the failure
-a member had handed it stays passed over, as the group's was - and what that failure had left never run (`GroupFailed`) stays so, but a step
-written off for a failed dependency that blocks it no more (`DependencyFailed`) is drawn before the group ends again, once, as no group ends
-over one (`FlowCoordinator.DrawsAgainWhatNothingBlocks`). Until the
+a member had handed it stays passed over, as the group's was - and one that had ended over a failure goes on with what that failure cut short:
+each step it left never run (`GroupFailed`), and each written off for a failed dependency that blocks it no more (`DependencyFailed`) - which of the
+two is only the moment the failure came at (`FlowCoordinator.IsWrittenOff`) - is drawn again as the group is put in progress, or, where something
+blocked it still or an update is planned there, whose `then` runs again what it plans anew (`FlowCoordinator.WaitsForThePlanning`), before the group ends again or a step of that `then`
+is said to never run, once, as no group ends
+over one (`FlowCoordinator.DrawsAgainWhatNothingBlocks`); a handler an ending had raised is put back as it was raised, for that ending waits on it still;
+a `forEach`'s items that ended with it, such a step in them, go on with it (`FlowCoordinator.ItemsCutShort`), and a repeat's next iteration does its steps
+anew; a step an older issue stopped is again what nothing goes past (`FlowCoordinator.WaitAgainForTheirIssues`), and runs again where that issue was
+fixed while the group stood failed; and the round of the work-item group, where that failure left it never opened, opens with its own items and the work
+owed it, no round added beside it (`FlowCoordinator.AddARoundOwed`). What had finished stands as it did. Until the
 plan stands no group around the planning ends, and nothing that depends on one is drawn (`FlowCoordinator.HeldScopes`). A
 loop the work is done in too judges the work, not the plan - its `until` waits for what the plan places - so there the plan
 stands between the loop's iterations, and only a plan the check `then` names refuses has it go round under the hold. A loop
@@ -11792,8 +11910,10 @@ that hold another text, and each file what one of them shows then may bind other
 bound to it in the view before the changes, and to what it overrode in the one after -, by the records the sync kept of the tree's
 projects, no name of it bound by its spelling, nothing asked of the build tool and nothing written; a project file a side
 holds otherwise is compiled as the tree's says, and code a generator wrote is as the last bind left it - what each project's
-own code reaches told again of each project so compiled, else as the tree's bind told it. A side whose bind fails is not told: the view before the changes is not held, with
-why (`VersionNotBoundException`, taken by its name alone - any other failure, a defect among them, passes on as it is), never one whose other files keep what the tree's bind gave them; a file it binds against its contract is bound to nothing, with why. What a side holds of a file is no file, its text, or one that was not read as its language, with
+own code reaches told again of each project so compiled, else as the tree's bind told it. A side whose bind fails, or whose language's resolver binds none, is a lack of the
+projects of its files (`VersionNotBoundException`, taken by its name alone - any other failure, a defect among them, passes on as it is; `GraphBefore.Lacking`), kept with the changes: its files are
+bound to nothing in that view, what named them in the others is not known, and every test of those projects and of each built on one is taken (`CodebaseAffectedLacks`), said with why - never told as though nothing had named what
+is gone. The row of `OlderSideTests` holds every language a resolver is registered for to it: a declaration taken out, renamed and retyped, reached by a test whose file did not change. A file it binds against its contract is bound to nothing, with why. What a side holds of a file is no file, its text, or one that was not read as its language, with
 why (`CodeGraphSideText`): one kept out as generated code is held with its text, which its build compiles, and a side that
 holds one not read is not bound, so never taken to hold no file there. Its work is linear in the view and in the batch, with no term of the two together, as
 counted steps hold (`CodebaseGraphChangesTests.WhatABatchChangedWasBefore_IsToldInWorkLinearInTheViewAndInTheBatch`):
@@ -12270,7 +12390,9 @@ pass; and `delete-orchestrator` decides and removes inside that section too, tak
 orchestrator's own, so no claim comes between its look at the owner and its removal of the run.
 
 The run's records are written in one order at every change - a step's own files (its `handoff.md`
-where it handed off, its `output.json`, then the `step.json` that names them - a step of targets'
+where it handed off, its `output.json`, on one line for an indent a level would make it grow as the
+square of its depth, then the `step.json` that names them, each JSON value it holds - its output, its item - on one line too,
+as every state file writes one within a record (`JsonStateFile.Options`) - a step of targets'
 with each target and where it stands; a reason step's `policy.json`, written as the step starts: the
 agents' configuration is read when each step starts, as its prompts are, so an edit of `config.json` -
 a side-task's among them - reaches the steps that start after it and never one under way, and each
@@ -12437,7 +12559,8 @@ record (`OrchestrationStore.Seen`) or as what the store reads by its look at one
 fold's writes (`OrchestrationStore.ReadOf`): a person's inbox, an agent's record, the run's facts, `stop.json` and the run's
 step log alike, for a pause or a stop asked
 or taken back, `stop-orchestrator --now`, the engine's poll, a claim, a resume's write and a session's change, so no writer
-there reads past it; one that only reads a record, outside every section, is answered at once, held or not - while a
+there reads past it; one that only reads a record, outside every section, is answered at once, held or not, a file held
+told as that (`HarnessException.Held`) for a wait that looks again anyway - while a
 change of it in this process, or the making of its log, waits for a holder (`EntryLog.Append`, `EntryLog.Make`) among it. Such a wait
 has no bound of its own, and a stop ends it, as a stop that says what it left undone and the holder it waited on
 (`FileHolds.OnceFree` raises it as `StoppedLeavingException.LeftUndone` for every caller, so whoever says the stop names
@@ -12705,7 +12828,7 @@ that has ended runs once in that visit, its failure that ended the run decided a
 work-item place drawn while its item was of another kind, none of it started, is drawn again for its kind before any
 failure is run again, so a step of that
 drawing that failed is no step of the item's when it is admitted (`FlowCoordinator.LeaveAPlaceDrawnForAnotherKind`);
-what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` where the failure no longer blocks it), in a group
+what a stop left NotRun (`notRunCause` `RunEnded`, or `DependencyFailed` or `GroupFailed` where the failure was gone past and blocks it no longer), in a group
 that starts more (`StartsNothingMore`: one that fails takes what the run's end had left of it as its own, `GroupFailed`, whichever came first, and ends without it, save a handler raised after its first failure, by an ending or again once the recovery put it right: that one runs, in whichever session, for what the failure took is written before the record that says the group failed, the member's that brought it or, failing by itself, its own), is
 drawn again under the same id - a step of a work-item place with every step of its place's drawing its scope holds,
 itself among them, so the place is drawn again as one, never half of it as a new visit (`FlowCoordinator.DrawnWith`),
@@ -12729,7 +12852,7 @@ is admitted at a cap on the run's instances, and again after the groups retried,
 update is bringing to rest, which draws nothing again, so what the stop left there stays as it is
 (`FlowCoordinator.ScopeDraws`) - and a group stands
 open over such a member, never ended done over it. Nor does a group end done, or the run come to its always steps and its end, over a step
-written off for a failed dependency that blocks it no more: it is drawn again there, by the same owner, at the cost of what is
+a failure wrote off that nothing blocks any more: it is drawn again there, by the same owner, at the cost of what is
 written off in that group alone (`FlowCoordinator.DrawsAgainWhatNothingBlocks`). What the run owed is made before anything runs: a
 failure recorded `owed` - one that ended while a pause recorded what it left running, or before what
 decides it was written: a handler raised for it, a question asked of it or its policy, each write of them taking the mark
@@ -12999,7 +13122,8 @@ schedule has made its round of decisions over what the start freed, as every pas
 it, ended the groups it ended, settled what it settled: `FlowCoordinator.DecideWhatFollows` - a group a failure's
 stop ended and the start opens again as a retry opens it among it, and a step that group's ending frees where its
 members all end as they are drawn: `FlowCoordinator.NothingGoesOnBesideAQuestion`), no redirect
-owed that can be made, no plan update under way that moves on without a step (its planning step raised where a crash
+owed that can be made, no open question about an older issue that the start said anew, for a crash cut the process off
+after a step waited for its answer no more and before the question said so (`FlowCoordinator.AnswersWaited.cs`), no plan update under way that moves on without a step (its planning step raised where a crash
 cut the raise off or where its group runs again in a visit now drawn, its end, its `then`, or its pieces placed where its plan stands, `FlowCoordinator.NextOfTheUpdate`,
 the one owner of when an update moves on, which `SettleUpdates` carries out) - and then it has
 written nothing of the session - no event, no attempt - but what the resume took up from the records first, refused
@@ -13077,7 +13201,15 @@ asker told what became of the other (`FlowStopAsked.Joined`); `pause-orchestrato
 waits until the pause is complete; `stop-orchestrator`, which waits while the engine runs, told
 every 5 minutes, its own Ctrl+C ending the wait; a look either wait cannot read - the run's state, `stop.json`, the
 engine's owner, whether the run went - answered at once, a failure no place made in its own words and code, a place 13 and said after the
-answer, `FlowService.WaitUnread`; a wait cancelled or unread says what holds of the request as it looks at it, decided by
+answer, `FlowService.WaitUnread` - save a file another program holds that moment, and nothing else (`FileHeld.Among`, by
+the mark the store's refusal carries, `HarnessException.Held`), which is one more state the wait looks at again at its
+own cadence, said as it is met and every 5 minutes while it lasts, naming the file: the pause's own loop
+(`FlowService.PauseLooked`, `HoldsSaid`), and the stop's and a handed answer's wait on the engine
+(`FlowRunOwner.HolderOrHold`, a holder whose life no process is asked for, `WaitHolder.OfAFile`); before it asks, each
+command that changes a run reads its record and its owner once no other program holds them
+(`OrchestrationStore.ReadToChange`, `FlowRunOwner.LiveToChange`), as an answer and an amendment read the definition, the
+questions, the state and the updates they are weighed against; a wait on an answer handed over answers by what its own look
+weighed, so a scanner at the questions just written turns no refusal into an answer handed over; a wait cancelled or unread says what holds of the request as it looks at it, decided by
 its identity by the one owner (`FlowStopAsked.Fate`) - taken by the engine, closed by the done run, taken back by
 `--now`, a copy of one it acted on, the done run closed or `--now` took back still in `stop.json` (`FlowState.AsksNothing`,
 `FlowStopAsked.Copied`: the next poll, claim or take-back removes it, never taking it twice), staying asked, handed to a session - held by it, or left by one that ended for the next - kept in `stop.json`
@@ -13287,6 +13419,16 @@ ran what the run's work items kept. A step that chose nothing, and one whose leg
 What `steps` holds past the end `flow.json` names is no part of the run. Each record is read once, each step's stream once, and
 the run's events once however many steps need them.
 
+A tool call says how far it is while it runs, for a person who watches: `CallProgress` is the one owner. What works for
+the call finds it in its own flow (`CallProgress.Current`, none where nobody is shown any, and then nothing is counted) and says what it does: the legs placed and ended and what
+each waits for (`LegsProgress`), a phase's tests as its lines come, by the parsers its log is read by, or the steps its build tool counts (`PhaseProgress`), the
+files a search or the graph reads, the language whose references are being bound. Where no total is known the count stands alone; no percentage is made. Telling costs a moment under a lock: a task of the
+progress' own gives the newest state, and the next only once that was taken, so a slow reader misses states between and holds nothing up; a count is
+given each time it moved by a hundredth, and no clock decides. What has ended is told no more: where nothing else began, the state given holds no work, a file of it reads as no progress, and an MCP client is told that the call `goes on`. The words are masked by the run's mask. One event, `toolCallProgressed` (`ToolCallProgressed`, an `AgentEvent`), carries it to two places. A
+workflow's or a side-task's agent: `progress-<call>.json` beside the step's stream, written whole over the one before and removed before the call is answered
+(`CallProgressFile`; a hold of another program on it is waited for by the progress alone, until the call ends, and passed over by whoever reads it), never a line of the stream, read for the calls in flight by `read-orchestrator-state` (`calls[].progress`) and by a work item's transcript
+(an entry of the kind `progress`, which the cursor does not count). No model is given it: it is in no answer of the call's, and an agent meets it only where it asks for a run's state itself, by `harness_read`, beside the legs and tests that state tells. A person's own MCP client: `notifications/progress`, below. A leg's tests on another machine are counted there, so the call says that the leg runs on its host.
+
 `--item <name>` shows one work item of the run (`OrchestratorItemService`), for a person who wants to see how it is being done: a client
 reads the same, typed, as `item` in `--json`. `FlowNamedItems` is the one rule of what `--item` names: a whole name, or an instance's
 spelling; a part of a name, or one several items have, is refused with the names (10), and one planned that no instance carries yet is
@@ -13295,7 +13437,9 @@ began, which the records say by the run's own count. Its transcript (`ItemTransc
 tool of a call paired by its id across parts, and an answer that a client gives as no message of its own from the step's record. Its cursor holds how far
 each step was told, so a part costs what is new and one look at each step that is not told whole. `--follow` (`ItemFollowing`) reads the run's facts
 only where their file's stamp changed, and `steps.jsonl` from the last line read on (`FlowStepsLog.ReadOn`), so following a run costs what the run writes; whether an engine
-stands is asked before each look, so what it recorded as it went is told before the following ends 21. Its code (`ItemCodeReader`) is what
+stands is asked before each look, so what it recorded as it went is told before the following ends 21. A call with no answer yet is told
+by its newest progress (`CallProgress`, above), while an engine stands, and told again in a followed transcript only once a count of it is in another tenth of its total or it does something else. A file of the run another program
+holds is said and looked at again at the next look (`FileHeld.Said`, `HoldsSaid`): what was read before it is told, and nothing twice. Its code (`ItemCodeReader`) is what
 `ItemChanges` tells: an agent's tree is handed others' uncommitted work, so a diff of the tree against its base would show theirs as the item's. `ItemChanges.ShownAsync` weighs it as a dry fold does,
 asks no graph, and keeps what the run does not keep already in a scratch, so nothing is written. Parts of one file that go on from each other are one
 change; where another's work came between, each is given on its own. `IGitClient.DiffContentsAsync` words the diff between two trees made of those
@@ -13312,6 +13456,20 @@ run's steps gives each item its standing - not begun, at work, paused, over - it
 `ItemChanges.PathsAsync`, which tells the files several items changed by their names alone: each agent weighed once and the ledger read once
 for all of them, no content read and no graph asked. It is read in the engine's process as the agent asks, from the run's records, so the
 coordinator's loop is asked nothing.
+
+A note to a work item's agent (`FlowNote`) is kept in `notes.jsonl`, an entry log any process adds to inside the run's own section
+(`OrchestrationStore.AddNote`): there its number is given and one said before is found, by what it says to whom, without looking at another. `note_slice`
+(`FlowNoteSender`, `AgentRun.Notes`) judges the place first - in the views of the codebase graph the other item's agents are served, where a
+declaration the sender renamed still is - and `note-agent` (`FlowService.NoteAsync`) does not, for a person names none. Neither asks the coordinator:
+the poll of the inbox reads the log on and hands the loop what came (`FlowCoordinator.TakeNotes`), and a run no engine drives finds it at its next session.
+The loop has one way to give one (`FlowCoordinator.GiveTheNotes`): a message posted into the conversation of a running reason step whose work writes
+the item's code (`WritesItsItem`), as it comes, or as the next such step's attempt gets its telling. No step that only reads is given one, so a
+review stays its reviewer's own. That it was given is a line of the step's `told.jsonl` (`FlowStepTold.ByMessage`, with its `attempt`) and is kept
+nowhere else: what a run hands back untaken is taken out of it and waits again (`UntakenBy`), and so is, at a resume, what the stream of the attempt a crash cut off
+does not say reached its agent (`MessageTaken`: Claude Code's echo of the line, or the model's answer to the request that carried it; `FlowCutAttempt.MessagesRead`). A launch that begins a new conversation of the same item's work reads those given before in the
+`<notes>` part of its first message; where there is none, nothing is added. Who sent a note and what it is about are the harness's own words
+(`FlowNote.Block`), and its text is written with no tag of its own (`WebBlocks.Untagged`); what kept the graph from telling is one of a few fixed kinds
+(`FlowNoteDoubts`), so no name an agent gave is said in the harness's voice. What became of each (`FlowNoteFate`) is read of those two logs, for the status and the report.
 
 What an agent said, or a file holds, never reaches a terminal with a control character in it: `ReportText.Visible` writes each but a tab and a
 line's end as its escape. The text channel passes every line of the tool's own through it (`TextRunEvents`) - an agent's question, a summary, why
@@ -13539,7 +13697,8 @@ process of this tool's is among the ones that started it
 that took a freed id never read as a parent (`SampledProcess.ParentId`, below), the tool - its own runtime, as the engine is -
 told by the file the table gives a process, each path it gives read as the system that gave it spells it (either slash on
 Windows, `/` alone on Linux and macOS): a runtime whose application - the first word past its own options, never
-an argument of it - is the tool's assembly, the file this process runs as, or a host of the tool's package
+an argument of it - is the tool's assembly, the file this process runs as - as the runtime names it, or as the table
+does with each link followed, which on Windows differ where one leads to it -, or a host of the tool's package
 (`ToolPackage.HostsPackage`: a file of the tool's command beside the tool's assembly, as a build puts it, or beside the
 store a dotnet tool install keeps the package in); by its command's name (`ToolPackage.IsCommand`, the rule the tool's
 update finds its running copies by) only where the table gives no file, so a launcher of that name - a script, whose
@@ -13990,8 +14149,7 @@ naming no file of the tree bind (`OutsideImport`), a name written alone nothing 
 it (`Unbound`), a fixture no scope or serving import provides (`UnprovidedFixture`) - so that an answer says in full of a
 file the limits it shows, and of none it does not. Every limit a reader marks names the kind of its mark, and every limit
 that says a reference is bound by its name alone - a receiver whose type the file does not say, in every language: C's
-`untyped-calls`, C++'s `overloads` and `auto-values`, C#'s `untyped-values` and `generic-extensions`, Dart's
-`inferred-types` and `extension-members`, JavaScript's and PHP's `inferred-types`, TypeScript's `union-types` and
+`untyped-calls`, C++'s `overloads` and `auto-values`, C#'s `untyped-values` and `generic-extensions`, JavaScript's and PHP's `inferred-types`, TypeScript's `union-types` and
 `any-values`, Python's `duck-typing` - names `Candidates`, what the linker gives such a reference left among several, and
 such a name links to a declaration of its own language or of one its implementation shares names with alone
 (`ICodeGraphExtractor.SharesNamesWith`: JavaScript, TypeScript, Vue and HTML; C and C++; C# and Razor), never across
@@ -14246,9 +14404,10 @@ What runs a declaration besides what names it, and what may find it with no name
 can be told what a change affects (`CodebaseAffected`, below) with no language known there. `WithHolder`: what makes or
 runs what it is declared in runs it - a constructor (of a file its compiler binds, where nothing says which constructor is
 run: `constructed`, below), a fixture's set-up, what a framework runs around a group's tests,
-an initializer of a value's own field or property, every name a Python class's body binds, a Dart `@override` member, a
+an initializer of a value's own field or property, every name a Python class's body binds, a Dart member its analyzer says overrides one outside
+the repository, a
 Vue component's `<script setup>`, which is run as the component is made and never as its file is loaded, and what a
-language runs by no name the code writes: an operator and a conversion in C#, C++, Dart and Python - of a C# file its
+language runs by no name the code writes: an operator and a conversion in C#, C++ and Python - of a C# file its
 compiler binds only one that answers a contract of code outside, every other linked where the code uses it - a C# indexer
 and the methods C# calls by a contract (a `foreach`'s `GetEnumerator`, `GetAwaiter`; a deconstruction is a call of the `Deconstruct`
 it takes apart by, below) or every value's equality,
@@ -14602,7 +14761,7 @@ too, which passes over that code's comments by its language's rules and holds it
 (`LiteralStack.Past`) - which the reader scans as a text of its own; its reader puts a library's declarations - its
 file's and its parts' - in one open scope named by the library's path, keeps each private name to it (`SeenIn`), has a part share its
 library's imports (`Shares`), and reads a test framework's `test`, `testWidgets` and `group` calls in a test file - and those a file takes from a
-framework it imports - as test nodes, `main` of a test file as the test that is the whole of it, which names the
+framework it imports - as test nodes, one its analyzer binds to a function that is no framework's no test, `main` of a test file as the test that is the whole of it, which names the
 `testExecutable` of the nearest `flutter_test_config.dart` above it. Any name but a reserved word's may name a member - `of`, `show`, `get` - and a member's call is one whatever its
 name spells after the receiver's dot (`x.when(...)`); a call's arity counts no comma that ends its arguments, where
 the language lets one (`ScanCallRules.TrailingComma`), and no comma of a type's arguments a literal's list or a type
@@ -15066,7 +15225,9 @@ its namespace.
 `pyproject` reads a Python project's `pyproject.toml` and `setup.cfg`, and pytest's own configuration - `pytest.ini`,
 `.pytest.ini`, `tox.ini`, `pytest.toml`, `.pytest.toml`, which is no project and makes no node - TOML and the INI form a
 setup.cfg, a pytest.ini and a tox.ini are written in, a line at a time, a value over several lines read whole and its arrays and tables nested on a stack of the reading's own - into a
-project node named by the project's name - a project's file's - and declares the roots of the layout its words name (`FileExtract.LayoutRoots`),
+project node named by the project's name - a project's file's - with a reference to each project it says it depends on, by the name a requirement begins with - `[project]`'s
+dependencies and optional ones, dependency groups, uv's, PDM's and Poetry's, a setup.cfg's `install_requires` and `extras_require`; of a `requirements.txt`, which is no project and makes no node, the directories pip
+installs projects from (`PipRequirements`, `FileExtract.ProjectsAt`: `./lib`, `-e ../lib`, `file:../lib`, `shop @ file:../lib`, each from the file's own directory), never a link - and declares the roots of the layout its words name (`FileExtract.LayoutRoots`),
 each a directory beside the file under which a bare Python import is looked for: setuptools' `package-dir` root and
 `packages.find`'s `where`, Poetry's `packages`' `from`, the directory of each of Hatch's wheel `packages`, PDM's `package-dir`
 and pytest's `pythonpath` - each read as its tool reads it, a string of pytest's paths split into its words as pytest splits it
@@ -15456,10 +15617,8 @@ each walk where its change reaches alone - from each node a base edge or a call 
 the files it touched and each node that calls such a macro, taking out what those reach and reaching again what still is
 - and makes again the tests of each declaration of the files it touched, of each whose reads it altered, and of each that
 read whether a node is in a walk that put it in or took it out. The `partOf` edges of the parts of each qualified name
-are that name's part (`OutputOwner.Parts`): the parts one declaration with them - those of one name, and a component's
-and its code-behind's - are walked once a link for every name of the group (`LinkTables.Parted`, `Read.Parted`), each
-name's pass reading the walk through, so a link made again joins again the names of each part of a file it touched and
-of each group it altered, and no other. The keys' join of the documents each node's code reads is that node's part
+are that name's part (`OutputOwner.Parts`), read by the name (`LinkTables.Parted`, `Read.Parted`), so a link made again
+joins again the names of each part of a file it touched, and no other. The keys' join of the documents each node's code reads is that node's part
 (`OutputOwner.Documents`): it reads the reads of the node each file's join gave, found by the node through the paths of
 the files that gave them (`LinkMemory.JoinReaders`), the files each read reaches - a set's found by the join's lookups,
 each read by its key (`CodeFileJoin.FilesOf`: a path's last name, the places below a directory, `CodeFileJoin.Lookup.Below`,
@@ -15503,12 +15662,7 @@ root that took the last. So are every type's and scope's qualified name and ever
 its own and each it is exported by - each parted at its dots into a persistent trie (`LinkTables.QualifiedNames`,
 `LinkTables.DottedNames`, `NameTrie`), which a chain of names is walked down a name a step: a name put in or taken out
 makes the places along it anew and shares every other, a place no name runs through any more goes, and a link made again
-takes out the names of each file a change touched and puts in its new ones - never a trie made again of every name. So
-are the pairs of each Blazor code-behind with its component (`LinkTables.CodeBehinds`) - the component's path the
-code-behind's without its `.cs`, by the one rule the reads of a part's siblings are keyed by too (`ComponentOf`) - by
-the code-behind's path, and the parts each pair joins (`LinkTables.Siblings`): a link made again pairs again the
-code-behinds its change touched - a code-behind come, gone or changed, and each code-behind of a component come, gone or
-changed (`LinkTables.CodeBehindsOf`) - and no other. A set of candidates is told apart by its members' ids in ordinal order, and an id is one object (`LinkedId`)
+takes out the names of each file a change touched and puts in its new ones - never a trie made again of every name. A set of candidates is told apart by its members' ids in ordinal order, and an id is one object (`LinkedId`)
 that every link made since the one that first wrote it shares while a file of the tree holds it - its own node's id, or
 one it declares: a link made again reads each from what the memory keeps of the tree anyway - a file's own by the file's
 path in its tables, a declared one by where its first declaration stands among the nodes below (`LinkMemory.Held`), never
@@ -15521,12 +15675,10 @@ the tables and put in at its place - a declaration put in or taken out shifts th
 file, so one id's new place may be another's old one, and every old place goes before any new one comes; the link's nodes (`CodeGraphLinked.Symbols`) are read from what it
 keeps as they are gone through (`LinkedSymbols`: each file's, its names the join's, each set the output holds, each
 declared id's), never a list made again of every node a link. The tree the link reads
-is kept the same way (`LinkMemory.Tree`, `LinkTree`): every file as the link reads it, in its paths' order, each file read
-in the scope a directory above it names, and the tree's directories with the scope each names (`TreeFolder`), a directory
-that holds nothing held by none. `CodeGraphLinker.RelinkChange` takes the change alone - the files come or changed and the
+is kept the same way (`LinkMemory.Tree`, `LinkTree`): every file, in its paths' order, and the tree's directories
+(`TreeFolder`), a directory that holds nothing held by none. `CodeGraphLinker.RelinkChange` takes the change alone - the files come or changed and the
 paths gone, refused where two share a path, where a path is both, or where a path gone is none the tree holds - and reads
-into the tree the files it gave and each file of a language under a directory whose scope for that language it moved, and
-no other (`CodeGraphLinked.Placed` counts them); `Relink`, given every file, tells the change apart by what is not the very
+into the tree the files it gave and no other (`CodeGraphLinked.Placed` counts them); `Relink`, given every file, tells the change apart by what is not the very
 object given before at its path, and makes it so. What findings ask again -
 what a written name is from a file and a scope, what an extension extends, what a file imported makes visible by a name -
 is found once, with what finding it read (`CodeGraphLinker.Cached`), every cache of the link - those, the chains' and the
@@ -15640,8 +15792,7 @@ every node a flow names among them; an id of code outside kept - following it
 where its id is told apart or it is folded into one of the host's, as every reader's ids are given once its file is read
 (`FileExtract.Renamed`), and every field that names a reference by its place - a chain's link, what a literal or a path
 binds what it reads by, a flow's - naming it where it stands among the host's (`FileExtract.Placed`), the one way an
-extract's references are moved: put after the host's, after another reading's (`FileExtract.Joined`), or with those a
-reader's own code around them made left out (`FileExtract.Kept`) - the types of a Razor piece's parameters. `html` (`.html`, `.htm`) makes each
+extract's references are moved: put after the host's, or after another reading's (`FileExtract.Joined`). `html` (`.html`, `.htm`) makes each
 landmark (`main`, `nav`, `header`, `footer`, `aside`, `article`, `section`) and each element with an `id` a `section`
 from its start tag to its end tag, a `<template>`'s content among them, and the `body` one that holds what no other
 does - named by its id where it has one, the node every reference made outside a section is made from; a custom
@@ -15726,14 +15877,39 @@ compound - the element Vue's attribute marks - and its keyframes to its file, bu
 edges to a rule, SubKind `rule`, alone) and `styles` (what a rule reaches: the nodes whose `uses` edges reach it, asked
 of a rule - of any other node, nothing), so "who uses this class" and "what styles this element" are one call each.
 
-Razor views (.cshtml) and Blazor components (.razor) are one implementation, `razor`: a component is a type named by
-its file in the namespace a `@namespace` gives it - else the nearest `_Imports.razor`'s above it,
-each directory past that one a name after it, as Razor compiles it (`FileExtract.FolderScope`,
-which the linker reads the component in, its id the one its path gives), else its directory's
-path, each part made a C# name as Razor makes
-it (`my-app` is `my_app`), none at the tree's root - generic by its `@typeparam`s, named as the C# reader names a
-generic type (``Grid`1``), and a view the same, in its directory's namespace. The type is over every line of its file,
-whose markup is its class's code as much as what its blocks declare. The file is read as Razor's own parser reads it, in one
+Razor views (.cshtml) and Blazor components (.razor) are one implementation, `razor`, and are bound as C# is, by C#'s
+resolver (`CSharpResolver.Bindings`): a file's class is the C# the SDK's own Razor generator writes of it as the build
+runs it, and what its markup and its code name is what the build's compiler bound there. The generator is the
+project's code, run as every generator of a C# project is (`CSharpProjects.GenerateAsync`), in the compiler's own
+process under the isolation it has, and never loaded into this one; its run names its assembly as the build does, since
+`@addTagHelper *, App` finds the tag helpers of an assembly by its name. What it wrote is read back to the files
+(`CSharpRazorTrees`): each generated file is the Razor file its `#pragma checksum` names - the one it writes of a file's
+declarations alone, which holds none, its sibling's - and each place in it is the line of the Razor file the `#line`
+before it says. So:
+
+- **The class.** A component or a view is one type over every line of its file, by the id its build compiles it to
+  (`csharp:/App/App.Shared.Cart`, a view's `AspNetCoreGeneratedDocument.Views_Home_Index`), the same node its
+  `.razor.cs` partial declares: its members those its `@code` and `@functions` write and its `@inject`s, each in the file
+  that writes it; what the generator writes of its own is the class's.
+- **What it names** (`CSharpRazorFile.Placed`), each on the line that writes it: `@inherits`, `@implements`, `@model`,
+  `@layout`, `@attribute`, a block, an expression, a handler; a tag that is a component's, an `instantiates` of it; a
+  parameter an attribute sets, a use of it; a tag helper that runs on an element, with the property an attribute sets;
+  and each `_Imports.razor` or `_ViewImports.cshtml` whose directives reach the file, a reference to it. A reference of the
+  generator's own to code of the repository that no line writes is kept on the class; one to code outside is not.
+- **What names it.** C# that makes a component, reads its parameter or gives its type - `new Cart()`, bUnit's
+  `Render<Cart>()` - is linked to it as to any class, so a test of a component is chosen by the same links.
+- **What is not bound**, each said and none a link: a tag no using brings a component of (`unknown-tags`), which Razor writes
+  as an element; a member called through `dynamic`, a view of no `@model` among it (`dynamic-members`); and a view or a
+  page found by a name, a convention or a route as it runs (`found-views`).
+
+A Razor file no project's build compiles - its project's SDK runs no Razor generator, or its build could not be asked - is
+bound to nothing, with why (`CSharpResolver.NoRazor`), its declarations read of its text alone. A version of a tree no
+disk holds is bound with the generators run again over copies of its texts in a folder of their own
+(`CSharpRazorVersion`), taken away after; a side of a change is read of its text with the class's name the resolver tells
+(`CodeGraphUnits.Type`). A Razor file come or gone moves what its project's generators are given, so the whole project
+is bound again; an edit of one binds that file and those what it shows moves.
+
+The file's own text says its lines, its members' extents, and what no compiler reads. It is read as Razor's own parser reads it, in one
 walk over its text with a stack of what is open (`RazorExtractor.Syntax`), so no nesting is too deep to read: its
 comments; its `@code` and `@functions` blocks; the directives a line begins with; each statement it writes - a
 `@{ }` block, an `@if`, `@foreach`, `@try` and their kin, with their `else`, `else if`, `catch`, `finally` and a
@@ -15741,30 +15917,9 @@ comments; its `@code` and `@functions` blocks; the directives a line begins with
 a brace a string or a comment holds ends no block, and the markup Razor switches to inside it - an element where a
 statement may begin, `<text>`, an `@:` line, an `@<tag>` template - held to the end tag that closes it; each
 expression - `@x.y(z)`, `@await x`, `@( )` - in a text or an attribute's value, but a directive attribute's, whose
-value is C# of its own, and an address's `@` and an `@@`, which are text. The class the file compiles to is read by
-the C# reader as one class (`CSharpEmbedded.Read`): on the first line its namespace and its `partial class`; the code
-of each `@code` and `@functions` block; an `@inject` a property of the type it is given, `@model` its `Model`
-property, `@inherits` and `@implements` a part of the class with that base, `@attribute` one with that attribute; and
-each piece of C# the markup holds - each statement at the markup's top whole, the C# of the markup it switches to
-among it, a `@{ }`'s braces none, for Razor compiles its code where it stands; each expression; each directive
-attribute's value, a handler that names a method a call of it with whatever the event gives; `@layout`'s type and
-`@page`'s route - code of the file's type, a field's function of its own, so it sees the class's members, a name it
-reads by itself a member of the class (`this`) and no name one piece declares another's. Each piece is given the
-names the markup's code declares where it stands that it names, by one walk in the order the file writes them:
-each declared over the stretch C# declares it for as the C# parser reads each statement - an `@foreach`'s, a
-`catch`'s, a pattern's variable, a local a statement's body declares - and a `@{ }` block's locals, and a pattern's
-of a statement at the top, to the end of the stretch that holds them: the file's, else a component's content, which
-Razor compiles into a template of its own and which declares `context` - or the name its `Context=` gives - else a
-section's. That class is the file's one node but for what it declares, and says it is a part, which the linker
-joins to its code-behind: the partial of its qualified name, and the partial of its name a component's `.razor.cs` file
-declares beside it, whatever namespace the tree's path gives the component - one type in every
-lookup, each finding the other's members as its own. Each `@using` is read by the C# reader
-too, so a static one imports its type and an alias names its prefix. The markup - what is no markup taken out - is
-read by the markup reader: a PascalCase or dotted element and a `<partial name=` are instantiates, as is an
-`Html.Partial("x")` and its kin (`PartialAsync`, `RenderPartial`) the code calls. A `_ViewImports.cshtml` and an
-`_Imports.razor` declare each `@using` they hold, and an `_Imports.razor` its `@namespace`, for the whole of their directory's subtree: an import of the
-`directory` form, which the linker applies to every file of the language under it, and to no file of another
-language or outside it.
+value is C# of its own, and an address's `@` and an `@@`, which are text. Of the markup, read by the markup reader, two
+things are linked that no compiler reads: each file an element's address names, a path looked for anywhere, and each class
+and id, a use of the rule that styles it.
 
 A Vue single-file component (`.vue`) is one implementation, `vue`: the component a type named by its file in
 PascalCase, as Vue names it, qualified by the file's path - the scope its script declares in, so the script's
@@ -16910,7 +17065,8 @@ by it - a document, a data
 file or a project by its own text in turn, code by all it declares, and code that imports code not at all, since what
 that declares reaches it; one whole, with everything it declares; and one as it is loaded, where a line outside every
 declaration, a file's top (`Top`) or a macro's text (`Textual`) changed, which every file of code that imports it meets
-in turn - and, where it makes an import for others (C#'s `global using`, Razor's `_Imports.razor`), those. A part of a
+in turn - and, where it makes an import for others (C#'s `global using`), those. A Razor file names each `_Imports.razor` whose
+directives reach it, so a change of one leads to those. A part of a
 data file, a document or a style sheet is its file's text, and, in a file of code - a Vue component's rule - of its load
 too. A change of a `<script setup>` is its component's, which is made each time, and no load's. Where a project takes a
 file in, the walk goes on to the project and no further, since what reads it there names it by a text, the name the project
@@ -16927,7 +17083,46 @@ written code; what runs whatever names it is its project's: an exact `uses` edge
 on it, by a step that says the project compiles generated code that reaches it. Generated code no project's compiler
 bound chooses nothing.
 
-What could not be told chooses no test, and is said, each once with why (`GraphAffectedDoubts`): a change nothing says
+A project whose language's resolver lacked what binds it - its tool is not installed here, or failed, or could not be
+isolated - is bound to nothing whole (`CodebaseAffectedIndex.Lacking`), and nothing says which tests a change reaches through
+it. Where a file it is built of changed, or one of a project it is built on, at any remove, it is taken whole, and so is each
+project built on it, by what the project files say (`CodebaseAffectedPlaces.Depended`, `CodebaseAffectedPlaces.Every`): a
+reference one writes to it, or to the project of another kind that holds its files too, as an npm package holds a tsconfig's, which is passed through and not
+taken whole itself; a Python project's dependency by its name, in any spelling of it, and by the directory the `requirements.txt` beside it installs one from; what the build tool resolved
+(`ExtractBuilt.References`); and an import of a file of it, for running tests alone and never a link
+(`CodebaseAffectedIndex.BuiltOn`). A project of its kind whose files do not tell the whole of what it is built on - a
+reference held by a file it imports, named by a value a build computes, a file not read whole, or dependencies its build reads elsewhere - and whose build tool told none, may be
+built on it, so it is taken so too, and the doubt says of which that is (`CodebaseAffectedIndex.Unseen`, `GraphLackingReached.Unseen`). Every
+test of the files each is built of is reached as any other is, with the way there, and that is said once a lack, with the
+projects (`CodebaseAffected.Lacking`, `GraphAffectedDoubts.Lacking`); a change of one that has no test is `Untested` as any is.
+Where no project the graph reads holds the changed file, nothing says what is built on it (`CodebaseAffectedLacks.UnstatedOf`,
+`CodebaseAffected.Unstated`): each leg whose project's adapter builds the file's language, or, where the adapter names no language, whose project's folder holds the file, runs whole -
+every leg, only where the configuration has none such - and any other is told so once and chooses nothing for it, which is decided where the leg runs, by its
+configuration (`AffectedRunners.OnLeg`). A project no change comes to runs none of its tests for that, and none that is bound
+is taken in unless it is built on one, or may be. Each file of such a project says so (`FileExtract.Lack`, an
+`ExtractLack`: the language, the project where it is of one, and why, with what a person does about it), so no
+file of it is a doubt besides. It is never of one file or one reference: a
+file no build compiles beside those one does, and a reference in error, are doubts.
+
+Whatever asks a resolver of a tree - a sync, a comparison, a read that links a view again - decides first how the tree's toolchain is held, and the service asks each resolver
+through one that refuses where nothing did (`HeldResolver`, `GraphToolchain.IsDecided`): the contract's rule, no language's.
+A tree that may hold agents' work has its toolchain held as builds of that work are (`GraphToolchain`, `GraphToolchains`): its request says so
+(`CodebaseGraphSync.AgentsWork`: an agent's view, a side-task's tree, a checkout below the worktrees root, a proof whose legs run isolated, and the main tree
+once the run's ledger of folds is there, or while a fold of any run stands there that no commit took, `FoldLedger.AnyStandsAsync`), the service decides the isolation once a tree (`IAgentIsolation.ForExecutionAsync`, `IsolatedExecution.Toolchain`)
+and holds it for the whole of a sync, a check, a compare or a question of changes, and each child a resolver starts - one of `ResolverChildren.RunAsync`,
+a `ToolServer` - is started inside it, no resolver deciding it (`GraphToolchain.Held`). What such a child writes is no word of the tool's: it may write its
+tree, the isolation's caches and the folders of the resolver's place named for it (`ICodeGraphResolver.ChildrenWrite`, `GraphToolchain.WrittenIn`), never the
+graph's records, nor any git directory (`ExecutionGround.WritesGit`), and what the tool reads for the sync it reads with every hidden place showing nothing
+(`IsolatedFiles`). The tool itself, which no isolation holds, writes, moves and removes only where no child writes: what a child is to read is made in a folder it
+cannot write (`GraphToolchain.AskedIn`), and what one wrote is copied out of its folder, each ordinary file opened as itself, before it is read or kept
+(`ToolFolder`, `ToolOutput`) - by handles from a folder no child writes, no link on the way followed (`IFileSystem.Hold`), as its folder is made anew and removed. So a run of
+a project's generators writes `generating/`, and `generated/` is the tool's alone. A restore keeps its packages in the isolation's cache and reads the user's in place (`NUGET_FALLBACK_PACKAGES`), so none an agent's
+project brings comes to theirs. What would be loaded into this process, which no isolation holds, is asked of one owner (`GraphToolchain.KeptOut`), of the
+open file whose bytes are loaded: the name the system gives it, and whether any folder above it is one agents write - their trees, the main checkout and the isolation's own
+directory, which holds every scope's caches and temporary folders, a run's before among them - told by what tells a folder from every other, never by a spelling. One on no drive of this
+machine, or that cannot be told, is not loaded. Where the isolation is required and there is none, or it cannot be held, no child is started and the language is lacking, saying so.
+
+What else could not be told chooses no test, and is said, each once with why (the other kinds of `GraphAffectedDoubts`): a change nothing says
 the before of, or of a file or a declaration neither view holds (`unheld`); a changed file the graph does not hold the
 content of, or keeps out of its links - a link, a submodule, generated code - (`notRead`), but not a binary file, for
 only what takes it in depends on it; code in a language nothing reads, or that `codebaseGraph.languages` leaves out,
@@ -17141,7 +17336,7 @@ in the step's output too (`FlowStepGraph.Gathered`, the one reader of them at it
 `query-codebase-graph` (`CodebaseGraphQueryService`) runs its read operations by hand - `--find`, `--node`, `--related`,
 `--outline` (a file the view holds; a path that names no node and is written as a file is, or is a directory the view holds
 files under; a symbol else), `--around`, `--impact`, `--body` and `--sites` - on the base or an agent's view
-through `ICodebaseGraphService.ReadOnlyAsync` - the records as they stand on disk, no gate, no sync but of a view left on a base that is gone, nothing else written but
+through `ICodebaseGraphService.ReadOnlyAsync` - the records as they stand on disk, a view linked again asking which generators its build runs with its toolchain held as a sync holds it, no gate, no sync but of a view left on a base that is gone, nothing else written but
 an extract found that does not read, taken out and told, which the graph's next sync makes again - or told with why it
 could not be taken out, and marked for the graph's next sync to make again where the mark could be written (told why
 where it could not), as a stop leaves it where its take-out waits
@@ -17208,7 +17403,10 @@ tool, `graph`, whose operations are the read ones alone. `AgentToolServer` stays
 serves any `IServedTools`, a launch's `AgentToolRuntime` or this one. `AgentToolStdio` is the transport MCP calls stdio: a
 JSON-RPC message to a line each way; a line that is no JSON (-32700) or no request (-32600) answered with an error of no
 request; a list of messages, which the protocol's 2025-03-26 has a server take, answered with the list of their replies; a
-notification, a response and a cancelled call answered nothing. A call runs beside the messages read after it, and calls run
+notification, a response and a cancelled call answered nothing. A call whose client gave a `progressToken` - a text or a whole number - is told of by
+`notifications/progress` as it runs (`CallProgress`): `progress` is how many changes were told, which grows as MCP asks, `message` says how far it is, and no `total` is sent, for a
+client makes a percentage of one and how much the call has to do as a whole is not known; the last is written before the reply. The engine's own server sends none to Claude Code, whose
+launches nobody watches. A call runs beside the messages read after it, and calls run
 one at a time, each syncing the graph first and reading the view again only where that sync moved it
 (`CheckoutGraph.SyncedAsync`), so the graph is loaded once, at the first call. Between calls it holds the extracts, the link
 and what the next link is made from (`LinkMemory`), and what the resolvers hold of their projects - no compilation, syntax tree or
@@ -17648,7 +17846,8 @@ chose for the nearest root above it while a place of a tree at that root is held
 root with it (`CSharpSdkResolver.Dropped`) -, else by the SDK a build run in its own folder runs. The
 part is built against the compiler package it ships with as a contract and run through the SDK's: before a load is used,
 every type and member of the compiler the part names is resolved through that SDK's compiler (`CSharpCompilers.Lacking`,
-a step each reference of the part's metadata), and an SDK whose compiler lacks any - or cannot be loaded, for any cause but a stop (which goes on as it came, no answer kept: `CSharpCompilers.Load`) -, kept so,
+a step each reference of the part's metadata), and an SDK whose compiler lacks any - or was built for a newer .NET runtime than the process runs on, as a system's own
+packages build one, which is said as that, naming both and the ways out of it (`CSharpCompilers.NewerRuntime`), or cannot be loaded, for any cause but a stop (which goes on as it came, no answer kept: `CSharpCompilers.Load`) -, kept so,
 loaded once a run, and again as the assemblies a load reads move - whatever made it unfit, each read as a project's key reads them, `CSharpAssemblyIds.Told`), or holds none,
 or that `dotnet` cannot name - binds nothing: the tree's C# reading is untold, so each C# and Razor file of it is unreadable with why, the
 SDK and each member it lacks named (and where the front is asked to bind all the same, it fails with that why, by the one rule of a resolver that fails); never a crash and never another compiler,
@@ -17773,8 +17972,8 @@ there is said once, by the plan, with no compilation made.
 The graph's bound model is language-neutral and read alone by everything past it: a file's extract bound
 (`FileExtract.Bound`), each reference with what its resolver bound it to (`ExtractReference.Targets`: ids of the graph's
 nodes, or `outside:<container>:<id>` for code outside the repository - the container and the id its toolchain gives, C#'s
-an assembly and a documentation id - `CodeGraphOutside`), where each declaration begins (`ExtractNode.At`, by which a file
-not bound again is still found; said only of a bound extract, never before its text), the edges the binding says between declarations
+an assembly and a documentation id - `CodeGraphOutside`), where each declaration stands (`ExtractNode.At`, by which a file
+not bound again is still found; never before its text), the edges the binding says between declarations
 (`FileExtract.Edges` - an interface's member to each member that answers it, `dispatches`, a static abstract or virtual
 one too, which a call on a type parameter runs; what runs a member no reference names to it, `calls`; and a test another
 project declares, which a class of the file runs, to what its data source finds on that class, `uses`; and, of a
@@ -17783,8 +17982,12 @@ with why. A
 language's resolver fills it through one contract (`ICodeGraphResolver`, registered by its registration
 (`ICodeGraphResolverRegistration`, in the language's own folder), which the one scan of the core finds - so the registry
 `CodeGraphResolvers`, the service and help name no language; the
-service refuses one of a language no implementation of its graph reads, naming the language - `CodebaseGraphService.Readable`): given
-a tree's entries, it binds the files its language's implementation read and tags each extract with what it was bound
+service refuses one of a language no implementation of its graph reads, naming the language - `CodebaseGraphService.Readable`). One
+resolver may bind several languages (`ICodeGraphResolver.Languages`), where one toolchain compiles files several implementations
+read: the tree is judged, prepared and bound once for all of them, its records and tags under the resolver's own name
+(`ICodeGraphResolver.Language`, the first), each file's extract under its own language's, and a failure is of the files of each;
+no language is bound by two (`CodeGraphResolvers` refuses it). Given
+a tree's entries, it binds the files its languages' implementations read and tags each extract with what it was bound
 from, so a file whose tag is the one it holds is kept; and it says when what its toolchain read moved where no file's
 entry shows it, so a tree is bound again though none of its files changed. The sync binds after every extract is at hand
 and before the link (`CodebaseGraphService.Sync.BindAsync`), writing each bound extract under the extracts by its tag.
@@ -17866,8 +18069,9 @@ configures - has one owner, the resolver's preparation (`ResolverPreparation`): 
 (`IResolverPreparationEntry`) judges whether a project is ready (`IsReadyAsync`; what shows it, as help says it, is said
 once, by the language's registration, which help reads through `CodeGraphResolvers.ReadyWhenOfThisBuild`) and gives the toolchain's own command that prepares it, from the repository's own
 configuration, or why no command can run - never both (`ResolverCommand`: `Told`, a program and its arguments, or
-`Untold`, the command as far as it is told, words shown alone, and why), and the settings its command runs with
-(`Environment`); the owner runs a told command through the process seam
+`Untold`, the command as far as it is told, words shown alone, and why - as where the command asks a network the graph never does), the settings its command runs with
+(`Environment`), and the file a project is prepared by where many share one (`UnitOf`, a workspace's lock file: one install
+for them all, whose answer is each one's); the owner runs a told command through the process seam
 (`ResolverChildren.RunAsync`: a program that cannot be started is said, never thrown; one that failed says its error lines,
 else every line of its error stream but a blank one or a web address alone, else its last line that is no web address - `ResolverChildren.Said` -,
 so a `dotnet` whose global.json names an SDK not installed says so, never the address its message ends on), in a child that loses the tool's
@@ -17972,11 +18176,16 @@ service's own tag, which begins `failed:` (`CodeGraphResolvers.NotOwnTag`: a res
 (`FileExtract.Problem`, which refuses a bound extract holding a reference the compiler did not bind - targets none is
 bound to nothing, absent is not bound), or fails as it runs (anything but a stop, or a place it could not see past -
 `UntoldPathException`, which passes, as an extractor's does, and ends the sync naming it), the file is bound to nothing with why
-(`FileExtract.UnboundBy`: bound, every reference's targets none, an `unbound` mark at its first line) and tagged
+(`FileExtract.UnboundBy(string)`: bound, every reference's targets none, an `unbound` mark at its first line) and tagged
 (`CodeGraphResolvers.Failed`) so it is bound again at the next sync (`CodeGraphResolvers.MovedAsync`): the tree keeps the
 paths of those of each language, with each project whose own code its failure let go (`CodeGraphTree.Failing`), and a sync by
 paths tells the resolver each as of its change (`CodeGraphTree.Following`), so its bind by the change binds it again as a
-whole sync does. What it says a project's own code reaches is held to the same checks: one unsound by its own
+whole sync does. A resolver that fails, or that throws `CodeGraphLackingException` where it lacks what every project of its
+language needs, so leaves its whole language lacking (`FileExtract.Lack`); one that lacks it for a project alone answers
+each file of that project by `CodeGraphResolvers.Lacking`, the one answer a resolver gives under the service's tag, and
+binds the rest. The graph's step says each as it ends and among its notes, before an agent spends anything
+(`GraphifyCodebaseRunner`), and `init` says what a resolver sees missing by looking alone, nothing run
+(`ICodeGraphResolver.LackingAsync`). What it says a project's own code reaches is held to the same checks: one unsound by its own
 (`ExtractBuilt.Problem`) or tagged in the service's `failed:` space (`CodeGraphResolvers.NotOwnProjectTag`) is refused, the
 project reaching nothing sure by it and marked with why, one so tagged let go as a failure lets it go; the service's
 failure tags are made and read in one place (`CodeGraphResolvers.FailedTag`, `FailedLanguage`), a tag that names no
@@ -18410,10 +18619,50 @@ which may look through its types, is marked too (`HandsOn`), and so is what a li
 FluentValidation's, MediatR's, AutoMapper's, Scrutor's - by its model in the same table (`CSharpLibraries.Scanners`). An
 answer shows each such mark, with the call it is of, and what the call names by `typeof` or a type argument is a
 reference as any other; no test is chosen by what it may find. What the compiler cannot bind is marked with its diagnostic (`compile-error`), a `dynamic` one as it is, and a file no compilation binds
-(`CSharpBinder.UnboundOf`) has every reference bound to nothing and is marked `unbound` at its first line with why; one
+(`CSharpBinder.UnboundOf`) has every reference bound to nothing and is marked `unbound` at its first line with why, and,
+where no build of its project compiles - its restore failed, or its build tool - that project said lacking (`FileExtract.Lack`); one
 some build of its project does not bind whole - one not compiled beside one that is, or one compiled without what its
 generators write - is marked `partly-bound` there with that build's why (`CodeGraphResolverMarks.PartlyBound`, which
 says its causes once).
+
+Dart is bound by the analyzer of the project's own SDK (`DartResolver`), one process a bind and an SDK, asked through the analysis
+server's own protocol (`dart language-server --protocol=analyzer`, `DartAnalyzer`), whose `analysis.getNavigation` gives every link
+of a file in one answer: of a framework package of 1,697 files 1.6 million links in one pass, where the language server
+protocol's one question a name took over a minute for two of those files. Files are asked 32 at a time as those an editor
+shows, so each is resolved once for its links, its overrides, its errors and the types of its places; only the files asked and what
+they import are analysed. The SDK (`DartSdks`) is the Flutter FVM pins at or above the package, in FVM's cache, else the Flutter
+`package_config.json` names, else the one of `dart` or `flutter` on the PATH, and a pinned one that is not there is lacking, never
+another taken for it. A package (`DartPackages`) is prepared where the nearest `.dart_tool/package_config.json` lists it and every folder it
+lists is there; one that is not is said lacking with the command that resolves it, which is the person's to run, as it asks pub's
+network. Nothing of the project is run: each `analysis_options.yaml` is handed to the analyzer as the experiments it turns on
+alone, itself or by what it includes, so a plugin it names never starts. The server's home and cache are two folders of the tree's
+own place, the only ones of it that it writes (`DartResolver.Written`), with its analytics off; of a tree that holds agents' work it
+runs inside their isolation, as every child of a resolver does (`GraphToolchain`). `DartReading` says which names the code writes and
+where, and `DartBinder` links each to the node that stands where the analyzer says (`CodeGraphPlaces`), one outside the repository
+by its library or package and its own name (`outside:dart:core:List.add`); what the analyzer binds to nothing is linked to nothing,
+and said where Dart looks it up as it runs - its hover says the type `dynamic` - or where its diagnostics find it in error. What
+answers a member is the analyzer's too - its overrides - but a member a class answers by one it takes from a base or a mixin, which it
+has no question for: `DartAnswers` finds it by Dart's own rule over the types the analyzer bound, the type, its mixins from the
+last, what it extends. A file's tag holds the digest of its content, of what each file it imports shows at any remove (its tokens but
+its functions' bodies, `DartKeys`), of the SDK, the resolved packages and the experiments: an edit of a body binds one file again, and
+one of what a file shows those that see it. A file git ignores that a library names is held by how it stands on disk
+(`DartTreeIndex`), so one a builder writes again is seen.
+
+A tool that is asked while it runs, as an editor asks one - a language server, a compiler's or an analyzer's own - is asked
+through one client (`ToolServer`): one contained process started through the process seam by a program and its arguments,
+questions written as they are asked, any number waiting at once, each answer handed to who asked it in whatever order it
+comes, what the tool tells of itself handed on and what it asks answered, refused with why, or told to be no question known
+here (`ToolReply`). How a message begins and ends (`ToolFraming`: a line,
+or a length header) is apart from what it is (`ToolProtocol`: the language server protocol's, `tsserver`'s, the Dart
+analyzer's). No time of the client's own ends it. What such a tool answers is a place - this name is declared there - and one
+owner makes a reference's targets of the places (`CodeGraphPlaces.Bound`): the nodes that stand at those very places
+(`ExtractNode.At`, which such a language's reader says at the declaration's name, as it says where each reference's name
+begins, `ExtractReference.At`), each once, in no order of the tool's; nothing where none does, never the nearest nor one of the
+name; and only a file the graph links holds one, whatever path a tool gives. A tool that counts lines and characters, or characters from a
+text's beginning, is read by `CodePositions`, told what it counts them in (`CodeUnits`: UTF-16 as the graph does, the bytes of
+UTF-8, or whole characters). A tool that ends, cannot be started or writes no message of its protocol
+fails every question under way and each after it with why (`ToolServerException`); one that refuses a question fails that one
+alone.
 
 To add a language: write its resolver (`ICodeGraphResolver`) - its toolchain asked through the process seam, its
 children's environment by `ResolverChildren` with its own settings, nothing of the repository run in the tool's process,
@@ -19077,9 +19326,9 @@ held against the agent's own start as the runtime tells it, once read every chil
 parent and ended none - never the
 console the agent runs in, which Windows lists as its child (`conhost`) and ends everything in the
 console with, and never the program the table was read through, which lists itself as the agent's
-child - PowerShell on Windows, `ps` on macOS - and which the reading names by the id its runner
-started it under (`ProcessTableReading.Reader`, from `ProcessResult.ProcessId`; Linux reads `/proc`
-in place and names none): counted, every reading named one, and whether anything the agent started
+child - `ps` on macOS - and which the reading names by the id its runner
+started it under (`ProcessTableReading.Reader`, from `ProcessResult.ProcessId`; Windows' list and
+Linux's `/proc` are read in place, naming none): counted, every reading named one, and whether anything the agent started
 still runs was answered yes for as long as it ran. The agent's last line says what that came to: each process ended, by its id, each it
 could not end, or why none could be listed. That line and the request's completion line are handed
 to the stream as one write (`Gone.SayingAsync`), and where the agent itself was stopped meanwhile
@@ -19329,7 +19578,12 @@ the directory `--tool-path` names - up to the newest release nuget.org lists onl
 process named `dssharness` runs on the machine: with one running it changes nothing and names
 each by its process id and the command it was asked, never the rest of its line, which may hold
 an input's value (exit 13); with `--wait` it looks again every five seconds, saying who it waits
-for as it starts and every five minutes; and a wait asked from inside a running DssHarness, which
+for as it starts and every five minutes. The process of the hold that stands for this user - told by
+the hold's generation, on its command line and in the hold's state, which 0.7.2 and 0.7.3 keep as
+this version does - is passed over: once nothing else runs, `HoldAwakeStore.End` ends the hold and
+the update waits for that process to go, while a hold that could not be ended refuses it, saying
+why. One just replaced or just ended goes at its process's next look, so where only holds are left
+that nothing places, they are looked at once more before the update is refused. A wait asked from inside a running DssHarness, which
 would never end, is refused - as is any wait where the table was read by names alone (a degraded
 reading names no process's parent, so such a wait could not be told from one that ends), the
 refusal then saying why the table was. Once the update has begun the command stops neither it nor
@@ -19380,8 +19634,20 @@ Both ends must be the same build, so before anything runs on a host:
 
 - A host without DssHarness has this machine's version installed.
 - A host that is behind is updated to this machine's version. It is never downgraded, and
-  not updated while DssHarness is running there: an update replaces a running tool's
-  files underneath it on Linux and macOS, and fails part way on Windows.
+  not updated while DssHarness is at work there: an update replaces a running tool's
+  files underneath it on Linux and macOS, and fails part way on Windows. Each one at work is named
+  by its process and the command it was asked. The process that keeps the host awake between
+  commands (`host-hold`) is no work: where nothing else runs its hold is ended through the
+  DssHarness there, and the update waits for that process to go. The end is the one request that
+  names no protocol (`HostAgentProtocol.EndOfHold`), and carries only its kind and its nonce, which
+  every version that keeps holds serves: the host is behind just when this is asked, and it refuses
+  a request that names another protocol than its own unread. Measured: asked as any other request
+  is, a host held for hours refused the end, and every command to it, until the hold's time was up.
+  Another user's hold, which nothing here can end, counts as work: whose a process is, the host
+  says (`ps`'s user id, `WindowsHostProcesses`). The end is asked again at each look while the
+  process stands, for 0.7.3 and the releases before it say a hold ended whose file they could not
+  remove; one that stands past the third is said once, and each time the wait is told, with when
+  it ends by itself, from its file there (`UserState.Printing`), and what ends it by hand.
 - A host that is ahead stops everything (exit 13) until this machine is updated, with the
   command that updates it - `update-tool`, run from beside the installed tool. Moving the host
   down would undo somebody else's update.
@@ -20259,7 +20525,7 @@ it start, claimed against every filesystem of the machine, since nothing says wh
 its line says why; one read before and not now decides nothing, as a memory reading lost does not. A
 WSL distribution's leg claims this machine's drive where WSL keeps its disk, where that drive was
 measured as it was placed; the room inside the distribution's own disk was counted as it was placed.
-An ssh host places and admits its own legs, a worktree's copy measured against every other copy there,
+A run's worktrees for its agents claim theirs in the same record (`ClaimForATree`), so a leg counts them as another leg's. An ssh host places and admits its own legs, a worktree's copy measured against every other copy there,
 the main checkout's and each worktree's beside it. Kept in a record of their own,
 `admission-<machine id>.room.json`, beside the slots': a build from before it, finding a member it
 does not know in the slots' record, would refuse that record.
@@ -20637,7 +20903,8 @@ describes a tree that never existed. This was measured: eight failures, all pass
 seconds later on the unchanged tree, because a configuration file was rewritten while
 the suite ran.
 
-A leg therefore fingerprints `test.inputs` (by default every file git tracks) before
+A leg therefore fingerprints `test.inputs` (by default every file git tracks, a submodule's
+by its own index: `RecordedSubmodules.ListTrackedFilesAsync`, which a build and a runner's step read too) before
 its tests start and again after they end, on the host that runs them, by content and
 size. Different fingerprints make the verdict `inputs-moved`. A fingerprint that could
 not be taken makes it `unmeasured`: an unreadable snapshot is never reported as clean.
@@ -20663,7 +20930,7 @@ ordered.
 The watch goes only as deep as the inputs: each directory holding one is watched for its
 own files only, and each directory above one - the root among them - for the names of the
 directories in it alone. A directory tracked for a placeholder, as init keeps the
-worktrees root, `.orchestrators`, `.m`, `.legs` and `.side-tasks`, costs one shallow watch, and
+worktrees root, `.orchestrators`, `.m`, `.legs`, `.side-tasks` and `.downloads`, costs one shallow watch, and
 other trees building below it - an agent's worktree, a sweep's worker, a leg's copy - are
 never heard. Measured: watched all the way down, an agent's build below the
 worktrees root overflowed the operating system's buffer, and a run in the main tree that
@@ -21842,9 +22109,9 @@ while a gate ran turned a green suite red, with four test processes live at once
   whole of what contention is decided by, so a machine whose query is blocked by policy would
   otherwise report "no contender" for every leg, for ever, without a word. One failed reading
   among several is a stated limit rather than a verdict: the samples that succeeded did look.
-- No verdict depends on a sample finishing within a time window. Sampling costs
-  seconds on one platform and a fraction of that on another, and one such overhead
-  asymmetry was once read, for a whole cycle, as a speed difference between legs.
+- No verdict depends on a sample finishing within a time window. Sampling costs more on
+  one platform than on another, and one such overhead asymmetry - seconds a sample on
+  Windows then - was once read, for a whole cycle, as a speed difference between legs.
 - **A phase is bounded by silence, and silence starts when the child does.** Reading the request,
   opening the log and starting the process are this tool's own time; counting them against the
   child made a slow launch on a loaded machine read as a hung command. A child that starts and then
@@ -21939,7 +22206,8 @@ while a gate ran turned a green suite red, with four test processes live at once
   starts a process of its own, detached from the connection, which runs the host's keepAwake with
   `{pid}` filled in with itself and goes on once the connection has ended. The next command's own
   keepAwake ends the hold there, as it starts; a newer hold replaces an older one; a host whose
-  DssHarness is to be updated has its hold ended first, since the hold is a DssHarness running
+  DssHarness is to be updated, by a command that dispatches to it or by `update-tool` there, has
+  its hold ended first, whatever version left it, since the hold is a DssHarness running
   there and no update replaces one that runs; and a hold ends by itself when its seconds are up. The hold's process watches its record rather than being
   stopped by an id, which a process started since could have been given, and the record is kept
   among the user's own application data, one per user of the host. A hold that cannot be left is
@@ -22723,7 +22991,8 @@ reads the folded tree.
   says is damaged, which its holder or the disk may give again, so no refusal of one says to remove
   it - the run lock, a log directory's owner, a worker's claim, the slots and queue of the machine's
   heavy legs, the held set-ups, the record of each launch's git work and that of a tree's host
-  copies alike. Such a failure ends the run through `KnownCauses.InAFileEveryRunDecidesBy`,
+  copies alike. One another program holds that moment is no failure: it is read once it is let go,
+  the wait told (`MachineWideFile.ReadOnceFree`). Such a failure ends the run through `KnownCauses.InAFileEveryRunDecidesBy`,
   read by `KnownCauses.RefusalOfTheRun`, as a failure at every file a run decides by through
   `MachineWideFile` - the mutex its change is made under that the system will not open among them
   (`MachineWideMutex.HoldAsync`'s `everyRunDecidesBy`) - and at the key the lock tells a tree by, does. The mark is carried on as a
@@ -22843,7 +23112,9 @@ only where its taking is recorded: one whose record cannot be written, or whose 
 read just then, is said once in the run's terminal and stays asked for the next look, so a run never
 stops while whoever asked would hear that nothing was stopped. Each file is read as its own shape: a
 request that does not read as one is said and removed, and stops nothing; a record that does not read
-as one is said, and is no stop taken. `stop-run` waits for the dispatcher to give its directory
+as one is said, and is no stop taken. One another program holds is read once it is let go
+(`MachineWideFile.ReadOnceFree`), and where the record is there and could not be read at all whether the run was
+stopped is not known, and is said so (16), never answered as if no stop was taken. `stop-run` waits for the dispatcher to give its directory
 up for as long as it lives, said every five minutes and ended only by the caller's interrupt,
 and reads the run's record: there, the run stopped (0), naming
 it; not there, the run ended on its own, so the stop asked of its dispatcher stopped nothing (13) -
@@ -23378,7 +23649,7 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   same directory, and only one of them deleted somebody's files; the marker is the only thing left
   that can say so.
 - **What survives an adoption is narrower than it looks.** Its `.git` and so every commit, branch
-  and tag in it, its `.orchestrators`, `.m`, `.legs`, `.side-tasks` and `.mutations`, the rest of `.harness-config` save
+  and tag in it, its `.orchestrators`, `.m`, `.legs`, `.side-tasks`, `.downloads` and `.mutations`, the rest of `.harness-config` save
   the runner's actions, the worktrees root and whatever `sync.neverTransfer` names are protected
   from the deletion — though `config.json` and the actions there are replaced with this tree's,
   and its git HEAD is moved, detached, to this tree's commit where it names another, both of which the refusal says. The ignore list is *not* read from that host: it is this tree's, listed by asking
@@ -23430,15 +23701,38 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
 - **The copy is a git repository,** because the DssHarness on that host finds everything through
   git. It is made one after the transfer, so a copy that failed part way is never left looking
   complete.
-- **A submodule is its files there.** The copy has no repository of the submodule's own, and its HEAD records the
-  submodule as a link, so git in the copy shows the link staged as removed and the submodule's files as added in its
-  place, on every sync, while the tree here shows neither. The files themselves, and whether each can be run, are as
-  here. An index holding the link alone would say nothing of a file of it that changed, to git or to a build's input
-  fingerprint, so it is not made.
+- **A submodule is a repository of its own there, as here.** Each one an index records and that is checked out here -
+  the tree's own index, or that of a submodule in it (`RecordedSubmodules`, the one walk of them, `TreeSubmodules`) - is
+  given one in the copy: its HEAD at the commit it is at here, so one moved here shows as moved there, as much of its
+  history as `sync.history` gives the tree's, and an index holding its files, but those its own rules ignore. The index
+  of the repository it is in records it by that commit, as git records one, and none of its files. An index holding that
+  entry with no repository behind it would say nothing of a file of it that changed, to git or to a build: git compares a
+  submodule with no repository to nothing. One not checked out here is an empty directory there, as here - git reads one
+  that is not there as deleted - which no sync removes (`SyncManifest.Kept`). A `.git` is never carried as files, wherever
+  in the tree it is (`SyncExclusions`): a repository in the tree that no index records crosses as its other files, and so
+  does a submodule's directory holding files and no repository. git asked in a
+  submodule here for its HEAD and its pack fetches nothing it lacks (`GitHistoryWanted.OfASubmodule`): its configuration
+  may be another's.
+  - *In as few requests as they fill.* One question for them all (`inspect-submodules`, asked only where the tree has one
+    or the copy holds a repository of another), the pieces of their packs together, 8 MiB to a request
+    (`submodule-history`), and one request that makes, moves and indexes each (`place-submodules`), under one hold of the
+    copy's place each. Host protocol 35 carries them. A copy 0.7.2, 0.7.3 or 0.8.0 made has none of these repositories, but
+    each submodule's `.git` file, naming a git directory of the tree's that the copy does not hold: the next sync puts
+    one in its place, whatever that one carries.
+  - *What a sync made is told by its own record.* `dssharness-made` is written in the `.git` a sync makes for a submodule
+    before git makes the repository there, and is the last of it to go, so one cut off part way, either way, is a sync's
+    still. Where the tree has none checked out any more, such a repository goes before anything else is changed
+    (`remove-submodules`), and its files and directory by the plan. One no sync made, where the copy's index records a
+    submodule the tree no longer has - a clone's, taken over - may hold what is nowhere else: the sync is refused (`13`)
+    naming it, asked before anything is written, and nothing is deleted. One that no index records, as a leg's work leaves
+    one, is left to stand.
+  - *Through the copy's own door to git* (`LocalSyncTransport.RepositoryOf`): a `.git` that is a link, or a file, is refused
+    there, but for a file naming a git directory the copy's own `.git/modules` keeps, told by where its links lead, as git
+    keeps a submodule's in a clone.
 - **The copy's index holds what the sync carried,** and nothing else: every file of the transfer and
   the configuration placed with it, staged as they stand, and anything the index held that the sync
   did not carry removed - on every sync, so a copy made before this is put right by the next one,
-  whatever that carries. Everything on the host that reads "the files git tracks" reads the index: a
+  whatever that carries. Everything on the host that reads "the files git tracks" reads the index, and each submodule's own: a
   build's input fingerprint, which lets the next build keep its directory, and the guards that hold
   a build's or a step's inputs still. Written without staging one, a copy's index named nothing, so
   every build there after the first started from clean and every such guard watched nothing,
@@ -23553,8 +23847,8 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
     it happens, which branch HEAD left and where it was, and that the repository is now a shallow
     one; `git reflog` there has the move too. After that its HEAD is on no branch, and moving it
     moves nothing of anybody's.
-  - *What is still the copy's own.* Its branches, remotes, tags and stash, and a submodule's
-    history, which is not carried. What changed since HEAD is answered for the files the copy
+  - *What is still the copy's own.* Its branches, remotes, tags and stash, and each
+    submodule's. What changed since HEAD is answered for the files the copy
     holds, each by its bytes: a file this tree tracks and the sync withholds reads there as
     deleted, one it carries untracked as added, and one git stores converted on this machine - line
     endings (`core.autocrlf`), a clean filter - as changed. A tree whose HEAD names no commit yet
@@ -23573,8 +23867,9 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   sync. A copy that only ever gains files is not a copy of the tree: a deleted source file keeps
   compiling, a deleted test keeps running, and a renamed file exists twice, so the leg's verdict
   describes a tree that no longer exists.
-- **The never-transfer floor is also a never-delete floor.** `.git`, `.orchestrators`,
-  `.m`, `.legs`, `.side-tasks`, `.mutations`, the worktrees root, everything under `sync.neverTransfer`, and all of
+- **The never-transfer floor is also a never-delete floor.** `.git` - the tree's own and that of any repository in it,
+  a submodule's or one no index records - `.orchestrators`,
+  `.m`, `.legs`, `.side-tasks`, `.downloads`, `.mutations`, the worktrees root, everything under `sync.neverTransfer`, and all of
   `.harness-config` but `config.json` and the runner's actions are neither written nor deleted. A
   path the harness will not write is one it cannot know the source lacks, so deleting it would
   remove the host's own state rather than a file the source gave up — including the build
@@ -23842,10 +24137,14 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   place its volume is mounted at - each drive letter's root and each NTFS folder mount point the system
   lists for it, `IWindowsPlaces.VolumeOf` - and, for each of its names with a short 8.3 form of its own
   (`IWindowsPlaces.NamesOf`, one search of the directory above it, `FindFirstFileW` - of that machine,
-  over the network, for a place on another machine's share), the long names
-  before it then that short one, hidden whole: k such names give k + 1 spellings from each mount point,
-  each name asked once, and any spelling by short names passes through its first short name, which one
-  of them hides whole - all a short name holds is hidden, never more through the long one; and by both
+  over the network, for a place on another machine's share, each name asked once from each mount point), that
+  name (`HiddenSpelt.Shortened`), which is no hidden place: a reader on Windows holds it as the same name as
+  its long one, in one tree of the places' names (`KeyedPlaces`), so a path by any mixture of the two is
+  in a place only where it is, and what stands beside the place is read by either. A distribution cannot
+  tell a short name from another, so for its mounts the long names before each then that short one are
+  hidden whole (`HiddenSpelt.WholeByShortNames`): k such names give k + 1 spellings from each mount
+  point, and any spelling by short names passes through its first short name, which one of them hides -
+  all a short name holds is hidden, never more through the long one; and by both
   names of a distribution's own files, `WslShares`. A place whose opening, short names or links cannot
   be told is held by every spelling told so far and as given (`HiddenSpelt.Untold`), and refused, naming
   it and why, by the one owner of what the isolation can hide from nothing (`AgentIsolation`, asked at
@@ -25687,8 +25986,8 @@ an earlier one, or for another of its own:
 - A heavy program a leg runs whole holds its process slot for its run alone and asks for nothing while it
   holds it: each phase of a leg's build, its tests where they are not split, a runner's step and a set-up's command ask
   after the leg's heavy slot - a down command without a wait - a sweep's builds and runs after the sweep's unit, a WSL leg's programs of this machine as
-  its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; an agent runs no program of
-  its own, its leg tools running legs. So each slot comes free as its program ends.
+  its shards do, after the leg's heavy slot, and never while the leg's shards hold theirs; a program an agent runs by
+  `run_program` asks after its isolation is decided and before a side-task's hold of the main tree, its call holding nothing. So each slot comes free as its program ends.
 - A `dssharness` command that a test starts could wait for a slot, memory or room whose holder waits for the slot its own
   test is under. So each process of a shard that holds a slot is told the record it is in
   (`LegAdmission.ProcessSlotVariable`), and a command that finds this machine's own there
@@ -25708,7 +26007,8 @@ which tests to run: the choice spends no tokens and starts no process.
 
 **The ask.** `AffectedTests.Of` tells the graph's answer (`CodebaseAffected`, above) in the choice's own words: each test a
 change reaches, with the changes that reach it and the best path to it; each doubt with why, of a file or of none
-(`AffectedDoubt.Unbounded`), which adds no test; and each change that reaches no test, with all it did reach
+(`AffectedDoubt.Unbounded`), which adds no test; what a language's resolver lacked to bind a project the changes come to, with
+the projects taken whole for it, their files and types (`AffectedAnswer.Lacking`), and the changed files of such a language that no project holds (`AffectedAnswer.Unstated`); and each change that reaches no test, with all it did reach
 (`AffectedUntested`), which the flow's checks judge. A test is
 flattened into a record that travels to a machine with no graph (`AffectedTest`), with the names its runner prints before
 its own: the one list of a record that keeps a null item, where code makes the name (`AffectedNamesConverter`). A run with
@@ -25781,7 +26081,10 @@ is built): where nothing changed, each is; where one strategy serves the runner,
 (`ITestShardStrategy.StartsPrograms`, ctest's), for only the leg's own build tells what those are made of and which files
 their commands name; and where none does -
 cargo's, go's, a program that is itself the test command - it never is, for nothing can choose there, so it is asked and
-runs whole, saying why. A changed file no reader reads adds no test where the runner can choose, and is said. A work
+runs whole, saying why. Of a project taken whole as its language's tool was lacking, each unit of its files, or of a type they
+declare, is chosen besides those of the tests the graph knows (`AffectedTests.Lacked`, `ITestShardStrategy.OfProjects`), so a
+class that only inherits its tests runs too; a unit of any other project is not, and what is not known of it is said as
+ever. A leg whose runner may run a test of such a project (`AffectedTests.MayRun`) is never skipped as selecting nothing. A changed file no reader reads adds no test where the runner can choose, and is said. A work
 item's test step is skipped where each of its legs is (`TestStepRunner.NothingToRun`): without building
 or listing any leg - if the ask finds none, none run, and the existing check judges that - so what the graph does not reach is caught by every test of
 the gate and of CI alone. A whole leg

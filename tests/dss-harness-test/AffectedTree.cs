@@ -96,11 +96,11 @@ internal sealed class AffectedTree
     /// </summary>
     private static (IReadOnlyDictionary<string, FileExtract> Extracts, IReadOnlyList<(string Path, string Text, ExtractBuilt Built)> Projects) BoundTree(IReadOnlyList<(string Path, string Text)> files, bool inError, bool byProjects, string? language, string xunit = "xunit.v3")
     {
-        var sources = files.Where(file => file.Path.EndsWith(".cs", StringComparison.Ordinal)).ToList();
-        var program = sources.Any(file => CSharpSyntaxTree.ParseText(file.Text).GetCompilationUnitRoot().Members.Any(member => member is GlobalStatementSyntax));
+        var sources = files.Where(file => file.Path.EndsWith(".cs", StringComparison.Ordinal) || RazorDouble.Is(file.Path)).ToList();
+        var program = sources.Where(file => !RazorDouble.Is(file.Path)).Any(file => CSharpSyntaxTree.ParseText(file.Text).GetCompilationUnitRoot().Members.Any(member => member is GlobalStatementSyntax));
         using var temp = new TempDirectory();
         using var build = new MsbuildDouble();
-        (string Path, string Text)[] projects = byProjects ? [.. files.Where(file => file.Path.EndsWith(".csproj", StringComparison.Ordinal))] : [(TreeProject, Tree(program, language, xunit).Text)];
+        (string Path, string Text)[] projects = byProjects ? [.. files.Where(file => file.Path.EndsWith(".csproj", StringComparison.Ordinal))] : [(TreeProject, (Tree(program, language, xunit) with { Razor = sources.Any(file => RazorDouble.Is(file.Path)) }).Text)];
         var text = projects.ToDictionary(project => project.Path, project => project.Text, StringComparer.Ordinal);
         var binding = CSharpTrees.BindingAsync(build, temp, CSharpTrees.Write(temp, [.. projects, .. sources]), path => text.TryGetValue(path, out var project) ? Made(path, project).Extract : null).GetAwaiter().GetResult();
         var bound = binding.Files;
@@ -165,9 +165,12 @@ internal sealed class AffectedTree
 
     /// <summary>
     /// The tree with the file at <paramref name="path"/> bound to nothing with <paramref name="why"/>, as the graph's service
-    /// binds one its resolver cannot bind (<see cref="FileExtract.UnboundBy"/>): its declarations kept, no reference of it linked.
+    /// binds one its resolver cannot bind (<see cref="FileExtract.UnboundBy(string)"/>): its declarations kept, no reference of it linked.
     /// </summary>
     public AffectedTree Unbound(string path, string why) => Rebound(path, extract => extract.UnboundBy(why));
+
+    /// <summary>The tree with the file at <paramref name="path"/> bound to nothing with its whole project, as its resolver lacked <paramref name="lack"/> to bind it.</summary>
+    public AffectedTree Lacking(string path, ExtractLack lack) => Rebound(path, extract => extract.UnboundBy(lack));
 
     /// <summary>
     /// The tree with <paramref name="built"/> what the own code of the project at <paramref name="path"/> reaches, as its
@@ -228,7 +231,7 @@ internal sealed class AffectedTree
                 {
                     var language = (_files.GetValueOrDefault(path) ?? before._files[path]).Entry.Language;
                     var reader = CodeGraphExtractors.OfThisBuild.Find(language!)!;
-                    return new CodeComparedSides(path, Side(before, path), Side(this, path)) { Language = language, Compiled = language == CSharpExtractor.Name, Built = reader.BuiltBy is not null, Named = reader.NamesByPath, ImportsRun = reader.ImportsRun };
+                    return new CodeComparedSides(path, Side(before, path), Side(this, path)) { Language = language, Compiled = (reader.CompiledTo ?? language) == CSharpExtractor.Name, Built = reader.BuiltBy is not null, Named = reader.NamesByPath, ImportsRun = reader.ImportsRun };
                 }),
             ],
             [
@@ -248,7 +251,7 @@ internal sealed class AffectedTree
         }
 
         var reader = CodeGraphExtractors.OfThisBuild.Find(file.Entry.Language!)!;
-        var input = new CodeFileInput(path, text) { Compared = true, Builds = file.Extract?.Builds ?? [], Units = [.. (file.Extract?.Nodes ?? []).Select(node => CSharpIds.AssemblyOf(node.Id.Whole())).OfType<string>().Distinct(StringComparer.Ordinal)] };
+        var input = new CodeFileInput(path, text) { Compared = true, Builds = file.Extract?.Builds ?? [], Units = [.. (file.Extract?.Nodes ?? []).Select(node => CSharpIds.AssemblyOf(node.Id.Whole())).OfType<string>().Distinct(StringComparer.Ordinal)], Type = (file.Extract?.Nodes ?? []).FirstOrDefault(node => node.Kind == CodeNodeKinds.Type)?.Qualified.Whole() };
         var extract = reader.Extract(input);
         return extract.Codes is null ? CodeOwnCode.Told(extract, reader.TokensOf(input) ?? []) : extract;
     }
@@ -297,8 +300,8 @@ internal sealed class AffectedTree
             file => file.Path,
             file => bound.TryGetValue(file.Path, out var extract)
                 ? new File(
-                    new CodeGraphFileEntry(Blob, extract.Generated is null ? CodeFileStates.Parsed : CodeFileStates.Generated, file.Text.Length) { Language = CSharpExtractor.Name, Lines = CodeText.Of(file.Text).Lines.Count, Extract = CodeGraphIds.ExtractName(Blob, file.Path, CSharpExtractor.Name, new CSharpExtractor().Version, "bound:tree"), Settings = "bound:tree" },
-                    new CodeGraphFile(file.Path, CSharpExtractor.Name, extract.Generated is null ? extract : null),
+                    new CodeGraphFileEntry(Blob, extract.Generated is null ? CodeFileStates.Parsed : CodeFileStates.Generated, file.Text.Length) { Language = LanguageOf(file.Path), Lines = CodeText.Of(file.Text).Lines.Count, Extract = CodeGraphIds.ExtractName(Blob, file.Path, LanguageOf(file.Path), CodeGraphExtractors.OfThisBuild.Find(LanguageOf(file.Path))!.Version, "bound:tree"), Settings = "bound:tree" },
+                    new CodeGraphFile(file.Path, LanguageOf(file.Path), extract.Generated is null ? extract : null),
                     extract)
                 {
                     Text = file.Text,
@@ -313,6 +316,8 @@ internal sealed class AffectedTree
         }
 
         return tree;
+
+        static string LanguageOf(string path) => RazorDouble.Is(path) ? RazorExtractor.Name : CSharpExtractor.Name;
     }
 
     private static File Made(string path, FileExtract extract)

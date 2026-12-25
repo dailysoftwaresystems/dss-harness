@@ -48,8 +48,8 @@ public sealed partial class HelpTests
             "A restriction is one string, Write(.github/**), Read(secrets/**) or Web(pastebin.com): Write and Read path "
                 + "patterns as gitignore reads them, matched against the path as it stands under each of the agent's roots; Web "
                 + "one domain, the domain and every name under it, or Web(*) the web whole. A Run(...) rule an earlier release "
-                + "read is refused wherever it is written, saying to delete it: no agent runs a command, and the leg tools run "
-                + "only what config.json declares. One that release kept - in a run's frozen definition, or in the remote "
+                + "read is refused wherever it is written, saying to delete it: no agent runs a command line, and no rule narrows "
+                + "which program its run capability runs. One that release kept - in a run's frozen definition, or in the remote "
                 + "workflow a run began with or its agents' files, which nobody edits - is dropped instead, never refused, and "
                 + "the session that goes on with the run says each it dropped.",
             prose,
@@ -145,12 +145,12 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Beneath the policy, the operating system isolates what runs the agents' work - a leg's build, tests and runs, a "
+            "Beneath the policy, the operating system isolates what runs the agents' work - a leg's build, tests and runs, a program an agent runs, a "
                 + "commit's and a push's hooks, each said below - and a claude-code launch's own process, so the repository's code, "
                 + "whatever an agent wrote into it, still reads no credential slot, and writes none of git's code-running files, none "
                 + "of its pointers to another repository and none of the tool's state; what it leaves that git outside would go on "
                 + "with as it lies - an operation's state, a replacement - fails what ran once it has, and the rest it writes is the "
-                + "work itself, whose limits are said below. No agent runs a command.",
+                + "work itself, whose limits are said below. No agent runs a command line.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -613,7 +613,8 @@ public sealed partial class HelpTests
                 + $"this machine, its commit and its push, and a leg tool call, each refused, a step ending failed ({HarnessExit.ToolMissing}) "
                 + "- each saying why and the remedy (on Ubuntu, where "
                 + "/proc/sys/kernel/apparmor_restrict_unprivileged_userns is 1, the bwrap-userns-restrict AppArmor profile; on Windows "
-                + "the builds MXC needs, or WSL 2); preferred "
+                + "the builds MXC needs, or WSL 2), and starts nothing of the toolchain of a tree of theirs for the codebase graph, which "
+                + "then binds none of its code and says so (help codebase-graph); preferred "
                 + "runs each with no isolation of the operating system's, said each time. Under either, every agent starts: a "
                 + "claude-code launch on a machine with none runs Claude Code's process with none, said as it starts - under "
                 + "required, that nothing it writes is built, tested or run here - and in its records; a launch on an API client "
@@ -998,8 +999,8 @@ public sealed partial class HelpTests
                 + "long it took, an error's category, the process's id, an opaque identity of the container - this tool gives it no name "
                 + "- random session ids, MXC's version and release channel and whether it is a debug build, and never a command line, an "
                 + "environment value, a whole path, what the program wrote or an error's free text. None is written where no container is "
-                + "started: on Linux, macOS and WSL 2, on a Windows that has none, and by a command that neither runs the agents' work "
-                + "nor starts claude-code. MXC says it at https://github.com/microsoft/mxc/blob/v1.3.0/docs/telemetry.md, and Microsoft's "
+                + "started: on Linux, macOS and WSL 2, on a Windows that has none, and by a command that neither runs the agents' work, "
+                + "the toolchain the codebase graph asks of it among that, nor starts claude-code. MXC says it at https://github.com/microsoft/mxc/blob/v1.3.0/docs/telemetry.md, and Microsoft's "
                 + "privacy statement is at https://privacy.microsoft.com/privacystatement.";
 
         Assert.Contains(Said, Prose.Words(HelpText.Of("agent-clients").StandardOutput), StringComparison.Ordinal);
@@ -1041,7 +1042,7 @@ public sealed partial class HelpTests
 
         Assert.Contains("What an agent of a run may do is one policy, `Agents\\Policy\\AgentPolicy`, the same on every client", architecture, StringComparison.Ordinal);
         Assert.Contains(
-            "It decides what a call names - a file tool's path, a search's place, a page's address - and nothing else: no agent runs a command",
+            "It decides what a call names - a file tool's path, a search's place, a page's address - and nothing else: the program of a `run_program` call is judged by its own rule (`AgentProgramRule`)",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(

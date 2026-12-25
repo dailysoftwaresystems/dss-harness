@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -22,8 +23,18 @@ namespace DssHarness.Core.Codebase;
 /// </summary>
 public interface ICodeGraphResolver
 {
-    /// <summary>The language whose files it binds: the name of the implementation that reads them (<see cref="ICodeGraphExtractor.Language"/>).</summary>
+    /// <summary>
+    /// What it is named by - its records' folder, its tags and what is said of it: the first of the languages it binds
+    /// (<see cref="Languages"/>), the name of the implementation that reads its files (<see cref="ICodeGraphExtractor.Language"/>).
+    /// </summary>
     string Language { get; }
+
+    /// <summary>
+    /// Every language whose files it binds, each once, its own (<see cref="Language"/>) first: one toolchain may compile files
+    /// several implementations read - TypeScript's its own, JavaScript's and a component's - bound together, in one judgement and
+    /// one bind, each file under its own language. No language is bound by two resolvers (<see cref="CodeGraphResolvers"/>).
+    /// </summary>
+    IReadOnlyList<string> Languages => [Language];
 
     /// <summary>
     /// What its projects need done before it can read them, run by the graph's service through the resolver's preparation
@@ -66,10 +77,11 @@ public interface ICodeGraphResolver
 
     /// <summary>
     /// Whether what <paramref name="file"/> holds may say which generators a project runs, so <see cref="GeneratingAsync"/> may tell otherwise where it came, went or changed: a tree that
-    /// differs from another by none that does runs what that one does. Every file may of a resolver that does not say.
+    /// differs from another by none that does runs what that one does. No file may of a resolver that tells no generators (<see cref="GeneratingAsync"/>, whose own answer is
+    /// none), so a language that has none makes no file of the tree one a telling reads; one that tells any says here which files it tells them from.
     /// </summary>
     /// <param name="file">A file of the tree, as it is or was.</param>
-    bool TellsOfGenerators(CodeGraphFile file) => true;
+    bool TellsOfGenerators(CodeGraphFile file) => false;
 
     /// <summary>
     /// How the name of each project's file of its language ends (<see cref="IsProjectFile"/>), in any case: a tree that holds one
@@ -104,7 +116,7 @@ public interface ICodeGraphResolver
 
     /// <summary>
     /// The bound extract of each file of the tree it is asked to bind - those of its language the graph links
-    /// (<see cref="CodeGraphTree.Linked"/>) that the change names (<see cref="CodeGraphResolveRequest.Changed"/>), every one
+    /// (<see cref="CodeGraphTree.Linked(string)"/>) that the change names (<see cref="CodeGraphResolveRequest.Changed"/>), every one
     /// where no change is told (null) - an empty change names none - and of each other whose binding's key moved: what it was bound from, which its tag holds
     /// (<see cref="CodeGraphIds.ExtractName"/>) - everything the binding read of the tree and of what is outside it, so a file
     /// whose entry holds the tag it would be given now keeps the binding the graph holds, given back or not. A file it does not
@@ -151,12 +163,32 @@ public interface ICodeGraphResolver
     /// the version holds none of left out of it and one it alone holds compiled by the projects whose units it is told
     /// (<see cref="UnitsOfAsync"/>), a file its generators wrote as that bind left it. Nothing is asked of the build tool, and
     /// nothing written: what a comparison's views are bound by, so a name of a side is bound by the compiler as the tree's is, never
-    /// by its spelling. None of a resolver that gives no binding of a version, whose files stand as they were read.
+    /// by its spelling. A resolver that cannot bind one as its toolchain would raises, saying why, as one that gives no binding of a version does: every test of
+    /// the projects of those files, and of each built on one, then runs - never told as though nothing of the tree had named what a change took away.
     /// </summary>
     /// <param name="version">The version.</param>
     /// <param name="cancellationToken">Stops the compiler.</param>
     Task<IReadOnlyDictionary<string, FileExtract>> BindVersionAsync(CodeGraphVersion version, CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyDictionary<string, FileExtract>>(new Dictionary<string, FileExtract>(StringComparer.Ordinal));
+        => throw new CodeGraphLackingException($"nothing here binds {Language} files as they stood before a change");
+
+    /// <summary>
+    /// The folders below its place (<see cref="CodeGraphTree.Place"/>), by their names there, that what it starts writes: the only
+    /// ones of the graph's a child of a tree that holds agents' work can write (<see cref="GraphToolchain"/>), so none is one its
+    /// records are in, and what is read back of one is what a program of that tree wrote. A file for one child alone is made in
+    /// <see cref="GraphToolchain.WrittenIn"/>'s folder, which each can write.
+    /// </summary>
+    IReadOnlyList<string> ChildrenWrite => [];
+
+    /// <summary>
+    /// What it lacks on this machine to bind the tree at <paramref name="root"/>, told by looking alone - nothing of the
+    /// tree's started or read by a tool of it, though a program of the machine's own, at its fixed place, may be asked where one is installed: a tool that is nowhere, by the project it is missing for where each project has its own. What
+    /// <c>init</c> says before anything is spent; what a sync finds, a tool that is there and fails among it, its bind says of
+    /// each file (<see cref="FileExtract.Lack"/>). None of a resolver that needs no tool, or lacks none.
+    /// </summary>
+    /// <param name="root">The tree's root, absolute.</param>
+    /// <param name="files">Each file of the tree, relative to it with forward separators.</param>
+    /// <param name="cancellationToken">Stops the look.</param>
+    Task<IReadOnlyList<ExtractLack>> LackingAsync(string root, IReadOnlyList<string> files, CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ExtractLack>>([]);
 
     /// <summary>
     /// The languages whose files a tree's own toolchain reads, by the implementations its reading gives
@@ -228,6 +260,17 @@ public sealed record CodeGraphUnits
     /// </summary>
     public IReadOnlyList<string>? Sees { get; }
 
+    /// <summary>
+    /// The whole name of the type the file is compiled into, where its language's text does not say it and the binding does - a
+    /// Razor file's, whose class its project names by its folder: what a side of a change is read under too
+    /// (<see cref="CodeFileInput.Type"/>), so its declarations are named as the graph names them. Null where the text says it, or
+    /// nothing does.
+    /// </summary>
+    public string? Type { get; init; }
+
+    /// <summary>What a reading under these units is of, a line each: the units, and the type the file is compiled into where that is told.</summary>
+    internal IReadOnlyList<string> Lines => Type is { } type ? [.. Names, $"type {type}"] : Names;
+
     /// <summary>The units of a file not known, with <paramref name="why"/>: it names none, and what it may be bound to is not said (<see cref="Sees"/> null).</summary>
     /// <param name="why">Why they are not known.</param>
     public static CodeGraphUnits UntoldFor(string why)
@@ -289,6 +332,15 @@ public sealed record CodeGraphUnits
 }
 
 /// <summary>
+/// What a resolver throws, judging or binding, where it lacks what every project of its language needs - its tool is nowhere, or
+/// cannot be isolated: each file of its language is bound to nothing with its message, which says what is missing and what a
+/// person does about it, as a sentence with no full stop. What one project alone lacks is that project's files' to say
+/// (<see cref="CodeGraphResolvers.Lacking"/>).
+/// </summary>
+/// <param name="why">What is missing, and what to do about it.</param>
+public sealed class CodeGraphLackingException(string why) : Exception(why);
+
+/// <summary>
 /// The registration of a language's resolver (<see cref="ICodeGraphResolver"/>), made with no argument: what help says of it,
 /// which has no container to ask, and how its resolver is made of what the core gives every resolver. One is registered by
 /// being written - the one scan of the core finds every one (<see cref="CoreImplementations{T}"/>) - so the registry
@@ -296,8 +348,11 @@ public sealed record CodeGraphUnits
 /// </summary>
 public interface ICodeGraphResolverRegistration
 {
-    /// <summary>The language whose files its resolver binds: the name of the implementation that reads them (<see cref="ICodeGraphExtractor.Language"/>).</summary>
+    /// <summary>What its resolver is named by (<see cref="ICodeGraphResolver.Language"/>).</summary>
     string Language { get; }
+
+    /// <summary>Every language whose files its resolver binds (<see cref="ICodeGraphResolver.Languages"/>), as help names them, which has no resolver to ask.</summary>
+    IReadOnlyList<string> Languages => [Language];
 
     /// <summary>
     /// What shows a project of its language is ready for its resolver's preparation (<see cref="ICodeGraphResolver.Preparation"/>),
@@ -467,7 +522,7 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
     /// The change a sync made since the link the tree follows - each path whose entry or file it wrote, of any language,
     /// a file read again with settings that moved among them - by its path from the root, with each file of the resolver's
     /// language that holds a binding to nothing a failure gave and each project whose own code one let go
-    /// (<see cref="Failing"/>, <see cref="Following"/>), so what a failure left unbound is bound again at the next sync, by its change or whole: of its language, the files a resolver answers each of, beside
+    /// (<see cref="Failing(string)"/>, <see cref="Following"/>), so what a failure left unbound is bound again at the next sync, by its change or whole: of its language, the files a resolver answers each of, beside
     /// each other whose binding's key moved; every other file keeps the binding that link holds
     /// (<see cref="CodeGraphResolvers.BindAsync"/>). A resolver whose own records of the tree stand for another than the one the
     /// change is of (<see cref="SinceDigest"/>) - a sync that stopped once they were written left them - cannot tell by the change
@@ -487,21 +542,21 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
     /// and what its bindings are (<see cref="CodeGraphLinkedFiles.Digest"/>) - read off what its maker keeps (<see cref="LinkedFiles"/>). What a resolver's own record of a tree names the tree it stands for by, so it
     /// is used by a change only where it is of the entries the change is of (<see cref="SinceDigest"/>), and by a whole judgement
     /// or a comparison's units only where it is of this tree. Where its maker keeps none, made by a look at every entry, as
-    /// <see cref="Linked"/> is.
+    /// <see cref="Linked(string)"/> is.
     /// </summary>
     internal string Digest => (LinkedFiles ?? CodeGraphLinkedFiles.Of(Entries)).Digest;
 
     /// <summary>
-    /// The digest of the tree once it holds what the resolver of <paramref name="language"/> answered of it (<paramref name="answer"/>),
+    /// The digest of the tree once it holds what the resolver of <paramref name="languages"/> answered of it (<paramref name="answer"/>),
     /// as the service puts that in its entries: each file it binds tagged by the answer's tag, each project's file by that beside
     /// what it was read with. What a resolver's record of its bind names the tree by: the graph's manifest or view then holds
     /// a tree of that digest, or the sync stopped before it did and none does. A step each file answered.
     /// </summary>
-    /// <param name="language">The resolver's language.</param>
+    /// <param name="languages">The languages the resolver binds.</param>
     /// <param name="answer">What it answers of the tree, by the files' paths.</param>
-    internal string DigestWith(string language, IReadOnlyDictionary<string, CodeGraphBoundFile> answer)
+    internal string DigestWith(IReadOnlyList<string> languages, IReadOnlyDictionary<string, CodeGraphBoundFile> answer)
     {
-        var files = Linked(language);
+        var files = Linked(languages);
         return (LinkedFiles ?? CodeGraphLinkedFiles.Of(Entries)).With(answer
             .Where(file => Entries.GetValueOrDefault(file.Key) is { Extract: not null })
             .Select(file => (file.Key, Entries[file.Key], file.Value.Tag))
@@ -533,12 +588,20 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
         => LinkedFiles is { } kept ? kept.Paths.GetValueOrDefault(language) ?? CodeGraphLinkedFiles.NoPaths
             : Work.Each(Entries).Where(entry => LinkedBy(entry.Value) == language).Select(entry => entry.Key).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>How many bytes the longest file of <paramref name="language"/> the graph links (<see cref="Linked"/>) is; 0 where it links none.</summary>
-    /// <param name="language">A resolver's language.</param>
-    internal long LongestOf(string language) => Work.Each(Linked(language)).Select(path => Entries.TryGetValue(path, out var entry) ? entry.Bytes : 0).DefaultIfEmpty(0).Max();
+    /// <summary>
+    /// The files of every one of <paramref name="languages"/> the graph links (<see cref="Linked(string)"/>), as one set: what a
+    /// resolver of several is asked to bind. Of one language, that language's very set; of several, a look at each of theirs in
+    /// turn, none copied, so a sync by paths still looks at no file it does not ask of.
+    /// </summary>
+    /// <param name="languages">The languages a resolver binds (<see cref="ICodeGraphResolver.Languages"/>).</param>
+    public IReadOnlySet<string> Linked(IReadOnlyList<string> languages) => CodeGraphPathsTogether.Of(languages, Linked);
+
+    /// <summary>How many bytes the longest file of <paramref name="languages"/> the graph links (<see cref="Linked(IReadOnlyList{string})"/>) is; 0 where it links none.</summary>
+    /// <param name="languages">The languages a resolver binds.</param>
+    internal long LongestOf(IReadOnlyList<string> languages) => Work.Each(Linked(languages)).Select(path => Entries.TryGetValue(path, out var entry) ? entry.Bytes : 0).DefaultIfEmpty(0).Max();
 
     /// <summary>
-    /// The files of <paramref name="language"/> the graph links (<see cref="Linked"/>) that hold a binding to nothing a failure
+    /// The files of <paramref name="language"/> the graph links (<see cref="Linked(string)"/>) that hold a binding to nothing a failure
     /// gave (<see cref="CodeGraphResolvers.Failed"/>), and the project files whose own code a failure of its resolver let go,
     /// which are bound again, by path: read off what the tree's maker keeps where it keeps it (<see cref="LinkedFiles"/>),
     /// never by a look at every entry.
@@ -548,19 +611,23 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
         => LinkedFiles is { } kept ? kept.Failing.GetValueOrDefault(language) ?? CodeGraphLinkedFiles.NoPaths
             : Work.Each(Entries).Where(entry => CodeGraphResolvers.FailedBy(entry.Value) == language).Select(entry => entry.Key).ToHashSet(StringComparer.Ordinal);
 
+    /// <summary>What a failure of the resolver of <paramref name="languages"/> left unbound (<see cref="Failing(string)"/>), of every one of them as one set.</summary>
+    /// <param name="languages">The languages a resolver binds.</param>
+    public IReadOnlySet<string> Failing(IReadOnlyList<string> languages) => CodeGraphPathsTogether.Of(languages, Failing);
+
     /// <summary>
     /// The tree told <paramref name="changed"/> as its change since <paramref name="since"/> (<see cref="Changed"/>), for the
-    /// resolver of <paramref name="language"/>: each file and each project a failure of it left unbound
-    /// (<see cref="Failing"/>) put in it, so each is bound again.
+    /// resolver of <paramref name="languages"/>: each file and each project a failure of it left unbound
+    /// (<see cref="Failing(IReadOnlyList{string})"/>) put in it, so each is bound again.
     /// </summary>
-    /// <param name="language">The resolver's language.</param>
+    /// <param name="languages">The languages the resolver binds.</param>
     /// <param name="changed">Each path the change wrote.</param>
     /// <param name="since">The entries the change is of; null where its maker keeps none.</param>
     /// <param name="digest">The digest of those (<see cref="SinceDigest"/>); null where its maker keeps none.</param>
-    internal CodeGraphTree Following(string language, IReadOnlySet<string> changed, IReadOnlyDictionary<string, CodeGraphFileEntry>? since, string? digest)
+    internal CodeGraphTree Following(IReadOnlyList<string> languages, IReadOnlySet<string> changed, IReadOnlyDictionary<string, CodeGraphFileEntry>? since, string? digest)
         => this with
         {
-            Changed = Failing(language) is { Count: > 0 } failing ? changed.Union(Work.Each(failing), StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal) : changed,
+            Changed = Failing(languages) is { Count: > 0 } failing ? changed.Union(Work.Each(failing), StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal) : changed,
             Since = since,
             SinceDigest = digest,
         };
@@ -568,7 +635,7 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
     /// <summary>
     /// The language of the resolver that binds the file of <paramref name="entry"/> - its implementation's, where that read it
     /// and the graph keeps it in (<see cref="CodeFileStates.Declares"/>); null where no resolver binds it: the one rule of which
-    /// files a resolver binds (<see cref="Linked"/>, <see cref="CodeGraphLinkedFiles"/>).
+    /// files a resolver binds (<see cref="Linked(string)"/>, <see cref="CodeGraphLinkedFiles"/>).
     /// </summary>
     /// <param name="entry">A file's entry.</param>
     public static string? LinkedBy(CodeGraphFileEntry entry)
@@ -584,8 +651,8 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
 public sealed record CodeGraphBefore(IReadOnlyDictionary<string, CodeGraphFileEntry> Entries, Func<string, FileExtract?> Extract);
 
 /// <summary>
-/// Which files of a tree each resolver binds (<see cref="CodeGraphTree.Linked"/>), by its language, which of them hold a
-/// binding to nothing a failure gave (<see cref="CodeGraphTree.Failing"/>), and the digest of the tree as a resolver reads it
+/// Which files of a tree each resolver binds (<see cref="CodeGraphTree.Linked(string)"/>), by its language, which of them hold a
+/// binding to nothing a failure gave (<see cref="CodeGraphTree.Failing(string)"/>), and the digest of the tree as a resolver reads it
 /// (<see cref="Digest"/>), with how many files it holds of each language and each ending (<see cref="Languages"/>,
 /// <see cref="Endings"/>), by which a resolver is asked of it: what a tree's maker keeps beside its entries, made once by a look at each (<see cref="Of"/>) and
 /// changed by the paths a sync changed alone (<see cref="With"/>) - a step each, in the depth of the sets - so a sync by paths
@@ -932,17 +999,26 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// What ran to prepare each project <paramref name="judged"/> reads again (<see cref="CodeGraphJudgement.Projects"/>), by its
     /// path from the root - the one way a judgement's projects are prepared, before a bind and under its hold alike
     /// (<see cref="CodeGraphResolveRequest.JudgedAsync"/>): each through the sync's preparation (<see cref="PrepareAsync"/>), a
-    /// step each.
+    /// step each, and those prepared by one file (<see cref="IResolverPreparationEntry.UnitOf"/>) by the first of them alone, whose
+    /// answer is each other's.
     /// </summary>
     private static async Task<IReadOnlyDictionary<string, ResolverPrepared>> PreparedAsync(ICodeGraphResolver resolver, CodeGraphTree tree, CodeGraphJudgement judged, ResolverPreparation preparation, CancellationToken cancellationToken)
     {
         var prepared = new Dictionary<string, ResolverPrepared>(StringComparer.Ordinal);
+        var units = new Dictionary<string, ResolverPrepared?>(StringComparer.Ordinal);
 
         foreach (var project in judged.Projects)
         {
             Work.Step();
 
-            if (await PrepareAsync(resolver, tree, project, preparation, cancellationToken).ConfigureAwait(false) is { } ran)
+            var unit = resolver.Preparation?.UnitOf(FullPath(tree, project), tree.Root) ?? project;
+
+            if (!units.TryGetValue(unit, out var ran))
+            {
+                units[unit] = ran = await PrepareAsync(resolver, tree, project, preparation, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (ran is not null)
             {
                 prepared[project] = ran;
             }
@@ -958,8 +1034,11 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// </summary>
     private static Task<ResolverPrepared?> PrepareAsync(ICodeGraphResolver resolver, CodeGraphTree tree, string project, ResolverPreparation preparation, CancellationToken cancellationToken)
         => resolver.Preparation is { } entry
-            ? preparation.PrepareAsync(entry, Path.GetFullPath(Path.Combine(tree.Root, project.Replace('/', Path.DirectorySeparatorChar))), tree.Root, cancellationToken)
+            ? preparation.PrepareAsync(entry, FullPath(tree, project), tree.Root, cancellationToken)
             : Task.FromResult<ResolverPrepared?>(null);
+
+    /// <summary>The full path of the file at <paramref name="path"/> from the root of <paramref name="tree"/>.</summary>
+    private static string FullPath(CodeGraphTree tree, string path) => Path.GetFullPath(Path.Combine(tree.Root, path.Replace('/', Path.DirectorySeparatorChar)));
 
     /// <summary>
     /// The one way a tree is bound by <paramref name="resolver"/>, the contract's rules held here and not by each provider:
@@ -968,14 +1047,14 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// whether its reading moved (<see cref="ResolverPreparation.TakeAsync"/>), so it is judged once a sync - a resolver's bind
     /// judging it again only where another process's bind of its place came after that judgement, or the index it read stood
     /// for no tree of this build's (<see cref="ICodeGraphResolver.BindAsync"/>); then each file it
-    /// is asked to bind - of its language, the graph linking it (<see cref="CodeGraphTree.Linked"/>), the one owner of which
+    /// is asked to bind - of its language, the graph linking it (<see cref="CodeGraphTree.Linked(string)"/>), the one owner of which
     /// files a resolver binds, and named by the change (<see cref="CodeGraphTree.Changed"/>) - each a failure bound to nothing
     /// among them -, every one where the tree follows no link - and each other it answers given its bound extract, a step each; every other file keeps the binding the link
     /// the tree follows holds, never looked at - or, where the resolver gives none of a file it is asked, gives one not read
     /// with the compiler (<see cref="NotBound"/>), one tagged with the
     /// service's own tag or none (<see cref="NotOwnTag"/>) or one its own checks refuse
     /// (<see cref="FileExtract.Problem"/>: a reference of it the compiler did not bind among them), bound to nothing with why
-    /// (<see cref="FileExtract.UnboundBy"/>), tagged so it is bound again at the next sync; where it fails as it runs (anything
+    /// (<see cref="FileExtract.UnboundBy(string)"/>), tagged so it is bound again at the next sync; where it fails as it runs (anything
     /// but a stop, or a place it could not see past, which passes as an extractor's does and ends the sync naming it -
     /// <see cref="UntoldPathException"/>), each such file is bound to nothing with what it said (<see cref="Unbound"/>). A file the graph keeps out - generated code under <c>generated: exclude</c> - is never asked: it keeps
     /// the extract its implementation read - one the graph linked before is read again by it as the graph comes to keep it
@@ -1040,7 +1119,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         // The files the resolver is asked to bind - of the change, where the tree follows a link - and each other of them it
         // answers, and no other: one the graph keeps out - generated code under generated: exclude - is never asked, keeps the
         // extract its implementation read, and is judged moved by what it holds.
-        var linked = tree.Linked(resolver.Language);
+        var linked = tree.Linked(resolver.Languages);
         var asked = tree.Changed is { } changed
             ? Work.Each(changed).Where(linked.Contains).Concat(Work.Each(answer.Keys).Where(linked.Contains)).ToHashSet(StringComparer.Ordinal)
             : linked;
@@ -1050,15 +1129,15 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
             Work.Step();
 
             var entry = tree.Entries[path];
-            var given = answer.GetValueOrDefault(path);
+            var given = answer.GetValueOrDefault(path) is { } said ? said with { Extract = said.Extract.LackAsMarked() } : null;
 
             // Every answer is held to the contract here, whichever provider gave it: read with the compiler - bound, or bound to
             // nothing with why - and sound by the extract's own checks, each of its references bound, to none where the compiler
             // binds it to nothing - tagged in its own space, never the service's failed: tag. One that breaks it is told, never
             // linked by a name.
             var refused = given is null ? null
-                : given.Extract.Bound && (string.IsNullOrEmpty(given.Tag) || InFailedSpace(given.Tag)) ? NotOwnTag
-                : Refused(resolver.Language, given.Extract, entry);
+                : given.Extract.Bound && (string.IsNullOrEmpty(given.Tag) || (InFailedSpace(given.Tag) && given.Extract.Lack is null)) ? NotOwnTag
+                : Refused(given.Extract, entry);
             var why = given is null ? "its resolver gave no binding of it"
                 : refused is not null ? RefusedWith(refused)
                 : null;
@@ -1114,9 +1193,10 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         var projects = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
         var bound = Unbound(resolver, tree, held, why);
 
+        // A project another resolver bound the code of is that one's, whose answer of it stands.
         foreach (var (path, entry) in Work.Each(tree.Entries))
         {
-            if (CodeGraphReadings.BuiltBy(entry.Settings) is not null && held(path) is { } own)
+            if (CodeGraphReadings.BuiltBy(entry.Settings) is not null && held(path) is { } own && (own.Built is null || own.Built.Language == resolver.Language))
             {
                 projects[path] = new(WithBuilt(own, null, resolver.Language), FailedTag(resolver.Language, why));
             }
@@ -1127,9 +1207,9 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
 
     /// <summary>
     /// The tree as a failure of <paramref name="resolver"/> binds it - one as it binds (<see cref="BindAsync"/>), or as it
-    /// judges whether what it read moved (<see cref="MovedAsync"/>): each file it is asked to bind (<see cref="CodeGraphTree.Linked"/>)
-    /// bound to nothing with <paramref name="why"/> (<see cref="FileExtract.UnboundBy"/>) and tagged (<see cref="Failed"/>) so it
-    /// is bound again at the next sync; no other language's file.
+    /// judges whether what it read moved (<see cref="MovedAsync"/>): each file it is asked to bind (<see cref="CodeGraphTree.Linked(string)"/>)
+    /// bound to nothing with <paramref name="why"/>, said lacking the whole language (<see cref="ExtractLack"/>), and tagged
+    /// (<see cref="Lacking"/>) so it is bound again at the next sync; no other language's file.
     /// </summary>
     /// <param name="resolver">The resolver that failed.</param>
     /// <param name="tree">The tree.</param>
@@ -1144,10 +1224,10 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
 
         var bound = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
 
-        foreach (var path in tree.Linked(resolver.Language))
+        foreach (var path in tree.Linked(resolver.Languages))
         {
             Work.Step();
-            bound[path] = UnboundAt(path, held, why);
+            bound[path] = Lacking(held(path) ?? new FileExtract([]), new ExtractLack(resolver.Language, why));
         }
 
         return bound;
@@ -1155,8 +1235,8 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
 
     /// <summary>
     /// Whether what <paramref name="resolver"/> read for <paramref name="tree"/> moved where no file's entry shows it
-    /// (<see cref="CodeGraphJudgement.Moved"/>), or a failure left a file it binds (<see cref="CodeGraphTree.Linked"/>), or a
-    /// project's own code, unbound (<see cref="CodeGraphTree.Failing"/>), which is bound again. A file it is never asked of is no sign. A judgement
+    /// (<see cref="CodeGraphJudgement.Moved"/>), or a failure left a file it binds (<see cref="CodeGraphTree.Linked(string)"/>), or a
+    /// project's own code, unbound (<see cref="CodeGraphTree.Failing(string)"/>), which is bound again. A file it is never asked of is no sign. A judgement
     /// that fails as it runs (anything but a stop, or a place it could not see past, which passes - <see cref="UntoldPathException"/>)
     /// is the resolver's failure, as one as it binds is: moved, and what it said
     /// given back (<c>Failed</c>), with which the sync binds each file of its language to nothing
@@ -1182,7 +1262,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
             return (false, null);
         }
 
-        if (tree.Failing(resolver.Language).Count > 0)
+        if (tree.Failing(resolver.Languages).Count > 0)
         {
             return (true, null);
         }
@@ -1250,7 +1330,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// <summary>
     /// The one way the build units a side of a change is read under are asked of <paramref name="resolver"/>
     /// (<see cref="ICodeGraphResolver.UnitsOfAsync"/>): of a tree that holds a file it reads, or whose change does, alone - every
-    /// file of any other read alone (<see cref="CodeGraphUnits.Alone"/>), its toolchain never asked.
+    /// file of any other read alone (<see cref="CodeGraphUnits.Alone"/>), its toolchain never asked. A resolver whose toolchain is missing, or may not run, leaves them untold, with why.
     /// </summary>
     /// <param name="resolver">The resolver.</param>
     /// <param name="tree">The side's tree.</param>
@@ -1258,13 +1338,27 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// <param name="changed">The paths the side changes.</param>
     /// <param name="languagesOf">The languages of the implementations that may read the file at a path (<see cref="CodeGraphExtractors.LanguagesOf"/>): what a path no sync read is judged by.</param>
     /// <param name="cancellationToken">Stops its toolchain.</param>
-    public static Task<Func<string, CodeGraphUnits>> UnitsOfAsync(ICodeGraphResolver resolver, CodeGraphTree tree, Func<string, FileExtract?> held, IReadOnlySet<string> changed, Func<string, IReadOnlyList<string>> languagesOf, CancellationToken cancellationToken)
+    public static async Task<Func<string, CodeGraphUnits>> UnitsOfAsync(ICodeGraphResolver resolver, CodeGraphTree tree, Func<string, FileExtract?> held, IReadOnlySet<string> changed, Func<string, IReadOnlyList<string>> languagesOf, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(tree);
         ArgumentNullException.ThrowIfNull(changed);
         ArgumentNullException.ThrowIfNull(languagesOf);
-        return Holds(resolver, tree, () => Work.Each(changed).Any(path => Reads(resolver, null, path) || languagesOf(path).Any(language => Reads(resolver, language, path)))) ? resolver.UnitsOfAsync(tree, held, changed, cancellationToken) : Task.FromResult<Func<string, CodeGraphUnits>>(_ => CodeGraphUnits.Alone);
+
+        if (!Holds(resolver, tree, () => Work.Each(changed).Any(path => Reads(resolver, null, path) || languagesOf(path).Any(language => Reads(resolver, language, path)))))
+        {
+            return _ => CodeGraphUnits.Alone;
+        }
+
+        try
+        {
+            return await resolver.UnitsOfAsync(tree, held, changed, cancellationToken).ConfigureAwait(false);
+        }
+        catch (CodeGraphLackingException ex)
+        {
+            // What tells them is not here, or may not run: the files of the change are read by nothing, with why, and not the question ended.
+            return _ => CodeGraphUnits.UntoldFor(ex.Message);
+        }
     }
 
     /// <summary>
@@ -1294,20 +1388,21 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
 
         if (Work.Each(version.Texts).Select(text => text.Value is CodeGraphSideText.Unread unread ? $"'{text.Key}', {unread.Why}" : null).FirstOrDefault(said => said is not null) is { } notRead)
         {
-            throw new VersionNotBoundException(resolver.Language, $"one of them was not read: {notRead}");
+            throw new VersionNotBoundException(Named(resolver), $"one of them was not read: {notRead}");
         }
 
-        var linked = version.Side.Linked(resolver.Language);
+        var linked = version.Side.Linked(resolver.Languages);
 
         try
         {
-            foreach (var (path, extract) in await resolver.BindVersionAsync(version, cancellationToken).ConfigureAwait(false))
+            foreach (var (path, given) in await resolver.BindVersionAsync(version, cancellationToken).ConfigureAwait(false))
             {
                 Work.Step();
+                var extract = given.LackAsMarked();
 
                 if (linked.Contains(path))
                 {
-                    bound[path] = Refused(resolver.Language, extract, version.Side.Entries[path]) is { } refused ? extract.UnboundBy(RefusedWith(refused)) : extract;
+                    bound[path] = Refused(extract, version.Side.Entries[path]) is { } refused ? extract.UnboundBy(RefusedWith(refused)) : extract;
                 }
                 else if (extract.Built is { } built && version.Side.Entries.ContainsKey(path) && version.Held(path) is { } own)
                 {
@@ -1317,19 +1412,24 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         }
         catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex, Longest(resolver, version.Side)) && ex is not (UntoldPathException or CodeGraphExtractUnreadException))
         {
-            throw new VersionNotBoundException(resolver.Language, FailedWith(ex, resolver, version.Side), ex);
+            throw new VersionNotBoundException(Named(resolver), FailedWith(ex, resolver, version.Side), ex);
         }
 
         return bound;
     }
 
     /// <summary>
-    /// Why the extract <paramref name="extract"/> a resolver of <paramref name="language"/> gave of the file <paramref name="entry"/> is of
-    /// is refused, whatever it was bound of: not read with the compiler - bound, or bound to nothing with why - or not sound by
+    /// Why the extract <paramref name="extract"/> a resolver gave of the file <paramref name="entry"/> is of - a file it binds, so
+    /// one an implementation read, in whose language its ids are - is refused, whatever it was bound of: not read with the
+    /// compiler - bound, or bound to nothing with why - or not sound by
     /// the extract's own checks, a reference of it the compiler did not bind among them; null where it stands.
     /// </summary>
-    private static string? Refused(string language, FileExtract extract, CodeGraphFileEntry entry)
-        => !extract.Bound ? NotBound : extract.Problem(language, entry.Lines ?? 1);
+    private static string? Refused(FileExtract extract, CodeGraphFileEntry entry)
+        => !extract.Bound ? NotBound : extract.Problem(entry.Language!, entry.Lines ?? 1);
+
+    /// <summary>The languages <paramref name="resolver"/> binds, as a sentence of its files names them.</summary>
+    /// <param name="resolver">The resolver.</param>
+    internal static string Named(ICodeGraphResolver resolver) => ReportText.Listed(resolver.Languages, "and");
 
     /// <summary>What a file whose binding is refused, as <paramref name="refused"/> says, is bound to nothing with.</summary>
     private static string RefusedWith(string refused) => $"its resolver's binding of it is refused: {refused}";
@@ -1345,15 +1445,15 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     private static bool Holds(ICodeGraphResolver resolver, CodeGraphTree tree, Func<bool>? changed = null)
     {
         var kept = tree.LinkedFiles ?? CodeGraphLinkedFiles.Of(tree.Entries);
-        return kept.Languages.ContainsKey(resolver.Language)
+        return resolver.Languages.Any(kept.Languages.ContainsKey)
             || resolver.Reads.Any(kept.Languages.ContainsKey)
             || (resolver.ProjectEnding is { } ending && kept.Endings.ContainsKey(ending))
             || changed?.Invoke() == true;
     }
 
-    /// <summary>Whether the file at <paramref name="path"/>, of <paramref name="language"/> (null where that is not known), is one <paramref name="resolver"/> reads: of its language or one its toolchain reads (<see cref="ICodeGraphResolver.Reads"/>), or named as a project of it (<see cref="ICodeGraphResolver.ProjectEnding"/>).</summary>
+    /// <summary>Whether the file at <paramref name="path"/>, of <paramref name="language"/> (null where that is not known), is one <paramref name="resolver"/> reads: of a language it binds or one its toolchain reads (<see cref="ICodeGraphResolver.Reads"/>), or named as a project of it (<see cref="ICodeGraphResolver.ProjectEnding"/>).</summary>
     private static bool Reads(ICodeGraphResolver resolver, string? language, string path)
-        => (language is not null && (language == resolver.Language || resolver.Reads.Contains(language, StringComparer.Ordinal)))
+        => (language is not null && (resolver.Languages.Contains(language, StringComparer.Ordinal) || resolver.Reads.Contains(language, StringComparer.Ordinal)))
             || (resolver.ProjectEnding is { } ending && path.EndsWith(ending, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
@@ -1375,6 +1475,9 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
 
     /// <summary>The service's tag of a file a failure that said <paramref name="why"/> bound to nothing (<see cref="UnboundAt"/>): the one maker of it.</summary>
     private static string FailedTag(string why) => Failed + Digest(why);
+
+    /// <summary>The service's tag of a file its resolver lacked <paramref name="lack"/> to bind (<see cref="Lacking"/>): of all it says - an extract is written where its tag moves - and never one of a failure that says no lack.</summary>
+    private static string LackingTag(ExtractLack lack) => Failed + Digest($"lacking\0{lack.Language}\0{lack.Project}\0{lack.Why}");
 
     /// <summary>
     /// The service's tag of a project whose own code a failure of the resolver of <paramref name="language"/>, or a refusal of its
@@ -1399,21 +1502,72 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
 
     /// <summary>What a resolver that threw <paramref name="ex"/> as it ran over <paramref name="tree"/> said, the sync going on past it (<see cref="KnownCauses.OfItsLength"/>): the one wording of a resolver's failure.</summary>
     private static string FailedWith(Exception ex, ICodeGraphResolver resolver, CodeGraphTree tree)
-        => $"its resolver failed: {(KnownCauses.OutOfMemory(ex) ? $"of its longest file, {KnownCauses.OfItsLength(ex, Longest(resolver, tree))}" : HarnessException.CauseOf(ex).TrimEnd('.'))}";
+        => ex is CodeGraphLackingException lacking ? lacking.Message : $"its resolver failed: {(KnownCauses.OutOfMemory(ex) ? $"of its longest file, {KnownCauses.OfItsLength(ex, Longest(resolver, tree))}" : HarnessException.CauseOf(ex).TrimEnd('.'))}";
 
     /// <summary>How many bytes the longest file of <paramref name="tree"/> that <paramref name="resolver"/> binds is: past the largest object .NET makes, no memory of a machine's is enough for one made of it.</summary>
     private static long Longest(ICodeGraphResolver resolver, CodeGraphTree tree)
-        => tree.LongestOf(resolver.Language);
+        => tree.LongestOf(resolver.Languages);
 
     /// <summary>The file at <paramref name="path"/> bound to nothing with <paramref name="why"/>, tagged so it is bound again at the next sync.</summary>
     private static CodeGraphBoundFile UnboundAt(string path, Func<string, FileExtract?> held, string why)
         => new((held(path) ?? new FileExtract([])).UnboundBy(why), FailedTag(why));
+
+    /// <summary>
+    /// The file whose extract is <paramref name="extract"/> bound to nothing as its resolver lacked <paramref name="lack"/> to bind
+    /// its project, tagged so it is asked of its resolver again at every sync until that binds it: what a resolver answers of
+    /// each file of such a project, and the service of each file of one that failed whole.
+    /// </summary>
+    /// <param name="extract">The extract its implementation read.</param>
+    /// <param name="lack">What was lacking.</param>
+    public static CodeGraphBoundFile Lacking(FileExtract extract, ExtractLack lack)
+    {
+        ArgumentNullException.ThrowIfNull(extract);
+        ArgumentNullException.ThrowIfNull(lack);
+        return new(extract.UnboundBy(lack), LackingTag(lack));
+    }
 
     /// <summary>The digest of <paramref name="text"/> cut to half, as its owner cuts one (<see cref="FileContentHash.HalfOf"/>).</summary>
     private static string Digest(string text) => FileContentHash.HalfOf(FileContentHash.OfText(text));
 
     /// <summary>Each resolver, in order.</summary>
     public IReadOnlyList<ICodeGraphResolver> All { get; } = all ?? throw new ArgumentNullException(nameof(all));
+
+    /// <summary>
+    /// The resolver that binds each language's files (<see cref="ICodeGraphResolver.Languages"/>): one each. Two of one language,
+    /// or one that names its own not among those it binds, is wiring that cannot be, refused where the resolvers are put together.
+    /// </summary>
+    private readonly FrozenDictionary<string, ICodeGraphResolver> _binding = BindingOf(all);
+
+    /// <summary>The resolver that binds the files of <paramref name="language"/>; null where none does, whose files link by the names their code writes.</summary>
+    /// <param name="language">An implementation's language; null of a file none reads.</param>
+    public ICodeGraphResolver? Of(string? language) => language is null ? null : _binding.GetValueOrDefault(language);
+
+    /// <summary>These, each asked nothing of a tree until what holds its toolchain is decided (<see cref="HeldResolver"/>): what a graph's service asks alone.</summary>
+    internal CodeGraphResolvers Held() => new([.. All.Select(resolver => new HeldResolver(resolver))], runner);
+
+    /// <summary>Each language of <paramref name="all"/> with the resolver that binds it.</summary>
+    private static FrozenDictionary<string, ICodeGraphResolver> BindingOf(IReadOnlyList<ICodeGraphResolver> all)
+    {
+        var binding = new Dictionary<string, ICodeGraphResolver>(StringComparer.Ordinal);
+
+        foreach (var resolver in all)
+        {
+            if (resolver.Languages is not [var first, ..] || first != resolver.Language)
+            {
+                throw new ArgumentException($"the resolver of the language '{resolver.Language}' names another first among those it binds", nameof(all));
+            }
+
+            foreach (var language in resolver.Languages)
+            {
+                if (!binding.TryAdd(language, resolver))
+                {
+                    throw new ArgumentException($"the language '{language}' is bound by two resolvers, or twice by one: '{binding[language].Language}' and '{resolver.Language}'", nameof(all));
+                }
+            }
+        }
+
+        return binding.ToFrozenDictionary(StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// Each resolver this build registers (<see cref="ICodeGraphResolverRegistration"/>), found by the one scan of the core and
@@ -1428,7 +1582,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     public static IReadOnlyList<(string Language, string ReadyWhen)> ReadyWhenOfThisBuild => [.. Registered.Where(registered => registered.ReadyWhen is not null).Select(registered => (registered.Language, registered.ReadyWhen!))];
 
     /// <summary>The languages this build's resolvers bind, in order: what help says is bound by its own toolchain.</summary>
-    public static IReadOnlyList<string> LanguagesOfThisBuild => [.. Registered.Select(registered => registered.Language)];
+    public static IReadOnlyList<string> LanguagesOfThisBuild => [.. Registered.SelectMany(registered => registered.Languages)];
 
     /// <summary>What help says each of this build's resolvers' binding reads beyond what a file's extract holds, in order.</summary>
     public static IReadOnlyList<string> HelpOfThisBuild => [.. Registered.Select(registered => registered.Help)];

@@ -13,7 +13,9 @@ namespace DssHarness.Core.Testing.Affected;
 /// </summary>
 /// <remarks>
 /// <para>
-/// What could not be told chooses no test: it is said with why. A leg runs whole only where it is given no choice at all -
+/// What could not be told chooses no test: it is said with why. Where a language's tool is missing, failed or could not be
+/// isolated, so that a project of it is bound to nothing whole, every test of that project runs, saying why
+/// (<see cref="AffectedAnswer.Lacking"/>). A leg runs whole only where it is given no choice at all -
 /// what changed could not be told, there is no graph, no strategy serves its runner - and says so. Nothing is capped: every test reached and every unit holding one
 /// is chosen, each once - a group of units that run in one process chosen once, however many of its tests are reached - in
 /// work linear in the tests, the units and what is chosen.
@@ -55,6 +57,10 @@ public static class AffectedTests
             [.. changes.Select(AffectedChange.Of)])
         {
             Known = [.. affected.Known.Select(AffectedTest.Of)],
+            Lacking = [.. affected.Lacking.Select(AffectedLack.From)],
+
+            // Said first of the doubts, in their order.
+            Unstated = [.. affected.Unstated.Select((unstated, at) => new AffectedUnstated(at, unstated.Files, unstated.Languages))],
             Files = programs
                 ? [.. affected.Files.Select(file => new AffectedFile(file.Path, file.Begins, [.. file.Changes.Select(AffectedChange.Of)], [.. file.Way.Select(AffectedStep.Of)])
                 {
@@ -240,6 +246,7 @@ public static class AffectedTests
         }
 
         doubts.AddRange(programs.Said);
+        Lacked(ask.Answer, strategy, listing, chooser);
 
         // Each name given for the item, found as it is written in the listing, its unit chosen with the units it must run in
         // one process with; one it holds neither as a unit's nor as a test's runs nowhere, and is said.
@@ -768,6 +775,28 @@ public static class AffectedTests
             Again = asRan,
             AsRan = asRan,
         };
+    }
+
+    /// <summary>Whether the runner <paramref name="strategy"/> serves may run a test of the projects taken whole for <paramref name="lack"/>: one of a framework they may be of, or where either names none.</summary>
+    internal static bool MayRun(ITestShardStrategy strategy, AffectedLack lack)
+        => strategy.Frameworks.Count == 0 || lack.Frameworks.Count == 0 || lack.Frameworks.Intersect(strategy.Frameworks, StringComparer.Ordinal).Any();
+
+    /// <summary>
+    /// Chooses each unit of the projects taken whole as a language's resolver lacked what binds one (<see cref="AffectedAnswer.Lacking"/>),
+    /// by the files they are built of and the types they declare (<see cref="ITestShardStrategy.OfProjects"/>), so one that runs a
+    /// test the graph does not know - a class that only inherits its tests - is chosen as those it knows are. A unit of any other
+    /// project is not: what the graph does not know of one is said as it is where nothing is lacking.
+    /// </summary>
+    private static void Lacked(AffectedAnswer answer, ITestShardStrategy strategy, TestListing listing, Chooser chooser)
+    {
+        foreach (var lack in answer.Lacking.Where(lack => MayRun(strategy, lack)))
+        {
+            foreach (var unit in strategy.OfProjects(listing, lack).Where(chooser.Holds))
+            {
+                Work.Step();
+                chooser.Choose(unit, AffectedSources.Changes, [new AffectedStep($"lacking:{lack.Of}", lack.Of, "is bound to nothing here"), new AffectedStep($"unit:{unit.Name}", unit.Name, "is of a project taken whole for it")]).SelectedBy(lack.Changes);
+            }
+        }
     }
 
     /// <summary>

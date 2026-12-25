@@ -28,6 +28,20 @@ namespace DssHarness.Tests;
 public sealed partial class HelpTests
 {
     /// <summary>
+    /// The topic and the README say that a file of the run another program holds ends no wait of a pause or a stop, as the
+    /// waits behave (<c>FlowService.PauseLooked</c>, <c>FlowRunOwner.HolderOrHold</c>): never that every read that fails ends one.
+    /// </summary>
+    [Fact]
+    public void AHeldFileOfTheRun_IsSaidToEndNoWaitOfAPauseOrAStop()
+    {
+        const string Held = "A file of the run another program holds that moment - a virus scanner, an indexer, a backup - ends no wait";
+        const string Again = "the wait says it, naming the file, and looks again until the file reads, as the command does before it asks anything";
+
+        Assert.Contains($"{Held}: {Again}.", Prose.Words(HelpText.Of("orchestrators").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains($"{Held} of either command: {Again}", Prose.Document("README.md"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The ask commands say the one lock they take as the code takes it - the run's own section, held for the write of the
     /// command's record alone (<c>OrchestrationStore.IntoStanding</c>) - in the topic, the README and the architecture alike:
     /// never that they take none, which would tell a person they cannot wait on an engine that holds that section.
@@ -377,7 +391,7 @@ public sealed partial class HelpTests
                 {
                     ("children/", "what each step ran"), ("flow.json", "the run's state"), ("steps.jsonl", "every step"), ("steps.json", "every step"),
                     ("events.jsonl", "what happened"), ("events.json", "what happened"), ("workflow.json", "how the workflow stands"), ("workflow-plan.jsonl", "the plan"),
-                    ("questions.jsonl", "the questions"), ("questions.json", "the questions"), ("updates.jsonl", "the updates"), ("updates.json", "the updates"),
+                    ("questions.jsonl", "the questions"), ("questions.json", "the questions"), ("updates.jsonl", "the updates"), ("updates.json", "the updates"), ("notes.jsonl", "the notes"),
                     ("inbox.json", "what was handed to the engine"), ("pre-existing-issues.jsonl", "the older issues"), ("pre-existing-issues.json", "the older issues"),
                     ("report.md", "the report"), ("report.json", "the report"),
                 }.Select(place => $"{place.Item1} ({place.Item2}, {Given})"))
@@ -793,7 +807,8 @@ public sealed partial class HelpTests
                 + $"away alone, refused ({HarnessExit.Refused}), nothing changed, while a live engine owns the run, where a tree stands at the agent's "
                 + "place, or where it keeps any of what --delete-evidence guards; an "
                 + "agent that only reads holds nothing but records and its tree, which is removed as delete-agent removes it, nothing "
-                + "folded, and goes with it, deleted or not, and a run's codebase graph - made from the tree, and made again whenever asked - "
+                + "folded, and goes with it, deleted or not; what the run's agents downloaded, in .downloads/<run>-<start>/ of the main checkout, stays, and "
+                + "the deletion names it; and a run's codebase graph - made from the tree, and made again whenever asked - "
                 + "goes with it and is never counted among what --delete-evidence guards, as does a copy of a commit a run's sweep made "
                 + "in its directory and was cut off before taking away, git's record of it with it, and each step's "
                 + $"{OrchestratorLayout.ChildrenDirectoryName}/, the records of what its children lead, which the sweep reads - save one "

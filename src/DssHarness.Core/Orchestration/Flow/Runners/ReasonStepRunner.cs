@@ -51,6 +51,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </param>
 /// <param name="local">Finds the copies hosts keep in an agent's worktree, which are none of the paths it changed.</param>
 /// <param name="slices">Tells a step that stands in a work item of the other slices at work.</param>
+/// <param name="notes">Sends the notes of a step that writes its work item's code to the other slices.</param>
 /// <param name="updates">Makes the Claude Code a run needs ready, where the step's order holds the client that starts one.</param>
 /// <param name="graphService">
 /// The one graph service every graph is read and written by, for the step's serving of the run's graph; null where none is
@@ -81,6 +82,7 @@ public sealed class ReasonStepRunner(
     Git.IGitClient gitClient,
     Sync.LocalSyncTransport local,
     FlowSliceLook slices,
+    FlowNoteSender notes,
     ClaudeCodeUpdateService? updates = null,
     Codebase.ICodebaseGraphService? graphService = null,
     TimeProvider? graphClock = null,
@@ -349,7 +351,7 @@ public sealed class ReasonStepRunner(
 
         order = program.Order;
 
-        var workspace = launch.Workspace(agentRecord, context.Layout, layout.AgentPlaceAt(fileSystem, agent).WorkDirectory, layout.Directory);
+        var workspace = launch.Workspace(agentRecord, context.Layout, layout.AgentPlaceAt(fileSystem, agent).WorkDirectory, layout, store.MadeAt(layout));
         var sources = Web.Search.WebSearchSources.Of(context.Config, Web.Search.WebSearchKinds.OfThisBuild);
 
         // The step's search names what it asks: an edit of the configuration that takes a source it names away refuses
@@ -703,6 +705,9 @@ public sealed class ReasonStepRunner(
 
             // The other slices at work, for a step of one: its agent's list_slices, read as it asks.
             Slices = ItemChanges.HasOwn(run.Items.Ids, run.Instance) ? token => slices.LinesAsync(place, context, run.Instance, token) : null,
+
+            // The notes to them, for a step that writes its own slice's code: a reviewer sends none, and is given none.
+            Notes = run.WritesItsItem && workspace.Worktree is { } sendsFrom ? notes.Of(place, context, run.Instance, sendsFrom) : null,
             Calls = calls,
 
             // The leg tools, where the repository declares legs and the step's agent runs: measure, list_tests, build_leg and run_runner,
@@ -721,6 +726,7 @@ public sealed class ReasonStepRunner(
                     Type,
                     RedLogs: workspace.Worktree is not null)
                 {
+                    Scratch = workspace is { Worktree: not null, OnlyReads: true },
                     Priority = FlowUse.PriorityOf(place.Definition, run.DeclaredIn(place.Definition)),
                 },
                 cancellationToken).ConfigureAwait(false),
@@ -731,6 +737,9 @@ public sealed class ReasonStepRunner(
             Handoff = run.Telling?.Handoff,
             Messages = run.Telling?.Messages,
             PlanUpdates = run.PlanTold,
+
+            // The notes this work was given before: an answer goes on with the attempt's own record, which holds each it was sent.
+            NotesBefore = goingOn is null ? run.NotesBefore : null,
         };
 
         // What the attempt spends is charged into its measure and the run's budget turn by turn, as its agent works,
@@ -1076,7 +1085,29 @@ public sealed class ReasonStepRunner(
 
         spend.LeftWithItsProcess();
 
-        return new FlowCutAttempt(spend.Account(), spend.Turns, window[^1].At) { LaunchBeganAt = spend.BeganAt };
+        return new FlowCutAttempt(spend.Account(), spend.Turns, window[^1].At) { LaunchBeganAt = spend.BeganAt, MessagesRead = MessagesReadIn(window) };
+    }
+
+    /// <summary>
+    /// The ids of the messages posted to an agent that <paramref name="window"/>, the events of its attempt, says reached it
+    /// (<see cref="MessageTaken"/>): one only written - Claude Code's line, while an answer begun before it was under way - did
+    /// not, nor one written again since.
+    /// </summary>
+    private static HashSet<string> MessagesReadIn(IReadOnlyList<AgentEvent> window)
+    {
+        var read = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var happened in window)
+        {
+            _ = happened switch
+            {
+                MessageSent { Id: { } id } => read.Remove(id),
+                MessageTaken taken => read.Add(taken.Id),
+                _ => false,
+            };
+        }
+
+        return read;
     }
 
     /// <summary>
@@ -1361,7 +1392,7 @@ public sealed class ReasonStepRunner(
 
         return read.Schema is not { } whole || read.Problems.Count > 0
             ? throw new HarnessException(HarnessExit.ConfigInvalid, $"'{named}', the output schema of step '{step.Name}', is not a schema the engine reads: {string.Join("; ", read.Problems)}")
-            : whole.ToJsonString(AgentEnvelope.Written);
+            : whole.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>
@@ -1427,7 +1458,7 @@ public sealed class ReasonStepRunner(
             })]),
         };
 
-        fileSystem.WriteAllTextAtomic(Path.Combine(layout.InstanceDirectory(fileSystem, instance, agent), OrchestratorLayout.PolicyFileName), policy.ToJsonString(JsonStateFile.Options), CancellationToken.None);
+        fileSystem.WriteAllTextAtomic(Path.Combine(layout.InstanceDirectory(fileSystem, instance, agent), OrchestratorLayout.PolicyFileName), policy.ToText(JsonStateFile.Options), CancellationToken.None);
     }
 
     /// <summary>

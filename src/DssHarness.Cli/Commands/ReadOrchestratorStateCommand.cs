@@ -33,7 +33,7 @@ internal static class ReadOrchestratorStateCommand
 
     private static readonly Option<bool> TranscriptOption = new("--transcript")
     {
-        Description = "With --item: what the agents that build, rework and review it said and thought, as far as their client gives it, each tool call as one line and each edit with its file, in order.",
+        Description = "With --item: what the agents that build, rework and review it said and thought, as far as their client gives it, each tool call as one line and each edit with its file, in order, and a call with no answer yet by how far it is.",
     };
 
     private static readonly Option<bool> FollowOption = new("--follow")
@@ -62,7 +62,7 @@ internal static class ReadOrchestratorStateCommand
 
     internal static Command Create()
     {
-        var command = new Command(Name, "What a workflow's run is doing now, read from its records: its plan, counted by status, and each step that runs or waits - or those asked for - with how long, by the clock, the last thing it said, whole, its agent's tool calls in flight, and the legs it or a call runs: their tests passed, failed and skipped, of how many, and the tests running now. What a record does not tell is said untold, with why. --raw gives one record as written, a log from where an earlier reading ended. --item shows one work item of the run: what it is to do and its steps, what its agents say (--transcript), as they work (--follow), or its code so far (--diff). Reads only: nothing of the run is written.");
+        var command = new Command(Name, "What a workflow's run is doing now, read from its records: its plan, counted by status, and each step that runs or waits - or those asked for - with how long, by the clock, the last thing it said, whole, its agent's tool calls in flight with how far each is, and the legs it or a call runs: their tests passed, failed and skipped, of how many, and the tests running now. What a record does not tell is said untold, with why. --raw gives one record as written, a log from where an earlier reading ended. --item shows one work item of the run: what it is to do and its steps, what its agents say (--transcript), as they work (--follow), or its code so far (--diff). Reads only: nothing of the run is written.");
         command.Arguments.Add(RunArgument);
         command.Options.Add(StepsOption);
         command.Options.Add(AllOption);

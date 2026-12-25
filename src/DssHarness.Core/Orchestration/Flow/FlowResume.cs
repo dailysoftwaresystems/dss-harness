@@ -808,6 +808,38 @@ public sealed class FlowRunOwner(OrchestrationStore store, IProcessIdentity iden
         return _owner.Live(layout.OwnerFile, OrchestrationStore.OwnerKind);
     }
 
+    /// <summary>
+    /// <see cref="Live"/> as a command looks before it asks, answers or hands the engine anything: read once no other program
+    /// holds the owner's file (<see cref="ProcessOwner.LiveToChange"/>), so a scanner at it that moment refuses no command.
+    /// </summary>
+    /// <param name="layout">The run's layout.</param>
+    public RunOwner? LiveToChange(OrchestratorLayout layout)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        return _owner.LiveToChange(layout.OwnerFile, OrchestrationStore.OwnerKind);
+    }
+
+    /// <summary>
+    /// Who a wait on the run's engine waits on at this look (<see cref="Waits.WhileHeldAsync"/>): what <paramref name="look"/>
+    /// finds - the engine, or nobody - and, where a file it reads is held by another program and nothing else keeps it from
+    /// telling (<see cref="FileHeld.Among"/>), that hold, which the wait says and looks past again at its own cadence. Anything
+    /// else the look meets is raised as it came. The one owner of that, for every command that waits on a run's engine.
+    /// </summary>
+    /// <param name="look">The look: whether what is waited for came, and the engine where it did not.</param>
+    public static WaitHolder? HolderOrHold(Func<WaitHolder?> look)
+    {
+        ArgumentNullException.ThrowIfNull(look);
+
+        try
+        {
+            return look();
+        }
+        catch (HarnessException met) when (KnownCauses.Unplaced(met) && FileHeld.Among(met) is not null)
+        {
+            return WaitHolder.OfAFile(FileHeld.Among(met)!);
+        }
+    }
+
     /// <summary>Whether an engine holds the run, or that cannot be told: what a line that would offer the run's deletion asks first.</summary>
     /// <param name="layout">The run's layout.</param>
     public bool MayBeLive(OrchestratorLayout layout)
@@ -878,7 +910,18 @@ public sealed class FlowRunOwner(OrchestrationStore store, IProcessIdentity iden
         public string? Current => identity.Current;
 
         public bool IsAlive(int processId, string? stamp)
-            => owner.Live(layout) is { } held && held.ProcessId == processId && string.Equals(held.Stamp, stamp, StringComparison.Ordinal);
+        {
+            try
+            {
+                return owner.Live(layout) is { } held && held.ProcessId == processId && string.Equals(held.Stamp, stamp, StringComparison.Ordinal);
+            }
+            catch (HarnessException met) when (KnownCauses.Unplaced(met) && FileHeld.Among(met) is not null)
+            {
+                // Read live by the look just made, and held by another program since: nothing says it ended, and the next look
+                // reads it again, or says the hold (HolderOrHold).
+                return true;
+            }
+        }
 
         public string? StampOf(int processId) => identity.StampOf(processId);
 

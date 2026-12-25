@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Enumeration;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -1844,6 +1846,327 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// In a directory held, an entry being deleted is not there for any look at it, any open of it and any removal, as on every
+    /// other system, though Windows lists its name until its last handle is closed; and nothing is made in its place meanwhile. Red where the status Windows
+    /// gives of it is read by its error alone, which says a right denied (WindowsHeld.ErrorOf).
+    /// </summary>
+    /// <param name="directory">Whether the entry is a directory.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SupportedOSPlatform("windows")]
+    public void InADirectoryHeld_AnEntryBeingDeleted_IsNotThere(bool directory)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies what is asked of an entry being deleted.");
+
+        using var temp = new TempDirectory();
+        var going = directory ? Directory.CreateDirectory(temp.Combine("going")).FullName : temp.WriteFile("going", "x");
+
+        using var held = HeldDirectory.Hold(temp.Path, temp.Path, make: false);
+
+        using (DeletedOnceClosed(going))
+        {
+            Assert.Equal(["going"], held.Entries().Select(entry => entry.Name));
+            NothingAt(held, "going");
+            _ = Assert.Throws<UnauthorizedAccessException>(() => held.Below("going", make: true));
+        }
+
+        Assert.Empty(Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
+    /// In a directory held that is itself being deleted, or was deleted since, nothing is there, and nothing can be made. Red
+    /// where Windows' denial of whatever is asked in one is taken for a right this user lacks.
+    /// </summary>
+    /// <param name="gone">Whether its deletion is over, its name gone, rather than waiting for the last handle.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SupportedOSPlatform("windows")]
+    public void InADirectoryHeldThatIsBeingDeleted_NothingIsThere(bool gone)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies what is asked in a directory being deleted.");
+
+        using var temp = new TempDirectory();
+        var going = Directory.CreateDirectory(temp.Combine("going")).FullName;
+
+        using var held = HeldDirectory.Hold(going, going, make: false);
+        using var deleting = gone ? null : DeletedOnceClosed(going);
+
+        if (gone)
+        {
+            Directory.Delete(going);
+        }
+
+        Assert.Empty(held.Entries());
+        NothingAt(held, "owner.json");
+        _ = Assert.Throws<UnauthorizedAccessException>(() => held.Below("owner.json", make: true));
+    }
+
+    /// <summary>Asserts that every look at <paramref name="name"/> in <paramref name="held"/>, every open of it and every removal of it finds nothing there.</summary>
+    private static void NothingAt(HeldDirectory held, string name)
+    {
+        Assert.Equal((PathKind.None, null, null, null), (held.KindOf(name), held.StandingOf(name), held.LinkOf(name), held.IdentityOf(name)));
+        _ = Assert.Throws<FileNotFoundException>(() => held.OpenRead(name));
+        _ = Assert.Throws<FileNotFoundException>(() => held.NameOf(name));
+        _ = Assert.Throws<DirectoryNotFoundException>(() => held.Below(name, make: false));
+        _ = Assert.Throws<FileNotFoundException>(() => held.Move(name, held, "moved", replace: false));
+        _ = Assert.Throws<FileNotFoundException>(() => held.DeleteFile(name));
+        Assert.False(held.RemoveIfEmpty(name));
+        held.DeleteDirectory(name);
+    }
+
+    /// <summary>
+    /// In a directory held, an entry that stands and that this user may do nothing with is denied, or told as it stands, and never said
+    /// to be gone. Red where a denial is taken for a deletion by its error, not by Windows' own status.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void InADirectoryHeld_AnEntryThatStandsAndIsDenied_IsNeverSaidToBeGone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies an entry being deleted in the words of a right denied.");
+
+        using var temp = new TempDirectory();
+        var kept = temp.WriteFile("kept.txt", "x");
+
+        using var held = HeldDirectory.Hold(temp.Path, temp.Path, make: false);
+
+        using (Denied(new FileInfo(kept), FileSystemRights.ReadData | FileSystemRights.Delete))
+        using (Denied(new DirectoryInfo(temp.Path), FileSystemRights.DeleteSubdirectoriesAndFiles))
+        {
+            // Whoever runs this, and however it was started: the rights that look and write past a denial off.
+            Assert.True(RefusedEnd.With(RefusedEnd.BackupPrivilege, enabled: false, () => Assert.True(RefusedEnd.With(RefusedEnd.RestorePrivilege, enabled: false, () =>
+            {
+                _ = Assert.Throws<UnauthorizedAccessException>(() => held.OpenRead("kept.txt"));
+                _ = Assert.Throws<UnauthorizedAccessException>(() => held.DeleteFile("kept.txt"));
+                Assert.Equal((PathKind.File, 1L), (held.KindOf("kept.txt"), held.StandingOf("kept.txt")?.Length));
+            }))));
+        }
+
+        Assert.Equal("x", File.ReadAllText(kept));
+    }
+
+    /// <summary>
+    /// What a link leads to that is being deleted, or is in a directory that is, is not found by whoever opens it by the link,
+    /// as one that leads nowhere is not; the link itself stands, and every look at it says so. Red where the name asked after
+    /// the denial is the link's, which opens (WindowsHolds.AfterADenial).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void WhatALinkLeadsToThatIsBeingDeleted_IsNotFound_AndTheLinkStands()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies the open of a file being deleted.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var target = temp.WriteFile("target.txt", "x");
+        var directory = Directory.CreateDirectory(temp.Combine("directory")).FullName;
+        var junction = temp.Combine("junction");
+        TestLinks.Junction(junction, directory);
+        List<string> links = [junction];
+
+        // This system makes a symbolic link only for whoever may: asked of each it made.
+        foreach (var (name, says) in new[] { ("link.txt", target), ("beside.txt", "target.txt"), ("below.txt", Path.Combine(directory, "owner.json")) })
+        {
+            if (TestLinks.Try(() => File.CreateSymbolicLink(temp.Combine(name), says)))
+            {
+                links.Add(temp.Combine(name));
+            }
+        }
+
+        using (DeletedOnceClosed(target))
+        using (DeletedOnceClosed(directory))
+        {
+            foreach (var link in links)
+            {
+                Assert.Equal(DeniedName.Gone, WindowsHolds.AfterADenial(link, followed: true));
+                Assert.NotEqual(DeniedName.Gone, WindowsHolds.AfterADenial(link));
+                Assert.Equal(link, Assert.Throws<FileNotFoundException>(() => files.OpenRead(link)).FileName);
+                Assert.Equal(link, Assert.Throws<FileNotFoundException>(() => files.OpenExistingForAppend(link)).FileName);
+                Assert.Equal(new UnheldRemoval(UnheldEnd.NotIt), files.RemoveUnheld(link, _ => true));
+                Assert.Equal((PathKind.Link, true, null), (files.KindOf(link), files.IsLink(link), files.OpensAt(link)));
+            }
+
+            _ = Assert.Throws<FileNotFoundException>(() => HeldDirectory.Hold(junction, junction, make: false));
+            _ = Assert.Throws<DirectoryNotFoundException>(() => files.EnumerateNames(junction));
+        }
+    }
+
+    /// <summary>
+    /// A directory being deleted is not there to be listed, held, dated or named, nor is anything below it; and a file being
+    /// deleted is removed as one already gone. Red where Windows' denial is raised as it came (FileHolds.OrNotThere).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ADirectoryBeingDeleted_IsNotThereToBeListedOrDated()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies what is asked of a directory being deleted.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var directory = Directory.CreateDirectory(temp.Combine("going")).FullName;
+        var file = temp.WriteFile("going.txt", "x");
+
+        using (DeletedOnceClosed(directory))
+        using (DeletedOnceClosed(file))
+        {
+            foreach (var going in new[] { directory, Path.Combine(directory, "steps") })
+            {
+                _ = Assert.Throws<DirectoryNotFoundException>(() => files.EnumerateFiles(going, recursive: false));
+                _ = Assert.Throws<DirectoryNotFoundException>(() => files.EnumerateDirectories(going));
+                _ = Assert.Throws<DirectoryNotFoundException>(() => files.EnumerateNames(going));
+                _ = Assert.Throws<FileNotFoundException>(() => HeldDirectory.Hold(going, going, make: false));
+                Assert.Null(files.OpensAt(going));
+            }
+
+            var below = Path.Combine(directory, "owner.json");
+            _ = Assert.Throws<FileNotFoundException>(() => files.LastWriteTimeUtc(below));
+            _ = Assert.Throws<FileNotFoundException>(() => files.CreationTimeUtc(below));
+            _ = Assert.Throws<DirectoryNotFoundException>(() => files.DirectoryLastWriteTimeUtc(below));
+            files.DeleteFile(file);
+        }
+
+        Assert.Empty(Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
+    /// A directory is never said to be made where one of its name, or one on its way, is being deleted still: nothing stands
+    /// there, and it is refused as another program's hold, which it is, so whoever waits for one makes it once it has gone. Red
+    /// where the runtime's word that a listed name stands is taken.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void ADirectoryBeingDeleted_IsNeverSaidMade_AndIsOnceItHasGone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps the name of a directory being deleted.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var going = Directory.CreateDirectory(temp.Combine("going")).FullName;
+        var below = Path.Combine(going, "steps", "one");
+
+        using (DeletedOnceClosed(going))
+        {
+            foreach (var asked in new[] { going, below })
+            {
+                var met = Assert.Throws<IOException>(() => files.CreateDirectory(asked));
+                Assert.True(FileHolds.HeldElsewhere(met));
+                Assert.Equal($"'{asked}' is being deleted, or lies in what is, and nothing can be made there until the last program at it lets go of it.", met.Message);
+            }
+        }
+
+        files.CreateDirectory(below);
+        Assert.True(Directory.Exists(below));
+    }
+
+    /// <summary>
+    /// A listing of all a directory holds passes over one beneath it that is being deleted, as every other system says it is not
+    /// there, and lists the rest; one that stands and this user may not list is still refused. Red where Windows' refusal of the
+    /// first ends the listing.
+    /// </summary>
+    /// <param name="deleting">Whether it is being deleted, rather than denied this user.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SupportedOSPlatform("windows")]
+    public void AListingOfAllBelow_PassesOverADirectoryBeingDeleted_AndNoneThatIsDenied(bool deleting)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps a directory being deleted listed.");
+
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var going = Directory.CreateDirectory(temp.Combine("b")).FullName;
+        string[] rest = [temp.WriteFile(Path.Combine("a", "one.txt"), "x"), temp.WriteFile(Path.Combine("c", "d", "two.txt"), "x")];
+
+        using IDisposable met = deleting ? DeletedOnceClosed(going) : Denied(new DirectoryInfo(going), FileSystemRights.ListDirectory);
+
+        if (deleting)
+        {
+            Assert.Equal(rest, files.EnumerateFiles(temp.Path, recursive: true).Order(StringComparer.Ordinal));
+        }
+        else
+        {
+            Assert.True(RefusedEnd.With(RefusedEnd.BackupPrivilege, enabled: false, () => _ = Assert.Throws<UnauthorizedAccessException>(() => files.EnumerateFiles(temp.Path, recursive: true).ToList())));
+        }
+    }
+
+    /// <summary>
+    /// What a listing passes over is the refusal of the very directory it opens, where that one is being deleted: once it was
+    /// opened, a failure met anywhere else is no matter of it, though it is being deleted by then, and is not passed over.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AListingOfAllBelow_PassesOverNoOtherFailure_ForADirectoryDeletedOnceItWasOpened()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps a directory being deleted listed.");
+
+        using var temp = new TempDirectory();
+        var going = Directory.CreateDirectory(temp.Combine("a")).FullName;
+        var passesOver = typeof(FileSystemEnumerator<string>).GetMethod("ContinueOnError", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        IEnumerator<string>? walk = null;
+        var passed = new List<bool>();
+
+        using (walk = new DirectoryWalk<string>(
+            temp.Path,
+            (ref FileSystemEntry _) =>
+            {
+                using var deleted = DeletedOnceClosed(going);
+
+                Assert.True(FileHolds.BeingDeleted(going));
+                passed.Add((bool)passesOver.Invoke(walk, [5])!);
+                return true;
+            },
+            static (ref FileSystemEntry entry) => entry.ToFullPath(),
+            static (ref FileSystemEntry _) => true,
+            new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }).GetEnumerator())
+        {
+            Assert.True(walk.MoveNext());
+        }
+
+        Assert.Equal([false], passed);
+    }
+
+    /// <summary>
+    /// A directory a walk comes back to by its id is gone where it is being deleted, and one that stands and is denied this user
+    /// is denied. Red where Windows' denial of an id being deleted is raised as it came (WindowsHeld.OpenAbove).
+    /// </summary>
+    /// <param name="deleting">Whether it is being deleted, rather than denied this user.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SupportedOSPlatform("windows")]
+    public void ADirectoryComeBackToByItsId_IsGoneWhereItIsBeingDeleted_AndDeniedWhereItStands(bool deleting)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows comes back to a directory by its id.");
+
+        using var temp = new TempDirectory();
+        var native = new WindowsHeld();
+        var above = Directory.CreateDirectory(temp.Combine("above")).FullName;
+        using var beside = native.OpenAnchor(temp.Path);
+        byte[] identity;
+
+        using (var held = native.OpenAnchor(above))
+        {
+            identity = Assert.IsType<byte[]>(native.IdentityOf(held, WalkedPath.Whole(above)));
+        }
+
+        using (deleting ? DeletedOnceClosed(above) : Denied(new DirectoryInfo(above), FileSystemRights.FullControl))
+        {
+            var raised = Record.Exception(() => native.OpenAbove(beside, identity, above).Dispose());
+
+            if (deleting)
+            {
+                Assert.Equal(above, Assert.IsType<FileNotFoundException>(raised).FileName);
+            }
+            else if (raised is not null)
+            {
+                // Whoever holds the right to back files up, turned on, opens it; anyone else is denied.
+                _ = Assert.IsType<UnauthorizedAccessException>(raised);
+            }
+        }
+    }
+
+    /// <summary>
     /// What stands and is denied this user is denied as the system says it, never said to be gone: a file this user may not read, by
     /// its own name, by a link to it or on its way and in a directory this user may do nothing with - its look there too -, and a directory. With the right
     /// to back files up turned on, as Git's bash turns an administrator's on, a look passes what denies it: it finds the file, as it stands. Red where a denial is
@@ -1907,7 +2230,7 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary><paramref name="rights"/> of <paramref name="entry"/> denied this user until it is disposed.</summary>
     [SupportedOSPlatform("windows")]
-    private static Undone Denied(FileSystemInfo entry, FileSystemRights rights)
+    internal static IDisposable Denied(FileSystemInfo entry, FileSystemRights rights)
     {
         var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, rights, AccessControlType.Deny);
         Changed(access => access.AddAccessRule(rule));

@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -43,7 +44,7 @@ public sealed record FlowBlocker(string? Step, string Why, string Title, string?
             held["why"]!.GetValue<string>(),
             held["title"]!.GetValue<string>(),
             held["solution"]?.GetValue<string>(),
-            held["days"] is { } days ? decimal.Parse(days.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture) : null);
+            held["days"] is { } days ? decimal.Parse(days.ToText(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture) : null);
 
     /// <summary>Whether <paramref name="answer"/>, a triage's, says its issue stops the step that reported it.</summary>
     /// <param name="answer">The answer.</param>

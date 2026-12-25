@@ -22,11 +22,17 @@ namespace DssHarness.Tests;
 /// write after the asking holds it to. An instance the handed reading names that the records hold none of yet - one the
 /// engine made and tells before it writes it, or one it made after a crash a row stages stopped what reaches the disk - is
 /// such a difference too, owed to the next write, never a failure of the reading.
+/// Each reading follows the log from where the one before ended (<see cref="SpeltRun.Follower"/>), so holding a run costs what
+/// its writes say; the log is read whole, from its first line, as each session ends, so a line an earlier write left otherwise
+/// than it was read is found.
 /// </summary>
 /// <param name="kept">The records.</param>
 internal sealed class StepsLogHeld(FlowRunRecords kept) : IFlowRecords
 {
     private readonly IFlowRecords _kept = kept;
+
+    /// <summary>What reads the run after each write.</summary>
+    private readonly SpeltRun.Follower _reader = new(LayoutOf(kept));
 
     /// <summary>What each write and each asking passes one at a time: no write lands between an asking and its reading of the records.</summary>
     private readonly Lock _gate = new();
@@ -82,7 +88,7 @@ internal sealed class StepsLogHeld(FlowRunRecords kept) : IFlowRecords
             Written(() => _kept.Write(kind, snapshot, instance, from, to, attempt, detail));
 
             // Read through a store of the disk, whatever stands before it in the row, and counted as no step of what one counts.
-            var (read, holds) = DssHarness.Core.Work.Uncounted(() => (TextOf(SpeltRun.StateOf(LayoutOf(kept)), BehindOf(kept).ContainsKey), TextOf(kept.FlowOf(snapshot), BehindOf(kept).ContainsKey)));
+            var (read, holds) = DssHarness.Core.Work.Uncounted(() => (TextOf(kind == FlowChangeKind.SessionEnded ? SpeltRun.StateOf(LayoutOf(kept)) : _reader.Now(), BehindOf(kept).ContainsKey), TextOf(kept.FlowOf(snapshot), BehindOf(kept).ContainsKey)));
 
             Assert.True(string.Equals(holds, read, StringComparison.Ordinal), $"after a write of a {kind} of '{instance}' the run's records are read as\n{read}\nand its engine holds\n{holds}");
         }
@@ -137,7 +143,7 @@ internal sealed class StepsLogHeld(FlowRunRecords kept) : IFlowRecords
     {
         var layout = LayoutOf(kept);
 
-        if (SpeltRun.StateOf(layout) is not { } flow)
+        if (_reader.Now() is not { } flow)
         {
             return "the records hold no state that reads";
         }

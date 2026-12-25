@@ -970,7 +970,11 @@ public sealed partial class GitClient
         return [.. read.Select(answer => answer is { Type: "blob" } blob ? Encoding.Latin1.GetBytes(blob.Content) : null)];
     }
 
-    public async Task<IReadOnlyList<long?>> ReadBlobSizesAsync(string directory, IReadOnlyList<string> objects, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<long?>> ReadBlobSizesAsync(string directory, IReadOnlyList<string> objects, CancellationToken cancellationToken = default)
+        => SizesOfBlobsAsync(directory, objects, fetches: true, cancellationToken);
+
+    /// <summary>As <see cref="ReadBlobSizesAsync"/>, no object fetched for it where not <paramref name="fetches"/>.</summary>
+    private async Task<IReadOnlyList<long?>> SizesOfBlobsAsync(string directory, IReadOnlyList<string> objects, bool fetches, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(objects);
 
@@ -990,7 +994,8 @@ public sealed partial class GitClient
                 echoOutput: false,
                 indexFile: null,
                 string.Concat(objects.Select(name => name + "\n")),
-                cancellationToken)
+                cancellationToken,
+                fetches: fetches)
             .ConfigureAwait(false);
 
         Ensure(result, $"size {ReportText.Counted(objects.Count, "object")}");

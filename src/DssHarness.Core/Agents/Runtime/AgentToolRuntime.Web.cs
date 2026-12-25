@@ -1,13 +1,18 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
+using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Waiting;
 using DssHarness.Core.Web;
 
 namespace DssHarness.Core.Agents.Runtime;
 
 /// <summary>
-/// The tools of the web: a page fetched by the harness's own fetch, and a query searched by the harness's own search - each
+/// The tools of the web: a page or a file fetched by the harness's own fetch, and a query searched by the harness's own search - each
 /// address decided and recorded before anything leaves the machine.
 /// </summary>
 public sealed partial class AgentToolRuntime
@@ -32,36 +37,13 @@ public sealed partial class AgentToolRuntime
     private async Task<Answer> FetchAsync(string callId, JsonObject input, CancellationToken cancellationToken)
     {
         var url = Text(input, "url")!;
-        var secret = SecretAddress;
 
-        // Held to the mask as it was asked, before the fetch reads it: a reading of an address folds its host's case and
-        // escapes its characters, past which a secret no longer reads as itself.
-        if (_run.Mask.HoldsUnescaped(url))
+        if (await SecretAskedAsync(AgentTools.WebFetch, url).ConfigureAwait(false) is { } refused)
         {
-            Tally.Asked();
-            await _records.WebDecidedAsync(AgentTools.WebFetch, "fetch", url, secret).ConfigureAwait(false);
-
-            return Answer.Refused(url, secret);
+            return refused;
         }
 
-        var gate = new WebFetchGate(
-            async address =>
-            {
-                Tally.Asked();
-
-                var answer = _run.Mask.HoldsUnescaped(address) ? secret : _policy.Web(address);
-
-                await _records.WebDecidedAsync(AgentTools.WebFetch, "fetch", address, answer).ConfigureAwait(false);
-
-                return answer;
-            },
-            hop => _records.WebAnsweredAsync(AgentTools.WebFetch, "fetch", hop.Address, hop.Status, hop.Type, hop.Bytes, hop.Failure))
-        {
-            // An answer's silence ends at the step's stall bound, as a child's does; one that goes on coming is read whole,
-            // its wait told where the running operation says everything else.
-            Stall = _run.Limits.StallSeconds is { } stall and > 0 ? TimeSpan.FromSeconds(stall) : null,
-            Tell = Waits.Told,
-        };
+        var gate = WebGate(AgentTools.WebFetch);
 
         // The block's head names the address the redirects ended at and the status it answered, known once the text is
         // read: so the text is written first, and its block about it once the fetch has ended.
@@ -105,6 +87,227 @@ public sealed partial class AgentToolRuntime
         })).ConfigureAwait(false);
 
         return await FirstPageAsync(callId, lines.File!, ok: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <c>web_download</c>: a file of any type fetched by the harness's own fetch - each address, the first and each redirect,
+    /// decided and recorded before it is asked, as <c>web_fetch</c>'s are - and kept in the run's own directory of the main
+    /// checkout's downloads (<see cref="RunDownloads"/>), which outlives the agent's worktree and is a
+    /// root every agent of the run reads. Its bytes go to a file begun beside its place as they come, hashed on the way and
+    /// never held whole, and that file is put in place, whole, under the name its hash begins; the same bytes again are the
+    /// file kept already. Whatever ends it before then leaves nothing of it. A disk with no room for it ends the run, once
+    /// the call is answered (<see cref="RaiseMet"/>).
+    /// </summary>
+    /// <param name="input">The call's input.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    private async Task<Answer> DownloadAsync(JsonObject input, CancellationToken cancellationToken)
+    {
+        var url = Text(input, "url")!;
+
+        if (await SecretAskedAsync(AgentTools.WebDownload, url).ConfigureAwait(false) is { } refused)
+        {
+            return refused;
+        }
+
+        if (_run.Workspace.Downloads is not { } downloads)
+        {
+            return Answer.NotRun("this run's record does not say when it began, so it has no folder of its own to keep a file in. Nothing was downloaded.");
+        }
+
+        var directory = downloads.Directory;
+
+        // Kept in the main checkout, a file git does not ignore would be committed with whatever is folded next.
+        if (await SlotIgnored.RefusalAsync(_host.Git, downloads.MainCheckout, $"{HarnessLayout.DownloadsDirectoryName}/{Path.GetFileName(directory)}/{WebFileName.Probe}", "what an agent downloads", cancellationToken).ConfigureAwait(false) is { } unignored)
+        {
+            return Answer.NotRun($"{unignored} Nothing was downloaded.");
+        }
+
+        if (downloads.Refusal(_host.FileSystem) is { } another)
+        {
+            return Answer.NotRun($"{another}. Nothing was downloaded.");
+        }
+
+        (string Path, string Content, long Length, string? Encoding)? kept = null;
+        Exception? unplaced = null;
+
+        async Task KeepAsync(WebKeeping answer)
+        {
+            try
+            {
+                using var held = downloads.Take(_host.FileSystem);
+                using var hash = FileContentHash.Running();
+                var length = 0L;
+                var content = string.Empty;
+
+                var name = await held.Directory.WriteNamedAsync(
+                    RunDownloads.Begun,
+                    async file =>
+                    {
+                        await using var hashed = new HashedStream(file, hash);
+                        await answer.CopyAsync(hashed).ConfigureAwait(false);
+                        (content, length) = (hash.Content(), hashed.Written);
+                        var named = WebFileName.Of(content, answer.Address, answer.Headers, _run.Mask.HoldsUnescaped);
+
+                        // A path the agent may not read is no answer to it: refused, and nothing kept.
+                        return ReadPlace(Path.Combine(directory, named)).Denied is { } denied
+                            ? throw new AgentReadRefusedException(denied)
+                            : (named, content);
+                    },
+                    answer.Stop).ConfigureAwait(false);
+
+                kept = (Path.Combine(directory, name), content, length, answer.Headers.GetValueOrDefault("Content-Encoding"));
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) && FileHolds.NoRoom(ex))
+            {
+                unplaced = ex;
+                throw;
+            }
+        }
+
+        WebFetched fetched;
+
+        try
+        {
+            fetched = await _host.Fetch.FetchAsync(url, new WebFetchAsk { Accept = "*/*", Keep = KeepAsync }, WebGate(AgentTools.WebDownload), cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException raised) when (TemporaryBeside.Ending(raised) is AgentReadRefusedException unread)
+        {
+            // A file begun that could not be taken away is said after it.
+            return Answer.Refused(url, unread.Denied with { Reason = TemporaryBeside.Told(unread.Denied.Reason, raised) });
+        }
+        catch (Exception ex) when (unplaced is not null && KnownCauses.Unplaced(ex))
+        {
+            // With what else was met as it ended - the web's record, on the same disk - each said once.
+            var full = KnownCauses.UnplacedInOtherWords(unplaced, _ => _run.Mask.RedactUnescaped($"'{url}' was not downloaded, for the disk has no room for it in '{directory}': {KnownCauses.EachSaid(ex, static part => part.Message)}"));
+            Interlocked.CompareExchange(ref _met, full, null);
+
+            return Answer.Failed(full.Message);
+        }
+
+        if (fetched.Denial is { } denied)
+        {
+            return Answer.Refused(fetched.Address, denied);
+        }
+
+        if (fetched.Failure is { } failure)
+        {
+            return Answer.Failed(_run.Mask.RedactUnescaped($"'{fetched.Address}' was not downloaded: {failure}"));
+        }
+
+        var (path, digest, size, encoding) = kept!.Value;
+
+        return Answer.Done(string.Join('\n',
+        [
+            $"path: {Said(path)}",
+            $"type: {fetched.Type ?? "not said"}{(encoding is null ? string.Empty : $", kept as it was sent, encoded: {EncodingSaid(encoding)}")}",
+            $"size: {size.ToString(CultureInfo.InvariantCulture)} bytes",
+            $"sha256: {digest}",
+        ]));
+    }
+
+    /// <summary>
+    /// The refusal of <paramref name="url"/> where it holds a secret, held to the mask as it was asked, before the fetch reads
+    /// it: a reading of an address folds its host's case and escapes its characters, past which a secret no longer reads as
+    /// itself. Recorded as every decision is; null where it holds none.
+    /// </summary>
+    /// <param name="tool">The tool that asks, as its records name it.</param>
+    /// <param name="url">The address, as the call gave it.</param>
+    private async Task<Answer?> SecretAskedAsync(string tool, string url)
+    {
+        if (!_run.Mask.HoldsUnescaped(url))
+        {
+            return null;
+        }
+
+        Tally.Asked();
+        await _records.WebDecidedAsync(tool, "fetch", url, SecretAddress).ConfigureAwait(false);
+
+        return Answer.Refused(url, SecretAddress);
+    }
+
+    /// <summary>The content codings registered for HTTP (IANA), by name in any letter case.</summary>
+    private static readonly HashSet<string> Codings = new(
+        ["aes128gcm", "br", "compress", "dcb", "dcz", "deflate", "exi", "gzip", "identity", "pack200-gzip", "x-compress", "x-gzip", "zstd"],
+        StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// What a server says its bytes are encoded in, where every name it gives is a coding registered for HTTP: any other
+    /// word is a stranger's, and no part of the tool's own answer.
+    /// </summary>
+    /// <param name="given">The header, as the server gave it.</param>
+    private static string EncodingSaid(string given)
+    {
+        var codings = given.Split(',', StringSplitOptions.TrimEntries);
+
+        return codings.All(Codings.Contains)
+            ? string.Join(", ", codings)
+            : "in a way the server did not name";
+    }
+
+    /// <summary>A file written through, each byte taken into <paramref name="hash"/> as it is written.</summary>
+    private sealed class HashedStream(Stream file, RunningHash hash) : Stream
+    {
+        /// <summary>How many bytes were written.</summary>
+        public long Written { get; private set; }
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => Written;
+
+        public override long Position { get => Written; set => throw new NotSupportedException(); }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await file.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            hash.Append(buffer.Span);
+            Written += buffer.Length;
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            file.Write(buffer, offset, count);
+            hash.Append(buffer.AsSpan(offset, count));
+            Written += count;
+        }
+
+        public override void Flush() => file.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// What decides, records and bounds each address <paramref name="tool"/> asks, the first and each redirect: refused where
+    /// it holds a secret, asked of the policy, recorded before it is asked and as it was answered.
+    /// </summary>
+    /// <param name="tool">The tool that asks, as its records name it.</param>
+    private WebFetchGate WebGate(string tool)
+    {
+        return new WebFetchGate(
+            async address =>
+            {
+                Tally.Asked();
+
+                var answer = _run.Mask.HoldsUnescaped(address) ? SecretAddress : _policy.Web(address);
+
+                await _records.WebDecidedAsync(tool, "fetch", address, answer).ConfigureAwait(false);
+
+                return answer;
+            },
+            hop => _records.WebAnsweredAsync(tool, "fetch", hop.Address, hop.Status, hop.Type, hop.Bytes, hop.Failure))
+        {
+            // An answer's silence ends at the step's stall bound, as a child's does; one that goes on coming is read whole,
+            // its wait told where the running operation says everything else.
+            Stall = _run.Limits.StallSeconds is { } stall and > 0 ? TimeSpan.FromSeconds(stall) : null,
+            Tell = Waits.Told,
+        };
     }
 
     /// <summary>How many characters of a page kept in its call's file are put inside its block at a time.</summary>

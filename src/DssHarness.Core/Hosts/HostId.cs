@@ -44,7 +44,7 @@ public static class HostKinds
     /// <summary>
     /// The places of this machine <paramref name="host"/> is handed to keep its reads from, each as the host names it: none
     /// for a host that reaches none of this machine's files (<see cref="ReachesThisMachinesFiles"/>); for this machine itself
-    /// every spelling Windows has for each (<paramref name="spelt"/>, <see cref="Agents.Isolation.PlaceSpellings"/>); for a
+    /// every spelling by long names Windows has for each, its short ones read there (<paramref name="spelt"/>, <see cref="Agents.Isolation.PlaceSpellings"/>); for a
     /// WSL distribution, where it reaches them through its mounts (<paramref name="mounted"/>, <see cref="WindowsMountReach"/>),
     /// and a place in its own files by the share Windows serves them under (<c>\\wsl$\&lt;distribution&gt;</c>,
     /// <c>\\wsl.localhost\&lt;distribution&gt;</c>) as the distribution names it (<see cref="WslShares.InDistribution"/>) -

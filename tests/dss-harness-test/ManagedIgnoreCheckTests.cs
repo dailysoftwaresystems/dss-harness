@@ -214,6 +214,7 @@ public sealed class ManagedIgnoreCheckTests
                 ".m/.gitkeep",
                 ".legs/.gitkeep",
                 ".side-tasks/.gitkeep",
+                ".downloads/.gitkeep",
                 ".harness-config/sshItems/.gitkeep",
                 ".harness-config/wslDistros/.gitkeep",
                 ".harness-config/runner/.env/.gitkeep",

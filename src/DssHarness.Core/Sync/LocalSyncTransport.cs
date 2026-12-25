@@ -21,7 +21,7 @@ namespace DssHarness.Core.Sync;
 /// A sync into a directory on the machine running the harness. Also what a host runs on its own
 /// side, so one implementation serves every transport and none of them can drift.
 /// </summary>
-public sealed class LocalSyncTransport(
+public sealed partial class LocalSyncTransport(
     IFileSystem fileSystem,
     IManifestBuilder manifestBuilder,
     IGitClient gitClient,
@@ -434,19 +434,24 @@ public sealed class LocalSyncTransport(
         => GitOnTheCopyAsync(root, repository => _gitClient.TakeHistoryAsync(repository, taken, cancellationToken));
 
     /// <inheritdoc/>
-    public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default)
-        => WrittenAsync(root, () => IndexUnheldAsync(root, paths, executable, cancellationToken), cancellationToken);
+    public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null)
+        => WrittenAsync(root, () => IndexUnheldAsync(root, paths, executable, submodules, cancellationToken), cancellationToken);
 
     /// <summary>What <see cref="IndexAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
-    private Task IndexUnheldAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default)
+    private Task IndexUnheldAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, IReadOnlyDictionary<string, string>? submodules, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(paths);
+
+        if (submodules is not null)
+        {
+            MakeSubmoduleDirectories(root, Home(root), submodules);
+        }
 
         return GitOnTheCopyAsync(
             root,
             async repository =>
             {
-                await _gitClient.IndexExactlyAsync(repository, paths, executable, cancellationToken).ConfigureAwait(false);
+                await _gitClient.IndexExactlyAsync(repository, paths, executable, cancellationToken, submodules).ConfigureAwait(false);
                 return true;
             });
     }

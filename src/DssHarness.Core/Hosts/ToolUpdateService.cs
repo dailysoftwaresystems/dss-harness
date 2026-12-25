@@ -68,6 +68,11 @@ public sealed class OwnProgram : IOwnProgram
 /// (<see cref="HostInspector"/>).
 /// </para>
 /// <para>
+/// The process that keeps this machine awake between commands (<see cref="HoldAwakeService"/>) is a DssHarness and no
+/// work: the one whose hold stands for this user is ended by the hold's own owner (<see cref="HoldAwakeStore.End"/>) and
+/// waited for, once nothing else runs, rather than kept clear of until its hours are up. Any other is counted.
+/// </para>
+/// <para>
 /// The command asking is a DssHarness too. Typed by its name on Windows - as the installed tool is - it is itself what
 /// stops the update, so there it changes nothing and says the command that does: the newest release run beside the
 /// installed one by <c>dotnet tool exec</c>, as the program <c>dotnet</c>, from the package cache, holding none of the
@@ -96,6 +101,7 @@ public sealed class ToolUpdateService(
     IOwnProgram program,
     IHostPlatform platform,
     IHarnessOutput output,
+    HoldAwakeStore holds,
     Func<TimeSpan, CancellationToken, Task>? wait = null) : IUseCase
 {
     /// <summary>The command, as it is typed and as it reports.</summary>
@@ -107,7 +113,7 @@ public sealed class ToolUpdateService(
     /// <summary>The option that waits for every DssHarness running on the machine to end.</summary>
     public const string WaitOption = "--wait";
 
-    /// <summary>How often a wait looks at what the machine runs: reading the table starts a program on Windows.</summary>
+    /// <summary>How often a wait looks at what the machine runs: reading the table asks every process of it, and on macOS starts a program.</summary>
     public static readonly TimeSpan LooksEvery = TimeSpan.FromSeconds(5);
 
     /// <summary>How often a wait says again who it waits for, as a leg waiting for its machine does.</summary>
@@ -121,6 +127,7 @@ public sealed class ToolUpdateService(
     private readonly IOwnProgram _program = program;
     private readonly IHostPlatform _platform = platform;
     private readonly IHarnessOutput _output = output;
+    private readonly HoldAwakeStore _holds = holds;
 
     /// <summary>Whether this machine is Windows, whose process table and own program spell a path with either slash.</summary>
     private bool OnWindows => _platform.Current == PlatformId.Windows;
@@ -200,7 +207,10 @@ public sealed class ToolUpdateService(
 
         var move = installed is null ? $"{ToolPackage.Id} {target} was not installed in {kept}" : $"{ToolPackage.Id} in {kept} was not updated from {installed} to {target}";
         var table = await _processes.ReadAsync(cancellationToken).ConfigureAwait(false);
-        var running = _updates.Running(table, one => ToolPackage.IsCommand(one.Name, OnWindows), _process.CurrentId);
+        var ended = new HashSet<string>(StringComparer.Ordinal);
+        var look = Look(table, ended);
+        var running = look.Working;
+        var lookedAgain = false;
 
         if (OnWindows && ToolPackage.IsCommand(_program.Path, OnWindows))
         {
@@ -215,20 +225,46 @@ public sealed class ToolUpdateService(
                 ]);
         }
 
-        if (running.Count > 0 && !request.Wait)
+        while (look.Working.Count > 0 || look.Holding.Count > 0)
         {
-            return new CommandOutcome(
-                HarnessExit.Refused,
-                $"{move}: {Count(running)} on this machine, and an update beside one fails where a running program cannot be replaced, "
-                + "takes its files from under it where one can, and leaves no tool to find for whatever is typed meanwhile. Nothing was changed.",
-                [.. running.Select(one => "  " + Describe(one)), .. Unread(table), RunAgain]);
-        }
+            running = look.Working;
 
-        if (running.Count > 0)
-        {
+            if (running.Count == 0)
+            {
+                if (End(look.Holding, ended) is { } why)
+                {
+                    return new CommandOutcome(
+                        HarnessExit.Refused,
+                        $"{move}: {string.Join(", ", look.Holding.Select(Describe))} keeps this machine awake between commands, and its hold "
+                        + $"could not be ended: {why}. Nothing was changed.");
+                }
+
+                look = await HoldGoneAsync(ended, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            // This user's own holds alone, none of them the one that stands: one just replaced or just ended goes at its
+            // process's next look at its state, so they are looked at once more past it before they are called work.
+            if (!request.Wait && !lookedAgain && running.All(one => HoldAwakeService.GenerationOf(one.CommandLine) is not null))
+            {
+                lookedAgain = true;
+                await _wait(HoldAwakeService.PollInterval, cancellationToken).ConfigureAwait(false);
+                look = Look(await _processes.ReadAsync(cancellationToken).ConfigureAwait(false), ended);
+                continue;
+            }
+
+            if (!request.Wait)
+            {
+                return new CommandOutcome(
+                    HarnessExit.Refused,
+                    $"{move}: {Count(running)} on this machine, and an update beside one fails where a running program cannot be replaced, "
+                    + "takes its files from under it where one can, and leaves no tool to find for whatever is typed meanwhile. Nothing was changed.",
+                    [.. running.Select(one => "  " + Describe(one)), .. Unread(look.Table), RunAgain]);
+            }
+
             // A table read by names alone names no process's parent: a wait asked from inside one of these could not be
             // told from one that ends, and would be waited on for good without a word.
-            if (ProgramUpdate.Unread(table, "which process started which") is { } unread)
+            if (ProgramUpdate.Unread(look.Table, "which process started which") is { } unread)
             {
                 return new CommandOutcome(
                     HarnessExit.Refused,
@@ -237,7 +273,7 @@ public sealed class ToolUpdateService(
                     [.. running.Select(one => "  " + Describe(one)), "Run again once each has ended."]);
             }
 
-            if (_updates.StartedThis(table, running, _process.CurrentId) is { } parent)
+            if (_updates.StartedThis(look.Table, running, _process.CurrentId) is { } parent)
             {
                 return new CommandOutcome(
                     HarnessExit.Refused,
@@ -247,7 +283,7 @@ public sealed class ToolUpdateService(
 
             var moving = installed is null ? $"install {ToolPackage.Id} {target} in {kept}" : $"update {ToolPackage.Id} in {kept} from {installed} to {target}";
 
-            await WaitAsync(moving, running, cancellationToken).ConfigureAwait(false);
+            look = await WaitAsync(moving, running, ended, cancellationToken).ConfigureAwait(false);
         }
 
         return await ChangeAsync(request, kept, move, installed, target.ToString()).ConfigureAwait(false);
@@ -394,21 +430,20 @@ public sealed class ToolUpdateService(
     }
 
     /// <summary>Waits until no DssHarness runs on this machine, saying who it waits for as it starts and every so often.</summary>
-    private async Task WaitAsync(string moving, IReadOnlyList<SampledProcess> running, CancellationToken cancellationToken)
+    private async Task<Running> WaitAsync(string moving, IReadOnlyList<SampledProcess> running, HashSet<string> ended, CancellationToken cancellationToken)
     {
+        Running look;
         var waited = TimeSpan.Zero;
 
         _output.Info(CommandName, $"waiting to {moving} until {Awaited(running)}");
 
-        while (running.Count > 0)
+        do
         {
             await _wait(LooksEvery, cancellationToken).ConfigureAwait(false);
 
             waited += LooksEvery;
-            running = _updates.Running(
-                await _processes.ReadAsync(cancellationToken).ConfigureAwait(false),
-                one => ToolPackage.IsCommand(one.Name, OnWindows),
-                _process.CurrentId);
+            look = Look(await _processes.ReadAsync(cancellationToken).ConfigureAwait(false), ended);
+            running = look.Working;
 
             if (running.Count > 0 && waited >= SaidAgainEvery)
             {
@@ -416,9 +451,90 @@ public sealed class ToolUpdateService(
                 _output.Info(CommandName, $"still waiting to {moving} until {Awaited(running)}");
             }
         }
+        while (running.Count > 0);
 
-        _output.Info(CommandName, $"no {ToolPackage.Id} is running on this machine now");
+        _output.Info(CommandName, look.Holding.Count == 0
+            ? $"no {ToolPackage.Id} is running on this machine now"
+            : $"no {ToolPackage.Id} but the one that keeps this machine awake between commands is running on it now");
+
+        return look;
     }
+
+    /// <summary>
+    /// What <paramref name="table"/> shows of this machine's DssHarness processes, but for this one: those at work, and
+    /// those that keep it awake between commands for the hold that stands for this user, or for one <paramref name="ended"/>
+    /// here. A hold is told by its generation, which its process carries on its line, so another user's - or one kept
+    /// elsewhere, which nothing here can end - is counted among those at work.
+    /// </summary>
+    private Running Look(ProcessTableReading table, HashSet<string> ended)
+    {
+        var running = _updates.Running(table, one => ToolPackage.IsCommand(one.Name, OnWindows), _process.CurrentId);
+        var standing = running.Any(one => HoldAwakeService.GenerationOf(one.CommandLine) is not null) ? _holds.Read()?.Generation : null;
+        var holding = running
+            .Where(one => HoldAwakeService.GenerationOf(one.CommandLine) is { } generation && (generation == standing || ended.Contains(generation)))
+            .ToList();
+
+        return new Running(table, [.. running.Except(holding)], holding);
+    }
+
+    /// <summary>Ends the hold <paramref name="holding"/> keeps, where it is not <paramref name="ended"/> already; why it could not be, where it could not.</summary>
+    private string? End(IReadOnlyList<SampledProcess> holding, HashSet<string> ended)
+    {
+        var generations = holding.Select(one => HoldAwakeService.GenerationOf(one.CommandLine)!).ToList();
+
+        if (generations.TrueForAll(ended.Contains))
+        {
+            return null;
+        }
+
+        // The one that stands as it is ended, where another command left it since the look, ends with it.
+        var standing = _holds.Read()?.Generation;
+
+        if (_holds.End() is { } why)
+        {
+            return why;
+        }
+
+        ended.UnionWith(standing is null ? generations : [.. generations, standing]);
+        _output.Info(CommandName, $"ended the hold that keeps this machine awake between commands, and waits for {string.Join(", ", holding.Select(Describe))} to end");
+
+        return null;
+    }
+
+    /// <summary>
+    /// Waits until the processes of the holds <paramref name="ended"/> have gone, each stopping as it next reads its state,
+    /// saying every so often which are left.
+    /// </summary>
+    private async Task<Running> HoldGoneAsync(HashSet<string> ended, CancellationToken cancellationToken)
+    {
+        var waited = TimeSpan.Zero;
+
+        while (true)
+        {
+            await _wait(HoldAwakeService.PollInterval, cancellationToken).ConfigureAwait(false);
+
+            waited += HoldAwakeService.PollInterval;
+
+            var look = Look(await _processes.ReadAsync(cancellationToken).ConfigureAwait(false), ended);
+
+            if (look.Working.Count > 0 || look.Holding.Count == 0 || look.Holding.Any(one => !ended.Contains(HoldAwakeService.GenerationOf(one.CommandLine)!)))
+            {
+                return look;
+            }
+
+            if (waited >= SaidAgainEvery)
+            {
+                waited = TimeSpan.Zero;
+                _output.Info(CommandName, $"still waits for {string.Join(", ", look.Holding.Select(Describe))} to end, whose hold was ended");
+            }
+        }
+    }
+
+    /// <summary>This machine's DssHarness processes but for this one, as one look found them.</summary>
+    /// <param name="Table">The machine's processes, as it was read.</param>
+    /// <param name="Working">Those an update is kept from.</param>
+    /// <param name="Holding">Those that keep the machine awake between commands, which an update ends.</param>
+    private sealed record Running(ProcessTableReading Table, IReadOnlyList<SampledProcess> Working, IReadOnlyList<SampledProcess> Holding);
 
     /// <summary>Lists what is installed, waited for to its end and told while it lasts.</summary>
     private Task<ProcessResult> ListAsync(ToolUpdateRequest request, CancellationToken cancellationToken)
@@ -450,7 +566,9 @@ public sealed class ToolUpdateService(
     private static IEnumerable<string> Named(string heading, IReadOnlyList<SampledProcess> running)
         => running.Count == 0 ? [] : [heading, .. running.Select(one => "  " + Describe(one))];
 
-    private static string Describe(SampledProcess one)
+    /// <summary>A DssHarness as a line names it: its process, and the command it was asked where its line says one.</summary>
+    /// <param name="one">The process.</param>
+    internal static string Describe(SampledProcess one)
         => string.Create(CultureInfo.InvariantCulture, $"pid {one.Id}") + (AskedOf(one.CommandLine) is { } asked ? $" ({ToolPackage.Command} {asked})" : string.Empty);
 
     private static string Count(IReadOnlyList<SampledProcess> running, string doing = "running")

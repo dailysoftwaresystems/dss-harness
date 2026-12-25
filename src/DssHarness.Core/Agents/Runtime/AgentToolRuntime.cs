@@ -183,10 +183,11 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     private readonly AgentNativeAsk? _native;
 
     /// <summary>
-    /// The first place a write's graph sync met that the walk could not see past (<see cref="FollowedAsync"/>), kept until the
-    /// call's own answer is kept and raised then (<see cref="RaiseFollowed"/>).
+    /// What a call met that ends the run once the call's own answer is kept (<see cref="RaiseMet"/>): the first place a write's
+    /// graph sync met that the walk could not see past (<see cref="FollowedAsync"/>), or a disk with no room for a file
+    /// downloaded (<see cref="DownloadAsync"/>).
     /// </summary>
-    private UntoldPathException? _followedUntold;
+    private Exception? _met;
 
     /// <summary>
     /// What each served call a stop ended left, by the call it was asked as, in the order the calls ended
@@ -379,7 +380,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 
         var started = _host.Clock.GetTimestamp();
         var ended = await EndedAsync(call, await KeptCallAsync(call, cancellationToken).ConfigureAwait(false), started).ConfigureAwait(false);
-        RaiseFollowed();
+        RaiseMet();
 
         return ended;
     }
@@ -462,7 +463,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             throw;
         }
 
-        RaiseFollowed();
+        RaiseMet();
 
         return kept;
     }
@@ -506,15 +507,16 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     }
 
     /// <summary>
-    /// Raises the place a write's graph sync met that the walk could not see past (<see cref="FollowedAsync"/>), where one was
-    /// met: the write stands and its call is kept as answered first, and the place is raised after it, as every untold
-    /// path is (13, naming the place) - never turned into the write's failure, nor a failed answer the run goes on past.
+    /// Raises what a call met that ends the run, where one did, once the call is kept as answered: the place a write's graph
+    /// sync met that the walk could not see past (<see cref="FollowedAsync"/>), the write standing, as every untold path is
+    /// (13, naming the place) - never turned into the write's failure, nor a failed answer the run goes on past; and a disk
+    /// with no room for a file downloaded (16, naming where), which no other call of the run would find room on.
     /// </summary>
-    private void RaiseFollowed()
+    private void RaiseMet()
     {
-        if (Interlocked.Exchange(ref _followedUntold, null) is { } untold)
+        if (Interlocked.Exchange(ref _met, null) is { } met)
         {
-            ExceptionDispatchInfo.Throw(untold);
+            ExceptionDispatchInfo.Throw(met);
         }
     }
 
@@ -562,7 +564,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 
             try
             {
-                answer = await AnswerAsync(call, cancellationToken).ConfigureAwait(false);
+                answer = await WatchedAsync(call, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (!KnownCauses.Stop(ex) && Faulted(ex))
             {
@@ -604,12 +606,13 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     /// Whether <paramref name="call"/>, for a side-task, holds the main tree's lock for its duration as it is served: a call
     /// that stands alone (<see cref="Alone"/>) and writes - but a leg tool's, whose legs hold it themselves, each that works
     /// in the main tree once its machine admits it (<see cref="LegTreeHold"/>): held here, a call waiting for its legs'
-    /// slots would hold the engine's folds back for as long as it waited.
+    /// slots would hold the engine's folds back for as long as it waited. A program's call holds it so too, once its program
+    /// is let start.
     /// </summary>
     /// <param name="call">The call.</param>
     internal bool Locks(AgentToolCallRequest call)
         => _tools.TryGetValue(call.Name, out var tool)
-            && ((tool.Barrier && !AgentLegCalls.IsOne(tool.Name)) || AgentTools.Writes(tool.Name, call.Input));
+            && ((tool.Barrier && !AgentLegCalls.IsOne(tool.Name) && !AgentProgramCalls.IsOne(tool.Name)) || AgentTools.Writes(tool.Name, call.Input));
 
     /// <summary>
     /// Answers a call that is not run, refused by <paramref name="denied"/> - a call made in a handoff turn, which no tool
@@ -798,6 +801,38 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         return result;
     }
 
+    /// <summary>
+    /// The call's answer, how far it is kept beside the step's stream while it runs (<see cref="CallProgressFile"/>), for a
+    /// person who follows the step - never in the answer - and taken away before the answer is given.
+    /// </summary>
+    private async Task<Answer> WatchedAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
+    {
+        var shown = false;
+        var progress = new CallProgress(call.Id, call.Name, _run.Mask, _host.Clock, (newest, ending) =>
+        {
+            shown = true;
+            CallProgressFile.Write(_host.FileSystem, _run.StepDirectory, newest, ending);
+            return Task.CompletedTask;
+        });
+
+        try
+        {
+            using (progress.Enter())
+            {
+                return await AnswerAsync(call, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await progress.EndAsync().ConfigureAwait(false);
+
+            if (shown)
+            {
+                CallProgressFile.Remove(_host.FileSystem, _run.StepDirectory, call.Id);
+            }
+        }
+    }
+
     /// <summary>The call's answer: refused where its tool is not given or its input does not read, else its tool's.</summary>
     private async Task<Answer> AnswerAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
     {
@@ -866,17 +901,21 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             AgentTools.DeleteDirectory => await DeleteDirectory(input, cancellationToken).ConfigureAwait(false),
             AgentTools.MovePath => await MovePath(input, cancellationToken).ConfigureAwait(false),
             AgentTools.WebFetch => await FetchAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentTools.WebDownload => await DownloadAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.WebSearch => await WebSearchAsync(input, cancellationToken).ConfigureAwait(false),
             AgentGraphSupport.ToolName => await GraphAsync(input, cancellationToken).ConfigureAwait(false),
             AgentMeasureSupport.ToolName => await MeasureAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentLegCalls.ListTestsToolName => await ListTestsAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentLegCalls.BuildToolName => await BuildLegAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentLegCalls.RunRunnerToolName => await RunRunnerAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentProgramCalls.ToolName => await RunProgramAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentProgramCalls.ListToolName => await RunProgramsAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.SearchIssues => await SearchIssuesAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.ListSlices => await ListSlicesAsync(call.Id, cancellationToken).ConfigureAwait(false),
             AgentTools.FileIssue => await FileIssueAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.AmendIssue => await AmendIssueAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.CloseIssue => await CloseIssueAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.NoteSlice => await NoteSliceAsync(input, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"the runtime offers '{tool.Name}' and runs no such tool"),
         };
     }
@@ -960,7 +999,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         IReadOnlyList<string> tests = input["tests"] is JsonArray named ? [.. named.Select(Text)] : [];
         var asked = new AgentMeasureCall(callId, Text(input["leg"]), tests, Text(input["cell"]), records) { LogNamed = LogNamed, DigestRead = DigestRead, HoldTree = LegTreeHold };
         var answer = await _run.Legs!.Measure!(asked, cancellationToken).ConfigureAwait(false);
-        var said = AgentMeasureSupport.Said(asked, answer).ToJsonString(AgentEnvelope.Written);
+        var said = AgentMeasureSupport.Said(asked, answer).ToText(AgentEnvelope.Written);
         var passed = answer.Done;
         var lost = await UnrecordedAsync(AgentMeasureSupport.RecordFileOf(_run.StepDirectory, callId), said, cancellationToken).ConfigureAwait(false);
 

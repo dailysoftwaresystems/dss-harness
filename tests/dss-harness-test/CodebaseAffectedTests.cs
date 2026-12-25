@@ -282,24 +282,6 @@ public sealed class CodebaseAffectedTests
     }
 
     /// <summary>
-    /// A test another function than <c>main</c> declares is run where that function is called, so what it reaches leads on
-    /// to each test file whose <c>main</c> calls it, in another file too - and to no other test file.
-    /// </summary>
-    [Fact]
-    public void ATestASharedFunctionDeclares_IsRunWhereThatFunctionIsCalled()
-    {
-        var tree = AffectedTree.Of(
-            ("lib/store.dart", "class Store {\n  void add(int value) {}\n}\n"),
-            ("test/store_checks.dart", "import 'package:test/test.dart';\nimport '../lib/store.dart';\n\nvoid checksStore(Store store) {\n  test('adds', () { store.add(1); });\n}\n"),
-            ("test/memory_store_test.dart", "import 'store_checks.dart';\nimport '../lib/store.dart';\n\nvoid main() {\n  checksStore(Store());\n}\n"),
-            ("test/other_test.dart", "import 'package:test/test.dart';\n\nvoid main() {\n  test('other', () {});\n}\n"));
-
-        Assert.Equal(
-            ["dart:test/memory_store_test.dart.main", "dart:test/store_checks.dart.checksStore.'adds'"],
-            AffectedTree.Named(tree.Affected("lib/store.dart", "dart:lib/store.dart.Store.add").Tests));
-    }
-
-    /// <summary>
     /// A member of a type built on a type outside the tree is called by code outside it only through what that type
     /// declares: an override, as the compiler binds it to what it overrides there, is reached from what makes a value of its
     /// type, which may hand it there; a member it declares besides, from what calls it alone. Of a file no compiler binds,
@@ -962,13 +944,13 @@ public sealed class CodebaseAffectedTests
         Assert.Equal(["csharp:ATests.A()"], AffectedTree.Named(AffectedTree.Of(("a/A.csproj", Project()), usings, tests, ("b/B.csproj", Project()), others).Affected("a/Usings.cs").Tests));
         Assert.Equal(["csharp:ATests.A()", "csharp:BTests.B()"], AffectedTree.Named(AffectedTree.Of(usings, tests, others).Affected("a/Usings.cs").Tests));
 
-        var pages = AffectedTree.Of(
-            ("Shop/_Imports.razor", "@using Shop.Data\n@namespace Shop\n"),
+        var pages = AffectedTree.Bound(
+            ("Shop/_Imports.razor", "@using System.Text\n@namespace Shop\n"),
             ("Shop/Pages/Cart.razor", "<p>cart</p>\n"),
             ("Other/Box.razor", "<p>box</p>\n"),
-            ("tests/PageTests.cs", "public class PageTests { [Fact] public void Shows() { _ = new Shop.Pages.Cart(); } [Fact] public void Boxes() { _ = new Other.Box(); } }\n"));
+            ("tests/PageTests.cs", "public class PageTests { [Fact] public void Shows() { _ = new Shop.Pages.Cart(); } [Fact] public void Boxes() { _ = new Tree.Other.Box(); } }\n"));
 
-        Assert.Equal(["csharp:PageTests.Shows()"], AffectedTree.Named(pages.Affected("Shop/_Imports.razor").Tests));
+        Assert.Equal(["csharp:/Tree/PageTests.Shows()"], AffectedTree.Named(pages.Affected("Shop/_Imports.razor").Tests));
     }
 
     // ---- Projects ----

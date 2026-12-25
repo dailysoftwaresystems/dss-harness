@@ -169,9 +169,9 @@ public static partial class HelpTopics
         builder.AppendLine("Heavy programs. The process class is asked as well by each heavy program a leg runs");
         builder.AppendLine("whole, for exactly its run: each phase of a leg's build, its tests where they are not");
         builder.AppendLine("split, a runner's step and a set-up's command whose program builds or runs tests, a");
-        builder.AppendLine("mutation sweep's builds and runs - an arm's taken before its bound starts. An agent");
-        builder.AppendLine("runs no program of its own: its leg tools build, test and run legs as these do");
-        builder.AppendLine("('dssharness help workflows'). A leg in a WSL distribution asks this machine for each,");
+        builder.AppendLine("mutation sweep's builds and runs - an arm's taken before its bound starts - and a");
+        builder.AppendLine("program an agent runs by run_program that builds or runs tests. An agent's leg tools");
+        builder.AppendLine("build, test and run legs as these do ('dssharness help workflows'). A leg in a WSL distribution asks this machine for each,");
         builder.AppendLine("as it asks for its shards. So does a set-up's up command a typed up runs ('dssharness help");
         builder.AppendLine($"setups'): given none in maxWaitMinutes, the command is not-admitted, exit {LegExit.NotAdmitted}, and");
         builder.AppendLine("neither it nor the commands after it ran. A set-up's down command - a leg's, or a typed");

@@ -622,7 +622,7 @@ internal sealed class JsonPathParser
         }
         else if (character is '\'' or '"')
         {
-            operand = new Operand.Literal(JsonSerializer.SerializeToElement(ReadString()));
+            operand = new Operand.Literal(JsonText.Of(JsonSerializer.SerializeToElement(ReadString())));
         }
         else if (character == '-' || char.IsAsciiDigit(character))
         {
@@ -654,9 +654,9 @@ internal sealed class JsonPathParser
             {
                 operand = name switch
                 {
-                    "true" => new Operand.Literal(JsonSerializer.SerializeToElement(true)),
-                    "false" => new Operand.Literal(JsonSerializer.SerializeToElement(false)),
-                    "null" => new Operand.Literal(JsonSerializer.SerializeToElement<object?>(null)),
+                    "true" => new Operand.Literal(JsonText.Of(JsonSerializer.SerializeToElement(true))),
+                    "false" => new Operand.Literal(JsonText.Of(JsonSerializer.SerializeToElement(false))),
+                    "null" => new Operand.Literal(JsonText.Of(JsonSerializer.SerializeToElement<object?>(null))),
                     _ => throw Fail($"'{name}' is no literal, and no function's call: a call is its name and '(' with no blank between"),
                 };
             }
@@ -667,7 +667,7 @@ internal sealed class JsonPathParser
     }
 
     /// <summary>A number literal: <c>(int / "-0") [frac] [exp]</c>, as JSON writes one.</summary>
-    private JsonElement ReadNumber()
+    private JsonPart ReadNumber()
     {
         var start = _at;
 
@@ -716,8 +716,8 @@ internal sealed class JsonPathParser
             ReadDigits("an exponent is a digit or more");
         }
 
-        using var number = JsonDepth.ParseDocument(_text.AsSpan(start, _at - start));
-        return number.RootElement.Clone();
+        var number = JsonDepth.ParseDocument(_text.AsSpan(start, _at - start));
+        return number.RootElement;
     }
 
     private void ReadDigits(string missing)
@@ -923,7 +923,7 @@ internal sealed class JsonPathParser
     /// <summary>What an operand is, before where it stands decides what it must be.</summary>
     private abstract record Operand
     {
-        internal sealed record Literal(JsonElement Value) : Operand;
+        internal sealed record Literal(JsonPart Value) : Operand;
 
         internal sealed record Query(JsonPathQuery Of) : Operand;
 

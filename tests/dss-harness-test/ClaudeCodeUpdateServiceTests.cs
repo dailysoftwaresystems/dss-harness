@@ -489,14 +489,14 @@ public sealed class ClaudeCodeUpdateServiceTests
     }
 
     /// <summary>
-    /// A process table read by names alone - WMI or ps having failed - says nothing of what any process runs, so a session
+    /// A process table read by names alone - Windows' list or ps having failed - says nothing of what any process runs, so a session
     /// node runs, which no name tells, cannot be looked for: the change is refused (13) with why the table was read so,
     /// never run beside a session nobody could see. Nobody looked and nothing was found are different facts.
     /// </summary>
     [Fact]
     public async Task ATableReadByNamesAlone_RefusesTheChange_SayingWhy()
     {
-        const string Why = "the process table could not be read from WMI through PowerShell (it exited 1: Access denied)";
+        const string Why = "the process table could not be read: Windows did not give its list of processes";
         using var kit = new Kit(package: "2.1.201", program: "2.1.201");
         kit.Table = new ScriptedTable([[new(5150, null, "node", null, null)]], degraded: Why);
 
@@ -539,6 +539,28 @@ public sealed class ClaudeCodeUpdateServiceTests
 
         Assert.True(answer.Ready);
         Assert.Equal([ClaudeCodeInstall.PackageDirectory(kit.Root), kit.Node, server], kit.Files.Followed);
+    }
+
+    /// <summary>
+    /// Where npm names its packages through a link, as nvm-windows does, a program of the package is counted by where the
+    /// link leads, whatever it is called - the table names a program with each link followed - and its own path is never
+    /// followed: the package's directory alone is, once. One beside the package is not counted.
+    /// </summary>
+    [Fact]
+    public async Task AProgramOfAPackageNpmNamesThroughALink_IsCounted_WhateverItIsCalled()
+    {
+        using var temp = new TempDirectory();
+        var package = ClaudeCodeInstall.PackageDirectory(temp.Combine("nodejs"));
+        var held = ClaudeCodeInstall.PackageDirectory(temp.Combine("v22"));
+        SampledProcess ofIt = new(8080, 1, "rg", null, "rg --files", Path.Combine(held, "vendor", "rg.exe"));
+        SampledProcess ofNone = new(9090, 1, "rg", null, "rg --files", temp.Combine("v22", "other", "rg.exe"));
+        var files = new FollowingFiles(new PhysicalFileSystem(new FixedPermissions())) { Leads = { [package] = held } };
+
+        var sessions = await new ClaudeCodeInstall(files, new ScriptedRunner())
+            .SessionsAsync([ofIt, ofNone], temp.Combine("nodejs"), StringComparison.OrdinalIgnoreCase, OperatingSystem.IsWindows(), cancellationToken: Token);
+
+        Assert.Equal((true, false), (sessions.Counts(ofIt), sessions.Counts(ofNone)));
+        Assert.Equal([package], files.Followed);
     }
 
     /// <summary>
@@ -1316,6 +1338,9 @@ public sealed class ClaudeCodeUpdateServiceTests
     {
         public System.Collections.Concurrent.ConcurrentQueue<string> Followed { get; } = new();
 
+        /// <summary>Where each path a test names leads; any other leads where the machine says.</summary>
+        public Dictionary<string, string> Leads { get; } = new(StringComparer.Ordinal);
+
         /// <summary>The path whose following stalls, where a test names one.</summary>
         public string? Stalls { get; set; }
 
@@ -1335,7 +1360,7 @@ public sealed class ClaudeCodeUpdateServiceTests
                 Assert.True(Released.Wait(TestBound.Hang), "the stalling path was never let go");
             }
 
-            return base.ResolveLinks(path);
+            return Leads.TryGetValue(path, out var leads) ? leads : base.ResolveLinks(path);
         }
     }
 

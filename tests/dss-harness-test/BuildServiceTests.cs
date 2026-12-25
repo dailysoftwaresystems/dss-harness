@@ -8667,6 +8667,41 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// A source of a submodule is an input of the build as one of the tree's own is, by the submodule's own index: moved
+    /// while a build ran, that build is of no tree, and one whose date hides that it changed has the next start from clean.
+    /// By the tree's index alone it was watched by nothing.
+    /// </summary>
+    [Fact]
+    public async Task ASourceOfASubmodule_IsAnInputOfTheBuild()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+
+        Directory.CreateDirectory(temp.Combine("libs", "inner"));
+        await File.WriteAllTextAsync(temp.Combine("libs", "inner", "lib.cpp"), "int lib();\n", token);
+        await factory.InitializeGitRepositoryAsync(temp.Combine("libs", "inner"), token);
+        await factory.CommitAllAsync(temp.Combine("libs", "inner"), "the library", token);
+        await factory.CommitAllAsync(temp.Path, "a submodule", token);
+
+        Assert.Equal(LegVerdict.Passed, (await BuildOnceAsync(factory, request, token)).Verdict.Verdict);
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+
+        await EditAsync(temp, "libs/inner/lib.cpp", "int changed();\n", HoursFromNow(-2.0), token);
+        Assert.StartsWith(
+            "a change a build system could miss: 'libs/inner/lib.cpp' differs from what this directory was last given to build",
+            (await BuildOnceAsync(factory, request, token)).RebuiltFromClean,
+            StringComparison.Ordinal);
+
+        var editing = Service(
+            factory,
+            exitCode: 0,
+            phases: new ScriptedPhases(building: () => File.WriteAllText(temp.Combine("libs", "inner", "lib.cpp"), "int moved();\n")));
+
+        Assert.Equal(LegVerdict.InputsMoved, (await BuildOnceAsync(factory, request, token, editing)).Verdict.Verdict);
+    }
+
+    /// <summary>
     /// A build's sampling knows the repository's other trees on the machine, as the tests' does: a shared tool working in
     /// another tree's build directory of this leg's variant while the build runs is named as that tree's leg's, never
     /// warned of as one no declared leg accounts for.

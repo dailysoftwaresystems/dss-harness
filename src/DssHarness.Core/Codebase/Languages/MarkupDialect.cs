@@ -76,15 +76,14 @@ internal sealed class MarkupDialect
     };
 
     /// <summary>
-    /// A Razor file's: a PascalCase or dotted tag an instantiates of the component it names, and a
-    /// <c>&lt;partial name=&gt;</c> one of the view it names; an <c>@on*</c> attribute a handler, as are <c>@bind:after</c>
+    /// A Razor file's: which component or tag helper a tag is, its compiler says and no name does; an <c>@on*</c> attribute a handler, as are <c>@bind:after</c>
     /// and <c>@bind:set</c>; an <c>@bind</c>, <c>@bind-Value</c> or <c>@bind:get</c> a binding, as is any other directive
     /// attribute - <c>@key</c>, <c>@ref</c> - but <c>@formname</c>; a directive attribute's other modifiers - its
     /// <c>:event</c>, <c>:format</c>, <c>:preventDefault</c> - nothing; its tags matched as written.
     /// </summary>
     public static MarkupDialect Razor { get; } = new(
         closesAsHtml: false,
-        element => element.Name == "partial" ? element.Attribute("name") is { Length: > 0 } partial ? (ExtractText.Whole(partial), null) : null : Named(element.Tag),
+        _ => null,
         attribute => RazorRole(attribute));
 
     /// <summary>

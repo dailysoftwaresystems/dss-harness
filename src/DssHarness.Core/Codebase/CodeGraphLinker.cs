@@ -70,10 +70,7 @@ namespace DssHarness.Core.Codebase;
 /// </para>
 /// <para>
 /// What a file exposes through the files it exports, an export's filter applied in turn, is walked once for each file and
-/// name it is asked for, each file once however many exports reach it, and kept for every reference that asks it again. A
-/// file whose extract names what it declares in the scope its directory's path gave (<see cref="FileExtract.FolderScope"/>)
-/// is read in the scope the nearest directory above it names for the files under it (<see cref="ExtractImport.Namespace"/>)
-/// instead, each directory between the two a name after that one - its ids kept, so what is shown of it never moves.
+/// name it is asked for, each file once however many exports reach it, and kept for every reference that asks it again.
 /// </para>
 /// <para>
 /// <c>dispatches</c>, <c>declares</c>, <c>tests</c> and <c>partOf</c> are derived after, from the <c>implements</c> edges and
@@ -93,16 +90,7 @@ public static partial class CodeGraphLinker
     /// revision that made it (<see cref="GraphLookupsMade.Linker"/>), so a graph linked by another one is linked again
     /// though no file changed, and no file is read again.
     /// </summary>
-    public const int Revision = 21;
-
-    /// <summary>
-    /// The path of the Blazor component whose code-behind stands at <paramref name="path"/> - <c>Cart.razor</c> of
-    /// <c>Cart.razor.cs</c>, as Razor pairs them - none where it is no code-behind: the one rule of the pairing.
-    /// </summary>
-    private static string? ComponentOf(string path) => path.EndsWith(".razor.cs", StringComparison.OrdinalIgnoreCase) ? path[..^3] : null;
-
-    /// <summary>The path of the Blazor component <paramref name="path"/> is, or is the code-behind of (<see cref="ComponentOf"/>); none where it is neither.</summary>
-    private static string? ComponentPath(string path) => path.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) ? path : ComponentOf(path);
+    public const int Revision = 23;
 
     /// <summary>
     /// Links <paramref name="files"/>, one tree's every file, into its symbols and edges. The keys of a document a reader binds
@@ -165,7 +153,7 @@ public static partial class CodeGraphLinker
                 throw new ArgumentException($"two files of the tree have the path '{file.Path}'", nameof(files));
             }
 
-            if (!ReferenceEquals(memory.Tree.Given(file.Path), file))
+            if (!ReferenceEquals(memory.Tree.Files.GetValueOrDefault(file.Path), file))
             {
                 changed.Add(file);
             }
@@ -179,7 +167,7 @@ public static partial class CodeGraphLinker
     /// <paramref name="changed"/> come or changed, each path of <paramref name="gone"/> taken out - a file given as the very
     /// object that link was given at its path is no change. What it gives is what <see cref="Link"/> gives for the tree as it
     /// then stands, as <see cref="Relink"/> gives it;
-    /// the tree's paths and directories, and the scope a directory names, are changed by the paths the change gives alone
+    /// the tree's paths and directories are changed by the paths the change gives alone
     /// (<see cref="CodeGraphLinked.Placed"/>). Under naming policies other than those the link it is made from was made
     /// under, nothing of that link is kept but the tree it read, and the link is made whole (<see cref="LinkMemory.KeyNaming"/>).
     /// </summary>
@@ -349,11 +337,6 @@ public static partial class CodeGraphLinker
         public string Text { get; } = text;
     }
 
-
-    /// <summary>One part a part's files join to it though their qualified names differ (<see cref="LinkTables.Siblings"/>).</summary>
-    /// <param name="Path">The path of the Blazor code-behind that pairs the two.</param>
-    /// <param name="Other">The part's id.</param>
-    internal readonly record struct Sibling(string Path, QualifiedName Other);
 
     /// <summary>
     /// A set of candidates as it is being made: its kind and its members' ids, in ordinal order - what tells it apart from
@@ -842,9 +825,6 @@ public static partial class CodeGraphLinker
         /// they are exported by among them - and, under no file's path, every file's: what a name is cut by to be matched.
         /// </summary>
         Suffixes,
-
-        /// <summary>The parts a Blazor component's file and its code-behind's declare, by the component's path: which parts their files join.</summary>
-        Siblings,
 
         /// <summary>
         /// The declarations of other files that name one file their template (<see cref="ExtractNode.Templates"/>), by the
@@ -1634,34 +1614,21 @@ public static partial class CodeGraphLinker
 
     /// <summary>
     /// The tree a link reads, kept from link to link (<see cref="LinkMemory.Tree"/>) and changed by the paths a change touched
-    /// alone (<see cref="Linking"/>): every file as the link reads it, in its paths' order; each file given that the link reads
-    /// in the scope a directory above it names; and the tree's directories, with the scope each names. Persistent: a link made
+    /// alone (<see cref="Linking"/>): every file, in its paths' order; and the tree's directories. Persistent: a link made
     /// from it makes its own anew a step each path it changes, in the depth of each map, and shares every other part with the
     /// one it was made from, which it never changes.
     /// </summary>
-    /// <param name="Files">Every file as the link reads it - each given, but one read in the scope a directory above it names (<see cref="Folders"/>) - by its path, in ordinal order.</param>
-    /// <param name="Folders">Each file read in the scope a directory above it names, by its path: the file given, the scope, and the file as it was read.</param>
-    /// <param name="Folder">The tree's directories from its root, each with those it holds, its files and the scope it names (<see cref="TreeFolder"/>).</param>
+    /// <param name="Files">Every file, by its path, in ordinal order.</param>
+    /// <param name="Folder">The tree's directories from its root, each with those it holds and its files (<see cref="TreeFolder"/>).</param>
     internal sealed record LinkTree(
         ImmutableSortedDictionary<string, CodeGraphFile> Files,
-        ImmutableDictionary<string, FolderRead> Folders,
         TreeFolder Folder)
     {
         /// <summary>The tree of no file: what a whole link is made from.</summary>
         public static readonly LinkTree Empty = new(
             ImmutableSortedDictionary.Create<string, CodeGraphFile>(StringComparer.Ordinal),
-            ImmutableDictionary.Create<string, FolderRead>(StringComparer.Ordinal),
             TreeFolder.Empty);
-
-        /// <summary>The file given at <paramref name="path"/>: one read in a directory's scope as it was given, any other as it is read; none where the tree holds none.</summary>
-        public CodeGraphFile? Given(string path) => Folders.TryGetValue(path, out var folded) ? folded.Given : Files.GetValueOrDefault(path);
     }
-
-    /// <summary>A file read in the scope a directory above it names (<see cref="FileExtract.FolderScope"/>): the file given, that scope, and the file as the link reads it.</summary>
-    /// <param name="Given">The file as it was given.</param>
-    /// <param name="Scope">The scope it is read in.</param>
-    /// <param name="Read">The file as the link reads it: its extract's names of its directory's scope in that one, its ids kept.</param>
-    internal sealed record FolderRead(CodeGraphFile Given, string Scope, CodeGraphFile Read);
 
     /// <summary>
     /// What one file, as the link reads it, gives the link's tables: its declarations placed - each by its own file alone -
@@ -2233,24 +2200,6 @@ public static partial class CodeGraphLinker
         /// </summary>
         public required KeptPrefixes MappingFiles { get; init; }
 
-        /// <summary>
-        /// Each Blazor code-behind's pairs with its component (<see cref="PairsOf"/>), by the code-behind's path: the one rule
-        /// that pairs them, which the <c>partOf</c> edges and every lookup in a type read.
-        /// </summary>
-        public required KeptTable<string, ImmutableArray<(Declaration CodeBehind, Declaration Component)>> CodeBehinds { get; init; }
-
-        /// <summary>
-        /// The paths of the code-behinds of each component's path, in ordinal order, whether the tree holds the component's
-        /// file or not: those a change of the component's file pairs again.
-        /// </summary>
-        public required KeptLists<string, string> CodeBehindsOf { get; init; }
-
-        /// <summary>
-        /// The parts each part's files join to it though their qualified names differ, by the part's id: each of the other
-        /// side of a pair (<see cref="CodeBehinds"/>), the code-behinds in their paths' order and each one's pairs in its order.
-        /// </summary>
-        public required KeptLists<QualifiedName, Sibling> Siblings { get; init; }
-
         /// <summary>Every project (<see cref="FileTables.Project"/>) by the folder its file stands in, in their paths' order.</summary>
         public required KeptLists<string, CodeProject> ProjectsIn { get; init; }
 
@@ -2282,31 +2231,6 @@ public static partial class CodeGraphLinker
             foreach (var qualified in containers.Keys.Order(ByText))
             {
                 Add(trailing, CodeGraphLinker.Trailing(qualified.Whole()), qualified);
-            }
-
-            // Each code-behind paired with its component's file, the code-behinds in their paths' order, and each part's
-            // siblings by them.
-            var byPath = files.ToDictionary(file => file.File.Path, StringComparer.Ordinal);
-            var (codeBehinds, codeBehindsOf, siblings) = (new Dictionary<string, ImmutableArray<(Declaration CodeBehind, Declaration Component)>>(StringComparer.Ordinal), new Dictionary<string, List<string>>(StringComparer.Ordinal), new Dictionary<QualifiedName, List<Sibling>>());
-
-            foreach (var path in Work.Each(files).Select(file => file.File.Path))
-            {
-                if (ComponentOf(path) is not { } component)
-                {
-                    continue;
-                }
-
-                Add(codeBehindsOf, component, path);
-
-                if (PairsOf(path, at => byPath.GetValueOrDefault(at)) is { IsEmpty: false } pairs)
-                {
-                    codeBehinds[path] = pairs;
-
-                    foreach (var (one, other) in Joined(pairs))
-                    {
-                        Add(siblings, one, new Sibling(path, other));
-                    }
-                }
             }
 
             // The roots, each kept in the tables that hold its kind: the whole by their address, a file's own also by the file, in their order.
@@ -2375,7 +2299,7 @@ public static partial class CodeGraphLinker
 
             return new LinkTables
             {
-                Files = KeptTable<string, FileTables>.Whole(byPath, StringComparer.Ordinal),
+                Files = KeptTable<string, FileTables>.Whole(files.ToDictionary(file => file.File.Path, StringComparer.Ordinal), StringComparer.Ordinal),
                 QualifiedNames = qualifiedNames,
                 DottedNames = dottedNames,
                 Named = Kept(files, file => file.Named, StringComparer.Ordinal),
@@ -2412,9 +2336,6 @@ public static partial class CodeGraphLinker
                 PrefixRootOf = KeptTable<string, AddressRoot>.Whole(prefixRootOf, StringComparer.Ordinal),
                 MappingFiles = mappingFiles.ToImmutable(),
                 Places = places.ToImmutable(),
-                CodeBehinds = KeptTable<string, ImmutableArray<(Declaration CodeBehind, Declaration Component)>>.Whole(codeBehinds, StringComparer.Ordinal),
-                CodeBehindsOf = KeptLists<string, string>.Whole(codeBehindsOf, StringComparer.Ordinal),
-                Siblings = KeptLists<QualifiedName, Sibling>.Whole(siblings),
                 ProjectsIn = KeptLists<string, CodeProject>.Whole(files.Where(file => file.Project is not null).GroupBy(file => file.Project!.Folder, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Select(file => file.Project!).ToList(), StringComparer.Ordinal), StringComparer.Ordinal),
                 ProjectsNamed = KeptLists<string, CodeProject>.Whole(files.Where(file => file.Project is not null).GroupBy(file => CodeGraphIds.FileName(file.File.Path), StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.Select(file => file.Project!).ToList(), StringComparer.Ordinal), StringComparer.Ordinal),
                 Declared = files.Sum(file => (long)file.Declarations.Count),
@@ -2422,35 +2343,6 @@ public static partial class CodeGraphLinker
                 ProjectsGenerating = files.Count(file => file.Project is { Generated: true }),
             };
         }
-
-        /// <summary>
-        /// Each part the Blazor code-behind at <paramref name="path"/> declares, in its order, with each part of its name the
-        /// component's file declares, in its order - <c>Cart.razor.cs</c> beside <c>Cart.razor</c>, as Razor pairs them -
-        /// whatever namespace the tree's path gives the component, for the namespace Razor compiles it into is its project's,
-        /// which the file does not say: one type, joined by its files. None where the path is no code-behind's, or
-        /// <paramref name="tablesOf"/> - each file's tables as the tree stands - holds no file of it or of its component.
-        /// </summary>
-        private static ImmutableArray<(Declaration CodeBehind, Declaration Component)> PairsOf(string path, Func<string, FileTables?> tablesOf)
-        {
-            if (ComponentOf(path) is not { } of || tablesOf(path) is not { } codeBehind || tablesOf(of) is not { } component)
-            {
-                return [];
-            }
-
-            var parts = Work.Each(component.Declarations).Where(declaration => declaration.Node.Part).ToLookup(declaration => SimpleName(declaration.Node.Qualified), StringComparer.Ordinal);
-            var pairs = ImmutableArray.CreateBuilder<(Declaration CodeBehind, Declaration Component)>();
-
-            foreach (var part in Work.Each(codeBehind.Declarations).Where(declaration => declaration.Node.Part))
-            {
-                pairs.AddRange(parts[SimpleName(part.Node.Qualified)].Select(made => (part, made)));
-            }
-
-            return pairs.ToImmutable();
-        }
-
-        /// <summary>The siblings <paramref name="pairs"/> make, in their order: each pair's code-behind part the component's, then the component's the code-behind's.</summary>
-        private static IEnumerable<(QualifiedName One, QualifiedName Other)> Joined(ImmutableArray<(Declaration CodeBehind, Declaration Component)> pairs)
-            => pairs.SelectMany(pair => (IEnumerable<(QualifiedName, QualifiedName)>)[(pair.CodeBehind.Id, pair.Component.Id), (pair.Component.Id, pair.CodeBehind.Id)]);
 
         /// <summary>
         /// These tables with each of <paramref name="changes"/> made: what the file a change touched gave them before taken
@@ -2468,32 +2360,12 @@ public static partial class CodeGraphLinker
             var (parents, units, unitsBelow, layoutRoots, byReceiver, suffixes, exports) = (Parents.ToBuilder(), Units.ToBuilder(), UnitsBelow.ToBuilder(), LayoutRoots.ToBuilder(), ByReceiver.ToBuilder(), Suffixes.ToBuilder(), Exports.ToBuilder());
             var (wholeRoots, ownRoots, prefixRoots, prefixRootOf, places) = (WholeRoots.ToBuilder(), OwnRoots.ToBuilder(), PrefixRoots.ToBuilder(), PrefixRootOf.ToBuilder(), Places.ToBuilder());
             var (localWholeRoots, localPrefixRoots, mappingFiles) = (LocalWholeRoots.ToBuilder(), LocalPrefixRoots.ToBuilder(), MappingFiles.ToBuilder());
-            var (codeBehinds, codeBehindsOf, siblings) = (CodeBehinds.ToBuilder(), CodeBehindsOf.ToBuilder(), Siblings.ToBuilder());
             var (projectsIn, projectsNamed, projectsUntold, projectsGenerating) = (ProjectsIn.ToBuilder(), ProjectsNamed.ToBuilder(), ProjectsUntold, ProjectsGenerating);
             var touched = new HashSet<QualifiedName>();
-            var paired = new HashSet<string>(StringComparer.Ordinal);
 
             foreach (var (was, now) in changes)
             {
                 var path = (now ?? was)!.File.Path;
-
-                // A code-behind come or gone is among its component's; it, and each code-behind of a component touched - every
-                // one the component had, and any come with it, touched too - is paired again.
-                if (ComponentOf(path) is { } component)
-                {
-                    paired.Add(path);
-
-                    if (was is null)
-                    {
-                        codeBehindsOf.Insert(component, path, StringComparer.Ordinal);
-                    }
-                    else if (now is null)
-                    {
-                        codeBehindsOf.Remove(component, path, StringComparer.Ordinal);
-                    }
-                }
-
-                paired.UnionWith(Work.Each(CodeBehindsOf[path]));
 
                 // The project the file was taken out where it stands, the one it is put in, at its place by its path.
                 foreach (var (project, by) in (ReadOnlySpan<(CodeProject?, int)>)[(was?.Project, -1), (now?.Project, 1)])
@@ -2625,35 +2497,6 @@ public static partial class CodeGraphLinker
                 }
             }
 
-            // Each code-behind paired again with its component as the tree now stands: the siblings its pairs gave replaced by
-            // those they give, at its place among the code-behinds.
-            foreach (var path in paired)
-            {
-                var had = codeBehinds.TryGetValue(path, out var held) ? held : [];
-                var has = PairsOf(path, at => files.TryGetValue(at, out var tables) ? tables : null);
-
-                if (had.IsEmpty && has.IsEmpty)
-                {
-                    continue;
-                }
-
-                if (has.IsEmpty)
-                {
-                    codeBehinds.Remove(path);
-                }
-                else
-                {
-                    codeBehinds.Set(path, has);
-                }
-
-                var now = Joined(has).ToLookup(joined => joined.One, joined => new Sibling(path, joined.Other));
-
-                foreach (var id in Joined(had).Concat(Joined(has)).Select(joined => joined.One).Distinct())
-                {
-                    siblings.Replace(id, path, [.. now[id]], static sibling => sibling.Path);
-                }
-            }
-
             // A type's or a scope's qualified name stands in the trailing table while one declares it: one come where none
             // did is put in at its place by its text, one gone where none does now taken out.
             foreach (var qualified in touched)
@@ -2709,9 +2552,6 @@ public static partial class CodeGraphLinker
                 PrefixRootOf = prefixRootOf.ToImmutable(),
                 MappingFiles = mappingFiles.ToImmutable(),
                 Places = places.ToImmutable(),
-                CodeBehinds = codeBehinds.ToImmutable(),
-                CodeBehindsOf = codeBehindsOf.ToImmutable(),
-                Siblings = siblings.ToImmutable(),
                 ProjectsIn = projectsIn.ToImmutable(),
                 ProjectsNamed = projectsNamed.ToImmutable(),
                 Declared = Declared + changes.Sum(change => (long)(change.Now?.Declarations.Count ?? 0) - (change.Was?.Declarations.Count ?? 0)),
@@ -2853,9 +2693,8 @@ public static partial class CodeGraphLinker
     }
 
     /// <summary>
-    /// A directory of the tree: the directories it holds and its files, each by its name, a file with its path, and the scope
-    /// it names for the files of each language under it (<see cref="ExtractImport.Namespace"/>) - a directory that holds no
-    /// file, at any depth, held by none. Persistent: a file put in or taken out, or what it names changed, makes the
+    /// A directory of the tree: the directories it holds and its files, each by its name, a file with its path - a directory
+    /// that holds no file, at any depth, held by none. Persistent: a file put in or taken out makes the
     /// directories on its way anew, a step each, and shares every other with the tree it was made from - so the link's memory
     /// keeps the tree, and a link made from it changes it by the paths a change touched alone (<see cref="LinkMemory.Tree"/>).
     /// </summary>
@@ -2864,25 +2703,17 @@ public static partial class CodeGraphLinker
         /// <summary>The tree that holds no file.</summary>
         public static readonly TreeFolder Empty = new(
             ImmutableDictionary.Create<string, TreeFolder>(StringComparer.Ordinal),
-            ImmutableDictionary.Create<string, string>(StringComparer.Ordinal),
-            ImmutableDictionary.Create<string, ImmutableSortedDictionary<string, string>>(StringComparer.Ordinal));
+            ImmutableDictionary.Create<string, string>(StringComparer.Ordinal));
 
-        private TreeFolder(ImmutableDictionary<string, TreeFolder> folders, ImmutableDictionary<string, string> files, ImmutableDictionary<string, ImmutableSortedDictionary<string, string>> named)
+        private TreeFolder(ImmutableDictionary<string, TreeFolder> folders, ImmutableDictionary<string, string> files)
         {
             Folders = folders;
             Files = files;
-            Named = named;
         }
 
         public ImmutableDictionary<string, TreeFolder> Folders { get; }
 
         public ImmutableDictionary<string, string> Files { get; }
-
-        /// <summary>
-        /// The scope each of its files that names one names for the files of a language under it, by the language: each such
-        /// file's path with its scope, in ordinal order - the first deciding, as the files in their paths' order say it.
-        /// </summary>
-        public ImmutableDictionary<string, ImmutableSortedDictionary<string, string>> Named { get; }
 
         /// <summary>
         /// This with the file at <paramref name="path"/>, from the tree's root, put in below it - or taken out, where
@@ -2892,97 +2723,7 @@ public static partial class CodeGraphLinker
         /// <param name="path">The file's path from the tree's root.</param>
         /// <param name="holds">Whether the tree holds it after.</param>
         public TreeFolder With(string path, bool holds)
-            => Changed(path, folder => new TreeFolder(folder.Folders, holds ? folder.Files.SetItem(Name(path), path) : folder.Files.Remove(Name(path)), folder.Named));
-
-        /// <summary>
-        /// This with the scope the file at <paramref name="path"/> names for the files of <paramref name="language"/> under its
-        /// directory put in - or taken out, where <paramref name="scope"/> is none: a step each directory on its way.
-        /// </summary>
-        /// <param name="path">The naming file's path from the tree's root.</param>
-        /// <param name="language">The language whose files it names the scope of.</param>
-        /// <param name="scope">The scope it names; none to take what it named out.</param>
-        public TreeFolder Naming(string path, string language, string? scope)
-            => Changed(path, folder =>
-            {
-                var named = folder.Named.GetValueOrDefault(language) ?? ImmutableSortedDictionary.Create<string, string>(StringComparer.Ordinal);
-                named = scope is null ? named.Remove(path) : named.SetItem(path, scope);
-                return new TreeFolder(folder.Folders, folder.Files, named.IsEmpty ? folder.Named.Remove(language) : folder.Named.SetItem(language, named));
-            });
-
-        /// <summary>The scope the first of its files that names one names for the files of <paramref name="language"/> under it; none where none does.</summary>
-        public string? ScopeOf(string language)
-            => Named.TryGetValue(language, out var named) && !named.IsEmpty ? named.First().Value : null;
-
-        /// <summary>
-        /// The directory nearest the file at <paramref name="path"/> that names a scope for the files of <paramref name="language"/>
-        /// under it - the file's own, else the nearest above it - by how many directories down from the tree's root it stands,
-        /// with the scope; none where none does. One walk down the tree along the path's names, a step each.
-        /// </summary>
-        public (int Depth, string Scope)? Nearest(string path, string language)
-        {
-            var folder = this;
-            var nearest = ScopeOf(language) is { } top ? (0, top) : ((int, string)?)null;
-            var depth = 0;
-
-            for (var start = 0; path.IndexOf('/', start) is var end and >= 0; start = end + 1)
-            {
-                Work.Step();
-
-                if (!folder.Folders.TryGetValue(path[start..end], out var below))
-                {
-                    break;
-                }
-
-                folder = below;
-                depth++;
-
-                if (folder.ScopeOf(language) is { } scope)
-                {
-                    nearest = (depth, scope);
-                }
-            }
-
-            return nearest;
-        }
-
-        /// <summary>The directory <paramref name="directory"/> - its path from the tree's root with its slash, the root's empty - where the tree holds it; a step each of its names.</summary>
-        public TreeFolder? Under(string directory)
-        {
-            var folder = this;
-
-            for (var start = 0; start < directory.Length; start = directory.IndexOf('/', start) + 1)
-            {
-                Work.Step();
-
-                if (!folder.Folders.TryGetValue(directory[start..directory.IndexOf('/', start)], out var below))
-                {
-                    return null;
-                }
-
-                folder = below;
-            }
-
-            return folder;
-        }
-
-        /// <summary>The path of each file below it, at any depth, in no order: a step each file and each directory.</summary>
-        public IEnumerable<string> Paths()
-        {
-            var pending = new Stack<TreeFolder>([this]);
-
-            while (pending.TryPop(out var folder))
-            {
-                foreach (var path in Work.Each(folder.Files.Values))
-                {
-                    yield return path;
-                }
-
-                foreach (var below in Work.Each(folder.Folders.Values))
-                {
-                    pending.Push(below);
-                }
-            }
-        }
+            => Changed(path, folder => new TreeFolder(folder.Folders, holds ? folder.Files.SetItem(Name(path), path) : folder.Files.Remove(Name(path))));
 
         /// <summary>The path of the file <paramref name="parts"/> - a path's names, the last a file's - name from this; <see langword="null"/> where it holds none.</summary>
         public string? Find(string[] parts)
@@ -3002,8 +2743,8 @@ public static partial class CodeGraphLinker
             return folder.Files.TryGetValue(parts[^1], out var path) ? path : null;
         }
 
-        /// <summary>Whether it holds no file, no directory and names no scope.</summary>
-        private bool IsEmpty => Folders.IsEmpty && Files.IsEmpty && Named.IsEmpty;
+        /// <summary>Whether it holds no file and no directory.</summary>
+        private bool IsEmpty => Folders.IsEmpty && Files.IsEmpty;
 
         /// <summary>The name of the file at <paramref name="path"/>: what follows its last slash.</summary>
         private static string Name(string path) => path[(path.LastIndexOf('/') + 1)..];
@@ -3032,7 +2773,7 @@ public static partial class CodeGraphLinker
             {
                 Work.Step();
                 var above = way[at];
-                made = new TreeFolder(made.IsEmpty ? above.Folders.Remove(names[at]) : above.Folders.SetItem(names[at], made), above.Files, above.Named);
+                made = new TreeFolder(made.IsEmpty ? above.Folders.Remove(names[at]) : above.Folders.SetItem(names[at], made), above.Files);
             }
 
             return made;
@@ -3116,8 +2857,6 @@ public static partial class CodeGraphLinker
         /// <summary>The macros that write a test, and the sets between: the memory's, changed where the change reaches (<see cref="Tests"/>).</summary>
         private KeptReach _macros;
 
-        /// <summary>The group of parts of each qualified name, and what walking it read, walked once a link (<see cref="PartsGroupOf"/>).</summary>
-        private readonly Dictionary<QualifiedName, (PartsGroup Group, KeptReads Reads)> _partsGroups = new();
 
         /// <summary>The set of <c>tests</c> of each set of <c>calls</c> a test makes, by the latter's id.</summary>
         private readonly Dictionary<string, CodeCandidateSet> _testsOf = new(StringComparer.Ordinal);
@@ -3626,12 +3365,10 @@ public static partial class CodeGraphLinker
 
         /// <summary>
         /// The tree <paramref name="from"/> with <paramref name="changed"/> and <paramref name="gone"/> made - each file given
-        /// there come or changed, each path gone taken out - and each path whose file the link reads otherwise than
-        /// <paramref name="from"/>'s link did, with the file it read there and the one this link reads, in their paths' order:
-        /// what the change touched. A file is read (<see cref="InFolderScope"/>) where it came or changed, and where the scope a directory
-        /// above it names for its language moved - each file of that language under a directory whose first naming file names
-        /// otherwise now, each under several such directories once - and no other: a step each path the change gives and each
-        /// file under a directory whose scope it moved, in the depth of each map, whatever else the tree holds. A file given as
+        /// there come or changed, each path gone taken out - and each path whose file is another than in
+        /// <paramref name="from"/>, with the file there and the one now, in their paths' order:
+        /// what the change touched, and no other: a step each path the change gives,
+        /// in the depth of each map, whatever else the tree holds. A file given as
         /// the very object the tree holds is no change. <see cref="CodeGraphLinked.Placed"/> counts the files read.
         /// </summary>
         /// <exception cref="ArgumentException">Two of <paramref name="changed"/> have one path; a path of <paramref name="gone"/> is one of them too, or one the tree does not hold.</exception>
@@ -3664,160 +3401,38 @@ public static partial class CodeGraphLinker
             }
 
             var folder = from.Folder;
-            var reading = new HashSet<string>(StringComparer.Ordinal);
-            var naming = new HashSet<(string Directory, string Language)>();
+            var files = from.Files.ToBuilder();
+            var touched = new List<(string Path, CodeGraphFile? Was, CodeGraphFile? Now)>();
 
-            // A file come is put in the tree before what it names, and one gone taken out after, so a directory is never taken
-            // out while a file of it names its scope.
-            foreach (var (path, now) in given)
+            foreach (var (path, now) in given.OrderBy(change => change.Key, StringComparer.Ordinal))
             {
-                var was = from.Given(path);
+                var was = from.Files.GetValueOrDefault(path);
 
                 if (ReferenceEquals(was, now))
                 {
                     continue;
                 }
 
-                if (was is null)
-                {
-                    folder = folder.With(path, holds: true);
-                }
-
-                if (NamedBy(was) is var named && named != NamedBy(now))
-                {
-                    if (named is { } taken)
-                    {
-                        folder = folder.Naming(path, taken.Language, null);
-                        naming.Add((DirectoryOf(path), taken.Language));
-                    }
-
-                    if (NamedBy(now) is { } put)
-                    {
-                        folder = folder.Naming(path, put.Language, put.Scope);
-                        naming.Add((DirectoryOf(path), put.Language));
-                    }
-                }
+                touched.Add((path, was, now));
 
                 if (now is null)
                 {
                     folder = folder.With(path, holds: false);
-                }
-                else
-                {
-                    reading.Add(path);
-                }
-            }
-
-            // Each file of a language under a directory whose first naming file names otherwise now is read again, in the
-            // scope its nearest naming directory names: each directory's files walked once, the outermost's of a language
-            // alone, for a directory's files are among those of each directory above it (in ordinal order, one above another
-            // comes first, and those under it right after).
-            var walked = new Dictionary<string, string>(StringComparer.Ordinal);
-
-            foreach (var (directory, language) in naming.OrderBy(moved => moved.Directory, StringComparer.Ordinal))
-            {
-                if (string.Equals(from.Folder.Under(directory)?.ScopeOf(language), folder.Under(directory)?.ScopeOf(language), StringComparison.Ordinal)
-                    || (walked.TryGetValue(language, out var above) && directory.StartsWith(above, StringComparison.Ordinal)))
-                {
+                    files.Remove(path);
                     continue;
                 }
 
-                walked[language] = directory;
-
-                foreach (var path in folder.Under(directory)?.Paths() ?? [])
-                {
-                    if ((given.TryGetValue(path, out var file) ? file : from.Given(path)) is { Language: { } of, Extract.FolderScope: not null } && string.Equals(of, language, StringComparison.Ordinal))
-                    {
-                        reading.Add(path);
-                    }
-                }
-            }
-
-            var (files, folders) = (from.Files.ToBuilder(), from.Folders.ToBuilder());
-
-            foreach (var path in reading)
-            {
                 _placed++;
+                files[path] = now;
 
-                var (folded, read) = InFolderScope(given.TryGetValue(path, out var now) ? now! : from.Given(path)!, folder, from.Folders.GetValueOrDefault(path));
-                files[path] = read;
-
-                if (folded is null)
+                if (was is null)
                 {
-                    folders.Remove(path);
-                }
-                else
-                {
-                    folders[path] = folded;
+                    folder = folder.With(path, holds: true);
                 }
             }
 
-            foreach (var path in gone)
-            {
-                files.Remove(path);
-                folders.Remove(path);
-            }
-
-            var touched = new List<(string Path, CodeGraphFile? Was, CodeGraphFile? Now)>();
-
-            foreach (var path in reading.Concat(gone).Order(StringComparer.Ordinal))
-            {
-                var (was, now) = (from.Files.GetValueOrDefault(path), files.GetValueOrDefault(path));
-
-                if (!ReferenceEquals(was, now))
-                {
-                    touched.Add((path, was, now));
-                }
-            }
-
-            return (new LinkTree(files.ToImmutable(), folders.ToImmutable(), folder), touched);
+            return (new LinkTree(files.ToImmutable(), folder), touched);
         }
-
-        /// <summary>
-        /// <paramref name="file"/> as the link reads it in <paramref name="tree"/>, and what it was read as: where its extract
-        /// says the scope its directory's path gave what it declares (<see cref="FileExtract.FolderScope"/>), read in the scope
-        /// the nearest directory above it, of its language, names for every file under it (<see cref="ExtractImport.Namespace"/>)
-        /// - each directory between the two a name after that one, as Razor names a component's namespace - its ids kept; as it
-        /// was given else, read as nothing. A file read so is the very file <paramref name="was"/> read where neither it nor the
-        /// scope moved, so it is no change; and a new one where either did, so what it holds of every key is found again.
-        /// </summary>
-        /// <param name="file">The file as it is given.</param>
-        /// <param name="tree">The tree's directories, with the scope each names.</param>
-        /// <param name="was">What the link it is made from read the file at its path as; none where it read it as given.</param>
-        private static (FolderRead? Folded, CodeGraphFile Read) InFolderScope(CodeGraphFile file, TreeFolder tree, FolderRead? was)
-        {
-            if (file is not { Language: { } language, Extract: { FolderScope: { } folder } extract } || tree.Nearest(file.Path, language) is not { } nearest)
-            {
-                return (null, file);
-            }
-
-            // The folder's scope holds a name for each directory the file is in.
-            var names = folder.Length == 0 ? [] : folder.Split('.');
-
-            if (names.Length != file.Path.Count(character => character == '/'))
-            {
-                return (null, file);
-            }
-
-            var scope = string.Join('.', [nearest.Scope, .. names[nearest.Depth..]]);
-
-            if (was is not null && ReferenceEquals(was.Given, file) && string.Equals(was.Scope, scope, StringComparison.Ordinal))
-            {
-                return (was, was.Read);
-            }
-
-            var read = new FolderRead(file, scope, file with { Extract = new FolderScopes(folder, scope).Of(extract) });
-            return (read, read.Read);
-        }
-
-        /// <summary>The scope <paramref name="file"/> names for the files of its language under its directory (<see cref="ExtractImport.Namespace"/>), with the language; none where it names none.</summary>
-        private static (string Language, string Scope)? NamedBy(CodeGraphFile? file)
-            => file is { Language: { } language, Extract: { } extract } && extract.Imports.FirstOrDefault(import => import.Namespace && import.Form == CodeImportForms.Directory) is { } scope
-                ? (language, scope.Target)
-                : null;
-
-        /// <summary>The directory of the file at <paramref name="path"/>, with its slash: the tree's root's empty.</summary>
-        private static string DirectoryOf(string path) => path[..(path.LastIndexOf('/') + 1)];
 
         /// <summary>What <paramref name="file"/>, a file of the tree, gives the link's tables (<see cref="FileTables"/>).</summary>
         private FileTables TablesOf(CodeGraphFile file) => _tables.Files[file.Path];
@@ -5710,7 +5325,7 @@ public static partial class CodeGraphLinker
 
                 // A call of a constructor of the base, whose name no word of its file says: of each type the enclosing one is built on, by its own.
                 case CodeQualifierKinds.Base when name == ExtractReference.BaseConstructor && place.File.Extract?.References[place.At].Kind == CodeEdgeKinds.Calls:
-                    return LevelUp(EnclosingTypes(from).Select(type => new BaseRank([type.Id, .. SiblingsOf(type.Id)], Mixin: false))).SelectMany(rank => rank.Ids).SelectMany(PartsOf)
+                    return LevelUp(EnclosingTypes(from).Select(type => new BaseRank([type.Id], Mixin: false))).SelectMany(rank => rank.Ids).SelectMany(PartsOf)
                         .Select(type => type.Node.Name.IndexOf('`', StringComparison.Ordinal) is var tick and >= 0 ? type.Node.Name[..tick] : type.Node.Name).Distinct(StringComparer.Ordinal)
                         .Select(named => Qualified(from, qualifier, named, accepts, imported, place)).Where(found => found.Found.Count > 0).DefaultIfEmpty(new Finds([], CodeConfidences.Exact)).First();
 
@@ -7390,13 +7005,7 @@ public static partial class CodeGraphLinker
                 return [];
             }
 
-            // A part its file joins to it - a component's code-behind, or the component of one - is the same type, in a
-            // scope of its own: what it declares is the type's, before any base's.
-            var joined = Distinct(types.SelectMany(type => SiblingsOf(type.Id)).SelectMany(PartsOf)
-                .SelectMany(part => ScopeNamed(KeyOf(part.File, part.Node.Qualified), name))
-                .Where(accepts));
-
-            return joined.Count > 0 ? joined : InTypes(types, name, accepts, withSelf: false);
+            return InTypes(types, name, accepts, withSelf: false);
         }
 
         /// <summary>
@@ -7415,8 +7024,7 @@ public static partial class CodeGraphLinker
         {
             var seen = new HashSet<QualifiedName>();
 
-            // The type is itself and each part its file joins to it (SiblingsOf), whose bases are its own too.
-            List<BaseRank> level = [new BaseRank([id, .. SiblingsOf(id)], Mixin: false)];
+            List<BaseRank> level = [new BaseRank([id], Mixin: false)];
             level = withSelf ? level : LevelUp(level);
 
             while (level.Count > 0)
@@ -7458,7 +7066,7 @@ public static partial class CodeGraphLinker
                 return Up(accepts, climbs: true);
             }
 
-            var direct = LevelUp(derived.Select(type => new BaseRank([type.Id, .. SiblingsOf(type.Id)], Mixin: false))).SelectMany(rank => rank.Ids).SelectMany(PartsOf).ToList();
+            var direct = LevelUp(derived.Select(type => new BaseRank([type.Id], Mixin: false))).SelectMany(rank => rank.Ids).SelectMany(PartsOf).ToList();
 
             if (!call.Implied && !direct.Exists(type => type.Node.Kind == CodeNodeKinds.Type && NamesType(type, name)))
             {
@@ -9208,14 +8816,10 @@ public static partial class CodeGraphLinker
         /// <summary>
         /// Each <c>partOf</c> edge: one part of a declaration to the first of its parts, among the declarations that say
         /// they are parts (<see cref="ExtractNode.Part"/>) and are one declaration - those of one qualified name, exact: a
-        /// XAML view and the C# type its <c>x:Class</c> names; and a Blazor component and the partial of its name its
-        /// code-behind file declares - <c>Cart.razor.cs</c> beside <c>Cart.razor</c>, as Razor pairs them - whatever
-        /// namespace the tree's path gives the component, for the namespace Razor compiles it into is its project's, which
-        /// the file does not say: unique. Ids stay per language; the edge is derived, so no stored extract changes meaning.
+        /// XAML view and the C# type its <c>x:Class</c> names. Ids stay per language; the edge is derived, so no stored extract changes meaning.
         /// Those of each qualified name are its own part of the output (<see cref="OutputOwner.Parts"/>), made under what they
         /// read (<see cref="PartsNamed"/>): every name's of a whole link; of a link made again, each of a part of a file it
-        /// touched and each whose reads <paramref name="reached"/> holds - each name of a group a change altered, for each reads
-        /// the group: a step each, whatever else the tree holds.
+        /// touched and each whose reads <paramref name="reached"/> holds: a step each, whatever else the tree holds.
         /// </summary>
         /// <param name="reached">The owners whose reads hold a key a change altered since the link this is made from.</param>
         private void Parts(HashSet<OutputOwner> reached)
@@ -9247,99 +8851,28 @@ public static partial class CodeGraphLinker
 
         /// <summary>
         /// Each <c>partOf</c> edge of the parts of the qualified name <paramref name="name"/>: from the id of each - of those of
-        /// one id, the first in the files' order - to the first of the ids of the parts one declaration with it, in ordinal
-        /// order (<see cref="PartsGroupOf"/>), exact where the two parts share their qualified name, else unique. It reads the
-        /// group, which every name of it reads alike.
+        /// one id, the first in the files' order - to the first of their ids in ordinal order. It reads the name's parts
+        /// (<see cref="Read.Parted"/>). The line of a part, which no key holds, is read by none: a part's file changed makes
+        /// again the pass of the part's own name.
         /// </summary>
         private void PartsNamed(QualifiedName name)
         {
-            var group = PartsGroupOf(name);
+            Touch(Read.Parted, name);
 
-            if (group.Ids.Count < 2)
+            var byId = new Dictionary<QualifiedName, Declaration>();
+
+            foreach (var part in Work.Each(_tables.Parted[name]).OrderBy(part => part.File.Path, StringComparer.Ordinal))
             {
-                return;
+                byId.TryAdd(part.Id, part);
             }
 
-            var first = group.ById[group.Ids[0]];
+            var ids = byId.Keys.Order(ByText).ToList();
 
-            foreach (var id in group.Ids.Skip(1).Where(id => group.ById[id].Node.Qualified == name))
+            foreach (var part in ids.Skip(1).Select(id => byId[id]))
             {
-                var part = group.ById[id];
-                _making!.Edge(new CodeEdge(part.Text, first.Text, CodeEdgeKinds.PartOf, part.Node.Start, part.Node.Qualified == first.Node.Qualified ? CodeConfidences.Exact : CodeConfidences.Unique));
+                _making!.Edge(new CodeEdge(part.Text, byId[ids[0]].Text, CodeEdgeKinds.PartOf, part.Node.Start, CodeConfidences.Exact));
             }
         }
-
-        /// <summary>
-        /// The parts one declaration with the parts of <paramref name="name"/>: those of one qualified name, exact - in whatever
-        /// language - and a Blazor component's and its code-behind's, whatever namespaces their files put them in
-        /// (<see cref="SiblingsOf"/>), however many names that joins. Walked once a link for every name of it, under a reading of
-        /// its own that each pass that asks of it reads through - each name's parts (<see cref="Read.Parted"/>), each part's
-        /// siblings and their parts - so the passes of the names of one group read it once between them. The line of a part,
-        /// which no key holds, is read by none: a part's file changed makes again the pass of the part's own name.
-        /// </summary>
-        private PartsGroup PartsGroupOf(QualifiedName name)
-        {
-            if (!_partsGroups.TryGetValue(name, out var known))
-            {
-                var outer = _reads;
-                _reads = new Reading();
-
-                try
-                {
-                    var names = new HashSet<QualifiedName> { name };
-                    var walked = new HashSet<QualifiedName>();
-                    var pending = new Queue<QualifiedName>([name]);
-                    var parts = new List<Declaration>();
-
-                    while (pending.TryDequeue(out var at))
-                    {
-                        Work.Step();
-                        Touch(Read.Parted, at);
-
-                        foreach (var part in _tables.Parted[at])
-                        {
-                            Work.Step();
-                            parts.Add(part);
-
-                            foreach (var other in walked.Add(part.Id) ? SiblingsOf(part.Id) : [])
-                            {
-                                foreach (var joined in PartsOf(other).Where(joined => joined.Node.Part && names.Add(joined.Node.Qualified)))
-                                {
-                                    pending.Enqueue(joined.Node.Qualified);
-                                }
-                            }
-                        }
-                    }
-
-                    // Of the parts of one id, the first in the files' order stands for it.
-                    var byId = new Dictionary<QualifiedName, Declaration>();
-
-                    foreach (var part in parts.OrderBy(part => part.File.Path, StringComparer.Ordinal))
-                    {
-                        byId.TryAdd(part.Id, part);
-                    }
-
-                    known = (new PartsGroup([.. byId.Keys.Order(ByText)], byId), _reads.Kept());
-
-                    foreach (var held in names)
-                    {
-                        _partsGroups[held] = known;
-                    }
-                }
-                finally
-                {
-                    _reads = outer;
-                }
-            }
-
-            _reads?.Through.Add(known.Reads);
-            return known.Group;
-        }
-
-        /// <summary>The parts that are one declaration (<see cref="PartsGroupOf"/>): their ids in ordinal order, and the part that stands for each id.</summary>
-        /// <param name="Ids">The ids, in ordinal order: the first is the one the others are parts of.</param>
-        /// <param name="ById">The part that stands for each id: the first of its parts in the files' order.</param>
-        private sealed record PartsGroup(IReadOnlyList<QualifiedName> Ids, IReadOnlyDictionary<QualifiedName, Declaration> ById);
 
         /// <summary>
         /// The keys' join of the documents. A key of a document a reader binds to a type (<see cref="ExtractBinding"/>) - a generic deserialize
@@ -9960,24 +9493,6 @@ public static partial class CodeGraphLinker
         {
             Touch(Read.Id, id);
             return _tables.Ids[id];
-        }
-
-        /// <summary>
-        /// The ids of the parts the files of <paramref name="id"/>'s parts join to it though their qualified names differ
-        /// (<see cref="LinkTables.CodeBehinds"/>): a Blazor component's code-behind partial, and the component of a code-behind. The
-        /// finding under way reads the pair of files, so a code-behind come, gone or renamed finds it again.
-        /// </summary>
-        private IReadOnlyList<QualifiedName> SiblingsOf(QualifiedName id)
-        {
-            foreach (var part in PartsOf(id).Where(part => part.Node.Part))
-            {
-                if (ComponentPath(part.File.Path) is { } component)
-                {
-                    Touch(Read.Siblings, component);
-                }
-            }
-
-            return [.. _tables.Siblings[id].Select(sibling => sibling.Other).Distinct()];
         }
 
         /// <summary>The id of the node of the file at <paramref name="path"/>, a file of the tree: the one text every edge names it by.</summary>
@@ -11116,12 +10631,6 @@ public static partial class CodeGraphLinker
                     Named(Read.Document, file.Path, extract);
                 }
 
-                // A part a component's file or its code-behind's declares is what pairs the two (LinkTables.CodeBehinds).
-                if (node.Part && ComponentPath(file.Path) is { } component)
-                {
-                    Named(Read.Siblings, component, (file.Path, SimpleName(node.Qualified), node.Id));
-                }
-
                 if (own is { } scope)
                 {
                     Name(Read.Qualified, node.Qualified);
@@ -11205,8 +10714,7 @@ public static partial class CodeGraphLinker
         /// imports of the file it names, whether its importers reach what it binds, whether it takes the names a file
         /// publishes, whether it is a place of a layout, whether its prefix stands for the name it shows, whether it is one
         /// of two places a name may stand at, and the qualifier whose references alone it serves - never its line, and not
-        /// whether it is global, which only what every file of its language imports holds it under, nor whether it names the
-        /// scope a directory's files are declared in, which the files read in that scope are read again by whenever it moves.
+        /// whether it is global, which only what every file of its language imports holds it under.
         /// </summary>
         private static string ImportPart(ExtractImport import)
             => string.Join(
@@ -11416,113 +10924,6 @@ public static partial class CodeGraphLinker
         private static ScopeKey OpenKey(QualifiedName name) => new(null, name);
 
         private static ScopeKey ClosedKey(string path, QualifiedName name) => new(path, name);
-    }
-
-    /// <summary>
-    /// How a file's names of the scope its directory's path gave it (<see cref="FileExtract.FolderScope"/>) are read in the
-    /// scope a directory above it names: the folder's names, one a directory, matched from its last to the last of the
-    /// other's - the scope a name of the folder's begins is the one of the other its place gives, what is declared in it in
-    /// that one, and a scope of the folder's above every name of the other's is none; and the scopes above the first the
-    /// other holds that the folder's do not, each in the one above it.
-    /// </summary>
-    private sealed class FolderScopes
-    {
-        private readonly string _folder;
-        private readonly string _scope;
-        private readonly int _folderNames;
-        private readonly string[] _scopeNames;
-
-        /// <summary>Each scope the folder's is in, by its text: how many of the folder's names it writes.</summary>
-        private readonly Dictionary<string, int> _above = new(StringComparer.Ordinal);
-
-        public FolderScopes(string folder, string scope)
-        {
-            _folder = folder;
-            _scope = scope;
-            _scopeNames = scope.Split('.');
-
-            var names = folder.Length == 0 ? [] : folder.Split('.');
-            _folderNames = names.Length;
-
-            for (var depth = 1; depth < names.Length; depth++)
-            {
-                _above.TryAdd(string.Join('.', names[..depth]), depth);
-            }
-        }
-
-        /// <summary>
-        /// <paramref name="name"/>, a scope's or a qualified name, read in the scope: the folder's scope, or what is declared
-        /// in it, in the other; a scope the folder's is in, in the other's of its place, none where the other has no scope
-        /// so high; any other name unchanged. The texts are made here and never kept by the names the extract holds: a file
-        /// read so is named by its path, its names few and its own.
-        /// </summary>
-        public QualifiedName Name(QualifiedName name)
-        {
-            var text = name.Whole();
-
-            if (_folderNames == 0)
-            {
-                return QualifiedName.Of($"{_scope}.{text}");
-            }
-
-            if (text == _folder || text.StartsWith(_folder + ".", StringComparison.Ordinal))
-            {
-                return QualifiedName.Of(_scope + text[_folder.Length..]);
-            }
-
-            return _above.TryGetValue(text, out var depth) && ScopeOf(depth + _scopeNames.Length - _folderNames) is { } scope ? QualifiedName.Of(scope) : name;
-        }
-
-        /// <summary><paramref name="extract"/> read in the scope: each node's qualified name, its scope and the scope it is seen in; each scope's name and parent; the other's scopes above the folder's; its ids and everything else kept.</summary>
-        public FileExtract Of(FileExtract extract)
-        {
-            var scopes = new Dictionary<QualifiedName, ExtractScope>();
-
-            // The other's scopes the folder's have no place of, each in the one above it, so its names are looked for to its top.
-            for (var depth = 1; depth <= _scopeNames.Length - _folderNames; depth++)
-            {
-                var scope = QualifiedName.Of(ScopeOf(depth)!);
-                scopes.TryAdd(scope, new ExtractScope(scope, Open: true) { Parent = ScopeOf(depth - 1) is { } above ? QualifiedName.Of(above) : null });
-            }
-
-            foreach (var held in extract.Scopes)
-            {
-                var name = Name(held.Name);
-                scopes.TryAdd(name, held with { Name = name, Parent = held.Parent is { } parent ? Name(parent) : IsTop(held.Name) ? TopName : null });
-            }
-
-            return extract with
-            {
-                Nodes = [.. extract.Nodes.Select(node =>
-                {
-                    var qualified = Name(node.Qualified);
-
-                    // A namespace the folder's names are is named as the other's of its place.
-                    return node with
-                    {
-                        Qualified = qualified,
-                        Name = qualified != node.Qualified && !qualified.Is(node.Name) && !qualified.Whole().EndsWith("." + node.Name, StringComparison.Ordinal) ? qualified.PastLastDot() : node.Name,
-                        Scope = node.Scope is { } within ? Name(within) : IsTop(node.Qualified) ? TopName : null,
-                        SeenIn = node.SeenIn is { } seen ? Name(seen) : null,
-                    };
-                })],
-                Scopes = [.. scopes.Values],
-                FolderScope = null,
-            };
-        }
-
-        /// <summary>Whether <paramref name="name"/> is what stood at the top of the file: the folder's first scope, or at the tree's root any name in none.</summary>
-        private bool IsTop(QualifiedName name)
-        {
-            var text = name.Whole();
-            return _folderNames == 0 || _above.GetValueOrDefault(text) == 1 || (_folderNames == 1 && text == _folder);
-        }
-
-        /// <summary>The scope what stood at the top of the file is in now: the one above the other's place of the folder's first scope; at the tree's root the other itself.</summary>
-        private QualifiedName? TopName => ScopeOf(_scopeNames.Length - _folderNames) is { } top ? QualifiedName.Of(top) : null;
-
-        /// <summary>The other scope's first <paramref name="depth"/> names, joined; none for none.</summary>
-        private string? ScopeOf(int depth) => depth >= 1 ? string.Join('.', _scopeNames[..depth]) : null;
     }
 
     /// <summary>
@@ -11742,7 +11143,7 @@ public static partial class CodeGraphLinker
     /// <summary>The last part of a dotted name: a type's own name, as an extension names the type it extends.</summary>
     private static string SimpleName(string written) => written[(written.LastIndexOf('.') + 1)..];
 
-    /// <summary>The last part of a dotted name a name holds, read from its own parts: a type's own name, as its file is paired with its code-behind's.</summary>
+    /// <summary>The last part of a dotted name a name holds, read from its own parts.</summary>
     private static string SimpleName(QualifiedName written) => written.PastLastDot();
 
     /// <summary>How names are told apart by the text they write, where their order is read.</summary>
@@ -11980,8 +11381,7 @@ public sealed record CodeGraphLinked(
 
     /// <summary>
     /// How many files the link read into its tree (<see cref="CodeGraphLinker.LinkTree"/>): every file of a whole link; of one
-    /// made again, each file the change gave - come or changed - and each of a language under a directory whose scope for that
-    /// language it moved (<see cref="ExtractImport.Namespace"/>), whatever else the tree holds.
+    /// made again, each file the change gave - come or changed -, whatever else the tree holds.
     /// </summary>
     internal int Placed { get; init; }
 }

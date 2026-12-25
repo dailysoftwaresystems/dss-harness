@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
@@ -547,17 +548,17 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
         var state = new JsonObject
         {
-            ["dry"] = JsonSerializer.SerializeToNode(dry.Facts?.Planned, JsonStateFile.Options),
+            ["dry"] = JsonDepth.ToNode(dry.Facts?.Planned, JsonStateFile.Options),
             ["dryOwn"] = Own(dry),
             ["dryTold"] = new JsonArray([.. (told?.Own ?? []).Select(path => (JsonNode?)path.ToString())]),
             ["dryStanding"] = dry.Facts?.Standing?.ToString(),
-            ["applied"] = JsonSerializer.SerializeToNode(applied.Facts?.Planned, JsonStateFile.Options),
+            ["applied"] = JsonDepth.ToNode(applied.Facts?.Planned, JsonStateFile.Options),
             ["appliedOwn"] = Own(applied),
             ["appliedStanding"] = applied.Facts?.Standing?.ToString(),
             ["refusals"] = new JsonArray([.. (applied.Facts?.Refusals ?? []).Select(reason => (JsonNode?)reason.ToString())]),
         };
 
-        return FileContentHash.OfText(state.ToJsonString());
+        return FileContentHash.OfText(state.ToText());
     }
 
     /// <summary>Whether <paramref name="planned"/> writes anything into the main tree, or applies a row.</summary>

@@ -1,3 +1,4 @@
+using DssHarness.Core.Json;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
@@ -77,7 +78,7 @@ public static class ToolProvisionReports
     /// <param name="summary">The line it ends on.</param>
     /// <param name="dryRun">Whether the command line asked for a dry run.</param>
     public static string Stopped(int exitCode, string summary, bool dryRun)
-        => ReportJson.Stopped(exitCode, summary, JsonSerializer.SerializeToNode(Document(new ToolProvisionReport([]) { DryRun = dryRun }), JsonOptions)!.AsObject());
+        => ReportJson.Stopped(exitCode, summary, JsonDepth.ToNode(Document(new ToolProvisionReport([]) { DryRun = dryRun }), JsonOptions)!.AsObject());
 
     /// <summary>The one document of <c>install-missing-tools --json</c>: whether it was a dry run, and what each leg's host has.</summary>
     private static object Document(ToolProvisionReport report) => new

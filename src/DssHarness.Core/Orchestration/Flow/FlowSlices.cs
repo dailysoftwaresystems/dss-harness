@@ -83,9 +83,10 @@ public sealed class FlowSlices
 
     /// <summary>The slice an agent names, whatever its standing; or why it names none, with the names to choose from (<see cref="FlowNamedItems.Find"/>).</summary>
     /// <param name="asked">What the agent gives.</param>
-    public (FlowSlice? Slice, string? Refusal) Find(string asked)
+    /// <param name="by">What it was given as, which a refusal says.</param>
+    public (FlowSlice? Slice, string? Refusal) Find(string asked, string by = "slice")
     {
-        var (item, refusal) = _named.Find(asked, "slice");
+        var (item, refusal) = _named.Find(asked, by);
 
         return item is null ? (null, refusal) : (All.First(slice => slice.Named.Spelling == item.Spelling), null);
     }

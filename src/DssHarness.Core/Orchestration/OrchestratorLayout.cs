@@ -35,8 +35,8 @@ namespace DssHarness.Core.Orchestration;
 /// artifacts/                  the run's artifacts, kept for the run's life and copied wherever asked; both go with the run's directory
 /// agents/&lt;agent&gt;/calls.jsonl  the calls the agent's work may cite, by the number each answer gave: what each asked and found, a line each
 /// &lt;step&gt;/step.json            in either kind of step's directory: the step's own record
-/// &lt;step&gt;/output.json          the step's output, validated
-/// &lt;step&gt;/told.jsonl           what plan updates told the step, a line for each telling and each taking out of one
+/// &lt;step&gt;/output.json          the step's output, validated, on one line
+/// &lt;step&gt;/told.jsonl           what plan updates told the step and the notes its agent was given, a line for each telling and each taking out of one
 /// &lt;step&gt;/stream.jsonl         a step an agent works: every event of every attempt of it, one JSON object to a line, masked
 /// &lt;step&gt;/stream.id            beside it, which stream it is: an id made with it, a new one each time the stream is made again
 /// &lt;step&gt;/result.json          a step an agent works: how its last attempt ended
@@ -71,6 +71,7 @@ namespace DssHarness.Core.Orchestration;
 /// build-outputs.json          what the run found out of the projects that declare no buildOutputs, until config.json holds it
 /// config-write.json           what the run is writing into config.json, there from before the write until it is committed or put back
 /// updates.jsonl               every plan update the run has taken, and what became of it, written so too
+/// notes.jsonl                 every note sent to a work item's agent, by another item's or a person, written so too
 /// folds.jsonl                 the run's write-ahead ledger of its folds, and of each commit a commit step staged of them: a line for each change, whole in folds.json in a run an earlier release began, until a change of it is written
 /// changes/&lt;id&gt;.json           what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change: each declaration, file and doubt, both sides of each file by their digests, and what reached anything it took out
 /// changes/contents/&lt;sha256&gt;   the bytes of each side those name, and of each side of unfolded work asked for, kept once whatever names them
@@ -180,12 +181,12 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>
     /// Where an earlier release kept the record the log <paramref name="log"/> keeps a line for each change of
     /// (<see cref="EntryLog{TFile, TLine}"/>): beside it, by the same name, one document of JSON written whole; null for the
-    /// run's plan (<see cref="WorkflowPlanFileName"/>) and an agent's issues (<see cref="IssuesFileName"/>), which no release
+    /// run's plan (<see cref="WorkflowPlanFileName"/>), its notes (<see cref="NotesFileName"/>) and an agent's issues (<see cref="IssuesFileName"/>), which no release
     /// kept but as their logs - so a file of that name beside one is never read as it, nor taken away by its writer.
     /// </summary>
     /// <param name="log">The log.</param>
     public static string? EarlierFileOf(string log)
-        => Path.GetFileName(log) is WorkflowPlanFileName or IssuesFileName ? null : Path.ChangeExtension(log, ".json");
+        => Path.GetFileName(log) is WorkflowPlanFileName or NotesFileName or IssuesFileName ? null : Path.ChangeExtension(log, ".json");
 
     /// <summary>The name of the file an agent's item keeps its closure ledger in, under the agent's directory.</summary>
     public const string ClosureLedgerFileName = "closure-ledger.json";
@@ -204,6 +205,9 @@ public sealed record OrchestratorLayout(string Name, string Directory)
 
     /// <summary>The name of the log every plan update a run has taken is kept in, a line for each change of them.</summary>
     public const string UpdatesFileName = "updates.jsonl";
+
+    /// <summary>The name of the log every note sent to a work item's agent is kept in, a line for each.</summary>
+    public const string NotesFileName = "notes.jsonl";
 
     /// <summary>The name of the file what another process asked of the running engine is kept in, until it is taken.</summary>
     public const string StopFileName = "stop.json";
@@ -815,6 +819,9 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>Every plan update the run has taken, with what raised it and where it stands: the one owner of what an update is.</summary>
     public string UpdatesFile => Path.Combine(Directory, UpdatesFileName);
 
+    /// <summary>Every note sent to the agent at work on a work item, by another item's agent or a person (<see cref="Flow.FlowNote"/>).</summary>
+    public string NotesFile => Path.Combine(Directory, NotesFileName);
+
     /// <summary>
     /// The run's write-ahead ledger of its folds: each path a fold means to write, the digest it held before and the one
     /// the fold left; and of each commit a commit step staged of them, and what became of it.
@@ -1218,6 +1225,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
             (WorkflowPlanFileName, "the plan"),
             (QuestionsFileName, "the questions"),
             (UpdatesFileName, "the updates"),
+            (NotesFileName, "the notes"),
             (InboxFileName, "what was handed to the engine"),
             (PreExistingIssuesFileName, "the older issues"),
             (ReportFileName, "the report"),

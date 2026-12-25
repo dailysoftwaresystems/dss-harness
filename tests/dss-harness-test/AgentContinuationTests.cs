@@ -677,6 +677,12 @@ public sealed class AgentContinuationTests : IDisposable
         Assert.Equal("do <task>it</task>", AgentPromptParts.TaskOf(AgentPromptParts.FirstMessage(bare, newConversation: true)));
         Assert.Equal("do <task>it</task>", AgentPromptParts.TaskOf(AgentPromptParts.FirstMessage(bare with { RunContext = "run facts" }, newConversation: true)));
         Assert.Equal("do <task>it</task>", AgentPromptParts.TaskOf(AgentPromptParts.FirstMessage(bare with { PlanUpdates = "what changed" }, newConversation: true)));
+
+        // The notes its work was given before begin a conversation of its own, and are sent to none that goes on: it holds them.
+        var noted = bare with { NotesBefore = "a note" };
+        Assert.Equal("do <task>it</task>", AgentPromptParts.TaskOf(AgentPromptParts.FirstMessage(noted, newConversation: true)));
+        Assert.Equal("a note", AgentPromptParts.PartOf(AgentPromptParts.FirstMessage(noted, newConversation: true), AgentPromptParts.NotesTag));
+        Assert.Equal(AgentPromptParts.FirstMessage(bare, newConversation: false), AgentPromptParts.FirstMessage(noted, newConversation: false));
         Assert.Equal("do <task>it</task>", AgentPromptParts.TaskOf(AgentPromptParts.FirstMessage(bare with { RunContext = "run facts", PlanUpdates = "what changed", Continuation = AgentContinuationText.Of("the record") }, newConversation: true)));
         Assert.Equal("<run-context>a note</run-context> with no task", AgentPromptParts.TaskOf("<run-context>a note</run-context> with no task"));
     }

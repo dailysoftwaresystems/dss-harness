@@ -46,6 +46,8 @@ public sealed class CheckoutGraph(
         $"'{asker}'")
     {
         Checkout = context.Layout.RepositoryRoot,
+
+        AgentsWork = GraphAgentsWork.OfCheckout(context, platform),
     };
 
     /// <summary>The view answered from, held while it is the one: a later sync's or check's takes its place.</summary>

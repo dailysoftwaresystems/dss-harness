@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -346,7 +347,7 @@ public static class LineEndingReports
         ArgumentNullException.ThrowIfNull(report);
 
         IReadOnlyList<string> data = json
-            ? [Document(report, report.CheckOnly).ToJsonString(ReportJson.Options)]
+            ? [Document(report, report.CheckOnly).ToText(ReportJson.Options)]
             : [.. report.Changed.Select(change => $"{change.Path}   -> {Name(change.Ending)}")];
 
         var looked =

@@ -1062,7 +1062,7 @@ public sealed class CodebaseGraphServiceTests
         await graph.SyncAsync();
         reads.Bytes = 0;
 
-        using var read = (await graph.Service.ReadOnlyAsync(graph.Run, null, TestContext.Current.CancellationToken))!;
+        using var read = (await graph.Service.ReadOnlyAsync(graph.Run, null, null, TestContext.Current.CancellationToken))!;
 
         Assert.Equal(0, reads.Bytes);
         Assert.Equal(["toy:A"], read.Extract("a.toy")!.Nodes.Select(node => node.Id));
@@ -2547,7 +2547,7 @@ public sealed class CodebaseGraphServiceTests
             }
         };
         var made = new CancellationTokenSource();
-        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, made.Token))!;
+        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, null, made.Token))!;
 
         // The call that made the view ends: its stop is stopped, and let go.
         made.Cancel();
@@ -2630,7 +2630,7 @@ public sealed class CodebaseGraphServiceTests
 
         // The view's own stop is stopped as the move waits for another program to let go of the file.
         var files = new StoppedWhileHeld(graph.Harness.FileSystem, nameof(IFileSystem.ReplaceFileAsync), made);
-        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, made.Token))!;
+        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, null, made.Token))!;
 
         Assert.Null(CodebaseGraphRead.Asking);
         Assert.Null(read.Extract("a.toy"));
@@ -2853,7 +2853,7 @@ public sealed class CodebaseGraphServiceTests
         var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.SyncAsync());
 
         Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
-        Assert.StartsWith($"git could not list '{graph.Tree}' for the codebase graph: Could not resolve 'HEAD': ", refused.Message, StringComparison.Ordinal);
+        Assert.StartsWith($"git could not list '{graph.Tree}' for the codebase graph: Could not read the working tree's status: ", refused.Message, StringComparison.Ordinal);
         Assert.False(File.Exists(graph.Run.GraphManifestFile));
     }
 
@@ -2891,7 +2891,8 @@ public sealed class CodebaseGraphServiceTests
         var listing = 0;
         var most = 0;
 
-        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        // A whole listing begins with its working files, and ends with its index.
+        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             lock (gate)
             {
@@ -2899,18 +2900,18 @@ public sealed class CodebaseGraphServiceTests
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(150), call.ArgAt<CancellationToken>(1));
-            return await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
+            return await real.ListWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
         });
-        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
-            var working = await real.ListWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
+            var indexed = await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
 
             lock (gate)
             {
                 listing--;
             }
 
-            return working;
+            return indexed;
         });
 
         graph.WithGit(git);
@@ -3065,7 +3066,7 @@ public sealed class CodebaseGraphServiceTests
                 (await graph.Service.CheckAsync(graph.Request(), [], token)).Read.Dispose();
             }
 
-            (await graph.Service.ReadOnlyAsync(graph.Run, null, token))!.Dispose();
+            (await graph.Service.ReadOnlyAsync(graph.Run, null, null, token))!.Dispose();
         });
 
         Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
@@ -3181,7 +3182,7 @@ public sealed class CodebaseGraphServiceTests
                 && graph.Manifest().Digest != before && Interlocked.Exchange(ref armed, 0) == 1)
             {
                 Volatile.Write(ref extracts, 0);
-                using var read = reader.ReadOnlyAsync(graph.Run, "w", TestContext.Current.CancellationToken).GetAwaiter().GetResult()!;
+                using var read = reader.ReadOnlyAsync(graph.Run, "w", null, TestContext.Current.CancellationToken).GetAwaiter().GetResult()!;
                 met = (graph.View("w").Base, read.View, new CodebaseGraphQueries(read).Resolve("B") is GraphResolve.Found);
             }
         };
@@ -3249,7 +3250,7 @@ public sealed class CodebaseGraphServiceTests
 
         graph.WithFiles(files);
         graph.Write("a.toy", "class A\nclass Moved\n");
-        var answer = Task.Run(() => reader.ReadOnlyAsync(graph.Run, "w", TestContext.Current.CancellationToken), TestContext.Current.CancellationToken);
+        var answer = Task.Run(() => reader.ReadOnlyAsync(graph.Run, "w", null, TestContext.Current.CancellationToken), TestContext.Current.CancellationToken);
         Assert.True(begun.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
         await graph.SyncAsync();
         using var answered = (await answer)!;
@@ -3352,6 +3353,7 @@ public sealed class CodebaseGraphServiceTests
         var asked = new List<string[]>();
         var resolver = Substitute.For<ICodeGraphResolver>();
         resolver.Language.Returns("toy");
+        resolver.Languages.Returns(["toy"]);
         resolver.Reads.Returns([]);
         resolver.UnitsOfAsync(Arg.Any<CodeGraphTree>(), Arg.Any<Func<string, FileExtract?>>(), Arg.Any<IReadOnlySet<string>>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
@@ -3993,7 +3995,7 @@ public sealed class CodebaseGraphServiceTests
         var mostOfOne = 0;
         var most = 0;
 
-        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             var tree = call.ArgAt<string>(0);
 
@@ -4005,20 +4007,20 @@ public sealed class CodebaseGraphServiceTests
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(200), call.ArgAt<CancellationToken>(1));
-            return await real.ListIndexAsync(tree, call.ArgAt<CancellationToken>(1));
+            return await real.ListWorkingFilesAsync(tree, call.ArgAt<CancellationToken>(1));
         });
 
-        // A whole listing ends with its working files.
-        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        // A whole listing begins with its working files, and ends with its index.
+        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
-            var working = await real.ListWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
+            var indexed = await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
 
             lock (gate)
             {
                 listing[call.ArgAt<string>(0)]--;
             }
 
-            return working;
+            return indexed;
         });
 
         graph.WithGit(git);
@@ -4491,7 +4493,7 @@ public sealed class CodebaseGraphServiceTests
         };
 
         _ = await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
-        using var read = (await first.ReadOnlyAsync(graph.Run, null, TestContext.Current.CancellationToken))!;
+        using var read = (await first.ReadOnlyAsync(graph.Run, null, null, TestContext.Current.CancellationToken))!;
 
         Assert.Equal(0, armed);
         Assert.Equal(graph.Manifest().Digest, read.Symbols.Graph);
@@ -7396,6 +7398,13 @@ public sealed class CodebaseGraphServiceTests
         git.ResolveCommitAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => real.ResolveCommitAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
         git.ListNamesChangedBetweenAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => real.ListNamesChangedBetweenAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<string>(2), call.ArgAt<CancellationToken>(3)));
         git.HashWorkingFilesAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(call => real.HashWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<IReadOnlyList<string>>(1), call.ArgAt<CancellationToken>(2)));
+
+        // The two told by one git, asked of what stands for each here: a test that answers one otherwise answers both.
+        git.ListWorkingFilesAtHeadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            var head = await git.ResolveCommitAsync(call.ArgAt<string>(0), "HEAD", call.ArgAt<CancellationToken>(1));
+            return (await git.ListWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1)), head);
+        });
         return git;
     }
 
@@ -7410,10 +7419,10 @@ public sealed class CodebaseGraphServiceTests
         var harness = new HarnessFactory();
         var resolvers = CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System);
 
-        var refused = Assert.Throws<ArgumentException>(() => new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, new CodeGraphExtractors([new ListedExtractor(), new MarkdownExtractor()]), harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers));
+        var refused = Assert.Throws<ArgumentException>(() => new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, new CodeGraphExtractors([new ListedExtractor(), new MarkdownExtractor()]), harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers, harness.GraphToolchains(harness.FileSystem)));
 
         Assert.StartsWith($"the resolver of the language '{CodeGraphResolvers.LanguagesOfThisBuild[0]}' binds files no implementation of the graph reads", refused.Message, StringComparison.Ordinal);
-        Assert.NotNull(new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers));
+        Assert.NotNull(new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers, harness.GraphToolchains(harness.FileSystem)));
     }
 
     /// <summary>

@@ -276,10 +276,17 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     public const string SideTasksDirectoryName = ".side-tasks";
 
     /// <summary>
+    /// The directory at the root of the main checkout where every file an agent downloads is kept, a directory for each run
+    /// and each side-task (<see cref="RunDownloads"/>). It outlives the worktree of the agent that asked, and the
+    /// run: deleting a run leaves its downloads, which a person may want.
+    /// </summary>
+    public const string DownloadsDirectoryName = ".downloads";
+
+    /// <summary>
     /// The directories at the root of a tree whose contents git ignores while a <see cref="GitKeepFileName"/> keeps
     /// each in git, relative to the root with forward separators: where worktrees are made, where orchestrators keep
-    /// what they hold, where its side-tasks keep their records, and where the tree's own copies are kept - its mutation
-    /// workers, and the copies its legs work in. A clone then arrives with each in place, and nothing made in them is
+    /// what they hold, where its side-tasks keep their records, where what agents download is kept, and where the tree's own
+    /// copies are kept - its mutation workers, and the copies its legs work in. A clone then arrives with each in place, and nothing made in them is
     /// ever committed.
     /// </summary>
     /// <param name="worktreesRoot">The configured worktrees root.</param>
@@ -292,11 +299,11 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>
     /// The root slots (<see cref="RootSlots"/>) the layout names itself - every one but the worktrees root, which the
-    /// configuration places: what orchestrators and side-tasks keep, and the tree's own copies. The one list each reader
+    /// configuration places: what orchestrators and side-tasks keep, what agents download, and the tree's own copies. The one list each reader
     /// of them is made from, so a slot the layout gains joins every one of them - the never-transfer floor among them -
     /// the day it is added.
     /// </summary>
-    public static IReadOnlyList<string> NamedRootSlots { get; } = [OrchestratorsDirectoryName, MutationsDirectoryName, LegsDirectoryName, SideTasksDirectoryName];
+    public static IReadOnlyList<string> NamedRootSlots { get; } = [OrchestratorsDirectoryName, MutationsDirectoryName, LegsDirectoryName, SideTasksDirectoryName, DownloadsDirectoryName];
 
     /// <summary>
     /// The directories at the root of a tree an earlier version of this tool kept copies in, under a name the layout no

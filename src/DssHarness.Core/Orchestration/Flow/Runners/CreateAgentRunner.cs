@@ -5,6 +5,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -25,7 +26,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="agents">Makes, seeds, readies and deletes agents.</param>
 /// <param name="fileSystem">Finds the made agent's worktree, where the step takes the run's issues.</param>
 /// <param name="issues">Files the issues a step that takes them is handed; null where none is filed.</param>
-public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, IFileSystem? fileSystem = null, FlowIssues? issues = null) : IFlowStepTypeRunner
+/// <param name="treeRooms">Gives back the room the run claimed for an agent's worktree, once it is made (<see cref="AgentTreeRooms"/>); null where none is claimed.</param>
+public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, IFileSystem? fileSystem = null, FlowIssues? issues = null, AgentTreeRooms? treeRooms = null) : IFlowStepTypeRunner
 {
     /// <inheritdoc/>
     public string Type => "create-agent";
@@ -151,6 +153,23 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
     {
         ArgumentNullException.ThrowIfNull(run);
 
+        try
+        {
+            return await MakeNowAsync(run, readsOnly, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Made or not, the room read from here on shows what of it the disk holds.
+            if (run.Place is { } place)
+            {
+                treeRooms?.GiveBack(place.Run, run.Instance);
+            }
+        }
+    }
+
+    /// <summary>As <see cref="MakeAsync"/>, the room claimed for the agent's worktree still held.</summary>
+    private async Task<FlowStepResult> MakeNowAsync(FlowStepRun run, bool readsOnly, CancellationToken cancellationToken)
+    {
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
 
         if (run.Made is not { } made)

@@ -26,7 +26,7 @@ public sealed class CompositionRootTests
 {
     /// <summary>
     /// The root hands the operation's output to the process table it builds: what a stop of the program the table is read
-    /// through could not reach or end is said under the tool, naming the reading, once (<see cref="UnreachedSaying"/>).
+    /// through could not reach or end is said under the tool, naming the reading, once each (<see cref="UnreachedSaying"/>).
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -40,12 +40,16 @@ public sealed class CompositionRootTests
             stopped,
             async (stop, token) =>
             {
-                await using var provider = Root(harness, UnreachingRunner.For(stop), HostDoubles.Platform(PlatformId.Windows));
+                await using var provider = Root(harness, UnreachingRunner.For(stop), HostDoubles.Platform(PlatformId.MacOs));
 
                 await provider.GetRequiredService<IProcessTable>().ReadAsync(token);
             });
 
-        Assert.Equal([UnreachedSaid.Warned(ToolPackage.Command, "PowerShell reading the process table")], said);
+        string[] names = stopped
+            ? ["'ps -A -ww -o pid=,comm=' reading the process table"]
+            : ["'ps -A -ww -o pid=,comm=' reading the process table", "'ps -A -ww -o pid=,ppid=,lstart=,args=' reading the process table"];
+
+        Assert.Equal([.. names.Select(name => UnreachedSaid.Warned(ToolPackage.Command, name))], said);
     }
 
     /// <summary>

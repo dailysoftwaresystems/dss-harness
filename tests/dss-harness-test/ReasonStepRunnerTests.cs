@@ -224,6 +224,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             git ?? kit.Harness.GitClient,
             kit.Harness.Local(fileSystem ?? kit.Harness.FileSystem),
             FlowSlicesTests.Look(kit.Harness, TimeProvider.System),
+            FlowNoteSenderTests.SenderOf(kit.Harness),
             updates,
             graphService,
             graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs),
@@ -563,6 +564,17 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.Equal(tree, asked.Workspace.WorkingDirectory);
         Assert.Equal(kit.Main, asked.Workspace.MainCheckout);
         Assert.Equal(kit.Layout.WorkDirectory("a9"), asked.Workspace.WorkDirectory);
+
+        // What it downloads is kept by when the run's own record says it began, and is a root it reads.
+        var downloads = DssHarness.Core.Repository.RunDownloads.OfRun(kit.Main, kit.Layout.Name, kit.Harness.OrchestrationStore.ReadOrchestrator(kit.Layout)!.CreatedAt);
+        Assert.Equal(downloads, asked.Workspace.Downloads);
+        Assert.Contains(downloads.Directory, asked.Ground!.ReadRoots);
+
+        // Another's folder by that name is no root of its agents.
+        Directory.CreateDirectory(downloads.Directory);
+        File.WriteAllText(Path.Combine(downloads.Directory, ".run"), "side-task 'x', begun then\n");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token)).Passed);
+        Assert.DoesNotContain(downloads.Directory, agents.Asked[^1].Ground!.ReadRoots);
         Assert.Null(asked.Ground!.ReporterRoot);
         Assert.Contains(kit.Main, asked.Ground!.ReadRoots);
         Assert.Equal([tree, kit.Layout.WorkDirectory("a9")], asked.Ground!.WritableRoots);
@@ -1072,6 +1084,45 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         _ = await Runner(kit, agents).RunAsync(run with { Instance = "plan" }, Token);
 
         Assert.Equal([true, false], agents.Asked.Select(asked => asked.Slices is not null));
+    }
+
+    /// <summary>
+    /// A step that writes its work item's code is given the tool that sends notes, and the notes its work was given before
+    /// where its attempt begins anew; one that only reads is given no such tool.
+    /// </summary>
+    [Fact]
+    public async Task AStepThatWritesItsItem_IsGivenTheNoteTool_AndWhatItsWorkWasToldBefore()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var run = Run(kit, agent: "reader") with { Instance = $"{ItemSteps.One}.implement" };
+        var runner = Runner(kit, agents);
+
+        _ = await runner.RunAsync(run with { WritesItsItem = true, NotesBefore = "told before" }, Token);
+        _ = await runner.RunAsync(run, Token);
+
+        Assert.Equal([(true, "told before"), (false, null)], agents.Asked.Select(asked => (asked.Notes is not null, asked.NotesBefore)));
+    }
+
+    /// <summary>What the engine posted to a cut-off attempt's agent counts as read where its stream says it was taken, and not where an answer begun before it ended after it was written.</summary>
+    [Fact]
+    public async Task ACutOffAttempt_SaysWhichMessagesItsAgentRead()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        Priced(kit);
+        await kit.CreateReadingAgentAsync("reader");
+        var stream = StoredStream.Open(kit.Harness.FileSystem, kit.Layout.AgentStepDirectory("reader", "think"), new Masking());
+
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new MessageSent("the first", AgentMessageKind.Note) { Id = "n1" });
+        await stream.EmitAsync(new MessageTaken("n1"));
+        await stream.EmitAsync(new MessageSent("the second", AgentMessageKind.Note) { Id = "n2" });
+        await stream.EmitAsync(new AssistantMessage("Begun before the second was written.", []));
+        stream.Dispose();
+
+        Assert.Equal(["n1"], (await ((IFlowHandoffRunner)Runner(kit, agents)).AttemptOf(Run(kit, agent: "reader"), Token))!.MessagesRead);
     }
 
     /// <summary>
@@ -6553,7 +6604,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     private static DssHarness.Core.Codebase.CodebaseGraphService GraphOver(OrchestrationKit kit, DssHarness.Core.FileSystem.IFileSystem files)
     {
         var store = new OrchestrationStore(files, kit.Harness.Output);
-        return new(kit.Harness.GitClient, files, store, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, kit.Harness.Platform, kit.Harness.RunningTool, kit.Harness.Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(kit.Harness.ProcessRunner, files, store, TestHost.System));
+        return new(kit.Harness.GitClient, files, store, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, kit.Harness.Platform, kit.Harness.RunningTool, kit.Harness.Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(kit.Harness.ProcessRunner, files, store, TestHost.System), kit.Harness.GraphToolchains(files));
     }
 
     /// <summary>The kit's tree holding <c>src/Planner.cs</c> and what a test adds, committed, and run o1's graph synced on it.</summary>
@@ -7305,7 +7356,10 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var result = await Runner(kit, agents).RunAsync(Graphing(kit, Graphed()), Token);
 
         Assert.True(result.Passed, result.Error);
-        Assert.Null(agents.Asked.Single().Legs);
+
+        var legs = agents.Asked.Single().Legs!;
+        Assert.Equal((null, null, null, null), (legs.Measure, legs.ListTests, legs.Build, legs.RunRunner));
+        Assert.NotNull(legs.Programs);
     }
 
     /// <summary>
@@ -8483,7 +8537,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     /// </summary>
     private static async Task<DssHarness.Core.Codebase.CodebaseGraphQueries> CodebaseGraphQueriesOf(DssHarness.Core.Codebase.ICodebaseGraphService graph, OrchestratorLayout layout, string? view = null)
     {
-        using var read = await graph.ReadOnlyAsync(layout, view, Token) ?? throw new Xunit.Sdk.XunitException("the run's graph did not read");
+        using var read = await graph.ReadOnlyAsync(layout, view, null, Token) ?? throw new Xunit.Sdk.XunitException("the run's graph did not read");
         return new(read);
     }
 

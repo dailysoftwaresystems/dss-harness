@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -125,6 +126,9 @@ public sealed record FlowRunReportSource(
     IReadOnlyList<(string Agent, string Why)>? LedgersUnread = null,
     IReadOnlyList<(string Instance, string Why)>? ProofsBehind = null)
 {
+    /// <summary>The run's notes to its work items' agents, each with what became of it (<see cref="FlowNoteFate.Of"/>); null where none was read.</summary>
+    public IReadOnlyList<FlowNoteFate>? Notes { get; init; }
+
     /// <summary>What the run's engine is doing, none where the source names none.</summary>
     public FlowEngineState EngineOrNone => Engine ?? FlowEngineState.NoEngine;
 }
@@ -243,6 +247,7 @@ public static partial class FlowRunReport
                 ["said"] = signal.Said,
             })]),
             ["updates"] = source.Updates is null ? [] : new JsonArray([.. source.Updates.Updates.Select(update => FlowReports.UpdateOf(update, ids))]),
+            ["agentNotes"] = AgentNotesOf(source.Notes, ids),
             ["leftForAPerson"] = new JsonArray([.. LeftForAPerson(source).Select(line => JsonValue.Create(line))]),
         };
     }
@@ -467,6 +472,11 @@ public static partial class FlowRunReport
             yield return new("signals", [.. signals.Select(signal => $"{signal!["id"]!.GetValue<string>()}: {signal["said"]!.GetValue<string>()}")]);
         }
 
+        if (report["agentNotes"] is JsonArray { Count: > 0 } noted)
+        {
+            yield return new("notes to agents", [.. LinesOfNotes(noted)]);
+        }
+
         if (!updatesAndLeft)
         {
             yield break;
@@ -646,11 +656,11 @@ public static partial class FlowRunReport
             JsonValue value when value.TryGetValue<string>(out var text) => text,
             JsonValue value when value.TryGetValue<long>(out var whole) => whole.ToString(CultureInfo.InvariantCulture),
             JsonValue value when value.TryGetValue<double>(out var number) => number.ToString("0.0###", CultureInfo.InvariantCulture),
-            JsonValue value => value.ToJsonString(ReportJson.Options),
+            JsonValue value => value.ToText(ReportJson.Options),
             JsonArray array => string.Join("; ", array.Select(Said)),
             JsonObject budget when budget.ContainsKey("usd") && budget.ContainsKey("tokens") && budget.ContainsKey("minutes") => BudgetSaid(budget),
             JsonObject members => string.Join("; ", members.Where(member => member.Value is not (null or JsonArray { Count: 0 })).Select(member => $"{member.Key} {SaidAs(member.Key, member.Value)}")),
-            _ => node.ToJsonString(ReportJson.Options),
+            _ => node.ToText(ReportJson.Options),
         };
 
     /// <summary>A sum of dollars said as <see cref="FlowDollars.Said"/> says one: at least the sum, and why the rest is not known, where a part's could not be counted.</summary>
@@ -979,7 +989,7 @@ public static partial class FlowRunReport
             ["error"] = step.Error,
             ["handler"] = step.HandledBy,
             ["skipped"] = step.SkippedBecause ?? step.NotRunBecause ?? (step.Failure == "passedOver" ? "passed over" : null),
-            ["graph"] = step.Graph?.DeepClone(),
+            ["graph"] = step.Graph?.Copy(),
             ["pausedOn"] = step.Question is { } waiting && questions is not null && questions.Of(waiting) is { State: "open" } ? waiting : null,
         };
     }
@@ -1385,8 +1395,8 @@ public static partial class FlowRunReport
                 ["exit"] = failed.attempt.Exit,
                 ["cause"] = failed.attempt.Cause,
                 ["error"] = failed.attempt.Error ?? failed.step.Error,
-                ["exception"] = failed.attempt.Exception is { } thrown ? System.Text.Json.JsonSerializer.SerializeToNode(thrown, FileSystem.JsonStateFile.Options) : null,
-                ["firstError"] = failed.attempt.FirstError?.DeepClone(),
+                ["exception"] = failed.attempt.Exception is { } thrown ? JsonDepth.ToNode(thrown, FileSystem.JsonStateFile.Options) : null,
+                ["firstError"] = failed.attempt.FirstError?.Copy(),
                 ["handledBy"] = failed.step.HandledBy,
                 ["question"] = failed.attempt.Question,
             });
@@ -1459,7 +1469,7 @@ public static partial class FlowRunReport
             {
                 ["id"] = $"loopsLeft:{ids.Spelt(step.Instance)}",
                 ["step"] = ids.Spelt(step.Instance),
-                ["left"] = FlowValue.Of(step.Leftover!.DeepClone()).AsTemplateText(),
+                ["left"] = FlowValue.Of(step.Leftover!.Copy()).AsTemplateText(),
             })]);
         }
 

@@ -2502,10 +2502,10 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<RecordedExecutable?> RecordedExecutableAsync(string directory, IReadOnlyCollection<string> nested, CancellationToken cancellationToken = default)
         => Call(() => inner.RecordedExecutableAsync(directory, nested, Token(cancellationToken)));
 
-    public Task IndexExactlyAsync(string directory, IReadOnlyCollection<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default)
+    public Task IndexExactlyAsync(string directory, IReadOnlyCollection<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null)
     {
         BeforeEveryCall?.Invoke();
-        return inner.IndexExactlyAsync(directory, paths, executable, Token(cancellationToken));
+        return inner.IndexExactlyAsync(directory, paths, executable, Token(cancellationToken), submodules);
     }
 
     public async Task CheckOutAtAsync(string directory, string commit, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
@@ -2611,8 +2611,8 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<bool?> IsShallowAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.IsShallowAsync(directory, Token(cancellationToken)));
 
-    public Task<GitHistoryWanted> DescribeHistoryAsync(string directory, bool whole, CancellationToken cancellationToken = default)
-        => Call(() => inner.DescribeHistoryAsync(directory, whole, Token(cancellationToken)));
+    public Task<GitHistoryWanted> DescribeHistoryAsync(string directory, bool whole, CancellationToken cancellationToken = default, bool ofASubmodule = false)
+        => Call(() => inner.DescribeHistoryAsync(directory, whole, Token(cancellationToken), ofASubmodule));
 
     /// <summary>What each pack made left out, in the order they were made.</summary>
     public List<string?> Packed { get; } = [];
@@ -2640,16 +2640,16 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
             ? Task.FromException<GitHistoryHeld>(failure)
             : inner.ReadHistoryAsync(directory, wanted, Token(cancellationToken)));
 
-    public Task ReceiveHistoryAsync(string directory, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default)
+    public Task ReceiveHistoryAsync(string directory, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default, string? within = null)
     {
         BeforeEveryCall?.Invoke();
         return CopyFailure?.Invoke(nameof(ReceiveHistoryAsync)) is { } failure
             ? Task.FromException(failure)
-            : inner.ReceiveHistoryAsync(directory, pack, offset, piece, Token(cancellationToken));
+            : inner.ReceiveHistoryAsync(directory, pack, offset, piece, Token(cancellationToken), within);
     }
 
-    public Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default)
-        => Call(() => inner.TakeHistoryAsync(directory, taken, Token(cancellationToken)));
+    public Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default, string? within = null)
+        => Call(() => inner.TakeHistoryAsync(directory, taken, Token(cancellationToken), within));
 
     public Task<string?> ReadFileAtCommitAsync(
         string directory,
@@ -2670,6 +2670,12 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         string commit,
         CancellationToken cancellationToken = default)
         => Call(() => inner.ListFilesAtCommitAsync(directory, commit, Token(cancellationToken)));
+
+    public Task<GitCheckOutSize> SizeOfCheckOutAsync(
+        string directory,
+        string commit,
+        CancellationToken cancellationToken = default)
+        => Call(() => inner.SizeOfCheckOutAsync(directory, commit, Token(cancellationToken)));
 
     public Task<IReadOnlyList<GitTreeFile>> ListFilesUnderAtCommitAsync(
         string directory,

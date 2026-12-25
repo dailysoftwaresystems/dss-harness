@@ -38,6 +38,7 @@ internal static class TestChild
             "close-input-then-sleep" => CloseInputThenSleep(arguments),
             "sleep" => Sleep(arguments),
             "print-ids" => PrintIds(standardOutput),
+            "signalled-by-another" => SignalledByAnother(standardOutput),
             "print-timestamp" => PrintTimestamp(standardOutput),
             "spawn-orphan" => SpawnOrphan(standardOutput, arguments),
             "spawn-orphan-and-sleep" => SpawnOrphanAndSleep(standardOutput, arguments),
@@ -81,6 +82,7 @@ internal static class TestChild
             "print-file" => PrintFile(standardOutput, arguments),
             "print-bytes" => PrintBytes(arguments),
             "git-filter" => GitFilter(arguments),
+            ToolServerTests.Child => ToolServerTests.Serve(standardError, arguments),
             "spawn-grandchild" => SpawnGrandchild(arguments),
             "last-resort" => LastResort(standardOutput, arguments),
             "any-started" => AnyStarted(standardOutput),
@@ -322,6 +324,32 @@ internal static class TestChild
     private static int Sleep(string[] arguments)
     {
         Thread.Sleep(int.Parse(arguments[0], CultureInfo.InvariantCulture));
+        return 0;
+    }
+
+    /// <summary>
+    /// Has another process - the system's own <c>kill</c> - send this one, on macOS, the signal the runtime stops its threads
+    /// with, and says that it goes on: five times over, a collection after each.
+    /// </summary>
+    private static int SignalledByAnother(TextWriter output)
+    {
+        for (var sent = 1; sent <= 5; sent++)
+        {
+            using var other = System.Diagnostics.Process.Start(
+                "/bin/kill", ["-USR1", Environment.ProcessId.ToString(CultureInfo.InvariantCulture)]);
+
+            other.WaitForExit();
+
+            if (other.ExitCode != 0)
+            {
+                return 97;
+            }
+
+            GC.Collect();
+            output.Write($"went on after {sent.ToString(CultureInfo.InvariantCulture)}\n");
+            output.Flush();
+        }
+
         return 0;
     }
 

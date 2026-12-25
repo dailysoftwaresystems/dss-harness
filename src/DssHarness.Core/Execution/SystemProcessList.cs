@@ -75,6 +75,17 @@ internal static class SystemProcessList
     internal static IReadOnlyList<ListedProcess>? Every(ListReading read)
         => Read<IReadOnlyList<ListedProcess>?>(read, list => [.. Entries(list)]);
 
+    /// <summary>
+    /// Every process the list holds with its image's file name - none for the idle process alone, whose id is 0;
+    /// <see langword="null"/> where the list could not be read.
+    /// </summary>
+    public static IReadOnlyList<(ListedProcess Process, string Name)>? Named() => Named(TheSystems);
+
+    /// <summary>Every process the list holds with its name, the list read through <paramref name="read"/>.</summary>
+    /// <param name="read">Reads the list into a room.</param>
+    internal static IReadOnlyList<(ListedProcess Process, string Name)>? Named(ListReading read)
+        => Read<IReadOnlyList<(ListedProcess Process, string Name)>?>(read, list => [.. Places(list).Select(entry => (At(entry), NameAt(entry)))]);
+
     /// <summary>Windows' own reading of the list.</summary>
     private static int TheSystems(IntPtr list, int length, out int needed)
         => NtQuerySystemInformation(ProcessInformation, list, length, out needed);
@@ -139,17 +150,36 @@ internal static class SystemProcessList
     /// <summary>Where an entry keeps the id of the process that created its own: the field after its id.</summary>
     internal static int ParentIdOffset => IdOffset + IntPtr.Size;
 
-    /// <summary>Every entry of the list, walked entry by entry, each read as the walk reaches it.</summary>
-    private static IEnumerable<ListedProcess> Entries(IntPtr list)
+    /// <summary>
+    /// Where an entry keeps its image's name, whatever the pointer size: the name's length in bytes, and one pointer on
+    /// where its text stands in the list.
+    /// </summary>
+    internal const int NameOffset = 0x38;
+
+    /// <summary>Every entry of the list, each read as the walk reaches it.</summary>
+    private static IEnumerable<ListedProcess> Entries(IntPtr list) => Places(list).Select(At);
+
+    /// <summary>The process the entry at <paramref name="entry"/> holds.</summary>
+    private static ListedProcess At(IntPtr entry)
+        => new(
+            (int)Marshal.ReadIntPtr(entry, IdOffset),
+            (int)Marshal.ReadIntPtr(entry, ParentIdOffset),
+            Marshal.ReadInt64(entry, CreateTimeOffset));
+
+    /// <summary>The name the entry at <paramref name="entry"/> holds, empty where it holds none.</summary>
+    private static string NameAt(IntPtr entry)
+        => Marshal.ReadIntPtr(entry, NameOffset + IntPtr.Size) is var text && text != IntPtr.Zero
+            ? Marshal.PtrToStringUni(text, (ushort)Marshal.ReadInt16(entry, NameOffset) / sizeof(char))
+            : string.Empty;
+
+    /// <summary>Where each entry of the list stands, walked entry by entry.</summary>
+    private static IEnumerable<IntPtr> Places(IntPtr list)
     {
         var entry = list;
 
         while (true)
         {
-            yield return new ListedProcess(
-                (int)Marshal.ReadIntPtr(entry, IdOffset),
-                (int)Marshal.ReadIntPtr(entry, ParentIdOffset),
-                Marshal.ReadInt64(entry, CreateTimeOffset));
+            yield return entry;
 
             var next = Marshal.ReadInt32(entry);
 

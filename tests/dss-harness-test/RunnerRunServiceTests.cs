@@ -2476,6 +2476,38 @@ public sealed partial class RunnerRunServiceTests
         Assert.DoesNotContain("starting", factory.StandardOutput.ToString(), StringComparison.Ordinal);
     }
 
+    /// <summary>A step that asked for its inputs to be held still has a submodule's files watched with the tree's, by its own index.</summary>
+    [Fact]
+    public async Task AStepWhoseInputsAreHeldStill_HasASubmodulesFilesWatched()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+
+        await WriteActionAsync(factory, temp, """
+            name: corpus
+            steps:
+              - name: build
+                requireInputsUnmoved: true
+                run:
+                  - [dotnet, --version]
+            """);
+
+        temp.WriteFile("inner/deep/fixture.txt", "fixture");
+        await factory.InitializeGitRepositoryAsync(temp.Combine("inner"), token);
+        await factory.CommitAllAsync(temp.Combine("inner"), "the fixture", token);
+        await factory.RunGitAsync(temp.Path, ["add", "inner"], token);
+
+        var config = Config();
+        config.Tools.Add(new ToolConfig { Name = "dotnet" });
+
+        var kind = new ScriptedWatchKind();
+
+        await Service(factory, new CountingSteps(), watch: kind).RunAsync(config, Request(temp, new RunnerConfig { Action = "corpus/corpus.yml" }), token);
+
+        Assert.Contains(temp.Combine("inner", "deep"), kind.Targets!.Select(target => target.Directory));
+    }
+
     /// <summary>A runner that starts nothing, counts the steps it was asked to run, and passes each.</summary>
     private sealed class CountingSteps : IProcessRunner
     {

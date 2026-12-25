@@ -29,6 +29,9 @@ internal static class RefusedEnd
     /// <summary>The privilege that passes over what an access list denies a reader, a look at a directory's entries among it: SeBackupPrivilege.</summary>
     public const string BackupPrivilege = "SeBackupPrivilege";
 
+    /// <summary>The privilege that passes over what an access list denies a writer, a file's deletion among it: SeRestorePrivilege.</summary>
+    public const string RestorePrivilege = "SeRestorePrivilege";
+
     /// <summary>PROCESS_TERMINATE: the right a process's end takes.</summary>
     private const uint Terminate = 0x0001;
 

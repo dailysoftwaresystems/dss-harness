@@ -58,13 +58,13 @@ public sealed class TreeFloorTests
     [InlineData("../elsewhere")]
     public void TheTreesOwnFloor_IsGitsDirectory_AndEveryRootSlot(string worktreesRoot)
     {
-        Assert.Equal([".git", ".orchestrators", ".m", ".legs", ".side-tasks", ".mutations", worktreesRoot], TreeFloor.Of(worktreesRoot));
+        Assert.Equal([".git", ".orchestrators", ".m", ".legs", ".side-tasks", ".downloads", ".mutations", worktreesRoot], TreeFloor.Of(worktreesRoot));
 
         // The same whole, read from the layout's lists of its root slots and its former ones.
         Assert.Equal(
             [.. new[] { ".git" }.Concat(HarnessLayout.RootSlots(worktreesRoot)).Concat(HarnessLayout.FormerRootSlots).Order(StringComparer.Ordinal)],
             TreeFloor.Of(worktreesRoot).Order(StringComparer.Ordinal));
-        Assert.Equal([".orchestrators", ".m", ".legs", ".side-tasks"], HarnessLayout.NamedRootSlots);
+        Assert.Equal([".orchestrators", ".m", ".legs", ".side-tasks", ".downloads"], HarnessLayout.NamedRootSlots);
         Assert.Equal([".mutations"], HarnessLayout.FormerRootSlots);
         Assert.True(TreeFloor.Covers(TreeFloor.OfAgentMoves("wt"), ".side-tasks/2026-10-31-120000-fix-it/transcript.md"));
     }

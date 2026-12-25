@@ -163,6 +163,45 @@ internal static class SpeltRun
     /// <param name="layout">The run.</param>
     public static FlowFile? StateOf(OrchestratorLayout layout) => Readable(() => StoreOfTheDisk.ReadFlow(layout));
 
+    /// <summary>
+    /// A reader that follows one run: each read answers the run's state as <see cref="StateOf"/> answers it, its step log read
+    /// on from where the read before ended (<see cref="FlowStepsLog.ReadOn"/>), so a run read after each of its writes has each
+    /// line of its log read once, never the whole log at each write. A log made anew since is read from its start.
+    /// </summary>
+    /// <param name="layout">The run.</param>
+    public sealed class Follower(OrchestratorLayout layout)
+    {
+        private FlowStepsHeld? _held;
+        private DssHarness.Core.FileSystem.LogPlace _place;
+
+        /// <summary>The run's state now; null where it keeps none that reads.</summary>
+        public FlowFile? Now() => Readable(() =>
+        {
+            if (StoreOfTheDisk.ReadFlowState(layout) is not { Log: { } log } state || state is FlowFile)
+            {
+                // No state, or one an earlier release wrote, which is its steps too.
+                return StoreOfTheDisk.ReadFlow(layout);
+            }
+
+            if (log.Through < _place.Bytes)
+            {
+                (_held, _place) = (null, default);
+            }
+
+            try
+            {
+                (_held, _place) = FlowStepsLog.ReadOn(Disk, layout.StepsFile, _held, _place, log.Through, each: null);
+            }
+            catch (HarnessException) when (_held is not null)
+            {
+                // No line ends where the last reading did: the log was made anew, and is as long or longer.
+                (_held, _place) = FlowStepsLog.ReadOn(Disk, layout.StepsFile, held: null, from: default, log.Through, each: null);
+            }
+
+            return StoreOfTheDisk.FlowAs(layout, state, _held!, own: false).File;
+        });
+    }
+
     /// <summary>The instances of the run <paramref name="layout"/> keeps, as its state and its plan updates link them; a tree of spellings where it keeps no state that reads.</summary>
     /// <param name="layout">The run.</param>
     public static FlowInstanceTree IdsOf(OrchestratorLayout layout) => FlowInstanceTree.Of(StateOf(layout), Readable(() => StoreOfTheDisk.ReadFlowUpdates(layout)));

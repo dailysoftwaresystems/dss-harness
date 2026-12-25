@@ -320,7 +320,7 @@ public sealed class CommandSession : IAsyncDisposable
             if (JsonDepth.ParseNode(document) is JsonObject root && root.ContainsKey("exitCode"))
             {
                 root["exitCode"] = HarnessExit.InternalError;
-                return root.ToJsonString(ReportJson.Options);
+                return root.ToText(ReportJson.Options);
             }
         }
         catch (JsonException)
@@ -716,7 +716,7 @@ public sealed class CommandSession : IAsyncDisposable
             root[MetAtItsEnd] = new JsonArray([.. _defects.Select(defect => (JsonNode?)_output.Shown(ReportText.Sentence($"{defect.Where}: {defect.Words}")))]);
         }
 
-        return root.ToJsonString(ReportJson.Options);
+        return root.ToText(ReportJson.Options);
     }
 
     /// <summary>

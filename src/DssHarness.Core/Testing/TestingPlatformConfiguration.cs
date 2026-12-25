@@ -220,7 +220,7 @@ internal static class TestingPlatformConfiguration
         ArgumentNullException.ThrowIfNull(held);
 
         using var stream = new MemoryStream(held);
-        using var document = JsonDepth.ParseDocument(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+        var document = JsonDepth.ParseDocument(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
 
         if (document.RootElement.ValueKind != JsonValueKind.Object)
         {
@@ -240,11 +240,11 @@ internal static class TestingPlatformConfiguration
     /// Whether a value turns its option on, as the platform reads one of <see cref="OptionsSection"/>: anything but
     /// <c>false</c>, as a boolean or as text, or an array of none.
     /// </summary>
-    private static bool IsOn(JsonElement value)
+    private static bool IsOn(JsonPart value)
         => value.ValueKind == JsonValueKind.Array ? value.GetArrayLength() > 0 : !(ScalarOf(value) is { } scalar && bool.TryParse(scalar, out var on) && !on);
 
     /// <summary>What a value says as the platform reads a scalar; <see langword="null"/> for one that is none.</summary>
-    private static string? ScalarOf(JsonElement value)
+    private static string? ScalarOf(JsonPart value)
         => value.ValueKind switch
         {
             JsonValueKind.String => value.GetString(),

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
@@ -30,16 +31,16 @@ public static class ShardForms
         {
             if (answered is JsonObject given)
             {
-                var form = (JsonObject)given.DeepClone();
+                var form = (JsonObject)given.Copy();
 
                 if (form["env"] is JsonArray variables)
                 {
                     form["env"] = new JsonObject(variables.ToDictionary(
                         variable => variable?["name"]?.GetValue<string>() ?? throw new JsonException("a variable of its env has no name"),
-                        variable => variable?["value"]?.DeepClone()));
+                        variable => variable?["value"]?.Copy()));
                 }
 
-                return form.Deserialize<ShardForm>(JsonConfigOptions.Default)!;
+                return form.ReadAs<ShardForm>(JsonConfigOptions.Default)!;
             }
         }
         catch (Exception unread) when (unread is JsonException or ArgumentException or InvalidOperationException)
@@ -68,7 +69,7 @@ public static class ShardForms
         IReadOnlyList<ConfigStep> settings = leg.Test is not null
             ? [new("legs"), new(name), new("test")]
             : [new("projects"), new(null, config.Projects.IndexOf(VariantKey.ProjectFor(config, leg)!)), new("test")];
-        var value = JsonSerializer.SerializeToNode(form, JsonConfigOptions.Default)!;
+        var value = JsonDepth.ToNode(form, JsonConfigOptions.Default)!;
 
         // Each system's section is written under its key as the configuration spells it and its reader reads it -
         // PlatformNames' own spelling of the system, whatever case a leg's os is written in - the systems told apart by the

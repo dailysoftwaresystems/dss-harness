@@ -1,0 +1,478 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using DssHarness.Core.Agents.Isolation;
+using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
+using DssHarness.Core.Text;
+
+namespace DssHarness.Core.Agents.Runtime;
+
+/// <summary>
+/// <c>run_program</c> and <c>run_programs</c>: one program with its words, or a list of them in turn, never a shell
+/// (<see cref="AgentProgramRule"/>) - each run as a phase, contained, inside the isolation of the agents' work, with the
+/// environment of every child of an agent, its output streamed to a log of its own and given a page at a time or written
+/// to the file the call names.
+/// </summary>
+public sealed partial class AgentToolRuntime
+{
+    /// <summary>What was said once of a program's isolation, not said again for the next program (<see cref="IsolationSaidAsync"/>).</summary>
+    private readonly HashSet<string> _isolationSaid = new(StringComparer.Ordinal);
+
+    /// <summary><c>run_program</c>: the one program the call names.</summary>
+    /// <param name="callId">The call's id, which names its records.</param>
+    /// <param name="input">The call's input, held to the schema.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    private async Task<Answer> RunProgramAsync(string callId, JsonObject input, CancellationToken cancellationToken)
+    {
+        var call = AgentProgramCalls.Read(input);
+        await using var lines = _records.Lines(callId);
+        var ran = await OneProgramAsync(AgentProgramCalls.ToolName, call, AgentCallRecords.PhaseLogFile(_run.StepDirectory, callId), lines, head: null, cancellationToken).ConfigureAwait(false);
+
+        return ran.Denied is { } denied ? Answer.Refused(ran.Subject!, denied)
+            : !ran.Ran ? Answer.NotRun(ran.Said)
+            : lines.Count == 0 ? ran.Ok ? Answer.Done(ran.Said) : Answer.Failed(ran.Said)
+            : await EndedAsync(callId, lines, ran.Ok, cancellationToken, ran.Said).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <c>run_programs</c>: each program in turn, as <c>run_program</c> runs one, until one exits other than 0 or is not run -
+    /// the answer saying how each came out first, those left unrun among them, then what each that ran printed under its
+    /// number. A refusal is recorded as every denial is.
+    /// </summary>
+    /// <param name="callId">The call's id, which names its records.</param>
+    /// <param name="input">The call's input, held to the schema.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    private async Task<Answer> RunProgramsAsync(string callId, JsonObject input, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<AgentProgramCall> calls = [.. input[AgentProgramCalls.ListMember]!.AsArray().Select(one => AgentProgramCalls.Read(one!.AsObject()))];
+        var log = AgentCallRecords.PhaseLogFile(_run.StepDirectory, callId);
+        await using var lines = _records.Lines(callId);
+        var said = new List<string>();
+        var anyRan = false;
+        var stopped = false;
+
+        foreach (var (index, call) in calls.Index())
+        {
+            var number = $"{(index + 1).ToString(CultureInfo.InvariantCulture)}. {call.Program}";
+
+            if (stopped)
+            {
+                said.Add($"{number}: not run");
+                continue;
+            }
+
+            var ran = await OneProgramAsync(
+                AgentProgramCalls.ListToolName,
+                call,
+                Path.ChangeExtension(log, $".{(index + 1).ToString(CultureInfo.InvariantCulture)}{AgentCallRecords.PhaseLogExtension}"),
+                lines,
+                number,
+                cancellationToken).ConfigureAwait(false);
+
+            if (ran.Denied is { } denied)
+            {
+                Tally.Denied();
+                await _records.DeniedAsync(AgentProgramCalls.ListToolName, ran.Subject!, denied).ConfigureAwait(false);
+            }
+
+            anyRan |= ran.Ran;
+            stopped = !ran.Ok;
+            said.Add($"{number}: {(ran.Ran ? ran.Said : $"refused, {ran.Denied?.Reason ?? ran.Said}")}");
+        }
+
+        var each = string.Join('\n', said);
+
+        return !anyRan ? Answer.NotRun(each)
+            : lines.Count == 0 ? stopped ? Answer.Failed(each) : Answer.Done(each)
+            : await EndedAsync(callId, lines, !stopped, cancellationToken, $"{each}\n{AgentProgramCalls.WhatEachPrinted.TrimEnd(':')}").ConfigureAwait(false);
+    }
+
+    /// <summary>How one program of a call came out: whether it exited 0, whether it ran, what is said of it, and the refusal where it is one.</summary>
+    private sealed record ProgramRan(bool Ok, bool Ran, string Said, string? Subject = null, AgentPolicyAnswer.Denied? Denied = null)
+    {
+        /// <summary>One not run, for a cause of the call's or the machine's.</summary>
+        public static ProgramRan Not(string why) => new(false, false, why);
+
+        /// <summary>One refused by a rule, recorded as every denial is.</summary>
+        public static ProgramRan Refused(string subject, AgentPolicyAnswer.Denied denied) => new(false, false, denied.Reason, subject, denied);
+    }
+
+    /// <summary>
+    /// One program run: its words, its output's file and the program itself decided first; then the isolation of the agents'
+    /// work, which <c>required</c> refuses without; the machine's slot where the program is heavy; the main tree's lock for a
+    /// side-task, taken once the slot is held; and the program, whose output is written where the call says once it has ended.
+    /// </summary>
+    /// <param name="tool">The tool called, which what follows its writes is said by.</param>
+    /// <param name="call">The program.</param>
+    /// <param name="log">The log its output is streamed to.</param>
+    /// <param name="lines">The answer's lines, which take the output where the call names no file.</param>
+    /// <param name="head">What heads the output among the answer's lines, where the call runs several; null for one.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    private async Task<ProgramRan> OneProgramAsync(string tool, AgentProgramCall call, string log, ResultLines lines, string? head, CancellationToken cancellationToken)
+    {
+        var programs = _run.Legs!.Programs!;
+        var line = string.Join(' ', [call.Program, .. call.Arguments, .. call.Out is { } named ? [named] : Array.Empty<string>()]);
+
+        // The command line reaches the machine's process list and the program's log, and nothing secret does.
+        if (_run.Mask.Holds(line))
+        {
+            return ProgramRan.Refused(_run.Mask.Redact(line), new AgentPolicyAnswer.Denied(
+                MaskRule,
+                AgentPolicySource.Builtin,
+                "the call holds a secret of this run's, which a program's command line never carries"));
+        }
+
+        var (output, unwritten) = await OutputPlaceAsync(call.Out, cancellationToken).ConfigureAwait(false);
+
+        if (unwritten is not null)
+        {
+            return unwritten;
+        }
+
+        var directory = _run.Ground!.WorkingDirectory;
+        var windows = _host.Platform.Current == PlatformId.Windows;
+
+        // Decided before the program is judged, for what it writes is among the places an agent's work can write.
+        using var held = await programs.Isolate(cancellationToken).ConfigureAwait(false);
+        var environment = AgentChildEnvironment.Of(_host.Environment().Keys, _run.Withheld, _run.Child.KeepEnvironment);
+        var sees = ProcessRunner.Sees(environment);
+        string? Variable(string name) => sees.TryGetValue(name, out var value) ? value : null;
+
+        ProgramGround ground;
+        ProgramJudged judged;
+        AgentPolicyAnswer.Denied? outside = null;
+
+        try
+        {
+            ground = new ProgramGround(
+                _host.FileSystem,
+                windows,
+                Variable("PATH"),
+                directory,
+                programs.IsExecutable,
+                [.. programs.AgentPlaces
+                    .Append(_host.FileSystem.TemporaryDirectory)
+                    .Append(UserState.IsolationDirectory(_host.Platform.HomeDirectory, _host.Platform.Current, name => _host.Environment().GetValueOrDefault(name)))
+                    .Concat(held.Profile?.Writes.Where(place => place.Writable).Select(place => place.Path) ?? [])
+                    .Select(place => PathContainment.PlaceOf(_host.FileSystem, place))
+                    .Distinct(PathCase.Comparer)])
+            {
+                Tree = PathContainment.PlaceOf(_host.FileSystem, programs.Tree),
+                Downloads = PathContainment.PlaceOf(_host.FileSystem, Path.Combine(_run.Workspace.MainCheckout, HarnessLayout.DownloadsDirectoryName)),
+                Out = output?.Full,
+            };
+            judged = AgentProgramRule.Judge(call.Program, call.Arguments, ground);
+
+            for (var at = 0; judged.File is not null && outside is null && at < call.Arguments.Count; at++)
+            {
+                outside = AgentProgramPaths.Refusal(call.Arguments[at], directory, _host.FileSystem, windows, _reach) is { } denied
+                    ? denied with { Reason = $"the argument '{ReportText.Printable(call.Arguments[at])}' names a path your call may not reach: {denied.Reason}; keep scripts and outputs under .temp/" }
+                    : null;
+            }
+
+            // Found once, and started by its whole path; what it starts by a name in turn is looked for on the same PATH.
+            environment["PATH"] = AgentProgramRule.PathOutside(ground);
+            sees = ProcessRunner.Sees(environment);
+        }
+        catch (Exception untold) when (KnownCauses.FileFailureOrUntoldPlace(untold))
+        {
+            return ProgramRan.Refused(line, Program($"'{call.Program}' is refused: where it, or a word it is given, leads could not be told: {untold.Message.TrimEnd('.')}"));
+        }
+
+        if (judged.File is not { } file)
+        {
+            return judged.Missing ? ProgramRan.Not(judged.Refusal!) : ProgramRan.Refused(line, Program(judged.Refusal!));
+        }
+
+        // What it runs, read as every command this tool starts is: this tool by a .NET tool runner among it, and a program
+        // that builds or runs tests.
+        IReadOnlyList<string> argv = [file, .. call.Arguments];
+        var reads = HeavyCommands.Read(
+            argv,
+            new CommandPlace(directory, programs.Tree, _host.Platform.PlatformKey, _host.FileSystem, Variable, () => sees) { AccountHome = _host.Platform.AccountHome });
+
+        if (reads.Tool is { } own)
+        {
+            return ProgramRan.Refused(line, Program($"'{call.Program}' runs '{own}', this tool, whose verbs {AgentTools.HarnessRead} runs and whose legs {AgentLegCalls.Named} run"));
+        }
+
+        if (outside is not null)
+        {
+            return ProgramRan.Refused(line, outside);
+        }
+
+        if (held.Refusal($"'{call.Program}'") is { } unisolated)
+        {
+            return ProgramRan.Not($"{unisolated}. Nothing was run");
+        }
+
+        if (!programs.WritesTree && held.ForProcess is null)
+        {
+            return ProgramRan.Not(
+                $"'{call.Program}' is refused: this step does not write '{programs.Tree}', or writes named paths of it alone, and this machine has no isolation to hold a program to that"
+                + $"{(held.Without is { } without ? $" ({without})" : string.Empty)}. Nothing was run");
+        }
+
+        if (held.ForProcess is null && judged is { Known: true, Unheld: { } unheld })
+        {
+            return ProgramRan.Not(
+                $"'{call.Program}' is refused: {unheld}, and this machine has no isolation to hold it{(held.Without is { } lacking ? $" ({lacking})" : string.Empty)}. Nothing was run");
+        }
+
+        // What no isolation holds is kept from running at all: a package's hook, which a shell reads.
+        var hooksOff = held.ForProcess is null && judged.HooksOff;
+
+        if (hooksOff)
+        {
+            foreach (var (name, value) in AgentProgramStarts.HooksOff)
+            {
+                environment[name] = value;
+            }
+        }
+
+        if (held.ForProcess is null && !judged.Known)
+        {
+            return ProgramRan.Not(
+                $"'{call.Program}' is refused: it is no program this tool knows, which may start any other, and this machine has no isolation to hold it"
+                + $"{(held.Without is { } none ? $" ({none})" : string.Empty)}. A program your tree holds, a language's own (python, node), a compiler, a build or test tool (dotnet, cargo, go, pytest) and a linter run here, and any other where a runner of config.json starts it ({AgentLegCalls.RunRunnerToolName}). Nothing was run");
+        }
+
+        await IsolationSaidAsync(held).ConfigureAwait(false);
+
+        IDisposable? tree = null;
+        var began = false;
+        PhaseResult result;
+
+        try
+        {
+            try
+            {
+                result = await _host.Phases.RunAsync(
+                    new PhaseRequest
+                    {
+                        Leg = ChildLeg,
+                        Phase = tool,
+                        FileName = file,
+                        Arguments = call.Arguments,
+                        LogFile = log,
+                        WorkingDirectory = directory,
+                        Environment = environment,
+                        StallSeconds = _run.Limits.StallSeconds ?? 0,
+                        Mask = _run.Mask,
+                        Contained = true,
+                        Isolation = held.ForProcess,
+                        SessionRecord = _host.Sessions.For(_run.StepDirectory),
+                        ProcessSlot = reads.Slotted is not null && programs.TakeSlot is { } take ? token => take(directory, reads.Why, Waited, token) : null,
+
+                        // A side-task's program works in the main tree: its lock is taken once the program's slot is held,
+                        // never while it waits for one, so the engine's folds wait only for its work.
+                        Starting = async (_, token) =>
+                        {
+                            tree = LegTreeHold is { } hold ? await hold(token).ConfigureAwait(false) : null;
+                            began = true;
+                        },
+                    },
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (ProgramStartException ex)
+            {
+                return ProgramRan.Not($"'{call.Program}' could not be started: {ex.Message.TrimEnd('.')}");
+            }
+            catch (ProcessSlotRefusedException ex)
+            {
+                return ProgramRan.Not($"'{call.Program}' was not started: {ex.Message.TrimEnd('.')}");
+            }
+            catch (HarnessException ex) when (!began && KnownCauses.Answerable(ex))
+            {
+                return ProgramRan.Not($"'{call.Program}' was not started: {ex.Message.TrimEnd('.')}");
+            }
+            catch (Exception ex)
+            {
+                if (KnownCauses.FirstEnd(ex) is ProcessStoppedException { Uncontained: { } unreached })
+                {
+                    await LeftRunningAsync(line, unreached).ConfigureAwait(false);
+                }
+
+                // Stopped, or failed beside its run: what it left is still looked at, and said, before the end goes on.
+                if (began)
+                {
+                    if (await held.AfterwardAsync(CancellationToken.None).ConfigureAwait(false) is { } leaving)
+                    {
+                        await _events.EmitAsync(new Notice(_run.Mask.Redact(leaving)) { SaysLeft = true }).ConfigureAwait(false);
+                    }
+
+                    await FollowedAsync(AgentGraphWrite.Command(tool)).ConfigureAwait(false);
+                }
+
+                throw;
+            }
+
+            if (result.Uncontained is { } left)
+            {
+                await LeftRunningAsync(line, left).ConfigureAwait(false);
+            }
+
+            // Asked before anything else of the tool's goes on over the tree the program wrote.
+            var made = await held.AfterwardAsync(CancellationToken.None).ConfigureAwait(false);
+            var ok = made is null && result.Stopped == PhaseStop.None && result.ExitCode == 0;
+            var ended = result.Stopped == PhaseStop.Silence
+                ? $"stopped, for it printed nothing for {result.StallSeconds.ToString(CultureInfo.InvariantCulture)} s"
+                : $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}";
+
+            var printed = await PrintedAsync(result, output, lines, head, cancellationToken).ConfigureAwait(false);
+
+            await FollowedAsync(AgentGraphWrite.Command(tool)).ConfigureAwait(false);
+
+            return new ProgramRan(ok && printed.Kept, true, $"{ended}{printed.Said}{(made is null ? string.Empty : $"; {made.TrimEnd('.')}")}{(hooksOff ? HooksSaid : string.Empty)}");
+        }
+        finally
+        {
+            tree?.Dispose();
+        }
+    }
+
+    /// <summary>What an answer says of a package manager kept from its packages' hooks.</summary>
+    private const string HooksSaid =
+        "; the hooks of the packages were kept from running, for this machine has no isolation to hold them: a package that builds or fetches a part of itself as it is installed lacks it";
+
+    /// <summary>
+    /// Writes what a program printed where the call says - masked already, as its log keeps it, read back from there a line at
+    /// a time - and says so: into the file the call names, or the answer's lines, under <paramref name="head"/> where one is given.
+    /// </summary>
+    private async Task<(bool Kept, string Said)> PrintedAsync(PhaseResult result, (string Asked, string Full, HeldBaseline Over)? output, ResultLines lines, string? head, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (output is not { } file)
+            {
+                var any = false;
+
+                foreach (var printed in result.Output.Lines())
+                {
+                    if (!any && head is not null)
+                    {
+                        await lines.HeadAsync($"{head}:", cancellationToken).ConfigureAwait(false);
+                    }
+
+                    any = true;
+                    await (head is null ? lines.LineAsync(printed, cancellationToken) : lines.BlockLineAsync(printed, cancellationToken)).ConfigureAwait(false);
+                }
+
+                return (true, any ? string.Empty : "; it printed nothing");
+            }
+
+            // Decided again as it lands, held from its root with no link on the way: a link the program put there leads nowhere.
+            var refused = _host.Files.Write(
+                _paths.WritableRootOf(file.Full),
+                file.Full,
+                into =>
+                {
+                    foreach (var printed in result.Output.Lines())
+                    {
+                        into.Write(Utf8Text.Encode(printed + "\n"));
+                    }
+                },
+                landing => OpenedPlace(landing, write: true).Denied,
+                file.Over,
+                cancellationToken);
+
+            if (refused is not null)
+            {
+                return (false, $"; its output was not written to '{Said(file.Full)}': {refused.Reason.TrimEnd('.')}");
+            }
+
+            Tally.Wrote(file.Full);
+
+            return (true, $"; its output is in '{Said(file.Full)}'");
+        }
+        catch (PhaseOutputUnreadException unread)
+        {
+            return (false, $"; its output could not be read back: {unread.Message.TrimEnd('.')}");
+        }
+        catch (Exception unkept) when (output is not null && KnownCauses.FileFailure(unkept))
+        {
+            return (false, $"; its output was not written to '{Said(output.Value.Full)}': {unkept.Message.TrimEnd('.')}");
+        }
+    }
+
+    /// <summary>
+    /// Where a program's output is written: a place the agent may write, that is no directory and no file git tracks - whose
+    /// content the call would replace unseen - with what stood there as it was decided; or why the program is not run.
+    /// </summary>
+    private async Task<((string Asked, string Full, HeldBaseline Over)? Place, ProgramRan? Refused)> OutputPlaceAsync(string? asked, CancellationToken cancellationToken)
+    {
+        if (asked is null)
+        {
+            return (null, null);
+        }
+
+        var place = WritePlace(asked);
+
+        if (place.Denied is { } denied)
+        {
+            return (null, ProgramRan.Refused(asked, denied));
+        }
+
+        var full = place.Full!;
+        var kind = _host.FileSystem.KindOf(full);
+
+        if (kind == PathKind.Directory)
+        {
+            return (null, ProgramRan.Not($"out '{Said(full)}' is a directory: name a file"));
+        }
+
+        if (kind != PathKind.None && await TrackedAsync(full, cancellationToken).ConfigureAwait(false) is { } tracked)
+        {
+            return (null, ProgramRan.Not($"out '{Said(full)}' {tracked}: name another, such as one under .temp/"));
+        }
+
+        return ((asked, full, kind == PathKind.None ? HeldBaseline.Of(digest: null) : HeldBaseline.AsFound), null);
+    }
+
+    /// <summary>Why the file at <paramref name="full"/>, which is there, is not written over: git tracks it, or could not say; null where git tracks no such file.</summary>
+    private async Task<string?> TrackedAsync(string full, CancellationToken cancellationToken)
+    {
+        try
+        {
+            // By the name the file system holds it by, which git's index is asked by exactly.
+            var stands = _host.FileSystem.FinalPathAt(full);
+
+            return (await _host.Git.ListIndexAsync(Path.GetDirectoryName(stands)!, [Path.GetFileName(stands)], cancellationToken).ConfigureAwait(false)).Count > 0
+                ? "is a file git tracks, which a program's output never replaces"
+                : null;
+        }
+        catch (HarnessException untold) when (KnownCauses.Answerable(untold))
+        {
+            return $"is there already, and git could not say whether it tracks it ({untold.Message.TrimEnd('.')})";
+        }
+    }
+
+    /// <summary>A refusal of a program by what it is.</summary>
+    private static AgentPolicyAnswer.Denied Program(string why) => new(AgentProgramRule.Rule, AgentPolicySource.Builtin, why);
+
+    /// <summary>Says where a program's wait for a slot of the machine stands.</summary>
+    private void Waited(string said) => _events.EmitAsync(new Notice(_run.Mask.Redact(said))).AsTask().GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Says what a leg's line says of its isolation - that there is none, or what it leaves reached - each once for the run's
+    /// calls, however many programs they run.
+    /// </summary>
+    private async Task IsolationSaidAsync(ExecutionIsolation held)
+    {
+        foreach (var said in new[] { held.Notice }.OfType<string>().Concat(held.LegacyWorktrees).Concat(held.HiddenOnADrive))
+        {
+            if (_isolationSaid.Add(said))
+            {
+                await _events.EmitAsync(new Notice(said)).ConfigureAwait(false);
+            }
+        }
+
+        held.Told = Waited;
+    }
+}

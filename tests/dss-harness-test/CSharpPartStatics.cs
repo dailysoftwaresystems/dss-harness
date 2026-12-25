@@ -26,31 +26,33 @@ internal static class CSharpPartStatics
         [
             .. AppDomain.CurrentDomain.GetAssemblies()
                 .Where(assembly => assembly.GetName().Name == Part)
-                .SelectMany((assembly, copy) => TypesOf(assembly)
-                    .Where(type => !type.ContainsGenericParameters && type.FullName != typeof(CSharpCompilers.CompilerContext).FullName)
-                    .SelectMany(type => type.GetFields(Statics))
-                    .Where(field => !field.IsLiteral && field.FieldType != typeof(string))
-                    .Select(field => (copy, field))),
+                .SelectMany((assembly, copy) => FieldsOf(assembly).Select(field => (copy, field))),
         ];
+
+        static IReadOnlyList<FieldInfo> FieldsOf(Assembly assembly)
+        {
+            try
+            {
+                return
+                [
+                    .. assembly.GetTypes()
+                        .Where(type => !type.ContainsGenericParameters && type.FullName != typeof(CSharpCompilers.CompilerContext).FullName)
+                        .SelectMany(type => type.GetFields(Statics))
+                        .Where(field => !field.IsLiteral && field.FieldType != typeof(string)),
+                ];
+            }
+            catch (Exception ex) when (ex is ReflectionTypeLoadException or TypeLoadException)
+            {
+                // A type of it, or a field's, is not in the compiler it stands beside.
+                return [];
+            }
+        }
     }
 
     /// <summary>Each of <paramref name="fields"/> that is a collection, with how much it holds now, in order.</summary>
     /// <param name="fields">The fields, of the copies of the part the process held then (<see cref="Fields"/>).</param>
     public static IReadOnlyList<string> Held(IReadOnlyList<(int Copy, FieldInfo Field)> fields)
         => [.. fields.Select(held => (held.Copy, held.Field, Count: CountOf(held.Field.GetValue(null)))).Where(held => held.Count is not null).Select(held => $"{held.Copy} {held.Field.DeclaringType!.FullName}.{held.Field.Name}: {held.Count}")];
-
-    /// <summary>The types <paramref name="assembly"/> holds; none where one of them does not load.</summary>
-    private static IEnumerable<Type> TypesOf(Assembly assembly)
-    {
-        try
-        {
-            return assembly.GetTypes();
-        }
-        catch (ReflectionTypeLoadException)
-        {
-            return [];
-        }
-    }
 
     /// <summary>How much <paramref name="value"/> holds, where it is a collection that says it.</summary>
     private static int? CountOf(object? value)

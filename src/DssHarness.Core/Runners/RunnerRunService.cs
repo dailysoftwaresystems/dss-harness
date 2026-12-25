@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
@@ -1159,15 +1160,9 @@ public sealed class RunnerRunService(
     {
         try
         {
-            var index = await _gitClient.ListIndexAsync(request.TreeRoot, cancellationToken).ConfigureAwait(false);
-
-            IReadOnlyList<string> tracked =
-            [
-                .. index
-                    .Where(entry => entry.IsRegularFile)
-                    .Select(entry => entry.Path)
-                    .Distinct(StringComparer.Ordinal),
-            ];
+            var tracked = await _gitClient
+                .ListTrackedFilesAsync(_fileSystem, request.TreeRoot, why => _output.Warn(CommandName, $"{request.Leg}: {ReportText.Sentence(why)}"), cancellationToken)
+                .ConfigureAwait(false);
 
             // Said rather than passed over: a step asked for its inputs to be held still, and a guard with
             // nothing to watch is off. A copy a sync made was exactly such a tree, until each sync staged

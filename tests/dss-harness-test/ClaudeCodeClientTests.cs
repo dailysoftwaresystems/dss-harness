@@ -133,6 +133,23 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal("do the work", read[1]["message"]?["content"]?.GetValue<string>());
     }
 
+    /// <summary>A root that is not there as the launch starts - the run's downloads before its first - is not named to Claude Code; one that is there is.</summary>
+    [Fact]
+    public async Task ARootThatIsNotThere_IsNotNamedToTheLaunch()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        var downloads = Path.Combine(kit.Temp.Path, ".downloads", "r1-20261225-123005");
+        var run = kit.Run();
+        run = run with { Ground = run.Ground! with { ReadRoots = [.. run.Ground.ReadRoots, downloads] } };
+
+        await kit.Client().RunAsync(run, new Sink(), Token);
+        Directory.CreateDirectory(downloads);
+        await kit.Client().RunAsync(run, new Sink(), Token);
+
+        Assert.Equal([false, true], kit.Launches().Select(launch => launch.Arguments.Contains(downloads)));
+    }
+
     /// <summary>
     /// A launch's settings leave a deny rule out for a root only as names compare beneath that root on its own volume,
     /// whatever the machine's rule: a rule spelt in another case than the work directory it would cover is left out for
@@ -1281,6 +1298,31 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var result = await kit.Client(new TimedOutAt(kit.Runner, "\"can_use_tool\"", 2)).RunAsync(run, sink, Token);
 
         Assert.Equal((AgentRunStatus.MaxTurns, "the step took the 2 turns it may", 2), (result.Status, result.Error, result.Turns));
+    }
+
+    /// <summary>A note posted to a Claude Code agent is kept in its stream as a note, under its id, for a crash to be judged by.</summary>
+    [Fact]
+    public async Task ANote_IsKeptInTheStreamUnderItsId()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["text"] = "first" }, new JsonObject { ["text"] = "second" }]);
+        var run = kit.Run();
+        var notes = new List<AgentEvent>();
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("a hint", "n1", AgentMessageKind.Note);
+            }
+            else if (@event is MessageSent { Which: AgentMessageKind.Note } or MessageTaken)
+            {
+                notes.Add(@event);
+            }
+        });
+
+        _ = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.Equal([new MessageSent("a hint", AgentMessageKind.Note) { Id = "n1" }, new MessageTaken("n1")], notes);
     }
 
     /// <summary>
@@ -2563,6 +2605,26 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A served download the disk has no room for ends the run in the code of a file's failure, naming the directory, as on
+    /// every client - never a failed run whose code says nothing of the machine.
+    /// </summary>
+    [Fact]
+    public async Task AServedDownloadTheDiskHasNoRoomFor_IsRaisedInAFilesFailuresCode()
+    {
+        using var kit = new Kit();
+        await kit.Harness.RunGitAsync(kit.Temp.Path, ["init", "-q"], Token);
+        await File.WriteAllTextAsync(Path.Combine(kit.Temp.Path, ".gitignore"), "/.downloads/*\n", Token);
+        kit.FileSystem = new AgentToolRuntimeTests.FullDownloads(kit.Harness.FileSystem);
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = "mcp__dssharness__web_download", ["input"] = new JsonObject { ["url"] = "https://example.test/a.zip" } }) }]);
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => kit.Client().RunAsync(kit.Run(), new Sink(), Token));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'https://example.test/a.zip' was not downloaded, for the disk has no room for it in '{Path.Combine(kit.Temp.Path, ".downloads", "r1-20261225-123005")}': {AgentToolRuntimeTests.FullDownloads.Said}"),
+            (raised.ExitCode, raised.Message));
+    }
+
+    /// <summary>
     /// A served call whose whole answer the runtime kept, for it is too large for its event, is told by that file: the
     /// result the model was given is the runtime's cut, and the file holds the whole.
     /// </summary>
@@ -2590,8 +2652,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// or that connects another server never started, naming what it showed.
     /// </summary>
     [Theory]
-    [InlineData("""{ "mcpStatus": "failed" }""", "did not connect the engine's tool server (it says 'failed'), which serves this launch read_result, web_fetch, given to Claude Code through it alone")]
-    [InlineData("""{ "initMcpServers": [] }""", "did not connect the engine's tool server (its init names none), which serves this launch read_result, web_fetch, given to Claude Code through it alone")]
+    [InlineData("""{ "mcpStatus": "failed" }""", "did not connect the engine's tool server (it says 'failed'), which serves this launch read_result, web_download, web_fetch, given to Claude Code through it alone")]
+    [InlineData("""{ "initMcpServers": [] }""", "did not connect the engine's tool server (its init names none), which serves this launch read_result, web_download, web_fetch, given to Claude Code through it alone")]
     [InlineData("""{ "initTools": [] }""", "did not take 'mcp__dssharness__read_result' from the engine's tool server, which serves it this launch")]
     [InlineData("""{ "initMcpServers": [{ "name": "dssharness", "status": "connected" }, { "name": "other", "status": "connected" }] }""", "connected the MCP server 'other', which this launch was not given: --strict-mcp-config names none but the engine's own")]
     public async Task AnInitNotHoldingTheEnginesToolServer_EndsItNeverStarted(string turn, string why)
@@ -5343,7 +5405,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         .. new[]
         {
             "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "git_history", "harness_read", "insert_in_file",
-            "move_path", "read_result", "replace_in_file", "search_files", "view_file", "web_fetch",
+            "move_path", "read_result", "replace_in_file", "search_files", "view_file", "web_download", "web_fetch",
         }.Select(tool => "mcp__dssharness__" + tool),
     ];
 
@@ -5770,7 +5832,10 @@ public sealed class ClaudeCodeClientTests : IDisposable
             => PolicyGrounds.Of(Worktree, [Worktree, WorkDirectory, Temp.Path], [Worktree, WorkDirectory], [], [], []);
 
         public AgentWorkspace Workspace()
-            => new(Worktree, WorkDirectory, Temp.Path, [], Worktree, Path.Combine(Temp.Path, ".orchestrators", "r1"));
+            => new(Worktree, WorkDirectory, Temp.Path, [], Worktree, Path.Combine(Temp.Path, ".orchestrators", "r1"))
+            {
+                Downloads = DssHarness.Core.Repository.RunDownloads.OfRun(Temp.Path, "r1", new DateTimeOffset(2026, 12, 25, 12, 30, 5, TimeSpan.Zero)),
+            };
 
         public AgentRun Run(AgentOutput? output = null, AgentCredential? credential = null)
             => new(

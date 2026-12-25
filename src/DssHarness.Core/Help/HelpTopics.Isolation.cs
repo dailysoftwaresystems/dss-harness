@@ -38,11 +38,11 @@ public static partial class HelpTopics
     /// </summary>
     private static string IsolationProse()
         => "Beneath the policy, the operating system isolates what runs the agents' work - a leg's build, tests and "
-            + "runs, a commit's and a push's hooks, each said below - and a claude-code launch's own process, so the "
+            + "runs, a program an agent runs, a commit's and a push's hooks, each said below - and a claude-code launch's own process, so the "
             + "repository's code, whatever an agent wrote into it, still reads no credential slot, and writes none of git's "
             + "code-running files, none of its pointers to another repository and none of the tool's state; what it leaves "
             + "that git outside would go on with as it lies - an operation's state, a replacement - fails what ran once it "
-            + "has, and the rest it writes is the work itself, whose limits are said below. No agent runs a command. "
+            + "has, and the rest it writes is the work itself, whose limits are said below. No agent runs a command line. "
             + $"On Linux, WSL 2's included, the mechanism is the system's bubblewrap {Bubblewrap.Oldest} or newer - "
             + $"the first {IsolationPlatform.BubblewrapProgram} in an absolute directory of the PATH outside the tree, none "
             + "where the user could write it or a directory above it, for the tool runs it outside - on "
@@ -390,7 +390,8 @@ public static partial class HelpTopics
             + $"commit and its push, and a leg tool call, each refused, a step ending failed ({HarnessExit.ToolMissing}) - each "
             + "saying why and the remedy (on Ubuntu, where "
             + $"{IsolationPlatform.RestrictedUserNamespaces} is 1, the bwrap-userns-restrict AppArmor profile; on Windows "
-            + "the builds MXC needs, or WSL 2); "
+            + "the builds MXC needs, or WSL 2), and starts nothing of the toolchain of a tree of theirs for the codebase graph, which then binds "
+            + "none of its code and says so (help codebase-graph); "
             + $"{Agents.Isolation.AgentIsolationMode.Preferred} runs each with no isolation of the operating system's, said each time. "
             + "Under either, every agent starts: a claude-code launch on a machine with none runs Claude Code's process with "
             + "none, said as it starts - under required, that nothing it writes is built, tested or run here - and in its "

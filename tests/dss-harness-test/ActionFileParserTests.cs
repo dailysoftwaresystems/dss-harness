@@ -1806,7 +1806,7 @@ public sealed class ActionFileParserTests
 
     /// <summary>
     /// A step's run written as text is refused whatever it holds, one plain command of plain words included - the form
-    /// 0.7.3 still read, warning of it: the refusal names the file and shows the list of the words it was read as, no step
+    /// 0.7.3 and 0.8.0 still read, warning of it: the refusal names the file and shows the list of the words it was read as, no step
     /// is read, and nothing is warned.
     /// </summary>
     [Fact]

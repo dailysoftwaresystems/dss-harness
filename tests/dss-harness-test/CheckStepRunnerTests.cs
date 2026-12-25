@@ -1246,7 +1246,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         string rate;
         string handle;
 
-        using (var view = await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", Token))
+        using (var view = await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", null, Token))
         {
             var queries = new DssHarness.Core.Codebase.CodebaseGraphQueries(view!);
             rate = Assert.Single(queries.DeclarationsOf("src/Old.cs")!.Named("Other.Rate")).Id;
@@ -1412,7 +1412,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         await kit.Harness.GraphSyncs.AtStartAsync(run, Token);
 
         // The graph answers what the file declares: a literal is told by its text all the same.
-        using (var view = await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", Token))
+        using (var view = await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", null, Token))
         {
             Assert.Null(new DssHarness.Core.Codebase.CodebaseGraphQueries(view!).DeclarationsUntold(Settings));
         }
@@ -1466,7 +1466,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         await kit.Harness.GraphSyncs.AtStartAsync(run, Token);
 
         // The view holds the file, but does not answer what it declares.
-        using (var view = await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", Token))
+        using (var view = await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", null, Token))
         {
             Assert.NotNull(new DssHarness.Core.Codebase.CodebaseGraphQueries(view!).DeclarationsUntold(Servers));
         }
@@ -1603,8 +1603,8 @@ public sealed class CheckStepRunnerTests : IDisposable
 
         // The real graph, but for the sync the check itself asks, which fails: the one at the step's start is the kit's own.
         var unsynced = Substitute.For<DssHarness.Core.Codebase.ICodebaseGraphService>();
-        unsynced.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(call => kit.Harness.CodebaseGraph.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<CancellationToken>(2)));
+        unsynced.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<DssHarness.Core.Codebase.GraphAgentsWork?>(), Arg.Any<CancellationToken>())
+            .Returns(call => kit.Harness.CodebaseGraph.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<DssHarness.Core.Codebase.GraphAgentsWork?>(2), call.ArgAt<CancellationToken>(3)));
         unsynced.SyncAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(DssHarness.Core.Git.GitFailure.Of("git could not list the tree.")));
         var agents = Weighing("src/Old.cs", "src/rates.sql", "docs/rates.md");
@@ -1656,11 +1656,11 @@ public sealed class CheckStepRunnerTests : IDisposable
         // tree and says why, naming the link, and the check goes on to judge.
         var linked = false;
         var linking = Substitute.For<DssHarness.Core.Codebase.ICodebaseGraphService>();
-        linking.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        linking.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<DssHarness.Core.Codebase.GraphAgentsWork?>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
                 linked = true;
-                return kit.Harness.CodebaseGraph.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<CancellationToken>(2));
+                return kit.Harness.CodebaseGraph.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<DssHarness.Core.Codebase.GraphAgentsWork?>(2), call.ArgAt<CancellationToken>(3));
             });
         linking.SyncAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<CancellationToken>())
             .Returns(call => kit.Harness.CodebaseGraph.SyncAsync(call.ArgAt<DssHarness.Core.Codebase.CodebaseGraphSync>(0), call.ArgAt<CancellationToken>(1)));
@@ -1699,7 +1699,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         // file: one that stands is never told deleted by a home's name it never held, with a graph or with none.
         string handle;
 
-        using (var view = await graph.ReadOnlyAsync(kit.Layout, "builder", Token))
+        using (var view = await graph.ReadOnlyAsync(kit.Layout, "builder", null, Token))
         {
             handle = new DssHarness.Core.Codebase.CodebaseGraphQueries(view!).Card(DssHarness.Core.Codebase.CodeGraphIds.FileId("src/rates.sql")).Handle;
         }
@@ -1719,8 +1719,8 @@ public sealed class CheckStepRunnerTests : IDisposable
 
         // An extract the sync made again did not bring back, though it worked.
         var unmended = Substitute.For<DssHarness.Core.Codebase.ICodebaseGraphService>();
-        unmended.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(call => kit.Harness.CodebaseGraph.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<CancellationToken>(2)));
+        unmended.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<DssHarness.Core.Codebase.GraphAgentsWork?>(), Arg.Any<CancellationToken>())
+            .Returns(call => kit.Harness.CodebaseGraph.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<DssHarness.Core.Codebase.GraphAgentsWork?>(2), call.ArgAt<CancellationToken>(3)));
 
         Assert.Equal(
             [Untold("docs/rates.md", "Older rates", "the codebase graph no longer holds the file's extract, though it was synced again")],
@@ -1815,16 +1815,20 @@ public sealed class CheckStepRunnerTests : IDisposable
         await kit.Harness.GraphSyncs.AtStartAsync(run, Token);
 
         string money;
+        bool boxTold;
 
-        using (var view = await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", Token))
+        using (var view = await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", null, Token))
         {
-            money = new DssHarness.Core.Codebase.CodebaseGraphQueries(view!).DeclarationsUntoldSaid("src/Money.cs")!;
+            var queries = new DssHarness.Core.Codebase.CodebaseGraphQueries(view!);
+            money = queries.DeclarationsUntoldSaid("src/Money.cs")!;
+            boxTold = queries.DeclarationsUntoldSaid("lib/box.dart") is null;
         }
 
         Assert.StartsWith("the codebase graph holds the file unreadable (", money, StringComparison.Ordinal);
 
         // What the graph says of a file, and whether it stands, is asked once a path, however many sites the record names in it -
-        // two of them gone from a file that stands, which only that look tells from a file gone whole.
+        // two of them gone from a file that stands, which only that look tells from a file gone whole. On a machine with no Dart SDK the
+        // graph is not sure of what the file does not declare, so its text is asked too, looked at once more before it is read.
         var box = new SiteReads(kit.Harness.FileSystem, Path.Combine(worktree, "lib/box.dart"));
 
         Assert.Equal(
@@ -1837,7 +1841,7 @@ public sealed class CheckStepRunnerTests : IDisposable
                 }),
             ],
             await ProblemsOf(kit.Harness.CodebaseGraph, box));
-        Assert.Equal(1, box.Looks);
+        Assert.Equal(boxTold ? 1 : 2, box.Looks);
     }
 
     /// <summary>
@@ -1880,7 +1884,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         foreach (var graphs in new[] { null, kit.Harness.CodebaseGraph })
         {
             var result = await new FlowStepRunners([Closure(kit, Weighing("db/wide.sql"), graphs)], kit.Harness.GraphSyncs).RunAsync(run, Token);
-            using var view = graphs is null ? null : await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", Token);
+            using var view = graphs is null ? null : await kit.Harness.CodebaseGraph.ReadOnlyAsync(kit.Layout, "builder", null, Token);
             var queries = view is null ? null : new DssHarness.Core.Codebase.CodebaseGraphQueries(view);
 
             Assert.Equal(

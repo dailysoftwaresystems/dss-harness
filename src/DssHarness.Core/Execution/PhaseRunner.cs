@@ -440,6 +440,10 @@ public sealed class PhaseRunner(
 
         began(log.Whole, stamps.Whole, start);
 
+        // How far the phase is, for a person who watches the tool call it is of; none for any other phase.
+        using var progress = PhaseProgress.Of(request);
+        var progressCallback = new LineCallback(progress is null ? null : progress.Read);
+
         // How many lines it has printed: what names the one its echo could not tell, or its log does not hold.
         var printed = 0L;
 
@@ -472,6 +476,7 @@ public sealed class PhaseRunner(
                 // Read as it is kept, and now: a phase stopped for stalling, or one whose child printed
                 // more than any string holds, has nothing else to be read from but its log.
                 reading.Read(line);
+                progressCallback.Hand(line);
             }
 
             // The line is kept, and this is where a reader that takes each line as one answer sees it:
@@ -599,6 +604,7 @@ public sealed class PhaseRunner(
         // record of the phase it was reading is kept all the same.
         callback.RaiseFailure();
         errorCallback.RaiseFailure();
+        progressCallback.RaiseFailure();
 
         return new PhaseResult(
             Leg: request.Leg,

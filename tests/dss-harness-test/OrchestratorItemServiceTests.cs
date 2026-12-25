@@ -232,7 +232,7 @@ public sealed class OrchestratorItemServiceTests
         var told = Document(await ReadAsync(kit, new OrchestratorItemAsk("Parser") { Transcript = true }, json: true))["transcript"]!["told"]!.AsArray();
         var edit = Assert.Single(told, one => (string?)one!["kind"] == "edit")!;
         Assert.Equal(
-            """{"kind":"edit","step":"rounds#1.items[0].implement","at":"2026-12-22 10:02:04","text":"replace_in_file a.txt - edited 'a.txt': 2 line(s) now (1.2s)","call":{"id":"t2","tool":"replace_in_file","ok":true,"seconds":1.2,"input":{"path":"a.txt","old_string":"one","new_string":"1"},"result":"edited 'a.txt': 2 line(s) now","paths":["a.txt"]}}""",
+            """{"kind":"edit","step":"rounds#1.items[0].implement","at":"2026-12-22 10:02:04","text":"replace_in_file a.txt - edited 'a.txt': 2 line(s) now (1.2s)","call":{"id":"t2","tool":"replace_in_file","ok":true,"seconds":1.2,"input":{"path":"a.txt","old_string":"one","new_string":"1"},"result":"edited 'a.txt': 2 line(s) now","paths":["a.txt"]},"progress":null}""",
             edit.ToJsonString().Replace("\\u0027", "'", StringComparison.Ordinal));
     }
 
@@ -362,6 +362,27 @@ public sealed class OrchestratorItemServiceTests
     }
 
     /// <summary>
+    /// A call whose input writes a name twice, as a stream of any release may hold one, is told by the transcript and by its
+    /// document, which gives the input as the text it is, for no object holds both. Red where the document is not made of it.
+    /// </summary>
+    [Fact]
+    public async Task ACallWhoseInputWritesANameTwice_IsTold_ItsInputAsItWasWritten()
+    {
+        const string input = """{"path":"a.txt","path":"b.txt"}""";
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await ReadyAsync(kit);
+        WriteFlow(kit, [Group(Item, "Parser") with { State = nameof(FlowInstanceState.Done) }, Step(Implement, "reason", nameof(FlowInstanceState.Done), 1, 2, 6) with { Agent = "a1" }]);
+        await EmitAsync(kit, Implement, "a1", new RunStarted(1), new ToolCallStarted("t", AgentTools.ViewFile, AgentToolRunner.Harness), new ToolCallFinished("t", Ok: false, TimeSpan.FromSeconds(1), input, "refused"));
+
+        var told = await ReadAsync(kit, new OrchestratorItemAsk("Parser") { Transcript = true });
+        var document = Document(await ReadAsync(kit, new OrchestratorItemAsk("Parser") { Transcript = true }, json: true))["transcript"]!["told"]!.AsArray();
+
+        Assert.Equal(HarnessExit.Success, told.ExitCode);
+        Assert.Equal(input, (string?)Assert.Single(document, one => one!["call"] is not null)!["call"]!["input"]);
+    }
+
+    /// <summary>
     /// An agent deleted with nothing folded is said, with what became of its work, in the look at its item and in its diff; what
     /// an item changed, which the choice of its tests reads, holds no doubt of it.
     /// </summary>
@@ -434,6 +455,114 @@ public sealed class OrchestratorItemServiceTests
             ],
             Lines(kit));
         Assert.Contains($"following work item 'Parser' of run 'o1' (running) until it ends; {Disagree}", kit.Harness.StandardOutput.ToString() + kit.Harness.StandardError, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A call with no answer yet is told by how far it is, and again only once it moved a tenth on or does something else,
+    /// however often it is looked at; one answered is told as every call is. A transcript read once tells the newest state, as the
+    /// event itself in --json, and nothing of a call where no engine stands: what a killed one left is no progress.
+    /// </summary>
+    [Fact]
+    public async Task ACallUnderWay_IsToldByHowFarItIs()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await ReadyAsync(kit);
+        kit.Harness.OrchestrationStore.WriteOwner(kit.Layout, Engine(kit, stands: true));
+        FlowStepRecord[] steps = [Group(Item, "Parser"), Step(Implement, "reason", nameof(FlowInstanceState.Running), 1, 2) with { Agent = "a1" }];
+        WriteFlow(kit, steps);
+        await EmitAsync(kit, Implement, "a1", new RunStarted(1), new AssistantMessage("Now the tests.", [new AgentToolCall("t", "measure")]));
+        var directory = StepDirectory(kit, Implement, "a1");
+
+        void Tests(long done, long seq)
+            => CallProgressFile.Write(kit.Harness.FileSystem, directory, new ToolCallProgressed("t", "measure", [new WorkUnderWay("test", "win-x64", "test", done, 400)]) { At = At(4), Seq = seq }, Token);
+
+        Tests(120, 9);
+        var following = ReadAsync(kit, new OrchestratorItemAsk("Parser") { Transcript = true, Follow = true });
+        await SaidAsync(kit, following, "  now: measure: win-x64 test: 120 of 400 tests");
+
+        var ask = new OrchestratorItemAsk("Parser") { Transcript = true };
+        var progress = Document(await ReadAsync(kit, ask, json: true))["transcript"]!["told"]!.AsArray()[^1]!;
+        Assert.Equal(
+            """{"kind":"progress","step":"rounds#1.items[0].implement","at":"2026-12-22 10:04:00","text":"measure: win-x64 test: 120 of 400 tests","call":null,"progress":{"kind":"toolCallProgressed","id":"t","tool":"measure","work":[{"doing":"test","of":"win-x64","unit":"test","done":120,"total":400}],"at":"2026-12-22T10:04:00+00:00","seq":9}}""",
+            progress.ToJsonString().Replace("\\u002B", "+", StringComparison.Ordinal));
+
+        Tests(159, 10);
+        Tests(160, 11);
+        await SaidAsync(kit, following, "  now: measure: win-x64 test: 160 of 400 tests");
+        await EmitAsync(kit, Implement, "a1", new ToolCallFinished("t", Ok: true, TimeSpan.FromSeconds(1), "{}", "passed"));
+        await SaidAsync(kit, following, "  call: measure {} - done (1.0s)");
+        Assert.DoesNotContain(Lines(kit), line => line.Contains("159 of", StringComparison.Ordinal));
+        Assert.DoesNotContain((await ReadAsync(kit, ask)).Data, line => line.StartsWith("  now: ", StringComparison.Ordinal));
+
+        await EmitAsync(kit, Implement, "a1", new AssistantMessage(string.Empty, [new AgentToolCall("t", "measure")]));
+
+        while (Lines(kit).Count(line => line == "  now: measure: win-x64 test: 160 of 400 tests") < 2)
+        {
+            Assert.False(following.IsCompleted);
+            await Task.Delay(20, Token);
+        }
+
+        WriteFlow(kit, [steps[0] with { State = nameof(FlowInstanceState.Done) }, steps[1] with { State = nameof(FlowInstanceState.Done), FinishedAt = At(6) }]);
+        _ = await following;
+
+        WriteFlow(kit, steps);
+        Assert.Contains("  now: measure: win-x64 test: 160 of 400 tests", (await ReadAsync(kit, ask)).Data);
+        kit.Harness.OrchestrationStore.WriteOwner(kit.Layout, Engine(kit, stands: false));
+        Assert.DoesNotContain((await ReadAsync(kit, ask)).Data, line => line.StartsWith("  now: ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A file of the run another program holds as a following looks - a step's stream, the run's state, its step log - ends
+    /// nothing: it is said once and looked at again, and every line is told, none twice.
+    /// </summary>
+    /// <param name="which">The file held.</param>
+    [Theory]
+    [InlineData("stream")]
+    [InlineData("state")]
+    [InlineData("steps")]
+    public async Task AFollowingWhoseFileIsHeld_LooksAgain_AndTellsEveryLineOnce(string which)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await ReadyAsync(kit);
+        kit.Harness.OrchestrationStore.WriteOwner(kit.Layout, Engine(kit, stands: true));
+        var building = Step(Implement, "reason", nameof(FlowInstanceState.Running), 1, 2) with { Agent = "a1" };
+        WriteFlow(kit, [Group(Item, "Parser"), building]);
+        await EmitAsync(kit, Implement, "a1", new RunStarted(1), new AssistantMessage("First.", []));
+        var file = which switch
+        {
+            "stream" => Path.Combine(kit.Layout.InstanceNamed(kit.Harness.FileSystem, Implement, "a1").Directory!, StoredStream.FileName),
+            "state" => kit.Layout.FlowFile,
+            _ => kit.Layout.StepsFile,
+        };
+
+        // What it begins from is held first, then what a look well into the following reads.
+        var files = new HeldReads(kit.Harness.FileSystem, file) { Refusals = 1 };
+        var following = ReadAsync(kit, new OrchestratorItemAsk("Parser") { Transcript = true, Follow = true }, files: files);
+        await SaidAsync(kit, following, "  First.");
+        files.Refusals = 1;
+        await EmitAsync(kit, Implement, "a1", new AssistantMessage("Second.", []));
+        WriteFlow(kit, [Group(Item, "Parser"), building, Group("implement[2]", "Printer")]);
+        await SaidAsync(kit, following, "  Second.");
+        WriteFlow(kit, [Group(Item, "Parser") with { State = nameof(FlowInstanceState.Done) }, Step(Implement, "reason", nameof(FlowInstanceState.Done), 1, 2, 6) with { Agent = "a1" }, Group("implement[2]", "Printer")]);
+
+        var end = await following;
+
+        Assert.Equal((HarnessExit.Success, "work item 'Parser' ended: done"), (end.ExitCode, end.Message));
+        Assert.Equal(0, files.Refusals);
+        Assert.Equal(
+            [
+                string.Empty,
+                $"{Implement} (reason, visit 1, agent a1, which writes its code)",
+                "  First.",
+                "  Second.",
+                "  ended: done after 4m00s",
+            ],
+            Lines(kit).Where(line => !line.StartsWith($"DssHarness: waits for '{file}' to be read for a change of it", StringComparison.Ordinal)));
+        Assert.Equal(
+            which == "stream" ? 2 : 1,
+            (kit.Harness.StandardOutput.ToString() + kit.Harness.StandardError).Split('\n').Count(line => line.Contains($"for what work item 'Parser' says, held by another program, so '{file}' could not be read", StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -721,15 +850,15 @@ public sealed class OrchestratorItemServiceTests
 
     private const string HarnessLayoutConfig = Core.Repository.HarnessLayout.ConfigFileName;
 
-    private static Task<CommandOutcome> ReadAsync(OrchestrationKit kit, OrchestratorItemAsk ask, bool json = false, CancellationToken? token = null)
+    private static Task<CommandOutcome> ReadAsync(OrchestrationKit kit, OrchestratorItemAsk ask, bool json = false, CancellationToken? token = null, IFileSystem? files = null)
     {
         var harness = kit.Harness;
         var keys = new AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform);
         var service = new OrchestratorItemService(
             harness.ContextLoader,
             harness.Platform,
-            harness.FileSystem,
-            harness.OrchestrationStore,
+            files ?? harness.FileSystem,
+            files is null ? harness.OrchestrationStore : new OrchestrationStore(files, harness.Output),
             harness.Identity,
             harness.ItemChanges,
             harness.GitClient,

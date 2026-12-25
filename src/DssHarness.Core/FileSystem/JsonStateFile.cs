@@ -86,7 +86,8 @@ public sealed record LogRecord<T>
 /// parameter with no default, a required member - so what is written always reads back (<see cref="ReadAsWritten"/>); and
 /// with paths and names written as they are rather than escaped - a person reads these files as often as the tool does. An enumeration is written by its name. A record is read and written at any
 /// depth (<see cref="Json.JsonDepth"/>): what one holds as JSON of its own - an answer, a schema - nests as deep as it does,
-/// and a record refuses only what its own shape cannot hold.
+/// and a record refuses only what its own shape cannot hold. Such JSON is written on one line within the record's own indented
+/// ones, so a file grows as what it holds, never as the square of its depth; JSON that is the whole file is indented.
 /// </remarks>
 public static class JsonStateFile
 {
@@ -104,7 +105,7 @@ public static class JsonStateFile
         RespectRequiredConstructorParameters = true,
         TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { Configuration.IgnoredMembers.Remove, Configuration.NonNullLists.Refuse, ReadAsWritten } },
         NewLine = "\n",
-    });
+    }, nodesOnOneLine: true);
 
     /// <summary>
     /// Makes each member of <paramref name="record"/> that may be null one its read does without where it is left out - a

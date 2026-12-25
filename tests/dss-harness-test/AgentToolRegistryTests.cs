@@ -24,9 +24,10 @@ public sealed class AgentToolRegistryTests
                 (AgentTools.ViewFile, false), (AgentTools.FindFiles, false), (AgentTools.SearchFiles, false), (AgentTools.ReadResult, false), (AgentTools.GitHistory, false), (AgentTools.HarnessRead, false),
                 (AgentTools.CreateFile, false), (AgentTools.ReplaceInFile, false), (AgentTools.InsertInFile, false), (AgentTools.CreateDirectory, false),
                 (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false),
-                (AgentTools.WebFetch, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentMeasureSupport.ToolName, true),
-                (AgentLegCalls.ListTestsToolName, true), (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true), (AgentTools.SearchIssues, true),
-                (AgentTools.ListSlices, true), (AgentTools.FileIssue, true), (AgentTools.AmendIssue, true), (AgentTools.CloseIssue, true),
+                (AgentTools.WebFetch, false), (AgentTools.WebDownload, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentMeasureSupport.ToolName, true),
+                (AgentLegCalls.ListTestsToolName, true), (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true),
+                (AgentProgramCalls.ToolName, true), (AgentProgramCalls.ListToolName, true), (AgentTools.SearchIssues, true), (AgentTools.ListSlices, true),
+                (AgentTools.NoteSlice, true), (AgentTools.FileIssue, true), (AgentTools.AmendIssue, true), (AgentTools.CloseIssue, true),
             ],
             AgentTools.Registry.Select(tool => (tool.Name, tool.OfTheRun)));
     }

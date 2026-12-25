@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Configuration;
@@ -13,7 +14,7 @@ public static class JsonObjectKeys
     /// <summary>The value of <paramref name="name"/> in <paramref name="value"/>, matched in any case; <see langword="null"/> where it is no object or holds none.</summary>
     /// <param name="value">The object.</param>
     /// <param name="name">The key.</param>
-    public static JsonElement? Value(JsonElement value, string name)
+    public static JsonPart? Value(JsonPart value, string name)
     {
         if (value.ValueKind != JsonValueKind.Object)
         {
@@ -34,7 +35,7 @@ public static class JsonObjectKeys
     /// <summary>The text <paramref name="name"/> holds in <paramref name="value"/>, matched in any case; <see langword="null"/> where it holds none.</summary>
     /// <param name="value">The object.</param>
     /// <param name="name">The key.</param>
-    public static string? Text(JsonElement value, string name) => Value(value, name) is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
+    public static string? Text(JsonPart value, string name) => Value(value, name) is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
 
     /// <summary>
     /// Why <paramref name="value"/> holds a key twice - in two spellings that differ only in case, or in one - each said
@@ -42,7 +43,7 @@ public static class JsonObjectKeys
     /// </summary>
     /// <param name="value">The object.</param>
     /// <param name="prefix">What leads each key as a problem names it, as <c>credential.</c>; empty at the top.</param>
-    public static string? TwiceProblem(JsonElement value, string prefix) => TwiceProblem(value, prefix, StringComparer.OrdinalIgnoreCase);
+    public static string? TwiceProblem(JsonPart value, string prefix) => TwiceProblem(value, prefix, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Why <paramref name="value"/> holds a name twice, the names matched by <paramref name="names"/> - exactly, for
@@ -52,7 +53,7 @@ public static class JsonObjectKeys
     /// <param name="value">The object.</param>
     /// <param name="prefix">What leads each name as a problem names it.</param>
     /// <param name="names">How two of its names are one.</param>
-    public static string? TwiceProblem(JsonElement value, string prefix, StringComparer names)
+    public static string? TwiceProblem(JsonPart value, string prefix, StringComparer names)
     {
         ArgumentNullException.ThrowIfNull(prefix);
         ArgumentNullException.ThrowIfNull(names);

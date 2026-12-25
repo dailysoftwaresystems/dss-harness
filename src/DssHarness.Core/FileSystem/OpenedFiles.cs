@@ -175,7 +175,8 @@ internal static class OpenedFiles
 
         handle.Dispose();
 
-        throw Win32Files.Failed(error, path, CancellationToken.None);
+        // One being deleted, or below a directory that is, is opened by nobody any more, as every other system says it.
+        return FileHolds.OrNotThere<SafeFileHandle>(path, () => throw Win32Files.Failed(error, path, CancellationToken.None), directory: false, followed: true);
     }
 
     /// <summary>FILE_SHARE_READ, FILE_SHARE_WRITE and FILE_SHARE_DELETE.</summary>

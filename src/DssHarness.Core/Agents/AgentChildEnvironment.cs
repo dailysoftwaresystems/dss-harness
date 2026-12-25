@@ -7,7 +7,7 @@ namespace DssHarness.Core.Agents;
 
 /// <summary>
 /// What the configuration says of an agent's children, under <c>agentPolicy</c> - the <c>claude</c> child and the verb
-/// <c>harness_read</c> runs: the secret-shaped names a child is given back. No agent runs a command, so nothing here
+/// <c>harness_read</c> runs: the secret-shaped names a child is given back. No agent runs a command line, so nothing here
 /// bounds one: a leg tool's run is bounded as a leg step's is.
 /// </summary>
 /// <param name="KeepEnvironment">The secret-shaped names a child keeps (<c>agentPolicy.keepEnvironment</c>); empty where none is given back.</param>

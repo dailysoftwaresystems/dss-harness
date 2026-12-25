@@ -9,6 +9,13 @@ public sealed partial class FlowCoordinator
     /// <summary>The triages whose step may wait for another answer than it was last said to, or for one no more (<see cref="SayWhatWaitsForAnswers"/>).</summary>
     private readonly HashSet<FlowInstance> _answersTurned = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>
+    /// Whether the session's start had an open question say anew which steps stand still for its answer: the process before ended after
+    /// that turned and before the question said so. The session goes on for it, else its write would never be made, and the question
+    /// would name a step that waits no more for as long as it is open.
+    /// </summary>
+    private bool _askSaidAnewAtStart;
+
     /// <summary>For each triage whose step waits for a person's answer about an issue, the triage that asks it.</summary>
     private readonly Dictionary<FlowInstance, FlowInstance> _answerWaitedFor = new(ReferenceEqualityComparer.Instance);
 
@@ -87,6 +94,7 @@ public sealed partial class FlowCoordinator
 
         if (said)
         {
+            _askSaidAnewAtStart |= _starting;
             WriteQuestions();
         }
 

@@ -5,6 +5,7 @@ using DssHarness.Core.Anchors;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Git;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
@@ -250,7 +251,7 @@ public static class HarnessReadVerbs
     [
         Commands.InitService.CommandName, Worktrees.WorktreeService.CreateCommand, Worktrees.WorktreeService.DeleteCommand,
         OrchestratorService.CreateCommand, OrchestratorService.DeleteCommand, AgentProvidersService.ListCommand,
-        FlowService.RunCommand, FlowService.ResumeCommand, FlowService.AnswerCommand, FlowService.AmendCommand,
+        FlowService.RunCommand, FlowService.ResumeCommand, FlowService.AnswerCommand, FlowService.AmendCommand, FlowService.NoteCommand,
         FlowService.PauseCommand, FlowService.StopCommand, FlowService.AskStatusCommand, FlowService.AskCommand,
         FlowService.AnalyzeReportCommand,
         AgentService.CreateCommand, AgentService.SeedCommand, AgentService.RefreshCommand, AgentService.RebaseCommand,
@@ -593,7 +594,7 @@ public static class HarnessReadVerbs
             ["properties"] = properties,
             ["required"] = new JsonArray("verb"),
             ["additionalProperties"] = false,
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>

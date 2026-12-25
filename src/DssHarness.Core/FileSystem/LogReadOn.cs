@@ -43,7 +43,7 @@ public static class LogReadOn
 
         try
         {
-            return LogId.Steady(ask ?? (() => LogId.None), log => Read(fileSystem, path, cursor, lines, log)).Read;
+            return FileHeld.Said(path, () => LogId.Steady(ask ?? (() => LogId.None), log => Read(fileSystem, path, cursor, lines, log)).Read);
         }
         catch (LogCutException cut)
         {

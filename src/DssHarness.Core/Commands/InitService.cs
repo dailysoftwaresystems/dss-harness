@@ -2,6 +2,7 @@ using System.Runtime.ExceptionServices;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Application;
 using DssHarness.Core.Build;
+using DssHarness.Core.Codebase;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
@@ -50,7 +51,8 @@ public sealed class InitService(
     ManagedIgnoreCheck managedIgnoreCheck,
     IHostPlatform platform,
     IPathBudget pathBudget,
-    ShippedCopiesUpdate shippedCopies) : IUseCase
+    ShippedCopiesUpdate shippedCopies,
+    CodeGraphResolvers resolvers) : IUseCase
 {
     /// <summary>The command's name, as it is typed.</summary>
     public const string CommandName = "init";
@@ -432,6 +434,8 @@ public sealed class InitService(
             actions.Add($"note    {tooDeep}");
         }
 
+        actions.AddRange((await LackingAsync(root, cancellationToken).ConfigureAwait(false)).Select(lack => $"note    {lack}"));
+
         if (worktree)
         {
             actions.Add(
@@ -712,6 +716,26 @@ public sealed class InitService(
                 .ListTreeFilesAsync(root, HarnessLayout.RunnerActionsDirectoryRelative, cancellationToken)
                 .ConfigureAwait(false))
             .Select(name => name.Text)];
+
+    /// <summary>
+    /// What this machine lacks for the codebase graph to bind a language the tree at <paramref name="root"/> holds code of, a
+    /// sentence each, told by looking alone (<see cref="ICodeGraphResolver.LackingAsync"/>): said here, before a run spends
+    /// anything, though nothing of init needs it.
+    /// </summary>
+    /// <exception cref="HarnessException">git could not list the tree.</exception>
+    private async Task<IReadOnlyList<string>> LackingAsync(string root, CancellationToken cancellationToken)
+    {
+        var files = new Lazy<Task<IReadOnlyList<string>>>(async () => [.. (await _gitClient.ListTreeFilesAsync(root, ".", cancellationToken).ConfigureAwait(false)).Select(name => name.Text)]);
+        var said = new List<string>();
+
+        foreach (var resolver in resolvers.All)
+        {
+            said.AddRange((await resolver.LackingAsync(root, await files.Value.ConfigureAwait(false), cancellationToken).ConfigureAwait(false))
+                .Select(lack => $"{lack.Said}; the codebase graph follows none of its code, and where a change comes to it, a run's test step runs every test of it and of each project built on it"));
+        }
+
+        return said;
+    }
 
     /// <summary>
     /// The files git keeps under the workflows directory of the tree at <paramref name="root"/>, as

@@ -3025,11 +3025,11 @@ public sealed class ItemChangesTests : AsTheEngineRuns
         public Task DropViewAsync(OrchestratorLayout run, string agent, CancellationToken cancellationToken = default)
             => graph.DropViewAsync(run, agent, cancellationToken);
 
-        public Task<CodebaseGraphRead?> ReadOnlyAsync(OrchestratorLayout run, string? agent, CancellationToken cancellationToken = default)
+        public Task<CodebaseGraphRead?> ReadOnlyAsync(OrchestratorLayout run, string? agent, DssHarness.Core.Codebase.GraphAgentsWork? agentsWork, CancellationToken cancellationToken = default)
         {
             Viewed.Add(agent);
 
-            return Viewless ? Task.FromResult<CodebaseGraphRead?>(null) : graph.ReadOnlyAsync(run, agent, cancellationToken);
+            return Viewless ? Task.FromResult<CodebaseGraphRead?>(null) : graph.ReadOnlyAsync(run, agent, agentsWork, cancellationToken);
         }
 
         public Task<IReadOnlyList<string>> DifferingAsync(CodebaseGraphSync request, string baseCommit, CancellationToken cancellationToken = default)

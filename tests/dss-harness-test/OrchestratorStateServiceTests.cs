@@ -383,6 +383,13 @@ public sealed class OrchestratorStateServiceTests
         }
 
         var implement = StepDirectory(kit, "implement");
+
+        foreach (var id in new[] { "runs", "begins" })
+        {
+            CallProgressFile.Write(kit.Harness.FileSystem, implement, new ToolCallProgressed(id, AgentMeasureSupport.ToolName, [new WorkUnderWay("waits for its machine's memory", "win-x64")]) { At = At(10, 7), Seq = 3 }, TestContext.Current.CancellationToken);
+        }
+
+        File.WriteAllText(CallProgressFile.Of(implement, "gone"), "no event");
         await EmitAsync(
             kit,
             "implement",
@@ -401,6 +408,12 @@ public sealed class OrchestratorStateServiceTests
         Assert.Equal((null, "its legs' run has not begun, or the call runs none"), (states[0].Calls[2].Legs, states[0].Calls[2].Untold));
         Assert.StartsWith($"There is no run '{LegsRun}-gone' here:", states[0].Calls[3].Untold, StringComparison.Ordinal);
         Assert.Equal((null, null), (states[0].Calls[0].Legs, states[0].Calls[0].Untold));
+
+        // How far each call is, told: in words where no run of its legs says it, and nothing of a file that does not read.
+        Assert.Equal([null, "win-x64 waits for its machine's memory", "win-x64 waits for its machine's memory", null], states[0].Calls.Select(call => call.Progress?.Said()));
+        var calls = OrchestratorStateReports.Doing(states[0], AsOf, "  ").Where(line => line.StartsWith("  now: measure", StringComparison.Ordinal)).ToList();
+        Assert.Equal([false, true, false], calls.Select(line => line.Contains(": win-x64 waits for its machine's memory; its legs untold: ", StringComparison.Ordinal)));
+        Assert.DoesNotContain("waits for", calls[0], StringComparison.Ordinal);
 
         var said = OrchestratorStateReports.Doing(states[1], AsOf, "  ").ToList();
         Assert.Equal(["  last (30s ago, by the clock): pushing 3 commits", .. RunStateReports.Lines(states[1].Legs!, path => path, "  ")], said);

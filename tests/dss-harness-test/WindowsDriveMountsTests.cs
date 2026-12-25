@@ -254,8 +254,8 @@ public sealed class WindowsDriveMountsTests
     }
 
     /// <summary>
-    /// A hidden place is held from each place its volume is mounted at - a drive's root or an NTFS folder mount point - by
-    /// its long spelling, and, for each of its names with a short form of its own, by the long names before it then that
+    /// For a WSL distribution, which cannot tell a short name from any other, a hidden place is held from each place its
+    /// volume is mounted at - a drive's root or an NTFS folder mount point - by its long spelling, and, for each of its names with a short form of its own, by the long names before it then that
     /// short one, hidden whole: k names with short forms give k + 1 spellings from each mount point, each name asked once.
     /// A mount whose source is spelt by short names is judged by the long names the system opens it as.
     /// </summary>
@@ -275,17 +275,19 @@ public sealed class WindowsDriveMountsTests
 
         Assert.Equal(
             [
-                (@"C:\Users\LongUserName\.ssh", false), (@"C:\Users\LONGUS~1", true), (@"C:\Users\LongUserName\SSH~1", true),
-                (@"C:\data\keys", false), (@"D:\keys", false),
+                (@"C:\Users\LongUserName\.ssh", false), (@"C:\data\keys", false), (@"D:\keys", false),
+                (@"C:\Users\LONGUS~1", true), (@"C:\Users\LongUserName\SSH~1", true),
             ],
-            spelt.Places.Select(place => (place.Path, place.Directory)));
+            spelt.WholeByShortNames.Select(place => (place.Path, place.Directory)));
+        Assert.Equal([(@"C:\Users\LongUserName\.ssh", false), (@"C:\data\keys", false), (@"D:\keys", false)], spelt.Places.Select(place => (place.Path, place.Directory)));
+        Assert.Equal([new ShortenedName(@"C:\Users\LongUserName", "LONGUS~1"), new ShortenedName(@"C:\Users\LongUserName\.ssh", "SSH~1")], spelt.Shortened);
         Assert.Equal([@"C:\Users", @"C:\Users\LongUserName", @"C:\Users\LongUserName\.ssh", @"C:\data", @"C:\data\keys", @"D:\keys"], machine.Asked);
         Assert.Equal(
             [
-                ("/mnt/c/Users/LongUserName/.ssh", false), ("/mnt/c/Users/LONGUS~1", true), ("/mnt/c/Users/LongUserName/SSH~1", true),
-                ("/mnt/c/data/keys", false), ("/mnt/d/keys", false), ("/home/u/win/.ssh", false), ("/home/u/win/SSH~1", true),
+                ("/mnt/c/Users/LongUserName/.ssh", false), ("/mnt/c/data/keys", false), ("/mnt/c/Users/LONGUS~1", true), ("/mnt/c/Users/LongUserName/SSH~1", true),
+                ("/mnt/d/keys", false), ("/home/u/win/.ssh", false), ("/home/u/win/SSH~1", true),
             ],
-            WindowsMountReach.Of("wsl Ubuntu", new SyncMountsAnswer(Names, null), spelt.Places, opening, machine).Select(place => (place.Path, place.Directory)));
+            WindowsMountReach.Of("wsl Ubuntu", new SyncMountsAnswer(Names, null), spelt.WholeByShortNames, opening, machine).Select(place => (place.Path, place.Directory)));
     }
 
     /// <summary>

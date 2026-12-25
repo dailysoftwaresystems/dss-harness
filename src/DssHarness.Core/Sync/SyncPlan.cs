@@ -235,8 +235,10 @@ public sealed record SyncPlan(
             .Where(path => !exclusions.IsProtectedFromDeletion(path))
             .ToList();
 
-        // The directories holding nothing that the sync may remove, as it may the files: never one deletion protects.
-        var hollow = destination.Hollow.Where(directory => !exclusions.IsProtectedFromDeletion(directory)).ToList();
+        // The directories holding nothing that the sync may remove, as it may the files: never one deletion protects, nor one
+        // the tree keeps with no file in it.
+        var kept = source.Kept.ToHashSet(destination.Names);
+        var hollow = destination.Hollow.Where(directory => !exclusions.IsProtectedFromDeletion(directory) && !kept.Contains(directory)).ToList();
 
         if (deletes.Count == 0 && hollow.Count == 0)
         {
@@ -247,7 +249,9 @@ public sealed record SyncPlan(
         // names in any case is one place, never a write the deletion after it takes away.
         var deleted = new DeletedNames(deletes, hollow, destination.Names);
         var (displaced, cleared) = deleted.OtherKinds(writes);
-        var emptied = deleted.Emptied(source.Entries.Keys);
+
+        // A directory the tree keeps is held as one with a file in it is, and each above it.
+        var emptied = deleted.Emptied(source.Entries.Keys.Concat(source.Kept.Select(directory => directory + "/.")));
 
         return new SyncPlan(writes, deletes, unchanged)
         {

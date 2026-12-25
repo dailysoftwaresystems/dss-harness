@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
 using DssHarness.Core.Text;
@@ -542,7 +543,7 @@ public sealed partial class CodebaseGraphTool(
             ["properties"] = properties,
             ["required"] = new JsonArray("op"),
             ["additionalProperties"] = false,
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>

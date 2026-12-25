@@ -1450,41 +1450,53 @@ public sealed partial class FlowCoordinatorTests
         }
     }
 
+    /// <summary>How many handlers the chain decided on a small stack holds.</summary>
+    private const int ChainedHandlers = 20_000;
+
     /// <summary>
-    /// A chain of handlers 100,000 long is decided link by link and never on the engine's stack, which a chain that long
-    /// would spend: run in a child on a small stack, at the cap and below it, so an engine that decided a refused visit's
-    /// failure, or the settling of the ending a handler answers, inside the call that refused or settled the one before ends
-    /// that child, never this run. The child says the last handler's code as the number it is. Its engine is held as every
-    /// engine the kit makes is (<see cref="TestAdvice.Coordinator"/>): each change against the steps the changes before it
-    /// said, each set it keeps and each turn of its schedule at the cost of what changed, and the engine read whole once it is
-    /// done with - so the holders' own work is linear in the chain too, or this row never ends.
+    /// The stack that chain is decided on, in bytes: thirteen for each handler, where the least frame a call makes on any
+    /// processor this tool runs on takes sixteen - so a decision made inside the one before it, by however little code,
+    /// spends the stack, and a chain longer on a larger stack would tell no more.
+    /// </summary>
+    private const int ChainStack = 256 * 1024;
+
+    /// <summary>
+    /// A long chain of handlers is decided link by link and never on the engine's stack, which a chain of
+    /// <see cref="ChainedHandlers"/> would spend: run in a child on a stack of <see cref="ChainStack"/>, at the cap and below
+    /// it, so an engine that decided a refused visit's failure, or the settling of the ending a handler answers, inside the
+    /// call that refused or settled the one before ends that child, never this run. The child says the last handler's code
+    /// as the number it is. Its engine is held as every engine the kit makes is (<see cref="TestAdvice.Coordinator"/>): each
+    /// change against the steps the changes before it said, each set it keeps and each turn of its schedule at the cost of
+    /// what changed, and the engine read whole once it is done with.
     /// </summary>
     [Fact]
-    public async Task AChainOfHandlersAHundredThousandLong_IsDecidedOnASmallStack()
+    public async Task ALongChainOfHandlers_IsDecidedOnASmallStack()
         => Assert.Equal(
             new ChildRunAnswer(
                 0,
-                $"at the cap: Done, {DeepFlow.Name("h", 100_000)} passed over, 100001 instances, 1 started, the last Failed {HarnessExit.Refused}\n"
-                    + $"below it: Done, {DeepFlow.Name("h", 100_000)} passed over, 100001 instances, 100001 started, the last Failed {HarnessExit.CommandFailed}\n",
+                $"at the cap: Done, {DeepFlow.Name("h", ChainedHandlers)} passed over, {ChainedHandlers + 1} instances, 1 started, the last Failed {HarnessExit.Refused}\n"
+                    + $"below it: Done, {DeepFlow.Name("h", ChainedHandlers)} passed over, {ChainedHandlers + 1} instances, {ChainedHandlers + 1} started, the last Failed {HarnessExit.CommandFailed}\n",
                 string.Empty),
-            await ChildRun.MethodAsync(typeof(FlowCoordinatorTests), nameof(AChainAHundredThousandLong), TestContext.Current.CancellationToken));
+            await ChildRun.MethodAsync(typeof(FlowCoordinatorTests), nameof(ALongChain), TestContext.Current.CancellationToken));
 
-    /// <summary>The child's side of <see cref="AChainOfHandlersAHundredThousandLong_IsDecidedOnASmallStack"/>: the chain run at the cap and below it on a small stack, a line each.</summary>
-    internal static string AChainAHundredThousandLong() => SmallStack.Run(() =>
-    {
-        var said = new StringBuilder();
-
-        foreach (var atTheCap in new[] { true, false })
+    /// <summary>The child's side of <see cref="ALongChainOfHandlers_IsDecidedOnASmallStack"/>: the chain run at the cap and below it on a small stack, a line each.</summary>
+    internal static string ALongChain() => TestThread.Run(
+        () =>
         {
-            var (coordinator, runner) = ChainRun(100_000, atTheCap);
-            var end = coordinator.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
-            var last = coordinator.Instances[DeepFlow.Name("h", 100_000)];
+            var said = new StringBuilder();
 
-            _ = said.Append(CultureInfo.InvariantCulture, $"{(atTheCap ? "at the cap" : "below it")}: {end.Status}, {string.Join(" ", end.PassedOver)} passed over, {coordinator.Instances.Count} instances, {runner.Started.Count} started, the last {last.State} {last.Exit}\n");
-        }
+            foreach (var atTheCap in new[] { true, false })
+            {
+                var (coordinator, runner) = ChainRun(ChainedHandlers, atTheCap);
+                var end = coordinator.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+                var last = coordinator.Instances[DeepFlow.Name("h", ChainedHandlers)];
 
-        return said.ToString();
-    });
+                _ = said.Append(CultureInfo.InvariantCulture, $"{(atTheCap ? "at the cap" : "below it")}: {end.Status}, {string.Join(" ", end.PassedOver)} passed over, {coordinator.Instances.Count} instances, {runner.Started.Count} started, the last {last.State} {last.Exit}\n");
+            }
+
+            return said.ToString();
+        },
+        ChainStack);
 
     /// <summary>
     /// A coordinator over <see cref="HandlerChain"/> of <paramref name="size"/>, every step of it failing, with its runner. Its

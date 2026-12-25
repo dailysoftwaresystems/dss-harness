@@ -131,7 +131,7 @@ public sealed class AgentSkillsTests : IDisposable
 
     /// <summary>
     /// A skill whose <c>allowed-tools</c> names Claude Code's shell - bare, narrowed to its commands, in a list or a string -
-    /// is refused wherever it is read, each naming its line and the leg tools that do its work: no agent runs a command.
+    /// is refused wherever it is read, each naming its line and the leg tools that do its work: no agent runs a command line.
     /// </summary>
     [Theory]
     [InlineData("[Read, Bash]", "Bash")]
@@ -142,7 +142,7 @@ public sealed class AgentSkillsTests : IDisposable
 
         Assert.Null(skill);
         Assert.Equal(
-            $"line 4 names '{shell}' in allowed-tools, which runs a command, and no agent runs one: the leg tools - measure, list_tests, build_leg and "
+            $"line 4 names '{shell}' in allowed-tools, which runs a command, and no agent runs a shell: run_program runs one program, and the leg tools - measure, list_tests, build_leg and "
                 + "run_runner - build, test and run what config.json declares. Put a copy without it in .harness-config/skills/release-notes",
             Assert.Single(problems));
     }

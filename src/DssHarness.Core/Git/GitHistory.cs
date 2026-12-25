@@ -32,6 +32,13 @@ public sealed record GitHistoryWanted(string? Commit, bool Whole, string ObjectF
 
     /// <summary>How much is asked for, as a request spells it.</summary>
     public string Depth => Whole ? Full : HeadOnly;
+
+    /// <summary>
+    /// Whether it is of a repository in the tree's own, a submodule's: its configuration may be another's, so git asked there
+    /// of its history fetches nothing it lacks (<see cref="GitOwnSettings.FetchNothing"/>). Never sent: it is for the side
+    /// that packs.
+    /// </summary>
+    public bool OfASubmodule { get; init; }
 }
 
 /// <summary>What a repository holds of the history another asks it to hold.</summary>

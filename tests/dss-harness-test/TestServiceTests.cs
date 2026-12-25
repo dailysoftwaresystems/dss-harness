@@ -1712,6 +1712,30 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// With no <c>test.inputs</c> every file git tracks is watched, a submodule's by its own index: one edited while the
+    /// tests ran makes their verdict that the inputs moved.
+    /// </summary>
+    [Fact]
+    public async Task AFileOfASubmoduleEditedMidRun_IsAnInputThatMoved()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var path = temp.WriteFile("inner/fixture.txt", "fixture");
+
+        await factory.InitializeGitRepositoryAsync(temp.Combine("inner"), token);
+        await factory.CommitAllAsync(temp.Combine("inner"), "the fixture", token);
+        await factory.InitializeGitRepositoryAsync(temp.Path, token);
+        await factory.CommitAllAsync(temp.Path, "a submodule", token);
+
+        var runner = new ScriptedRunner(() => File.WriteAllTextAsync(path, "rewritten while the suite ran", token), exitCode: 0, "All 42 tests passed");
+        var result = await Service(factory, runner).RunAsync(Config(), Request(temp, Child()) with { Inputs = null }, token);
+
+        Assert.Equal(LegVerdict.InputsMoved, result.Verdict.Verdict);
+        Assert.Equal(["inner/fixture.txt"], result.Inputs!.Changed);
+    }
+
+    /// <summary>
     /// Tests whose inputs cannot be watched are not run: the refusal leaves before the suite is started, saying why in
     /// the words a leg ends unmeasured with, and no log of a run that never was is left. Run first and called
     /// unmeasured after, the whole suite was spent to learn what was known before it began.
@@ -4283,7 +4307,7 @@ public sealed partial class TestServiceTests
                 : new InputFingerprint(fileSystem ?? factory.FileSystem, factory.Platform, watch),
 
             // A table that answers, rather than the platform's own source: that one is a program on
-            // Windows, and these tests are about the verdict rather than about a WMI query. It has
+            // Windows, and these tests are about the verdict rather than about a reading of the machine. It has
             // to answer, though — a reading that failed is reported as unmeasured, so a double that
             // quietly failed would make every one of these legs unmeasured and hide what they pin.
             new ProcessSampler(processTable ?? new QuietProcessTable(), factory.Platform, factory.Output),

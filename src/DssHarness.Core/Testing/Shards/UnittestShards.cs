@@ -227,24 +227,36 @@ public sealed class UnittestShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(types);
 
-        if (name is null || types.Count == 0)
-        {
-            return [];
-        }
+        return name is null || types.Count == 0 ? [] : Found(ListingIndex.Own(listing, nameof(UnittestShards), made => Ids.Of(made, name => name)), path, [.. types, name]);
+    }
 
+    /// <inheritdoc/>
+    /// <remarks>By the class each id names, whatever its test is named: the class's file as <see cref="Holding(TestListing, AffectedTest)"/> reads one.</remarks>
+    public IEnumerable<TestUnit> OfProjects(TestListing listing, AffectedLack lack)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(lack);
+
+        var classes = ListingIndex.Own(listing, $"{nameof(UnittestShards)}:{nameof(OfProjects)}", made => Ids.Of(made, name => name[..Math.Max(name.LastIndexOf('.'), 0)]));
+
+        return Work.Each(lack.Types).SelectMany(type => type.Files.SelectMany(file => Found(classes, file, type.Types))).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
+    }
+
+    /// <summary>The units of <paramref name="ids"/> whose id is a module and <paramref name="names"/>, each a dotted segment, the module that of the file at <paramref name="path"/>.</summary>
+    private static IEnumerable<TestUnit> Found(Ids ids, string path, IReadOnlyList<string> names)
+    {
         var whole = CodeGraphIds.Slashed(path);
         var dotted = (whole.EndsWith(".py", StringComparison.Ordinal) ? whole[..^3] : whole).Replace('/', '.');
-        var asked = string.Join('.', [dotted, .. types, name]);
+        var asked = string.Join('.', [dotted, .. names]);
         var slices = new TextSlices(asked);
-        var ids = ListingIndex.Own(listing, nameof(UnittestShards), Ids.Of);
 
         // A module that ends with the dotted path: an id that ends with all that is asked, after a dot. The dotted path or an
         // end of it after a dot: an id that is the rest of what is asked from there. No id is two of these, each of its own length.
         return ids.Ends[slices.Whole]
             .Concat(dotted.Index().Where(at => at.Item == '.').Select(at => at.Index + 1).Prepend(0).SelectMany(start => ids.Wholes[slices.Slice(start, asked.Length)]))
-            .Select(Found);
+            .Select(Met);
 
-        static TestUnit Found(TestUnit unit)
+        static TestUnit Met(TestUnit unit)
         {
             Work.Step();
 
@@ -264,21 +276,24 @@ public sealed class UnittestShards : ITestShardStrategy
     {
         /// <summary>The index of <paramref name="listing"/>.</summary>
         /// <param name="listing">What unittest listed.</param>
-        public static Ids Of(TestListing listing)
+        /// <param name="idOf">What of a unit's name it is found by.</param>
+        public static Ids Of(TestListing listing, Func<string, string> idOf)
         {
             var units = listing.Units
                 .Select(unit =>
                 {
                     Work.Step();
 
-                    return (Unit: unit, Slices: new TextSlices(unit.Name));
+                    var id = idOf(unit.Name);
+
+                    return (Unit: unit, Id: id, Slices: new TextSlices(id));
                 })
                 .ToList();
 
             return new(
                 units.ToLookup(one => one.Slices.Whole, one => one.Unit),
                 units
-                    .SelectMany(one => one.Unit.Name.Index().Where(at => at.Item == '.').Select(at => (End: one.Slices.Slice(at.Index + 1, one.Unit.Name.Length), one.Unit)))
+                    .SelectMany(one => one.Id.Index().Where(at => at.Item == '.').Select(at => (End: one.Slices.Slice(at.Index + 1, one.Id.Length), one.Unit)))
                     .ToLookup(pair => pair.End, pair => pair.Unit));
         }
     }

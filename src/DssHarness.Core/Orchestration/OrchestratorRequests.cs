@@ -33,4 +33,11 @@ public sealed record OrchestratorCreated(string Name, bool Existed, int Parallel
 /// holding nothing but its mark included. Where no mark that reads stands - one that does not read, or a folder left
 /// holding nothing at all - what that deletion decided cannot be told, and this one's --delete-evidence says it.
 /// </param>
-public sealed record OrchestratorDeleted(string Name, bool EvidenceDeleted);
+public sealed record OrchestratorDeleted(string Name, bool EvidenceDeleted)
+{
+    /// <summary>
+    /// Where what the run's agents downloaded is kept still (<see cref="Repository.RunDownloads"/>), for
+    /// a deletion leaves it: a person may want it. Null where there is none.
+    /// </summary>
+    public string? DownloadsKept { get; init; }
+}

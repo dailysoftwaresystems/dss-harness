@@ -189,8 +189,32 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
                 var indexed = SyncServe.Indexed(arguments);
 
                 await _transport
-                    .IndexAsync(root, indexed.Paths, indexed.Executable, cancellationToken)
+                    .IndexAsync(root, indexed.Paths, indexed.Executable, cancellationToken, indexed.Submodules)
                     .ConfigureAwait(false);
+                return SyncServeAnswer.None;
+
+            case SyncServe.InspectSubmodules:
+                return Answer(new SubmodulesAnswer(await _transport
+                    .InspectSubmodulesAsync(root, SubmoduleWords.Asked(arguments), cancellationToken)
+                    .ConfigureAwait(false)));
+
+            case SyncServe.SubmoduleHistory:
+                await _transport
+                    .SendSubmoduleHistoryAsync(root, SubmoduleWords.Carried(arguments), cancellationToken)
+                    .ConfigureAwait(false);
+
+                return SyncServeAnswer.None;
+
+            case SyncServe.PlaceSubmodules:
+                return Answer(new SubmodulesPlacedAnswer(await _transport
+                    .PlaceSubmodulesAsync(root, SubmoduleWords.Placed(arguments), cancellationToken)
+                    .ConfigureAwait(false)));
+
+            case SyncServe.RemoveSubmodules:
+                await _transport
+                    .RemoveSubmodulesAsync(root, SyncServe.CarriedPaths(arguments, "The submodules to remove"), cancellationToken)
+                    .ConfigureAwait(false);
+
                 return SyncServeAnswer.None;
 
             case SyncServe.Admit:
@@ -254,6 +278,7 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
                     Hollow = manifest.Hollow,
                     Withholding = manifest.Withholding,
                     NamesIgnoreCase = manifest.NamesIgnoreCase,
+                    Repositories = manifest.Repositories,
                 });
 
             case SyncServe.Write:
@@ -294,11 +319,12 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
 
             case SyncServe.Hidden:
                 // Once for a pull: each of its reads then carries what is answered here, and none reads it again. The root is
-                // read here as the transport reads it for every other operation: the isolation knows whole paths alone.
+                // read here as the transport reads it for every other operation: the isolation knows whole paths alone. The
+                // short names on the way are asked again where the places are read, on this same machine (HiddenPlaces).
                 var hidden = _isolation.Hidden(new HarnessConfig(), _places.Of(root));
                 var answered = await _transport.HiddenAsync(root, SyncServe.HidingIn(arguments, 1, operation) ?? [], cancellationToken).ConfigureAwait(false);
 
-                return Answer(new SyncHiddenAnswer([.. hidden, .. answered.Places], answered.KeepsExecutable));
+                return Answer(new SyncHiddenAnswer([.. hidden.Places, .. answered.Places], answered.KeepsExecutable));
 
             case SyncServe.Mounts:
                 return Answer(await _transport.MountsAsync(root, cancellationToken).ConfigureAwait(false));

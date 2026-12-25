@@ -53,7 +53,7 @@ internal static class CtestPresets
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        var presets = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var presets = new Dictionary<string, JsonPart>(StringComparer.Ordinal);
 
         try
         {
@@ -90,10 +90,10 @@ internal static class CtestPresets
                 StringComparer.Ordinal);
 
             // The value the first to say gives the union: the preset itself, then those it inherits in order.
-            var union = new Memo<string, JsonElement?>(
+            var union = new Memo<string, JsonPart?>(
                 preset => Parents(Preset(presets, preset), preset),
                 (preset, inherited) => Own(Preset(presets, preset), Union) ?? inherited.FirstOrDefault(value => value is not null),
-                InheritsItself<JsonElement?>,
+                InheritsItself<JsonPart?>,
                 StringComparer.Ordinal);
 
             var filters = new HashSet<string>(sets.Of(name), StringComparer.Ordinal);
@@ -117,9 +117,9 @@ internal static class CtestPresets
     /// files it includes before its own presets, so a file's own preset stands over one of the same name it includes - and
     /// one included again, or by a file it includes, read no second time.
     /// </summary>
-    private static Memo<string, bool> Loading(IFileSystem fileSystem, Dictionary<string, JsonElement> presets)
+    private static Memo<string, bool> Loading(IFileSystem fileSystem, Dictionary<string, JsonPart> presets)
     {
-        var roots = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var roots = new Dictionary<string, JsonPart>(StringComparer.Ordinal);
 
         return new Memo<string, bool>(
             file => Includes(file, Root(file)),
@@ -139,13 +139,13 @@ internal static class CtestPresets
             StringComparer.Ordinal);
 
         // The file's document, read the first time it is asked and kept: its includes are asked first, its presets after.
-        JsonElement Root(string file)
+        JsonPart Root(string file)
         {
             if (!roots.TryGetValue(file, out var root))
             {
-                using var document = JsonDepth.ParseDocument(fileSystem.ReadAllText(file));
+                var document = JsonDepth.ParseDocument(fileSystem.ReadAllText(file));
 
-                root = document.RootElement.Clone();
+                root = document.RootElement;
                 roots[file] = root;
             }
 
@@ -154,7 +154,7 @@ internal static class CtestPresets
     }
 
     /// <summary>The files <paramref name="root"/>, the document of <paramref name="file"/>, includes, each as a whole path, in order.</summary>
-    private static IEnumerable<string> Includes(string file, JsonElement root)
+    private static IEnumerable<string> Includes(string file, JsonPart root)
     {
         if (!root.TryGetProperty("include", out var include))
         {
@@ -183,13 +183,13 @@ internal static class CtestPresets
     private static T InheritsItself<T>(string name) => throw new InvalidOperationException($"test preset '{name}' inherits itself");
 
     /// <summary>Preset <paramref name="name"/>, refused where no preset file declares it.</summary>
-    private static JsonElement Preset(Dictionary<string, JsonElement> presets, string name)
+    private static JsonPart Preset(Dictionary<string, JsonPart> presets, string name)
         => presets.TryGetValue(name, out var preset)
             ? preset
             : throw new InvalidOperationException($"test preset '{name}' is inherited and not declared");
 
     /// <summary>What <paramref name="preset"/> itself gives <paramref name="setting"/>, under <c>filter</c>, or <see langword="null"/>.</summary>
-    private static JsonElement? Own(JsonElement preset, string setting)
+    private static JsonPart? Own(JsonPart preset, string setting)
     {
         var dot = setting.IndexOf('.', StringComparison.Ordinal);
 
@@ -201,7 +201,7 @@ internal static class CtestPresets
     }
 
     /// <summary>The presets <paramref name="preset"/> inherits, in order.</summary>
-    private static IEnumerable<string> Parents(JsonElement preset, string name)
+    private static IEnumerable<string> Parents(JsonPart preset, string name)
         => !preset.TryGetProperty("inherits", out var inherits)
             ? []
             : inherits.ValueKind == JsonValueKind.String

@@ -85,11 +85,14 @@ public sealed class AgentAncestry(IProcessTable processes, IProcessIdentity iden
             return new AgentAncestryAnswer(null, "which processes started this one could not be read - the process table does not hold this process -");
         }
 
+        // This process's file as the runtime names it, by the path it was started by, and as the table names it, each link
+        // followed: they differ where a link leads to it, and an ancestor's file is spelt as the table spells it.
+        var tables = child.Executable;
         var seen = new HashSet<int> { currentId };
 
         while (child.ParentId is { } parentId && seen.Add(parentId) && byId.TryGetValue(parentId, out var parent))
         {
-            if (IsTheTool(parent, ownProgram, pathComparison, windows, files))
+            if (IsTheTool(parent, ownProgram, pathComparison, windows, files) || IsTheTool(parent, tables, pathComparison, windows, files))
             {
                 return new AgentAncestryAnswer(parent, null);
             }

@@ -227,9 +227,13 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
         var count = new AgentSearchCount();
         var listing = await list(directory, cancellationToken).ConfigureAwait(false);
 
+        // One file is no progress to show.
+        using var progress = listing.Files.Count > 1 ? CallProgress.Current?.Begin(new WorkUnderWay("searching", Unit: "file", Done: 0, Total: listing.Files.Count)) : null;
+
         foreach (var path in listing.Files)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            progress?.One();
 
             if (take is not null && !take(path))
             {

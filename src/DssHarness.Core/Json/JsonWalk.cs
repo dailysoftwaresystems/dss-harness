@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -111,7 +112,7 @@ public sealed class JsonPlace
     {
         ArgumentNullException.ThrowIfNull(name);
 
-        return IsIdentifier(name) ? $".{name}" : $"[{JsonValue.Create(name).ToJsonString(Written)}]";
+        return IsIdentifier(name) ? $".{name}" : $"[{JsonValue.Create(name).ToText(Written)}]";
     }
 
     /// <summary>How a path writes the item at <paramref name="index"/>: <c>[index]</c>.</summary>
@@ -147,42 +148,43 @@ public sealed class JsonPlace
 /// Every place of a JSON document, each with what it holds, from its root down: the root itself first, then each member
 /// or item in the order the document holds them, each before the places under it - document order, as a reader of the
 /// text meets their starts. A walk goes down on a stack of its own, never the call stack, holding one enumeration for each
-/// level above the place it stands at, so a document of any depth is walked in time linear in what it holds.
+/// level above the place it stands at, so a document of any depth is walked in time linear in what it holds, a
+/// counted step each place.
 /// </summary>
 /// <remarks>
 /// A walk is lazy: a place is reached as it is asked for, and a walk left early goes no further. What is walked must not
-/// change under it, as for any enumeration, and an element's document stays open while it goes on. A
-/// <see cref="JsonNode"/> read from text makes its children as the walk first reaches them, at the cost
-/// <see cref="JsonDepth"/> says .NET's making has; a <see cref="JsonValue"/> is a place with nothing under it, whatever it
+/// change under it, as for any enumeration, and an element's document stays open while it goes on. A <see cref="JsonValue"/> is a place with nothing under it, whatever it
 /// holds.
 /// </remarks>
 public static class JsonWalk
 {
-    /// <summary>Every place of the document at <paramref name="root"/>, with the element there, in document order.</summary>
-    /// <param name="root">The document's root element.</param>
-    /// <returns>The root's place and element first; a member an object names twice is a place twice, as the document writes it.</returns>
-    public static IEnumerable<(JsonPlace Place, JsonElement Element)> Descendants(JsonElement root)
+    /// <summary>Every place of the document at <paramref name="root"/>, with the part there, in document order.</summary>
+    /// <param name="root">The document's root.</param>
+    /// <returns>The root's place and part first; a member an object names twice is a place twice, as the document writes it.</returns>
+    public static IEnumerable<(JsonPlace Place, JsonPart Part)> Descendants(JsonPart root)
     {
+        Work.Json();
         yield return (JsonPlace.Root, root);
 
-        var open = new Stack<ElementsUnder>();
+        var open = new Stack<PartsUnder>();
 
-        if (ElementsUnder.Of(JsonPlace.Root, root) is { } first)
+        if (PartsUnder.Of(JsonPlace.Root, root) is { } first)
         {
             open.Push(first);
         }
 
         while (open.TryPeek(out var under))
         {
-            if (!under.Next(out var place, out var element))
+            if (!under.Next(out var place, out var part))
             {
                 open.Pop();
                 continue;
             }
 
-            yield return (place, element);
+            Work.Json();
+            yield return (place, part);
 
-            if (ElementsUnder.Of(place, element) is { } inner)
+            if (PartsUnder.Of(place, part) is { } inner)
             {
                 open.Push(inner);
             }
@@ -194,6 +196,7 @@ public static class JsonWalk
     /// <returns>The root's place and node first; a member whose value is JSON's null is a place with a <see langword="null"/> node.</returns>
     public static IEnumerable<(JsonPlace Place, JsonNode? Node)> Descendants(JsonNode? root)
     {
+        Work.Json();
         yield return (JsonPlace.Root, root);
 
         var open = new Stack<NodesUnder>();
@@ -213,6 +216,7 @@ public static class JsonWalk
                     continue;
                 }
 
+                Work.Json();
                 yield return (place, node);
 
                 if (NodesUnder.Of(place, node) is { } inner)
@@ -239,7 +243,8 @@ public static class JsonWalk
     /// </summary>
     /// <param name="node">The node to copy; <see langword="null"/> for JSON's null, which is copied as itself.</param>
     /// <returns>The copy, held by nothing; members in the order the node holds them.</returns>
-    public static JsonNode? Copy(JsonNode? node)
+    [return: NotNullIfNotNull(nameof(node))]
+    public static JsonNode? Copy(this JsonNode? node)
     {
         if (node is not (JsonObject or JsonArray))
         {
@@ -407,7 +412,7 @@ public static class JsonWalk
                 case JsonValue scalar:
                     hashes.Push(scalar.GetValueKind() switch
                     {
-                        JsonValueKind.Number => HashCode.Combine(3, double.Parse(scalar.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture)),
+                        JsonValueKind.Number => HashCode.Combine(3, double.Parse(scalar.ToText(), NumberStyles.Float, CultureInfo.InvariantCulture)),
                         JsonValueKind.String => HashCode.Combine(4, scalar.Deserialize<string>()),
                         var kind => HashCode.Combine(5, kind),
                     });
@@ -497,55 +502,23 @@ public static class JsonWalk
         }
     }
 
-    /// <summary>The elements directly under one object or array, gone through one at a time, with the place each is at.</summary>
-    private sealed class ElementsUnder
+    /// <summary>The parts directly under one object or array, gone through one at a time, with the place each is at.</summary>
+    private sealed class PartsUnder(IEnumerator<(JsonPlace Place, JsonPart Part)> parts)
     {
-        private readonly JsonPlace _place;
-        private readonly bool _isObject;
-
-        // Enumerators of .NET's are structs: held in fields that are not read-only, each move moves the one held here,
-        // never a copy of it.
-        private JsonElement.ObjectEnumerator _members;
-        private JsonElement.ArrayEnumerator _items;
-        private int _index;
-
-        /// <summary>The members of the object at <paramref name="place"/>.</summary>
-        private ElementsUnder(JsonPlace place, JsonElement.ObjectEnumerator members)
+        /// <summary>What is under <paramref name="part"/>, at <paramref name="place"/>; <see langword="null"/> where it is no object or array.</summary>
+        public static PartsUnder? Of(JsonPlace place, JsonPart part) => part.ValueKind switch
         {
-            _place = place;
-            _isObject = true;
-            _members = members;
-        }
-
-        /// <summary>The items of the array at <paramref name="place"/>.</summary>
-        private ElementsUnder(JsonPlace place, JsonElement.ArrayEnumerator items)
-        {
-            _place = place;
-            _items = items;
-        }
-
-        /// <summary>What is under <paramref name="element"/>, at <paramref name="place"/>; <see langword="null"/> where it is no object or array.</summary>
-        public static ElementsUnder? Of(JsonPlace place, JsonElement element) => element.ValueKind switch
-        {
-            JsonValueKind.Object => new ElementsUnder(place, element.EnumerateObject()),
-            JsonValueKind.Array => new ElementsUnder(place, element.EnumerateArray()),
+            JsonValueKind.Object => new PartsUnder(part.EnumerateObject().Select(member => (place.Member(member.Name), member.Value)).GetEnumerator()),
+            JsonValueKind.Array => new PartsUnder(part.EnumerateArray().Select((item, index) => (place.Item(index), item)).GetEnumerator()),
             _ => null,
         };
 
-        /// <summary>The next element under it, with its place; <see langword="false"/> where none is left.</summary>
-        public bool Next(out JsonPlace place, out JsonElement element)
+        /// <summary>The next part under it, with its place; <see langword="false"/> where none is left.</summary>
+        public bool Next(out JsonPlace place, out JsonPart part)
         {
-            if (_isObject ? _members.MoveNext() : _items.MoveNext())
-            {
-                (place, element) = _isObject
-                    ? (_place.Member(_members.Current.Name), _members.Current.Value)
-                    : (_place.Item(_index++), _items.Current);
-
-                return true;
-            }
-
-            (place, element) = (_place, default);
-            return false;
+            var more = parts.MoveNext();
+            (place, part) = more ? parts.Current : (JsonPlace.Root, default);
+            return more;
         }
     }
 

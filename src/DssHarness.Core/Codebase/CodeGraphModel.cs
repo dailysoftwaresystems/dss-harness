@@ -119,8 +119,7 @@ public static class CodeEdgeKinds
     public const string Spells = "spells";
 
     /// <summary>
-    /// One part of a declaration to another: a XAML view and the C# type its <c>x:Class</c> names, a Blazor component and
-    /// its code-behind partial - derived when linking, never asked for by an extract.
+    /// One part of a declaration to another: a XAML view and the C# type its <c>x:Class</c> names - derived when linking, never asked for by an extract.
     /// </summary>
     public const string PartOf = "partOf";
 
@@ -165,7 +164,7 @@ public static class CodeEdgeKinds
         (References, "a member or a type to a type it names"),
         (Uses, "a declaration to what it reads, writes or names without calling it: a member, a style rule its markup names, a configuration key its code names"),
         (Spells, "a declaration to what a nameof of its code names, which runs none of it"),
-        (PartOf, "one part of a declaration to another: a view and the type its x:Class names, a component and its code-behind"),
+        (PartOf, "one part of a declaration to another: a view and the type its x:Class names"),
         (Declares, "a declaration with no body to the one with a body"),
         (Tests, "a test to a member it calls directly"),
         (ProjectReference, "a project to a project it names"),

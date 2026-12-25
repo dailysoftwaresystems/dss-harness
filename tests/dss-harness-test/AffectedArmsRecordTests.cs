@@ -213,7 +213,7 @@ public sealed class AffectedArmsRecordTests(AffectedArmsRecordTests.GraphOfThisT
         {
             var root = Prose.RepositoryRoot();
             _graphs = new(
-                Harness.GitClient, Harness.FileSystem, Harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, Harness.Platform, new RunningToolDouble(), Harness.Output, TimeProvider.System, CodeGraphResolvers.OfThisBuild(Harness.ProcessRunner, Harness.FileSystem, Harness.OrchestrationStore, TestHost.System));
+                Harness.GitClient, Harness.FileSystem, Harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, Harness.Platform, new RunningToolDouble(), Harness.Output, TimeProvider.System, CodeGraphResolvers.OfThisBuild(Harness.ProcessRunner, Harness.FileSystem, Harness.OrchestrationStore, TestHost.System), Harness.GraphToolchains(Harness.FileSystem));
             _request = new(
                 new HarnessLayout(root, root),
                 OrchestratorLayout.RecordLessGraph("affected-arms-record", _graph.Path),

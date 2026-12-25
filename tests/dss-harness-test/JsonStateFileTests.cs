@@ -339,17 +339,17 @@ public sealed class JsonStateFileTests
     {
         using var temp = new TempDirectory();
         var fileSystem = new HarnessFactory().FileSystem;
-        using var deep = JsonDepth.ParseDocument(string.Concat(Enumerable.Repeat("""{"a":""", Deep)) + "0" + new string('}', Deep));
+        var deep = JsonDepth.ParseNode(string.Concat(Enumerable.Repeat("""{"a":""", Deep)) + "0" + new string('}', Deep))!;
         var state = temp.Combine("state.json");
         var lines = temp.Combine("lines.jsonl");
 
-        JsonStateFile.Write(fileSystem, state, deep.RootElement, TestContext.Current.CancellationToken);
-        JsonStateFile.WriteLines(fileSystem, lines, writer => writer.Write(deep.RootElement), TestContext.Current.CancellationToken);
+        JsonStateFile.Write(fileSystem, state, deep, TestContext.Current.CancellationToken);
+        JsonStateFile.WriteLines(fileSystem, lines, writer => writer.Write(deep), TestContext.Current.CancellationToken);
 
-        var read = JsonStateFile.Read<JsonElement>(fileSystem, state);
-        var line = JsonStateFile.ReadLines(fileSystem, lines, reader => reader.Next<JsonElement>("the deep value"));
+        var read = JsonStateFile.Read<System.Text.Json.Nodes.JsonNode>(fileSystem, state);
+        var line = JsonStateFile.ReadLines(fileSystem, lines, reader => reader.Next<System.Text.Json.Nodes.JsonNode>("the deep value"));
 
-        static string Said(JsonElement value)
+        static string Said(System.Text.Json.Nodes.JsonNode? value)
         {
             var places = JsonWalk.Descendants(value).ToList();
             return $"{places.Count} places, {places.Max(place => place.Place.Depth)} deep";

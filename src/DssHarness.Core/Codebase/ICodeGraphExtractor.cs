@@ -58,6 +58,16 @@ public interface ICodeGraphExtractor
     IReadOnlyList<string>? BuiltBy => null;
 
     /// <summary>
+    /// What every spelling of a project's name comes to in a kind of project it reads, so two that are one name to its tools are found alike;
+    /// <see langword="null"/> where <paramref name="name"/>, as a project file names another, is a value a build computes, which names none by itself.
+    /// </summary>
+    /// <param name="name">A project's name, or how a project file names another.</param>
+    string? ProjectKey(string name) => name;
+
+    /// <summary>The files beside a project file it reads, by name, whose code may say what the project is built on, which no reading of it tells.</summary>
+    IReadOnlyList<string> ProjectsSaidBeside => [];
+
+    /// <summary>
     /// The other implementations, by name, whose declarations the code of a file it reads names by a name alone as it names
     /// its own - the languages of one module system or one compiler: a name nothing binds otherwise links to a declaration of
     /// its own language or of one of these, either side saying so, never of another language, which names it in other code.
@@ -119,6 +129,13 @@ public interface ICodeGraphExtractor
     /// </summary>
     /// <param name="id">The declaration's id.</param>
     string? UnitOf(string id) => null;
+
+    /// <summary>
+    /// The language whose compiler binds what its files declare, where that is another than its own: a file of it that a build
+    /// compiles names its declarations as that language's do, so a type a file of each declares a part of is one node - a Razor
+    /// component and its C#. Null where its files' declarations are named by its own name alone.
+    /// </summary>
+    string? CompiledTo => null;
 
     /// <summary>
     /// Whether a declaration its code keeps private is named only from code written in what holds it - a type, each part of it
@@ -271,6 +288,12 @@ public sealed record CodeFileInput(string Path, CodeText Text)
     /// its names alone, its resolver naming it as it binds it. Part of what its extract is of (<see cref="CodeGraphIds.ExtractName"/>).
     /// </summary>
     public IReadOnlyList<string> Units { get; init; } = [];
+
+    /// <summary>
+    /// The whole name of the type its build compiles the file into, where the file's own text does not say it and its resolver
+    /// tells it (<see cref="CodeGraphUnits.Type"/>); null where neither. Part of what its extract is of, as <see cref="Units"/> are.
+    /// </summary>
+    public string? Type { get; init; }
 
     /// <summary>
     /// Whether it is read as a side of a change, to be compared: each declaration's own code is told then too

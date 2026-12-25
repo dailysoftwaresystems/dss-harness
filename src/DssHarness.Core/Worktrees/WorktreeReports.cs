@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
@@ -38,7 +39,7 @@ public static class WorktreeReports
 
         if (json)
         {
-            var document = Document(worktrees, copies).ToJsonString(JsonOptions);
+            var document = Document(worktrees, copies).ToText(JsonOptions);
 
             return copies.ExitCode == HarnessExit.Success
                 ? CommandOutcome.Ok(message) with { Data = [document], Quiet = true }

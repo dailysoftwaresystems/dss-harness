@@ -81,10 +81,10 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     {
         Assert.Equal(
             [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile,
-             AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
+             AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebDownload, AgentTools.WebFetch],
             Names(Open()));
         Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(capabilities: [AgentCapability.Read])));
-        Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch], Names(Open(capabilities: [AgentCapability.Read, AgentCapability.Web])));
+        Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebDownload, AgentTools.WebFetch], Names(Open(capabilities: [AgentCapability.Read, AgentCapability.Web])));
         Assert.Equal([AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(reporterRoot: _worktree)));
 
         static IEnumerable<string> Names(AgentToolRuntime runtime) => runtime.Tools.Select(tool => tool.Name);
@@ -320,16 +320,16 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var retired = AgentTools.Retired("run_command")!;
 
         Assert.Equal(
-            "run_command is retired: no agent runs a command; build with build_leg, test with measure, list a leg's tests with list_tests, run a runner config.json declares with run_runner, read history with git_history and read this tool's own state with harness_read",
+            "run_command is retired: no agent runs a command line; build with build_leg, test with measure, list a leg's tests with list_tests, run a runner config.json declares with run_runner, read history with git_history and read this tool's own state with harness_read",
             retired.Refusal(["view_file", "build_leg", "measure", "list_tests", "run_runner", "git_history", "harness_read"]));
         Assert.Equal(
-            "run_command is retired: no agent runs a command; test with measure",
+            "run_command is retired: no agent runs a command line; test with measure",
             retired.Refusal(["view_file", "measure"]));
         Assert.Equal(
-            "run_command is retired: no agent runs a command; this step is given none of the tools that do its work now: it is given view_file, find_files",
+            "run_command is retired: no agent runs a command line; this step is given none of the tools that do its work now: it is given view_file, find_files",
             retired.Refusal(["view_file", "find_files"]));
         Assert.Equal(
-            $"run_command is retired: no agent runs a command; this step is given none of the tools that do its work now: {AgentTools.GivenSaid([])}",
+            $"run_command is retired: no agent runs a command line; this step is given none of the tools that do its work now: {AgentTools.GivenSaid([])}",
             retired.Refusal([]));
     }
 
@@ -3550,6 +3550,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? issues = null,
         IAgentIssues? keptIssues = null,
         Func<CancellationToken, Task<IReadOnlyList<string>>>? slices = null,
+        IAgentNotes? notes = null,
         IReadOnlyList<string>? slots = null,
         AgentStepStart? stepStart = null,
         string? working = null,
@@ -3557,7 +3558,9 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         bool rules = true,
         IHarnessOutput? phaseOutput = null,
         DssHarness.Core.Git.IGitClient? git = null,
-        AgentCallLog? calls = null)
+        AgentCallLog? calls = null,
+        AgentWorkspace? workspace = null,
+        AgentPolicyGround? stands = null)
     {
         working ??= _worktree;
         var ground = PolicyGrounds.Of(
@@ -3579,6 +3582,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             ground = ground with { SideTask = true, LiveRun = liveRun, WorktreeRules = false, ProtectedPaths = false };
         }
 
+        ground = stands ?? ground;
+
         var fetch = new HarnessFetch(new RunningToolDouble("1.2.3"), WebNamesDouble.AllPublic, endpoint ?? new WebEndpoint(_ => WebEndpoint.Page("page", "text/plain")));
         var files = fileSystem ?? _harness.FileSystem;
         var search = webSearch is null ? null : Search(fetch, clock ?? TimeProvider.System);
@@ -3589,7 +3594,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             // This test process is no such program as the tool: a verb harness_read runs is the build's own tool, as a host runs it.
             Self = self ?? (() => (TestHost.DotnetExecutable, ["exec", CliRunner.CliAssemblyPath])),
         };
-        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, child, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs, Issues = issues, KeptIssues = keptIssues, Slices = slices, Calls = calls }, _events, native);
+        var run = AgentRuns.Of(_step, working, mask, ground, limits, child, withheld, webSearch);
+        var runtime = host.Open(run with { Workspace = workspace ?? run.Workspace, NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs, Issues = issues, KeptIssues = keptIssues, Slices = slices, Notes = notes, Calls = calls }, _events, native);
 
         _opened.Add(fetch);
         _opened.Add(runtime);

@@ -3017,9 +3017,12 @@ public sealed class FlowRecordsTests
         }
     }
 
-    /// <summary>The machine steps a run's state holds running are its steps running that are no group's own record: the one rule every command reads.</summary>
+    /// <summary>
+    /// The machine steps a run's state holds running are its steps running that are no group's own record and no agent's - one
+    /// that had answered as a pause was taken stands running until its answer is read: the one rule every command reads.
+    /// </summary>
     [Fact]
-    public void TheMachineStepsAStateHoldsRunning_AreItsRunningStepsThatAreNoGroup()
+    public void TheMachineStepsAStateHoldsRunning_AreItsRunningStepsThatAreNoGroupAndNoAgents()
     {
         var flow = new FlowFile(
             1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0,
@@ -3027,6 +3030,7 @@ public sealed class FlowRecordsTests
                 new FlowStepRecord("round", "round", true, "Running", 1, 1, [], []),
                 new FlowStepRecord("round.build", "round.build", false, "Running", 1, 1, [], [], "build"),
                 new FlowStepRecord("think", "think", false, "Stopped", 1, 1, [], [], "reason"),
+                new FlowStepRecord("answered", "answered", false, "Running", 1, 1, [], [], "reason"),
                 new FlowStepRecord("test", "test", false, "Running", 1, 1, [], [], "test"),
             ],
             [],

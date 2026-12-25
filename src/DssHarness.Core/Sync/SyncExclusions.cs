@@ -106,6 +106,7 @@ public sealed class SyncExclusions
             .Distinct(StringComparer.Ordinal)];
 
         _withheld = [.. sync.EffectiveNeverTransfer
+            .Append(AnyRepository)
             .Concat(TreeFloor.Of(worktreesRoot))
             .Concat(gitIgnored ?? [])
             .Select(Normalize)
@@ -314,7 +315,7 @@ public sealed class SyncExclusions
     /// contents without ignoring the directory, a path that does not exist is ignored by nothing,
     /// and a placeholder a repository tracks on purpose is not a disagreement. Each of those would
     /// make this refuse a tree that is exactly as its author meant it.
-    /// <c>.git</c> alone is exempt: git never ignores it, and never could. The orchestrators' directory and the slots a
+    /// <c>.git</c> alone is exempt, at the root and below it: git never ignores it, and never could. The orchestrators' directory and the slots a
     /// tree keeps its copies in, on the floor too, are not: each is ignored by the rule init writes, and a branch whose
     /// rules predate that one would hand records, transcripts and copies to the next <c>git add</c>.
     /// </remarks>
@@ -327,7 +328,7 @@ public sealed class SyncExclusions
 
         var uncovered = new List<string>();
 
-        foreach (var path in _withheld.Where(path => !string.Equals(path, ".git", StringComparison.Ordinal)))
+        foreach (var path in _withheld.Where(path => path is not (NeverRead or AnyRepository)))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -377,6 +378,13 @@ public sealed class SyncExclusions
             + "Sync still withholds them, but the repository has two disagreeing statements of what is local to a machine, "
             + "and those files read as work to commit: restore the ignore rule, or, for a sync.neverTransfer entry, drop it.");
     }
+
+    /// <summary>
+    /// The <c>.git</c> of a repository in the tree, wherever it is: a submodule's is given to a copy by the sync itself,
+    /// which takes its history as the tree's own is taken, and no other's crosses. Carried as files, a submodule's
+    /// <c>.git</c> file named a git directory the copy does not hold, and git refused to run in the submodule there.
+    /// </summary>
+    private const string AnyRepository = PathPatterns.AnyDepth + NeverRead;
 
     private static bool Matches(string[] paths, string relativePath)
         => PathPatterns.Matches(paths, relativePath);

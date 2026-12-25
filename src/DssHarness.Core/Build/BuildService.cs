@@ -3743,12 +3743,9 @@ public sealed class BuildService(
 
         try
         {
-            var index = await _gitClient.ListIndexAsync(request.TreeRoot, cancellationToken).ConfigureAwait(false);
-
-            tracked = [.. index
-                .Where(entry => entry.IsRegularFile)
-                .Select(entry => entry.Path)
-                .Distinct(StringComparer.Ordinal)];
+            tracked = await _gitClient
+                .ListTrackedFilesAsync(_fileSystem, request.TreeRoot, why => _output.Warn(CommandName, $"{request.Leg}: {ReportText.Sentence(why)}"), cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {

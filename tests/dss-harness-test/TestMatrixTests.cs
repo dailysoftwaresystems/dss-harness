@@ -104,7 +104,9 @@ public sealed class TestMatrixTests
 
     /// <summary>
     /// What the build job packs is, where a job takes it, what was built: the suite and the CLI under <c>build/</c> of another
-    /// checkout, each file's contents and its mode, by which a program starts - and what lies beside the two is left behind.
+    /// checkout, each file's contents and its mode, by which a program starts; what the restore wrote of each project beside
+    /// them; and, where NuGet keeps the machine's packages, each the restore names, less the archive it was unpacked from. What
+    /// else was built, and what other packages the machine keeps, is left behind.
     /// </summary>
     [Fact]
     public async Task TheBuildPacked_IsTakenInAnotherCheckout_EachProgramStillOne()
@@ -125,24 +127,45 @@ public sealed class TestMatrixTests
             ("build/bin/DssHarness.Cli/release/DssHarness.Cli.dll", Plain),
             ("build/bin/dss-harness-test/release/dss-harness-test", Program),
             ("build/bin/dss-harness-test/release/en/Some.resources.dll", Plain),
+            ("build/obj/App/App.csproj.nuget.dgspec.json", Plain),
+            ("build/obj/App/App.csproj.nuget.g.props", Plain),
+            ("build/obj/App/project.assets.json", Plain),
+            ("home/.nuget/packages/acme/1.0.0/acme.1.0.0.nupkg.sha512", Plain),
+            ("home/.nuget/packages/acme/1.0.0/lib/net10.0/Acme.dll", Plain),
+        ];
+        string[] left =
+        [
+            "build/obj/left.txt",
+            "build/obj/App/release/App.dll",
+            "home/.nuget/packages/acme/1.0.0/acme.1.0.0.nupkg",
+            "home/.nuget/packages/acme/2.0.0/acme.2.0.0.nupkg.sha512",
         ];
 
-        foreach (var (path, mode) in files.Append(("build/obj/left.txt", Plain)))
+        foreach (var (path, mode) in files.Concat(left.Select(path => (path, Plain))))
         {
             File.SetUnixFileMode(built.WriteFile(path, "of " + path), mode);
         }
+
+        // The restore's cache names each package file it expects: one of the machine's packages, and one of a folder of the image's own.
+        const string Cache = "build/obj/App/project.nuget.cache";
+        var cache = $"{{\n  \"success\": true,\n  \"expectedPackageFiles\": [\n    \"{built.Combine("home", ".nuget", "packages", "acme", "1.0.0", "acme.1.0.0.nupkg.sha512")}\",\n    \"/image/packages/other/3.0.0/other.3.0.0.nupkg.sha512\"\n  ]\n}}\n";
+        File.SetUnixFileMode(built.WriteFile(Cache, cache), Plain);
 
         var packed = await RunAsync(built, "Pack the build", shards: 1);
         Assert.True(packed.ExitCode == 0, packed.StandardOutput + packed.StandardError);
 
         Directory.CreateDirectory(taken.Combine("runner", "test-build"));
-        File.Copy(built.Combine("runner", "test-build", "build.tar.gz"), taken.Combine("runner", "test-build", "build.tar.gz"));
+        foreach (var archive in Directory.GetFiles(built.Combine("runner", "test-build")))
+        {
+            File.Copy(archive, taken.Combine("runner", "test-build", Path.GetFileName(archive)));
+        }
+
         var unpacked = await RunAsync(taken, "Unpack the build", shards: 1, workflow: "take-test-build.yml");
         Assert.True(unpacked.ExitCode == 0, unpacked.StandardOutput + unpacked.StandardError);
 
         Assert.Equal(
-            files.Select(file => (file.Path, "of " + file.Path, file.Mode)),
-            Directory.GetFiles(taken.Combine("build"), "*", SearchOption.AllDirectories)
+            files.Select(file => (file.Path, "of " + file.Path, file.Mode)).Append((Cache, cache, Plain)).OrderBy(file => file.Item1, StringComparer.Ordinal),
+            new[] { "build", "home" }.SelectMany(folder => Directory.GetFiles(taken.Combine(folder), "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }))
                 .Select(file => (Path.GetRelativePath(taken.Path, file), File.ReadAllText(file), ModeOf(file)))
                 .OrderBy(file => file.Item1, StringComparer.Ordinal));
 
@@ -185,7 +208,7 @@ public sealed class TestMatrixTests
     [Fact]
     public void OnlyTheDealReadsTheTimes_AndOnlyTheJobAfterTheShardsKeepsThem()
     {
-        const string Key = "key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}";
+        const string Key = "key: test-seconds-${{ github.run_id }}-${{ github.run_attempt }}";
         var lines = WorkflowFiles.Lines("test.yml").Select(line => line.Trim()).ToList();
         var deal = WorkflowFiles.Job("test.yml", "deal");
         var times = WorkflowFiles.Job("test.yml", "times");
@@ -193,7 +216,7 @@ public sealed class TestMatrixTests
         Assert.Contains(Assert.Single(lines, line => line.Contains("actions/cache/restore@", StringComparison.Ordinal)), deal);
         Assert.Contains(Assert.Single(lines, line => line.Contains("actions/cache/save@", StringComparison.Ordinal)), times);
         Assert.Contains(Key, deal);
-        Assert.Contains("restore-keys: test-shard-times-", deal);
+        Assert.Contains("restore-keys: test-seconds-", deal);
         Assert.Contains(Key, times);
         Assert.Contains("needs: [deal, test]", times);
         Assert.Contains("if: always() && needs.deal.result == 'success'", times);
@@ -335,11 +358,11 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
-    /// A class that runs with nothing beside it holds its shard four times as long as one that others run beside, and
+    /// A class that runs with nothing beside it holds its shard three times as long as one that others run beside, and
     /// is dealt as one that heavy.
     /// </summary>
     [Fact]
-    public async Task AClassThatRunsAlone_WeighsFourTimesItsSeconds()
+    public async Task AClassThatRunsAlone_WeighsThreeTimesItsSeconds()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
 
@@ -537,8 +560,42 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
+    /// A machine that runs its whole shard slower than the runner's others leaves its tests no longer times: what its shard took
+    /// against the times its tests had is set against the middle shard's, and only what a test took beyond that is its own. What
+    /// every shard took longer is the tests' own, and is kept.
+    /// </summary>
+    /// <param name="first">What the test of the first shard took, whose class had 10 seconds.</param>
+    /// <param name="second">What the second's took.</param>
+    /// <param name="third">What the third's took.</param>
+    /// <param name="kept">The time kept of each: half of what it had, and half of what it took, its machine's pace out of it.</param>
+    [Theory]
+    [InlineData(10, 30, 10, "10.000 10.000 10.000")]
+    [InlineData(20, 20, 60, "15.000 15.000 15.000")]
+    [InlineData(5, 10, 10, "10.000 10.000 10.000")]
+    public async Task AMachineSlowerThanTheRunnersOthers_LeavesItsTestsTheTimesTheyHad(int first, int second, int third, string kept)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["One.A", "Three.A", "Two.A"]);
+        temp.WriteFile("runner/test-times/ubuntu-latest.txt", "10 Suite.One\n10 Suite.Three\n10 Suite.Two\n");
+        Assert.Equal(0, (await RunAsync(temp, "Deal", shards: 3)).ExitCode);
+
+        foreach (var (number, seconds) in new[] { (1, first), (2, second), (3, third) })
+        {
+            var name = Assert.Single(Shard(temp, number))[..^2];
+            temp.WriteFile($"runner/test-report/ubuntu-latest-{number}.xml", $"<testsuites><testcase name=\"{name}.A\" time=\"{seconds}\" classname=\"{name}\" /></testsuites>");
+        }
+
+        var ran = await RunAsync(temp, "Keep test times", shards: 3);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(kept, string.Join(' ', File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")).Where(line => line.Split('.').Length == 3).Select(line => line.Split(' ')[0])));
+    }
+
+    /// <summary>
     /// The methods of a class that runs alone are kept where the class, weighed as the deal weighs it, is near what the deal cuts:
-    /// the deal cuts it by what it weighs, four times its seconds.
+    /// the deal cuts it by what it weighs, three times its seconds.
     /// </summary>
     [Fact]
     public async Task AClassThatRunsAlone_KeepsItsMethodsTimes_ByWhatItWeighs()
@@ -553,7 +610,7 @@ public sealed class TestMatrixTests
 
         var ran = await RunAsync(temp, "Keep test times", shards: 1);
 
-        // The whole weighs 100, so 12.5 is near what is cut: 20 is past it, and 5 is not.
+        // The whole weighs 95, so 11.875 is near what is cut: 15 is past it, and 5 is not.
         Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
         Assert.Equal(["5.000 Suite.Alone", "4.000 Suite.Alone.A", "1.000 Suite.Alone.B", "5.000 Suite.Beside", "75.000 Suite.Rest", "75.000 Suite.Rest.A"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
     }
@@ -630,6 +687,7 @@ public sealed class TestMatrixTests
                 Environment = new Dictionary<string, string?>(StringComparer.Ordinal)
                 {
                     ["RUNNER_TEMP"] = temp.Combine("runner"),
+                    ["HOME"] = temp.Combine("home"),
                     ["RUNNERS"] = $"ubuntu-latest {shards.ToString(CultureInfo.InvariantCulture)}  # Linux\n",
                     ["GITHUB_OUTPUT"] = temp.Combine("output"),
                 },

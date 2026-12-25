@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Codebase;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Help;
 using DssHarness.Core.Results;
 using NSubstitute;
@@ -54,6 +55,51 @@ public sealed class CodebaseGraphServerTests
         Assert.Equal([], await client.EndAsync());
         Assert.Equal((HarnessExit.Success, true), (ended!.ExitCode, ended.Quiet));
         Assert.Equal("class Beta\n", File.ReadAllText(Path.Combine(tree.Tree, "src", "beta.toy")));
+    }
+
+    /// <summary>
+    /// The first call of a client that asked for its progress says how many files of the checkout are read, of how many, while
+    /// they are; its answer is the verb's own, with nothing of the progress in it, and is the last line written. Red where the
+    /// graph's reading tells nothing.
+    /// </summary>
+    [Fact]
+    public async Task TheFirstCall_SaysHowManyFilesAreRead_WhereTheClientAskedForItsProgress()
+    {
+        using var tree = await CheckoutGraphTests.CheckoutAsync();
+        using var seen = new ManualResetEventSlim();
+        tree.WithFiles(new HeldRead(tree.Harness.FileSystem, "alpha.toy", seen, Token));
+        await using var client = new StdioClient((input, output, token) => Server(tree).ServeAsync(tree.Tree, new CodebaseGraphQuery(null, null), json: false, input, output, token));
+
+        await client.SendAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"graph","arguments":{"op":"find","query":"Alpha"},"_meta":{"progressToken":"t"}}}""");
+        var told = new List<JsonNode> { JsonNode.Parse(await client.ReplyAsync())! };
+        seen.Set();
+
+        while (told[^1]["id"] is null)
+        {
+            told.Add(JsonNode.Parse(await client.ReplyAsync())!);
+        }
+
+        var notified = told.SkipLast(1).ToList();
+        Assert.Matches("^reading the codebase: [0-9]+ of [0-9]+ files$", (string?)notified[0]["params"]!["message"]);
+        Assert.All(notified, one => Assert.Equal(("notifications/progress", "t"), ((string?)one["method"], (string?)one["params"]!["progressToken"])));
+        var progress = notified.Select(one => one["params"]!["progress"]!.GetValue<long>()).ToList();
+        Assert.Equal(progress.Distinct().Order(), progress);
+        Assert.Equal(Assert.Single((await CheckoutGraphTests.FindAsync(tree, "Alpha", json: false)).Data), (string?)told[^1]["result"]!["content"]![0]!["text"]);
+        Assert.Equal([], await client.EndAsync());
+    }
+
+    /// <summary>A file system whose read of one file waits until it is let go.</summary>
+    private sealed class HeldRead(IFileSystem inner, string name, ManualResetEventSlim seen, CancellationToken token) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string path)
+        {
+            if (path.EndsWith(name, StringComparison.Ordinal))
+            {
+                seen.Wait(token);
+            }
+
+            return base.OpenRead(path);
+        }
     }
 
     /// <summary>What a call met is its answer, an error the model reads, and the server stands for the next call.</summary>

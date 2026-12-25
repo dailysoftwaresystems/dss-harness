@@ -9,6 +9,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Pages;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
@@ -27,7 +28,7 @@ namespace DssHarness.Tests;
 /// fallback its tier gives them, and the answers its own configuration gives its questions - over scripted agents
 /// through the engine's own runners, under the definition check a run begins with.
 /// </summary>
-public sealed class ImplementationFlowTests
+public sealed partial class ImplementationFlowTests
 {
     /// <summary>
     /// Every bound a test of a session waits for. A session of the shipped flow is a whole run's worth of git work -
@@ -76,9 +77,9 @@ public sealed class ImplementationFlowTests
     /// every test step is the engine's own too, run on those legs and its red legs proved, a leg whose one red test is its
     /// build built alone on <paramref name="builds"/>.
     /// </summary>
-    private static async Task<Kit> PrepareAsync(TempDirectory temp, Action<Scripted>? script = null, string? keys = null, Ground? ground = null, Action<MachineSteps>? machine = null, Action<HarnessConfig>? adjust = null, IFileSystem? files = null, Func<HarnessFactory, IAgentRunner>? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null, ITestLegs? legs = null, IBuildLegs? builds = null)
+    private static async Task<Kit> PrepareAsync(TempDirectory temp, Action<Scripted>? script = null, string? keys = null, Ground? ground = null, Action<MachineSteps>? machine = null, Action<HarnessConfig>? adjust = null, IFileSystem? files = null, Func<HarnessFactory, IAgentRunner>? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null, ITestLegs? legs = null, IBuildLegs? builds = null, Func<IProcessRunner, IProcessRunner>? processes = null)
     {
-        var harness = new HarnessFactory();
+        var harness = new HarnessFactory(processes: processes);
         var template = AgentProviderTemplates.Read();
         var platform = new DssHarness.Core.Platform.HostPlatform();
         var groundHeld = ground ?? new Ground();
@@ -168,6 +169,7 @@ public sealed class ImplementationFlowTests
             harness.GitClient,
             harness.Local(fileSystem),
             FlowSlicesTests.Look(harness, TimeProvider.System),
+            FlowNoteSenderTests.SenderOf(harness),
             updates);
 
         var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait"
@@ -265,7 +267,7 @@ public sealed class ImplementationFlowTests
         IFlowStepRunner runner = new FlowStepRunners(
             [
                 new OrientRunner(harness.ContextLoader, harness.Platform, harness.GitClient, fileSystem, store, harness.WorktreeService, harness.RunLock, new TreeHolders(harness.RunLock, harness.Slots, harness.Identity)),
-                new GraphifyCodebaseRunner(harness.ContextLoader, harness.Platform, harness.CodebaseGraph, store),
+                new GraphifyCodebaseRunner(harness.ContextLoader, harness.Platform, harness.CodebaseGraph, store, harness.Output),
                 new PlanCheckRunner(harness.ContextLoader, harness.Platform, new PlanValidator(fileSystem, harness.PathBudget, harness.Platform)),
                 new RouteFindingsStepRunner(harness.ContextLoader, harness.Platform, store),
                 new ReviewDeltaStepRunner(harness.ContextLoader, harness.Platform, store, harness.GitClient, harness.CodebaseGraph),
@@ -3053,6 +3055,9 @@ public sealed class ImplementationFlowTests
             var pausing = PauseAsync(kit);
 
             await WhenAsync(() => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause is { CompletedAt: null }, () => $"the pause never began | {Shown(kit)}");
+
+            // Once its agent is asked for the handoff: one that answers before is left to its answer.
+            _ = await kit.Agents.Of("reviewer-correctness")[0].Handoff!.WhenAsked.WaitAsync(Bound, Token);
             reviewer.Open();
             Assert.Equal(HarnessExit.Success, (await pausing).ExitCode);
             _ = await drive;
@@ -8972,6 +8977,8 @@ public sealed class ImplementationFlowTests
                     () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause is { CompletedAt: null },
                     () => $"the pause never began | {Shown(kit)}");
 
+                // The run says its pause before the agent is asked: one that answers in between is left to its answer, with no handoff.
+                _ = await implement.Handoff!.WhenAsked.WaitAsync(Bound, Token);
                 firstImplement.Open();
 
                 var paused = await pausing;
@@ -9034,6 +9041,7 @@ public sealed class ImplementationFlowTests
                     () => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Pause is { CompletedAt: null, Handoffs: [] },
                     () => $"the second pause never began | {Shown(kit)}");
 
+                _ = await reading.Handoff!.WhenAsked.WaitAsync(Bound, Token);
                 reviewer.Open();
 
                 var pausedAgain = await pausingAgain;

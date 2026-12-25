@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -228,7 +229,7 @@ public sealed record FlowUpdatePiece(
 
         string? Text(string member) => held[member] is JsonValue text && text.TryGetValue<string>(out var written) ? written : null;
 
-        var piece = new FlowUpdatePiece(what, held["item"]?.DeepClone(), Text("for"), Text("changed"), Text("keep"), Text("undo"), Text("instead"));
+        var piece = new FlowUpdatePiece(what, held["item"]?.Copy(), Text("for"), Text("changed"), Text("keep"), Text("undo"), Text("instead"));
         problem = piece.Problem();
         return problem is null ? piece : null;
     }

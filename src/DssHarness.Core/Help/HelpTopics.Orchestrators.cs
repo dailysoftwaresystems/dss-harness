@@ -138,14 +138,15 @@ public static partial class HelpTopics
                 ($"  {OrchestratorLayout.ConfigWriteFileName}", "what the run is writing into config.json, there from before the write until it is committed or put back: a step that finds it left by a stop commits what it says, or asks a person where the file was changed since"),
                 ($"  {OrchestratorLayout.RefusedKeysFileName}", "each key a provider refused in the run, by its name and never its value, with the session it was refused in: every step that starts later in that session passes it over, and a run resumed asks it again"),
                 ($"  {OrchestratorLayout.UpdatesFileName}", "every plan update the run took - who asked it, its plan, each piece of work it brings to rest or adds, and what became of it; a line for each change, as the folds are"),
+                ($"  {OrchestratorLayout.NotesFileName}", "every note sent to the agent at work on a work item, by another item's agent or by a person: who sent it, for whom, about what place, and what it says; that it was given stands in the step's told.jsonl"),
                 ($"  {OrchestratorLayout.FoldsFileName}", "the ledger of the run's folds: each path a fold means to write, what the main tree held there before it and what it left, and each commit a commit step staged of them and what became of it; and each time an agent's own change left it otherwise: by a refresh or a rebase that takes in what both trees changed, or by a command run by hand - a fold, a deletion, a refresh, a rebase or a seed; a line for each change, which holds each entry it makes or changes whole, the newest of an entry standing (a run a release up to 0.7.2 began keeps it, and every record of the run kept so, whole in the .json of its name until a change of it is written)"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.json", "what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change, never of what the agent was handed: each declaration it added, changed or took out, each file no declaration tells with what of it changed, both sides of each file by their digests, what led from what it changed before it, as the graph told it or why it could not, and each thing that could not be told, with why; written before the entry that names it, and kept for the run's life"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl", "what one fold's write wrote into the main tree, written down as it goes: a line for each path with what it left there, and one more before it records what both trees hold as shared; so, where it is cut off, what it wrote is told from what another did"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>", "the bytes of one side of a file an agent changed itself - what both trees held, or the agent's own, never what a fold merged them to, so its change can be taken out and everyone else's left - and, of an anchor registry its rows change, the file before and after them; one file for each content, whatever names it, written before any record that names it, and kept for the run's life"),
                 ($"  <step>/{OrchestratorLayout.StepRecordFileName}", "in either kind of step: the step's own record"),
-                ($"  <step>/{OrchestratorLayout.StepOutputFileName}", "the step's output, as its schema took it"),
+                ($"  <step>/{OrchestratorLayout.StepOutputFileName}", "the step's output, as its schema took it, on one line"),
                 ($"  <step>/{OrchestratorLayout.HandoffFileName}", "the handoff a stop cut the step off with, until its next attempt is given it"),
-                ($"  <step>/{OrchestratorLayout.StepToldFileName}", "what plan updates told the step, a line for each telling and each taking out of one"),
+                ($"  <step>/{OrchestratorLayout.StepToldFileName}", "what plan updates told the step and the notes its agent was given, a line for each telling and each taking out of one"),
                 ($"  <step>/{Agents.StoredStream.FileName}", "a step an agent works: its stored stream, every event of every attempt but the pieces its text arrived in, one JSON object to a line, masked"),
                 ($"  <step>/{Agents.StoredStream.LogIdFileName}", "beside it, which stream it is: an id made with it, a new one each time the stream is made again"),
                 ($"  <step>/{Agents.AgentRunner.ResultFileName}", "a step an agent works: how its last attempt ended"),
@@ -166,7 +167,7 @@ public static partial class HelpTopics
                 ($"  <step>/{OrchestratorLayout.ProofDirectoryName}/<n>/", "the ledger of each run that proof made, numbered from 1"),
                 ($"  <step>/{OrchestratorLayout.StepGraphFileName}", "a reason step that has a codebase graph: the line of its prompt - what its pack cost, or why none was given - one line for each call of the graph tool, and one for each escape of its narrowing of reads and each whole read that narrowing answered with the file's outline"),
                 ($"  <step>/{OrchestratorLayout.StepWorkingSetFileName}", "a reason step that has a codebase graph: the nodes it edited, served, read and found, which seed the packs of the steps after it ('help codebase-graph')"),
-                ($"  <step>/{Agents.AgentCallRecords.WebFileName}", "a step whose agent asks the web: each address its web_fetch and web_search decided before it was asked, what each answered, and each search source's part ('help web-search'); written by every client whose step has the web"),
+                ($"  <step>/{Agents.AgentCallRecords.WebFileName}", "a step whose agent asks the web: each address its web_fetch, web_download and web_search decided before it was asked, what each answered, and each search source's part ('help web-search'); written by every client whose step has the web"),
                 ($"  <step>/{Agents.AgentCallRecords.DenialsFileName}", "a step whose agent's calls the engine decides, on every client: each call the policy refused, with its rule"),
                 ($"  <step>/{Agents.AgentCallRecords.ToolResultsDirectoryName}/{Pages.PageKey.CallPrefix}<digest>.txt", $"a step whose agent's calls the engine decides, on every client: an answer longer than a page, a message of the agent's a compaction gave by reference, or the continuation record the conversation began with, whole, named by the digest of the id read_result reads it by - the call's id, the message's ({Agents.StoredStream.MessagePrefix}<digest>), {Agents.Runtime.KeptResults.ContinuationId} - which read_result gives a page at a time"),
                 ($"  <step>/{Agents.AgentCallRecords.ToolResultsDirectoryName}/{Pages.PageKey.CallPrefix}<digest>.txt{Pages.TextBlocks.Extension}", "beside an answer whose lines head blocks - a search's hits beneath their declaration's line: where the file holds each block, and the digest of its bytes, so a page that begins inside one gives its head again"),
@@ -432,7 +433,9 @@ public static partial class HelpTopics
             + "With no loop around the work-item group, "
             + "a round of the group is added for the work - none added or drawn in a visit of a group around it that stands no "
             + "more as the loop's work waits, until that visit stands again, then added though that group has ended failed, its failure "
-            + "settled, or skipped by a person's answer to its failure, and put in progress again around the round: the group runs once more, through the check that opens a round and "
+            + "settled, or skipped by a person's answer to its failure, and put in progress again around the round - going on with each "
+            + "step its failure had left never run, a round that never opened among them, which opens with its own items and the "
+            + "owed work, none added beside it: else the group runs once more, through the check that opens a round and "
             + "every step between it and the group - the check handed the owed work with its own items as one list - and the "
             + "round carries the owed work alone; a change given while a round added waits to open, before the check that "
             + "opens it has started, joins that round, and one given after it is refused until the round has opened, which "
@@ -471,6 +474,10 @@ public static partial class HelpTopics
             + "which begins the run's end, so nothing is committed at the end, pushed or put in a pull request before you decide. What you answer is taken as an "
             + "amendment given at that moment, against the item as it then stands, built and folded work included, and a round it needs is opened for it even where amend.maxAddedIterations is spent. "
             + "A workflow without amend.judged plans it at once, as any amendment. What is planned is read with the request, under a line that names the item. "
+            + $"{FlowService.NoteCommand} <run> --item <name> \"<text>\" sends the agent at work on that item a hint, which changes nothing of the plan: "
+            + "it is given to the agent between its turns, never by stopping it, or as the next step that writes the item's code begins, and never to a reviewer. "
+            + $"The same note is not sent twice; an item no agent works on yet, or that is over, takes none ({HarnessExit.Refused}). Agents send each other notes the same way ({Agents.Runtime.AgentTools.NoteSlice}). "
+            + "The status and the report say which were given, to which step and when, which wait, and which were not delivered. Given is not the same as acted on: an agent may be given a note as it is already answering. "
             + $"{FlowService.PauseCommand} asks that engine for the safe pause through stop.json - its agents still at work hand off, the machine "
             + "steps finish unless --all, then the run is paused - and waits until it is complete; "
             + $"{FlowService.StopCommand} asks it to stop where it stands and waits while the engine runs, for as long as that is, "
@@ -493,6 +500,8 @@ public static partial class HelpTopics
             + "still in stop.json - which the next poll, claim or take-back removes, never taking it twice - staying asked, handed to a session - held by it, or "
             + "left by one that ended for the next - or there and unread; what kept a wait "
             + $"from reading said: a failure in its own words and code, a place the walk could not see past {HarnessExit.Refused}. "
+            + "A file of the run another program holds that moment - a virus scanner, an indexer, a backup - ends no wait: the wait "
+            + "says it, naming the file, and looks again until the file reads, as the command does before it asks anything. "
             + $"{OrchestratorService.DeleteCommand} refuses a run a live engine owns, and removes a gone engine's owner with the run. In the terminal "
             + "a session runs in, the first Ctrl+C - and off Windows SIGTERM or a hang-up - asks the safe pause, which starts no "
             + "clock of its own: each agent still at work is asked for its handoff in its own conversation and answers within the workflow's "
@@ -593,7 +602,7 @@ public static partial class HelpTopics
             builder,
             $"The state of a run. {OrchestratorStateService.CommandName} says what a run is doing now, from its records: its plan by "
             + "status, and each step that runs or waits - those --steps names instead, ended ones among them, or every one with --all - with how "
-            + "long, by the clock, the last thing it said, whole, its agent's tool calls in flight, how long legs its calls ran were held back by their machine, the legs it or a call runs, with their tests "
+            + "long, by the clock, the last thing it said, whole, its agent's tool calls in flight, how far each is (its tests done, of how many, its build's steps, the files read), how long legs its calls ran were held back by their machine, the legs it or a call runs, with their tests "
             + "passed, failed and skipped and the ones running now, and which of its output, its handoff and its notes it keeps. What a step's own "
             + "record does not tell is said untold, with why, and hides no other step; where the run's engine has gone without recording how it ended, how long the run and its running steps have run is untold, and no call is in flight. --raw gives one record as it is written, a control character in it shown as its escape but in --json: the run's "
             + $"{OrchestratorLayout.WorkflowStatusFileName} (status), {OrchestratorLayout.WorkflowPlanFileName} (plan), {OrchestratorLayout.StepsFileName} (steps, "
@@ -609,7 +618,7 @@ public static partial class HelpTopics
             + "main tree or in its agent's worktree alone. It is named whole, as the plan spells it: a part of a name, or a name several items have, is refused (10) with "
             + "the names to choose from, and the spelling of its instance tells two alike apart. --transcript tells what its agents said, what they "
             + "thought as far as their client gives it, marked as thinking, each tool call as one line - what it asked, how it ended and how long it took - and each edit with its file, "
-            + "whichever client an agent works by, its machine steps standing between them. --follow goes on telling it as it is written, a message once it is whole, until the item ends (0), the run is paused, "
+            + "whichever client an agent works by, its machine steps standing between them. A call that has no answer yet is told by how far it is. --follow goes on telling it as it is written, a message once it is whole, a call under way again as it moves on, until the item ends (0), the run is paused, "
             + "stopped or ended before it did or its engine has gone (21), or you interrupt it (130); it is for a person, so --json refuses it (10) and reads on with "
             + "--from. --diff gives its code so far, committed or not, new files among it, a file git ignores not, or of one file: what the item changed itself, never what the tree it works in was handed; what "
             + "is folded is told from what its fold took. A file moved and unchanged is a rename, one moved and edited is one taken away and one added. The configuration's secrets are masked in it. A transcript and a diff go on "
@@ -768,7 +777,7 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "Seeding. create-agent hands the agent the main tree's uncommitted state - every path git status lists, off the "
-            + $"worktrees root, .git, .orchestrators, {HarnessLayout.MutationsDirectoryName}, .legs and .side-tasks - and "
+            + $"worktrees root, .git, .orchestrators, {HarnessLayout.MutationsDirectoryName}, .legs, .side-tasks and .downloads - and "
             + $"{HarnessLayout.FormerMutationsDirectoryName}, where an earlier version kept its mutation workers: each changed file copied into its worktree, each deletion made there - and "
             + "records what it was handed, each file with its digest. An untracked directory git will not look into, a repository "
             + "of its own, is named and not handed; a copy a host keeps in the main tree, where a host's repositoryPath names a "
@@ -1134,7 +1143,8 @@ public static partial class HelpTopics
             + $"away alone, refused ({HarnessExit.Refused}), nothing changed, while a live engine owns the run, where a tree stands at the agent's "
             + "place, or where it keeps any of what --delete-evidence guards; an "
             + "agent that only reads holds nothing but records and its tree, which is removed as delete-agent removes it, nothing "
-            + "folded, and goes with it, deleted or not, and a run's codebase graph - made from the tree, and made again whenever "
+            + "folded, and goes with it, deleted or not; what the run's agents downloaded, in .downloads/<run>-<start>/ of the main checkout, stays, and "
+            + "the deletion names it; and a run's codebase graph - made from the tree, and made again whenever "
             + "asked - goes with it and is never counted among what --delete-evidence guards, as does a copy of a commit a run's "
             + "sweep made in its directory and was cut off before taking away, git's record of it with it, and each step's "
             + $"{OrchestratorLayout.ChildrenDirectoryName}/, the records of what its children lead, which the sweep reads - save one "

@@ -25,10 +25,11 @@ internal static class LinearWork
     /// that claims a count of operations, which its own text then says.
     /// </param>
     /// <param name="copies">Whether each node of a value copied whole is one step (<see cref="Work.CountsCopies"/>): for a row that claims a walk copies nothing it passes.</param>
-    public static long[] Holds(Func<int, Action> of, int size, string? what = null, Func<int, long>? most = null, bool operations = false, bool copies = false)
+    /// <param name="json">Whether each token of a JSON text read and each place of a JSON value walked is one step (<see cref="Work.Json"/>).</param>
+    public static long[] Holds(Func<int, Action> of, int size, string? what = null, Func<int, long>? most = null, bool operations = false, bool copies = false, bool json = false)
     {
         ArgumentNullException.ThrowIfNull(of);
-        return Grows(each => Work.Counted(of(each), most?.Invoke(each), operations, copies), size, what);
+        return Grows(each => Work.Counted(of(each), most?.Invoke(each), operations, copies, json), size, what);
     }
 
     /// <summary>
@@ -42,19 +43,20 @@ internal static class LinearWork
     /// <param name="of">What is counted at a size, made for it.</param>
     /// <param name="what">What is counted, named in what is said where it fails; none where it is the test alone.</param>
     /// <param name="operations">Whether each operation of an ordered set is one step, its steps down none (<see cref="Holds"/>).</param>
-    public static void HoldsAtAnySize(Func<int, Action> of, string? what = null, bool operations = false)
+    /// <param name="json">Whether each token of a JSON text read and each place of a JSON value walked is one step (<see cref="Holds"/>).</param>
+    public static void HoldsAtAnySize(Func<int, Action> of, string? what = null, bool operations = false, bool json = false)
     {
         const int Size = 1_000;
         const int Deep = 100_000;
 
-        _ = Holds(of, 10, what, operations: operations);
-        var steps = Holds(of, Size, what, operations: operations);
+        _ = Holds(of, 10, what, operations: operations, json: json);
+        var steps = Holds(of, Size, what, operations: operations, json: json);
         var line = steps[0] + ((steps[1] - steps[0]) * ((Deep / Size) - 1));
         long deep;
 
         try
         {
-            deep = Work.Counted(of(Deep), line, operations);
+            deep = Work.Counted(of(Deep), line, operations, json: json);
         }
         catch (WorkPastMostException)
         {

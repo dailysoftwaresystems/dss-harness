@@ -240,6 +240,7 @@ public static class ServiceRegistration
         }
 
         services.AddSingleton<PlanValidator>();
+        services.AddSingleton<AgentTreeRooms>();
         services.AddSingleton<CreateAgentRunner>();
         services.AddSingleton<FlowLegTools>();
         services.AddSingleton<FlowIssues>();
@@ -266,6 +267,7 @@ public static class ServiceRegistration
         services.AddSingleton<FoldLedger>();
         services.AddSingleton<ItemChanges>();
         services.AddSingleton<FlowSliceLook>();
+        services.AddSingleton<FlowNoteSender>();
         services.AddSingleton<IItemAffected, ItemAffected>();
         services.AddSingleton<Testing.Affected.ICheckoutAffected, Testing.Affected.CheckoutAffected>();
         services.AddSingleton<OwnTakeOut>();
@@ -290,6 +292,7 @@ public static class ServiceRegistration
         services.AddCoreImplementationsOf<Codebase.ICodeGraphExtractor>();
         services.AddSingleton<Codebase.CodeGraphExtractors>();
         services.AddSingleton(provider => Codebase.CodeGraphResolvers.OfThisBuild(provider.GetRequiredService<IProcessRunner>(), provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<OrchestrationStore>(), provider.GetRequiredService<IHostPlatform>().Current));
+        services.AddSingleton<Codebase.GraphToolchains>();
         services.AddSingleton<Codebase.ICodebaseGraphService, Codebase.CodebaseGraphService>();
 
         // The one way an agent's step is worked, whatever the client is: each client built in is registered here as its
@@ -450,7 +453,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<IProcessIdentity>(),
             provider.GetRequiredService<IOwnProgram>(),
             provider.GetRequiredService<IHostPlatform>(),
-            provider.GetRequiredService<IHarnessOutput>()));
+            provider.GetRequiredService<IHarnessOutput>(),
+            provider.GetRequiredService<HoldAwakeStore>()));
 
         // A held run's journal, the keeper that serves it apart from its connection, the boot that tells a host
         // restarted under it from one whose keeper alone was stopped, and the room a run's build is in.

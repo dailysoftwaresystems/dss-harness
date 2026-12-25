@@ -414,7 +414,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
 
             var indexFile = Path.Combine(replies, index);
 
-            using var indexDocument = JsonDepth.ParseDocument(_fileSystem.ReadAllText(indexFile));
+            var indexDocument = JsonDepth.ParseDocument(_fileSystem.ReadAllText(indexFile));
 
             // The version that answered, under which CMake keeps its record of each language it identified.
             var version = VersionIn(indexDocument);
@@ -442,7 +442,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
                 return CompilerReading.None($"CMake's answer about the compilers names '{name}', which is not there");
             }
 
-            using var toolchains = JsonDepth.ParseDocument(_fileSystem.ReadAllText(file));
+            var toolchains = JsonDepth.ParseDocument(_fileSystem.ReadAllText(file));
 
             if (!toolchains.RootElement.TryGetProperty("toolchains", out var list) || list.ValueKind != JsonValueKind.Array)
             {
@@ -510,7 +510,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
 
         try
         {
-            using var files = Answer(buildDirectory, Files, asked);
+            var files = Answer(buildDirectory, Files, asked);
 
             if (files is null
                 || !files.RootElement.TryGetProperty("paths", out var paths)
@@ -532,14 +532,14 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
             return null;
         }
 
-        static bool Is(JsonElement input, string member) => input.TryGetProperty(member, out var value) && value.ValueKind == JsonValueKind.True;
+        static bool Is(JsonPart input, string member) => input.TryGetProperty(member, out var value) && value.ValueKind == JsonValueKind.True;
     }
 
     /// <summary>
     /// What <paramref name="question"/>'s answer holds, of the last configure that answered, or of the one
     /// <paramref name="asked"/> asked alone where it is given; <see langword="null"/> where there is none.
     /// </summary>
-    private JsonDocument? Answer(string buildDirectory, string question, CompilerQuestion? asked = null)
+    private JsonText? Answer(string buildDirectory, string question, CompilerQuestion? asked = null)
     {
         var replies = Relative(buildDirectory, ReplyRelativeDirectory);
         var index = Answers(buildDirectory)
@@ -551,7 +551,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
             return null;
         }
 
-        using var document = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(replies, index)));
+        var document = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(replies, index)));
 
         return document.RootElement.TryGetProperty("reply", out var reply)
             && reply.TryGetProperty(question, out var answer)
@@ -641,7 +641,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     }
 
     /// <summary>Each source of <paramref name="target"/> that is generated, whole.</summary>
-    private static IEnumerable<string> GeneratedBy(string source, JsonElement target)
+    private static IEnumerable<string> GeneratedBy(string source, JsonPart target)
         => In(target, "sources")
             .Where(one => one.TryGetProperty("isGenerated", out var generated) && generated.ValueKind == JsonValueKind.True)
             .Select(one => Text(one, "path"))
@@ -680,9 +680,9 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     /// builds it says itself, in its manifest, as a target nobody asks for is listed with the rest; with another build
     /// tool, each counts.
     /// </summary>
-    private List<string> Outside(ProjectConfig project, string buildDirectory, Func<string, JsonElement, IEnumerable<string>> of)
+    private List<string> Outside(ProjectConfig project, string buildDirectory, Func<string, JsonPart, IEnumerable<string>> of)
     {
-        using var model = Answer(buildDirectory, Built);
+        var model = Answer(buildDirectory, Built);
 
         if (model is null || !model.RootElement.TryGetProperty("configurations", out var configurations))
         {
@@ -702,7 +702,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
             .OfType<string>()
             .Distinct(StringComparer.Ordinal))
         {
-            using var target = JsonDepth.ParseDocument(
+            var target = JsonDepth.ParseDocument(
                 _fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file)));
 
             outside.UnionWith(of(source, target.RootElement)
@@ -769,7 +769,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     /// artifact is then <c>lib/pkg/_core.so</c>. A framework's is <c>Foo.framework/Foo</c>, which ninja's build files stand
     /// for the file the link writes, <c>Foo.framework/Versions/A/Foo</c>.
     /// </remarks>
-    private static (string? File, string? Unplaced) FileOf(JsonElement target, string buildDirectory, IReadOnlySet<string> made, NinjaManifest manifest)
+    private static (string? File, string? Unplaced) FileOf(JsonPart target, string buildDirectory, IReadOnlySet<string> made, NinjaManifest manifest)
     {
         if (Text(target, "nameOnDisk") is not { } name)
         {
@@ -830,7 +830,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
                 return BuildMakes.Untold("a configure failed in its build directory after the last one that answered");
             }
 
-            using var model = Answer(buildDirectory, Built, asked);
+            var model = Answer(buildDirectory, Built, asked);
 
             if (model is null || !model.RootElement.TryGetProperty("configurations", out var configurations))
             {
@@ -854,7 +854,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
 
             foreach (var file in In(configurations[0], "targets").Select(target => Text(target, "jsonFile")).OfType<string>())
             {
-                using var target = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file)));
+                var target = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file)));
 
                 switch (FileOf(target.RootElement, buildDirectory, made, manifest))
                 {
@@ -915,7 +915,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     /// <summary>The file CMake names as each target's own in <paramref name="buildDirectory"/>, whole, in every configuration of it; none where its model was not answered.</summary>
     private HashSet<string> NamedByCMake(string buildDirectory, StringComparer paths)
     {
-        using var model = Answer(buildDirectory, Built);
+        var model = Answer(buildDirectory, Built);
         var named = new HashSet<string>(paths);
 
         if (model is null)
@@ -929,7 +929,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
             .OfType<string>()
             .Distinct(StringComparer.Ordinal))
         {
-            using var target = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file)));
+            var target = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file)));
 
             if (OwnArtifact(target.RootElement) is { } own && SpeltPath.Whole(own, buildDirectory) is { } whole)
             {
@@ -941,7 +941,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     }
 
     /// <summary>The artifact of <paramref name="target"/>, as CMake answers it, that its <c>nameOnDisk</c> names; null where none is.</summary>
-    private static string? OwnArtifact(JsonElement target)
+    private static string? OwnArtifact(JsonPart target)
         => Text(target, "nameOnDisk") is { } name
             ? In(target, "artifacts")
                 .Select(artifact => Text(artifact, "path"))
@@ -979,7 +979,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
 
         try
         {
-            using var model = Answer(buildDirectory, Built);
+            var model = Answer(buildDirectory, Built);
 
             if (model is null || !model.RootElement.TryGetProperty("configurations", out var configurations) || !model.RootElement.TryGetProperty("paths", out var places))
             {
@@ -1004,7 +1004,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
             {
                 Work.Step();
 
-                using var target = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file!)));
+                var target = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file!)));
 
                 var root = target.RootElement;
                 var type = Text(root, "type");
@@ -1080,7 +1080,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
 
             // What each target needs otherwise than by being built after it: what CMake says it depends on, but for what a command says that
             // only orders the build.
-            IReadOnlyList<string> Needed(JsonElement root)
+            IReadOnlyList<string> Needed(JsonPart root)
             {
                 var graph = root.TryGetProperty("backtraceGraph", out var told) ? told : default;
                 IReadOnlyList<string?> commands = [.. Work.Each(In(graph, "commands")).Select(command => command.ValueKind == JsonValueKind.String ? command.GetString() : null)];
@@ -1097,7 +1097,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
 
             // The files a target's link names, each word that is a path or ends with one, whole: from the build directory, and
             // from the target's own, which some generators' links start in.
-            IReadOnlyList<(string FromTop, string FromOwn)> FilesLinked(JsonElement root)
+            IReadOnlyList<(string FromTop, string FromOwn)> FilesLinked(JsonPart root)
             {
                 var start = SpeltPath.WholeOrThrow(root.TryGetProperty("paths", out var own) ? Text(own, "build") ?? "." : ".", build);
 
@@ -1195,7 +1195,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     private static readonly IReadOnlySet<string> OrdersAlone = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "add_dependencies", "add_custom_command", "add_custom_target" };
 
     /// <summary>The number the member <paramref name="member"/> of <paramref name="element"/> is; null where it is none.</summary>
-    private static int? Number(JsonElement element, string member)
+    private static int? Number(JsonPart element, string member)
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(member, out var number) && number.ValueKind == JsonValueKind.Number && number.TryGetInt32(out var value) ? value : null;
 
     /// <summary>A word of a link's part, a blank in quotes no end of it.</summary>
@@ -1215,7 +1215,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     private const string AllTarget = "all";
 
     /// <summary>What the list <paramref name="member"/> of <paramref name="element"/> holds; nothing where there is none.</summary>
-    private static IEnumerable<JsonElement> In(JsonElement element, string member)
+    private static IEnumerable<JsonPart> In(JsonPart element, string member)
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(member, out var list) && list.ValueKind == JsonValueKind.Array
             ? list.EnumerateArray()
             : [];
@@ -1457,13 +1457,13 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     /// <summary>The version of CMake that wrote the index at <paramref name="indexFile"/>, or <see langword="null"/> where it names none.</summary>
     private string? VersionThatAnswered(string indexFile)
     {
-        using var index = JsonDepth.ParseDocument(_fileSystem.ReadAllText(indexFile));
+        var index = JsonDepth.ParseDocument(_fileSystem.ReadAllText(indexFile));
 
         return VersionIn(index);
     }
 
     /// <summary>The version of CMake an index names, under which CMake keeps its record of each language it identified.</summary>
-    private static string? VersionIn(JsonDocument index)
+    private static string? VersionIn(JsonText index)
         => index.RootElement.TryGetProperty("cmake", out var cmake) && cmake.TryGetProperty("version", out var version)
             ? Text(version, "string")
             : null;
@@ -1491,7 +1491,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     /// <summary>Why a configure CMake answered with an error index said nothing about the compilers.</summary>
     private string Error(string file)
     {
-        using var document = JsonDepth.ParseDocument(_fileSystem.ReadAllText(file));
+        var document = JsonDepth.ParseDocument(_fileSystem.ReadAllText(file));
 
         return document.RootElement.TryGetProperty("reply", out var reply)
             && reply.TryGetProperty("toolchains-v1", out var answer)
@@ -1616,7 +1616,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform p
     }
 
     /// <summary>A string member's value, or <see langword="null"/> where it is absent, not a string, or empty.</summary>
-    private static string? Text(JsonElement element, string member)
+    private static string? Text(JsonPart element, string member)
         => element.ValueKind == JsonValueKind.Object
             && element.TryGetProperty(member, out var value)
             && value.ValueKind == JsonValueKind.String

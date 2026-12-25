@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Codebase;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
@@ -87,6 +88,12 @@ public sealed class FlowAffectedRecordTests
                 + "leg 'wsl': its changes chose 1 of its 3 unit(s); chose no test for match at 'src/a.cs': no unit holds it; "
                 + "docs/a.md (md:docs/a.md#Use) reaches no test: it reached Use, b.md; named for it and run nowhere: CheckTests",
             entry.Told());
+
+        // A project whose language's tool is lacking had every test of it chosen: said as that, never as a doubt that chose none.
+        var lacking = new AffectedDoubt(GraphAffectedDoubts.Lacking, string.Empty, "every test of dart runs, as nothing says which of them the changes reach: it is not installed here");
+        Assert.Equal(
+            "work item 'a' (items[0]): leg 'wsl': its changes chose 1 of its 3 unit(s); every test of dart runs, as nothing says which of them the changes reach: it is not installed here",
+            Item("items[0]", "a", [chose with { Doubts = [lacking] }]).Told());
         Assert.Equal("work item 'b' (items[1]): no leg owes it a choice: its changes reach no test", Item("items[1]", "b", null).Told());
         Assert.Equal(
             "work item 'items[2]': no leg's choice is kept yet, so what it needs on each is not known and each runs whole at the gate",

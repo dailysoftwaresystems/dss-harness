@@ -50,6 +50,15 @@ public sealed class HarnessException(int exitCode, string message, Exception? in
     public bool Unreadable { get; internal init; }
 
     /// <summary>
+    /// The file this says could not be read because another program holds it, and for nothing else: set by the store's one
+    /// maker of a read that could not be made (<see cref="Orchestration.OrchestrationStore"/>) and carried on by whatever says
+    /// that end in other words (<see cref="KnownCauses.InOtherWords"/>, <see cref="KnownCauses.UnplacedInOtherWords"/>), so a
+    /// wait that looks again anyway asks this (<see cref="FileHeld.Among"/>), never the exit code, which a file this user may
+    /// not read shares. <see langword="null"/> where it says anything else.
+    /// </summary>
+    public FileHeld? Held { get; internal init; }
+
+    /// <summary>
     /// Whether this refuses a start that stands where a worktree should, from which git finds only the main checkout around it: set by the one rule of a command's start
     /// (<see cref="Repository.WorktreeStart"/>), and by the one start of a process where git could not be told to stop at the root
     /// (<see cref="Git.GitCeilings.Sayable"/>), which git's client reads, and says as git would.

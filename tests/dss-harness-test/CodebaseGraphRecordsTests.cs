@@ -402,6 +402,9 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Published = ["A", " "] }, "a name it publishes is empty"),
             (sound with { Published = ["A\uD83D"] }, "a surrogate cut from its pair"),
             (sound with { PublishesTaken = true }, "it publishes what its imports take, and publishes nothing of its own"),
+            (sound with { ProjectsAt = [] }, "a directory of a project it installs is empty, or it names none"),
+            (sound with { ProjectsAt = ["../lib", " "] }, "a directory of a project it installs is empty, or it names none"),
+            (sound with { ProjectsAt = ["lib\uD83D"] }, "a surrogate cut from its pair"),
             (sound with { LayoutRoots = [] }, "a root of its layout it names is empty, or it names none"),
             (sound with { LayoutRoots = ["src", ""] }, "a root of its layout it names is empty, or it names none"),
             (sound with { LayoutRoots = ["src\uD83D"] }, "a surrogate cut from its pair"),
@@ -579,7 +582,7 @@ public sealed class CodebaseGraphRecordsTests
             References =
             [
                 new ExtractReference("toy:A.b", CodeEdgeKinds.Overrides, "b", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Base), Probe = true },
-                new ExtractReference("toy:A.b", CodeEdgeKinds.References, "Shape", 2) { Around = true },
+                new ExtractReference("toy:A.b", CodeEdgeKinds.References, "Shape", 2) { Around = true, At = 17 },
                 new ExtractReference("toy:A", CodeEdgeKinds.References, "GeneratedRegexAttribute", 1) { Generator = true },
             ],
             AddressRoots = [Given, Given with { Prefix = "q/", Endings = null, Either = true, Sequences = false }, new ExtractAddressRoot("p", "x.js") { Whole = true, Local = true, AsCode = true }, new ExtractAddressRoot("g", "g.js") { Whole = true, AsCode = true, Either = true, Group = 1 }, new ExtractAddressRoot("p/", ".") { Mappings = Maps, NestedFirst = true }, new ExtractAddressRoot("q/", ".") { Mappings = Maps, Index = "tsconfig" }, new ExtractAddressRoot("r/", ".") { Mappings = Maps, MappedIndex = "tsconfig", DirectoryLookup = CodeDirectoryLookups.Configuration }],
@@ -593,6 +596,7 @@ public sealed class CodebaseGraphRecordsTests
             TestsBelow = true,
             Gives = new ExtractSettings("pytest", 2, new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["python_files"] = ["check_*.py", "tests.py"], ["python_classes"] = [] }),
             LayoutRoots = ["src", "."],
+            ProjectsAt = ["../lib"],
             LoadRoots = [new ExtractRoot("src") { Beside = true }, new ExtractRoot(".")],
             DirectoryFiles = [new ExtractDirectoryFiles(CodeDirectoryLookups.Code, ["src/a.ts", "a.js"]), new ExtractDirectoryFiles(CodeDirectoryLookups.Main, ["a.js"])],
             OwnNames = [new ExtractExport("#db", ["./src/db.js", "@acme/db"]), new ExtractExport("#lib/*", [])],
@@ -602,6 +606,7 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractDynamic(3, "a module's __all__ the code computes", "computed-exports"),
                 new ExtractDynamic(3, "a type's members listed", "reflection") { Node = "toy:A.b" },
                 new ExtractDynamic(3, "a block in another language", "blocks") { Unread = true },
+                new ExtractDynamic(1, "its tool is not installed here: install it", CodeGraphResolverMarks.PartlyBound),
             ],
             Literals = [new ExtractLiteral("data", [new ExtractLiteralPlace(2) { Node = "toy:A.b", Joined = true }, new ExtractLiteralPlace(3) { Node = "toy:A.b", Binds = new ExtractBinding(1) }])],
             Paths =
@@ -615,6 +620,7 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractItem(["protos/*.proto"], 2) { Builds = true },
             ],
             Unread = "a shell",
+            Lack = new ExtractLack("toy", "its tool is not installed here: install it") { Project = "src/toy.proj" },
             Generates = ["csharp"],
             SaysOfCode = true,
             ProjectsUnseen = true,
@@ -633,6 +639,8 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal(
             extract.Imports.Select(import => (import.Form, import.Target, import.Under, import.RootFrom, import.Through)),
             back.Imports.Select(import => (import.Form, import.Target, import.Under, import.RootFrom, import.Through)));
+        Assert.Equal(extract.Lack, back.Lack);
+        Assert.Equal([null, 17, null], back.References.Select(reference => reference.At));
         Assert.Equal(["app-cart", "cart-view"], back.Nodes[0].Selectors!);
         Assert.Equal(["cart.html"], back.Nodes[0].Templates!);
         Assert.Equal(("Shape", true), (back.Nodes[1].Extends, back.Nodes[1].Joined));
@@ -696,9 +704,10 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal(["python_classes:", "python_files:check_*.py,tests.py"], back.Gives.Values.OrderBy(value => value.Key, StringComparer.Ordinal).Select(value => $"{value.Key}:{string.Join(',', value.Value)}"));
         Assert.Equal((true, true), (back.KindsApart, back.WrittenWhole));
         Assert.Equal(["src", "."], back.LayoutRoots!);
+        Assert.Equal(["../lib"], back.ProjectsAt!);
         Assert.Equal(["Retail", "Shared"], back.Sees!);
         Assert.Equal(
-            [("computed-exports", false, null), ("reflection", false, "toy:A.b"), ("blocks", true, (string?)null)],
+            [("computed-exports", false, null), ("reflection", false, "toy:A.b"), ("blocks", true, (string?)null), (CodeGraphResolverMarks.PartlyBound, false, null)],
             back.Dynamic.Select(dynamic => (dynamic.Kind, dynamic.Unread, dynamic.Node?.Whole())));
         Assert.Equal([(2, "toy:A.b", true, (ExtractBinding?)null), (3, "toy:A.b", false, new ExtractBinding(1))], Assert.Single(back.Literals!).Places.Select(place => (place.Line, place.Node?.Whole(), place.Joined, place.Binds)));
         Assert.Equal(

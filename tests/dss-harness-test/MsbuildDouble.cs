@@ -290,6 +290,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <summary>The folder NuGet keeps the machine's packages in where nothing names one: <c>.nuget/packages</c> in the user's home.</summary>
     public string DefaultPackages => Path.Combine(_sdk.Path, "home", ".nuget", "packages");
 
+    /// <summary>The SDK's Razor generator, which the build of a project of a Razor SDK runs.</summary>
+    public string RazorGenerator => Path.Combine(_sdk.Path, "sdk", "Sdks", "Microsoft.NET.Sdk.Razor", "source-generators", RazorDouble.Assembly + ".dll");
+
+    /// <summary>The assembly of ASP.NET Core's targeting pack the build of such a project compiles against.</summary>
+    private string RazorLibrary => Path.Combine(_sdk.Path, "packs", "Microsoft.AspNetCore.App.Ref", "ref", RazorDouble.Library + ".dll");
+
     /// <summary>The analyzer of .NET's own targeting pack every project's build runs, which declares the regular expressions' generator; placed when a build first names it.</summary>
     public string RegexGenerator => Path.Combine(_sdk.Path, "packs", "Microsoft.NETCore.App.Ref", "analyzers", "dotnet", "cs", "System.Text.RegularExpressions.Generator.dll");
 
@@ -1069,7 +1075,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             arguments.Add($"/langversion:{language}");
         }
 
-        arguments.AddRange(Framework.Concat(packaged).Concat(project.Assemblies).Concat(referenced.Select(reference => reference.Assembly)).Select(reference => $"/reference:{Spelt(reference)}"));
+        arguments.AddRange(Framework.Concat(packaged).Concat(project.IsRazor ? [Placed(RazorLibrary, () => RazorDouble.Image)] : []).Concat(project.Assemblies).Concat(referenced.Select(reference => reference.Assembly)).Select(reference => $"/reference:{Spelt(reference)}"));
         arguments.AddRange(["/debug+", "/debug:portable", "/filealign:512", "/optimize-", $"/out:{Spelt(Path.Combine(intermediate, project.Name + ".dll"))}", $"/refout:{Spelt(Path.Combine(intermediate, "refint", project.Name + ".dll"))}", project.Exe ? "/target:exe" : "/target:library", "/warnaserror-", "/utf8output", "/deterministic+"]);
         if (documentation is { } documented)
         {
@@ -1078,7 +1084,8 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         arguments.Add($"/analyzerconfig:{Spelt(Path.Combine(intermediate, project.Name + ".GeneratedMSBuildEditorConfig.editorconfig"))}");
         arguments.AddRange(analyzers.Select(analyzer => $"/analyzer:{Spelt(analyzer)}"));
-        arguments.AddRange(project.Additional.Select(file => $"/additionalfile:{Spelt(file)}"));
+        arguments.AddRange(project.IsRazor ? [$"/analyzer:{Spelt(Placed(RazorGenerator, () => Regex.Value))}"] : []);
+        arguments.AddRange(project.Additional.Concat(project.Razor).Select(file => $"/additionalfile:{Spelt(file)}"));
         arguments.AddRange(project.Sources());
         arguments.AddRange(project.Writes(framework, intermediate).Where(file => file.Path.EndsWith(".cs", StringComparison.Ordinal)).Select(file => file.Path));
         arguments.Add("/warnaserror+:NU1605,SYSLIB0011");
@@ -1340,6 +1347,11 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             Regexes(parsed, written, Write, cancellationToken);
         }
 
+        if (analyzers.Contains(RazorGenerator, Paths))
+        {
+            Razors(parsed, written, Write, cancellationToken);
+        }
+
         return unwritten.Count == 0 ? Result(0, string.Empty) : Result(1, string.Concat(unwritten));
     }
 
@@ -1355,19 +1367,56 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// </summary>
     private static void Regexes(CSharpCommandLineArguments parsed, string written, Action<string, string> write, CancellationToken cancellationToken)
     {
-        var compilation = CSharpCompilation.Create(
-            "generating",
-            parsed.SourceFiles.Where(source => File.Exists(source.Path)).Select(source => CSharpSyntaxTree.ParseText(File.ReadAllText(source.Path), parsed.ParseOptions, source.Path, cancellationToken: cancellationToken)),
-            parsed.MetadataReferences.Select(reference => reference.Reference).Where(IsAssembly)
-                .Select(path => Framework.Contains(path, StringComparer.Ordinal) ? FrameworkReferences.GetOrAdd(path, one => MetadataReference.CreateFromFile(one)) : MetadataReference.CreateFromFile(path)),
-            parsed.CompilationOptions);
-        var run = CSharpGeneratorDriver.Create(new RegexStandIn()).RunGenerators(compilation, cancellationToken).GetRunResult();
+        var run = CSharpGeneratorDriver.Create(new RegexStandIn()).RunGenerators(Generating(parsed, cancellationToken), cancellationToken).GetRunResult();
 
         foreach (var made in run.Results.SelectMany(result => result.GeneratedSources))
         {
             write(Path.Combine(written, RegexStandIn.Assembly, $"{RegexStandIn.Assembly}.{RegexStandIn.Type}", made.HintName), made.SourceText.ToString());
         }
     }
+
+    /// <summary>
+    /// What the SDK's Razor generator writes in that run: its stand-in's (<see cref="RazorDouble"/>), of each Razor file the
+    /// response file gives, by the path from the project's folder and the root namespace its analyzer configurations say, as
+    /// the real one is told them.
+    /// </summary>
+    private static void Razors(CSharpCommandLineArguments parsed, string written, Action<string, string> write, CancellationToken cancellationToken)
+    {
+        var (root, section, placed) = (string.Empty, string.Empty, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
+        foreach (var line in parsed.AnalyzerConfigPaths.Where(File.Exists).SelectMany(File.ReadAllLines))
+        {
+            if (line.StartsWith('['))
+            {
+                section = Path.GetFullPath(line[1..^1]);
+            }
+            else if (line.StartsWith("build_property.RootNamespace = ", StringComparison.Ordinal))
+            {
+                root = line["build_property.RootNamespace = ".Length..];
+            }
+            else if (line.StartsWith("build_metadata.AdditionalFiles.TargetPath = ", StringComparison.Ordinal))
+            {
+                placed[section] = Encoding.UTF8.GetString(Convert.FromBase64String(line["build_metadata.AdditionalFiles.TargetPath = ".Length..])).Replace('\\', '/');
+            }
+        }
+
+        // A file no analyzer configuration places is one the real generator writes nothing of.
+        var files = parsed.AdditionalFiles.Select(file => Path.GetFullPath(file.Path)).Where(file => RazorDouble.Is(file) && File.Exists(file) && placed.ContainsKey(file)).Select(file => (file, placed[file], File.ReadAllText(file))).ToList();
+
+        foreach (var (hint, text) in RazorDouble.Of(files, root, Generating(parsed, cancellationToken)))
+        {
+            write(Path.Combine(written, RazorDouble.Assembly, RazorDouble.Type, hint), text);
+        }
+    }
+
+    /// <summary>The compilation the response file the compiler's parser read as <paramref name="parsed"/> makes: its sources, its references that are assemblies there, its options.</summary>
+    private static CSharpCompilation Generating(CSharpCommandLineArguments parsed, CancellationToken cancellationToken)
+        => CSharpCompilation.Create(
+            "generating",
+            parsed.SourceFiles.Where(source => File.Exists(source.Path)).Select(source => CSharpSyntaxTree.ParseText(File.ReadAllText(source.Path), parsed.ParseOptions, source.Path, cancellationToken: cancellationToken)),
+            parsed.MetadataReferences.Select(reference => reference.Reference).Where(IsAssembly)
+                .Select(path => Framework.Contains(path, StringComparer.Ordinal) ? FrameworkReferences.GetOrAdd(path, one => MetadataReference.CreateFromFile(one)) : MetadataReference.CreateFromFile(path)),
+            parsed.CompilationOptions);
 
     /// <summary>Whether the file at <paramref name="path"/> is there and is an image of .NET metadata - not a native image, not bytes of no image.</summary>
     private static bool IsAssembly(string path)
@@ -2134,6 +2183,15 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         public IReadOnlyList<string> Packages => Items("PackageReference", "Include");
 
+        /// <summary>Whether it is of an SDK whose builds compile Razor files.</summary>
+        public bool IsRazor => (string?)_document.Root?.Attribute("Sdk") is "Microsoft.NET.Sdk.Razor" or "Microsoft.NET.Sdk.Web";
+
+        /// <summary>The Razor files its build compiles, by their full paths: each below its folder, but what its builds write.</summary>
+        public IReadOnlyList<string> Razor
+            => !IsRazor ? [] : [.. Directory.EnumerateFiles(Folder, "*", SearchOption.AllDirectories)
+                .Where(file => RazorDouble.Is(file) && !Path.GetRelativePath(Folder, file).Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj" || part.StartsWith('.')))
+                .Order(StringComparer.Ordinal)];
+
         /// <summary>The files its analyzers and generators are given to read (its <c>AdditionalFiles</c> items), by their full paths.</summary>
         public IReadOnlyList<string> Additional => [.. Items("AdditionalFiles", "Include").Select(file => Path.GetFullPath(Path.Combine(Folder, file)))];
 
@@ -2277,7 +2335,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         {
             var written = new List<(string Path, string Text)>
             {
-                (Path.Combine(intermediate, Name + ".GeneratedMSBuildEditorConfig.editorconfig"), $"is_global = true\nbuild_property.TargetFramework = {framework}\nbuild_property.RootNamespace = {Name}\nbuild_property.ProjectDir = {Folder}{Path.DirectorySeparatorChar}\n"),
+                (Path.Combine(intermediate, Name + ".GeneratedMSBuildEditorConfig.editorconfig"), $"is_global = true\nbuild_property.TargetFramework = {framework}\nbuild_property.RootNamespace = {Name}\nbuild_property.ProjectDir = {Folder}{Path.DirectorySeparatorChar}\n{string.Concat(Razor.Select(file => $"\n[{file.Replace('\\', '/')}]\nbuild_metadata.AdditionalFiles.TargetPath = {Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetRelativePath(Folder, file)))}\n"))}"),
             };
 
             if (Property("ImplicitUsings") is "enable" or "true")
@@ -2411,6 +2469,9 @@ internal sealed record MsbuildProject
     /// <summary>Whether it builds a program, not a library.</summary>
     public bool Exe { get; init; }
 
+    /// <summary>Whether its SDK is the one whose builds compile Razor files.</summary>
+    public bool Razor { get; init; }
+
     /// <summary>The C# it is compiled in, as its <c>LangVersion</c> names it - <c>preview</c> among them; its framework's default where null.</summary>
     public string? LangVersion { get; init; }
 
@@ -2452,7 +2513,7 @@ internal sealed record MsbuildProject
                 .Concat(Protos.Select(file => $"    <Protobuf Include=\"{file}\" />\n"));
             var group = string.Concat(items);
 
-            return $"<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n{properties}  </PropertyGroup>\n{(group.Length > 0 ? $"  <ItemGroup>\n{group}  </ItemGroup>\n" : string.Empty)}{string.Concat(Imports.Select(import => $"  <Import Project=\"{import}\" />\n"))}</Project>\n";
+            return $"<Project Sdk=\"Microsoft.NET.Sdk{(Razor ? ".Razor" : string.Empty)}\">\n  <PropertyGroup>\n{properties}  </PropertyGroup>\n{(group.Length > 0 ? $"  <ItemGroup>\n{group}  </ItemGroup>\n" : string.Empty)}{string.Concat(Imports.Select(import => $"  <Import Project=\"{import}\" />\n"))}</Project>\n";
         }
     }
 

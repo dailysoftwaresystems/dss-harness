@@ -602,8 +602,8 @@ public static partial class HelpTopics
         builder.AppendLine("The first samples the process table against the leg's build directory, so another");
         builder.AppendLine("run building there is reported rather than silently shared with. It needs a leg: an");
         builder.AppendLine("action run without one is refused, because a sample of no directory reports a clean");
-        builder.AppendLine("one. The second fingerprints the tracked files before, during and after, so the result");
-        builder.AppendLine("never describes a tree that did not exist.");
+        builder.AppendLine("one. The second fingerprints the tracked files, a submodule's among them, before,");
+        builder.AppendLine("during and after, so the result never describes a tree that did not exist.");
         builder.AppendLine();
         builder.AppendLine("expectedExceptions names failures a runner may produce, with the outcome to");
         builder.AppendLine("report instead. Every entry names the keys marked required below, and is refused");

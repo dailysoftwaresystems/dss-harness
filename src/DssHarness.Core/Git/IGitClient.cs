@@ -130,6 +130,32 @@ public interface IGitClient
     Task<IReadOnlyList<GitStatusEntry>> ReadStatusAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What <see cref="GetStatusAsync(string, IReadOnlyList{string}, CancellationToken)"/> answers and the commit the tree's
+    /// HEAD names (<see cref="ResolveCommitAsync"/>), told by one git: the commit is the one the changes staged are changes
+    /// against, never one HEAD moved to between two questions.
+    /// </summary>
+    /// <param name="directory">The work tree's top.</param>
+    /// <param name="leftOut">Directories in it, each as this machine spells it, under <paramref name="directory"/>.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">git could not read the status.</exception>
+    async Task<GitStatusAtHead> GetStatusAtHeadAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default)
+        => new(
+            await GetStatusAsync(directory, leftOut, cancellationToken).ConfigureAwait(false),
+            await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false));
+
+    /// <summary>
+    /// What <see cref="ReadStatusAsync(string, CancellationToken)"/> answers and the commit the tree's HEAD names, told by one
+    /// git as <see cref="GetStatusAtHeadAsync"/> tells them.
+    /// </summary>
+    /// <param name="directory">The work tree's top.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">git could not read the status.</exception>
+    async Task<GitStatusAtHead> ReadStatusAtHeadAsync(string directory, CancellationToken cancellationToken = default)
+        => new(
+            await ReadStatusAsync(directory, cancellationToken).ConfigureAwait(false),
+            await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false));
+
+    /// <summary>
     /// Every tracked path whose working state under <paramref name="directory"/> differs from what <paramref name="commit"/>
     /// holds - its content, compared as git status compares it, the index's line-ending rules among them, or its mode
     /// where the repository trusts modes - its deletion included. An untracked file is not listed. Nothing is written.
@@ -395,6 +421,17 @@ public interface IGitClient
     Task<GitLocation?> GetLocationAsync(string directory, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What <see cref="GetLocationAsync"/> answers of <paramref name="directory"/> and the commit its HEAD names
+    /// (<see cref="ResolveCommitAsync"/>), null for each git answers none of: asked of one git, and of one each where that one
+    /// could not answer both.
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <exception cref="HarnessException">As <see cref="GetLocationAsync"/> and <see cref="ResolveCommitAsync"/>.</exception>
+    async Task<(GitLocation? Location, string? Head)> GetLocationAtHeadAsync(string directory, CancellationToken cancellationToken = default)
+        => (await GetLocationAsync(directory, cancellationToken).ConfigureAwait(false), await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false));
+
+    /// <summary>
     /// The index entries below <paramref name="directory"/>, with paths relative to it, and the flags
     /// that can hide an edit from status, as <c>ls-files --stage -v -z</c> lists them - a conflicted path once
     /// for each of its stages - without taking the index's lock.
@@ -451,6 +488,10 @@ public interface IGitClient
     /// (<see cref="TrustsExecutableAsync"/>); where it does, each is recorded as it stands.
     /// </param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <param name="submodules">
+    /// The submodules the index is to record besides, each by its path and the commit it is at; none where null. None of
+    /// <paramref name="paths"/> is below one.
+    /// </param>
     /// <exception cref="HarnessException">
     /// <paramref name="directory"/> is not the top of a repository of its own, git could not read the files or
     /// write the index, or a lock on the index is there that is not provably one this tool's own sync left.
@@ -464,7 +505,7 @@ public interface IGitClient
     /// may, is refused naming it - git records no holder, so none is proved stopped - and one a sync of this
     /// tool's own left between its two renames, proved its own by the record it wrote first, is let go.
     /// </remarks>
-    Task IndexExactlyAsync(string directory, IReadOnlyCollection<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default);
+    Task IndexExactlyAsync(string directory, IReadOnlyCollection<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null);
 
     /// <summary>
     /// Makes the work tree at <paramref name="directory"/>, and its index, hold at each of <paramref name="paths"/> what
@@ -678,6 +719,56 @@ public interface IGitClient
     Task<string?> ResolveCommitAsync(string directory, string reference, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What <see cref="ResolveCommitAsync"/> answers of each of <paramref name="references"/>, in their order: asked of one
+    /// git, however many they are, and of none where there are none.
+    /// </summary>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="references">The references, each a whole ref's name.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <exception cref="HarnessException">git could not answer at all.</exception>
+    async Task<IReadOnlyList<string?>> ResolveCommitsAsync(string directory, IReadOnlyList<string> references, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+
+        var commits = new List<string?>(references.Count);
+
+        foreach (var reference in references)
+        {
+            commits.Add(await ResolveCommitAsync(directory, reference, cancellationToken).ConfigureAwait(false));
+        }
+
+        return commits;
+    }
+
+    /// <summary>
+    /// Deletes each of <paramref name="references"/>; one that is not there is deleted already, as git takes it. Asked of one
+    /// git, which deletes all of them or none, and of one each where it deleted none, so one that cannot be deleted keeps no
+    /// other.
+    /// </summary>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="references">The refs, by their whole names.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <returns>Each that could not be deleted, with why; empty where every one is gone.</returns>
+    async Task<IReadOnlyList<(string Ref, string Why)>> DeleteRefsAsync(string directory, IReadOnlyList<string> references, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+
+        var left = new List<(string Ref, string Why)>();
+
+        foreach (var reference in references)
+        {
+            var deleted = await RunAsync(directory, ["update-ref", "-d", reference], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            if (!deleted.Succeeded)
+            {
+                left.Add((reference, deleted.FailureMessage));
+            }
+        }
+
+        return left;
+    }
+
+    /// <summary>
     /// The parents <paramref name="commit"/>'s own object names, in its order - none for a root commit - as the object
     /// holds them: no graft, no shallow boundary and no replacement stands in their place.
     /// </summary>
@@ -794,6 +885,21 @@ public interface IGitClient
     /// <param name="cancellationToken">Cancels the git process.</param>
     /// <exception cref="HarnessException">git could not list the commit.</exception>
     Task<IReadOnlyList<GitName>> ListFilesAtCommitAsync(
+        string directory,
+        string commit,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What a repository that shares the objects, the configuration and the sparse patterns of the work tree at <paramref name="directory"/> writes
+    /// of <paramref name="commit"/> as it checks it out: of the files its sparse checkout keeps, where it has one, each as git holds it, and one Git LFS
+    /// stands a pointer for by the size the pointer names, where the configuration has Git LFS write it. Nothing is fetched for it: a file a partial clone
+    /// does not hold is counted apart, for nothing here says its size.
+    /// </summary>
+    /// <param name="directory">The work tree's root.</param>
+    /// <param name="commit">A commit id, as <see cref="ResolveCommitAsync"/> returns.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not list the commit, its index or its configuration, without fetching.</exception>
+    Task<GitCheckOutSize> SizeOfCheckOutAsync(
         string directory,
         string commit,
         CancellationToken cancellationToken = default);
@@ -987,8 +1093,12 @@ public interface IGitClient
     /// <param name="directory">A directory inside the repository.</param>
     /// <param name="whole">Whether every commit behind HEAD is asked for, or that commit alone.</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <param name="ofASubmodule">
+    /// Whether the repository is a submodule's, whose configuration may be another's: git then fetches nothing it lacks,
+    /// here and as what is answered is packed (<see cref="GitHistoryWanted.OfASubmodule"/>).
+    /// </param>
     /// <exception cref="HarnessException">git could not answer.</exception>
-    Task<GitHistoryWanted> DescribeHistoryAsync(string directory, bool whole, CancellationToken cancellationToken = default);
+    Task<GitHistoryWanted> DescribeHistoryAsync(string directory, bool whole, CancellationToken cancellationToken = default, bool ofASubmodule = false);
 
     /// <summary>
     /// Writes, into the directory <paramref name="into"/>, a pack of what <paramref name="wanted"/> asks for: the commit
@@ -1035,13 +1145,17 @@ public interface IGitClient
     /// <param name="offset">How many bytes of the pack came before this piece.</param>
     /// <param name="piece">The bytes.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <param name="within">
+    /// What every write is held from: the repository's git directory where its <c>.git</c> names one the caller has found to
+    /// be the copy's own, and <paramref name="directory"/>, which holds it, where null.
+    /// </param>
     /// <exception cref="HarnessException">
     /// The piece does not follow what was kept before it; what an earlier pack left could not be cleared, the refusal of a
     /// copy that what it no longer needs could not be removed from (<see cref="Sync.SyncRefusals.Unremoved"/>); or it could
     /// not be written, the refusal of a copy that could not be written (<see cref="Sync.SyncRefusals.Unwritten"/>). No
     /// object of the repository is touched.
     /// </exception>
-    Task ReceiveHistoryAsync(string directory, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default);
+    Task ReceiveHistoryAsync(string directory, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default, string? within = null);
 
     /// <summary>
     /// Makes the HEAD of the repository whose top is <paramref name="directory"/> name the commit
@@ -1053,6 +1167,7 @@ public interface IGitClient
     /// <param name="directory">The top of the repository's own work tree.</param>
     /// <param name="taken">The commit, how much behind it, and the pack kept aside for it.</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <param name="within">As <see cref="ReceiveHistoryAsync"/> takes it.</param>
     /// <returns>Where HEAD was before, and whether it was moved.</returns>
     /// <exception cref="HarnessException">
     /// The pack could not be taken, or the repository does not then hold all the commit names: HEAD is left where it was,
@@ -1062,7 +1177,7 @@ public interface IGitClient
     /// What was kept aside is removed either way; where it could not be, a take that succeeded says so
     /// (<see cref="GitHeadMoved.LeftAside"/>), and the next pack sent clears it or says why it cannot.
     /// </remarks>
-    Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default);
+    Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default, string? within = null);
 
     /// <summary>
     /// Every path of the tree at <paramref name="directory"/> whose working file is not what the index holds - changed,
@@ -1086,6 +1201,20 @@ public interface IGitClient
     /// <param name="cancellationToken">Cancels the git processes.</param>
     /// <exception cref="HarnessException">git failed, or listed what this build cannot read.</exception>
     Task<IReadOnlyList<GitWorkingFile>> ListWorkingFilesAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What <see cref="ListWorkingFilesAsync(string, CancellationToken)"/> lists and the commit the tree's HEAD names, null
+    /// where it names none yet, told by one git, which reads HEAD before it lists: the commit is never newer than the files.
+    /// </summary>
+    /// <param name="directory">The top of the tree.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">git could not list them.</exception>
+    async Task<(IReadOnlyList<GitWorkingFile> Files, string? Head)> ListWorkingFilesAtHeadAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        var head = await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false);
+
+        return (await ListWorkingFilesAsync(directory, cancellationToken).ConfigureAwait(false), head);
+    }
 
     /// <summary>
     /// The blob id git would store each of <paramref name="paths"/>' working files as, its filters applied, in the same

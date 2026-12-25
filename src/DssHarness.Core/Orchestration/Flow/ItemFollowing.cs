@@ -77,8 +77,15 @@ internal sealed class ItemFollowing
             return;
         }
 
+        // Taken for read only once it is: a look a file another program holds ended part way reads all of it again at the next.
+        _stamp = null;
+        TakeChanges();
         _stamp = stamp;
+    }
 
+    /// <summary>Takes what the run recorded since the last look that read all it asked.</summary>
+    private void TakeChanges()
+    {
         if (_held is null)
         {
             ReadWhole(Named);
@@ -93,12 +100,16 @@ internal sealed class ItemFollowing
             return;
         }
 
-        Run = run;
         var anew = false;
+        var before = _held;
+
+        // Read whole again by whatever look comes next, where this one ends part way through the lines.
+        _held = null;
 
         try
         {
-            (_held, _place) = FlowStepsLog.ReadOn(_fileSystem, _layout.StepsFile, _held, _place, run.Log.Through, (held, line) => anew |= !Take(held, line));
+            (_held, _place) = FileHeld.Said(_layout.StepsFile, () => FlowStepsLog.ReadOn(_fileSystem, _layout.StepsFile, before, _place, run.Log.Through, (held, line) => anew |= !Take(held, line)));
+            Run = run;
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.Unreadable)
         {
@@ -193,7 +204,7 @@ internal sealed class ItemFollowing
         }
         else
         {
-            (_held, _place) = FlowStepsLog.ReadOn(_fileSystem, _layout.StepsFile, held: null, from: default, run.Log!.Through, each: null);
+            (_held, _place) = FileHeld.Said(_layout.StepsFile, () => FlowStepsLog.ReadOn(_fileSystem, _layout.StepsFile, held: null, from: default, run.Log!.Through, each: null));
             flow = FlowFile.Of(run, _held!.Inputs, _held.Steps, [], _held.Redirects);
         }
 

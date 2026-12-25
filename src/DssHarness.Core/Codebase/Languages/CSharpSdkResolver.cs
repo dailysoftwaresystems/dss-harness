@@ -80,10 +80,21 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     public string Language => CSharpExtractor.Name;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Languages => CSharpResolver.Bindings;
+
+    /// <inheritdoc/>
     public IResolverPreparationEntry Preparation => new SdkPreparation(this);
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Reads => CSharpResolver.Readings;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> ChildrenWrite => CSharpResolver.Written;
+
+    /// <inheritdoc/>
+    /// <remarks>Asked of no compiler, as none can be chosen where the SDK is missing.</remarks>
+    public Task<IReadOnlyList<ExtractLack>> LackingAsync(string root, IReadOnlyList<string> files, CancellationToken cancellationToken = default)
+        => Task.FromResult(CSharpResolver.Lacking(runner, files));
 
     /// <inheritdoc/>
     /// <remarks>

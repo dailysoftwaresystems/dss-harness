@@ -29,6 +29,15 @@ public sealed class ProcessOwner(OrchestrationStore store, IProcessIdentity iden
     public RunOwner? Live(string ownerFile, string what)
         => _store.ReadOwner(ownerFile, what) is { } held && Stands(held) ? held : null;
 
+    /// <summary>
+    /// <see cref="Live"/> for what its caller does from the answer - asks the engine something, or refuses as none is live: read
+    /// once no other program holds the file (<see cref="OrchestrationStore.ReadOwnerToChange(string, string)"/>).
+    /// </summary>
+    /// <param name="ownerFile">The owner file.</param>
+    /// <param name="what">What the file is, as a refusal names it.</param>
+    public RunOwner? LiveToChange(string ownerFile, string what)
+        => _store.ReadOwnerToChange(ownerFile, what) is { } held && Stands(held) ? held : null;
+
     /// <summary>Whether the process <paramref name="held"/> names still holds what it owns.</summary>
     /// <param name="held">The owner recorded.</param>
     public bool Stands(RunOwner held)

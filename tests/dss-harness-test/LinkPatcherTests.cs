@@ -455,34 +455,6 @@ public sealed class LinkPatcherTests
     }
 
     /// <summary>
-    /// A file read in the scope a directory above it names is held by the names it has there: a call come through an alias of its type finds it by that name.
-    /// </summary>
-    [Fact]
-    public void AFileReadInItsDirectorysScope_IsHeldByTheNamesItHasThere()
-    {
-        var names = new CodeGraphFile("web/_names.t", "t", new FileExtract([]) { Imports = [new ExtractImport(CodeImportForms.Directory, "Shop.Web", 1) { Namespace = true }] });
-        var cart = new CodeGraphFile("web/cart.t", "t", new FileExtract([
-            new ExtractNode("t:web.Cart", CodeNodeKinds.Type, "Cart", "web.Cart", 1, 1, "web.Cart") { Scope = QualifiedName.Of("web") },
-            new ExtractNode("t:web.Cart.Show", CodeNodeKinds.Member, "Show", "web.Cart.Show", 1, 1, "Show") { Scope = QualifiedName.Of("web.Cart"), Parent = "t:web.Cart", MinArity = 0, MaxArity = 0 },
-            new ExtractNode("t:web.Other", CodeNodeKinds.Type, "Other", "web.Other", 1, 1, "web.Other") { Scope = QualifiedName.Of("web") }])
-        {
-            FolderScope = "web",
-        });
-
-        static CodeGraphFile Page(bool calls) => new("page.t", "t", new FileExtract([new ExtractNode("t:Go", CodeNodeKinds.Member, "Go", "Go", 1, 1, "Go") { MinArity = 0, MaxArity = 0 }])
-        {
-            Imports = calls ? [new ExtractImport(CodeImportForms.Scope, "Shop.Web.Cart", 1) { Prefix = "C" }] : [],
-            References = calls ? [new ExtractReference("t:Go", CodeEdgeKinds.Calls, "Show", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Named, "C") }] : [],
-        });
-
-        CodeGraphFile[] tree = [names, cart, Page(false)];
-        var kept = new LinkKeptHeld(CodeGraphLinker.Link(tree, TreeRoots.Any));
-
-        Assert.NotNull(Patched(kept, tree, [names, cart, Page(true)], "a call through an alias"));
-        Assert.Contains(kept.Edges, edge => edge is { From: "t:Go", To: "t:web.Cart.Show", Kind: CodeEdgeKinds.Calls });
-    }
-
-    /// <summary>
     /// The numbers entries lying one over another hold are the same read one at a time as read together, whatever each took out and put in; and
     /// the first of them is come to in as many steps however many there are.
     /// </summary>

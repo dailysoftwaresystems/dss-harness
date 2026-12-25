@@ -4,6 +4,7 @@ using System.Text.Json;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
@@ -155,6 +156,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>What a run's state in one file is - its facts, and in a run an earlier release wrote last all of it - as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string FlowKind = "the run's state in one file";
 
+    /// <summary>What a step's log of its tellings is called in a refusal.</summary>
+    public const string StepToldKind = "what a step was told";
+
     /// <summary>What the log a run's steps are kept in is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string FlowStepsKind = "the log of the run's steps";
 
@@ -193,6 +197,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
     /// <summary>What a run's plan updates are, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string UpdatesKind = "the run's plan updates";
+
+    /// <summary>What a run's notes are, as its refusals and <see cref="RecordWritten"/> name them.</summary>
+    public const string NotesKind = "the run's notes";
 
     /// <summary>What the run's events are, as a failure of their read names them.</summary>
     public const string EventsKind = "the run's events";
@@ -404,6 +411,18 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         return BesideItsMark(orchestrator, () => ReadRecord(orchestrator));
+    }
+
+    /// <summary>
+    /// When the orchestrator was made: as the layout says it, read as its record (<see cref="OrchestratorLayout.Made"/>), else
+    /// as its record there does; null where there is none.
+    /// </summary>
+    /// <param name="orchestrator">The orchestrator.</param>
+    /// <exception cref="HarnessException">The record cannot be read (<see cref="ReadOrchestrator"/>).</exception>
+    public DateTimeOffset? MadeAt(OrchestratorLayout orchestrator)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        return orchestrator.Made ?? ReadOrchestrator(orchestrator)?.CreatedAt;
     }
 
     /// <summary>
@@ -1442,8 +1461,20 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             return (earlier, Flow.FlowWaitsStanding.None, ImmutableDictionary<string, ImmutableList<Flow.FlowStepHold>>.Empty);
         }
 
-        var held = ReadFlowSteps(orchestrator, state.Log!.Through);
+        return FlowAs(orchestrator, state, ReadFlowSteps(orchestrator, state.Log!.Through), own);
+    }
 
+    /// <summary>
+    /// The run's state whole, of its facts and what the lines of its step log they name come to: what <see cref="ReadFlow"/>
+    /// answers - or, where <paramref name="own"/>, <see cref="ReadFlowAsWritten"/> - of a log read already.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="state">The run's facts, which name the log.</param>
+    /// <param name="held">What the log holds as far as they name it.</param>
+    /// <param name="own">Whether each step's record is answered as it is written.</param>
+    /// <exception cref="HarnessException">The log is another run's, or what it holds is no state of one (<see cref="HarnessExit.Refused"/>).</exception>
+    internal (Flow.FlowFile File, Flow.FlowWaitsStanding Waits, IReadOnlyDictionary<string, ImmutableList<Flow.FlowStepHold>> Holds) FlowAs(OrchestratorLayout orchestrator, Flow.FlowState state, Flow.FlowStepsHeld held, bool own)
+    {
         if (held.Run != state.Run)
         {
             throw Unreadable(orchestrator.StepsFile, FlowStepsKind, $"it says it is run '{held.Run}''s, and the state that names it is run '{state.Run}''s");
@@ -2042,7 +2073,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <param name="record">The step's record, as the run's records hold it.</param>
     /// <param name="ids">The run's instances, so a refusal names the step as a person reads it.</param>
     /// <returns>The lines, and the tellings they come to.</returns>
-    /// <exception cref="HarnessException">The log does not hold what the record names (<see cref="HarnessExit.Refused"/>).</exception>
+    /// <exception cref="HarnessException">The log does not hold what the record names (<see cref="HarnessExit.Refused"/>), or could not be read (<see cref="HarnessExit.FileFailed"/>).</exception>
     public (IReadOnlyList<FlowStepToldLine> Lines, IReadOnlyList<FlowStepTold> Told) ReadStepTold(OrchestratorLayout orchestrator, FlowStepRecord record, FlowInstanceTree ids)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
@@ -2056,14 +2087,15 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         }
 
         var file = Path.Combine(orchestrator.InstanceDirectory(_fileSystem, record.Instance, record.Agent), OrchestratorLayout.StepToldFileName);
-        var lines = new List<FlowStepToldLine>();
+        List<FlowStepToldLine> lines;
 
         try
         {
-            foreach (var read in JsonStateFile.EachOfLog<FlowStepToldLine>(_fileSystem, file, (line, why) => Unread(line, why), through: kept.Bytes))
-            {
-                lines.Add(read.Record ?? throw Unread(read.Whole.Lines + 1, "it is not whole"));
-            }
+            // Through the one door of a read: a log this process could not open is the store's own refusal, naming it.
+            lines = ReadOf<List<FlowStepToldLine>>(
+                file,
+                StepToldKind,
+                () => [.. JsonStateFile.EachOfLog<FlowStepToldLine>(_fileSystem, file, (line, why) => Unread(line, why), through: kept.Bytes).Select(read => read.Record ?? throw Unread(read.Whole.Lines + 1, "it is not whole"))]) ?? [];
         }
         catch (LogCutException cut)
         {
@@ -2173,7 +2205,17 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <param name="what">What the file is, as a refusal names it.</param>
     /// <exception cref="HarnessException">The owner cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
     public RunOwner? ReadOwnerToChange(string ownerFile, string what)
-        => FileHolds.OrAtOnce(() => InAChange(() => ReadOwner(ownerFile, what)), () => ReadOwner(ownerFile, what));
+        => ReadToChange(() => ReadOwner(ownerFile, what));
+
+    /// <summary>
+    /// What <paramref name="read"/> reads of the store's records for a change its caller makes from it outside every section -
+    /// a run looked for before anything is asked of it: each record read once no other program holds its file, as a read
+    /// inside a section is (<see cref="Door{TRead}"/>), each wait said. A stop of the work ends the wait, and the records are
+    /// then read once more as they are, a file held then being the failure (<see cref="FileHolds.OrAtOnce"/>).
+    /// </summary>
+    /// <typeparam name="T">What is read.</typeparam>
+    /// <param name="read">The reads.</param>
+    internal T ReadToChange<T>(Func<T> read) => FileHolds.OrAtOnce(() => InAChange(read), read);
 
     /// <summary><paramref name="work"/> with every read of it one a change is made from: inside the section around it, else as inside one with no stop but the work's.</summary>
     private T InAChange<T>(Func<T> work)
@@ -2405,6 +2447,74 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             },
             taking,
             file => file.OfAnEarlierRelease(KindsOfQuestions(orchestrator))).Updates[^1]);
+    }
+
+    /// <summary>Every note sent in the run, or null where none was.</summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <exception cref="HarnessException">The file cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
+    public FlowNotesFile? ReadNotes(OrchestratorLayout orchestrator)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        return Read(LogOf<FlowNotesFile, FlowNotesChange>(orchestrator.NotesFile), NotesKind, _ => null);
+    }
+
+    /// <summary>What became of each note sent in the run (<see cref="FlowNoteFate.Of"/>), from its notes and each step's own log of its tellings, each
+    /// read once no other program holds its file (<see cref="ReadToChange{T}"/>), so a note given is never said to be of unknown fate for a scanner at a log.</summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="flow">The run's state.</param>
+    public IReadOnlyList<FlowNoteFate> NotesOf(OrchestratorLayout orchestrator, FlowFile flow)
+    {
+        ArgumentNullException.ThrowIfNull(flow);
+
+        if (ReadToChange(() => ReadNotes(orchestrator)) is not { } notes)
+        {
+            return [];
+        }
+
+        var items = FlowItems.Of(flow);
+
+        return FlowNoteFate.Of(notes, flow, items, step =>
+        {
+            try
+            {
+                return ReadToChange(() => ReadStepTold(orchestrator, step, items.Ids)).Told;
+            }
+            catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+            {
+                return null;
+            }
+        });
+    }
+
+    /// <summary>
+    /// Takes one note into the record of a run that stands, as one line of its log: its number given, and one sent before
+    /// found, inside the run's own section, so two processes that send at once never take one number nor keep one note twice.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="make">The note, given the id the next one takes.</param>
+    /// <returns>The note as the record holds it, and whether it was sent before.</returns>
+    public (FlowNote Note, bool Before) AddNote(OrchestratorLayout orchestrator, Func<string, FlowNote> make)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentNullException.ThrowIfNull(make);
+
+        FlowNote? note = null;
+        string? before = null;
+
+        var file = IntoStanding(orchestrator, () => Change(
+            orchestrator,
+            LogOf<FlowNotesFile, FlowNotesChange>(orchestrator.NotesFile),
+            NotesKind,
+            _ => null,
+            held =>
+            {
+                note = make(held.NextId());
+                before = held.SentAlready(note);
+
+                return before is null ? new FlowNotesChange([note]) : null;
+            }));
+
+        return before is null ? (note!, false) : (file.Notes.First(held => held.Id == before), true);
     }
 
     /// <summary>What another process asked of the running engine, or null where nothing waits to be taken.</summary>
@@ -3154,7 +3264,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     private T? ReadOf<T>(string path, string what, Func<T?> read)
     {
         var tried = Door(path, () => ValueRead<T>.Of(read), tried => FileHolds.HeldWhy(tried.Failure));
-        return tried.Failure is not { } failure ? tried.Value : throw CouldNotRead(path, what, failure.Message.TrimEnd('.'));
+        return tried.Failure is not { } failure ? tried.Value : throw CouldNotRead(path, what, failure.Message.TrimEnd('.'), FileHolds.HeldWhy(failure) is not null);
     }
 
     /// <summary>What one read of a file came to: its value, or what failed it (<see cref="ReadingOrFailure"/>).</summary>
@@ -3214,12 +3324,16 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         }
     }
 
-    /// <summary>The failure of a read of the file at <paramref name="path"/>, <paramref name="what"/>, which this process could not read at all, <paramref name="why"/>.</summary>
-    private static HarnessException CouldNotRead(string path, string what, string why)
+    /// <summary>
+    /// The failure of a read of the file at <paramref name="path"/>, <paramref name="what"/>, which this process could not read at
+    /// all, <paramref name="why"/> - marked as another program's hold and nothing else where that is so
+    /// (<see cref="HarnessException.Held"/>).
+    /// </summary>
+    private static HarnessException CouldNotRead(string path, string what, string why, bool held = false)
     {
         var cause = $"'{path}', {what}, could not be read: {ReportText.Sentence(why)}";
 
-        return new(ExitOf(asOne: false), $"{cause} Nothing was changed.") { Cause = cause };
+        return new(ExitOf(asOne: false), $"{cause} Nothing was changed.") { Cause = cause, Held = held ? new FileHeld(path, why) : null };
     }
 
     /// <summary>
@@ -5302,7 +5416,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             }
 
             _fileSystem.CreateDirectory(orchestrator.GraphDirectory);
-            _fileSystem.WriteAllTextAtomic(orchestrator.GraphMapMetaFileOf(reads), made.Meta.ToJsonString(JsonStateFile.Options), Stopping);
+            _fileSystem.WriteAllTextAtomic(orchestrator.GraphMapMetaFileOf(reads), made.Meta.ToText(JsonStateFile.Options), Stopping);
 
             // The pages after the first are kept before it, so a first page that is there says its pages are: no step
             // reads a map whose rest is missing.
@@ -5602,11 +5716,12 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     private T? ReadOrUnread<T>(string path, string what, Func<T, string?> problemOf, Func<T?> read, out string? unread)
         where T : class
     {
-        var (record, why, asOne) = ReadOrWhy(path, what, problemOf, read);
+        var found = ReadOrWhy(path, what, problemOf, read);
+        var (record, why, asOne) = found;
 
         if (why is not null && !asOne)
         {
-            throw CouldNotRead(path, what, why);
+            throw CouldNotRead(path, what, why, found.Held);
         }
 
         unread = why;
@@ -5645,7 +5760,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         where T : class
         => read.Why is not { } why ? read.Record
             : read.AsOne ? throw Unreadable(read.Path, what, why)
-            : throw CouldNotRead(read.Path, what, why);
+            : throw CouldNotRead(read.Path, what, why, read.Held);
 
     /// <summary>A record kept whole in one document of JSON, or why it cannot be read.</summary>
     private RecordRead<T> ReadOrWhy<T>(string path, string what, Func<T, string?> problemOf)

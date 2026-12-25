@@ -20,6 +20,32 @@ namespace DssHarness.Core.Platform;
 public static class UserState
 {
     /// <summary>
+    /// The program, its arguments and what it is given on its standard input that print this user's file
+    /// <paramref name="name"/> on another machine, from the directory <see cref="Directory"/> names there: what a command that
+    /// reads one over a connection runs, so the place has this one owner. It prints nothing where the file is not there. No
+    /// word of it needs quoting, which a line sent through a host's shell has none of: a script goes encoded, or on standard
+    /// input.
+    /// </summary>
+    /// <param name="name">The file's name, of letters, digits, dots and dashes.</param>
+    /// <param name="windows">Whether that machine is Windows.</param>
+    internal static (string Program, IReadOnlyList<string> Arguments, string Input) Printing(string name, bool windows)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        if (windows)
+        {
+            var script = $"$d = $env:{Variable}; if (-not $d) {{ $a = $env:LOCALAPPDATA; if (-not $a) {{ $a = [Environment]::GetFolderPath('LocalApplicationData') }}; $d = Join-Path $a '{ToolPackage.Command}' }}; "
+                + $"$f = Join-Path $d '{name}'; if (Test-Path -LiteralPath $f) {{ [IO.File]::ReadAllText($f) }}";
+
+            return ("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script))], string.Empty);
+        }
+
+        return ("sh", ["-s"],
+            $"d=\"${Variable}\"; if [ -z \"$d\" ]; then if [ \"$(uname -s)\" = Darwin ]; then d=\"$HOME/Library/Application Support/{ToolPackage.Command}\"; "
+                + $"else d=\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{ToolPackage.Command}\"; fi; fi; if [ -f \"$d/{name}\" ]; then cat \"$d/{name}\"; fi\n");
+    }
+
+    /// <summary>
     /// The variable of this tool's own that names the directory it keeps its per-user state in, as a fully qualified path,
     /// in place of the system's default: read first, on every system, by <see cref="Directory"/> and
     /// <see cref="IsolationDirectory"/> alike. Set to nothing, it counts as unset on every system, as the XDG variables'

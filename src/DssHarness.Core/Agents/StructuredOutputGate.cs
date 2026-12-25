@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Schemas;
 
 namespace DssHarness.Core.Agents;
@@ -172,7 +173,7 @@ public sealed class StructuredOutputGate
                 if (_output.Calls is { } calls)
                 {
                     wrong.AddRange(AgentCitations.Fill(_step, output, calls, DssHarness.Core.Json.JsonPlace.Root.Member(AgentEnvelope.Output)));
-                    ended = ended with { StructuredOutput = output.ToJsonString() };
+                    ended = ended with { StructuredOutput = output.ToText() };
                 }
 
                 if (_handedBack.Any(earlier => DssHarness.Core.Json.JsonWalk.Same(earlier, given)))
@@ -278,12 +279,30 @@ public sealed class StructuredOutputGate
     /// <summary>An answer that did not read, as the agent gave it, masked; null where it gave none.</summary>
     private string? Given(JsonNode? answer) => answer is null ? null : Masked(DssHarness.Core.Json.JsonWalk.Copy(answer)!);
 
+    /// <summary>What is wrong with <paramref name="text"/> where it would be an answer but that an object of it writes a name twice; null otherwise.</summary>
+    private static string? NameTwice(string text)
+    {
+        try
+        {
+            _ = DssHarness.Core.Json.JsonDepth.ParseNode(text);
+            return null;
+        }
+        catch (DssHarness.Core.Json.JsonNameTwiceException twice)
+        {
+            return $"$: {twice.Message}";
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>What does not read of <paramref name="answer"/>, or the run's end where it all does.</summary>
     private (IReadOnlyList<string> Problems, AgentRunResult? Ended) Read(JsonNode? answer, string text)
     {
         if (answer is not JsonObject envelope)
         {
-            return ([NoObject], null);
+            return ([NameTwice(text) ?? NoObject], null);
         }
 
         var problems = new List<string>();
@@ -294,7 +313,7 @@ public sealed class StructuredOutputGate
         {
             // Told why, rather than that the schema says no such member: the agent is to write them down instead.
             problems.Add(_output.AskRounds is null ? NobodyAnswers : AskedAsOftenAsItMay);
-            members = (JsonObject)envelope.DeepClone();
+            members = (JsonObject)envelope.Copy();
             members.Remove(AgentEnvelope.Questions);
         }
 
@@ -369,10 +388,10 @@ public sealed class StructuredOutputGate
     /// secret written in it, past a mask that reads the written text - then the written text, for the names of its members.
     /// </summary>
     /// <param name="output">The output, the gate's own copy; masked in place.</param>
-    private string Masked(JsonNode output) => _mask.Redact(StoredStream.Masked(output, _mask)!.ToJsonString());
+    private string Masked(JsonNode output) => _mask.Redact(StoredStream.Masked(output, _mask)!.ToText());
 
     /// <summary>An item the envelope's check passed, read as the record it is: its members are the record's (<see cref="AgentEnvelope.Member"/>).</summary>
-    private static T Record<T>(JsonNode? item) => item.Deserialize<T>(JsonStateFile.Options)!;
+    private static T Record<T>(JsonNode? item) => DssHarness.Core.Json.JsonDepth.ReadAs<T>(item, JsonStateFile.Options)!;
 
     /// <summary>
     /// What is wrong with each item of the envelope's <paramref name="list"/> that has its record's <paramref name="shape"/>,

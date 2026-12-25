@@ -2499,17 +2499,20 @@ public sealed class FlowPlanUpdateTests
 
     /// <summary>
     /// A planning that failed holding a step an issue stopped is in progress again for an update: that step runs again once its issue is
-    /// fixed, and only then is what its success raises raised, and the planning ends. Red where the half-made work is gone on from,
-    /// or the planning stays open.
+    /// fixed, and only then is what its success raises raised, what waits for it run, and the planning ends - whether that fix is done after the update or was before it, while the
+    /// planning stood failed. Red where the half-made work is gone on from, or the planning stays open.
     /// </summary>
-    [Fact]
-    public async Task AFailedPlanningAnUpdateReopens_EndsOverTheStepAnIssueStoppedInIt_OnceThatRanAgain()
+    /// <param name="fixedBefore">Whether the issue is fixed before the update is given.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedPlanningAnUpdateReopens_EndsOverTheStepAnIssueStoppedInIt_OnceThatRanAgain(bool fixedBefore)
     {
         using var temp = new TempDirectory();
         var definition = Parse(Lean
             .Replace("steps:\n  - name: ask\n", "recover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: mend\n      type: orient\nsteps:\n  - name: ask\n", StringComparison.Ordinal)
             .Replace("    gather: [scope]\n", "    gather: [scope]\n    onFailure: continue\n", StringComparison.Ordinal)
-            .Replace("      - name: planupdate\n", "      - name: survey\n        type: reason\n        prompt: work.md\n        outputs: work.json\n        onPreExisting: triage\n      - name: told\n        type: orient\n        on: {step: survey, outcome: success}\n      - name: breaks\n        type: orient\n      - name: planupdate\n", StringComparison.Ordinal)
+            .Replace("      - name: planupdate\n", "      - name: survey\n        type: reason\n        prompt: work.md\n        outputs: work.json\n        onPreExisting: triage\n      - name: told\n        type: orient\n        on: {step: survey, outcome: success}\n      - name: uses\n        type: orient\n        dependsOn: [survey]\n      - name: breaks\n        type: orient\n      - name: planupdate\n", StringComparison.Ordinal)
             + "\n  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n");
         var (harness, layout, records) = Records("r1", temp.Path, definition);
         var runner = new FakeRunner()
@@ -2530,14 +2533,28 @@ public sealed class FlowPlanUpdateTests
             await runner.StartedAsync("planning.breaks");
             breaks.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "it broke"));
             await UntilItIsAsync(harness, layout, "planning", FlowInstanceState.Failed);
-            Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
-            await UntilItIsAsync(harness, layout, "planning.planupdate", FlowInstanceState.Done);
-            mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-            var end = await coordinator.Ends(session);
+            if (fixedBefore)
+            {
+                mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+                Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+                Assert.Equal(FlowInstanceState.Done, coordinator.Instances["recover"].State);
+                Assert.True(coordinator.AmendmentHandedOver("in fact, build only the parser", "amend-orchestrator-request", out var problem) == FlowHandedOver.Taken, problem);
+            }
+            else
+            {
+                Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
+                await UntilItIsAsync(harness, layout, "planning.planupdate", FlowInstanceState.Done);
+                mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            }
+
+            var end = fixedBefore ? await coordinator.EndsAsync(Token) : await coordinator.Ends(session);
             Assert.True(end.Status == FlowRunStatus.Paused && coordinator.Instances["planning"].State == FlowInstanceState.Done, OlderIssueRules.Standing(coordinator));
             var told = coordinator.Instances.Values.Single(step => step.Step.Name == "told" && step.State == FlowInstanceState.Done);
             Assert.Equal("planning.survey+2", told.RaisedBy!.Spelling);
+
+            // What the failure left never run is drawn before the group ends, never over a plan still being made: once, after the rerun it depends on.
+            Assert.Equal(["planning.survey", "planning.survey+2", "planning.uses+2"], runner.Started.Where(started => started.StartsWith("planning.survey", StringComparison.Ordinal) || started.StartsWith("planning.uses", StringComparison.Ordinal)));
         }
 
         Assert.Equal(FlowUpdateStates.Done, StateOfTheUpdate(harness, layout));
@@ -2713,19 +2730,22 @@ public sealed class FlowPlanUpdateTests
     }
 
     /// <summary>
-    /// A check a step never run blocks, drawn on the updated plan once its group's failure was passed over - the planning
-    /// step ended after the failure, so its <c>then</c> is followed in the group in progress again - is never run any more
-    /// either: the update is given up, saying what blocks the check.
+    /// A check drawn on the updated plan once its group's failure was passed over - the planning step ended after the failure, so its
+    /// <c>then</c> is followed in the group in progress again - waits for the step that failure had left never run, which runs now: where that
+    /// one passes, the check runs and the plan stands; where it fails, the check is never run any more either, and the update is given up, saying what blocks the check.
     /// </summary>
-    [Fact]
-    public async Task APlanWhoseCheckAFailedStepBlocks_IsGivenUp()
+    /// <param name="passes">Whether the step the failure had left never run passes as it runs.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APlanWhoseCheckAStepLeftNeverRunBlocks_StandsAsThatStepEnds(bool passes)
     {
         using var temp = new TempDirectory();
         var definition = Parse(PlanningDecides(
             Lean.Replace("        dependsOn: [plan]\n", "        dependsOn: [plan, survey]\n      - name: survey\n        type: orient\n        dependsOn: [plan]\n", StringComparison.Ordinal),
             "continue"));
         var (harness, layout, records) = Records("r1", temp.Path, definition);
-        var runner = new FakeRunner();
+        var runner = new FakeRunner().On("survey", _ => FlowStepResult.Ended(passes, passes ? HarnessExit.Success : HarnessExit.CommandFailed));
         var plan = runner.Hold("plan");
         var planning = runner.Hold("planupdate");
 
@@ -2751,9 +2771,12 @@ public sealed class FlowPlanUpdateTests
         var update = UpdatesOf(harness, layout).Updates.Single();
 
         Assert.Equal(
-            ("u1", FlowUpdateStates.Failed, "its plan never passed 'planning.check+2', which was never run, for a step it depends on failed and was neither handled nor passed over: the request is recorded and no plan holds it"),
+            passes
+                ? ("u1", FlowUpdateStates.Done, null)
+                : ("u1", FlowUpdateStates.Failed, "its plan never passed 'planning.check+2', which was never run, for 'planning.survey' failed and its group took the failure: the request is recorded and no plan holds it"),
             (update.Id, update.State, update.Why));
         Assert.Null(harness.OrchestrationStore.ReadSpeltFlow(layout)!.Hold);
+        Assert.Equal(["planning.plan", "planning.planupdate", "planning.survey", .. passes ? ["planning.check+2"] : Array.Empty<string>()], runner.Started);
     }
 
     /// <summary>

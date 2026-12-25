@@ -390,6 +390,9 @@ public sealed class ToolLoop(
         private readonly AgentMessageTaking _taking = new(run.Messages);
         private int _carried;
 
+        // The ids of the posted messages said since the model last answered: its next answer is what says each reached it.
+        private readonly List<string> _toldSince = [];
+
         // The step's answer set aside for the engine's messages told after it, which no answered and stored request has
         // carried yet (Store, the one owner of what was carried) - as written, or as its gate read it: where the run may
         // take no other turn before one does, it stands.
@@ -685,7 +688,7 @@ public sealed class ToolLoop(
                         {
                             Store(Kept(turn));
                             await TellAsync(told).ConfigureAwait(false);
-                            _pending.AddRange(provider.Answers(turn, [], told));
+                            _pending.AddRange(provider.Answers(turn, [], [.. told.Select(message => message.Text)]));
                             _aside.SetAside(() => CheckedAsync(answer), _taking);
                             continue;
                         }
@@ -700,7 +703,7 @@ public sealed class ToolLoop(
                             if (checkedEnd.Status == AgentRunStatus.Completed && NoTurnLeft() is null && EndedUnlessTold() is [_, ..] late)
                             {
                                 await TellAsync(late).ConfigureAwait(false);
-                                _pending.AddRange(provider.Answers(turn, [], late));
+                                _pending.AddRange(provider.Answers(turn, [], [.. late.Select(message => message.Text)]));
                                 _aside.SetAside(checkedEnd, _taking);
                                 continue;
                             }
@@ -995,7 +998,7 @@ public sealed class ToolLoop(
                     }
 
                     // Stored with what goes on from it: a paused message is no point where the history is whole.
-                    await Emit(Assistant(paused)).ConfigureAwait(false);
+                    await SaidAsync(paused).ConfigureAwait(false);
                     _paused.Add(paused.Message);
                     _pausedSaid.Append(paused.Text);
 
@@ -1828,10 +1831,10 @@ public sealed class ToolLoop(
             // The engine's messages are given after the answers, unless the calls were cut - the step is being left - or no
             // turn may follow to carry them: never stored with the answers, for no request carried them yet, and one that
             // fails gives them back.
-            var told = cut.Why is null && NoTurnLeft() is null ? Told() : [];
+            List<AgentMessage> told = cut.Why is null && NoTurnLeft() is null ? Told() : [];
             await TellAsync(told).ConfigureAwait(false);
             Store([turn.Message, .. provider.Answers(turn, answers, [])]);
-            _pending.AddRange(provider.Answers(turn, [], told));
+            _pending.AddRange(provider.Answers(turn, [], [.. told.Select(message => message.Text)]));
         }
 
         /// <summary>
@@ -2093,8 +2096,21 @@ public sealed class ToolLoop(
         /// <summary>A turn's message whole, and its end: what a turn the run keeps tells.</summary>
         private async Task AnsweredAsync(ChatTurn turn)
         {
-            await Emit(Assistant(turn)).ConfigureAwait(false);
+            await SaidAsync(turn).ConfigureAwait(false);
             await FinishTurnAsync(turn).ConfigureAwait(false);
+        }
+
+        /// <summary>A turn's message whole, and after it each message posted to the run that its request carried first: the model answered, so each reached it.</summary>
+        private async Task SaidAsync(ChatTurn turn)
+        {
+            await Emit(Assistant(turn)).ConfigureAwait(false);
+
+            foreach (var id in _toldSince)
+            {
+                await Emit(new MessageTaken(id)).ConfigureAwait(false);
+            }
+
+            _toldSince.Clear();
         }
 
         /// <summary>The turn under way ends with <paramref name="turn"/>: what it used, in all.</summary>
@@ -2141,13 +2157,13 @@ public sealed class ToolLoop(
         /// engine sends is (<see cref="SayAsync"/>): taken (<see cref="AgentMessageTaking"/>), so what no answered request
         /// carries is given back as the run ends.
         /// </summary>
-        private List<string> Told()
+        private List<AgentMessage> Told()
         {
-            var told = new List<string>();
+            var told = new List<AgentMessage>();
 
             while (_taking.TryTake(out var message, out _))
             {
-                told.Add(Masked(message.Text));
+                told.Add(message with { Text = Masked(message.Text) });
             }
 
             return told;
@@ -2158,14 +2174,19 @@ public sealed class ToolLoop(
         /// every message posted after is refused, never taken by nobody; else what waits, each masked as <see cref="Told"/>
         /// gives it, for the agent to go on with.
         /// </summary>
-        private List<string> EndedUnlessTold() => [.. _taking.EndUnlessWaiting().Select(waiting => Masked(waiting.Message.Text))];
+        private List<AgentMessage> EndedUnlessTold() => [.. _taking.EndUnlessWaiting().Select(waiting => waiting.Message with { Text = Masked(waiting.Message.Text) })];
 
         /// <summary>Says each message the engine gives the agent, masked already, as the event that records it.</summary>
-        private async Task TellAsync(IReadOnlyList<string> told)
+        private async Task TellAsync(IReadOnlyList<AgentMessage> told)
         {
             foreach (var message in told)
             {
-                await Emit(new MessageSent(message, AgentMessageKind.PlanUpdate)).ConfigureAwait(false);
+                await Emit(new MessageSent(message.Text, message.Kind) { Id = message.Id }).ConfigureAwait(false);
+
+                if (message.Id is { } id)
+                {
+                    _toldSince.Add(id);
+                }
             }
         }
 

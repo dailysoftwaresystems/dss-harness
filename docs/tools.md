@@ -12,14 +12,15 @@ and every member of its input.
   `claude-code` client gets the same tool from the engine's own MCP server, named `dssharness`, and Claude Code calls it
   `mcp__dssharness__<name>`, such as `mcp__dssharness__view_file`. It is the same tool, run by the same code.
 - **Capability.** An agent definition says what the agent may do: `read`, `write`, `run`, `web`. A definition that
-  names none gets all four. `run` gives the leg tools: no tool runs a command. A tool is offered only where its
+  names none gets all four. `run` gives the leg tools, `run_program` and
+  `run_programs`: no tool runs a command line. A tool is offered only where its
   capability is given - three excepted: `read_result`, offered to every step, for it reads the step's own
   conversation's records alone; `graph`, offered wherever the run gives it, its operations chosen by the capabilities
   already; and `search_issues`, offered wherever the run gives the step a look at its issues. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
   or `harness_read`, which read past them.
-- **The run's tools.** `graph`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `search_issues`, `list_slices`,
+- **The run's tools.** `graph`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `run_program`, `run_programs`, `search_issues`, `list_slices`, `note_slice`,
   and `file_issue`, `amend_issue` and `close_issue` are the run's: offered only where the run gives them - a step whose graph is `tools`; a repository that declares legs,
-  and for `run_runner` runners; a reason step that reports issues, and a triage, for `search_issues`; a reason step that stands in a work item, for `list_slices`; a reason step that says `filesIssues`, where the
+  and for `run_runner` runners; a reason step or a side-task, for `run_program` and `run_programs`; a reason step that reports issues, and a triage, for `search_issues`; a reason step that stands in a work item, for `list_slices`; one that writes its work item's code, for `note_slice`; a reason step that says `filesIssues`, where the
   repository keeps issues for later, for the last three and `search_issues` - and never by a
   capability alone. A reason step and a side-task are given the leg tools alike.
 - **Alone in its turn.** Calls that read run side by side. A tool that writes or runs waits for the calls before it,
@@ -330,6 +331,25 @@ and every member of its input.
 - **Refuses:** an address holding a secret of the run; an address that is not public (this machine, its network, a
   cloud's metadata service); a host outside `agentPolicy.webDomains` where that list is set; a `Web(...)` restriction.
 
+### `web_download`
+
+- **Names:** `web_download`; Claude Code: `mcp__dssharness__web_download`. **Capability:** web.
+- **For:** keeping one public file of any type and size: an archive, an image, a specification.
+- **Input:** `url` (required).
+- **Answers:** `path`, which the agent's other tools take as it is; `type`, as the server said it; `size`, in bytes;
+  `sha256`. Never the bytes.
+- **Touches:** the web, as `web_fetch` does, and the main checkout's `.downloads/<run>-<start>/` (`.downloads/side-task-<task>-<start>/` for a
+  side-task), `<start>` being when its record says it began, in UTC: a folder of its own for ever, which git ignores and every agent of the run reads. The file's name is half its content's sha256, a dash
+  and the name the server gave it, else its address's last part, only letters, digits, `.`, `_` and `-` kept.
+- **How:** each address, the first and each redirect, is decided and written to `web.jsonl` before anything leaves the
+  machine. The bytes are kept as they were sent, written as they come and hashed on the way; the file is put in place
+  whole, or nothing of it is left - save where the harness is killed as it writes: the file it had begun,
+  `download.tmp-` and eight digits, is taken away by the run's next download or by its deletion. A file kept has no right to
+  be run where a system keeps one, and `run_program` refuses what lies there. The same bytes again are the same path.
+- **Refuses:** what `web_fetch` refuses of an address; an answer that is no file (any status but 200 and 203); a file
+  the step's `Read(...)` restrictions keep from the agent; every download where git does not ignore `.downloads`, naming
+  `init`; and every one where the run's folder is there and is another's. A disk with no room for the file ends the step (16).
+
 ### `web_search`
 
 - **Names:** `web_search`; Claude Code: `mcp__dssharness__web_search`. **Capability:** web. Offered only where the step
@@ -576,6 +596,64 @@ and every member of its input.
   another worktree, as `measure` refuses it; a tree whose `.harness-config` differs from its HEAD, as `measure` answers
   it.
 
+### `run_program`
+
+- **Names:** `run_program`; Claude Code: `mcp__dssharness__run_program`. **Capability:** run. **Alone in its turn.** The
+  run's: offered to a reason step and a side-task, whatever the repository declares.
+- **For:** running one program with its arguments - a script the agent wrote, one test, a refactor - and never a shell:
+  no pipe, condition, variable or wildcard, each argument handed to the program as given.
+- **Input:** `program` (required; a name found on the PATH, or a path); `args` (a list, each one word); `out` (a file the
+  agent may write, such as `.temp/found.txt`).
+- **Answers:** `exit <code>` and what the program printed, a page at a time; with `out`, the code and the file it was
+  written to. A program that exits other than 0 fails the call.
+- **Touches:** what the program does, inside the isolation, environment and masking the builds of agents' work have, all
+  it started ended with it; the tree is read-only to it where the agent does not write it, or writes named paths of it
+  alone. A program that builds or runs tests takes one of the machine's process slots; a side-task's holds the main
+  tree's lock from its start to its end. **The `web` capability and the `Web(...)` rules do not hold what a program does:**
+  it has the network those builds have.
+- **Refuses:**
+  - a shell, by its name and by the file a link leads to; a script a shell runs that lies where an agent's work can write
+    (`gradlew`), naming `run_runner`; on Windows every `.cmd` and `.bat`, wherever it lies, for `cmd.exe` reads their
+    words by its own grammar - on Linux and macOS an installed script a shell runs (pyenv's `python`, `mvn`) is run, for
+    its words reach it one by one;
+  - a program that only starts another or hands its words to a shell (`env`, `xargs`, `sudo`, `busybox`, `docker`,
+    `watch`, `ssh`, `arch`): the call names that program itself;
+  - a verb or an option that may start a program its words do not tell (`npm run` and every verb of npm, pnpm and yarn but
+    those that keep packages or start a package's program, `go generate`, `sort --compress-program`, `gcc -fplugin`,
+    `find -exec`). One they tell is judged as the one the call names is: `uv run pytest`, `npx eslint` and
+    `cmake -E env python x.py` run, `uv run git` does not. On Windows `npx`, `poetry run`, `pipenv run` and `conda run` are
+    refused, for cmd.exe reads their words;
+  - on Windows, a program on a share, a device, a file's stream or relative to a drive's own directory;
+  - a file under `.downloads`, which holds what was fetched from the web, as the program, and in any word of one that would
+    run, build, load, install or copy it. It is data for a program that only reads (`cat`, `grep`, `jq`, `sort` without
+    `-o`; `sed` and `awk` under isolation), and for a script or a program of the agent's own, named by its path, as its
+    arguments. No program lists or unpacks an archive fetched;
+  - where the machine has no isolation, a program the agent's tree does not hold and this tool does not know to do its own
+    work; a language's program, a compiler, a build, test or package tool, a linter, a formatter, `rg`, `find`, `tar`,
+    `cat` and `jq` are known. A runner of `config.json` starts any other;
+    `npm` and `npx` run there without their packages' hooks, which the answer says, and what `pnpm`, `yarn`, `bun` and
+    `composer` install is refused;
+  - `git` and `dssharness`, naming the tools that do their work;
+  - an argument that is a path, or holds one after its first `=`, a one-letter option, an `@` or a `file:`, leading where the agent
+    may not read - a whole `http` or `https` address is no path; a path inside code or a list is not told;
+  - an `out` that is a directory, a place the agent may not write, or a file git tracks. One git does not track is
+    written over;
+  - any program, where the agent does not write its tree, or writes named paths alone, and the machine has no isolation -
+    under `agentPolicy.isolation` `preferred` too.
+- No list of names is complete: a shell copied under another name, or one a program starts by itself, is not told, and
+  what holds it is the isolation. The program is found once, and that file is started; the directories of the PATH that
+  an agent's work can write are passed over, and the program is given the PATH without them.
+
+### `run_programs`
+
+- **Names:** `run_programs`; Claude Code: `mcp__dssharness__run_programs`. **Capability:** run. **Alone in its turn.** The
+  run's: offered where `run_program` is.
+- **For:** running a list of programs in turn, each as `run_program` runs one.
+- **Input:** `programs` (required; at least one, each with the members `run_program` takes).
+- **Answers:** how each came out - its exit code, or why it was refused - and which were not run, for the first that exits
+  other than 0 or is refused stops the list; then what each that ran printed, under its number, a page at a time.
+- **Touches** and **refuses** what `run_program` does, each program judged as its turn comes.
+
 ### `search_issues`
 
 - **Names:** `search_issues`; Claude Code: `mcp__dssharness__search_issues`. **Capability:** read. The run's: offered to
@@ -617,6 +695,20 @@ and every member of its input.
   gives the rest.
 - **Touches:** nothing: the run's records and a weighing of each item's worktree, as a dry fold weighs it.
 - **Refuses:** a run whose records do not read, or that is gone, as a failed call that says why.
+
+### `note_slice`
+
+- **Names:** `note_slice`; Claude Code: `mcp__dssharness__note_slice`. **Capability:** write. The run's: offered to a
+  reason step that writes its work item's code, never to a reviewer.
+- **For:** telling the agent at work on another work item something that affects what it is doing: a place it uses or owns that was renamed, moved,
+  changed or removed, a fault found in its code, something needed of it. Not for progress, thanks or questions of taste.
+- **Input:** `slice`, the work item as `list_slices` names it; `kind`, one of `renamed`, `moved`, `changed`, `removed`, `fault`,
+  `needs`; `path`, the file, and `name`, the declaration in it, as the other work item knows them; `note`, one or two sentences.
+- **Answers:** the note's id and when it is given; that the same note was sent before, and nothing again; or, where the
+  codebase graph could not tell whether the other work item uses the place, that too, which the note says as well.
+- **Touches:** the run's `notes.jsonl`. The engine gives the note between the other agent's turns, or as its next step that writes begins.
+- **Refuses:** as a failed call, nothing sent: a blank `note` or `name`; its own work item, one that is not there, not begun or over; a file that is in neither
+  worktree; a declaration the file does not hold as the other has it; a place the other neither owns nor changed, and does not use.
 
 ### `file_issue`
 
@@ -680,9 +772,9 @@ continuation record's account.
 ### `run_command`
 
 - **Was:** a program run with its arguments (`program`, `args`, `cwd`, `stdin`, `timeout_seconds`), under `run`.
-- **Refused with:** run_command is retired: no agent runs a command; then each part of its work whose tool the step is
+- **Refused with:** run_command is retired: no agent runs a command line; then each part of its work whose tool the step is
   given - build with build_leg, test with measure, list a leg's tests with list_tests, run a runner config.json declares
-  with run_runner, read history with git_history, read this tool's own state with harness_read - and where the step is given none of them, the tools it is
+  with run_runner, run one program with its arguments with run_program, read history with git_history, read this tool's own state with harness_read - and where the step is given none of them, the tools it is
   given. A tool it is not given is never named, for a call of it would only be refused again.
 
 ## How tools are decided

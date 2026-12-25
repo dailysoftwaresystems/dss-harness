@@ -7,6 +7,7 @@ using DssHarness.Core.Agents.ClaudeApi;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
@@ -345,7 +346,7 @@ public sealed class ClaudeCodeClient(
         public sealed record HandoffAsked(AgentHandoffAsked Asked) : Arrival;
 
         /// <summary>A message of the engine's, the <paramref name="Taken"/>th the launch took from the run's (from zero).</summary>
-        public sealed record Posted(string Text, int Taken) : Arrival;
+        public sealed record Posted(AgentMessage Message, int Taken) : Arrival;
 
         public sealed record Bound(string Why, Handing While) : Arrival;
 
@@ -560,7 +561,7 @@ public sealed class ClaudeCodeClient(
             var system = Path.Combine(directory, ClaudeLaunch.SystemFileName);
 
             // The isolation Claude Code's own process runs inside, where it has one: one profile on every mechanism. Every
-            // file of the agent's is the tool runtime's, never Claude Code's, and no agent runs a command.
+            // file of the agent's is the tool runtime's, never Claude Code's, and no agent runs a command line.
             var whole = run.Isolation;
 
             if (whole is not null)
@@ -594,8 +595,11 @@ public sealed class ClaudeCodeClient(
 
             var working = run.Workspace.WorkingDirectory;
             var comparison = StringComparer.FromComparison(client._platform.PathComparison);
+
+            // A root that is not there - the run's downloads before its first - is none to Claude Code: what comes to be there
+            // is read by the engine's tools, which hold the ground whole.
             var roots = run.Ground!.Roots(client._platform.PathComparison)
-                .Where(root => !comparison.Equals(root, working))
+                .Where(root => !comparison.Equals(root, working) && files.IsDirectoryOrUnlooked(root))
                 .ToList();
 
             using var control = _control = AppendLog.Open(files, Path.Combine(directory, ClaudeLaunch.ControlFileName));
@@ -1013,8 +1017,13 @@ public sealed class ClaudeCodeClient(
                 // the engine's, where it was one, reached the agent.
                 if (_pending.Count > 0)
                 {
-                    _taking.Given(_pending[0]);
+                    var given = _taking.Given(_pending[0]);
                     _pending.RemoveAt(0);
+
+                    if (given?.Id is { } posted)
+                    {
+                        await Emit(new MessageTaken(posted)).ConfigureAwait(false);
+                    }
                 }
 
                 _taken++;
@@ -1216,7 +1225,7 @@ public sealed class ClaudeCodeClient(
             foreach (var call in assistant.Calls.Where(call => call.Tool != ClaudeCodeTools.StructuredOutput))
             {
                 await StartedAsync(call.Id, call.Tool).ConfigureAwait(false);
-                _calls[call.Id] = (call.Tool, Masked(call.Input?.ToJsonString(ClaudeLine.Written) ?? "{}"), call.Input, _calls.TryGetValue(call.Id, out var known) ? known.Started : client._clock.GetTimestamp());
+                _calls[call.Id] = (call.Tool, Masked(call.Input?.ToText(ClaudeLine.Written) ?? "{}"), call.Input, _calls.TryGetValue(call.Id, out var known) ? known.Started : client._clock.GetTimestamp());
             }
 
             var calls = assistant.Calls.Where(call => call.Tool != ClaudeCodeTools.StructuredOutput).ToList();
@@ -1298,7 +1307,7 @@ public sealed class ClaudeCodeClient(
 
             // Allowed as asked: what the call does - a side-task's write holding the main tree's lock among it -
             // is the tool runtime's, as it runs the call.
-            Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "allow", ["updatedInput"] = asked.Input?.DeepClone() ?? new JsonObject() }));
+            Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "allow", ["updatedInput"] = asked.Input?.Copy() ?? new JsonObject() }));
             return null;
         }
 
@@ -1310,7 +1319,7 @@ public sealed class ClaudeCodeClient(
         {
             var tool = asked.Tool ?? string.Empty;
             totals.Denials++;
-            var subject = ClaudeToolDecider.SubjectOf(tool, asked.Input, run.Workspace.WorkingDirectory) ?? asked.Input?.ToJsonString(ClaudeLine.Written) ?? string.Empty;
+            var subject = ClaudeToolDecider.SubjectOf(tool, asked.Input, run.Workspace.WorkingDirectory) ?? asked.Input?.ToText(ClaudeLine.Written) ?? string.Empty;
             Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "deny", ["message"] = Masked(denied.Reason) }));
             await _records.DeniedAsync(tool, subject, denied).ConfigureAwait(false);
         }
@@ -1434,9 +1443,11 @@ public sealed class ClaudeCodeClient(
         /// as an error, and the step failed by it, as it fails on every client. A place the walk could not see past - met by
         /// the graph's sync after the call's write, which stands (<see cref="AgentToolRuntime.ServeAsync"/>) - is raised once
         /// the error is answered, as on every client: the launch ended as the loop ends, the run's record kept, and the place
-        /// named (<see cref="Results.KnownCauses.Refusal"/>), never a failed run.
+        /// named (<see cref="Results.KnownCauses.Refusal"/>), never a failed run. A disk with no room for a file the agent
+        /// downloaded is raised alike, in its own code.
         /// </summary>
         /// <exception cref="UntoldPathException">The place the call's serving met, which is named.</exception>
+        /// <exception cref="HarnessException">The disk had no room for what the call downloaded (<see cref="HarnessExit.FileFailed"/>).</exception>
         private LaunchOutcome OnServeFailed(Arrival.ServeFailed failed)
         {
             if (_serving.Remove(AgentToolServer.Key(failed.Call.Id), out var serving))
@@ -1447,9 +1458,9 @@ public sealed class ClaudeCodeClient(
             var why = $"the engine's tool server failed on '{ClaudeCodeTools.ServedName(failed.Call.Tool)}': {failed.Fault.Message.TrimEnd('.')}";
             Control(Error(failed.RequestId, Masked(why)));
 
-            if (failed.Fault is UntoldPathException untold)
+            if (failed.Fault is UntoldPathException || failed.Fault is HarnessException { ExitCode: HarnessExit.FileFailed })
             {
-                ExceptionDispatchInfo.Throw(untold);
+                ExceptionDispatchInfo.Throw(failed.Fault);
             }
 
             return new LaunchOutcome(Failed(AgentRunStatus.Failed, why), KillNow: true);
@@ -1683,7 +1694,7 @@ public sealed class ClaudeCodeClient(
                 }
 
                 var said = before ?? new ClaudeApiUsage(cacheTtl: null);
-                said.Take(JsonSerializer.SerializeToElement(usage, ClaudeLine.Written));
+                said.Take(JsonDepth.ParseDocument(usage.ToText(ClaudeLine.Written)).RootElement);
                 return said;
             }
         }
@@ -2079,8 +2090,8 @@ public sealed class ClaudeCodeClient(
                 return null;
             }
 
-            // A chat's posted message is the person's next line; any other run's is what a plan update changes for it.
-            await SayAsync(posted.Text, run.Chat ? AgentMessageKind.ChatMessage : AgentMessageKind.PlanUpdate, posted.Taken).ConfigureAwait(false);
+            // A chat's posted message is the person's next line; any other run's is what its poster says it is.
+            await SayAsync(posted.Message.Text, run.Chat ? AgentMessageKind.ChatMessage : posted.Message.Kind, posted.Taken, posted.Message.Id).ConfigureAwait(false);
 
             return null;
         }
@@ -2192,10 +2203,11 @@ public sealed class ClaudeCodeClient(
         /// <param name="text">The message.</param>
         /// <param name="kind">What it is.</param>
         /// <param name="taken">Where it is a message of the engine's the launch took, which it was (<see cref="Arrival.Posted.Taken"/>); null for the launch's own.</param>
-        private async Task SayAsync(string text, AgentMessageKind kind, int? taken = null)
+        /// <param name="posted">What its poster names it by; null for one named by nothing.</param>
+        private async Task SayAsync(string text, AgentMessageKind kind, int? taken = null, string? posted = null)
         {
             var masked = Masked(text);
-            await Emit(new MessageSent(masked, kind)).ConfigureAwait(false);
+            await Emit(new MessageSent(masked, kind) { Id = posted }).ConfigureAwait(false);
             // Each message carries an id of the engine's, by which the interrupt's receipt names the messages it dropped, and
             // by which Claude Code's echo says a message of the engine's reached the agent.
             var id = Guid.NewGuid().ToString("D");
@@ -2226,9 +2238,9 @@ public sealed class ClaudeCodeClient(
             Write(message);
         }
 
-        private void Write(JsonObject message) => _input.Writer.TryWrite(message.ToJsonString(ClaudeLine.Written));
+        private void Write(JsonObject message) => _input.Writer.TryWrite(message.ToText(ClaudeLine.Written));
 
-        private void Record(JsonNode message) => _control?.Append(Masked(message.ToJsonString(ClaudeLine.Written)));
+        private void Record(JsonNode message) => _control?.Append(Masked(message.ToText(ClaudeLine.Written)));
 
         private ValueTask Emit(AgentEvent @event) => events.EmitAsync(@event);
 
@@ -2322,7 +2334,7 @@ public sealed class ClaudeCodeClient(
         }
 
         /// <summary>Hands the loop <paramref name="message"/>, the launch's <paramref name="taken"/>th, under <see cref="_handingOn"/>.</summary>
-        private void HandOn(AgentMessage message, int taken) => _arrivals.Writer.TryWrite(new Arrival.Posted(message.Text, taken));
+        private void HandOn(AgentMessage message, int taken) => _arrivals.Writer.TryWrite(new Arrival.Posted(message, taken));
 
         /// <summary>
         /// Takes no message of the engine's more, and gives back to the run's messages every one the launch took and never

@@ -45,15 +45,19 @@ program, [`.github/scripts/version.cs`](../../../../.github/scripts/version.cs) 
 `test.yml` runs on Linux, Windows and macOS, each on x86_64 and arm64, all on native runners: .NET under full
 emulation is unsupported, so no leg is emulated. The `build` job restores and builds the solution in Release once on each
 runner (warnings are errors and the NuGet audit is on, from
-[`Directory.Build.props`](../../../../Directory.Build.props)) and hands on the suite and the CLI in a tar, which keeps their
-modes; the deal and every shard take them by
+[`Directory.Build.props`](../../../../Directory.Build.props)) and hands on the suite, the CLI and the solution as it is
+restored (what the restore wrote, and its packages) in tars, which keep the programs' modes; the deal and every shard take them by
 [`.github/actions/take-test-build`](../../../../.github/actions/take-test-build/action.yml). A shard builds and
-restores nothing - a test that builds a project of packages restores them itself, and fails where that fails -, installs
+restores nothing - a test that builds a project of other packages restores them itself, and fails where that fails -, installs
 `ninja` if the runner lacks it, and runs the test binary directly, not through `dotnet test`, with
 `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1` so a test that needs a real build fails where a tool is missing instead of
 skipping green. `ubuntu-latest` also installs every test runner whose tests the harness splits (its Test runners step:
 each at one version, held to its publisher's checksum where it is not Ubuntu's own package) and sets
-`DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing.
+`DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing. The same step installs mypy and pytest
+([`.github/test-runners/python.txt`](../../../../.github/test-runners/python.txt)), named in `DSSHARNESS_TESTS_PYTHON`. The
+Packages of npm step gives it pyright (`DSSHARNESS_TESTS_PYRIGHT`), and it and `windows-latest` TypeScript 6 and 7
+(`DSSHARNESS_TYPESCRIPT_6`, `DSSHARNESS_TYPESCRIPT_7`: set where no compiler is, they fail its tests). `windows-latest` alone is
+given a real libclang (its libclang step: LLVM's own release, held to its checksum), named in `DSSHARNESS_TESTS_LIBCLANG`.
 
 Where one runner would take too long over the suite it runs in shards of whole test classes. The `deal` job deals
 every runner's shards once for the run, before any shard starts (its Deal step's `RUNNERS` says how many each runner

@@ -120,7 +120,7 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
             return ClaudeCodePackage.None;
         }
 
-        JsonDocument document;
+        JsonText document;
 
         try
         {
@@ -133,35 +133,32 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
             return new ClaudeCodePackage(true, null, null, NotOne(manifest, $"could not be read ({ex.Message.TrimEnd('.')})", needed));
         }
 
-        using (document)
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
         {
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return new ClaudeCodePackage(true, null, null, NotOne(manifest, $"could not be read (it holds a JSON {document.RootElement.ValueKind.ToString().ToLowerInvariant()}, not an object)", needed));
-            }
-
-            var named = document.RootElement.TryGetProperty("version", out var said) && said.ValueKind == JsonValueKind.String
-                ? said.GetString()
-                : null;
-            var bin = document.RootElement.TryGetProperty("bin", out var bins)
-                && bins.ValueKind == JsonValueKind.Object
-                && bins.TryGetProperty("claude", out var program)
-                && program.ValueKind == JsonValueKind.String
-                    ? program.GetString()
-                    : null;
-
-            if (!SemanticVersion.TryParse(named, out var version))
-            {
-                return new ClaudeCodePackage(true, null, null, NotOne(manifest, named is null ? "names no version" : $"names version '{named}', which is no version this tool reads", needed));
-            }
-
-            if (bin is not { Length: > 0 })
-            {
-                return new ClaudeCodePackage(true, version, null, NotOne(manifest, "names no program under bin.claude", needed));
-            }
-
-            return new ClaudeCodePackage(true, version, Path.Combine(package, bin.Replace('/', Path.DirectorySeparatorChar)), null);
+            return new ClaudeCodePackage(true, null, null, NotOne(manifest, $"could not be read (it holds a JSON {document.RootElement.ValueKind.ToString().ToLowerInvariant()}, not an object)", needed));
         }
+
+        var named = document.RootElement.TryGetProperty("version", out var said) && said.ValueKind == JsonValueKind.String
+            ? said.GetString()
+            : null;
+        var bin = document.RootElement.TryGetProperty("bin", out var bins)
+            && bins.ValueKind == JsonValueKind.Object
+            && bins.TryGetProperty("claude", out var program)
+            && program.ValueKind == JsonValueKind.String
+                ? program.GetString()
+                : null;
+
+        if (!SemanticVersion.TryParse(named, out var version))
+        {
+            return new ClaudeCodePackage(true, null, null, NotOne(manifest, named is null ? "names no version" : $"names version '{named}', which is no version this tool reads", needed));
+        }
+
+        if (bin is not { Length: > 0 })
+        {
+            return new ClaudeCodePackage(true, version, null, NotOne(manifest, "names no program under bin.claude", needed));
+        }
+
+        return new ClaudeCodePackage(true, version, Path.Combine(package, bin.Replace('/', Path.DirectorySeparatorChar)), null);
     }
 
     /// <summary>
@@ -221,7 +218,8 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
     /// <item>a process whose program, or a path on whose command line, lies under the package's directory - a native
     /// program the package holds and node running the package's script alike -, read as text first and, where the text
     /// does not say, with its links followed, as a program started through npm's link on Linux and macOS names the
-    /// link;</item>
+    /// link; the package's directory is read where its own links lead too, whatever the process is called, since the
+    /// table names a program with each link followed and npm may name its packages through one;</item>
     /// <item>a process called <c>claude</c> whose program is node: Claude Code sets its process title, and on Linux and
     /// macOS node writes it over the process's name and its command line, so the script it runs is no longer named
     /// anywhere - and a claude node runs is npm's;</item>
@@ -241,8 +239,8 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
     /// <param name="tell">Told each line of the wait on the links being followed; nothing is told where none is given.</param>
     /// <param name="cancellationToken">Stops the wait on the links being followed.</param>
     /// <remarks>
-    /// Links are followed only for a process that could be a session - one called <c>claude</c> or <c>node</c>, by its
-    /// name or its program's - whose text did not already say, every path once per reading and the package's own first,
+    /// The package's own links are followed once a reading, first; a process's only where it could be a session - one called
+    /// <c>claude</c> or <c>node</c>, by its name or its program's - whose text did not already say, every path once,
     /// off the caller's thread: a path on a network mount that answers slowly is waited for, told every five minutes, and
     /// the person's stop ends the wait - a walk of the disk for every path of every process would let one stale mount in
     /// an unrelated program hold the update, so no other path is walked.
@@ -259,6 +257,7 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
 
         var package = PackageDirectory(root);
         var counted = new Dictionary<SampledProcess, string?>(ReferenceEqualityComparer.Instance);
+        var elsewhere = new List<(SampledProcess Process, IReadOnlyList<string> Paths)>();
         var unsettled = new List<(SampledProcess Process, IReadOnlyList<string> Paths)>();
 
         foreach (var process in processes)
@@ -281,9 +280,13 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
             {
                 unsettled.Add((process, paths));
             }
+            else if (paths.Count > 0)
+            {
+                elsewhere.Add((process, paths));
+            }
         }
 
-        if (unsettled.Count == 0)
+        if (unsettled.Count == 0 && elsewhere.Count == 0)
         {
             return new ClaudeCodeSessions(counted);
         }
@@ -291,6 +294,12 @@ public sealed class ClaudeCodeInstall(IFileSystem fileSystem, IProcessRunner pro
         var followed = await FollowAsync([package, .. unsettled.SelectMany(one => one.Paths).Distinct(StringComparer.Ordinal)], tell, cancellationToken)
             .ConfigureAwait(false);
         var reached = followed.GetValueOrDefault(package);
+
+        // By the text of its own paths alone: none of them is followed.
+        foreach (var (process, _) in elsewhere.Where(one => reached?.To is { } installed && one.Paths.Any(path => Inside(installed, path, comparison))))
+        {
+            counted[process] = null;
+        }
 
         foreach (var (process, paths) in unsettled)
         {

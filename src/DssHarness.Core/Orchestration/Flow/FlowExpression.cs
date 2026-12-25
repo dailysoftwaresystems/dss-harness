@@ -1090,7 +1090,7 @@ public abstract record FlowExpression
                     {
                         if (!frame.Seen.Contains(member))
                         {
-                            var kept = member?.DeepClone();
+                            var kept = member?.Copy();
                             frame.Joined.Add(kept);
                             _ = frame.Seen.Add(kept);
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -11,28 +12,25 @@ public sealed class ProcessTableTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
-    /// What a stop of the program a table is read through could not reach or end - PowerShell on Windows, each of the two
-    /// readings of ps on macOS - is said under the tool, naming the reading, once each (<see cref="UnreachedSaying"/>).
+    /// What a stop of the program a table is read through could not reach or end - each of the two readings of ps on
+    /// macOS, the one system whose table is read through a program - is said under the tool, naming the reading, once each
+    /// (<see cref="UnreachedSaying"/>).
     /// </summary>
     [Theory]
-    [InlineData(PlatformId.Windows, false)]
-    [InlineData(PlatformId.Windows, true)]
-    [InlineData(PlatformId.MacOs, false)]
-    [InlineData(PlatformId.MacOs, true)]
-    public async Task WhatAStopOfTheTablesReaderCouldNotReachOrEnd_IsSaidNamingTheReading(PlatformId system, bool stopped)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatAStopOfTheTablesReaderCouldNotReachOrEnd_IsSaidNamingTheReading(bool stopped)
     {
         var harness = new HarnessFactory();
 
         var (said, _) = await UnreachedSaid.ByAsync(
             harness,
             stopped,
-            (stop, token) => new ProcessTable(HostDoubles.Platform(system), UnreachingRunner.For(stop), new ScriptedKernel(), harness.Output).ReadAsync(token));
+            (stop, token) => new ProcessTable(HostDoubles.Platform(PlatformId.MacOs), UnreachingRunner.For(stop), new ScriptedKernel(), harness.Output).ReadAsync(token));
 
-        string[] names = system == PlatformId.Windows
-            ? ["PowerShell reading the process table"]
-            : stopped
-                ? ["'ps -A -ww -o pid=,comm=' reading the process table"]
-                : ["'ps -A -ww -o pid=,comm=' reading the process table", "'ps -A -ww -o pid=,ppid=,lstart=,args=' reading the process table"];
+        string[] names = stopped
+            ? ["'ps -A -ww -o pid=,comm=' reading the process table"]
+            : ["'ps -A -ww -o pid=,comm=' reading the process table", "'ps -A -ww -o pid=,ppid=,lstart=,args=' reading the process table"];
 
         Assert.Equal([.. names.Select(name => UnreachedSaid.Warned(DssHarness.Core.Hosts.ToolPackage.Command, name))], said);
     }
@@ -195,7 +193,7 @@ public sealed class ProcessTableTests
     [Fact]
     public void ThisMachinesKernel_NamesNoProgram_ForAProcessThatIsNotThere()
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows names a process's program through WMI, pinned by OnWindows_AProcessCarriesItsImagePath_AsWmiReportsIt.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows names a process's program in its one reading of them all, pinned by OnWindows_AnIdAnotherProcessHoldsSinceItWasListed_TellsNothingOfTheOneListed.");
 
         Assert.Null(new ProcessKernel(new HostPlatform()).Program(int.MaxValue));
     }
@@ -208,7 +206,7 @@ public sealed class ProcessTableTests
     [Fact]
     public void OnLinux_ThisMachinesKernel_NamesNoProgram_ForAnotherUsersProcess()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps another user's program from this user; macOS names it, Windows asks WMI.");
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps another user's program from this user; macOS names it, and Windows is read another way.");
         Assert.SkipWhen(
             string.Equals(Uid("/proc/self/status"), "0", StringComparison.Ordinal) || string.Equals(Uid("/proc/self/status"), Uid("/proc/1/status"), StringComparison.Ordinal),
             "Process 1 is this user's here, or this user is root, so its program is one this user may read.");
@@ -217,28 +215,48 @@ public sealed class ProcessTableTests
     }
 
     /// <summary>
-    /// On Windows a process carries the image path WMI reports, asked beside its command line - the image's own path,
-    /// spelled whole whatever the line that started it said - and none where WMI reports none.
+    /// On Windows each process is carried as Windows says it: its name without the extension, its creation time to the last
+    /// digit, its command line on one line, and the program it runs; what Windows would not say is none, never a guess -
+    /// an empty name's process, one no start is given for, one whose command line and program this user may not read. No
+    /// program is started to read it, so the reading names none.
     /// </summary>
     [Fact]
-    public async Task OnWindows_AProcessCarriesItsImagePath_AsWmiReportsIt()
+    public async Task OnWindows_EachProcessIsCarriedAsWindowsSaysIt_AndNoProgramIsStarted()
     {
-        const char separator = (char)31;
-        var wmi = new ScriptedPowerShell
-        {
-            Output = string.Join(
-                '\n',
-                string.Join(separator, "4242", "1", string.Empty, "claude.exe", @"""C:\Users\me\AppData\Roaming\npm\\node_modules\@anthropic-ai\claude-code\bin\claude.exe"" --resume", @"C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"),
-                string.Join(separator, "4", "0", string.Empty, "System", string.Empty, string.Empty)),
-        };
+        const string Claude = @"C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+        var made = new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero).AddTicks(1234567);
+        var runner = new ScriptedPs();
 
-        var reading = await new ProcessTable(HostDoubles.Platform(PlatformId.Windows), wmi).ReadAsync(Token);
+        var reading = await Windows(
+            runner,
+            new WindowsProcess(0, 0, "System Idle Process", new CreationOrder(0, null), null, null),
+            new WindowsProcess(4, 0, "System", new CreationOrder(made.ToFileTime(), 1), null, null),
+            new WindowsProcess(4242, 4, "claude.exe", new CreationOrder(made.ToFileTime(), 9), $"\"{Claude}\" -p \"one\r\n\r\ntwo\nthree\"", Claude)).ReadAsync(Token);
 
         Assert.Null(reading.Degraded);
+        Assert.Null(reading.Reader);
+        Assert.Empty(runner.Ran);
         Assert.Equal(
-            [(4242, @"C:\Users\me\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe"), (4, (string?)null)],
-            reading.Processes.Select(process => (process.Id, process.Executable)));
-        Assert.Contains("$_.ExecutablePath", wmi.Script, StringComparison.Ordinal);
+            [
+                new SampledProcess(0, 0, "System Idle Process", null, null, null),
+                new SampledProcess(4, 0, "System", made, null, null),
+                new SampledProcess(4242, 4, "claude", made, $"\"{Claude}\" -p \"one two three\"", Claude),
+            ],
+            reading.Processes);
+    }
+
+    /// <summary>
+    /// Where Windows does not give its list, the table is said unread, with why, and holds names alone: nothing of what a
+    /// process runs, and no parent, so nothing is taken for a tree nobody read.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_AListThatCannotBeRead_LeavesTheTableUnread_AndSaysWhy()
+    {
+        var reading = await new ProcessTable(HostDoubles.Platform(PlatformId.Windows), new ScriptedPs(), new ScriptedKernel()) { Windows = _ => null }.ReadAsync(Token);
+
+        Assert.Equal("the process table could not be read: Windows did not give its list of processes", reading.Degraded);
+        Assert.NotEmpty(reading.Processes);
+        Assert.All(reading.Processes, process => Assert.Equal((null, null, null, null), (process.ParentId, process.StartedUtc, process.CommandLine, process.Executable)));
     }
 
     /// <summary>
@@ -247,53 +265,151 @@ public sealed class ProcessTableTests
     /// that child: made after as the walk of a tree orders a creator and its child - by their sequence numbers where both
     /// were read, whatever a clock that stepped between their creations says, and by their creation times where either was
     /// not. A child the reading could not date keeps the parent it names, and one whose parent is not listed keeps it too.
-    /// The order is stood in for, read as asked with the creation time WMI listed.
     /// </summary>
     [Fact]
     public async Task OnWindows_AParentMadeAfterTheChildThatNamesIt_IsNoParent_AsTheWalkOrdersThem()
     {
-        const char separator = (char)31;
-        var agent = new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero);
-        var sequences = new Dictionary<int, ulong?> { [100] = 50, [201] = 60, [202] = 40, [203] = null, [204] = null, [206] = 70, [1] = 1 };
-        var asked = new List<(int Id, long Created)>();
+        var agent = new DateTimeOffset(2026, 11, 25, 10, 0, 0, TimeSpan.Zero).ToFileTime();
 
-        static string Line(int id, int parent, DateTimeOffset? created, string name)
-            => string.Join(separator, id.ToString(CultureInfo.InvariantCulture), parent.ToString(CultureInfo.InvariantCulture), created?.ToString("o", CultureInfo.InvariantCulture) ?? string.Empty, name + ".exe", name, string.Empty);
+        static WindowsProcess Listed(int id, int parent, long created, ulong? sequence)
+            => new(id, parent, "one.exe", new CreationOrder(created, sequence), null, null);
 
-        var wmi = new ScriptedPowerShell
-        {
-            Output = string.Join(
-                '\n',
-                Line(100, 1, agent, "agent"),
-                Line(201, 100, agent.AddSeconds(-5), "stepped"),
-                Line(202, 100, agent.AddSeconds(5), "earlier"),
-                Line(203, 100, agent.AddSeconds(5), "after"),
-                Line(204, 100, agent.AddSeconds(-5), "before"),
-                Line(205, 100, null, "undated"),
-                Line(206, 999, agent.AddSeconds(5), "orphan"),
-                Line(1, 0, agent.AddDays(-1), "init")),
-        };
-
-        var table = new ProcessTable(HostDoubles.Platform(PlatformId.Windows), wmi)
-        {
-            MadeAt = (id, created) =>
-            {
-                asked.Add((id, created));
-                return new CreationOrder(created, sequences[id]);
-            },
-        };
-
-        var reading = await table.ReadAsync(Token);
+        var reading = await Windows(
+            new ScriptedPs(),
+            Listed(100, 1, agent, 50),
+            Listed(201, 100, agent - 1, 60),
+            Listed(202, 100, agent + 1, 40),
+            Listed(203, 100, agent + 1, null),
+            Listed(204, 100, agent - 1, null),
+            Listed(205, 100, 0, null),
+            Listed(206, 999, agent + 1, 70),
+            Listed(1, 0, agent - 1000, 1)).ReadAsync(Token);
 
         Assert.Equal(
             [(100, 1), (201, 100), (202, null), (203, 100), (204, null), (205, 100), (206, 999), (1, (int?)0)],
             reading.Processes.Select(process => (process.Id, process.ParentId)));
-        Assert.Contains((100, agent.ToFileTime()), asked);
     }
 
     /// <summary>
-    /// This machine's own table carries the program this test process runs, as the runtime names it - WMI's image path
-    /// on Windows, the link /proc names on Linux, libproc's path on macOS -, each of the three systems by its own source.
+    /// This Windows machine's own reading of a process this one started: its command line whole and as it was started -
+    /// letters of any alphabet, quotes, more than thirty thousand characters -, its creator, its creation time to the last
+    /// digit, and the file it runs.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_ThisMachinesTable_CarriesAChildsWholeCommandLine_ItsCreatorAndItsStart()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows' own list.");
+
+        string[] words = ["300000", "ação 文字 😀", "a \"quoted\" word", new string('x', 30_000)];
+        using var child = System.Diagnostics.Process.Start(TestHost.StartOf(TestHost.ChildRequest("sleep", words)))!;
+
+        try
+        {
+            var reading = await new ProcessTable(new HostPlatform(), new ScriptedPs()).ReadAsync(Token);
+            var listed = Assert.Single(reading.Processes, process => process.Id == child.Id);
+
+            Assert.Null(reading.Degraded);
+            Assert.Equal((Environment.ProcessId, "dotnet"), (listed.ParentId, listed.Name));
+            Assert.Equal(child.StartTime.ToUniversalTime().Ticks, listed.StartedUtc!.Value.UtcTicks);
+            Assert.EndsWith($" 300000 \"ação 文字 😀\" \"a \\\"quoted\\\" word\" {words[3]}", listed.CommandLine, StringComparison.Ordinal);
+            PathAssert.Same(LinkPaths.Resolve(child.MainModule!.FileName), listed.Executable!);
+        }
+        finally
+        {
+            child.Kill();
+        }
+    }
+
+    /// <summary>
+    /// A process that ended since Windows listed it, its id another's by now, is never told by what that other says: a
+    /// handle whose creation time is not the listed one gives no sequence number, no command line and no program - read
+    /// here of this process's own id, listed as created an instant earlier - and one whose id no process holds gives none
+    /// either. Listed as it is, the same process gives all three.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AnIdAnotherProcessHoldsSinceItWasListed_TellsNothingOfTheOneListed()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows' own processes.");
+
+        var self = Assert.Single(DssHarness.Core.Execution.SystemProcessList.Every()!, process => process.Id == Environment.ProcessId);
+        var earlier = self with { Created = self.Created - 1 };
+        var gone = self with { Id = int.MaxValue - 3 };
+
+        Assert.Equal(new WindowsProcess(self.Id, self.ParentId, "one.exe", new CreationOrder(earlier.Created, null), null, null), WindowsProcesses.Of(earlier, "one.exe"));
+        Assert.Equal(new WindowsProcess(gone.Id, gone.ParentId, "one.exe", new CreationOrder(gone.Created, null), null, null), WindowsProcesses.Of(gone, "one.exe"));
+
+        var read = WindowsProcesses.Of(self, "one.exe");
+
+        Assert.Equal(self.Created, read.Made.Created);
+        Assert.NotNull(read.Made.Sequence);
+        Assert.NotNull(read.CommandLine);
+        PathAssert.Same(LinkPaths.Resolve(Environment.ProcessPath!), read.Program!);
+    }
+
+    /// <summary>
+    /// A process that ended since it was listed, and is held by a handle still, gives no command line, and the program it
+    /// was started from as before: the system keeps that name as long as the process is held.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AProcessThatEnded_GivesNoCommandLine_AndTheProgramItWasStartedFrom()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows' own processes.");
+
+        using var child = System.Diagnostics.Process.Start(TestHost.StartOf(TestHost.ChildRequest("sleep", "300000")))!;
+        var listed = Assert.Single(DssHarness.Core.Execution.SystemProcessList.Every()!, process => process.Id == child.Id);
+
+        var before = WindowsProcesses.Of(listed, "dotnet.exe");
+
+        child.Kill();
+        child.WaitForExit();
+
+        Assert.NotNull(before.CommandLine);
+        Assert.NotNull(before.Program);
+        Assert.Equal(before with { CommandLine = null }, WindowsProcesses.Of(listed, "dotnet.exe"));
+    }
+
+    /// <summary>
+    /// The list's names are read at the place each entry keeps its own, entry by entry, and one with none is empty. Read
+    /// through a stand-in for the system's call, so the walk is held on every system.
+    /// </summary>
+    [Fact]
+    public void TheProcessList_NamesEachEntry_FromItsOwnPlace()
+    {
+        const int Next = 0x400;
+
+        static int Read(IntPtr list, int length, out int needed)
+        {
+            needed = 0;
+
+            foreach (var (entry, next, id, name) in new[] { (list, Next, 0, string.Empty), (list + Next, 0, 4242, "ação.exe") })
+            {
+                Marshal.WriteInt32(entry, next);
+                Marshal.WriteInt64(entry, DssHarness.Core.Execution.SystemProcessList.CreateTimeOffset, id * 10L);
+                Marshal.WriteIntPtr(entry, DssHarness.Core.Execution.SystemProcessList.IdOffset, id);
+                Marshal.WriteIntPtr(entry, DssHarness.Core.Execution.SystemProcessList.ParentIdOffset, id / 2);
+                Marshal.WriteInt16(entry, DssHarness.Core.Execution.SystemProcessList.NameOffset, (short)(name.Length * sizeof(char)));
+
+                var text = name.Length == 0 ? IntPtr.Zero : entry + 0x200;
+                Marshal.WriteIntPtr(entry, DssHarness.Core.Execution.SystemProcessList.NameOffset + IntPtr.Size, text);
+
+                // The name ends by its length alone: what stands after it is no part of it.
+                if (name.Length > 0)
+                {
+                    Marshal.Copy((name + "zz").ToCharArray(), 0, text, name.Length + 2);
+                }
+            }
+
+            return 0;
+        }
+
+        Assert.Equal(
+            [(new DssHarness.Core.Execution.ListedProcess(0, 0, 0), string.Empty), (new DssHarness.Core.Execution.ListedProcess(4242, 2121, 42420), "ação.exe")],
+            DssHarness.Core.Execution.SystemProcessList.Named(Read)!);
+    }
+
+    /// <summary>
+    /// This machine's own table carries the program this test process runs, as the runtime names it - Windows' name of its
+    /// image's file, the link /proc names on Linux, libproc's path on macOS -, each of the three systems by its own source.
     /// </summary>
     [Fact]
     public async Task ThisMachinesTable_CarriesTheProgramThisProcessRuns()
@@ -378,24 +494,9 @@ public sealed class ProcessTableTests
         }
     }
 
-    /// <summary>A PowerShell that answers the WMI query a Windows table is read from as a test says, keeping the script it was sent.</summary>
-    private sealed class ScriptedPowerShell : IProcessRunner
-    {
-        public string Output { get; init; } = string.Empty;
-
-        public string Script { get; private set; } = string.Empty;
-
-        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
-
-        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
-
-        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
-        {
-            Script = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(request.Arguments[^1]));
-
-            return Task.FromResult(new ProcessResult(0, Output, string.Empty, TimeSpan.Zero, TimedOut: false));
-        }
-    }
+    /// <summary>A Windows table whose machine says <paramref name="processes"/>, over <paramref name="runner"/>.</summary>
+    private static ProcessTable Windows(IProcessRunner runner, params WindowsProcess[] processes)
+        => new(HostDoubles.Platform(PlatformId.Windows), runner, new ScriptedKernel()) { Windows = _ => processes };
 
     /// <summary>A <c>ps</c> that answers each of the two listings a macOS table is read from as a test says.</summary>
     private sealed class ScriptedPs : IProcessRunner

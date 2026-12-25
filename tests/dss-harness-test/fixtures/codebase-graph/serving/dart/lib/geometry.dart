@@ -1,7 +1,7 @@
-import 'shape.dart';
-
 /// Work over many shapes.
 library geometry;
+
+import 'shape.dart';
 
 /// The total of the shapes' areas.
 double total(List<Shape> shapes) {

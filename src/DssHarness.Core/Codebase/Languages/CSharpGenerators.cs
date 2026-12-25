@@ -906,7 +906,7 @@ public sealed class CSharpGenerators(IFileSystem fileSystem, string? installatio
         try
         {
             using var stream = new MemoryStream(content, writable: false);
-            using var document = JsonDepth.ParseDocument(stream);
+            var document = JsonDepth.ParseDocument(stream);
             var root = document.RootElement;
 
             if (root.ValueKind != JsonValueKind.Object

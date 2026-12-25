@@ -92,6 +92,7 @@ internal sealed class CSharpSurface
     private readonly HashSet<string> _builders = new(StringComparer.Ordinal);
     private readonly SyntaxTree _tree;
     private readonly CSharpMeaning? _meaning;
+    private readonly Func<int, int>? _placed;
     private readonly HashSet<string> _texts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _tried = new(StringComparer.Ordinal);
     private readonly HashSet<string> _triedAlone = new(StringComparer.Ordinal);
@@ -102,9 +103,12 @@ internal sealed class CSharpSurface
     /// <summary>Reads what <paramref name="root"/> shows.</summary>
     /// <param name="root">The file as the compiler's parser read it for one build.</param>
     /// <param name="meaning">What its names mean to that build's compiler, by which each declaration is shown with that: so its rows are those a graph holds. Null where the names it writes are asked for alone.</param>
-    public CSharpSurface(CompilationUnitSyntax root, CSharpMeaning? meaning = null)
+    /// <param name="placed">Where in its file what begins at a place of the root is, of a tree a generator wrote of another file (<see cref="CSharpSourced.KeysOf"/>); null where the tree is the file's own text.</param>
+    public CSharpSurface(CompilationUnitSyntax root, CSharpMeaning? meaning = null, Func<int, int>? placed = null)
     {
         ArgumentNullException.ThrowIfNull(root);
+
+        _placed = placed;
 
         _tree = root.SyntaxTree;
         _meaning = meaning;
@@ -192,7 +196,7 @@ internal sealed class CSharpSurface
     public IReadOnlyList<Declared> Declarations => _declared;
 
     /// <summary>Each declaration as a row of the file's surface.</summary>
-    public IReadOnlyList<ExtractSurfaceRow> Rows => [.. _declared.Select(one => new ExtractSurfaceRow(one.Kind, one.In, one.Name, one.Shown.Digest, one.At) { But = one.But?.Digest })];
+    public IReadOnlyList<ExtractSurfaceRow> Rows => [.. _declared.Select(one => new ExtractSurfaceRow(one.Kind, one.In, one.Name, one.Shown.Digest, _placed?.Invoke(one.At) ?? one.At) { But = one.But?.Digest })];
 
     /// <summary>The names the file's own using directives write, whose namespaces and types every name of it may be met in.</summary>
     public IReadOnlySet<string> UsingNames => _usings;

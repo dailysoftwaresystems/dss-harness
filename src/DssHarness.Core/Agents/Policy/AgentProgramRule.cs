@@ -1,0 +1,666 @@
+using System.Text;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Core.Agents.Policy;
+
+/// <summary>The machine an agent's program is found and judged on.</summary>
+/// <param name="Files">Its file system.</param>
+/// <param name="Windows">Whether it is Windows.</param>
+/// <param name="Path">The PATH the program is started with; null where none is set.</param>
+/// <param name="Directory">Where the program starts, which a relative path is read from.</param>
+/// <param name="IsExecutable">Whether a file is one this machine starts.</param>
+/// <param name="AgentPlaces">Every place an agent's work can write, each as its links lead (<see cref="PathContainment.PlaceOf"/>).</param>
+internal sealed record ProgramGround(IFileSystem Files, bool Windows, string? Path, string Directory, Func<string, bool> IsExecutable, IReadOnlyList<string> AgentPlaces)
+{
+    /// <summary>Whether <paramref name="path"/> leads into a place an agent's work can write.</summary>
+    /// <param name="path">A whole path.</param>
+    /// <exception cref="UntoldPathException">Where it leads cannot be told past a place, which is named.</exception>
+    public bool Agents(string path)
+        => Holds(PathContainment.PlaceOf(Files, path));
+
+    /// <summary>Whether <paramref name="place"/>, where a path leads, lies in a place an agent's work can write.</summary>
+    /// <param name="place">The place.</param>
+    public bool Holds(string place) => AgentPlaces.Any(each => PathContainment.IsInsideOrSame(each, place, PathCase.Compared));
+
+    private readonly string? _downloads;
+
+    /// <summary>Where every file fetched from the web is kept, as its links lead; null where none is.</summary>
+    public string? Downloads
+    {
+        get => _downloads;
+        init
+        {
+            _downloads = value;
+            Places = value is null ? null : new AgentProgramPlaces(Files, Directory, value, Windows);
+        }
+    }
+
+    /// <summary>Tells a word that names a place under <see cref="Downloads"/>; null where there is no such place.</summary>
+    public AgentProgramPlaces? Places { get; private init; }
+
+    /// <summary>The file the call has the program's output written to, whole; null where its answer holds it.</summary>
+    public string? Out { get; init; }
+
+    /// <summary>The agent's own tree, as its links lead, whose programs its work built; null where it has none.</summary>
+    public string? Tree { get; init; }
+
+    /// <summary>Whether <paramref name="file"/>, whole, stands in the agent's own tree.</summary>
+    /// <param name="file">The file, as its links lead.</param>
+    public bool InTree(string file) => Tree is not null && PathContainment.IsInsideOrSame(Tree, file, PathCase.Compared);
+
+    /// <summary>
+    /// Whether <paramref name="path"/> is a script or a program of the agent's own: a file of its tree, that no package
+    /// manager put there and that bears no known program's name.
+    /// </summary>
+    /// <param name="path">The path, as a call's word gives it.</param>
+    /// <exception cref="UntoldPathException">Where it leads cannot be told past a place, which is named.</exception>
+    public bool IsOwn(string path)
+        => Places?.PlaceOf(path) is { } place && InTree(place) && Tree is { } tree && !AgentProgramData.IsInstalled(Files, tree, place) && !AgentProgramRule.IsNamedInATable(place)
+            && Files.KindOf(place) == PathKind.File;
+
+    /// <summary>Whether <paramref name="path"/>, whole, lies on a drive that is another machine's share, told by the drive alone; none does off Windows.</summary>
+    /// <param name="path">The path.</param>
+    public bool OnAShare(string path)
+        => Windows && (PlatformPaths.NamesAShare(path) || (PlatformPaths.NamesADrive(path) && new DriveInfo(path[..1]).DriveType == DriveType.Network));
+}
+
+/// <summary>What a program an agent names comes to: the file it starts, or why it is not run - one or the other.</summary>
+/// <param name="File">The file, whole.</param>
+/// <param name="Refusal">Why it is not run, as a clause.</param>
+/// <param name="Missing">Whether it is refused for there being no such file, rather than for what it is.</param>
+internal readonly record struct ProgramJudged(string? File, string? Refusal, bool Missing = false)
+{
+    /// <summary>Whether the tool knows the program, and each its words have it start: one that does its own work, by its name, or one of the agent's own tree, which its work built. One it does not know is held by the isolation alone.</summary>
+    public bool Known { get; init; }
+
+    /// <summary>Why it is run inside the isolation alone though it is known, as a sentence; null where that is no matter.</summary>
+    public string? Unheld { get; init; }
+
+    /// <summary>Whether it is kept from its packages' hooks by what it is started with (<see cref="AgentProgramStarts.HooksOff"/>), where no isolation holds them.</summary>
+    public bool HooksOff { get; init; }
+}
+
+/// <summary>
+/// The one judgment of the program an agent's <c>run_program</c> or <c>run_programs</c> call names: one program, never a
+/// shell. Read by its name, by the table of programs (<see cref="ProgramTable"/>), and by the file it is: a shell is
+/// refused; so is a batch file, which Windows starts through cmd.exe, whose grammar reads the agent's words; a script a
+/// shell runs that lies where an agent's work can write, for an agent could have written it - one installed elsewhere, a
+/// version manager's <c>python</c> or <c>mvn</c>, is run, its words reaching it as they are; a file that is no program of
+/// this system's own form and has no line to say what runs it; a program
+/// that only starts another its words name (env, xargs, sudo, docker) or hands its words to a shell (watch, ssh), for the
+/// call names that program itself; a verb or an option that may start one its words do not tell (npm run, sort
+/// --compress-program) - one they tell (uv run pytest) is judged as the one the call names is; and git and this tool, which have tools of their own. A link is judged as the file it
+/// leads to. A program that runs code of its own language (python, node) or the project's work (dotnet, pytest) is run.
+/// </summary>
+/// <remarks>
+/// It cannot be complete, and no list could: a shell copied under another name, or one a program starts by itself, is not
+/// told here. What holds those is the isolation the program runs in, never this list.
+/// </remarks>
+internal static class AgentProgramRule
+{
+    /// <summary>The rule a refused program is recorded by.</summary>
+    public const string Rule = "one program, never a shell";
+
+    /// <summary>How much of a file's start is read for its first line, past the 256 bytes Linux reads of one and the 512 macOS does.</summary>
+    private const int HeadLength = 4096;
+
+    /// <summary>The table's rows of shells and command interpreters for command lines, each by its first name.</summary>
+    internal static readonly IReadOnlyList<string> Shells = ["sh", "fish", "nu", "cmd", "pwsh"];
+
+    /// <summary>The table's rows of programs that run code of a language of their own, each by its first name: run, whatever code their words hold.</summary>
+    internal static readonly IReadOnlyList<string> Languages =
+    [
+        "python", "py", "node", "deno", "bun", "perl", "ruby", "php", "R", "lua", "julia", "tclsh", "expect", "awk", "sed", "groovy",
+        "elixir", "erl", "escript", "ghc", "racket", "guile", "sbcl", "gdb", "lldb", "vim", "emacs", "pydoc", "java",
+    ];
+
+    /// <summary>The table's rows of programs that do a project's work - its packages, builds and tests - each by its first name: run, but with a word that names a shell or hands a command.</summary>
+    internal static readonly IReadOnlyList<string> ProjectTools =
+    [
+        "bunx", "dotnet", "uv", "poetry", "conda", "gem", "composer", "cmake", "ctest", "dart", "flutter", "jest", "vitest", "pytest",
+        "mvn", "gradle", "npx", "pnpm", "yarn", "pixi", "go", "cargo", "nix",
+    ];
+
+    /// <summary>The table's rows of programs that search files and start another only where an option of theirs names it, each by its first name.</summary>
+    internal static readonly IReadOnlyList<string> Finders = ["find", "fd"];
+
+    private static readonly HashSet<ProgramRow> FinderRows = Of(Finders);
+    private static readonly HashSet<ProgramRow> ShellRows = Of(Shells);
+    private static readonly HashSet<ProgramRow> LanguageRows = Of(Languages);
+    private static readonly HashSet<ProgramRow> ProjectRows = Of(ProjectTools);
+
+    private static HashSet<ProgramRow> Of(IReadOnlyList<string> names)
+        => new(names.Select(name => ProgramTable.RowOf(name) ?? throw new InvalidOperationException($"the table of programs holds no '{name}'")), ReferenceEqualityComparer.Instance);
+
+    /// <summary>The file <paramref name="program"/> starts with <paramref name="arguments"/>, or why it is not run.</summary>
+    /// <param name="program">The program as the call names it.</param>
+    /// <param name="arguments">Its arguments.</param>
+    /// <param name="ground">The machine it is found on.</param>
+    /// <exception cref="UntoldPathException">Where the file leads cannot be told past a place, which is named.</exception>
+    public static ProgramJudged Judge(string program, IReadOnlyList<string> arguments, ProgramGround ground)
+    {
+        ArgumentNullException.ThrowIfNull(program);
+        ArgumentNullException.ThrowIfNull(arguments);
+        ArgumentNullException.ThrowIfNull(ground);
+
+        // The PATH the program is given holds no place an agent's work can write, so no file put there is ever found by a name.
+        ground = ground with { Path = PathOutside(ground) };
+        IReadOnlyList<string> words = [program, .. arguments];
+        var called = program;
+        var said = string.Empty;
+        string? file = null;
+        var known = true;
+        var judgedBefore = new HashSet<(string Called, string? KeptIn)>();
+
+        string? unheld = null;
+        var hooksOff = false;
+
+        // Each program the words have another start is judged as the one the call names is: uv run pytest, npx eslint.
+        for (ProgramStarted? started = null; ;)
+        {
+            // One that starts another is the same program however often a chain names it: its file is looked at once.
+            var again = judgedBefore.Add((called, started?.KeptIn)) ? null : AgentProgramStarts.In(AgentProgramStarts.Plain(called), words, ground.Windows);
+            var looked = again?.Program is null;
+            var judged = looked ? One(called, words, ground, started) : new ProgramJudged(null, null) { Known = true };
+
+            if (judged.Refusal is { } refused)
+            {
+                return judged with { Refusal = said + refused, Missing = judged.Missing && started is null };
+            }
+
+            file ??= judged.File;
+            known &= judged.Known;
+
+            var next = looked ? Start(called, judged.File, words, ground) : again;
+
+            if (next is not null && ProgramTable.IsNamed(called, "pipenv") && PipfileWithScripts(ground) is { } pipfile)
+            {
+                return new(null, $"{said}'{called}' {Starts(next)}: '{pipfile}' names scripts of its own");
+            }
+
+            var (name, own) = Read(called, judged.File, ground);
+            var fetched = AgentProgramData.Of(name, own, next is null ? words : [.. words.Take(next.At)], next is not null, ground);
+
+            if (fetched.Refusal is { } given)
+            {
+                return new(null, $"{said}'{called}' {given}");
+            }
+
+            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)]);
+            unheld ??= fetched.Unheld ?? (hooks == PackageHooks.Run ? "it may run the hooks of the packages it installs, which are scripts a shell reads, and nothing it is given is known to keep it from them" : null);
+            hooksOff |= hooks == PackageHooks.TurnedOff;
+
+            if (next is null)
+            {
+                return new(file, null) { Known = known, Unheld = unheld, HooksOff = hooksOff };
+            }
+
+            started = next;
+            said = said.Length > 0 ? said : $"'{program}' starts another program by its word '{started.By}': ";
+            called = started.Program!;
+            words = started.Words;
+        }
+    }
+
+    /// <summary>
+    /// The name a program's words are read by - the one it is called with, or its file's where an agent could have given that
+    /// one - and whether it is the agent's own: a program or a script of its tree, that no package manager put there.
+    /// </summary>
+    private static (string Name, bool Own) Read(string called, string? file, ProgramGround ground)
+    {
+        if (file is null || !ground.Agents(file))
+        {
+            return (called, false);
+        }
+
+        var real = ground.Files.ResolveLinks(file);
+
+        return (real, ground.InTree(real) && !AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real) && !IsNamedInATable(real));
+    }
+
+    /// <summary>The Pipfile pipenv reads where the program starts, where it names scripts, which take the place of any program; null where none does.</summary>
+    private static string? PipfileWithScripts(ProgramGround ground)
+    {
+        for (var directory = ground.Directory; directory is not null; directory = Path.GetDirectoryName(directory))
+        {
+            var file = Path.Combine(directory, "Pipfile");
+
+            if (ground.Files.KindOf(file) == PathKind.File)
+            {
+                return ground.Files.ReadAllText(file).Contains("[scripts", StringComparison.Ordinal) ? file : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The program <paramref name="words"/> have the one judged start, read by the name it is called with, then by its file's; null where they start none.</summary>
+    private static ProgramStarted? Start(string called, string? file, IReadOnlyList<string> words, ProgramGround ground)
+        => AgentProgramStarts.In(AgentProgramStarts.Plain(called), words, ground.Windows)
+            ?? (file is not null && ground.Files.ResolveLinks(file) is var real && !IsShim(called, real)
+                ? AgentProgramStarts.In(AgentProgramStarts.Plain(real), words, ground.Windows)
+                : null);
+
+    /// <summary>
+    /// The file <paramref name="program"/> starts with <paramref name="words"/>, or why it is not run, but for a program its
+    /// words tell it starts. Where another starts it (<paramref name="by"/>), it is looked for where that one keeps the project's first,
+    /// and one found nowhere is judged by its name alone, for what starts it may fetch it.
+    /// </summary>
+    private static ProgramJudged One(string program, IReadOnlyList<string> words, ProgramGround ground, ProgramStarted? by)
+    {
+        if (string.IsNullOrWhiteSpace(program) || program.Any(char.IsControl))
+        {
+            return new(null, "program names none: give a name found on the PATH, or a path", Missing: true);
+        }
+
+        if (Runtime.ConfinedPaths.Misspelled(program, ground.Windows) is { } misspelled)
+        {
+            return new(null, $"'{program}' {misspelled}");
+        }
+
+        // What it is by its name is said first, so a shell this machine has not is refused as a shell.
+        if (ByName(program, words, ground.Windows) is { } named)
+        {
+            return new(null, $"'{program}' {named}");
+        }
+
+        // Where a path leads is told before anything there is opened, so no share is ever asked for a file.
+        if (ProcessRunner.IsPath(program) && Elsewhere(Path.GetFullPath(program, ground.Directory), ground) is { } elsewhere)
+        {
+            return new(null, $"'{program}' {elsewhere}");
+        }
+
+        if ((KeptFile(program, by?.KeptIn, ground) ?? FileOf(program, ground)) is not { } file)
+        {
+            // A batch file is never found by a bare name: looked for only to say why the program is not run.
+            var batch = ground.Windows && !ProcessRunner.IsPath(program) ? FileOf(program + ".cmd", ground) ?? FileOf(program + ".bat", ground) : null;
+
+            return batch is not null ? new(null, $"'{program}' {Batch(batch)}")
+                : ProcessRunner.IsPath(program) ? new(null, $"there is no program at '{program}'", Missing: true)
+                : by is not null ? new(null, null) { Known = IsKnown(program) }
+                : new(null, $"there is no program '{program}' on the PATH, whose directories an agent's work can write are passed over: name one there by its path", Missing: true);
+        }
+
+        if (ByFile(file, words, ground, out var runner) is { } refused)
+        {
+            return new(null, $"'{program}' {refused}");
+        }
+
+        // A name says what a file is only where no agent could have given it; a script is no more known than what runs it.
+        var real = ground.Files.ResolveLinks(file);
+        var known = runner is null
+            ? IsKnownFile(file, ground) || (!ground.Agents(file) && IsKnown(program))
+            : IsKnownFile(runner, ground) && (IsKnown(real) || (ground.InTree(real) && !AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real)));
+
+        return new(file, null) { Known = known };
+    }
+
+    /// <summary>Whether the file at <paramref name="path"/> is a program that does its own work, by its name, or one the agent's work built in its tree, in this system's own form.</summary>
+    private static bool IsKnownFile(string path, ProgramGround ground)
+    {
+        var real = ground.Files.ResolveLinks(path);
+
+        return IsKnown(real) || (!ground.Agents(path) && IsKnown(path))
+            || (ground.InTree(real) && !AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real)
+                && (!ground.Windows || Path.GetExtension(real).ToUpperInvariant() is ".EXE" or ".COM"));
+    }
+
+    /// <summary>
+    /// The program <paramref name="name"/>, no path, that stands in <paramref name="keptIn"/> of the nearest directory above
+    /// where the program starts, up to the agent's tree; null where none does.
+    /// </summary>
+    private static string? KeptFile(string name, string? keptIn, ProgramGround ground)
+    {
+        if (keptIn is null || ground.Tree is not { } tree || ProcessRunner.IsPath(name))
+        {
+            return null;
+        }
+
+        for (var directory = PathContainment.PlaceOf(ground.Files, ground.Directory); PathContainment.IsInsideOrSame(tree, directory, PathCase.Compared); directory = Path.GetDirectoryName(directory)!)
+        {
+            foreach (var place in new[] { keptIn, Path.Combine(keptIn, ground.Windows ? "Scripts" : "bin") })
+            {
+                if (FileOf(Path.Combine(directory, place, name), ground) is { } found)
+                {
+                    return found;
+                }
+            }
+
+            if (Path.GetDirectoryName(directory) is null)
+            {
+                break;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Why the file <paramref name="file"/>, whose own name was judged already, is not run: by the name of the file its links
+    /// - or a Windows short name - lead to, then, off Windows, by what its first line has run it - and that file by its own,
+    /// each file looked at once. <paramref name="runner"/> is the program that runs it in the end, where it is a script an
+    /// agent's work can write; null where it is not.
+    /// </summary>
+    private static string? ByFile(string file, IReadOnlyList<string> words, ProgramGround ground, out string? runner)
+    {
+        runner = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var said = string.Empty;
+
+        for (var at = file; ;)
+        {
+            if (Elsewhere(at, ground) is { } elsewhere)
+            {
+                return said + elsewhere;
+            }
+
+            var led = ground.Files.ResolveLinks(at);
+            var real = ground.Windows && ProgramTable.ShortNamed(led) ? ground.Files.FinalPathAt(led) : led;
+
+            if (ground.Places?.Leads(real) == true)
+            {
+                return $"{said}is '{real}', which was fetched from the web and is data, never run";
+            }
+
+            if (new[] { at, real }.FirstOrDefault(each => BatchFiles.Is(WindowsNames.Trimmed(Path.GetFileName(each)))) is { } batch)
+            {
+                return said + Batch(batch);
+            }
+
+            if (ByTarget(at, real, words, ground.Windows) is { } refused)
+            {
+                return $"{said}is '{real}', which {refused}";
+            }
+
+            if (ground.Windows)
+            {
+                return null;
+            }
+
+            if (!seen.Add(real))
+            {
+                return $"{said}is a script whose first line leads back to itself";
+            }
+
+            // One that does not read refuses the call, said by its one asker with why.
+            var interpreter = Interpreter(ground.Files, real, out var native);
+
+            if (native)
+            {
+                return null;
+            }
+
+            if (interpreter is null)
+            {
+                return $"{said}is '{real}', which is no program of this system's own form and has no #! line to say what runs it, so a shell would";
+            }
+
+            // An installed script's words reach it one by one, and no agent wrote it: what it then does is its own.
+            if (!ground.Agents(real))
+            {
+                return null;
+            }
+
+            said = $"is the script '{real}', whose first line has '{interpreter}' run it, and that ";
+
+            if (Started(interpreter) is not { Count: > 0 } line)
+            {
+                return $"is the script '{real}', whose first line has '{interpreter}' run it, and what that starts cannot be told: name the program that runs it, with the script among its arguments";
+            }
+
+            if (ground.Places is { } places && line.Skip(1).FirstOrDefault(places.Named) is { } fetched)
+            {
+                return $"{said}is given '{fetched}', which was fetched from the web and is data, never run";
+            }
+
+            // It is judged with every word it is given, the script and the call's own among them, as a program the call names is.
+            words = [.. line, real, .. words.Skip(1)];
+
+            if (IsShell(line[0]))
+            {
+                return $"{said}is a shell, and it lies where an agent's work can write: run a runner config.json declares with {AgentLegCalls.RunRunnerToolName}, or name the program the script starts";
+            }
+
+            if ((ByName(line[0], words, ground.Windows) ?? (AgentProgramStarts.In(AgentProgramStarts.Plain(line[0]), words, ground.Windows) is { } starting ? Starts(starting) : null)) is { } runs)
+            {
+                return said + runs;
+            }
+
+            if (FileOf(line[0], ground) is not { } found)
+            {
+                return $"is the script '{real}', whose first line has '{interpreter}' run it, which is not there";
+            }
+
+            at = found;
+            runner = found;
+        }
+    }
+
+    /// <summary>
+    /// The program a <c>#!</c> line starts, with its words: the line's own, or, where it names env, what env starts - its
+    /// <c>-S</c> parted as env parts it, joined to the option or not. None where that cannot be told: another option of
+    /// env's, a variable it sets, which may be the PATH, or a quote, a <c>\</c> or a <c>$</c> env would read.
+    /// </summary>
+    private static IReadOnlyList<string> Started(string line)
+    {
+        var words = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+
+        if (words.Length == 0 || !ProgramTable.IsNamed(AgentProgramStarts.Plain(words[0]), "env"))
+        {
+            return words;
+        }
+
+        const string Long = "--split-string";
+        IReadOnlyList<string> rest = words is [_, var first, ..]
+            ? first is "-S" or Long ? words[2..]
+                : first.StartsWith("-S", StringComparison.Ordinal) ? [first[2..], .. words[2..]]
+                : first.StartsWith(Long + "=", StringComparison.Ordinal) ? [first[(Long.Length + 1)..], .. words[2..]]
+                : words[1..]
+            : [];
+
+        return rest is [var program, ..] && !program.StartsWith('-') && !program.Contains('=', StringComparison.Ordinal) && !rest.Any(word => word.AsSpan().ContainsAny("'\"\\$#"))
+            ? rest
+            : [];
+    }
+
+    /// <summary>
+    /// Why the file at <paramref name="path"/> is started from nowhere on this machine's own drives: by where its links
+    /// lead, told by their text, before the file is opened. Null where it is, and off Windows.
+    /// </summary>
+    private static string? Elsewhere(string path, ProgramGround ground)
+    {
+        if (!ground.Windows)
+        {
+            return null;
+        }
+
+        if (ground.OnAShare(path))
+        {
+            return $"lies on a share, '{path}', and an agent's program is started from this machine's own drives alone";
+        }
+
+        var real = ground.Files.ResolveLinks(path);
+
+        return ground.OnAShare(real) ? $"leads to a share, '{real}', and an agent's program is started from this machine's own drives alone"
+            : Runtime.ConfinedPaths.Misspelled(real, windows: true) is { } misspelled ? $"leads to '{real}', which {misspelled}"
+            : null;
+    }
+
+    /// <summary>Whether a table of programs holds <paramref name="name"/>, whatever it does.</summary>
+    /// <param name="name">The program, by its name or a path.</param>
+    internal static bool IsNamedInATable(string name) => ProgramTable.RowOf(name) is not null || AgentProgramStarts.IsEveryday(AgentProgramStarts.Plain(name));
+
+    /// <summary>Whether <paramref name="name"/> is a program that does its own work: a row of the table's, or an everyday one.</summary>
+    private static bool IsKnown(string name)
+        => AgentProgramStarts.IsEveryday(AgentProgramStarts.Plain(name))
+            || (ProgramTable.RowOf(name) is { } row && (row.Role == ProgramRole.OptionCode || LanguageRows.Contains(row) || ProjectRows.Contains(row) || FinderRows.Contains(row)));
+
+    /// <summary>What a refusal of a shell says, after what is one.</summary>
+    private const string Shell = "is a shell, and no agent's call runs one: name the program it would run, with its arguments";
+
+    /// <summary>What a refusal of a batch file says, after the program's name.</summary>
+    private static string Batch(string file)
+        => $"is the batch file '{file}', which Windows starts through cmd.exe, a shell: name the program it starts, or run a runner config.json declares with {AgentLegCalls.RunRunnerToolName}";
+
+    /// <summary>What a refusal of a program whose words start one they do not tell says, after its name.</summary>
+    private static string Starts(ProgramStarted starting)
+        => $"starts, or may start, another program by its word '{starting.By}', and which cannot be told from the call: name that program itself, or run a runner config.json declares with {AgentLegCalls.RunRunnerToolName}";
+
+    /// <summary>What a refusal of a program that starts another says, after its name.</summary>
+    private const string Launcher = "starts another program or hands its words to a shell, and a call runs one program: name that program itself";
+
+    /// <summary>
+    /// The PATH a program is found on and given: <paramref name="ground"/>'s, without each directory that lies where an
+    /// agent's work can write - the directory the program starts in among them, which an entry that is no whole path is read
+    /// from - and each whose place cannot be told, which this account may not look into, so nothing an agent put there comes
+    /// before the system's; each entry looked at once.
+    /// </summary>
+    /// <param name="ground">The machine.</param>
+    public static string? PathOutside(ProgramGround ground)
+    {
+        ArgumentNullException.ThrowIfNull(ground);
+
+        return ground.Path is null
+            ? null
+            : string.Join(Path.PathSeparator, ProcessRunner.WholeDirectories(ground.Path, () => ground.Directory)
+                .Where(entry => entry.Whole is { } whole && !ground.OnAShare(whole) && Told(whole))
+                .Select(entry => entry.Entry));
+
+        bool Told(string directory)
+        {
+            try
+            {
+                return PathContainment.PlaceOrSpelling(ground.Files, directory) is { Why: null } place && !ground.Holds(place.Text);
+            }
+            catch (Exception unread) when (KnownCauses.FileFailure(unread))
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="word"/> names a shell.</summary>
+    private static bool IsShell(string word) => ProgramTable.RowOf(word) is { } row && ShellRows.Contains(row);
+
+    /// <summary>Why the program <paramref name="name"/> names is not run with <paramref name="words"/>, by its name; null where its name does not say.</summary>
+    private static string? ByName(string name, IReadOnlyList<string> words, bool windows)
+    {
+        if (Itself(name) is { } itself)
+        {
+            return itself;
+        }
+
+        name = AgentProgramStarts.Plain(name);
+
+        // A program its words tell is judged itself, as one the call names is.
+        if (AgentProgramStarts.In(name, words, windows) is { } starting)
+        {
+            return starting.Program is null ? Starts(starting) : null;
+        }
+
+        if (ProgramTable.RowOf(name) is not { } row || LanguageRows.Contains(row) || ReferenceEquals(row, ProgramTable.BatchFile))
+        {
+            // A batch file is said with its file's place, once it is found.
+            return null;
+        }
+
+        if (row.Role == ProgramRole.OptionCode || ProjectRows.Contains(row))
+        {
+            return ProgramTable.HandsCode(row, words) is { } handing ? $"is handed a command to run by its word '{handing}', and a call runs one program: name that program itself"
+                : ProjectRows.Contains(row) && words.Skip(1).FirstOrDefault(word => !ProcessRunner.IsPath(word) && IsShell(word)) is { } shell
+                    ? $"is given '{shell}', which {Shell}"
+                : null;
+        }
+
+        return FinderRows.Contains(row) ? OfFinder(row, words) : Launcher;
+    }
+
+    /// <summary>The programs that do what the name they are started by says - a version manager's shim, a box of applets: started by another name, that name alone is read.</summary>
+    internal static readonly IReadOnlyList<string> Shims = ["busybox", "toybox", "corepack", "rustup", "volta", "mise"];
+
+    /// <summary>
+    /// Why the file <paramref name="real"/>, which <paramref name="called"/> leads to, is not run with <paramref name="words"/>:
+    /// by its own name, read as the name the call gives is - but one of the <see cref="Shims"/> started by another name.
+    /// </summary>
+    private static string? ByTarget(string called, string real, IReadOnlyList<string> words, bool windows)
+        => Itself(real) ?? (IsShim(called, real) ? null : ByName(real, words, windows));
+
+    /// <summary>Whether <paramref name="real"/> is one of the <see cref="Shims"/>, started by another name, <paramref name="called"/>.</summary>
+    private static bool IsShim(string called, string real) => Shims.Any(shim => ProgramTable.IsNamed(real, shim) && !ProgramTable.IsNamed(called, shim));
+
+    /// <summary>Why a program that searches files is not run with <paramref name="words"/>: an option of theirs has it start another; null where none does.</summary>
+    private static string? OfFinder(ProgramRow row, IReadOnlyList<string> words)
+    {
+        _ = ProgramTable.DirectoryOf(row, words, out var begins);
+
+        return begins is { Read: true, Begin: null } ? null : Launcher;
+    }
+
+    /// <summary>Why <paramref name="name"/> is never run whatever its words: a shell, git or this tool.</summary>
+    private static string? Itself(string name)
+    {
+        if (IsShell(name))
+        {
+            return Shell;
+        }
+
+        if (ToolRunners.NamesThisTool(name))
+        {
+            return $"is this tool, whose verbs {Runtime.AgentTools.HarnessRead} runs and whose legs {AgentLegCalls.Named} run";
+        }
+
+        return ProgramTable.IsNamed(name, "git") || ProgramTable.Name(name).StartsWith("git-", StringComparison.OrdinalIgnoreCase)
+            ? $"is git, whose history {Runtime.AgentTools.GitHistory} reads, and the harness commits your work itself"
+            : null;
+    }
+
+    /// <summary>The file a process started where the program starts finds for <paramref name="program"/>; null where there is none.</summary>
+    private static string? FileOf(string program, ProgramGround ground)
+    {
+        try
+        {
+            if (!ProcessRunner.IsPath(program))
+            {
+                return ProcessRunner.ProgramOnPath([program], ground.Path, ground.Windows, ground.IsExecutable, () => ground.Directory);
+            }
+
+            var file = ProcessRunner.ProgramAtPath(Path.Combine(ground.Directory, program), ground.Windows);
+
+            return ground.IsExecutable(file) ? file : null;
+        }
+        catch (Exception unnamed) when (unnamed is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// What the first line of <paramref name="file"/> has run it, past its <c>#!</c>; null where it has none.
+    /// <paramref name="native"/> says it is a program of this system's own form - ELF, or macOS' Mach-O - which nothing else runs.
+    /// </summary>
+    private static string? Interpreter(IFileSystem files, string file, out bool native)
+    {
+        using var stream = files.OpenRead(file);
+        var head = new byte[HeadLength];
+        var read = stream.ReadAtLeast(head, HeadLength, throwOnEndOfStream: false);
+        var start = head.AsSpan(0, read);
+
+        native = start is [0x7F, (byte)'E', (byte)'L', (byte)'F', ..]
+            or [0xFE, 0xED, 0xFA, 0xCE or 0xCF, ..]
+            or [0xCE or 0xCF, 0xFA, 0xED, 0xFE, ..]
+            or [0xCA, 0xFE, 0xBA, 0xBE or 0xBF, ..];
+
+        if (start is not [(byte)'#', (byte)'!', ..])
+        {
+            return null;
+        }
+
+        var line = start[2..];
+        var end = line.IndexOf((byte)'\n');
+
+        return Encoding.UTF8.GetString(end < 0 ? line : line[..end]).Trim();
+    }
+}

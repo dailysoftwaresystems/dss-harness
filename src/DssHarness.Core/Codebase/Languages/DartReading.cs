@@ -1,6 +1,7 @@
-using System.Runtime.CompilerServices;
+using System.Text;
 using DssHarness.Core.Codebase.Languages.Scanning;
 using DssHarness.Core.Codebase.Lexing;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -8,7 +9,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// One Dart file's reading over the structural scanner: its directives - <c>library</c>, <c>import</c>, <c>export</c>,
 /// <c>part</c> and <c>part of</c> - as imports; what stands at its top and in its types - each class, mixin, extension,
 /// extension type, enum, typedef, function, getter, setter, operator, field, constructor and enum value with its lines,
-/// signature and summary; and each call a body makes by its name and arity, with what its receiver is where the file says.
+/// signature and summary; and each name its code writes with where it stands, which <see cref="DartResolver"/> binds.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,11 +24,11 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>operator</c> and its symbol - since Dart has no overloads.
 /// </para>
 /// <para>
-/// What it cannot bind is marked dynamic: a call through a function value - a parameter, a local or a field of a function
-/// type, a value's <c>call</c>, <c>Function.apply</c> - and a call on a value declared <c>dynamic</c>; and so is what finds
-/// declarations while it runs (<c>dart:mirrors</c>, <c>Isolate.spawnUri</c>), and what is not read: an augmentation, a
-/// declaration written in no way this reads, and what follows a bracket or a string that never closes. The paths the code
-/// makes are read beside its strings (<see cref="ScanPaths"/>), by Dart's rules (<see cref="DartPaths"/>).
+/// It says of no name what it names: a name is a reference at its place - a call where arguments follow it, a use elsewhere, an
+/// operator by <c>operator</c> and its symbol, one a value's dot leads to qualified as such - and the analyzer alone says what
+/// stands behind it. What is not read is marked: an augmentation, a declaration written in no way this reads, and what
+/// follows a bracket or a string that never closes. The paths the code makes are read beside its strings
+/// (<see cref="ScanPaths"/>), by Dart's rules (<see cref="DartPaths"/>).
 /// </para>
 /// <para>
 /// In a test file - under <c>test/</c>, ending <c>_test.dart</c>, or one that imports a test framework - each <c>test</c>,
@@ -36,8 +37,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// whose code is its test's, makes none, and one given a closure first has no description. A test <c>main</c> declares is
 /// listed by its title and those of the groups around it. One another function declares, or a function inside
 /// <c>main</c>, is run where that function is called, which may be in other groups: it is listed by no name, and refers to
-/// what declares it, whose code runs before it does. A statement of <c>main</c>'s own code or a group's that calls a
-/// function with a text and a closure, as a test is given them, is a test a helper makes, by a name of the helper's.
+/// what declares it, whose code runs before it does.
 /// </para>
 /// <para>
 /// What runs around tests - <c>setUp</c>, <c>tearDownAll</c> and the rest - has no node of its own. In a group it is the
@@ -53,9 +53,9 @@ namespace DssHarness.Core.Codebase.Languages;
 internal sealed class DartReading
 {
     /// <summary>
-    /// The kinds of the marks the reading makes, each the sign of a limit of Dart's help (<see cref="CodeGraphLimit.Signs"/>): a call
-    /// through a function value, a call on a value declared dynamic, what finds declarations while it runs, what is
-    /// passed over unread, and what follows a bracket or a string that never closes.
+    /// The kinds of the marks a Dart file is given, each the sign of a limit of Dart's help (<see cref="CodeGraphLimit.Signs"/>): by its
+    /// binding, a call through a function value, a member of a value of the type dynamic and what finds declarations while it runs; by
+    /// the reading, what is passed over unread, and what follows a bracket or a string that never closes.
     /// </summary>
     internal const string
         FunctionValue = "function-value",
@@ -68,7 +68,7 @@ internal sealed class DartReading
     /// The file Flutter runs around each test file below its folder, the nearest where there are several, and the
     /// function of it that Flutter hands each one's <c>main</c>.
     /// </summary>
-    private const string
+    internal const string
         Configuration = "flutter_test_config.dart",
         Executable = "testExecutable";
 
@@ -91,33 +91,8 @@ internal sealed class DartReading
     /// <summary>The names no call is made by: the reserved words, and those a parenthesis follows that call nothing.</summary>
     private static readonly HashSet<string> NoCalls = new(Reserved, StringComparer.Ordinal) { "await", "yield", "Function", "as", "when", "late", "required", "covariant" };
 
-    /// <summary>The words before a name that say how it is declared or what an expression does, and no type of it.</summary>
-    private static readonly HashSet<string> NoTypes = new(NoCalls, StringComparer.Ordinal)
-    {
-        "on", "show", "hide", "async", "sync", "static", "external", "abstract", "factory", "get", "set", "operator", "typedef",
-        "deferred", "export", "import", "library", "part", "of", "extension", "mixin", "base", "interface", "sealed", "augment",
-    };
-
     /// <summary>The name the language writes its root type by, the one every value is of.</summary>
     internal const string ObjectType = "Object";
-
-    /// <summary>The types <c>dart:core</c> declares, which every library sees and the repository does not: no type a reference names.</summary>
-    private static readonly HashSet<string> Builtins = new(StringComparer.Ordinal)
-    {
-        "int", "double", "num", "bool", "String", "dynamic", "void", "Object", "Never", "Null", "Function", "Record", "List", "Map",
-        "Set", "Iterable", "Iterator", "Future", "FutureOr", "Stream", "Type", "Symbol", "DateTime", "Duration", "Uri", "BigInt",
-        "Comparable", "Pattern", "RegExp", "Match", "RegExpMatch", "StringBuffer", "StringSink", "Error", "Exception", "StackTrace",
-        "Enum", "Sink", "MapEntry", "Runes", "Invocation", "Expando", "WeakReference", "Finalizer", "Comparator", "Stopwatch",
-    };
-
-    /// <summary>
-    /// The function types Flutter's foundation names, which a field or a parameter is most often declared with: a call of
-    /// one is a call through a function value, as one of a type <c>Function</c> names is.
-    /// </summary>
-    private static readonly HashSet<string> CallbackTypes = new(StringComparer.Ordinal)
-    {
-        "VoidCallback", "ValueChanged", "ValueSetter", "ValueGetter", "AsyncCallback", "AsyncValueSetter", "AsyncValueGetter",
-    };
 
     /// <summary>The words that may begin a class's or a mixin's declaration, before <c>class</c> or <c>mixin</c>.</summary>
     private static readonly HashSet<string> TypeModifiers = new(StringComparer.Ordinal) { "abstract", "base", "interface", "final", "sealed" };
@@ -133,15 +108,6 @@ internal sealed class DartReading
 
     /// <summary>The words that may begin a parameter's declaration, before its type or its name.</summary>
     private static readonly HashSet<string> ParameterModifiers = new(StringComparer.Ordinal) { "required", "covariant", "final", "var", "const", "late" };
-
-    /// <summary>What a statement may begin after: another's end, what opens a block or ends one, a loop's head or an arrow.</summary>
-    private static readonly HashSet<string> Beginnings = new(StringComparer.Ordinal) { ";", "{", "}", ")", "=>", "else", "do" };
-
-    /// <summary>The functions of <c>dart:mirrors</c> everything it finds is found from.</summary>
-    private static readonly HashSet<string> Mirrors = new(StringComparer.Ordinal) { "currentMirrorSystem", "reflect", "reflectClass", "reflectType" };
-
-    /// <summary>The members Dart itself, or its libraries, call on whatever value they are given, with no name of them written, besides its operators.</summary>
-    private static readonly HashSet<string> CalledByDart = new(StringComparer.Ordinal) { "call", "hashCode", "noSuchMethod", "toJson", "toString" };
 
     /// <summary>The endings of the files Dart's generators write: <c>build_runner</c>'s, <c>freezed</c>'s, <c>mockito</c>'s, <c>protoc</c>'s.</summary>
     private static readonly string[] GeneratedEndings = [".g.dart", ".freezed.dart", ".mocks.dart", ".pb.dart", ".pbenum.dart", ".pbjson.dart", ".pbgrpc.dart", ".pbserver.dart"];
@@ -177,7 +143,6 @@ internal sealed class DartReading
     private readonly DartImportedLibrary
         _pathLibrary = new(["package:path/"], ["p", "path"]),
         _globLibrary = new(["package:glob/"], []),
-        _mirrorsLibrary = new(["dart:mirrors"], ["mirrors"]),
         _testLibrary = new(["package:test/", "package:test_api/", "package:flutter_test/"], []),
         _blocLibrary = new(["package:bloc_test/"], []),
         _goldenLibrary = new(["package:golden_toolkit/"], []);
@@ -194,6 +159,10 @@ internal sealed class DartReading
     /// <summary>Whether the file's name is one a runner looks for tests by.</summary>
     private readonly bool _suite;
 
+    /// <summary>Whether a runner looks for tests in the file at <paramref name="path"/>, by its name.</summary>
+    /// <param name="path">A Dart file.</param>
+    internal static bool IsSuite(string path) => path.EndsWith("_test.dart", StringComparison.Ordinal);
+
     /// <summary>Where each group of tests stands, and its own part of that, by its key: what the tests in it stand in.</summary>
     private readonly Dictionary<QualifiedName, TestPlace> _groups = [];
 
@@ -209,38 +178,17 @@ internal sealed class DartReading
     /// <summary>The walks of the file's declarations and its types' members.</summary>
     private readonly ScanStack _walks = new();
 
-    /// <summary>
-    /// The use of each member read after a receiver's dot, by its text and its token, with the local declared
-    /// <c>dynamic</c> its chain begins at, where one does: what the chain of the member after it is linked to.
-    /// </summary>
-    private readonly Dictionary<(ScannedText Scan, int At), (int Reference, string? Dynamic)> _chained = [];
-
     /// <summary>The prefixes the file imports by (<c>as p</c>).</summary>
     private readonly HashSet<string> _prefixes = new(StringComparer.Ordinal);
-
-    /// <summary>The bracket each comma passed stands in, by the comma's index, for each text read: <see cref="Enclosing"/>'s.</summary>
-    private readonly ConditionalWeakTable<ScannedText, Dictionary<int, int>> _enclosing = new();
-
-    /// <summary>The names of the type parameters in force: no type the repository declares.</summary>
-    private readonly HashSet<string> _typeParameters = new(StringComparer.Ordinal);
-
-    /// <summary>The function types the file's typedefs name.</summary>
-    private readonly HashSet<string> _functionTypes = new(StringComparer.Ordinal);
-
-    /// <summary>The variables at the file's top of a function type: a call of one is through its value.</summary>
-    private readonly HashSet<string> _functionValues = new(StringComparer.Ordinal);
-
-    /// <summary>The fields of a function type each type the file declares holds, by the type's name.</summary>
-    private readonly Dictionary<string, HashSet<string>> _functionFields = new(StringComparer.Ordinal);
-
-    /// <summary>The bodies of the members a type declares, read once its every member is: a body sees the members after it.</summary>
-    private List<Action>? _bodies;
 
     /// <summary>The type the extension being read extends, as its members are declared to; <see langword="null"/> outside one.</summary>
     private string? _extending;
 
     /// <summary>Whether the extension being read is private, so its members are its library's alone.</summary>
     private bool _privateExtension;
+
+    /// <summary>The bodies of the file's functions, by where each begins and ends: what no other file's binding reads (<see cref="Surface"/>).</summary>
+    private readonly List<(int Start, int Last)> _hidden = [];
 
     /// <summary>The scope the file's declarations are put in: its library's, by the library's path or, for a part that names it so, its name.</summary>
     private QualifiedName _library;
@@ -263,7 +211,7 @@ internal sealed class DartReading
         _path = path;
         _library = QualifiedName.Of(path);
         _paths = new ScanPaths(_extract, path, DartPaths.Of(_pathLibrary, _globLibrary));
-        _suite = path.EndsWith("_test.dart", StringComparison.Ordinal);
+        _suite = IsSuite(path);
         _testFile = _suite || path.StartsWith("test/", StringComparison.Ordinal) || path.Contains("/test/", StringComparison.Ordinal);
         _testCalls = new(StringComparer.Ordinal) { ["test"] = _testLibrary, ["testWidgets"] = _testLibrary, ["group"] = _testLibrary, ["blocTest"] = _blocLibrary, ["testGoldens"] = _goldenLibrary };
     }
@@ -287,7 +235,35 @@ internal sealed class DartReading
         _walks.Walk(0, _scan.Count, at => Declaration(at, _scan.Count, top));
         UnclosedMarks.Add(_extract, _scan, Unclosed);
         _extract.Generated = Generated();
-        return _extract.Build();
+        return _extract.Build() with { Surface = Surface() };
+    }
+
+    /// <summary>
+    /// What the file shows the files that import it, as one digest: all its code but the bodies of its functions, which no type
+    /// of another file is read of - Dart reads a function's type from its head alone, and a variable's from its initializer.
+    /// </summary>
+    private ExtractSurface Surface()
+    {
+        var shown = new StringBuilder();
+        var bodies = new Queue<(int Start, int Last)>(_hidden.OrderBy(body => body.Start));
+
+        for (var at = 0; at < _scan.Count; at++)
+        {
+            Work.Step();
+
+            while (bodies.TryPeek(out var body) && body.Start <= at)
+            {
+                bodies.Dequeue();
+                at = Math.Max(at, body.Last);
+            }
+
+            if (at < _scan.Count)
+            {
+                shown.Append(_scan.Text(at)).Append('\n');
+            }
+        }
+
+        return new ExtractSurface([], [new ExtractSurfaceRow(ExtractSurfaceKinds.Project, string.Empty, string.Empty, FileContentHash.HalfOf(FileContentHash.OfText(shown.ToString())), 0)]);
     }
 
     /// <summary>Why the file is generated: its name a generator's, or what its first lines say; <see langword="null"/> where it is not.</summary>
@@ -301,8 +277,7 @@ internal sealed class DartReading
     /// <summary>
     /// Each directive at the file's top: a <c>library</c>'s name; an <c>import</c> or an <c>export</c> of a file, its
     /// configurations' URIs as imports that stand in for it; a <c>part</c> as an import of the part; a <c>part of</c> as
-    /// the library the file's declarations are put in, an import of its file that shares its imports - and the names of
-    /// the function types its typedefs declare.
+    /// the library the file's declarations are put in, an import of its file that shares its imports.
     /// </summary>
     private void Directives()
     {
@@ -332,12 +307,6 @@ internal sealed class DartReading
             else if (_scan.Is(at, "part") && _scan.Is(next, "of"))
             {
                 PartOf(at, _scan.Next(next));
-            }
-            else if (_scan.Is(at, "typedef") && TypedefHead(at, _scan.Count) is (>= 0 and var nameAt, var aliased, var stop)
-                && (aliased < 0 || IsFunctionType(aliased + 1, _scan.LastOf(stop))))
-            {
-                // A typedef of a function type, wherever the file writes it: a value of it is a function value.
-                _functionTypes.Add(_scan.Text(nameAt));
             }
         }
 
@@ -505,7 +474,7 @@ internal sealed class DartReading
     }
 
     /// <summary>Every library from outside the repository that gives code names the reading knows: those that give annotations are told together (<see cref="_marking"/>).</summary>
-    private IEnumerable<DartImportedLibrary> Libraries => [_pathLibrary, _globLibrary, _mirrorsLibrary, _testLibrary, _blocLibrary, _goldenLibrary];
+    private IEnumerable<DartImportedLibrary> Libraries => [_pathLibrary, _globLibrary, _testLibrary, _blocLibrary, _goldenLibrary];
 
     /// <summary>An import of the file <paramref name="uri"/> names: by its address where it has a scheme (<c>package:</c>, <c>dart:</c>), else by a path relative to this file.</summary>
     private static ExtractImport File(string uri, int line) => new(HasScheme(uri) ? CodeImportForms.Address : CodeImportForms.Relative, uri, line);
@@ -721,21 +690,6 @@ internal sealed class DartReading
         return pieces.Select(piece => WrittenStrings.Of(scan, piece.Start, piece.End)).OfType<string>();
     }
 
-    /// <summary>
-    /// What the arguments of the annotations from <paramref name="at"/> to <paramref name="end"/> read and hold -
-    /// <c>@JsonKey(name: 'user_id')</c> - as code of the node of <paramref name="key"/> they mark.
-    /// </summary>
-    private void AnnotationArguments(int at, int end, QualifiedName key, string? owner)
-    {
-        foreach (var (_, arguments, _) in Annotated(_scan, at, end))
-        {
-            if (arguments >= 0)
-            {
-                Calls(_text, arguments + 1, Math.Min(_scan.CloseOf(arguments), end), key, new Locals(), owner);
-            }
-        }
-    }
-
     // ---- Types ----
 
     /// <summary>
@@ -744,14 +698,13 @@ internal sealed class DartReading
     /// </summary>
     private int Type(int start, int head, int nameAt, int end, ScanFrame frame, string subKind, List<string> modifiers, List<string> marks)
     {
-        if (!_scan.IsName(nameAt) || NoTypes.Contains(_scan.Text(nameAt)))
+        if (!_scan.IsName(nameAt) || Reserved.Contains(_scan.Text(nameAt)))
         {
             return _scan.Next(head);
         }
 
-        var name = _scan.Text(nameAt);
         var at = _scan.Next(nameAt);
-        var typeParameters = _scan.Is(at, "<") ? TypeParameters(at, end) : [];
+        var parametersAt = at;
 
         if (_scan.Is(at, "<"))
         {
@@ -761,7 +714,8 @@ internal sealed class DartReading
         if (subKind == "class" && _scan.Is(at, "="))
         {
             var stop = _scan.StatementEnd(at, end);
-            var alias = DeclareType(start, head, _scan.LastOf(stop), frame, name, subKind, modifiers, marks, signatureEnd: _scan.Is(_scan.LastOf(stop), ";") ? _scan.LastOf(stop) : stop);
+            var alias = DeclareType(start, head, _scan.LastOf(stop), frame, _scan.Text(nameAt), nameAt, subKind, modifiers, marks, signatureEnd: _scan.Is(_scan.LastOf(stop), ";") ? _scan.LastOf(stop) : stop);
+            Code(alias, parametersAt, at);
             Clauses(alias, _scan.Next(at), stop, CodeEdgeKinds.Inherits);
             return stop;
         }
@@ -774,16 +728,11 @@ internal sealed class DartReading
         }
 
         var (inner, close) = _scan.Bounds(open, end);
-        var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, name, subKind, modifiers, marks, signatureEnd: open);
-
-        // Its type parameters are in force for its members, read later on the stack, as for its clauses now.
-        var added = typeParameters.Where(_typeParameters.Add).ToList();
-
-        using (_walks.Holding(() => _typeParameters.UnionWith(added), () => _typeParameters.ExceptWith(added)))
-        {
-            Clauses(key, at, open, kind: null);
-            Members(open, inner, frame.Inside(frame.Qualify(name), frame.Qualify(name), key, name), subKind == "enum" ? key : null);
-        }
+        var name = _scan.Text(nameAt);
+        var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, name, nameAt, subKind, modifiers, marks, signatureEnd: open);
+        Code(key, parametersAt, at);
+        Clauses(key, at, open, kind: null);
+        Members(open, inner, frame.Inside(frame.Qualify(name), frame.Qualify(name), key, name), subKind == "enum" ? key : null);
 
         return close;
     }
@@ -796,10 +745,11 @@ internal sealed class DartReading
     private int Extension(int start, int head, int at, int end, ScanFrame frame, List<string> marks)
     {
         string? name = null;
+        var nameAt = -1;
 
         if (_scan.IsName(at) && !_scan.Is(at, "on"))
         {
-            name = _scan.Text(at);
+            (name, nameAt) = (_scan.Text(at), at);
             at = _scan.Next(at);
         }
 
@@ -827,8 +777,7 @@ internal sealed class DartReading
         var (inner, close) = _scan.Bounds(open, end);
         var named = name ?? "extension";
         var hidden = name is null || IsPrivate(name);
-        var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, named, "extension", [], marks, signatureEnd: open, seenIn: hidden ? _library : null);
-        var added = typeParameters.Where(_typeParameters.Add).ToList();
+        var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, named, nameAt, "extension", [], marks, signatureEnd: open, seenIn: hidden ? _library : null);
         var extended = ExtendedType(on, open);
 
         // One on its own type parameter extends every type that parameter may be: its bound's, or every value's.
@@ -837,17 +786,14 @@ internal sealed class DartReading
             extended = BoundOf(parametersAt, end, extended) is { } bound && !typeParameters.Contains(bound, StringComparer.Ordinal) ? bound : ObjectType;
         }
 
-        // What it extends and whether it is private are its members', read later on the stack, as its type parameters are.
-        using (_walks.Holding(() => _typeParameters.UnionWith(added), () => _typeParameters.ExceptWith(added)))
-        {
-            TypeReferences(_scan, key, on, open);
+        Code(key, parametersAt, open);
 
-            using (_walks.Holding(
-                () => (_extending, _privateExtension) = (extended, hidden),
-                () => (_extending, _privateExtension) = (null, false)))
-            {
-                Members(open, inner, frame.Inside(frame.Qualify(named), frame.Qualify(named), key, named), enumKey: null);
-            }
+        // What it extends and whether it is private are its members', read later on the stack.
+        using (_walks.Holding(
+            () => (_extending, _privateExtension) = (extended, hidden),
+            () => (_extending, _privateExtension) = (null, false)))
+        {
+            Members(open, inner, frame.Inside(frame.Qualify(named), frame.Qualify(named), key, named), enumKey: null);
         }
 
         return close;
@@ -873,20 +819,20 @@ internal sealed class DartReading
         }
 
         var name = _scan.Text(at);
+        var nameAt = at;
         var nameLine = _scan[at].Line;
         var next = _scan.Next(at);
-        var typeParameters = _scan.Is(next, "<") ? TypeParameters(next, end) : [];
 
         if (_scan.Is(next, "<"))
         {
             next = _scan.AngleEnd(next, end);
         }
 
-        var constructor = Unnamed;
+        var constructorAt = at;
 
         if (_scan.Is(next, ".") && _scan.IsName(_scan.Next(next)))
         {
-            constructor = _scan.Text(_scan.Next(next));
+            constructorAt = _scan.Next(next);
             next = _scan.Next(_scan.Next(next));
         }
 
@@ -903,49 +849,45 @@ internal sealed class DartReading
         }
 
         var (inner, past) = _scan.Bounds(open, end);
-        var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, name, "extensionType", modifiers, marks, signatureEnd: open);
+        var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, name, nameAt, "extensionType", modifiers, marks, signatureEnd: open);
         var inside = frame.Inside(frame.Qualify(name), frame.Qualify(name), key, name);
-        var added = typeParameters.Where(_typeParameters.Add).ToList();
+        Code(key, _scan.Next(nameAt), next);
+        Clauses(key, _scan.Next(close), open, kind: null);
 
-        using (_walks.Holding(() => _typeParameters.UnionWith(added), () => _typeParameters.ExceptWith(added)))
+        // The representation: a field of its type, and the constructor that takes it.
+        var representation = ParametersOf(_scan, next, close);
+        var constructor = constructorAt == nameAt ? Unnamed : _scan.Text(constructorAt);
+
+        foreach (var (fieldAt, type) in representation.Names)
         {
-            Clauses(key, _scan.Next(close), open, kind: null);
-
-            // The representation: a field of its type, and the constructor that takes it.
-            var representation = ParametersOf(_scan, next, close);
-
-            foreach (var (field, type) in representation.Locals)
+            var field = _scan.Text(fieldAt);
+            var fieldKey = _extract.Add(new ExtractNode(Id(inside.Qualify(field)), CodeNodeKinds.Member, field, inside.Qualify(field), nameLine, _scan[close].EndLine, _scan.Signature(next + 1, close))
             {
-                var fieldKey = _extract.Add(new ExtractNode(Id(inside.Qualify(field)), CodeNodeKinds.Member, field, inside.Qualify(field), nameLine, _scan[close].EndLine, _scan.Signature(next + 1, close))
-                {
-                    SubKind = "field",
-                    Scope = inside.Scope,
-                    Parent = key,
-                    Modifiers = ["final"],
-                    ValueType = type is "dynamic" ? null : type,
-                    SeenIn = IsPrivate(field) ? _library : null,
-                });
-
-                foreach (var (typeStart, typeEnd) in representation.TypeSpans)
-                {
-                    TypeReferences(_scan, fieldKey, typeStart, typeEnd);
-                }
-            }
-
-            _extract.Add(new ExtractNode(Id(inside.Qualify(constructor)), CodeNodeKinds.Member, constructor, inside.Qualify(constructor), nameLine, _scan[close].EndLine, _scan.Signature(at, close + 1))
-            {
-                SubKind = "constructor",
+                SubKind = "field",
                 Scope = inside.Scope,
                 Parent = key,
-                Modifiers = modifiers,
-                MinArity = representation.Least,
-                MaxArity = representation.Most,
-                SeenIn = IsPrivate(constructor) ? _library : null,
-                WithHolder = constructor == Unnamed,
+                Modifiers = ["final"],
+                ValueType = type is "dynamic" ? null : type,
+                SeenIn = IsPrivate(field) ? _library : null,
+                At = PlaceOf(fieldAt),
             });
 
-            Members(open, inner, inside, enumKey: null);
+            Code(fieldKey, next + 1, fieldAt);
         }
+
+        _extract.Add(new ExtractNode(Id(inside.Qualify(constructor)), CodeNodeKinds.Member, constructor, inside.Qualify(constructor), nameLine, _scan[close].EndLine, _scan.Signature(at, close + 1))
+        {
+            SubKind = CodeSubKinds.Constructor,
+            Scope = inside.Scope,
+            Parent = key,
+            Modifiers = modifiers,
+            MinArity = representation.Least,
+            MaxArity = representation.Most,
+            SeenIn = IsPrivate(constructor) ? _library : null,
+            At = PlaceOf(constructorAt),
+        });
+
+        Members(open, inner, inside, enumKey: null);
 
         return past;
     }
@@ -966,35 +908,10 @@ internal sealed class DartReading
         var last = _scan.LastOf(stop);
         var aliasEnd = _scan.Is(last, ";") ? last : stop;
         var name = _scan.Text(nameAt);
-        var typeParameters = _scan.Is(_scan.Next(nameAt), "<") ? TypeParameters(_scan.Next(nameAt), stop) : [];
-        var key = DeclareType(start, head, last, frame, name, "typedef", [], marks, signatureEnd: aliasEnd);
-        var added = typeParameters.Where(_typeParameters.Add).ToList();
+        var key = DeclareType(start, head, last, frame, name, nameAt, "typedef", [], marks, signatureEnd: aliasEnd);
 
-        try
-        {
-            if (aliased >= 0)
-            {
-                TypeReferences(_scan, key, aliased + 1, aliasEnd);
-            }
-            else
-            {
-                TypeReferences(_scan, key, _scan.Next(head), nameAt);
-
-                var parameters = ScanCalls.TopLevel(_scan, nameAt, stop, "(", DartTypes);
-
-                if (parameters < stop && _scan.Match(parameters) is var close and > 0)
-                {
-                    foreach (var (typeStart, typeEnd) in ParametersOf(_scan, parameters, close).TypeSpans)
-                    {
-                        TypeReferences(_scan, key, typeStart, typeEnd);
-                    }
-                }
-            }
-        }
-        finally
-        {
-            _typeParameters.ExceptWith(added);
-        }
+        Code(key, _scan.Next(head), nameAt);
+        Code(key, _scan.Next(nameAt), aliasEnd);
 
         return stop;
     }
@@ -1030,7 +947,7 @@ internal sealed class DartReading
     /// <paramref name="head"/> before <paramref name="signatureEnd"/>, what its annotations' arguments hold its own; answers
     /// its key.
     /// </summary>
-    private QualifiedName DeclareType(int start, int head, int last, ScanFrame frame, string name, string subKind, List<string> modifiers, List<string> marks, int signatureEnd, QualifiedName? seenIn = null)
+    private QualifiedName DeclareType(int start, int head, int last, ScanFrame frame, string name, int nameAt, string subKind, List<string> modifiers, List<string> marks, int signatureEnd, QualifiedName? seenIn = null)
     {
         var key = _extract.Add(new ExtractNode(Id(frame.Qualify(name)), CodeNodeKinds.Type, name, frame.Qualify(name), _scan[start].Line, _scan[Math.Clamp(last, start, _scan.Count - 1)].EndLine, _scan.Signature(head, signatureEnd))
         {
@@ -1041,9 +958,10 @@ internal sealed class DartReading
             Summary = ScanComments.Summary(_scan, start),
             Modifiers = [.. modifiers, .. marks],
             SeenIn = seenIn ?? (IsPrivate(name) ? _library : null),
+            At = nameAt >= 0 ? PlaceOf(nameAt) : null,
         });
 
-        AnnotationArguments(start, head, key, frame.Owner);
+        Code(key, start, head);
         return key;
     }
 
@@ -1071,18 +989,15 @@ internal sealed class DartReading
             }
             else if (kind is not null && _scan.IsName(at))
             {
-                var (chain, past) = Chain(_scan, at, end);
+                var (names, past) = ChainAt(_scan, at, end);
 
-                // Object, num, double and the rest of dart:core: no type the repository declares.
-                if (!Builtins.Contains(chain!))
-                {
-                    Mention(key, kind, QualifiedName.Of(chain!), _scan[at].Line);
-                }
+                // The type is its last name's: one before it is an import's prefix.
+                _extract.Reference(key, kind, _scan.Text(names[^1]), _scan[names[^1]].Line, at: PlaceOf(names[^1]));
 
                 if (_scan.Is(past, "<"))
                 {
                     var arguments = _scan.AngleEnd(past, end);
-                    TypeReferences(_scan, key, past + 1, arguments - 1);
+                    Code(key, past + 1, arguments - 1);
                     past = arguments;
                 }
 
@@ -1096,26 +1011,12 @@ internal sealed class DartReading
 
     /// <summary>
     /// The members of the body <paramref name="open"/> opens, read in <paramref name="frame"/>, the type's own - an enum's
-    /// values first, now - their walk on the stack, their bodies read once every member is declared.
+    /// values first, now - their walk on the stack.
     /// </summary>
     private void Members(int open, int inner, ScanFrame frame, QualifiedName? enumKey)
     {
         var at = enumKey is not null ? Values(open + 1, inner, frame, enumKey) : open + 1;
-        List<Action>? outer = null;
-
-        void Begin() => (outer, _bodies) = (_bodies, []);
-
-        void End()
-        {
-            foreach (var body in _bodies!)
-            {
-                body();
-            }
-
-            _bodies = outer;
-        }
-
-        _walks.Walk(at, inner, next => Declaration(next, inner, frame), Begin, End);
+        _walks.Walk(at, inner, next => Declaration(next, inner, frame));
     }
 
     /// <summary>
@@ -1145,30 +1046,14 @@ internal sealed class DartReading
                 Modifiers = marks,
                 ValueType = frame.Owner,
                 SeenIn = IsPrivate(_scan.Text(name)) ? _library : null,
+                At = PlaceOf(name),
             });
 
-            AnnotationArguments(pieceStart, name, key, frame.Owner);
-            var next = _scan.Next(name);
+            Code(key, pieceStart, name);
+            Code(key, _scan.Next(name), pieceEnd);
 
-            if (_scan.Is(next, "<"))
-            {
-                next = _scan.AngleEnd(next, pieceEnd);
-            }
-
-            var constructor = Unnamed;
-
-            if (_scan.Is(next, ".") && _scan.IsName(_scan.Next(next)))
-            {
-                constructor = _scan.Text(_scan.Next(next));
-                next = _scan.Next(_scan.Next(next));
-            }
-
-            if (_scan.Is(next, "(") && next < pieceEnd)
-            {
-                var close = Math.Min(_scan.Bounds(next, pieceEnd).Inner, pieceEnd);
-                _extract.Reference(key, CodeEdgeKinds.Calls, constructor, _scan[next].Line, ScanCalls.CallArity(_scan, next, close, DartCalls), new ExtractQualifier(CodeQualifierKinds.This));
-                Calls(_text, next + 1, close, key, new Locals(), frame.Owner);
-            }
+            // The constructor each value runs, said or not: the analyzer tells which at the value's own name.
+            _extract.Reference(key, CodeEdgeKinds.Calls, Unnamed, _scan[name].Line, at: PlaceOf(name));
         }
 
         return stop < inner ? stop + 1 : inner;
@@ -1285,6 +1170,7 @@ internal sealed class DartReading
     {
         var name = _scan.Text(nameAt);
         var at = _scan.Next(nameAt);
+        var placed = nameAt;
 
         // Where its type ends: before get, set or operator, else before its name.
         var typeEnd = subKind is "getter" or "setter" ? _scan.Previous(nameAt) : nameAt;
@@ -1293,14 +1179,14 @@ internal sealed class DartReading
         {
             var symbol = ScanCalls.TopLevel(_scan, at, end, "(", null);
             name = "operator" + string.Concat(_scan.Code(at, symbol).Select(index => _scan.Text(index)));
-            at = symbol;
+            (placed, at) = (at, symbol);
         }
         else if (subKind == "setter")
         {
             name += "=";
         }
 
-        var typeParameters = _scan.Is(at, "<") ? TypeParameters(at, end) : [];
+        var past = at;
 
         if (_scan.Is(at, "<"))
         {
@@ -1312,7 +1198,7 @@ internal sealed class DartReading
 
         if (subKind == "getter")
         {
-            parameters = new Parameters(null, null, [], new Dictionary<string, string?>(), new HashSet<string>(), []);
+            parameters = new Parameters(null, null, []);
             signatureEnd = at;
         }
         else if (_scan.Is(at, "(") && _scan.Match(at) is var close and > 0)
@@ -1364,12 +1250,7 @@ internal sealed class DartReading
             ValueType = subKind == "getter" && TypeKey(_scan, typeStart, typeEnd) is { } type and not "dynamic" ? type : null,
             Extends = instance ? _extending : null,
             SeenIn = IsPrivate(name) || (_extending is not null && _privateExtension) ? _library : null,
-
-            // What overrides a member of a library's - a widget's build, a state's initState and dispose - is called by that
-            // library on whatever is made, as Dart calls an operator and some members of its own.
-            WithHolder = frame.Owner is not null && instance && (subKind == "operator" || CalledByDart.Contains(name) || marks.Contains(Override, StringComparer.Ordinal)),
-
-            // What marks main is read for what it names: main is the program's own.
+            At = PlaceOf(placed),
         });
 
         if (executable)
@@ -1383,31 +1264,14 @@ internal sealed class DartReading
             Suite(key);
         }
 
-        var added = typeParameters.Where(_typeParameters.Add).ToList();
-
-        try
-        {
-            // What its signature names: its return type, and its parameters' types.
-            TypeReferences(_scan, key, typeStart, typeEnd);
-
-            foreach (var (spanStart, spanEnd) in parameters.TypeSpans)
-            {
-                TypeReferences(_scan, key, spanStart, spanEnd);
-            }
-        }
-        finally
-        {
-            _typeParameters.ExceptWith(added);
-        }
-
-        Overriding(key, name, nameAt, marks);
-        AnnotationArguments(start, head, key, frame.Owner);
-        Signed(parameters, key, frame.Owner);
-
         if (body >= 0)
         {
-            ReadBody(body, last, key, parameters, frame, typeParameters);
+            _hidden.Add((body, last));
         }
+
+        // Its annotations, its type, its parameters and its body: all its code but its own name.
+        Code(key, start, subKind == "operator" ? nameAt : placed);
+        Code(key, past, last + 1);
 
         return last + 1;
     }
@@ -1419,11 +1283,13 @@ internal sealed class DartReading
     private int Constructor(int start, int head, int at, int end, ScanFrame frame, List<string> marks, List<string> modifiers)
     {
         var name = Unnamed;
+        var placed = at;
         var next = _scan.Next(at);
 
         if (_scan.Is(next, "."))
         {
-            name = _scan.Text(_scan.Next(next));
+            placed = _scan.Next(next);
+            name = _scan.Text(placed);
             next = _scan.Next(_scan.Next(next));
         }
 
@@ -1483,7 +1349,7 @@ internal sealed class DartReading
 
         var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, _scan[start].Line, _scan[last].EndLine, _scan.Signature(head, initializers >= 0 ? initializers : body >= 0 ? body : redirect >= 0 ? redirect : last))
         {
-            SubKind = "constructor",
+            SubKind = CodeSubKinds.Constructor,
             Scope = frame.Scope,
             Parent = frame.Parent,
             BodyStart = body >= 0 ? _scan[body].Line : null,
@@ -1493,90 +1359,17 @@ internal sealed class DartReading
             MaxArity = parameters.Most,
             Prototype = named.Contains("external", StringComparer.Ordinal),
             SeenIn = IsPrivate(name) ? _library : null,
-
-            // A named one is called by its name alone, and the unnamed one by what makes its type, a type built on it too.
-            WithHolder = name == Unnamed,
+            At = PlaceOf(placed),
         });
 
-        foreach (var (spanStart, spanEnd) in parameters.TypeSpans)
+        if (body >= 0)
         {
-            TypeReferences(_scan, key, spanStart, spanEnd);
+            _hidden.Add((body, last));
         }
 
-        AnnotationArguments(start, head, key, frame.Owner);
-        Signed(parameters, key, frame.Owner);
-
-        if (redirect >= 0)
-        {
-            Redirect(key, _scan.Next(redirect), last);
-            return last + 1;
-        }
-
-        var initialized = initializers;
-        var typeParameters = _typeParameters.ToList();
-
-        void Read()
-        {
-            var locals = new Locals(parameters);
-            var added = typeParameters.Where(_typeParameters.Add).ToList();
-
-            try
-            {
-                if (initialized >= 0)
-                {
-                    Calls(_text, initialized + 1, body >= 0 ? body : last + 1, key, locals, frame.Owner);
-                }
-
-                if (body >= 0)
-                {
-                    Calls(_text, body + 1, last, key, locals, frame.Owner);
-                }
-            }
-            finally
-            {
-                _typeParameters.ExceptWith(added);
-            }
-        }
-
-        Defer(Read);
+        Code(key, start, at);
+        Code(key, next, last + 1);
         return last + 1;
-    }
-
-    /// <summary>What each of <paramref name="parameters"/>' annotations and default holds, as code of the node of <paramref name="key"/>: <c>{String name = 'x'}</c>, <c>@Default(1) int n</c>.</summary>
-    private void Signed(Parameters parameters, QualifiedName key, string? owner)
-    {
-        foreach (var (start, annotated, written, end) in parameters.Written)
-        {
-            AnnotationArguments(start, annotated, key, owner);
-
-            if (written >= 0)
-            {
-                Calls(_text, written + 1, end, key, new Locals(), owner);
-            }
-        }
-    }
-
-    /// <summary>The constructor a redirecting factory names from <paramref name="at"/>: <c>= Other;</c> instantiates it, <c>= Other.named;</c> calls that one.</summary>
-    private void Redirect(QualifiedName key, int at, int last)
-    {
-        var (names, _) = ChainAt(_scan, at, last + 1);
-
-        if (names.Count == 0)
-        {
-            return;
-        }
-
-        var written = names.Select(index => _scan.Text(index)).ToList();
-        var line = _scan[names[0]].Line;
-
-        if (written.Count > 1 && !IsTypeName(written[^1]))
-        {
-            _extract.Reference(key, CodeEdgeKinds.Calls, written[^1], line, qualifier: Qualifier(string.Join('.', written[..^1])));
-        }
-        else
-        {
-            Mention(key, CodeEdgeKinds.Instantiates, QualifiedName.Of(string.Join('.', written)), line);
-        }
     }
 
     /// <summary>
@@ -1585,7 +1378,8 @@ internal sealed class DartReading
     /// </summary>
     private int Variables(int start, int head, int typeStart, int end, ScanFrame frame, List<string> marks, List<string> modifiers)
     {
-        var stop = _scan.StatementEnd(head, end);
+        // To its ; however many braces its values hold: a map, a set, a function's body.
+        var stop = ArrowEnd(_scan, head - 1, end);
         var last = _scan.LastOf(stop);
         var pieces = ScanCalls.Split(_scan, typeStart, _scan.Is(last, ";") ? last : stop, DartTypes);
 
@@ -1605,7 +1399,6 @@ internal sealed class DartReading
 
         var typeEnd = firstName;
         var declaredType = TypeKey(_scan, typeStart, typeEnd);
-        var function = IsFunctionType(typeStart, typeEnd);
         var named = modifiers.Where(Modifying.Contains).Distinct(StringComparer.Ordinal).ToList();
         var constant = modifiers.Contains("const", StringComparer.Ordinal);
         var subKind = constant ? "constant" : frame.Owner is not null ? "field" : "variable";
@@ -1622,7 +1415,7 @@ internal sealed class DartReading
 
             var name = _scan.Text(nameAt);
             var qualified = frame.Qualify(name);
-            var valueType = declaredType is "dynamic" ? null : declaredType ?? (assign < pieceEnd ? InitializerType(_scan, _scan.Next(assign), pieceEnd) : null);
+            var valueType = declaredType is "dynamic" ? null : declaredType;
 
             var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, _scan[start].Line, _scan[last].EndLine, ExtractText.Signature(ExtractText.Flat($"{_scan.Spelled(head, typeEnd)} {name}")))
             {
@@ -1635,87 +1428,19 @@ internal sealed class DartReading
                 WithHolder = frame.Owner is not null && assign < pieceEnd && !modifiers.Contains("static", StringComparer.Ordinal) && !modifiers.Contains("late", StringComparer.Ordinal),
                 Extends = frame.Owner is not null && _extending is not null && !modifiers.Contains("static", StringComparer.Ordinal) ? _extending : null,
                 SeenIn = IsPrivate(name) || (_extending is not null && _privateExtension) ? _library : null,
+                At = PlaceOf(nameAt),
             });
 
-            if (function)
-            {
-                if (frame.Owner is { } owner)
-                {
-                    (_functionFields.TryGetValue(owner, out var fields) ? fields : _functionFields[owner] = new(StringComparer.Ordinal)).Add(name);
-                }
-                else
-                {
-                    _functionValues.Add(name);
-                }
-            }
-
-            TypeReferences(_scan, key, typeStart, typeEnd);
-            Overriding(key, name, nameAt, marks);
-
-            // The declaration's annotations are its first variable's.
-            if (pieceStart == firstStart)
-            {
-                AnnotationArguments(start, head, key, frame.Owner);
-            }
+            // The declaration's annotations are its first variable's, and its type each one's.
+            Code(key, pieceStart == firstStart ? start : typeStart, typeEnd);
 
             if (assign < pieceEnd)
             {
-                Calls(_text, assign + 1, pieceEnd, key, new Locals(), frame.Owner);
+                Code(key, assign + 1, pieceEnd);
             }
         }
 
         return stop;
-    }
-
-    /// <summary>
-    /// An <c>overrides</c> edge from the member of <paramref name="key"/>, named at <paramref name="nameAt"/>, to the one
-    /// of its name its bases declare, where it is marked <c>@override</c>: a method's, an operator's, a getter's and a
-    /// setter's, and a field's, which overrides a getter of its name as well.
-    /// </summary>
-    private void Overriding(QualifiedName key, string name, int nameAt, List<string> marks)
-    {
-        if (marks.Contains(Override, StringComparer.Ordinal))
-        {
-            _extract.Reference(key, CodeEdgeKinds.Overrides, name, _scan[nameAt].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Base));
-        }
-    }
-
-    /// <summary>
-    /// The body of a callable at <paramref name="body"/> - a block or an arrow - to <paramref name="last"/>: what it calls,
-    /// its parameters its locals; read once its type's every member is declared.
-    /// </summary>
-    private void ReadBody(int body, int last, QualifiedName key, Parameters parameters, ScanFrame frame, IReadOnlyList<string> own)
-    {
-        var typeParameters = _typeParameters.Concat(own).ToList();
-
-        void Read()
-        {
-            var added = typeParameters.Where(_typeParameters.Add).ToList();
-
-            try
-            {
-                Calls(_text, body + 1, last, key, new Locals(parameters), frame.Owner);
-            }
-            finally
-            {
-                _typeParameters.ExceptWith(added);
-            }
-        }
-
-        Defer(Read);
-    }
-
-    /// <summary>Reads <paramref name="read"/> once the type being read has every member declared; now, outside one.</summary>
-    private void Defer(Action read)
-    {
-        if (_bodies is not null)
-        {
-            _bodies.Add(read);
-        }
-        else
-        {
-            read();
-        }
     }
 
     /// <summary>
@@ -1754,7 +1479,7 @@ internal sealed class DartReading
         return scan.Is(at, ";") ? (-1, at) : (-1, -1);
     }
 
-    /// <summary>The index past an arrow's expression at <paramref name="arrow"/>: past its <c>;</c>, or at the bracket that closes what holds it.</summary>
+    /// <summary>The index past the expression that follows <paramref name="arrow"/>, an arrow's or a variable's: past its <c>;</c>, or at the bracket that closes what holds it.</summary>
     private static int ArrowEnd(ScannedText scan, int arrow, int end)
     {
         for (var at = arrow + 1; at < end && at < scan.Count; at++)
@@ -1853,11 +1578,10 @@ internal sealed class DartReading
     // ---- Parameters ----
 
     /// <summary>
-    /// A callable's parameters: how many a call gives - its required positional and named ones the fewest - the spans of
-    /// their types, the names each binds, and where each is written: its start, the end of its annotations, its default's
-    /// <c>=</c> or <c>:</c> (-1 where it has none) and its end, what its annotations and its default hold read from there.
+    /// A callable's parameters: how many a call gives - its required positional and named ones the fewest - and the name each
+    /// binds, by its index, with the type it is written with; none where it writes none, or a function's.
     /// </summary>
-    private sealed record Parameters(int? Least, int? Most, IReadOnlyList<(int Start, int End)> TypeSpans, IReadOnlyDictionary<string, string?> Locals, IReadOnlySet<string> Functions, IReadOnlyList<(int Start, int Annotated, int Default, int End)> Written);
+    private sealed record Parameters(int? Least, int? Most, IReadOnlyList<(int NameAt, string? Type)> Names);
 
     /// <summary>
     /// The parameters between the parentheses at <paramref name="open"/> and <paramref name="close"/>: positional ones, then
@@ -1868,10 +1592,7 @@ internal sealed class DartReading
     {
         var least = 0;
         var most = 0;
-        var spans = new List<(int, int)>();
-        var locals = new Dictionary<string, string?>(StringComparer.Ordinal);
-        var functions = new HashSet<string>(StringComparer.Ordinal);
-        var written = new List<(int, int, int, int)>();
+        var names = new List<(int, string?)>();
 
         void One(int start, int end, bool optional, bool named)
         {
@@ -1881,8 +1602,6 @@ internal sealed class DartReading
             {
                 return;
             }
-
-            var annotated = at;
 
             var required = false;
 
@@ -1896,7 +1615,6 @@ internal sealed class DartReading
             least += (named && required) || (!optional && !named) ? 1 : 0;
 
             var stop = Math.Min(ScanCalls.TopLevel(scan, at, end, "=", DartTypes), ScanCalls.TopLevel(scan, at, end, ":", DartTypes));
-            written.Add((start, annotated, stop < end ? stop : -1, end));
 
             if ((scan.Is(at, "this") || scan.Is(at, "super")) && scan.Is(scan.Next(at), "."))
             {
@@ -1914,7 +1632,7 @@ internal sealed class DartReading
                 }
                 else if (scan.Opens(index))
                 {
-                    // A parameter written as a function - int compare(int a, int b) - is a function value.
+                    // A parameter written as a function - int compare(int a, int b) - is of no type a name writes.
                     function |= name >= 0 && scan.Is(index, "(") && scan.Previous(index) == name;
                     index = Math.Min(scan.Past(index), stop) - 1;
                 }
@@ -1924,18 +1642,9 @@ internal sealed class DartReading
                 }
             }
 
-            if (name < 0)
+            if (name >= 0)
             {
-                return;
-            }
-
-            spans.Add((at, name));
-            var text = scan.Text(name);
-            locals[text] = function ? null : TypeKey(scan, at, name);
-
-            if (function || IsFunctionType(scan, at, name))
-            {
-                functions.Add(text);
+                names.Add((name, function ? null : TypeKey(scan, at, name)));
             }
         }
 
@@ -1956,53 +1665,38 @@ internal sealed class DartReading
             }
         }
 
-        return new Parameters(least, most, spans, locals, functions, written);
+        return new Parameters(least, most, names);
     }
 
-    // ---- What a body calls ----
+    // ---- The names a declaration's code writes ----
 
-    /// <summary>The names a body binds: each local's and parameter's type where the code says one, those that are function values, and its local functions.</summary>
-    private sealed class Locals
-    {
-        public Locals()
-        {
-        }
+    /// <summary>Whether the name at <paramref name="at"/> is one of Dart's reserved words, and no member after a dot.</summary>
+    private static bool IsWord(ScannedText scan, int at) => Reserved.Contains(scan.Text(at)) && !IsMember(scan, scan.Previous(at));
 
-        public Locals(Parameters parameters) => Add(parameters);
+    /// <summary>Where the token at <paramref name="at"/> begins in the file's text, as the analyzer names a place by the name written there.</summary>
+    private int PlaceOf(int at) => PlaceOf(_scan, at);
 
-        public Dictionary<string, string?> Types { get; } = new(StringComparer.Ordinal);
+    private static int PlaceOf(ScannedText scan, int at) => checked((int)scan[at].Start);
 
-        public HashSet<string> Functions { get; } = new(StringComparer.Ordinal);
-
-        public HashSet<string> LocalFunctions { get; } = new(StringComparer.Ordinal);
-
-        public void Add(Parameters parameters)
-        {
-            foreach (var (name, type) in parameters.Locals)
-            {
-                Types[name] = type;
-            }
-
-            Functions.UnionWith(parameters.Functions);
-        }
-    }
+    /// <summary>The code of the declaration of <paramref name="key"/> from <paramref name="from"/> to <paramref name="to"/>, its own name left out by who asks (<see cref="Calls"/>).</summary>
+    private void Code(QualifiedName key, int from, int to) => Calls(_text, from, to, key);
 
     /// <summary>
-    /// Each call the tokens of <paramref name="text"/> from <paramref name="from"/> to <paramref name="to"/> make, from the
-    /// node of <paramref name="key"/>: a reference by its name and arity, qualified by its receiver where the code says -
-    /// a member's, a cascade's target, a constructor's type - and what it cannot bind marked dynamic. A string's
-    /// interpolations are read as text of their own, a test framework's test calls as nodes of their own, and a pattern's
-    /// types as what it references. <paramref name="owner"/> is the type whose members the body sees.
+    /// Each name the tokens of <paramref name="text"/> from <paramref name="from"/> to <paramref name="to"/> write, and each
+    /// operator they may run, as a reference of the node of <paramref name="key"/> at its place in the file: a call where an
+    /// argument list follows it, a use else. What a name is of - a declaration, a type, a local, nothing - is no text's to
+    /// say: the analyzer says it of the place (<see cref="DartResolver"/>), and one it says nothing of links nothing. A string's
+    /// interpolations are read as text of their own and a test framework's test calls as nodes of their own.
     /// </summary>
     /// <remarks>
     /// The code a run holds that is read as code of its own - an interpolation's, a test call's - is a run on a stack of
     /// the reading's own (<see cref="CodeRun"/>), read before the run it stands in goes on: in the order the text writes it,
     /// and never a call into the reading, so no nesting of them reaches past its stack.
     /// </remarks>
-    private void Calls(InterpolatedText text, int from, int to, QualifiedName key, Locals locals, string? owner)
+    private void Calls(InterpolatedText text, int from, int to, QualifiedName key)
     {
         var runs = new Stack<CodeRun>();
-        runs.Push(new CodeRun(text, from, to, key, locals));
+        runs.Push(new CodeRun(text, from, to, key));
 
         while (runs.TryPeek(out var run))
         {
@@ -2012,32 +1706,24 @@ internal sealed class DartReading
                 continue;
             }
 
-            run.At = CallAt(run, owner, runs) + 1;
+            run.At = CallAt(run, runs) + 1;
         }
     }
 
-    /// <summary>
-    /// One run of code <see cref="Calls"/> reads (<see cref="ScanRun{TKey, TLocals}"/>), with what it reads in a way of
-    /// its own where it reaches it, each by where it begins and with where it ends: the types a closure's or a local
-    /// function's parameters are written with, and the patterns a switch expression's arms match by.
-    /// </summary>
-    private sealed class CodeRun : ScanRun<QualifiedName, Locals>
+    /// <summary>One run of code <see cref="Calls"/> reads (<see cref="ScanRun{TKey, TLocals}"/>), with what tells a test it holds.</summary>
+    private sealed class CodeRun : ScanRun<QualifiedName, int>
     {
         /// <summary>A run of <paramref name="text"/> from <paramref name="from"/> to <paramref name="to"/>.</summary>
-        public CodeRun(InterpolatedText text, int from, int to, QualifiedName key, Locals locals)
-            : base(text, from, to, key, locals)
+        public CodeRun(InterpolatedText text, int from, int to, QualifiedName key)
+            : base(text, from, to, key, 0)
         {
         }
 
         /// <summary>A run of the whole of the text <paramref name="scanned"/> scans, once it is reached.</summary>
-        public CodeRun(Func<InterpolatedText> scanned, QualifiedName key, Locals locals)
-            : base(scanned, key, locals)
+        public CodeRun(Func<InterpolatedText> scanned, QualifiedName key)
+            : base(scanned, key, 0)
         {
         }
-
-        public Dictionary<int, int> Typed { get; } = [];
-
-        public Dictionary<int, int> Arms { get; } = [];
 
         /// <summary>
         /// Whether its code says a test's description, in which a call makes no test: a test's name is its description, written
@@ -2050,6 +1736,12 @@ internal sealed class DartReading
 
         /// <summary>Where the local function it stands in, or last stood in, ends: what it makes before that is made where that is called.</summary>
         public int LocalEnd { get; set; }
+
+        /// <summary>Where the pattern it stands in, or last stood in, ends: a name an argument list seems to follow there names the type it matches, and makes none.</summary>
+        public int PatternEnd { get; set; }
+
+        /// <summary>The patterns the arms of the switch expressions it stands in match by, by where each begins, with where it ends.</summary>
+        public Dictionary<int, int> Arms { get; } = [];
     }
 
     /// <summary>
@@ -2057,30 +1749,19 @@ internal sealed class DartReading
     /// <paramref name="runs"/> the code it holds that is read as code of its own; answers the index of the last token it
     /// read, the run going on past it.
     /// </summary>
-    private int CallAt(CodeRun run, string? owner, Stack<CodeRun> runs)
+    private int CallAt(CodeRun run, Stack<CodeRun> runs)
     {
         var text = run.Text;
         var scan = text.Scan;
         var at = run.At;
         var to = run.To;
         var key = run.Key;
-        var locals = run.Locals;
-        var typed = run.Typed;
-        var arms = run.Arms;
-
-        if (arms.Remove(at, out var armEnd))
-        {
-            Pattern(text, at, armEnd, key, locals, matching: true);
-            return Math.Max(at, armEnd - 1);
-        }
-
-        if (typed.Remove(at, out var typeEnd))
-        {
-            TypeReferences(scan, key, at, typeEnd);
-            return Math.Max(at, typeEnd - 1);
-        }
-
         var token = scan[at];
+
+        if (run.Arms.Remove(at, out var armEnd))
+        {
+            run.PatternEnd = Math.Max(run.PatternEnd, armEnd);
+        }
 
         if (token.Kind == ScanTokenKind.Text)
         {
@@ -2093,7 +1774,7 @@ internal sealed class DartReading
                 for (var index = spans.Count - 1; index >= 0; index--)
                 {
                     var (spanStart, spanEnd) = spans[index];
-                    runs.Push(new CodeRun(() => DartLexer.Scan(scan.Source, spanStart, spanEnd, text.Lines, text.Closes), key, locals) { Describes = run.Describes });
+                    runs.Push(new CodeRun(() => DartLexer.Scan(scan.Source, spanStart, spanEnd, text.Lines, text.Closes), key) { Describes = run.Describes });
                 }
             }
 
@@ -2102,191 +1783,216 @@ internal sealed class DartReading
 
         if (token.Kind != ScanTokenKind.Name)
         {
-            if (scan.Is(at, "(") && scan.Match(at) is var close and > 0 && OpensClosure(scan, at, close))
+            // A closure kept - in a variable, or handed back - runs where it is called, as a local function does: what it
+            // makes is made there. One in another ends before that does.
+            if (_testFile && at >= run.LocalEnd && scan.Is(at, "(") && scan.Match(at) is var close and > 0 && OpensClosure(scan, at, close)
+                && scan.Previous(at) is var before and >= 0 && (scan.Is(before, "=") || scan.Is(before, "return")))
             {
-                Parameterized(scan, at, close, locals, typed);
-
-                // A closure kept - in a variable, or handed back - runs where it is called, as a local function does: what it
-                // makes is made there. One in another ends before that does.
-                var before = scan.Previous(at);
-
-                if (_testFile && at >= run.LocalEnd && before >= 0 && (scan.Is(before, "=") || (scan.IsName(before) && scan.Text(before) == "return")))
-                {
-                    run.LocalEnd = Body(scan, close + 1, to).Last;
-                }
+                run.LocalEnd = Body(scan, close + 1, to).Last;
             }
             else if (scan.Is(at, "{") && IsSwitchExpression(scan, at))
             {
                 foreach (var (armStart, armStop) in ScanCalls.Split(scan, at + 1, scan.CloseOf(at), DartTypes))
                 {
-                    arms[armStart] = PatternEnd(scan, armStart, armStop);
+                    run.Arms[armStart] = PatternEnd(scan, armStart, armStop);
                 }
             }
-            else if (scan.Is(at, "<") && ScanCalls.TypeArgumentsAt(scan, at, DartTypes) is var listed and >= 0)
+            else if (OperatorAt(scan, at) is { } symbol)
             {
-                // A call's or a literal's type arguments name types: generic<Model>(x), <Item>[], const <String, int>{}.
-                TypeReferences(scan, key, at + 1, listed - 1);
-                at = listed - 1;
+                // Asked for, never named: a text cannot tell a type's list from a comparison, nor a value from a dynamic one.
+                _extract.Reference(key, CodeEdgeKinds.Calls, symbol, token.Line, probe: true, at: PlaceOf(scan, at));
+
+                // What is indexed to be changed in place is read there too: list[0] += 1.
+                if (symbol == Index && Compounds(scan, scan.Past(at)))
+                {
+                    _extract.Reference(key, CodeEdgeKinds.Uses, symbol, token.Line, probe: true, at: PlaceOf(scan, at));
+                }
             }
 
             return at;
         }
 
         var word = scan.Text(at);
-        var line = token.Line;
 
         if (_testFile && word is "for" or "while" or "do")
         {
             Loop(run, word);
         }
 
-        if (word is "catch" && scan.Is(scan.Next(at), "(") && scan.Match(scan.Next(at)) is var caught and > 0)
-        {
-            Caught(scan, at, caught, locals);
-            return caught;
-        }
-
         if (word is "case")
         {
-            var stop = PatternEnd(scan, scan.Next(at), to);
-            Pattern(text, scan.Next(at), stop, key, locals, matching: true);
-            return stop - 1;
+            run.PatternEnd = Math.Max(run.PatternEnd, PatternEnd(scan, scan.Next(at), to));
         }
-
-        if (word is "var" or "final" && scan.Next(at) is var bracket && scan.Opens(bracket))
+        else if (word is "var" or "final")
         {
-            var past = scan.Past(bracket);
-
-            // A record's type a local is declared with - final (int, String) pair - or a declaration's pattern:
-            // var (a, b) = pair, final [first, ...] = items, for (final (key, value) in pairs).
-            if (scan.Is(bracket, "(") && scan.IsName(past) && !Reserved.Contains(scan.Text(past)) && past < to)
-            {
-                TypeReferences(scan, key, bracket, past);
-                locals.Types[scan.Text(past)] = null;
-                at = past;
-            }
-            else
-            {
-                Pattern(text, bracket, past, key, locals, matching: false);
-                at = past - 1;
-            }
-
-            return at;
-        }
-
-        // What a cast or a test names after as, is or is! is a type: o as Model, o is! Model.
-        if (word is "as" or "is" && !IsMember(scan, scan.Previous(at)) && (scan.Is(scan.Next(at), "!") ? scan.Next(scan.Next(at)) : scan.Next(at)) is var cast
-            && TypeAfter(scan, cast) is var castEnd && castEnd > cast)
-        {
-            TypeReferences(scan, key, cast, castEnd);
-            return castEnd - 1;
-        }
-
-        if (word is "new" or "const" && Instantiated(scan, at, key) is var made and > 0)
-        {
-            return made - 1;
+            run.PatternEnd = Math.Max(run.PatternEnd, Destructured(scan, at));
         }
 
         if (word is "super" or "this" && scan.Is(scan.Next(at), "(") && !IsMember(scan, scan.Previous(at)))
         {
             var open = scan.Next(at);
-            _extract.Reference(key, CodeEdgeKinds.Calls, Unnamed, line, ScanCalls.CallArity(scan, open, scan.CloseOf(open), DartCalls),
-                new ExtractQualifier(word == "super" ? CodeQualifierKinds.Base : CodeQualifierKinds.This));
+            _extract.Reference(key, CodeEdgeKinds.Calls, Unnamed, token.Line, ScanCalls.CallArity(scan, open, scan.CloseOf(open), DartCalls), new ExtractQualifier(word == "super" ? CodeQualifierKinds.Base : CodeQualifierKinds.This), at: PlaceOf(scan, at));
             return at;
         }
 
-        // A declaration's type - Shape s = make(), (Item item) =>, Widget helper() {} - names types, no value the code
-        // reads: its references, and the reading goes on at the name it declares.
-        if (DeclaredType(scan, at) is var declarator and >= 0 && declarator < to)
+        if (IsWord(scan, at))
         {
-            TypeReferences(scan, key, at, declarator);
-            return declarator - 1;
-        }
-
-        Local(scan, at, locals);
-
-        if (ScanCalls.At(scan, at, IsMember(scan, scan.Previous(at)) ? DartMemberCalls : DartCalls) is not { } call)
-        {
-            Used(scan, at, key, locals, word, line);
             return at;
         }
 
-        var previous = scan.Previous(at);
-        var member = IsMember(scan, previous);
+        var member = IsMember(scan, scan.Previous(at));
 
-        if (!member && (scan.Is(previous, "var") || scan.Is(previous, "final")))
+        // What the names before it lead to: a value or a type its place says, or the type this one is built on.
+        var on = !member ? null : new ExtractQualifier(scan.Is(scan.Previous(scan.Previous(at)), "super") ? CodeQualifierKinds.Base : CodeQualifierKinds.Value);
+
+        // What a type is matched by - Circle(:r) - is no call; a constant's constructor in a pattern is: const Circle(1).
+        if ((at < run.PatternEnd && !scan.Is(scan.Previous(at), "const")) || ScanCalls.At(scan, at, member ? DartMemberCalls : DartCalls) is not { } call)
         {
-            // A declaration's object pattern: var Point(:x, :y) = p.
-            Pattern(text, at, call.Close + 1, key, locals, matching: false);
+            _extract.Reference(key, CodeEdgeKinds.Uses, word, token.Line, qualifier: on, at: PlaceOf(scan, at));
+
+            // What is changed in place is read there too, which the analyzer says of the write alone: count += 1, count++.
+            if (Compounds(scan, scan.Next(at)) || (!IsMember(scan, scan.Next(at)) && IsIncremented(scan, at)))
+            {
+                _extract.Reference(key, CodeEdgeKinds.Uses, word, token.Line, probe: true, at: PlaceOf(scan, at));
+            }
+
+            return at;
+        }
+
+        if (_testFile && !member && at >= run.LocalEnd && IsLocalFunction(scan, scan.Previous(at), call))
+        {
+            // One in another ends before that does, so a stretch of code is passed over once, however they nest.
+            run.LocalEnd = Body(scan, call.Close + 1, to).Last;
+        }
+
+        // A test call is a node of its own, what its arguments call its own - those before its description, the code that
+        // says that, and those after it, each a run read next.
+        if (_testFile && !run.Describes && Test(scan, at, call, run) is { } test)
+        {
+            runs.Push(new CodeRun(text, test.Described.End, call.Close, test.Key));
+            runs.Push(new CodeRun(text, test.Described.Start, test.Described.End, test.Key) { Describes = true });
+            runs.Push(new CodeRun(text, scan.Next(at), test.Described.Start, test.Key));
+            _extract.Reference(test.Key, CodeEdgeKinds.Calls, word, token.Line, call.Arity, at: PlaceOf(scan, at));
             return call.Close;
         }
 
-        if (!member && IsLocalFunction(scan, previous, call))
+        // for (final name in names) and names.forEach((name) {}) alike.
+        if (member && word is "forEach" or "map")
         {
-            // Its parameters are read as a closure's are: their types references, their defaults the body's code.
-            locals.LocalFunctions.Add(word);
-            Parameterized(scan, call.Open, call.Close, locals, typed);
+            run.LoopEnd = Math.Max(run.LoopEnd, call.Close);
+        }
 
-            // One in another ends before that does, so a stretch of code is passed over once, however they nest.
-            if (_testFile && at >= run.LocalEnd)
+        _extract.Reference(key, CodeEdgeKinds.Calls, word, token.Line, call.Arity, on, at: PlaceOf(scan, at));
+        return at;
+    }
+
+    /// <summary>The operator an index runs, as a type declares it.</summary>
+    internal const string Index = "operator[]";
+
+    /// <summary>Whether what begins at <paramref name="at"/>, after a value, changes it in place: <c>+=</c> and its kind, <c>??=</c>, <c>++</c> and <c>--</c>.</summary>
+    private static bool Compounds(ScannedText scan, int at)
+    {
+        if (at >= scan.Count || scan.Is(at, "??="))
+        {
+            return at < scan.Count;
+        }
+
+        var last = at;
+
+        while (last + 1 < scan.Count && last - at < LongestCompound - 1 && scan[last].Length == 1 && scan[last].Start + 1 == scan[last + 1].Start && scan[last].Kind == ScanTokenKind.Punctuation && !scan.Is(last, "="))
+        {
+            if (scan.Text(last) is not ("+" or "-" or "*" or "/" or "~" or "%" or "&" or "|" or "^" or "<" or ">"))
             {
-                run.LocalEnd = Body(scan, call.Close + 1, to).Last;
+                return false;
             }
 
-            return call.Open;
-        }
-
-        // Where the reading goes on from, past what is read as a run of its own.
-        var read = at;
-
-        // A test call is a node of its own, what its arguments call its own - those before its description, the code that
-        // says that, and those after it, each a run read next; and where it calls a helper, that call is the test's own too.
-        if (_testFile && !run.Describes && Test(scan, at, call, run) is { } test)
-        {
-            runs.Push(new CodeRun(text, test.Described.End, call.Close, test.Key, locals));
-            runs.Push(new CodeRun(text, test.Described.Start, test.Described.End, test.Key, locals) { Describes = true });
-            runs.Push(new CodeRun(text, call.Open + 1, test.Described.Start, test.Key, locals));
-
-            if (!test.Helper)
+            if (last == at && scan.Text(at) is "+" or "-" && scan.Text(at + 1) == scan.Text(at))
             {
-                return call.Close;
+                return true;
             }
 
-            (key, read) = (test.Key, call.Close);
+            last++;
         }
 
-        if (Finds(scan, at, word) is { } finds)
+        return last > at && scan.Is(last, "=");
+    }
+
+    /// <summary>The length of Dart's longest operator that changes a value in place, <c>&gt;&gt;&gt;=</c>.</summary>
+    private const int LongestCompound = 4;
+
+    /// <summary>Whether the last name of a chain, at <paramref name="at"/>, is incremented or decremented by what stands before the chain: <c>++cart.count</c>.</summary>
+    private static bool IsIncremented(ScannedText scan, int at)
+    {
+        var first = at;
+
+        while (IsMember(scan, scan.Previous(first)) && scan.IsName(scan.Previous(scan.Previous(first))))
         {
-            _extract.Dynamic(line, finds, Reflection);
+            first = scan.Previous(scan.Previous(first));
         }
 
-        if (member)
+        var sign = scan.Previous(first);
+        return sign > 0 && scan.Text(sign) is "+" or "-" && sign > 0 && scan.Text(sign) == scan.Text(sign - 1) && scan[sign - 1].Start + 1 == scan[sign].Start;
+    }
+
+    /// <summary>
+    /// Where the pattern the <c>var</c> or <c>final</c> at <paramref name="at"/> declares by ends - <c>var Point(:x) = p</c>,
+    /// <c>final [first, ...] = items</c>, <c>for (final MapEntry(:key) in entries)</c> - or <paramref name="at"/> where it declares by a name.
+    /// </summary>
+    private static int Destructured(ScannedText scan, int at)
+    {
+        var first = scan.Next(at);
+
+        if (scan.Opens(first))
         {
-            // for (final name in names) and names.forEach((name) {}) alike.
-            if (word is "forEach" or "map")
-            {
-                run.LoopEnd = Math.Max(run.LoopEnd, call.Close);
-            }
-
-            MemberCall(scan, previous, call, key, locals, word, line);
-            return read;
+            return scan.Past(first);
         }
 
-        if (locals.LocalFunctions.Contains(word))
+        // Past an import's prefix: final shapes.Circle(:r) = c.
+        while (scan.IsName(first) && scan.Is(scan.Next(first), "."))
         {
-            return read;
+            first = scan.Next(scan.Next(first));
         }
 
-        if (locals.Types.ContainsKey(word) || locals.Functions.Contains(word)
-            || (owner is not null && _functionFields.TryGetValue(owner, out var fields) && fields.Contains(word))
-            || _functionValues.Contains(word))
+        return ScanCalls.At(scan, first, DartMemberCalls) is { } call && (scan.Is(scan.Next(call.Close), "=") || scan.Is(scan.Next(call.Close), "in")) ? call.Close : at;
+    }
+
+    /// <summary>
+    /// The operator that may begin at <paramref name="at"/>, one a type may declare, as a declaration of it is named; null where
+    /// none does - a generator's star, a list's bracket, a word's own mark. A later character of one is none of its own.
+    /// </summary>
+    private static string? OperatorAt(ScannedText scan, int at)
+    {
+        if (scan[at].Length != 1 || (at > 0 && scan[at - 1] is var before && before.Start + before.Length == scan[at].Start && Continues(scan.Text(at - 1), scan.Text(at))))
         {
-            _extract.Dynamic(line, $"a call through the function value {word}", FunctionValue);
-            return read;
+            return null;
         }
 
-        _extract.Reference(key, CodeEdgeKinds.Calls, word, line, call.Arity);
-        return read;
+        var previous = scan.Previous(at);
+
+        return scan.Text(at) switch
+        {
+            // An index, where what it is of stands before it: a list's begins a value.
+            "[" => previous >= 0 && ((scan.IsName(previous) && !IsWord(scan, previous)) || scan.Is(previous, ")") || scan.Is(previous, "]") || scan.Is(previous, "?") || scan.Is(previous, "!")) ? Index : null,
+            "*" => scan.Is(previous, "sync") || scan.Is(previous, "async") || scan.Is(previous, "yield") ? null : "operator*",
+            "=" => Follows("=") ? "operator==" : null,
+            "!" => Follows("=") ? "operator==" : null,
+            "&" => Follows("&") ? null : "operator&",
+            "|" => Follows("|") ? null : "operator|",
+            "~" => Follows("/") ? "operator~/" : "operator~",
+            "<" => Follows("<") ? "operator<<" : Follows("=") ? "operator<=" : "operator<",
+            ">" => Follows(">") ? "operator>>" : Follows("=") ? "operator>=" : "operator>",
+            "+" or "-" or "/" or "%" or "^" => "operator" + scan.Text(at),
+            _ => null,
+        };
+
+        bool Follows(string next) => at + 1 < scan.Count && scan[at].Start + 1 == scan[at + 1].Start && scan.Is(at + 1, next);
+
+        static bool Continues(string first, string second) => (first, second) switch
+        {
+            (_, "=") => first is "=" or "!" or "<" or ">" or "+" or "-" or "*" or "/" or "%" or "&" or "|" or "^" or "~",
+            ("~", "/") => true,
+            _ => first == second && first is "&" or "|" or "<" or ">" or "+" or "-",
+        };
     }
 
     /// <summary>
@@ -2326,16 +2032,6 @@ internal sealed class DartReading
     }
 
     /// <summary>
-    /// How the call of <paramref name="word"/> at <paramref name="at"/> finds what it uses while it runs, where it does: one
-    /// of <c>dart:mirrors</c>, which looks into what is declared, or <c>Isolate.spawnUri</c>, which runs the program an
-    /// address names; <see langword="null"/> for any other.
-    /// </summary>
-    private string? Finds(ScannedText scan, int at, string word)
-        => word == "spawnUri" && scan.Is(scan.Previous(at), ".") && scan.Is(scan.Previous(scan.Previous(at)), "Isolate") ? "Isolate.spawnUri, which runs the program an address names"
-            : Mirrors.Contains(word) && Written(scan, at) is { } written && _mirrorsLibrary.Named(written) is [_] ? $"{word} of dart:mirrors, which looks into what is declared"
-            : null;
-
-    /// <summary>
     /// What the name at <paramref name="at"/> is written as - alone, or after one name and a dot, as a prefix's is - where
     /// nothing more stands before it; <see langword="null"/> for any other member.
     /// </summary>
@@ -2353,529 +2049,8 @@ internal sealed class DartReading
         return scan.Is(dot, ".") && scan.IsName(prefix) && !IsMember(scan, scan.Previous(prefix)) ? [scan.Text(prefix), scan.Text(at)] : null;
     }
 
-    /// <summary>
-    /// A member read or written without a call of it - <c>x.y</c>, <c>x?.y</c>, a cascade - or a bare name the code
-    /// reads, the first of a receiver's chain among them (<see cref="Bare"/>): a use of the member by its name, qualified
-    /// by what its receiver is where the file says. A name a named argument, a record or a label writes before a colon is
-    /// a name, not a read, where one a map's key, a case or a conditional writes there is.
-    /// </summary>
-    private void Used(ScannedText scan, int at, QualifiedName key, Locals locals, string word, int line)
-    {
-        var previous = scan.Previous(at);
-
-        if (IsMember(scan, previous))
-        {
-            MemberUse(scan, at, key, locals, word, line);
-            return;
-        }
-
-        if (scan.Is(scan.Next(at), ":") && !scan.Is(previous, "case") && !ScanCalls.IsConditionalColon(scan, scan.Next(at)) && !IsMapKey(scan, at))
-        {
-            return;
-        }
-
-        Bare(scan, at, key, locals, word, line);
-    }
-
-    /// <summary>
-    /// A bare name the code reads, the first of a receiver's chain among them: a use of it. A local, a parameter, a
-    /// function value, a word of the language and a label a <c>break</c> or a <c>continue</c> names are its own or none,
-    /// and no use, and so is a name a member is reached through that is no value - an import's prefix, a type's.
-    /// </summary>
-    private void Bare(ScannedText scan, int at, QualifiedName key, Locals locals, string word, int line)
-    {
-        if ((IsMember(scan, scan.Next(at)) && (_prefixes.Contains(word) || IsTypeName(word)))
-            || word == "_" || NoTypes.Contains(word) || Builtins.Contains(word) || ScanCalls.NamesLabel(scan, at)
-            || locals.Types.ContainsKey(word) || locals.Functions.Contains(word) || locals.LocalFunctions.Contains(word) || NoCalls.Contains(word))
-        {
-            return;
-        }
-
-        _extract.Reference(key, CodeEdgeKinds.Uses, word, line);
-
-        if (IsWritten(scan, at))
-        {
-            _extract.Reference(key, CodeEdgeKinds.Uses, Setter(word), line);
-        }
-    }
-
-    /// <summary>The name a setter of <paramref name="word"/> is declared by (<c>count=</c>), which a write of it uses besides the name itself, as a getter of it may be read.</summary>
-    private static string Setter(string word) => word + "=";
-
-    /// <summary>
-    /// Whether the name at <paramref name="at"/> - alone, or the last of a chain of members, a cascade's section's among
-    /// them - is written: an assignment or a compound one after it, an increment or a decrement after it or before the
-    /// chain. The chain is read back only from its last name, so each is read once. A comparison is no write: the
-    /// operator is read as Dart reads it, the longest one written (<see cref="OperatorAt"/>), so <c>==</c> is not <c>=</c>.
-    /// </summary>
-    private static bool IsWritten(ScannedText scan, int at)
-    {
-        var next = scan.Next(at);
-
-        if (Writes.Contains(OperatorAt(scan, next)))
-        {
-            return true;
-        }
-
-        if (IsMember(scan, next))
-        {
-            return false;
-        }
-
-        var first = at;
-
-        while (IsMember(scan, scan.Previous(first)) && scan.Previous(scan.Previous(first)) is var name && name >= 0 && scan.IsName(name))
-        {
-            first = name;
-        }
-
-        return IsIncrementBefore(scan, scan.Previous(first));
-    }
-
-    /// <summary>
-    /// The operator that begins at the token <paramref name="at"/>, as Dart reads it - the longest one of the punctuation
-    /// written there without a space (<c>+=</c>, <c>==</c>, <c>~/=</c>, <c>&gt;&gt;&gt;=</c>), which the lexer gives a
-    /// character at a time, as a <c>&gt;</c> may close type arguments; empty where no punctuation begins there. At most
-    /// <see cref="LongestOperator"/> characters are read.
-    /// </summary>
-    private static string OperatorAt(ScannedText scan, int at)
-    {
-        if (at < 0 || at >= scan.Count || scan[at].Kind != ScanTokenKind.Punctuation)
-        {
-            return string.Empty;
-        }
-
-        var first = scan.Text(at);
-        var written = first;
-
-        for (var next = scan.Next(at); written.Length < LongestOperator && next < scan.Count && scan[next].Kind == ScanTokenKind.Punctuation
-            && scan[next].Start == scan[scan.Previous(next)].End; next = scan.Next(next))
-        {
-            written += scan.Text(next);
-        }
-
-        for (var length = Math.Min(written.Length, LongestOperator); length > first.Length; length--)
-        {
-            if (Operators.Contains(written[..length]))
-            {
-                return written[..length];
-            }
-        }
-
-        return first;
-    }
-
-    /// <summary>
-    /// Whether the token at <paramref name="before"/> ends an increment or a decrement written before what follows it:
-    /// a <c>+</c> or a <c>-</c> that is the second of a pair, as Dart pairs a run of them written without a space from
-    /// its first (<c>a+++b</c> is <c>a++ + b</c>).
-    /// </summary>
-    private static bool IsIncrementBefore(ScannedText scan, int before)
-    {
-        if (before < 0 || !(scan.Is(before, "+") || scan.Is(before, "-")))
-        {
-            return false;
-        }
-
-        var sign = scan.Text(before);
-        var run = 1;
-
-        for (var index = before; scan.Previous(index) is var previous and >= 0 && scan.Is(previous, sign) && scan[previous].End == scan[index].Start; index = previous)
-        {
-            run++;
-        }
-
-        return run % 2 == 0;
-    }
-
-    /// <summary>Whether the name at <paramref name="at"/>, a colon after it, is a map's key - <c>{kRed: 1}</c> - an entry's first, of a brace that is a collection's.</summary>
-    private bool IsMapKey(ScannedText scan, int at)
-        => scan.Previous(at) is var before && (scan.Is(before, "{") || scan.Is(before, ","))
-            && Enclosing(scan, at) is var open and >= 0 && scan.Is(open, "{") && IsCollection(scan, open);
-
-    /// <summary>
-    /// The bracket the token at <paramref name="at"/> stands in: back over the groups before it to their opener; each comma
-    /// passed is kept with it, so the entries of one long list find it once, in a time of the list's length.
-    /// </summary>
-    private int Enclosing(ScannedText scan, int at)
-    {
-        var known = _enclosing.GetValue(scan, _ => []);
-        var passed = new List<int>();
-        var found = -1;
-
-        for (var index = scan.Previous(at); index >= 0; index = scan.Previous(index))
-        {
-            if (scan.Is(index, ")") || scan.Is(index, "]") || scan.Is(index, "}"))
-            {
-                if (scan.Match(index) is not (var open and >= 0))
-                {
-                    break;
-                }
-
-                index = open;
-            }
-            else if (scan.Opens(index))
-            {
-                found = index;
-                break;
-            }
-            else if (scan.Is(index, ","))
-            {
-                if (known.TryGetValue(index, out var opener))
-                {
-                    found = opener;
-                    break;
-                }
-
-                passed.Add(index);
-            }
-        }
-
-        foreach (var comma in passed)
-        {
-            known[comma] = found;
-        }
-
-        return found;
-    }
-
-    /// <summary>
-    /// A call of <paramref name="word"/> on what stands before the <c>.</c>, <c>?.</c>, <c>..</c> or <c>?..</c> at
-    /// <paramref name="dot"/>: a reference qualified by that receiver, a cascade's its target; one through a function
-    /// value's <c>call</c>, <c>Function.apply</c> or a field of a function type marked dynamic, and not linked.
-    /// </summary>
-    private void MemberCall(ScannedText scan, int dot, ScannedCall call, QualifiedName key, Locals locals, string word, int line)
-    {
-        var target = scan.Is(dot, "..") || scan.Is(dot, "?..") ? CascadeHead(scan, dot) : dot;
-
-        if (word == "call" || (word == "apply" && scan.Is(scan.Previous(target), "Function")))
-        {
-            _extract.Dynamic(line, word == "call" ? "a call through a function value's call" : "a call through Function.apply", FunctionValue);
-            return;
-        }
-
-        var receiver = Receiver(scan, target, locals, out var dynamic);
-
-        if (dynamic is not null)
-        {
-            _extract.Dynamic(line, $"a call on the dynamic value {dynamic}", DynamicValue);
-        }
-
-        if (receiver.Kind == CodeQualifierKinds.This && IsFunctionField(_extract.Node(key), word))
-        {
-            _extract.Dynamic(line, $"a call through the function value {word}", FunctionValue);
-            return;
-        }
-
-        _extract.Reference(key, CodeEdgeKinds.Calls, word, line, call.Arity, receiver);
-    }
-
-    /// <summary>Whether <paramref name="name"/> is a field of a function type of the type the node <paramref name="from"/> is a member of.</summary>
-    private bool IsFunctionField(ExtractNode from, string name)
-    {
-        var qualified = from.Qualified.Whole();
-
-        return qualified.LastIndexOf('.') is var dot and > 0 && qualified[..dot] is var holder
-            && _functionFields.TryGetValue(holder[(holder.LastIndexOf('.') + 1)..], out var fields) && fields.Contains(name);
-    }
-
     /// <summary>Whether the token at <paramref name="at"/> makes what follows it a member of what precedes it: <c>.</c>, <c>?.</c>, <c>..</c>, <c>?..</c>.</summary>
     private static bool IsMember(ScannedText scan, int at) => at >= 0 && at < scan.Count && Accessors.Contains(scan.Text(at));
-
-    /// <summary>The operators that write the name before them, as a setter of it is run: an assignment, a compound one, an increment and a decrement.</summary>
-    private static readonly HashSet<string> Writes = new(StringComparer.Ordinal) { "=", "+=", "-=", "*=", "/=", "~/=", "%=", "<<=", ">>=", ">>>=", "&=", "^=", "|=", "??=", "++", "--" };
-
-    /// <summary>Dart's operators of more than one character - the writes and the rest - by which <see cref="OperatorAt"/> reads the longest one written.</summary>
-    private static readonly HashSet<string> Operators = new([.. Writes, "==", "!=", "<=", ">=", "&&", "||", "~/", "<<", ">>", ">>>", "??", "=>", "?.", "..", "?..", "...", "...?"], StringComparer.Ordinal);
-
-    /// <summary>The length of Dart's longest operator, <c>&gt;&gt;&gt;=</c>.</summary>
-    private const int LongestOperator = 4;
-
-    /// <summary>
-    /// The first <c>..</c> or <c>?..</c> of the cascade the one at <paramref name="cascade"/> is a section of: back over
-    /// the sections before it at its own depth - each a member's name, its arguments and what it assigns - to what
-    /// begins the cascade.
-    /// </summary>
-    private static int CascadeHead(ScannedText scan, int cascade)
-    {
-        var head = cascade;
-
-        for (var at = scan.Previous(cascade); at >= 0; at = scan.Previous(at))
-        {
-            if (scan.Is(at, ")") || scan.Is(at, "]") || scan.Is(at, "}"))
-            {
-                if (scan.Match(at) is not (var open and >= 0))
-                {
-                    break;
-                }
-
-                at = open;
-            }
-            else if (scan.Is(at, "..") || scan.Is(at, "?.."))
-            {
-                head = at;
-            }
-            else if (scan.Opens(at) || scan.Is(at, ";") || scan.Is(at, ",") || scan.Is(at, "=>"))
-            {
-                break;
-            }
-        }
-
-        return head;
-    }
-
-    /// <summary>
-    /// A use of the member <paramref name="word"/> at <paramref name="at"/>, read after the <c>.</c>, <c>?.</c>, <c>..</c>
-    /// or <c>?..</c> before it: a reference qualified by its receiver, kept as what the chain of the member after it is
-    /// linked to.
-    /// </summary>
-    private void MemberUse(ScannedText scan, int at, QualifiedName key, Locals locals, string word, int line)
-    {
-        var receiver = Receiver(scan, scan.Previous(at), locals, out var dynamic);
-        var made = _extract.Reference(key, CodeEdgeKinds.Uses, word, line, qualifier: receiver);
-
-        if (made >= 0)
-        {
-            _chained[(scan, at)] = (made, dynamic);
-        }
-
-        // A member written is its setter's use too, of the same receiver: cart.count = 3, cart..count += 1.
-        if (IsWritten(scan, at))
-        {
-            _extract.Reference(key, CodeEdgeKinds.Uses, Setter(word), line, qualifier: receiver);
-        }
-    }
-
-    /// <summary>
-    /// What a call on the receiver before the token at <paramref name="dot"/> is qualified by: <c>this</c>, <c>super</c>,
-    /// an import's prefix, the type a local is declared with, a type a constructor's call makes, a type's name, or a
-    /// value by its name - <paramref name="dynamic"/> the local's name where it is declared <c>dynamic</c>; a chain of names
-    /// one more than the chain before its last (<see cref="Chained"/>).
-    /// </summary>
-    private ExtractQualifier Receiver(ScannedText scan, int dot, Locals locals, out string? dynamic)
-    {
-        dynamic = null;
-        var at = Unasserted(scan, scan.Previous(dot));
-
-        if (scan.Is(at, ">") && ScanCalls.TypeArgumentsStart(scan, at, DartTypes) is var less and >= 0 && scan.IsName(scan.Previous(less)))
-        {
-            at = scan.Previous(less);
-        }
-
-        if (!scan.IsName(at))
-        {
-            return scan.Is(at, ")") && scan.Match(at) is var open and >= 0 && Made(scan, open) is { } made
-                ? new ExtractQualifier(CodeQualifierKinds.Type, made)
-                : new ExtractQualifier(CodeQualifierKinds.Value);
-        }
-
-        var before = scan.Previous(at);
-
-        if (scan.Is(before, ".") || scan.Is(before, "?."))
-        {
-            return Chained(scan, at, out dynamic);
-        }
-
-        // A name that is a member of something more - a cascade's section - is a value of no type the file says.
-        if (IsMember(scan, before))
-        {
-            return new ExtractQualifier(CodeQualifierKinds.Value);
-        }
-
-        var name = scan.Text(at);
-
-        if (name == "this")
-        {
-            return new ExtractQualifier(CodeQualifierKinds.This);
-        }
-
-        if (name == "super")
-        {
-            return new ExtractQualifier(CodeQualifierKinds.Base);
-        }
-
-        if (locals.Types.TryGetValue(name, out var declared))
-        {
-            if (declared == "dynamic")
-            {
-                dynamic = name;
-                return new ExtractQualifier(CodeQualifierKinds.Value);
-            }
-
-            return declared is not null ? new ExtractQualifier(CodeQualifierKinds.Type, declared) : new ExtractQualifier(CodeQualifierKinds.Value);
-        }
-
-        if (_prefixes.Contains(name))
-        {
-            return new ExtractQualifier(CodeQualifierKinds.Prefix, name);
-        }
-
-        return new ExtractQualifier(IsTypeName(name) ? CodeQualifierKinds.Named : CodeQualifierKinds.Value, name);
-    }
-
-    /// <summary>
-    /// What a receiver whose last name, at <paramref name="at"/>, is a member of the names before it is: what the use of
-    /// that member was qualified by says what the chain is - <c>this</c>'s member a value of its one name; a chain from a
-    /// value's name or a type's or a prefix's one name more, linked to that use (<see cref="ExtractQualifier.Link"/>),
-    /// which says the rest; a chain from anything else - <c>super</c>, a local, a call's result - a value of no type the
-    /// file says, its <paramref name="dynamic"/> the chain's first local's where it is declared <c>dynamic</c>. Each member
-    /// of a chain is read once, from the use of the member before it, so a chain of any length is read in a time of its
-    /// length and written in its names once.
-    /// </summary>
-    private ExtractQualifier Chained(ScannedText scan, int at, out string? dynamic)
-    {
-        dynamic = null;
-
-        if (!_chained.TryGetValue((scan, at), out var chained))
-        {
-            return new ExtractQualifier(CodeQualifierKinds.Value);
-        }
-
-        dynamic = chained.Dynamic;
-
-        return _extract.ReferenceAt(chained.Reference).Qualifier switch
-        {
-            { Kind: CodeQualifierKinds.This } => new ExtractQualifier(CodeQualifierKinds.Value, scan.Text(at)),
-            { Kind: CodeQualifierKinds.Value, WritesNames: true } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = chained.Reference },
-            { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Prefix } => new ExtractQualifier(CodeQualifierKinds.Named) { Link = chained.Reference },
-            _ => new ExtractQualifier(CodeQualifierKinds.Value),
-        };
-    }
-
-    /// <summary><paramref name="at"/>, or the token before it where it is a non-null assertion's <c>!</c>.</summary>
-    private static int Unasserted(ScannedText scan, int at) => scan.Is(at, "!") ? scan.Previous(at) : at;
-
-    /// <summary>
-    /// The type a constructor's call at <paramref name="open"/>'s parenthesis makes, where the call is one - a type's name,
-    /// a prefix before it, a constructor's name after it, <c>new</c> or <c>const</c> before - as it is written: <c>Foo</c>,
-    /// <c>p.Foo</c>; <see langword="null"/> where the call is none.
-    /// </summary>
-    private string? Made(ScannedText scan, int open)
-    {
-        var at = scan.Previous(open);
-
-        if (scan.Is(at, ">") && ScanCalls.TypeArgumentsStart(scan, at, DartTypes) is var less and >= 0)
-        {
-            at = scan.Previous(less);
-        }
-
-        if (!scan.IsName(at))
-        {
-            return null;
-        }
-
-        var names = ChainAt(scan, FirstOfChain(scan, at), scan.Next(at)).Names;
-
-        // Foo<T>.named(: the type's arguments between its name and its constructor's.
-        if (scan.Is(scan.Previous(names[0]), ".") && scan.Previous(scan.Previous(names[0])) is var greater && scan.Is(greater, ">")
-            && ScanCalls.TypeArgumentsStart(scan, greater, DartTypes) is var arguments and >= 0 && scan.IsName(scan.Previous(arguments)))
-        {
-            names = [.. ChainAt(scan, FirstOfChain(scan, scan.Previous(arguments)), arguments).Names, .. names];
-        }
-
-        if (IsMember(scan, scan.Previous(names[0])))
-        {
-            return null;
-        }
-
-        var written = names.Select(index => scan.Text(index)).ToList();
-
-        if (_prefixes.Contains(written[0]) && written.Count > 1)
-        {
-            return IsTypeName(written[1]) && written.Count <= 3 ? $"{written[0]}.{written[1]}" : null;
-        }
-
-        return IsTypeName(written[0]) && written.Count <= 2 ? written[0] : null;
-    }
-
-    /// <summary>
-    /// The type the initializer from <paramref name="at"/> makes, where it is a constructor's call and nothing more -
-    /// <c>Foo(...)</c>, <c>const Foo.named(...)</c>, a cascade on one, the call followed by a <c>;</c>, the comma before
-    /// the next declarator, or <paramref name="end"/> where the initializer is known to end there; <see langword="null"/>
-    /// otherwise. It reads the call alone, never on to the statement's end, so a declaration of many declarators reads each
-    /// one's value once.
-    /// </summary>
-    /// <param name="scan">The text.</param>
-    /// <param name="at">Where the initializer begins.</param>
-    /// <param name="end">Where it ends, where its reader knows: a field's piece; none for a local's.</param>
-    private string? InitializerType(ScannedText scan, int at, int? end = null)
-    {
-        if (scan.Is(at, "new") || scan.Is(at, "const"))
-        {
-            at = scan.Next(at);
-        }
-
-        var (names, past) = ChainAt(scan, at, end ?? scan.Count);
-
-        if (names.Count == 0)
-        {
-            return null;
-        }
-
-        if (scan.Is(past, "<") && ScanCalls.TypeArgumentsEnd(scan, past, DartTypes) is var arguments and >= 0)
-        {
-            past = arguments;
-
-            // Foo<T>.named(...)
-            if (scan.Is(past, ".") && scan.IsName(scan.Next(past)))
-            {
-                past = scan.Next(scan.Next(past));
-            }
-        }
-
-        if (!scan.Is(past, "("))
-        {
-            return null;
-        }
-
-        var after = scan.Past(past);
-
-        if (!((end is { } bound && after >= bound) || scan.Is(after, ";") || scan.Is(after, ",") || scan.Is(after, "..") || scan.Is(after, "?..")))
-        {
-            return null;
-        }
-
-        return Made(scan, past);
-    }
-
-    /// <summary>
-    /// A <c>new</c> or <c>const</c> at <paramref name="at"/> before a constructor's call: an <c>instantiates</c> reference to
-    /// its type; answers where the reading goes on - at a named constructor's name, read as a call of it - or 0 where it
-    /// is none, a <c>const</c> declaration's or a collection's.
-    /// </summary>
-    private int Instantiated(ScannedText scan, int at, QualifiedName key)
-    {
-        var (names, past) = ChainAt(scan, scan.Next(at), scan.Count);
-
-        if (names.Count == 0 || NoCalls.Contains(scan.Text(names[0])))
-        {
-            return 0;
-        }
-
-        var typed = past;
-
-        if (scan.Is(typed, "<") && ScanCalls.TypeArgumentsEnd(scan, typed, DartTypes) is var arguments and >= 0)
-        {
-            typed = arguments;
-        }
-
-        if (!scan.Is(typed, "(") && !(scan.Is(typed, ".") && scan.IsName(scan.Next(typed)) && scan.Is(scan.Next(scan.Next(typed)), "(")))
-        {
-            return 0;
-        }
-
-        // p.Foo.named: the prefix, the type and the constructor's name.
-        var written = names.Select(index => scan.Text(index)).ToList();
-        var typeNames = written.Count > 1 && !IsTypeName(written[^1]) ? written.Count - 1 : written.Count;
-        var made = Mention(key, CodeEdgeKinds.Instantiates, QualifiedName.Of(string.Join('.', written.Take(typeNames))), scan[names[0]].Line);
-
-        // The type's last name is what the constructor's name - read on as a call on the type - is chained to: the
-        // instantiation itself says what the type is written with, a prefix or a type's names.
-        _chained[(scan, names[typeNames - 1])] = (made, null);
-
-        // A constructor named after its type is read on as a call of that name on the type: Foo.named( calls Foo's named.
-        return typeNames < written.Count ? names[typeNames] : scan.Next(names[typeNames - 1]);
-    }
 
     /// <summary>The names joined by dots from <paramref name="at"/>, by index, and the index past the last.</summary>
     private static (List<int> Names, int Past) ChainAt(ScannedText scan, int at, int end)
@@ -2899,239 +2074,6 @@ internal sealed class DartReading
     }
 
     /// <summary>
-    /// A local the body declares at <paramref name="at"/>, where it declares one: after <c>var</c>, <c>final</c>,
-    /// <c>const</c> or <c>late</c> - its type what its initializer makes - or after a type, which it is declared with; and
-    /// each later declarator of its declaration.
-    /// </summary>
-    private void Local(ScannedText scan, int at, Locals locals)
-    {
-        if (Declared(scan, at) is not { } declared)
-        {
-            return;
-        }
-
-        var next = scan.Next(at);
-        var word = scan.Text(at);
-
-        if (declared.Inferred)
-        {
-            locals.Types[word] = scan.Is(next, "=") ? InitializerType(scan, scan.Next(next)) : null;
-        }
-        else
-        {
-            locals.Types[word] = declared.Type;
-
-            if (declared.Function)
-            {
-                locals.Functions.Add(word);
-            }
-        }
-
-        // A declaration's later declarators - final a = 1, b = 2 - are locals of it too: of its type, or of what each one's
-        // value makes where it is inferred; up to a name another declares, where a statement is left without its ;.
-        if (!(scan.Is(next, "=") || scan.Is(next, ",") || scan.Is(next, ";")))
-        {
-            return;
-        }
-
-        foreach (var later in ScanCalls.LaterDeclarators(scan, at, scan.Count, lineEnds: false, other => Declared(scan, other) is not null))
-        {
-            var after = scan.Next(later);
-
-            if (scan.IsName(later) && !Reserved.Contains(scan.Text(later)) && (scan.Is(after, "=") || scan.Is(after, ",") || scan.Is(after, ";")))
-            {
-                locals.Types[scan.Text(later)] = !declared.Inferred ? locals.Types[word]
-                    : scan.Is(after, "=") ? InitializerType(scan, scan.Next(after))
-                    : null;
-            }
-        }
-    }
-
-    /// <summary>
-    /// What a local the body declares at <paramref name="at"/> is declared as, where it declares one: after <c>var</c>,
-    /// <c>final</c>, <c>const</c> or <c>late</c>, inferred; after a type, of that type, and whether it is a function type;
-    /// <see langword="null"/> where the name declares nothing. The one rule a body's local is told by, which
-    /// <see cref="Local"/> reads and each declaration's later declarators are read up to.
-    /// </summary>
-    private (bool Inferred, string? Type, bool Function)? Declared(ScannedText scan, int at)
-    {
-        var next = scan.Next(at);
-
-        if (!scan.IsName(at) || Reserved.Contains(scan.Text(at)) || !EndsDeclarator(scan, next))
-        {
-            return null;
-        }
-
-        var previous = scan.Previous(at);
-
-        if (scan.Is(previous, "var") || scan.Is(previous, "final") || scan.Is(previous, "const") || scan.Is(previous, "late"))
-        {
-            return (true, null, false);
-        }
-
-        return TypeBefore(scan, previous, nullableToo: !scan.Is(next, ":")) is { } typed ? (false, typed.Type, typed.Function) : null;
-    }
-
-    /// <summary>
-    /// The type the tokens up to <paramref name="end"/> end with, where they end with one - a name, a prefix's chain, type
-    /// arguments, a nullable <c>?</c> where <paramref name="nullableToo"/>, a function type with its return type - whether
-    /// it is a function type, and where it begins; <see langword="null"/> where no type ends there. A function type's
-    /// return type is read where <paramref name="functions"/>, as no function type of its own.
-    /// </summary>
-    private (string? Type, bool Function, int Start)? TypeBefore(ScannedText scan, int end, bool nullableToo, bool functions = true)
-    {
-        var at = end;
-
-        if (scan.Is(at, "?"))
-        {
-            if (!nullableToo)
-            {
-                return null;
-            }
-
-            at = scan.Previous(at);
-        }
-
-        if (scan.Is(at, ">"))
-        {
-            if (ScanCalls.TypeArgumentsStart(scan, at, DartTypes) is not (var less and >= 0))
-            {
-                return null;
-            }
-
-            at = scan.Previous(less);
-        }
-        else if (scan.Is(at, ")"))
-        {
-            // void Function(int) callback, Widget Function(BuildContext) builder: the return type before it, a function type's none.
-            if (!functions || scan.Match(at) is not (var open and >= 0) || !scan.Is(scan.Previous(open), "Function"))
-            {
-                return null;
-            }
-
-            var function = scan.Previous(open);
-            return (null, true, TypeBefore(scan, scan.Previous(function), nullableToo: true, functions: false)?.Start ?? function);
-        }
-
-        if (!scan.IsName(at) || (NoTypes.Contains(scan.Text(at)) && !scan.Is(at, "Function")))
-        {
-            return null;
-        }
-
-        if (scan.Is(at, "Function"))
-        {
-            return (null, true, at);
-        }
-
-        var last = at;
-        at = FirstOfChain(scan, last);
-
-        if (IsMember(scan, scan.Previous(at)))
-        {
-            return null;
-        }
-
-        var type = scan.Text(at, last + 1).Replace(" ", string.Empty, StringComparison.Ordinal);
-        return (type, IsFunctionTypeName(scan.Text(last)), at);
-    }
-
-    /// <summary>
-    /// The index past the type written from <paramref name="at"/>, where one begins there - a name or a prefix's chain,
-    /// its type arguments, a nullable <c>?</c>, each function type written after it with its parameters
-    /// (<c>Widget Function(BuildContext)?</c>) - and <paramref name="at"/> where none does: the one reading a type is
-    /// passed over by, forward, as <see cref="TypeBefore"/> reads one back.
-    /// </summary>
-    private static int TypeAfter(ScannedText scan, int at)
-    {
-        if (!scan.IsName(at) || (NoTypes.Contains(scan.Text(at)) && !scan.Is(at, "Function")) || scan.Is(at, "_"))
-        {
-            return at;
-        }
-
-        var past = at;
-
-        if (!scan.Is(at, "Function"))
-        {
-            past = ChainAt(scan, at, scan.Count).Past;
-
-            if (scan.Is(past, "<") && ScanCalls.TypeArgumentsEnd(scan, past, DartTypes) is var arguments and >= 0)
-            {
-                past = arguments;
-            }
-
-            past = scan.Is(past, "?") ? scan.Next(past) : past;
-        }
-
-        while (scan.Is(past, "Function"))
-        {
-            past = scan.Is(scan.Next(past), "(") ? scan.Past(scan.Next(past)) : scan.Next(past);
-            past = scan.Is(past, "?") ? scan.Next(past) : past;
-        }
-
-        return past;
-    }
-
-    /// <summary>Whether the token at <paramref name="next"/> may follow the name a body's declaration declares: its value, its end, the next declarator, a for-in's <c>in</c>, a closure's parameter's end, a for-each's colon.</summary>
-    private static bool EndsDeclarator(ScannedText scan, int next)
-        => scan.Is(next, "=") || scan.Is(next, ";") || scan.Is(next, ",") || scan.Is(next, "in") || scan.Is(next, ")") || scan.Is(next, ":");
-
-    /// <summary>
-    /// The index of the name the declaration of a body whose type begins at <paramref name="at"/> declares - a local's, a
-    /// closure's parameter's, a local function's - as <see cref="Local"/> and <see cref="IsLocalFunction"/> tell a
-    /// declared name from the type before it; -1 where no declaration's type begins there. The type is no value the code
-    /// reads: its names are references. A member's name begins none, and is told so before any type is read from it: a
-    /// chain's type is read from its first name alone, so a chain of names costs its length, asked of each name.
-    /// </summary>
-    private int DeclaredType(ScannedText scan, int at)
-    {
-        if (IsMember(scan, scan.Previous(at)))
-        {
-            return -1;
-        }
-
-        var name = TypeAfter(scan, at);
-
-        if (name == at || !scan.IsName(name) || Reserved.Contains(scan.Text(name)))
-        {
-            return -1;
-        }
-
-        var next = scan.Next(name);
-        var declares = EndsDeclarator(scan, next) || (ScanCalls.At(scan, name, DartCalls) is { } call && IsLocalFunction(scan, scan.Previous(name), call));
-
-        return declares && TypeBefore(scan, scan.Previous(name), nullableToo: !scan.Is(next, ":")) is { } typed && typed.Start == at ? name : -1;
-    }
-
-    /// <summary>A <c>catch</c>'s exception and stack trace at <paramref name="at"/>, as locals: the exception of the type its <c>on</c> names.</summary>
-    private void Caught(ScannedText scan, int at, int close, Locals locals)
-    {
-        var pieces = ScanCalls.Split(scan, scan.Next(at) + 1, close, null);
-        var on = scan.Previous(at);
-        var type = TypeBefore(scan, on, nullableToo: false) is { Type: { } named } && scan.Is(scan.Previous(FirstOfChain(scan, on)), "on") ? named : null;
-
-        for (var index = 0; index < pieces.Count; index++)
-        {
-            if (scan.IsName(pieces[index].Start))
-            {
-                locals.Types[scan.Text(pieces[index].Start)] = index == 0 ? type : "StackTrace";
-            }
-        }
-    }
-
-    /// <summary>The first name of the chain the name at <paramref name="last"/> ends.</summary>
-    private static int FirstOfChain(ScannedText scan, int last)
-    {
-        var at = last;
-
-        while (scan.Is(scan.Previous(at), ".") && scan.IsName(scan.Previous(scan.Previous(at))))
-        {
-            at = scan.Previous(scan.Previous(at));
-        }
-
-        return at;
-    }
-
-    /// <summary>
     /// Whether the parenthesis at <paramref name="open"/>, closed at <paramref name="close"/>, holds a closure's
     /// parameters: a body follows it, and what precedes it is no call's name nor a statement's word that a parenthesis
     /// follows.
@@ -3152,22 +2094,6 @@ internal sealed class DartReading
                 : !(scan.Is(before, ">") || scan.Is(before, ")") || scan.Is(before, "]")));
     }
 
-    /// <summary>
-    /// A closure's or a local function's parameters between the parentheses at <paramref name="open"/> and
-    /// <paramref name="close"/>: each a local of <paramref name="locals"/>, the span of each one's type among
-    /// <paramref name="typed"/>, so the walk reads it as the types it references and its default as code.
-    /// </summary>
-    private static void Parameterized(ScannedText scan, int open, int close, Locals locals, Dictionary<int, int> typed)
-    {
-        var parameters = ParametersOf(scan, open, close);
-        locals.Add(parameters);
-
-        foreach (var (start, end) in parameters.TypeSpans.Where(span => span.End > span.Start))
-        {
-            typed[start] = end;
-        }
-    }
-
     /// <summary>Whether the brace at <paramref name="open"/> holds a switch expression's arms: a <c>switch</c>'s parenthesis before it, and no <c>case</c> or <c>default</c> a statement's would begin with.</summary>
     private static bool IsSwitchExpression(ScannedText scan, int open)
         => scan.Previous(open) is var close && scan.Is(close, ")") && scan.Match(close) is var paren and >= 0 && scan.Is(scan.Previous(paren), "switch")
@@ -3175,19 +2101,13 @@ internal sealed class DartReading
 
     /// <summary>
     /// Whether the call at <paramref name="call"/>, after <paramref name="previous"/>, declares a local function: a body
-    /// follows its parameters, and a type - <c>void</c> among them - or a statement's start comes before its name.
+    /// follows its parameters, and a type or a statement's start comes before its name - never a guard, whose arrow follows it.
     /// </summary>
-    private bool IsLocalFunction(ScannedText scan, int previous, ScannedCall call)
-    {
-        var after = scan.Next(call.Close);
-
-        if (!(scan.Is(after, "{") || scan.Is(after, "=>") || scan.Is(after, "async") || (scan.Is(after, "sync") && scan.Is(scan.Next(after), "*"))))
-        {
-            return false;
-        }
-
-        return previous < 0 || scan.Is(previous, ";") || scan.Is(previous, "{") || scan.Is(previous, "}") || scan.Is(previous, "void") || TypeBefore(scan, previous, nullableToo: true) is not null;
-    }
+    private static bool IsLocalFunction(ScannedText scan, int previous, ScannedCall call)
+        => scan.Next(call.Close) is var after
+            && (scan.Is(after, "{") || scan.Is(after, "=>") || scan.Is(after, "async") || (scan.Is(after, "sync") && scan.Is(scan.Next(after), "*")))
+            && (previous < 0 || scan.Is(previous, ";") || scan.Is(previous, "{") || scan.Is(previous, "}") || scan.Is(previous, "void") || scan.Is(previous, ">") || scan.Is(previous, "?") || scan.Is(previous, ")")
+                || (scan.IsName(previous) && !IsWord(scan, previous) && !scan.Is(previous, "when")));
 
     /// <summary>The index past the pattern that begins at <paramref name="first"/>: at its <c>:</c>, its arrow, its guard, or the bracket that ends what holds it.</summary>
     private static int PatternEnd(ScannedText scan, int first, int to)
@@ -3205,180 +2125,6 @@ internal sealed class DartReading
         }
 
         return Math.Min(to, scan.Count);
-    }
-
-    /// <summary>
-    /// A pattern from <paramref name="from"/> to <paramref name="to"/> - one a <c>case</c>, an <c>if</c>'s <c>case</c> or a
-    /// switch expression's arm matches by where <paramref name="matching"/>, one a declaration destructures by else: each
-    /// string's constant parts a literal; each object pattern a <c>references</c> edge to the type it names, each getter
-    /// its fields name a use of that type's member; each type a variable or a cast is written with a reference; each
-    /// variable it declares - after <c>var</c> or <c>final</c> or a type, and in a declaration's pattern each name alone - a
-    /// local; and in a matching one each constant a value read - a name alone, a member by its receiver, a relational
-    /// pattern's operand, a map pattern's key - and a const constructor's call an <c>instantiates</c> edge. A record's
-    /// field names a field, which no use is of, and <c>_</c> matches anything.
-    /// </summary>
-    private void Pattern(InterpolatedText text, int from, int to, QualifiedName key, Locals locals, bool matching)
-    {
-        var scan = text.Scan;
-
-        // The brackets the pattern has open, each by where it closes, with the type an object pattern's tests.
-        var open = new Stack<(int Close, string? Type)>();
-        string? tested = null;
-
-        for (var at = from; at < to && at < scan.Count; at++)
-        {
-            while (open.Count > 0 && at > open.Peek().Close)
-            {
-                open.Pop();
-            }
-
-            var token = scan[at];
-
-            if (token.Kind == ScanTokenKind.Text)
-            {
-                Literal(text, at, key);
-                continue;
-            }
-
-            if (scan.Opens(at))
-            {
-                open.Push((scan.CloseOf(at), scan.Is(at, "(") ? tested : null));
-                tested = null;
-                continue;
-            }
-
-            if (!scan.IsName(at) || IsMember(scan, scan.Previous(at)))
-            {
-                continue;
-            }
-
-            var word = scan.Text(at);
-            var line = token.Line;
-            var next = scan.Next(at);
-            var previous = scan.Previous(at);
-            var field = open.Count > 0 && scan.Is(open.Peek().Close, ")") && (scan.Is(previous, "(") || scan.Is(previous, ","));
-            var type = open.Count > 0 ? open.Peek().Type : null;
-
-            if ((word is "const" or "new") && Instantiated(scan, at, key) is var made and > 0)
-            {
-                at = made - 1;
-                continue;
-            }
-
-            // A cast's type: case var count as int.
-            if (word == "as")
-            {
-                var typeEnd = TypeAfter(scan, next);
-                TypeReferences(scan, key, next, typeEnd);
-                at = Math.Max(at, typeEnd - 1);
-                continue;
-            }
-
-            // A field an object pattern or a record's names - Point(x: 0), (count: var c) - before its pattern.
-            if (field && scan.Is(next, ":"))
-            {
-                if (type is not null)
-                {
-                    _extract.Reference(key, CodeEdgeKinds.Uses, word, line, qualifier: Qualifier(type));
-                }
-
-                at = next;
-                continue;
-            }
-
-            // A variable declared after var or final, its type where one is written: case final int n, :var x.
-            if (word is "var" or "final")
-            {
-                var named = TypeAfter(scan, next) is var past && past > next && scan.IsName(past) ? past : next;
-
-                if (named > next)
-                {
-                    TypeReferences(scan, key, next, named);
-                }
-
-                if (scan.IsName(named) && !Reserved.Contains(scan.Text(named)))
-                {
-                    Variable(scan, named, next, at, locals, type, key);
-                    at = named;
-                }
-
-                continue;
-            }
-
-            if (word == "_" || NoTypes.Contains(word))
-            {
-                continue;
-            }
-
-            var (names, chainEnd) = ChainAt(scan, at, to);
-            var argued = scan.Is(chainEnd, "<") && ScanCalls.TypeArgumentsEnd(scan, chainEnd, DartTypes) is var arguments and >= 0 ? arguments : chainEnd;
-
-            // An object pattern: Point(...), p.Point<int>(...).
-            if (scan.Is(argued, "("))
-            {
-                var written = string.Join('.', names.Select(index => scan.Text(index)));
-                Mention(key, CodeEdgeKinds.References, QualifiedName.Of(written), line);
-                TypeReferences(scan, key, chainEnd, argued);
-                tested = written;
-                at = argued - 1;
-                continue;
-            }
-
-            // A variable its type is written before: case int? n, Shape _.
-            if (TypeAfter(scan, at) is var typed && typed > at && scan.IsName(typed) && !Reserved.Contains(scan.Text(typed)))
-            {
-                TypeReferences(scan, key, at, typed);
-
-                if (!scan.Is(typed, "_"))
-                {
-                    Variable(scan, typed, at, at, locals, type, key);
-                }
-
-                at = typed;
-                continue;
-            }
-
-            if (!matching)
-            {
-                // A declaration's name alone binds it, and reads the getter of that name where an object's field is short.
-                Variable(scan, at, at, at, locals, type, key);
-                continue;
-            }
-
-            // A constant: a name alone, or a member by its receiver - Color.red, p.kLimit.
-            foreach (var name in names)
-            {
-                if (IsMember(scan, scan.Previous(name)))
-                {
-                    MemberUse(scan, name, key, locals, scan.Text(name), scan[name].Line);
-                }
-                else
-                {
-                    Bare(scan, name, key, locals, scan.Text(name), scan[name].Line);
-                }
-            }
-
-            at = names[^1];
-        }
-    }
-
-    /// <summary>
-    /// A variable a pattern declares at <paramref name="at"/>, its type written from <paramref name="typeStart"/> - none
-    /// where it begins there - and the pattern itself from <paramref name="first"/>: a local of that type; where the pattern
-    /// is an object pattern's field written short, its colon first - <c>:var x</c>, <c>:x</c> - a use of the getter of its
-    /// name, of the type <paramref name="tested"/>.
-    /// </summary>
-    private void Variable(ScannedText scan, int at, int typeStart, int first, Locals locals, string? tested, QualifiedName key)
-    {
-        var name = scan.Text(at);
-        var colon = scan.Previous(first);
-
-        if (tested is not null && scan.Is(colon, ":") && (scan.Is(scan.Previous(colon), "(") || scan.Is(scan.Previous(colon), ",")))
-        {
-            _extract.Reference(key, CodeEdgeKinds.Uses, name, scan[at].Line, qualifier: Qualifier(tested));
-        }
-
-        locals.Types[name] = typeStart < at ? TypeKey(scan, typeStart, at) : null;
     }
 
     /// <summary>Where a test or a group of them stands.</summary>
@@ -3400,14 +2146,13 @@ internal sealed class DartReading
     /// some helper's: given a text and a closure, as a test is, by a name only the helper says. Answers where its
     /// description is written, its node's key, and whether it is a helper's; none where it declares none.
     /// </summary>
-    private ((int Start, int End) Described, QualifiedName Key, bool Helper)? Test(ScannedText scan, int at, ScannedCall call, CodeRun run)
+    private ((int Start, int End) Described, QualifiedName Key)? Test(ScannedText scan, int at, ScannedCall call, CodeRun run)
     {
         var word = scan.Text(at);
         var parent = run.Key;
-        var known = IsTestCall(scan, at, word);
         var place = _groups.GetValueOrDefault(parent);
 
-        if (call.Close >= scan.Count || (!known && !((place is not null || IsMain(parent)) && IsStatement(scan, at, word))))
+        if (call.Close >= scan.Count || !IsTestCall(scan, at, word))
         {
             return null;
         }
@@ -3420,11 +2165,10 @@ internal sealed class DartReading
             return null;
         }
 
-        // A helper's begins with a text, with a closure beside it, and any other's is no closure. It is spelled out, whole, only then.
+        // One given a closure first is no framework's. It is spelled out, whole, only then.
         var (begins, ends) = pieces[first];
 
-        if ((known ? IsClosure(scan, begins) : !(scan.IsString(scan[begins]) && pieces.Exists(piece => IsClosure(scan, IsNamed(scan, piece.Start) ? Value(scan, piece.Start) : piece.Start))))
-            || scan.Signature(begins, ends) is not { Length: > 0 } name)
+        if (IsClosure(scan, begins) || scan.Signature(begins, ends) is not { Length: > 0 } name)
         {
             return null;
         }
@@ -3432,10 +2176,10 @@ internal sealed class DartReading
         place ??= new TestPlace(_file, parent, IsMain(parent));
 
         var line = scan[at].Line;
-        var group = known && word == "group";
+        var group = word == "group";
         var named = place.Named && at >= run.LocalEnd;
-        var title = known ? WrittenStrings.Of(scan, begins, ends) : null;
-        var cases = !known || at < run.LoopEnd || pieces.Exists(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "variant"));
+        var title = WrittenStrings.Of(scan, begins, ends);
+        var cases = at < run.LoopEnd || pieces.Exists(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "variant"));
         List<string> tags = [.. pieces.Where(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "tags")).SelectMany(piece => Texts(scan, Value(scan, piece.Start), piece.End))];
 
         // Declared outside main's own code, it is run in the groups its caller is in, which no text here says.
@@ -3452,13 +2196,13 @@ internal sealed class DartReading
             Test = true,
             Listed = listed,
 
+            // Where the framework's name is written: what the analyzer binds it to says whether it is one.
+            At = PlaceOf(scan, at),
+
             // Declared by another function than main, it runs where that function is called: each test of a file whose
             // main calls checksStore(make) runs the tests checksStore declares.
             WithHolder = !IsMain(place.Function),
         });
-
-        // blocTest<CartBloc, CartState>(...): the types it is given are the test's too.
-        TypeReferences(scan, key, scan.Next(at) + 1, scan.Previous(call.Open));
 
         if (group)
         {
@@ -3476,7 +2220,7 @@ internal sealed class DartReading
             Suite(place.Function);
         }
 
-        return ((begins, ends), key, !known);
+        return ((begins, ends), key);
     }
 
     /// <summary>
@@ -3501,22 +2245,6 @@ internal sealed class DartReading
         => _testCalls.TryGetValue(word, out var library) && Written(scan, at) is { } written
             && ((library == _testLibrary && written.Count == 1) || library.Named(written) is [_]);
 
-    /// <summary>
-    /// Whether the call of <paramref name="word"/> at <paramref name="at"/> is a statement of its own that calls a function
-    /// - no type - alone or through an import's prefix: what a helper that declares a test is called by, whose result is
-    /// nothing.
-    /// </summary>
-    private bool IsStatement(ScannedText scan, int at, string word)
-    {
-        if (IsTypeName(word) || Written(scan, at) is not { } written || (written.Count > 1 && !_prefixes.Contains(written[0])))
-        {
-            return false;
-        }
-
-        var before = scan.Previous(written.Count > 1 ? scan.Previous(scan.Previous(at)) : at);
-        return before >= 0 && Beginnings.Contains(scan.Text(before));
-    }
-
     /// <summary>Whether the argument at <paramref name="start"/> is given by a name: <c>tags: 'slow'</c>.</summary>
     private static bool IsNamed(ScannedText scan, int start) => scan.IsName(start) && scan.Is(scan.Next(start), ":");
 
@@ -3533,53 +2261,6 @@ internal sealed class DartReading
     {
         var (names, past) = ChainAt(scan, at, end);
         return (names.Count > 0 ? string.Join('.', names.Select(index => scan.Text(index))) : null, past);
-    }
-
-    /// <summary>
-    /// The type a reference of <paramref name="kind"/> names: its last name, qualified by the prefix written before it -
-    /// an import's, where the file imports by it - or the names before it as a type's. Answers the reference it made.
-    /// </summary>
-    private int Mention(QualifiedName key, string kind, QualifiedName chain, int line)
-        => _extract.Reference(key, kind, chain.PastLastDot(), line, qualifier: chain.BeforeLastDot() is { } scopes ? Qualifier(scopes.Whole()) : null);
-
-    /// <summary>What a name written after <paramref name="written"/> is qualified by: an import's prefix, where the file imports by it; a type's name otherwise.</summary>
-    private ExtractQualifier Qualifier(string written)
-        => _prefixes.Contains(written) ? new ExtractQualifier(CodeQualifierKinds.Prefix, written) : new ExtractQualifier(CodeQualifierKinds.Type, written);
-
-    /// <summary>
-    /// A <c>references</c> edge from the node of <paramref name="key"/> to each type the tokens of <paramref name="scan"/>
-    /// from <paramref name="start"/> to <paramref name="end"/> name that <c>dart:core</c> does not declare, that no type
-    /// parameter in force is, and that is no record field's name: a signature's, and each a body writes - a local's, a
-    /// closure's parameter's, a cast's and a test's, a call's and a literal's type arguments, a pattern's.
-    /// </summary>
-    private void TypeReferences(ScannedText scan, QualifiedName key, int start, int end)
-    {
-        for (var at = start; at < end && at < scan.Count; at = scan.Next(at))
-        {
-            if (!scan.IsName(at) || NoTypes.Contains(scan.Text(at)) || MemberModifiers.Contains(scan.Text(at)) || Builtins.Contains(scan.Text(at))
-                || _typeParameters.Contains(scan.Text(at)) || IsMember(scan, scan.Previous(at)) || scan.Is(at, "dynamic"))
-            {
-                continue;
-            }
-
-            // A record's field - (int count, String name) or {int count} - follows its type, within the span.
-            var next = scan.Next(at);
-
-            if (next < end && (scan.Is(next, ",") || scan.Is(next, ")") || scan.Is(next, "}")) && scan.Previous(at) >= start
-                && TypeBefore(scan, scan.Previous(at), nullableToo: true) is not null)
-            {
-                continue;
-            }
-
-            var (chain, past) = Chain(scan, at, end);
-
-            if (chain is not null && !(chain.Contains('.', StringComparison.Ordinal) && !_prefixes.Contains(chain[..chain.IndexOf('.', StringComparison.Ordinal)])))
-            {
-                Mention(key, CodeEdgeKinds.References, QualifiedName.Of(chain), scan[at].Line);
-            }
-
-            at = Math.Max(at, scan.Previous(past));
-        }
     }
 
     /// <summary>The type an extension's <c>on</c> names from <paramref name="at"/> to <paramref name="end"/>, as its members are declared to extend it: the chain of its name, or the type as written where it is no name.</summary>
@@ -3615,14 +2296,6 @@ internal sealed class DartReading
         // A function type written after its return type - int Function(int) - is no value of that type.
         return scan.Is(past, "?") ? scan.Is(scan.Next(past), "Function") ? null : chain : scan.Is(past, "Function") ? null : chain;
     }
-
-    /// <summary>Whether the type from <paramref name="start"/> to <paramref name="end"/> is a function's: it writes <c>Function</c>, or names a function type.</summary>
-    private bool IsFunctionType(int start, int end) => IsFunctionType(_scan, start, end) || (TypeKey(_scan, start, end) is { } type && IsFunctionTypeName(type));
-
-    private static bool IsFunctionType(ScannedText scan, int start, int end) => scan.Code(start, end).Any(index => scan.Is(index, "Function"));
-
-    /// <summary>Whether <paramref name="type"/> names a function type: one of the file's typedefs, or one of Flutter's callbacks.</summary>
-    private bool IsFunctionTypeName(string type) => _functionTypes.Contains(type) || CallbackTypes.Contains(type);
 
     /// <summary>Whether <paramref name="name"/> is private to its library: it begins with <c>_</c>.</summary>
     private static bool IsPrivate(string name) => name.StartsWith('_');

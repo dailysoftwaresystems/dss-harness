@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -716,7 +717,7 @@ public sealed partial class FlowCoordinator
                 ["triage"] = built.Spelling,
                 ["solution"] = (worked ? TextOf(built.Output?[FlowQuestions.Workaround]?["does"]) : TextOf(built.Output?["solution"])) ?? string.Empty,
                 ["workaround"] = worked,
-                ["items"] = new JsonArray([.. CheckedItemsOf(visit).Select(item => item?.DeepClone())]),
+                ["items"] = new JsonArray([.. CheckedItemsOf(visit).Select(item => item?.Copy())]),
             };
     }
 

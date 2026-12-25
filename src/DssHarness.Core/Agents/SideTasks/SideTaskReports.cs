@@ -4,6 +4,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
 using DssHarness.Core.Execution;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Agents.SideTasks;
 
@@ -50,7 +51,7 @@ public static class SideTaskReports
 
             return new CommandOutcome(code, summary, [$"Records: {root}"])
             {
-                Data = [ListedUnread.Into(new JsonObject { ["sideTasks"] = listed, ["exitCode"] = code, ["summary"] = summary }, untold).ToJsonString(ReportJson.Options)],
+                Data = [ListedUnread.Into(new JsonObject { ["sideTasks"] = listed, ["exitCode"] = code, ["summary"] = summary }, untold).ToText(ReportJson.Options)],
                 Quiet = true,
             };
         }
@@ -165,7 +166,7 @@ public static class SideTaskReports
             ["exitCode"] = exitCode,
             ["summary"] = summary,
             ["sideTasks"] = new JsonArray(),
-        }.ToJsonString(ReportJson.Options);
+        }.ToText(ReportJson.Options);
 
     /// <summary>What a turn used, as the document says it.</summary>
     private static JsonObject Usage(AgentUsage usage)

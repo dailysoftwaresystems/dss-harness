@@ -39,7 +39,9 @@ internal static class MachineWideFile
     /// could not look at just then: a record read as absent from it would be written over. A file that cannot be looked
     /// at or read, holds a shape this build does not know - a member it needs left out included - or holds null, is
     /// refused as <paramref name="refusal"/> says it, never read as absent: that is exactly the reading that lets two
-    /// processes proceed.
+    /// processes proceed. One another program's open holds that moment - a scanner's, an indexer's - is read once it lets
+    /// go, the wait told (<see cref="FileHolds.OnceFree"/>), for a hold that passes is no reason to refuse a run; a stop of
+    /// the work ends that wait, and the hold is then why it could not be read.
     /// </remarks>
     /// <typeparam name="T">What the file holds.</typeparam>
     /// <param name="fileSystem">Reads the file.</param>
@@ -62,9 +64,11 @@ internal static class MachineWideFile
         ArgumentNullException.ThrowIfNull(refusal);
         ArgumentException.ThrowIfNullOrWhiteSpace(remedy);
 
-        if (TryRead<T>(fileSystem, path, out var value, out var unread))
+        var read = ReadOnceFree<T>(fileSystem, path);
+
+        if (read.Unread is not { } unread)
         {
-            return value;
+            return read.Value;
         }
 
         var refused = KnownCauses.FileFailure(unread)
@@ -73,6 +77,38 @@ internal static class MachineWideFile
 
         Unreads.AddOrUpdate(refused, refused);
         throw refused;
+    }
+
+    /// <summary>What one read of a file gave: what it holds, null where nothing is there, or why it could not be read.</summary>
+    /// <typeparam name="T">What the file holds.</typeparam>
+    /// <param name="Value">What it holds.</param>
+    /// <param name="Unread">Why it could not be read.</param>
+    public sealed record Reading<T>(T? Value, Exception? Unread)
+        where T : class;
+
+    /// <summary>
+    /// Reads <paramref name="path"/> as <see cref="TryRead{T}"/> does, once no other program's open of it forbids that, the
+    /// wait told: a stop of the work ends the wait, and the file is then read once more as it is, a hold on it being why it
+    /// could not be read (<see cref="FileHolds.OrAtOnce"/>).
+    /// </summary>
+    /// <typeparam name="T">What the file holds.</typeparam>
+    /// <param name="fileSystem">Reads the file.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="clock">Times the wait; the system's where null.</param>
+    /// <param name="cancellationToken">The stop of the wait; the work's where none is given.</param>
+    public static Reading<T> ReadOnceFree<T>(IFileSystem fileSystem, string path, TimeProvider? clock = null, CancellationToken cancellationToken = default)
+        where T : class
+    {
+        return FileHolds.OrAtOnce(
+            () => FileHolds.OnceFree<Reading<T>>(
+                $"'{path}' to be read",
+                () => AsItIs() is var read && FileHolds.HeldWhy(read.Unread) is { } why ? FileHolds.Held<Reading<T>>(why) : new RetryTry<Reading<T>>.Done(read),
+                Waits.Told,
+                clock ?? TimeProvider.System,
+                cancellationToken),
+            AsItIs);
+
+        Reading<T> AsItIs() => TryRead<T>(fileSystem, path, out var value, out var unread) ? new(value, null) : new(null, unread);
     }
 
     /// <summary>The refusals <see cref="Read{T}"/> raised, held as long as each is: what tells a file that could not be read from any other failure (<see cref="Unread"/>).</summary>

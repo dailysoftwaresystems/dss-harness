@@ -345,6 +345,14 @@ public static partial class HelpTopics
             + $"{WorkflowStep.DefaultWaitMinutes}); a group and a pause step take none, running nothing of their own; a type whose step "
             + "has a limit of its own where it says none says so beside its name below.");
         builder.AppendLine();
+        builder.AppendLine("Before a run makes a worktree for an agent it reads the free disk: where what git would write of the");
+        builder.AppendLine("main checkout's commit (what a sparse checkout keeps, a Git LFS file by its own size) does not fit, beside");
+        builder.AppendLine("the room other runs and builds of the machine claimed and the minFreeGiB a build leaves free where");
+        builder.AppendLine("admission is declared, the step waits in no seat of maxOpenAgents, its wait saying what is needed,");
+        builder.AppendLine($"what is free, who holds the rest and what frees it. It is asked again as anything of the run ends and every {Execution.RoomFloorWatch.Every.TotalSeconds:0} seconds,");
+        builder.AppendLine("while anything of the run is at work or another run or build of the machine holds the room; where none is");
+        builder.AppendLine("left that could free it, the step fails saying so, its onFailure deciding.");
+        builder.AppendLine();
         builder.AppendLine("An issue a reasoning step meets that was there before the run, it reports in its answer");
         builder.AppendLine($"(preExisting) and never fixes itself; onPreExisting names the step of the flow's top level");
         builder.AppendLine($"that triages each one. That step says raised: {WorkflowStep.RaisedByPreExisting} - it is raised once per issue: a");

@@ -32,14 +32,19 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IWindowsPlaces windows,
     /// Each place by each name it has, as the one reader of a hidden place's spellings tells them
     /// (<see cref="PlaceSpellings.Of"/>), and as it was given - which those name only where it is the place the system
     /// opens: a hidden place that is a link is hidden itself, as a walk asks of a link before it follows it, as well as
-    /// where it leads - weighed as a check that refuses weighs a path (<see cref="RefusingPlaces"/>) - in any letter case or
+    /// where it leads -, each name on its way with a short form found by that too (<see cref="HiddenSpelt.Shortened"/>), so a
+    /// path by any mixture of long and short names is in a place only where it is - weighed as a check that refuses weighs a path (<see cref="RefusingPlaces"/>) - in any letter case or
     /// Unicode form, and by both names macOS gives what is on its data volume, at every depth.
     /// </summary>
     private readonly Lazy<RefusingPlaces> _spelt = new(() =>
     {
         var spellings = new PlaceSpellings(fileSystem, windows);
 
-        return new RefusingPlaces(hidden.SelectMany(place => spellings.Of(place).Places.Select(name => name.Path).Prepend(place.Path).Select(name => KeyValuePair.Create(name, place.Path))));
+        var spelt = hidden.Select(place => (place.Path, Spelt: spellings.Of(place))).ToList();
+
+        return new RefusingPlaces(
+            spelt.SelectMany(place => place.Spelt.Places.Select(name => name.Path).Prepend(place.Path).Select(name => KeyValuePair.Create(name, place.Path))),
+            spelt.SelectMany(place => place.Spelt.Shortened));
     });
 
     /// <summary>The other machines' shares that the isolation's own places are on, by whichever name: a share's own, or a letter Windows mapped it to.</summary>

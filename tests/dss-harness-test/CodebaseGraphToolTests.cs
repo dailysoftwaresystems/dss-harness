@@ -152,7 +152,7 @@ public sealed partial class CodebaseGraphToolTests
     {
         var tree = await CodebaseGraphTree.CreateAsync();
         tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
-        tree.Project(DemoProject, CodebaseGraphTree.RepositoryBuild);
+        tree.Project(DemoProject, CodebaseGraphTree.RepositoryBuildOf(more.Select(file => file.Path)));
 
         foreach (var (path, text) in Demo.Concat(more))
         {

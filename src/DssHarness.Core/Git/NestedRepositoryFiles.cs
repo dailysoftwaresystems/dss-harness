@@ -67,7 +67,27 @@ internal sealed class NestedRepositoryFiles(
     /// <exception cref="IOException">The tree's own configuration could not be read, or a copy not written.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read the one, or write the other.</exception>
     /// <exception cref="UntoldPathException">The index, or a file that says what is ignored, leads past a place the walk could not see past, which is named.</exception>
-    public async Task<(IReadOnlyList<GitName> Listed, IReadOnlyList<GitName> Ignored)> ListAsync(NestedRepository nested, CancellationToken cancellationToken)
+    public Task<(IReadOnlyList<GitName> Listed, IReadOnlyList<GitName> Ignored)> ListAsync(NestedRepository nested, CancellationToken cancellationToken)
+        => AskedAsync(
+            nested,
+            async asked => (await gitClient.ListTreeFilesAsync(root, cancellationToken: cancellationToken, nested: asked).ConfigureAwait(false),
+                await gitClient.ListIgnoredFilesAsync(root, cancellationToken, asked).ConfigureAwait(false)),
+            cancellationToken);
+
+    /// <summary>
+    /// What <paramref name="nested"/> is told to ignore of what lies in its work tree and its index does not hold, by its own
+    /// root: each file, and each directory left out whole as itself with a separator after it. As <see cref="ListAsync"/> asks.
+    /// </summary>
+    /// <param name="nested">A repository in the tree.</param>
+    /// <param name="cancellationToken">Cancels the git processes.</param>
+    public Task<IReadOnlyList<GitName>> ListIgnoredAsync(NestedRepository nested, CancellationToken cancellationToken)
+        => AskedAsync(nested, asked => gitClient.ListIgnoredAsync(root, cancellationToken, asked), cancellationToken);
+
+    /// <summary>
+    /// What <paramref name="ask"/> answers of <paramref name="nested"/>, handed copies of the files that say what it holds and
+    /// what it ignores; asked again as of no index where git cannot read the one it was handed.
+    /// </summary>
+    private async Task<T> AskedAsync<T>(NestedRepository nested, Func<NestedRepository, Task<T>> ask, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(nested);
 
@@ -98,7 +118,7 @@ internal sealed class NestedRepositoryFiles(
 
             try
             {
-                return await ListedAsync().ConfigureAwait(false);
+                return await ask(asked).ConfigureAwait(false);
             }
             catch (HarnessException caught) when (KnownCauses.Answerable(caught))
             {
@@ -107,7 +127,7 @@ internal sealed class NestedRepositoryFiles(
             }
         }
 
-        return await ListedAsync().ConfigureAwait(false);
+        return await ask(asked).ConfigureAwait(false);
 
         async Task KeepAsync(string name, string? from)
         {
@@ -134,10 +154,6 @@ internal sealed class NestedRepositoryFiles(
             await fileSystem.WriteAllBytesAtomicAsync(file, content, cancellationToken).ConfigureAwait(false);
             excludes.Add(file);
         }
-
-        async Task<(IReadOnlyList<GitName> Listed, IReadOnlyList<GitName> Ignored)> ListedAsync()
-            => (await gitClient.ListTreeFilesAsync(root, cancellationToken: cancellationToken, nested: asked).ConfigureAwait(false),
-                await gitClient.ListIgnoredFilesAsync(root, cancellationToken, asked).ConfigureAwait(false));
     }
 
     /// <summary>

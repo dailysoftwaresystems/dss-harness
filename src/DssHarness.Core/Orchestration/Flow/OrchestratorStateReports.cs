@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Agents;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
@@ -131,7 +132,7 @@ public static class OrchestratorStateReports
 
         foreach (var call in step.Calls)
         {
-            yield return $"{indent}now: {call.Call.Tool} for {FlowStatus.Span(call.For)} ({ByTheClock}){(call.Untold is { } why ? $"; its legs untold: {why}" : string.Empty)}";
+            yield return $"{indent}now: {call.Call.Tool} for {FlowStatus.Span(call.For)} ({ByTheClock}){(call.Legs is null && call.Progress is { } progress ? $": {progress.Said()}" : string.Empty)}{(call.Untold is { } why ? $"; its legs untold: {why}" : string.Empty)}";
 
             foreach (var line in call.Legs is { } legs ? RunStateReports.Lines(legs, shown, indent + "  ") : [])
             {
@@ -182,7 +183,7 @@ public static class OrchestratorStateReports
             ["seconds"] = FlowStatus.SpanOf(flow, state.Engine, state.AsOf) is { } ran ? Seconds(ran) : null,
             ["clock"] = Clock,
             ["records"] = new JsonObject(RecordsOf(state.Layout).Select(record => KeyValuePair.Create(record.Name, (JsonNode?)shown(record.File)))),
-            ["plan"] = state.Plan is { } plan ? new JsonArray([.. plan.Steps.Select(step => JsonSerializer.SerializeToNode(step, JsonStateFile.LineOptions))]) : null,
+            ["plan"] = state.Plan is { } plan ? new JsonArray([.. plan.Steps.Select(step => JsonDepth.ToNode(step, JsonStateFile.LineOptions))]) : null,
             ["steps"] = state.OfTheRun ? new JsonArray([.. state.Steps.Select(step => StepNode(step, state, shown))]) : null,
             ["untold"] = Untold(
             [
@@ -259,6 +260,7 @@ public static class OrchestratorStateReports
             ["since"] = Moment(call.Call.Since),
             ["seconds"] = Seconds(call.For),
             ["clock"] = Clock,
+            ["progress"] = call.Progress is { } progress ? ProgressNode(progress) : null,
             ["legs"] = call.Legs is { } legs ? RunStateReports.Node(legs, shown) : null,
             ["untold"] = Untold(call.Untold is { } why ? [new FlowStepUntold(["legs"], why)] : []),
         })]);
@@ -277,6 +279,10 @@ public static class OrchestratorStateReports
 
         return node;
     }
+
+    /// <summary>A call's progress as every document gives it: the event itself.</summary>
+    /// <param name="progress">The newest state of it.</param>
+    internal static JsonNode? ProgressNode(ToolCallProgressed progress) => JsonDepth.ToNode<AgentEvent>(progress, JsonStateFile.LineOptions);
 
     /// <summary>What is not told, each with why, in the one form a run's state says it in (<see cref="RunStateReports"/>): what it is of, and the reason.</summary>
     private static JsonArray Untold(IReadOnlyList<FlowStepUntold> untold)

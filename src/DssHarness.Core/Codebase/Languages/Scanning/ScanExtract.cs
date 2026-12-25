@@ -136,16 +136,17 @@ internal sealed class ScanExtract
     /// (<see cref="ExtractQualifier.Link"/>) - or -1 where it names nothing, as a blank text does, and is not added. A
     /// <paramref name="probe"/> asks whether a declaration is there (<see cref="ExtractReference.Probe"/>): where none is, no
     /// doubt is counted. One added while <see cref="Around"/> is set is made around its node
-    /// (<see cref="ExtractReference.Around"/>).
+    /// (<see cref="ExtractReference.Around"/>). <paramref name="at"/> is where the name begins in the file's text, where its
+    /// resolver asks its toolchain by that place (<see cref="ExtractReference.At"/>).
     /// </summary>
-    public int Reference(QualifiedName from, string kind, string name, int line, int? arity = null, ExtractQualifier? qualifier = null, bool probe = false)
+    public int Reference(QualifiedName from, string kind, string name, int line, int? arity = null, ExtractQualifier? qualifier = null, bool probe = false, int? at = null)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             return -1;
         }
 
-        _references.Add(new ExtractReference(from, kind, name, line) { Arity = arity, Qualifier = qualifier, Probe = probe, Around = Around });
+        _references.Add(new ExtractReference(from, kind, name, line) { Arity = arity, Qualifier = qualifier, Probe = probe, Around = Around, At = at });
         return _references.Count - 1;
     }
 

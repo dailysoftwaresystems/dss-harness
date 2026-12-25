@@ -643,7 +643,7 @@ internal static class TestApplications
     /// </summary>
     /// <param name="json">What a runner wrote, whole.</param>
     /// <param name="tests">The form its listing has.</param>
-    private static (IReadOnlyList<ApplicationTest>? Listed, string? Unread) Read(string json, Func<JsonElement, IEnumerable<ApplicationTest>?> tests)
+    private static (IReadOnlyList<ApplicationTest>? Listed, string? Unread) Read(string json, Func<JsonPart, IEnumerable<ApplicationTest>?> tests)
     {
         try
         {
@@ -655,7 +655,9 @@ internal static class TestApplications
                 return (null, "is no JSON the reader takes: it said nothing");
             }
 
-            using var document = JsonDepth.ParseValue(ref reader);
+            var begun = (int)reader.TokenStartIndex;
+            reader.Skip();
+            var document = JsonDepth.ParseDocument(bytes.AsMemory(begun, (int)reader.BytesConsumed - begun));
 
             if (Beyond(bytes[(int)reader.BytesConsumed..]) is { } said)
             {
@@ -744,7 +746,7 @@ internal static class TestApplications
     /// The platform's listing: an object whose <c>tests</c> each have a <c>uid</c> and, where it is known, a <c>type</c>. It
     /// says nothing of which would be skipped.
     /// </summary>
-    private static IEnumerable<ApplicationTest>? OfPlatform(JsonElement root)
+    private static IEnumerable<ApplicationTest>? OfPlatform(JsonPart root)
         => root.ValueKind == JsonValueKind.Object && root.TryGetProperty("tests", out var tests) && tests.ValueKind == JsonValueKind.Array
             ? tests.EnumerateArray().Select(test =>
             {
@@ -765,7 +767,7 @@ internal static class TestApplications
     /// which is run only where the runner is told <c>on</c> or <c>only</c>, the last of which runs no other. Its
     /// <c>Assembly</c> and its <c>Traits</c> - each name with a list of its values - are what its filters read beside them.
     /// </summary>
-    private static IEnumerable<ApplicationTest>? OfXunit(JsonElement root, string? explicitly)
+    private static IEnumerable<ApplicationTest>? OfXunit(JsonPart root, string? explicitly)
     {
         var (on, only) = (Told("on"), Told("only"));
 
@@ -788,7 +790,7 @@ internal static class TestApplications
 
     /// <summary>The traits xUnit's listing gives <paramref name="test"/>, each name with its values, in its order; none where it gives none.</summary>
     /// <exception cref="FormatException">A trait's values are not a list of text.</exception>
-    private static IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> TraitsOf(JsonElement test)
+    private static IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> TraitsOf(JsonPart test)
         => test.TryGetProperty("Traits", out var traits) && traits.ValueKind == JsonValueKind.Object
             ? [.. traits.EnumerateObject().Select(trait => new KeyValuePair<string, IReadOnlyList<string>>(
                 trait.Name,
@@ -797,7 +799,7 @@ internal static class TestApplications
                     : throw new FormatException($"A test's trait '{trait.Name}' is no list of text.")))]
             : [];
 
-    private static string? TextOf(JsonElement element, string name)
+    private static string? TextOf(JsonPart element, string name)
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;

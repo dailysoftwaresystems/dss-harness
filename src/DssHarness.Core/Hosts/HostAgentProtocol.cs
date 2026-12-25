@@ -52,7 +52,7 @@ public static class HostAgentProtocol
     /// and its own version. With the number left as it was, the same host refuses the request over
     /// whichever field it happens not to know, which says nothing about why.
     /// </remarks>
-    public const int Version = 34;
+    public const int Version = 35;
 
     /// <summary>
     /// How often, in seconds, the machine that asked writes <see cref="BeatLine"/> on the input it holds open while a run
@@ -674,13 +674,32 @@ public static class HostAgentProtocol
         {
             var gathered = new GatheredWrites(stream);
 
-            using (var writer = new Utf8JsonWriter(gathered, new JsonWriterOptions { Encoder = JsonOptions.Encoder }))
+            using (var writer = new Utf8JsonWriter(gathered, JsonDepth.Writer with { Encoder = JsonOptions.Encoder }))
             {
                 JsonSerializer.Serialize(writer, request, JsonOptions);
             }
 
             gathered.Line();
         });
+    }
+
+    /// <summary>
+    /// The one request a host of any version serves: the end of the hold that keeps it awake between commands, asked
+    /// before that host is updated - by a newer version, whose number the one there does not speak.
+    /// </summary>
+    /// <remarks>
+    /// It names no protocol, and a host serves such a request as one of its own build, as every version that keeps holds
+    /// does; so it carries the two members each of them reads, and nothing else ever. Written as
+    /// <see cref="HostAgentRequest"/> it named this build's protocol, and every host behind refused it, unread: the hold
+    /// stood, and kept the host from each update until its seconds ran out. A version that shapes a request otherwise
+    /// still serves this line as it stands, since the version asking may be an older or a newer one than any it knows.
+    /// </remarks>
+    /// <param name="nonce">Marks the host's answer.</param>
+    public static ChildInput EndOfHold(string nonce)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nonce);
+
+        return ChildInput.Of($"{{\"kind\":\"hold\",\"nonce\":\"{nonce}\"}}\n");
     }
 
     /// <summary>

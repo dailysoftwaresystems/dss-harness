@@ -16,7 +16,8 @@ namespace DssHarness.Core.Agents.Runtime;
 /// What the engine's own channel acknowledges with nothing of its own - a notification, a client's response - is not
 /// answered here, nor is a call its client cancelled, as MCP says. A line that is no JSON, and one that is no message, are
 /// answered with JSON-RPC's error of no request. A list of messages, which the protocol's version 2025-03-26 has a server
-/// take, is answered with the list of their replies.
+/// take, is answered with the list of their replies. A call whose client gave a <c>progressToken</c> is told of as it runs, each
+/// notification a line of its own before the call's reply.
 /// </remarks>
 /// <param name="server">The server whose messages are carried.</param>
 public sealed class AgentToolStdio(AgentToolServer server)
@@ -107,6 +108,10 @@ public sealed class AgentToolStdio(AgentToolServer server)
             {
                 message = JsonDepth.ParseNode(line);
             }
+            catch (JsonNameTwiceException)
+            {
+                return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "the message writes a member twice"));
+            }
             catch (JsonException ex)
             {
                 return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.ParseError, $"the line is no JSON: {ex.Message}"));
@@ -135,38 +140,28 @@ public sealed class AgentToolStdio(AgentToolServer server)
         /// </summary>
         private Task<JsonNode?> MessageAsync(JsonNode? message)
         {
-            AgentToolServerMessage read;
-
-            try
+            if (message is not JsonObject request)
             {
-                if (message is not JsonObject request)
-                {
-                    return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "the message is no object"));
-                }
-
-                if (request["method"] is null && (request.ContainsKey("result") || request.ContainsKey("error")))
-                {
-                    // A response: the server asks its client nothing, so it answers no request of its own.
-                    return Task.FromResult<JsonNode?>(null);
-                }
-
-                if (request["id"] is { } id && id.GetValueKind() is not (JsonValueKind.String or JsonValueKind.Number))
-                {
-                    return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "a request's id is a string or a number"));
-                }
-
-                if (request["method"]?.GetValueKind() != JsonValueKind.String && request["id"] is null)
-                {
-                    return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "the message names no method"));
-                }
-
-                read = server.Read(request);
+                return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "the message is no object"));
             }
-            catch (ArgumentException)
+
+            if (request["method"] is null && (request.ContainsKey("result") || request.ContainsKey("error")))
             {
-                // The framework says so of an object as its members are first asked for.
-                return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "the message writes a member twice"));
+                // A response: the server asks its client nothing, so it answers no request of its own.
+                return Task.FromResult<JsonNode?>(null);
             }
+
+            if (request["id"] is { } id && id.GetValueKind() is not (JsonValueKind.String or JsonValueKind.Number))
+            {
+                return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "a request's id is a string or a number"));
+            }
+
+            if (request["method"]?.GetValueKind() != JsonValueKind.String && request["id"] is null)
+            {
+                return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "the message names no method"));
+            }
+
+            var read = server.Read(request);
 
             switch (read)
             {
@@ -202,7 +197,7 @@ public sealed class AgentToolStdio(AgentToolServer server)
             {
                 try
                 {
-                    var (reply, result) = await server.CallAsync(call with { CallId = call.CallId ?? key }, stop.Token).ConfigureAwait(false);
+                    var (reply, result) = await server.CallAsync(call with { CallId = call.CallId ?? key }, stop.Token, WriteAsync).ConfigureAwait(false);
 
                     // A cancelled call is answered nothing.
                     return result is null ? null : (JsonNode?)reply;
@@ -284,7 +279,7 @@ public sealed class AgentToolStdio(AgentToolServer server)
             }
         }
 
-        /// <summary>Writes one reply as a line of its own, whole; nothing where none is owed.</summary>
+        /// <summary>Writes one reply, or a notification, as a line of its own, whole; nothing where none is owed.</summary>
         private async Task WriteAsync(JsonNode? reply)
         {
             if (reply is null)
@@ -292,7 +287,7 @@ public sealed class AgentToolStdio(AgentToolServer server)
                 return;
             }
 
-            var line = Encoding.UTF8.GetBytes(reply.ToJsonString(JsonStateFile.LineOptions) + "\n");
+            var line = Encoding.UTF8.GetBytes(reply.ToText(JsonStateFile.LineOptions) + "\n");
             await _writing.WaitAsync().ConfigureAwait(false);
 
             try

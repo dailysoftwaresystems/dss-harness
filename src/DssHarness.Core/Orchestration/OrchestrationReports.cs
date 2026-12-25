@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
@@ -30,7 +31,7 @@ public static class OrchestrationReports
         var code = ListedUnread.CodeOf(untold);
 
         return json
-            ? new CommandOutcome(code, message) { Data = [ListedUnread.Into(Document(orchestrators, questions), untold).ToJsonString(ReportJson.Options)], Quiet = true }
+            ? new CommandOutcome(code, message) { Data = [ListedUnread.Into(Document(orchestrators, questions), untold).ToText(ReportJson.Options)], Quiet = true }
             : new CommandOutcome(code, message, [.. Lines(orchestrators, questions), .. untold.Select(one => one.Line)]);
     }
 
@@ -965,7 +966,7 @@ public static class OrchestrationReports
                     ["lostCells"] = Texts(planned.LostCells),
                     ["overCells"] = Texts(planned.OverCells),
                 },
-        }.ToJsonString(ReportJson.Options);
+        }.ToText(ReportJson.Options);
 
     /// <summary><paramref name="texts"/> as a document's array of strings, in order.</summary>
     private static JsonArray Texts(IEnumerable<string> texts) => new([.. texts.Select(text => (JsonNode?)text)]);

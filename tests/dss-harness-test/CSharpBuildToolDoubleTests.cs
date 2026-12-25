@@ -120,7 +120,7 @@ public sealed class CSharpBuildToolDoubleTests
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)).Emit(temp.Combine("Making.dll"), cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(generator.Success, string.Join("; ", generator.Diagnostics));
 
-        var generated = await projects.GenerateAsync(read, build with { Arguments = [.. build.Arguments, $"/analyzer:{temp.Combine("Making.dll")}"] }, temp.Combine("graph"), cancellationToken: TestContext.Current.CancellationToken);
+        var generated = await projects.GenerateAsync(read, build with { Arguments = [.. build.Arguments, $"/analyzer:{temp.Combine("Making.dll")}"] }, temp.Combine("graph"), CSharpProjectsTests.Running(temp.Combine("graph")), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Null(generated.Stopped);
 

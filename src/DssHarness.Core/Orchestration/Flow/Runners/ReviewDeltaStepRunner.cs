@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Git;
+using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -335,7 +336,7 @@ internal static class ReviewDelta
                 ["aspect"] = aspect,
                 ["why"] = new JsonArray([.. why.Select(said => (JsonNode?)said)]),
                 ["since"] = since,
-                ["findings"] = new JsonArray([.. own[aspect].Select(finding => finding.DeepClone())]),
+                ["findings"] = new JsonArray([.. own[aspect].Select(finding => finding.Copy())]),
             });
         }
 
@@ -343,7 +344,7 @@ internal static class ReviewDelta
         {
             ["first"] = first,
             ["commit"] = head,
-            ["aspects"] = new JsonArray([.. asks.Select(asked => asked!["aspect"]!.DeepClone())]),
+            ["aspects"] = new JsonArray([.. asks.Select(asked => asked!["aspect"]!.Copy())]),
             ["asks"] = asks,
             ["left"] = left,
             ["untold"] = new JsonArray([.. (change?.Untold ?? []).Select(untold => (JsonNode?)$"'{untold.Path}': {untold.Why}")]),
@@ -378,7 +379,7 @@ internal static class ReviewDelta
         if (ask["findings"] is JsonArray { Count: > 0 } findings)
         {
             lines.Add("What your aspect reported in the round before, which the work since is to answer. Check each in the code first, and report again each that still stands, as it stands now:");
-            lines.Add(findings.ToJsonString(AgentEnvelope.Written));
+            lines.Add(findings.ToText(AgentEnvelope.Written));
         }
 
         return string.Join("\n\n", lines);

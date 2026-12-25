@@ -390,7 +390,7 @@ public static class AgentSkillFileParser
     /// runs one, and what does its work.
     /// </summary>
     public static string NoCommandTool { get; } =
-        $"which runs a command, and no agent runs one: the leg tools - {Agents.AgentLegCalls.Named} - build, test and run what config.json declares";
+        $"which runs a command, and no agent runs a shell: run_program runs one program, and the leg tools - {Agents.AgentLegCalls.Named} - build, test and run what config.json declares";
 
     /// <summary>
     /// Whether <paramref name="tool"/>, as <c>allowed-tools</c> names it, is a tool of Claude Code's that runs a command:

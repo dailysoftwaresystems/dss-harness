@@ -1138,7 +1138,10 @@ internal sealed class Working : IDisposable
                 _common.Context.Layout.MainCheckoutRoot,
                 [],
                 _common.Context.Layout.MainCheckoutRoot,
-                _layout.Directory),
+                _layout.Directory)
+            {
+                Downloads = Repository.RunDownloads.OfSideTask(_common.Context.Layout.MainCheckoutRoot, _layout.Name, _record.Began),
+            },
             Output: null,
             conversation,
             new AgentLimits(MaxTurns: null, MaxBudgetUsd: null, MaxDuration: null, StallSeconds: null),

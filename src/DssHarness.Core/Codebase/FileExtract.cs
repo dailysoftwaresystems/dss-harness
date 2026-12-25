@@ -86,17 +86,6 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public IReadOnlyList<ExtractReference> References { get; init; } = [];
 
     /// <summary>
-    /// The scope the path of the file's directory gave what it declares, where the file declares none of its own and its
-    /// language puts it in the one a directory above it names for every file under it (<see cref="ExtractImport.Namespace"/>)
-    /// - a Blazor component with no <c>@namespace</c>, which Razor compiles into the nearest <c>_Imports.razor</c>'s, each
-    /// directory past that one's a name after it. Its names as the dots part them, one a directory, each from the tree's
-    /// root; empty for a file at the root. The linker reads every name that scope begins - the scope, what is declared in it
-    /// and the scopes it is in - in the one that directory gives instead, its ids kept; where no directory above names one,
-    /// as it is. <see langword="null"/> where the file's scopes are its own.
-    /// </summary>
-    public string? FolderScope { get; init; }
-
-    /// <summary>
     /// Why the file is generated code, where the implementation knows a generator wrote it; <see langword="null"/> where
     /// it is not. Its declarations are then kept, its file's entry naming why it is generated, or left out under
     /// <c>codebaseGraph.generated: exclude</c>.
@@ -179,7 +168,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// name do not tell - a file projects import that references a project, a reference to an assembly by its path, an SDK whose
     /// own files are not seen - so which of the repository's code a C# name of the projects it is of binds to is not told
     /// (<see cref="ICodeGraphExtractor.BindsInProject"/>): of a project file, its own and those built on it; of a file projects
-    /// import, every one's. False of every other file.
+    /// import, every one's. Of a project file of a language that binds names otherwise, that what the project depends on is not
+    /// all in it. False of every other file.
     /// </summary>
     public bool ProjectsUnseen { get; init; }
 
@@ -198,6 +188,13 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// is in it, its tests among it, is nothing the graph can say. <see langword="null"/> for every other file.
     /// </summary>
     public string? Unread { get; init; }
+
+    /// <summary>
+    /// What its language's resolver lacked to bind the project of it (<see cref="ExtractLack"/>), where the whole project is
+    /// bound to nothing, or without what it is built on, for that: every test of the project then runs
+    /// where a change comes to it (<see cref="CodebaseAffected.Lacking"/>). <see langword="null"/> of every other file, one no project builds among them.
+    /// </summary>
+    public ExtractLack? Lack { get; init; }
 
     /// <summary>
     /// The names an import of the file that takes what it publishes alone makes visible (<see cref="ExtractImport.Published"/>):
@@ -223,6 +220,13 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// <see cref="CodeImportForms.Rooted"/>). <see langword="null"/> where it names none.
     /// </summary>
     public IReadOnlyList<string>? LayoutRoots { get; init; }
+
+    /// <summary>
+    /// The directories of the projects that a project built with the file is built on, each relative to the file's own directory with
+    /// forward separators: what a file that is no project says of the project that imports it, as a <c>requirements.txt</c> installs
+    /// <c>../lib</c>. For running tests alone, never a link (<see cref="CodebaseAffectedIndex.BuiltOn"/>). <see langword="null"/> where it says none.
+    /// </summary>
+    public IReadOnlyList<string>? ProjectsAt { get; init; }
 
     /// <summary>
     /// The roots a test runner's configuration gives the files it loads are named from, as a configuration that merges this
@@ -368,7 +372,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// the resolver bound it to and to nothing else, none found by its name, and what the resolver says of declarations of
     /// other files - which member answers an interface's for a type - is given as edges (<see cref="Edges"/>), never derived
     /// by names. A file of such a language that no project of it binds, or whose resolver failed, is bound too: to nothing,
-    /// every reference's targets none, with an unbound mark that says why (<see cref="UnboundBy"/>,
+    /// every reference's targets none, with an unbound mark that says why (<see cref="UnboundBy(string)"/>,
     /// <see cref="CodeGraphResolverMarks.Unbound"/>). A file of a language no resolver reads is not.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -525,11 +529,6 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 return $"its node '{node.Id}': {wrong}";
             }
 
-            if (node.At is not null && !Bound)
-            {
-                return $"its node '{node.Id}' says where a resolver read it, and the extract is not read with one";
-            }
-
             if (!ids.TryAdd(node.Id, node))
             {
                 return $"two of its nodes are '{node.Id}': a node's id is unique in its extract";
@@ -628,14 +627,14 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 : reference.Problem(lineCount) is { } wrong ? $"a reference to '{reference.Name}': {wrong}"
                 : reference.Qualifier is { Kind: CodeQualifierKinds.Own, Name: { } own } && !ids.ContainsKey(own) ? $"a reference to '{reference.Name}' names the node '{own}' of its own file, which it holds no node of"
                 : reference.Targets is not null && !Bound ? $"a reference to '{reference.Name}' is bound by a compiler, and the extract is not read with one"
-                : reference.Targets is null && Bound ? $"a reference to '{reference.Name}' is bound by no compiler, and the extract is read with one"
+                : reference.Targets is null && Bound && !reference.Styles ? $"a reference to '{reference.Name}' is bound by no compiler, and the extract is read with one"
                 : null).FirstOrDefault(found => found is not null)
             ?? (Edges is { Count: 0 } ? "it lists no edge the compiler says: where there is none, the list is absent" : null)
             ?? (Edges is not null && !Bound ? "it holds edges a compiler says, and is not read with one" : null)
             ?? (Edges ?? []).Select(edge => edge?.Problem(lineCount) is { } wrong ? $"an edge the compiler says: {wrong}" : edge is null ? "it holds an edge the compiler says that is null" : null).FirstOrDefault(found => found is not null)
-            ?? (FolderScope is { Length: > 0 } folder && folder.Split('.').Any(string.IsNullOrWhiteSpace) ? $"the scope its directory gives it, '{folder}', holds a name that is empty" : null)
             ?? (Published is { } published && published.Any(string.IsNullOrWhiteSpace) ? "a name it publishes is empty" : null)
             ?? (PublishesTaken && Published is null ? "it publishes what its imports take, and publishes nothing of its own: only a file it publishes names of does" : null)
+            ?? (ProjectsAt is { } projectsAt && (projectsAt.Count == 0 || projectsAt.Any(string.IsNullOrWhiteSpace)) ? "a directory of a project it installs is empty, or it names none" : null)
             ?? (LayoutRoots is { } layoutRoots && (layoutRoots.Count == 0 || layoutRoots.Any(string.IsNullOrWhiteSpace)) ? "a root of its layout it names is empty, or it names none" : null)
             ?? (Sees is { } sees && (sees.Count == 0 || sees.Any(string.IsNullOrWhiteSpace) || sees.Distinct(StringComparer.Ordinal).Count() < sees.Count)
                 ? "a build unit it sees is empty or named twice, or it names none" : null)
@@ -680,6 +679,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (Analyzers is { } analyzers && !analyzers.SequenceEqual(analyzers.Order(ExtractAnalyzer.InOrder)) ? "what it takes in that may run a generator is not in order of kind and name" : null)
             ?? (Analyzers is { } taken && taken.Distinct().Count() != taken.Count ? "what it takes in that may run a generator names one twice" : null)
             ?? (Unread is { } unread && string.IsNullOrWhiteSpace(unread) ? "it says its code is in a language nothing reads and not which" : null)
+            ?? Lack?.Problem()
+            ?? (Lack is not null && !(Dynamic ?? []).Any(mark => mark is not null && CodeGraphResolverMarks.IsWholeFile(mark.Kind)) ? "it says what its resolver lacked, and is marked bound whole" : null)
             ?? (TagsOfTests().Any(tag => string.IsNullOrEmpty(tag.Name)) ? "a tag a test of it carries is empty" : null)
             ?? (Texts().FirstOrDefault(text => !IsWhole(text)) is { } cut ? $"it holds text that is no whole UTF-16, a surrogate cut from its pair: '{cut}'" : null);
     }
@@ -926,10 +927,26 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// <summary>
     /// This extract bound to nothing, as its resolver could not bind it: bound, every reference's targets and constructor
     /// none and none said to make no value (<see cref="ExtractReference.MakesNone"/>) or to be no word's run (<see cref="ExtractReference.Implied"/>), no edge the compiler says and no instance it tells, and marked unbound at its first line with
-    /// <paramref name="why"/> (<see cref="CodeGraphResolverMarks.Unbound"/>) in place of each of the contract's marks it held
+    /// why <paramref name="lack"/> says (<see cref="CodeGraphResolverMarks.Unbound"/>) in place of each of the contract's marks it held
     /// (<see cref="CodeGraphResolverMarks.IsOne"/>); every other mark kept, and its declarations, so what names them is still
     /// told.
     /// </summary>
+    /// <param name="lack">What its resolver lacked to bind its project.</param>
+    /// <returns>This very extract where it is bound to nothing for that already, so a tool that stays away has nothing written or linked again.</returns>
+    public FileExtract UnboundBy(ExtractLack lack)
+    {
+        ArgumentNullException.ThrowIfNull(lack);
+        return Lack == lack ? this : UnboundBy(lack.Why) with { Lack = lack };
+    }
+
+    /// <summary>
+    /// This extract without what its resolver lacked (<see cref="Lack"/>) where it is no more marked bound to nothing for that: one a
+    /// resolver binds is made of the extract the graph held of the file, which may be one a tool that was missing left unbound.
+    /// </summary>
+    internal FileExtract LackAsMarked()
+        => Lack is { } lack && !(Dynamic ?? []).Any(mark => mark?.Kind == CodeGraphResolverMarks.Unbound && mark.Why == lack.Why) ? this with { Lack = null } : this;
+
+    /// <summary>This extract bound to nothing as <see cref="UnboundBy(ExtractLack)"/> binds it, for what is wrong with it alone, its project's other files bound or not: no test runs for it.</summary>
     /// <param name="why">Why it is not bound.</param>
     public FileExtract UnboundBy(string why)
     {
@@ -939,8 +956,9 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
         {
             Bound = true,
             Nodes = [.. Nodes.Select(node => node.InitializedBy is null ? node : node with { InitializedBy = null })],
-            References = [.. References.Select(reference => reference with { Targets = [], Perhaps = null, Constructor = reference.Constructor is null ? null : [], MakesNone = false, Implied = false })],
+            References = [.. References.Select(reference => reference.Styles ? reference : reference with { Targets = [], Perhaps = null, Constructor = reference.Constructor is null ? null : [], MakesNone = false, Implied = false })],
             Edges = null,
+            Lack = null,
             Dynamic = [new ExtractDynamic(1, why, CodeGraphResolverMarks.Unbound), .. Dynamic.Where(mark => !CodeGraphResolverMarks.IsOne(mark.Kind))],
         };
     }
@@ -973,17 +991,20 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// and last lines and the line its body begins on, and the line of each import, reference, dynamic mark, literal,
     /// path its code makes, thing its project takes in and edge -
     /// the one way an extract's lines are moved: where a markup file's reader gives embedded code a text of its own whose
-    /// lines are not the host's, each written where its pieces need, and says on which of the host's lines each stands.
+    /// lines are not the host's, each written where its pieces need, and says on which of the host's lines each stands. Each
+    /// place in the text (<see cref="ExtractNode.At"/>, <see cref="ExtractReference.At"/>) is of that text of its own too: given
+    /// the host's where <paramref name="place"/> says it, and none where it does not.
     /// </summary>
     /// <param name="line">The line each line is given.</param>
-    internal FileExtract Relined(Func<int, int> line)
+    /// <param name="place">The place in the host's text each place is given, null for none; no place is kept where this is null.</param>
+    internal FileExtract Relined(Func<int, int> line, Func<int, int?>? place = null)
     {
         ArgumentNullException.ThrowIfNull(line);
         return this with
         {
-            Nodes = [.. Nodes.Select(node => node with { Start = line(node.Start), End = line(node.End), BodyStart = node.BodyStart is { } body ? line(body) : null })],
+            Nodes = [.. Nodes.Select(node => node with { Start = line(node.Start), End = line(node.End), BodyStart = node.BodyStart is { } body ? line(body) : null, At = Placed(node.At) })],
             Imports = [.. Imports.Select(import => import with { Line = line(import.Line) })],
-            References = [.. References.Select(reference => reference with { Line = line(reference.Line) })],
+            References = [.. References.Select(reference => reference with { Line = line(reference.Line), At = Placed(reference.At) })],
             Dynamic = [.. Dynamic.Select(dynamic => dynamic with { Line = line(dynamic.Line) })],
             Literals = Literals is null ? null : [.. Literals.Select(literal => literal with { Places = [.. literal.Places.Select(place => place with { Line = line(place.Line) })] })],
             Paths = Paths is null ? null : [.. Paths.Select(path => path with { Line = line(path.Line) })],
@@ -991,14 +1012,15 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             Items = Items is null ? null : [.. Items.Select(item => item with { Line = line(item.Line) })],
             Edges = Edges is null ? null : [.. Edges.Select(edge => edge with { Line = line(edge.Line) })],
         };
+
+        int? Placed(int? at) => at is { } there ? place?.Invoke(there) : null;
     }
 
     /// <summary>
     /// This extract with every field that names a reference by its place - a chain's link (<see cref="ExtractQualifier.Link"/>),
     /// what a literal or a path binds what it reads by (<see cref="ExtractBinding"/>) -
     /// naming it where <paramref name="reference"/> puts it: the one way an extract's references are moved, where they are put
-    /// after others' (<see cref="Joined"/>, and a markup reader's merge of the code it embeds) and where some are left out
-    /// (<see cref="Kept"/>). The references themselves stand as they are: whoever moves them puts them where it says.
+    /// after others' (<see cref="Joined"/>, and a markup reader's merge of the code it embeds). The references themselves stand as they are: whoever moves them puts them where it says.
     /// </summary>
     /// <param name="reference">The place each reference's place is given.</param>
     internal FileExtract Placed(Func<int, int> reference)
@@ -1011,44 +1033,6 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             Literals = Literals is null ? null : [.. Literals.Select(literal => literal with { Places = [.. literal.Places.Select(place => place.Binds is { } binds ? place with { Binds = binds with { Reference = reference(binds.Reference) } } : place)] })],
             Paths = Paths is null ? null : [.. Paths.Select(path => path.Binds is { } binds ? path with { Binds = binds with { Reference = reference(binds.Reference) } } : path)],
         };
-    }
-
-    /// <summary>
-    /// This extract with only the references <paramref name="keep"/> keeps, in their order, and every field that names one by its
-    /// place naming it where it now stands (<see cref="Placed"/>): what a reader that writes code of its own around what it
-    /// reads leaves out of what it made of that. A field of a reference kept never names one left out - none but the code
-    /// written around it made those - so one that does is a defect of the reader, said, never a place made up.
-    /// </summary>
-    /// <param name="keep">Whether a reference is kept.</param>
-    internal FileExtract Kept(Func<ExtractReference, bool> keep)
-    {
-        ArgumentNullException.ThrowIfNull(keep);
-
-        var placeOf = new int[References.Count];
-        var kept = new List<ExtractReference>(References.Count);
-
-        for (var at = 0; at < References.Count; at++)
-        {
-            Work.Step();
-
-            if (keep(References[at]))
-            {
-                placeOf[at] = kept.Count;
-                kept.Add(References[at]);
-            }
-            else
-            {
-                placeOf[at] = -1;
-            }
-        }
-
-        if (kept.Count == References.Count)
-        {
-            return this;
-        }
-
-        return (this with { References = kept }).Placed(at => at >= 0 && at < placeOf.Length && placeOf[at] is var now && now >= 0 ? now
-            : throw new System.Diagnostics.UnreachableException(string.Create(CultureInfo.InvariantCulture, $"a field of what is kept names reference {at}, which is left out")));
     }
 
     /// <summary>
@@ -1130,7 +1114,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// <param name="pairs">
     /// For each of <paramref name="other"/>'s references, by its place, the place among this extract's of the reference it is,
     /// or null where it is one of its own; null to pair each with the one alike - made from the same node, of the same kind
-    /// and name, on the same line - in the order each reading made them.
+    /// and name, on the same line and at the same place of it where its reader says one - in the order each reading made them.
     /// </param>
     internal FileExtract Joined(FileExtract other, IReadOnlyList<int?>? pairs = null)
     {
@@ -1243,12 +1227,12 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
     /// <summary>
     /// For each of <paramref name="other"/>'s references, by its place, the place among this extract's of the one alike - made
-    /// from the same node, of the same kind and name, on the same line - two alike in all that paired in the order each reading
+    /// from the same node, of the same kind and name, on the same line, at the same place where one is said - two alike in all that paired in the order each reading
     /// made them; null where this holds none (<see cref="Joined"/>).
     /// </summary>
     private int?[] Alike(FileExtract other)
     {
-        var held = new Dictionary<(QualifiedName From, string Kind, string Name, int Line, int Order), int>();
+        var held = new Dictionary<(QualifiedName From, string Kind, string Name, int Line, int? At, int Order), int>();
 
         foreach (var (at, key) in Keyed(this))
         {
@@ -1265,18 +1249,18 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
         return pairs;
 
         // Each reference's place, with what makes it one and how many alike in all that the reading made before it.
-        static IEnumerable<(int At, (QualifiedName, string, string, int, int) Key)> Keyed(FileExtract extract)
+        static IEnumerable<(int At, (QualifiedName, string, string, int, int?, int) Key)> Keyed(FileExtract extract)
         {
-            var alike = new Dictionary<(QualifiedName, string, string, int), int>();
+            var alike = new Dictionary<(QualifiedName, string, string, int, int?), int>();
 
             for (var at = 0; at < extract.References.Count; at++)
             {
                 Work.Step();
                 var reference = extract.References[at];
-                var key = (reference.From, reference.Kind, reference.Name, reference.Line);
+                var key = (reference.From, reference.Kind, reference.Name, reference.Line, reference.At);
                 var order = alike.GetValueOrDefault(key);
                 alike[key] = order + 1;
-                yield return (at, (reference.From, reference.Kind, reference.Name, reference.Line, order));
+                yield return (at, (reference.From, reference.Kind, reference.Name, reference.Line, reference.At, order));
             }
         }
     }
@@ -1429,6 +1413,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             .Concat((OwnNames ?? []).SelectMany(name => (string[])[name.Key, .. name.Targets]))
             .Concat(Published ?? [])
             .Concat(LayoutRoots ?? [])
+            .Concat(ProjectsAt ?? [])
             .Concat(Sees ?? [])
             .Concat((LoadRoots ?? []).Select(root => root?.Directory))
             .Concat((DirectoryFiles ?? []).SelectMany(one => (string?[])[one?.Lookup, .. one?.Files ?? []]))
@@ -1448,9 +1433,11 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             .Concat(Generates ?? [])
             .Concat((Analyzers ?? []).SelectMany(analyzer => analyzer is null ? [] : (string?[])[analyzer.Kind, analyzer.Name]))
             .Concat((Code?.Steps ?? []).SelectMany(step => step is null ? [] : (string?[])[.. step.Files ?? [], .. step.Except ?? []]))
-            .Append(FolderScope)
             .Append(Generated)
             .Append(Unread)
+            .Append(Lack?.Language)
+            .Append(Lack?.Project)
+            .Append(Lack?.Why)
             .OfType<string>();
 
     /// <summary>What is wrong with <paramref name="dynamic"/>, a mark of a file of <paramref name="lineCount"/> lines; <see langword="null"/> where nothing is.</summary>
@@ -1618,10 +1605,10 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     public int? MaxArity { get; init; }
 
     /// <summary>
-    /// Where the syntax that declares it begins in its file's text, from 0, as its resolver read the file, where the file was
-    /// read by one (<see cref="FileExtract.Bound"/>): what a resolver finds the node of a declaration it binds a reference to
-    /// by, in a file it does not read again; <see langword="null"/> where the file was not so read - an extract that says it
-    /// of a file no resolver read is refused (<see cref="FileExtract.Problem"/>).
+    /// Where it stands in its file's text, from 0, in UTF-16 characters, by the place its language's toolchain says a declaration
+    /// is at: C#'s where the syntax that declares it begins, as its resolver read the file; another's where its name does, as its
+    /// reader read it. What a resolver finds the node of a declaration it binds a reference to by, in a file it does not read
+    /// again (<see cref="CodeGraphPlaces"/>); <see langword="null"/> where neither says one, as no reader of a language with no resolver does.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? At { get; init; }
@@ -1764,7 +1751,7 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
 
     /// <summary>
     /// Whether it says it is one part of a declaration another file holds the rest of - a XAML view whose
-    /// <c>x:Class</c> names a C# partial type, a Blazor component and its code-behind - which the linker joins as
+    /// <c>x:Class</c> names a C# partial type - which the linker joins as
     /// <see cref="CodeEdgeKinds.PartOf"/> to every other part of the same qualified name that says so.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -1922,7 +1909,7 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     /// <summary>What is wrong with this node of an extract of <paramref name="lineCount"/> lines; <see langword="null"/> where nothing is.</summary>
     internal string? Problem(string language, int lineCount)
         => Id.WhitespaceOnly() ? "it has no id"
-            : !Id.StartsWith(language + ":") ? $"its id does not begin '{language}:', its implementation's name"
+            : !Id.StartsWith(language + ":") && !(CodeGraphExtractors.OfThisBuild.Find(language)?.CompiledTo is { } compiled && Id.StartsWith(compiled + ":")) ? $"its id does not begin '{language}:', its implementation's name"
             : !CodeNodeKinds.Extracted.Contains(Kind, StringComparer.Ordinal) ? $"its kind is '{Kind}', which is none of {string.Join(", ", CodeNodeKinds.Extracted)}"
             : string.IsNullOrWhiteSpace(Name) || Qualified.WhitespaceOnly() ? "it has no name"
             : Name.AsSpan().IndexOfAny('\r', '\n') >= 0 || Qualified.Whole().AsSpan().IndexOfAny('\r', '\n') >= 0 ? "its name is not one line"
@@ -2180,15 +2167,6 @@ public sealed record ExtractImport(string Form, string Target, int Line)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Shares { get; init; }
 
-    /// <summary>
-    /// Whether it is, besides an import of a directory's every file, the scope those files are declared in where one
-    /// declares none of its own (<see cref="FileExtract.FolderScope"/>) - a Blazor <c>_Imports.razor</c>'s
-    /// <c>@namespace</c> - each directory between a file and this one's a name after it, as Razor names one. The nearest
-    /// directory's decides, and the first of a file's.
-    /// </summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool Namespace { get; init; }
-
     /// <summary>Whether the import makes <paramref name="name"/> visible, by its filters.</summary>
     /// <param name="name">A simple name.</param>
     public bool Lets(string name)
@@ -2230,7 +2208,6 @@ public sealed record ExtractImport(string Form, string Target, int Line)
             : Of is not null && (!Global || string.IsNullOrWhiteSpace(Of)) ? "it is made by the files of another language, which only an import every file of a language makes, naming that language, is"
             : Shares && Form is CodeImportForms.Scope or CodeImportForms.Directory ? "it is of a scope, and shares its imports: only a file's are shared"
             : Shares && (Export || Prefix is not null || Show is not null || Hide is not null) ? "it shares its imports, and is an export or has a prefix or a filter: what is shared is the file's imports as they are"
-            : Namespace && (Form != CodeImportForms.Directory || Prefix is not null || Show is not null || Hide is not null) ? "it is the scope a directory's files are declared in, and is no import of a directory's whole scope"
             : null;
 }
 
@@ -2258,8 +2235,7 @@ public static class CodeImportForms
 
     /// <summary>
     /// A scope, by its qualified name, that every file of the implementation's language under the declaring file's
-    /// directory - the whole subtree - imports: a Razor <c>_ViewImports.cshtml</c>'s and Blazor's <c>_Imports.razor</c>'s
-    /// <c>@using</c>.
+    /// directory - the whole subtree - imports, as pytest gives each test the fixtures of the <c>conftest.py</c> above it.
     /// </summary>
     public const string Directory = "directory";
 
@@ -2647,6 +2623,14 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
     /// <summary>How many arguments a call gives; <see langword="null"/> where it is no call, or that is not known.</summary>
     public int? Arity { get; init; }
 
+    /// <summary>
+    /// Where the name it names begins in its file's text, from 0, in UTF-16 characters, as its reader read it, where its
+    /// language's resolver asks its toolchain by the place a name is written at (<see cref="CodeGraphPlaces"/>): what tells two
+    /// of one name on one line apart; <see langword="null"/> where its reader says none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? At { get; init; }
+
     /// <summary>Where the name is looked for, and nowhere else, where the code says: a receiver's type or value, a type's name, <c>this</c>, an import's prefix, a scope.</summary>
     public ExtractQualifier? Qualifier { get => _qualifier; init => _qualifier = value; }
 
@@ -2756,12 +2740,20 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
         _constructor = constructor is null ? null : ReferenceEquals(constructor, targets) ? _targets : texts.Of(constructor);
     }
 
+    /// <summary>
+    /// Whether it names a rule that styles an element - a class, an id - as a file's markup does, which no compiler of the file
+    /// reads: of a file a resolver read it is bound to nothing and by nothing, and linked by the rule's name as any markup's is.
+    /// </summary>
+    [JsonIgnore]
+    public bool Styles => Qualifier?.Kind == CodeQualifierKinds.Selector;
+
     /// <summary>What is wrong with this reference; <see langword="null"/> where nothing is.</summary>
     internal string? Problem(int lineCount)
         => !CodeEdgeKinds.Referenced.Contains(Kind, StringComparer.Ordinal) ? $"its kind is '{Kind}', which is none of {string.Join(", ", CodeEdgeKinds.Referenced)}"
             : string.IsNullOrWhiteSpace(Name) ? "it names nothing"
             : !FileExtract.Within(Line, lineCount) ? string.Create(CultureInfo.InvariantCulture, $"it is on line {Line}, outside the file's {lineCount}")
             : Arity is < 0 ? "its arity is below zero"
+            : At is < 0 ? string.Create(CultureInfo.InvariantCulture, $"its name begins at {At} of its file's text, before the text begins")
             : Qualifier is { } qualifier && !CodeQualifierKinds.All.Contains(qualifier.Kind, StringComparer.Ordinal) ? $"its qualifier's kind is '{qualifier.Kind}', which is none of {string.Join(", ", CodeQualifierKinds.All)}"
             : Qualifier is { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Type or CodeQualifierKinds.Prefix or CodeQualifierKinds.Own or CodeQualifierKinds.Module } named && (named.Name is not { } namedName || namedName.WhitespaceOnly())
                 && named is not { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Type, Name: null, Link: not null } ? "its qualifier names nothing"
@@ -3028,6 +3020,13 @@ public sealed record ExtractBuilt(string Language, IReadOnlyList<string> Reaches
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ExtractBuiltType>? Types { get; init; }
 
+    /// <summary>
+    /// The project files of the tree its builds reference, as its build tool resolved them, whatever file or name gives them, by
+    /// their paths from the tree's root, in order: whom the project is built on, told whole. <see langword="null"/> where a build of it was not read.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? References { get; init; }
+
     /// <summary><paramref name="names"/> once each, in order.</summary>
     /// <param name="names">Ids, or paths.</param>
     internal static IReadOnlyList<string> InOrder(IEnumerable<string> names) => [.. names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
@@ -3038,6 +3037,7 @@ public sealed record ExtractBuilt(string Language, IReadOnlyList<string> Reaches
             : Reaches is null || Reaches.Any(id => string.IsNullOrWhiteSpace(id) || CodeGraphOutside.Is(id)) ? "it reaches what is no node of the repository's"
             : Reaches.Select(CodeGraphGeneratedMember.Problem).FirstOrDefault(wrong => wrong is not null) is { } misnamed ? $"it reaches {misnamed}"
             : Files is null || Files.Any(string.IsNullOrWhiteSpace) ? "it is read of a file named by nothing"
+            : References?.Any(string.IsNullOrWhiteSpace) == true ? "it references a project named by nothing"
             : Dynamic is { Count: 0 } || Edges is { Count: 0 } || Types is { Count: 0 } ? "it lists no mark, no edge or no type: where there is none, the list is absent"
             : (Edges ?? []).Any(edge => edge is null || !(CodeGraphGeneratedMember.Is(edge.From) || CodeGraphGeneratedMember.Is(edge.To) || edge.Kind == CodeEdgeKinds.Dispatches)) ? "it says an edge between declarations no declaration only generated code declares is an end of"
             : (Dynamic ?? []).Select(mark => FileExtract.MarkProblem(mark, node => CodeGraphGeneratedMember.Is(node.Whole()) && CodeGraphGeneratedMember.Problem(node.Whole()) is null, 1)).FirstOrDefault(wrong => wrong is not null)
@@ -3769,4 +3769,53 @@ public static class CodeTestFrameworks
     [
         XUnit, NUnit, MSTest, GoogleTest, Catch2, Doctest, Boost, Jest, Vitest, Playwright, Mocha, Jasmine, Node, Cypress, Dart, PhpUnit, Pest, Pytest, Unittest,
     ];
+
+    /// <summary>The frameworks a test written in <paramref name="language"/> may be of, whatever its code names; none where that is not said here, so it may be of any.</summary>
+    /// <param name="language">A language, by its implementation's name (<see cref="ICodeGraphExtractor.Language"/>).</param>
+    public static IReadOnlyList<string> Of(string language) => language switch
+    {
+        "csharp" or "razor" => [XUnit, NUnit, MSTest],
+        "c" or "cpp" => [GoogleTest, Catch2, Doctest, Boost],
+        "javascript" or "typescript" or "vue" => [Jest, Vitest, Playwright, Mocha, Jasmine, Node, Cypress],
+        "dart" => [Dart],
+        "php" => [PhpUnit, Pest],
+        "python" => [Pytest, Unittest],
+        _ => [],
+    };
+}
+
+/// <summary>
+/// What a language's resolver lacked to bind a project - a tool that is not installed here, one that failed, one that could not
+/// be isolated - so nothing says what the project's code names. A lack is of the whole of a language in a project, never of one
+/// file or one reference: those are marks (<see cref="CodeGraphResolverMarks"/>), for which no test runs.
+/// </summary>
+/// <param name="Language">The language, as what is said names it (<see cref="ICodeGraphResolver.Language"/>).</param>
+/// <param name="Why">Why, as a sentence with no full stop: what is missing or failed, and what a person does about it - the tool to install, and how a project gets it.</param>
+public sealed record ExtractLack(string Language, string Why)
+{
+    /// <summary>The project, by its file's or folder's path from the tree's root with forward separators; <see langword="null"/> where it is every project of the language.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Project { get; init; }
+
+    /// <summary>
+    /// Whether it is of the files of a change as a side of it held them, which the change was compared by, and not of the tree's: its project is bound, and
+    /// what of the tree named what the change took away is what is not known (<see cref="GraphBefore.Lacking"/>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OfASide { get; init; }
+
+    /// <summary>What is lacking it: the language, in its project where it is of one, on a side of the change where it is of one.</summary>
+    [JsonIgnore]
+    public string Of => (Project is null ? Language : $"{Language} in '{Project}'") + (OfASide ? " on a side of the change" : string.Empty);
+
+    /// <summary>It as a line says it: what is bound to nothing, and why.</summary>
+    [JsonIgnore]
+    public string Said => $"{Of} is bound to nothing here: {Why}";
+
+    /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
+    public string? Problem()
+        => string.IsNullOrWhiteSpace(Language) ? "it says its resolver lacked something, and not of which language"
+            : string.IsNullOrWhiteSpace(Why) ? "it says its resolver lacked something, and not what"
+            : Project is { } project && string.IsNullOrWhiteSpace(project) ? "it says its resolver lacked something for a project that is empty"
+            : null;
 }

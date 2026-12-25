@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -47,7 +48,7 @@ public sealed class FlowRunValues
     /// <summary>The one text of what the run's loops left: each loop, and what it left, joined by a semicolon; none where no loop left anything.</summary>
     /// <param name="left">What each left, by the loop's name, in the order they ended.</param>
     internal static string LeftSaid(JsonObject left)
-        => left.Count == 0 ? FlowChecks.None : string.Join("; ", left.Select(loop => $"'{loop.Key}' left {FlowValue.Of(loop.Value?.DeepClone()).AsTemplateText()}"));
+        => left.Count == 0 ? FlowChecks.None : string.Join("; ", left.Select(loop => $"'{loop.Key}' left {FlowValue.Of(loop.Value?.Copy()).AsTemplateText()}"));
 
     /// <summary>
     /// What the run's own are, as a refusal of a read that names none says it - the check's (<c>WorkflowValidator</c>) and a

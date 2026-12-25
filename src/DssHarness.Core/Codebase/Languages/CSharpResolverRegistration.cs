@@ -17,6 +17,9 @@ public sealed class CSharpResolverRegistration : ICodeGraphResolverRegistration
     public string Language => CSharpExtractor.Name;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Languages => CSharpResolver.Bindings;
+
+    /// <inheritdoc/>
     public string? ReadyWhen => CSharpPreparation.Ready;
 
     /// <summary>What help says binds C#: the compiler of the SDK a tree's build runs, never the one the tool ships with.</summary>
@@ -39,7 +42,10 @@ public sealed class CSharpResolverRegistration : ICodeGraphResolverRegistration
     /// <inheritdoc/>
     public string Help
         => Bound
-            + " Reflection is a mark, in the declaration its call is part of though a lambda begins on its line: the call is linked to "
+            + " Razor's views and Blazor's components are bound by it too, over the C# the SDK's own Razor generator writes of them as "
+            + "the build runs it, each reference on the line of the .razor or .cshtml file that makes it: C# and a test that use a "
+            + "component, a component that uses C#, and one that holds another are linked alike. "
+            + "Reflection is a mark, in the declaration its call is part of though a lambda begins on its line: the call is linked to "
             + "the member the compiler binds it to, and what it finds as it runs is no link; which call finds or makes declarations is "
             + "what reflection's model says of that member, never a name the code writes: "
             + CSharpLibraries.ReflectionSaid

@@ -739,16 +739,9 @@ public sealed class HostAgentService(
         // that stands would keep the update off until its seconds ran out. It stops as it sees its state gone.
         if (request.HoldAwakeSeconds == 0)
         {
-            try
-            {
-                _holds.End();
-            }
-            catch (Exception ex) when (KnownCauses.FileFailure(ex))
-            {
-                return await RefuseAsync(error, HarnessExit.HostUnavailable, $"the hold here could not be ended: {ex.Message.TrimEnd('.')}").ConfigureAwait(false);
-            }
-
-            return HarnessExit.Success;
+            return _holds.End() is { } why
+                ? await RefuseAsync(error, HarnessExit.HostUnavailable, $"the hold here could not be ended: {why}").ConfigureAwait(false)
+                : HarnessExit.Success;
         }
 
         if (request.KeepAwake.Count == 0 || request.HoldAwakeSeconds < 1)
@@ -1262,7 +1255,7 @@ public sealed class HostAgentService(
 
         try
         {
-            using var document = JsonDepth.ParseDocument(line);
+            var document = JsonDepth.ParseDocument(line);
             var root = document.RootElement;
 
             if (root.ValueKind != JsonValueKind.Object)

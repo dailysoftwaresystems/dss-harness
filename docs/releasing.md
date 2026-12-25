@@ -262,12 +262,15 @@ directory every build writes to and git ignores.
 ### How the suite is built
 
 - **Once a runner.** The `build` job restores and builds the solution on each of the six runners - a warning or a known
-  advisory fails it there - and hands on the suite and the CLI it runs as the artifact `test-build-<runner>`, of some 110 MB.
-  The deal and every shard take it by one action, `.github/actions/take-test-build`, and build nothing.
+  advisory fails it there - and hands on the suite, the CLI it runs and the solution as it is restored, as the artifact
+  `test-build-<runner>`, of some 165 MB. The deal and every shard take it by one action,
+  `.github/actions/take-test-build`, and build and restore nothing.
 - **In a tar**, for an artifact keeps no file's mode, and on Linux and macOS a program starts by its own.
 - **It runs wherever a checkout stands.** The suite finds the repository from where it lies itself and the CLI from there too,
   so a shard on another image of its runner than the build had, with another place for checkouts, runs it as well.
-- **A shard restores nothing either.** A test that really builds a .NET project of packages restores them itself, from
+- **The solution is handed on restored**: what its restore wrote of each project (`build/obj`), and the packages it names, put
+  where NuGet keeps the machine's. The tests of the codebase graph over this repository itself bind its own projects, which
+  the graph restores from the machine's packages alone. A test that really builds another project of packages restores them itself, from
   nuget.org: `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS`, which every shard sets, says it may. A restore that fails there fails the test.
 - **Where a build fails nothing is dealt and no shard runs**; the other runners' builds end first, so each says whether it
   builds. *Re-run failed jobs* then builds on that runner alone and goes on to the deal and the shards. A failed shard run
@@ -278,14 +281,16 @@ directory every build writes to and git ignores.
 
 - **By seconds, heaviest first.** Each class goes to the shard of its runner that is lightest so far, by the seconds it takes
   on that runner: half of what each run took and half of the time it had before, for a runner's machines are not alike and
-  one run's times are its machines' as much as the tests'. Where the Actions cache holds no run's times they are read from `.github/test-times`; a
+  one run's times are its machines' as much as the tests'. What a whole shard took more than the runner's middle shard, against
+  the times its tests had, is its machine's, and is taken out first: in December 2026 one or two macOS machines a run took
+  two to three and a half times as long over everything they ran. Where the Actions cache holds no run's times they are read from `.github/test-times`; a
   class timed in neither weighs its tests at what a timed test took on average, and with no times at all the tests are
   counted. A shard lost with its report leaves the times of what it was dealt as they were.
 - **A class too heavy for one shard is dealt by its methods.** A class runs its tests one after another, so one heavier than
   a fourth of an even shard would hold its shard back: its methods are packed into pieces no heavier, in the order the suite
   lists them, and each piece is dealt as a class is, no shard taking a second of one class while another has none. A method is never cut, whatever its cases: one that takes longer than a
   shard is to take is made several methods, and tests that share a costly start are kept in one.
-- **A class nothing runs beside weighs four times its seconds**, for it holds its shard's other tests back as long as it runs:
+- **A class nothing runs beside weighs three times its seconds**, for it holds its shard's other tests back as long as it runs, and some three run at once:
   one of a collection that does not run in parallel, as every class that takes gigabytes is made
   (`[Collection(MemoryMeasured.Name)]`), so no two such meet in the memory of one runner. `.github/tests-alone.txt` names them
   for the deal, and a test holds the file to the suite.
@@ -315,4 +320,7 @@ directory every build writes to and git ignores.
   on the free plan. A job past that number waits for one to end, whichever repository's that is, so the two macOS runners are
   given 44 shards at most between them, which leaves the organisation's other repositories theirs. The one on arm64 has the
   shorter shards of the two, for its machines wander the most: in four of six runs of December 2026 one shard of its fourteen
-  took about twice as long as the middle one.
+  took about twice as long as the middle one. Six tenths of what a macOS shard's processors do is the system's own work, and
+  tests that write files and start programs take ten to thirty times as long there as on Linux. One cause is suspected and not
+  measured: .NET 10 starts each program on macOS by `fork`, which copies the map of the whole process's memory, and .NET 11
+  by `posix_spawn`.

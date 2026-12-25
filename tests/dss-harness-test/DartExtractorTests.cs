@@ -220,16 +220,6 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
                 new("dart:src/reads.dart.Reader.own", CodeNodeKinds.Member, (6, 6)),
                 new("dart:src/reads.dart.Reader.take", CodeNodeKinds.Member, (8, 13)),
             ],
-            Edges =
-            [
-                // A field read bare, a local's type a reference, an enum value read through its enum, a constant read
-                // inside a string's $ hole, and an enum value a switch expression's arm matches by.
-                new("dart:src/reads.dart.Reader.take", "dart:src/reads.dart.Reader.own", CodeEdgeKinds.Uses, 10, CodeConfidences.Exact),
-                new("dart:src/reads.dart.Reader.take", "dart:src/reads.dart.Kind", CodeEdgeKinds.References, 11, CodeConfidences.Exact),
-                new("dart:src/reads.dart.Reader.take", "dart:src/reads.dart.Kind.one", CodeEdgeKinds.Uses, 11, CodeConfidences.Exact),
-                new("dart:src/reads.dart.Reader.take", "dart:src/reads.dart.greeting", CodeEdgeKinds.Uses, 12, CodeConfidences.Exact),
-                new("dart:src/reads.dart.Reader.take", "dart:src/reads.dart.Kind.two", CodeEdgeKinds.Uses, 12, CodeConfidences.Exact),
-            ],
         },
         new("lib/shapes.dart", Shapes)
         {
@@ -254,22 +244,6 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
                 new("file:lib/shapes.dart", "file:lib/src/base.dart", CodeEdgeKinds.Imports, 5, CodeConfidences.Exact),
                 new("file:lib/shapes.dart", "file:lib/src/circle.dart", CodeEdgeKinds.Imports, 6, CodeConfidences.Exact),
                 new("file:lib/shapes.dart", "file:lib/src/shapes_part.dart", CodeEdgeKinds.Imports, 8, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Shape", "dart:lib/src/base.dart.Base", CodeEdgeKinds.Inherits, 11, CodeConfidences.Unique),
-                new("dart:lib/shapes.dart.Shape", "dart:lib/shapes.dart.Describe", CodeEdgeKinds.MixesIn, 11, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Shape.describe", "dart:lib/src/base.dart.Printer", CodeEdgeKinds.Instantiates, 23, CodeConfidences.Unique),
-                new("dart:lib/shapes.dart.Shape.describe", "dart:lib/src/base.dart.Printer.write", CodeEdgeKinds.Calls, 24, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Shape.describe", "dart:lib/shapes.dart._format", CodeEdgeKinds.Calls, 24, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Shape.describe", "dart:lib/shapes.dart._log", CodeEdgeKinds.Calls, 25, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Square.new", "dart:lib/shapes.dart.Shape.new", CodeEdgeKinds.Calls, 30, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Square.unit", "dart:lib/shapes.dart.Square.new", CodeEdgeKinds.Calls, 32, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Square.fromJson", "dart:lib/shapes.dart.Square", CodeEdgeKinds.Instantiates, 34, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Square.area", "dart:lib/shapes.dart.Shape.area", CodeEdgeKinds.Overrides, 39, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Kind.round", "dart:lib/shapes.dart.Kind.new", CodeEdgeKinds.Calls, 51, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Kind.angular", "dart:lib/shapes.dart.Kind.named", CodeEdgeKinds.Calls, 52, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.Meters.plus", "dart:lib/shapes.dart.Meters", CodeEdgeKinds.Instantiates, 71, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.totalArea", "dart:lib/shapes.dart.ShapeVisitor", CodeEdgeKinds.References, 76, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart.totalArea", "dart:lib/shapes.dart.Shape.describe", CodeEdgeKinds.Calls, 81, CodeConfidences.Doubted),
-                new("dart:lib/shapes.dart.totalArea", "dart:lib/shapes.dart.ShapeArea.doubled", CodeEdgeKinds.Calls, 83, CodeConfidences.Doubted),
             ],
         },
         new("lib/src/base.dart", Base)
@@ -282,24 +256,19 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
             Edges =
             [
                 new("file:lib/src/shapes_part.dart", "file:lib/shapes.dart", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact),
-                new("dart:lib/shapes.dart._log", "dart:lib/src/base.dart.Printer", CodeEdgeKinds.Instantiates, 4, CodeConfidences.Unique),
-                new("dart:lib/shapes.dart._log", "dart:lib/src/base.dart.Printer.write", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact),
             ],
         },
         new("lib/src/circle.dart", Circle)
         {
             Nodes = [new("dart:lib/src/circle.dart.Circle", CodeNodeKinds.Type, (3, 9))],
-            Edges = [new("dart:lib/src/circle.dart.Circle", "dart:lib/src/base.dart.Base", CodeEdgeKinds.Inherits, 3, CodeConfidences.Unique)],
         },
         new("lib/model.dart", Model)
         {
             Nodes = [new("dart:lib/model.dart.Model", CodeNodeKinds.Type, (5, 12)), new("dart:lib/model.dart.Model.fromJson", CodeNodeKinds.Member, (9, 9))],
-            Edges = [new("dart:lib/model.dart.Model.fromJson", "dart:lib/model.dart._$ModelFromJson", CodeEdgeKinds.Calls, 9, CodeConfidences.Exact)],
         },
         new("lib/model.g.dart", ModelGenerated)
         {
             Nodes = [new("dart:lib/model.dart._$ModelFromJson", CodeNodeKinds.Member, (5, 5))],
-            Edges = [new("dart:lib/model.dart._$ModelFromJson", "dart:lib/model.dart.Model", CodeEdgeKinds.Instantiates, 5, CodeConfidences.Exact)],
         },
         new("test/shapes_test.dart", ShapesTest)
         {
@@ -311,8 +280,6 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
             ],
             Edges =
             [
-                new("dart:test/shapes_test.dart.main.'Square'.'has an area'", "dart:lib/shapes.dart.Shape.describe", CodeEdgeKinds.Tests, 9, CodeConfidences.Exact),
-                new("dart:test/shapes_test.dart.main.'circles are exported'", "dart:lib/src/circle.dart.Circle", CodeEdgeKinds.Instantiates, 14, CodeConfidences.Unique),
 
                 // What Flutter runs around each test file below its folder.
                 new("dart:test/shapes_test.dart.main", "dart:test/flutter_test_config.dart.testExecutable", CodeEdgeKinds.References, 4, CodeConfidences.Exact),
@@ -470,134 +437,6 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
     }
 
     /// <summary>
-    /// A call's receiver is what the file says it is: this, super, an import's prefix, a local of a type written or made, a
-    /// type's name with or without its arguments, a constructor's call, a chain of values, through ?. and !; a cascade's
-    /// sections are called on its target, assignments among them.
-    /// </summary>
-    [Fact]
-    public void AReceiver_IsWhatTheFileSaysItIs_ACascadesItsTarget()
-    {
-        var extract = Read("lib/r.dart", """
-            import 'other.dart' as p;
-
-            class R {
-              void go(Shape given) {
-                this.one();
-                super.two();
-                p.three();
-                given.four();
-                final made = Shape.unit();
-                made?.five();
-                List<int>.filled(1, 0);
-                Shape().six();
-                widget.controller!.seven();
-                Paint()
-                  ..color = red
-                  ..eight()
-                  ?..nine();
-                given..ten()..eleven(1);
-              }
-            }
-            """);
-
-        Assert.Equal(
-            [
-                ("one", "this", null), ("two", "base", null), ("three", "prefix", "p"), ("four", "type", "Shape"), ("unit", "named", "Shape"),
-                ("five", "type", "Shape"), ("filled", "named", "List"), ("Shape", null, null), ("six", "type", "Shape"), ("seven", "value", "widget.controller"),
-                ("Paint", null, null), ("eight", "type", "Paint"), ("nine", "type", "Paint"), ("ten", "type", "Shape"), ("eleven", "type", "Shape"),
-            ],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
-    }
-
-    /// <summary>A constructor named after a type's arguments makes that type: a local given what it makes, and a call on its result, are of it.</summary>
-    [Fact]
-    public void ANamedConstructorAfterATypesArguments_MakesThatType()
-    {
-        var extract = Read("lib/c.dart", """
-            void go() {
-              final cache = Cache<int>.create();
-              cache.get();
-              Cache<int>.create().put();
-            }
-            """);
-
-        Assert.Equal(
-            [("create", "named", "Cache"), ("get", "type", "Cache"), ("create", "named", "Cache"), ("put", "type", "Cache")],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
-    }
-
-    /// <summary>
-    /// new and const instantiate the type they name - through a prefix, with a constructor's name after it, which is a call
-    /// of that constructor on the type - and a const declaration or collection is no instantiation, nor a call of a named
-    /// constructor alone, which a static method's call is written as.
-    /// </summary>
-    [Fact]
-    public void NewAndConst_InstantiateTheirType_AndANamedConstructorIsCalledOnIt()
-    {
-        var extract = Read("lib/n.dart", """
-            import 'shapes.dart' as p;
-
-            void go() {
-              final a = new Square(1);
-              final b = const Square.unit();
-              final c = const p.Square.unit();
-              Square.unit();
-              const d = <int>[1];
-              const limit = 3;
-              final e = const {1: 2};
-            }
-            """);
-
-        Assert.Equal(
-            [
-                (CodeEdgeKinds.Instantiates, "Square", null, null), (CodeEdgeKinds.Instantiates, "Square", null, null), (CodeEdgeKinds.Calls, "unit", "named", "Square"),
-                (CodeEdgeKinds.Instantiates, "Square", "prefix", "p"), (CodeEdgeKinds.Calls, "unit", "named", "p.Square"), (CodeEdgeKinds.Calls, "unit", "named", "Square"),
-            ],
-            extract.References.Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
-    }
-
-    /// <summary>
-    /// A call through a function value - a parameter, a local, a field of a function type a typedef or Flutter's callbacks
-    /// name, a value's call, Function.apply - and one on a value declared dynamic are marked dynamic, the first not linked.
-    /// </summary>
-    [Fact]
-    public void ACallThroughAFunctionValue_OrOnADynamicOne_IsMarkedDynamic()
-    {
-        var extract = Read("lib/f.dart", """
-            class W {
-              W(this.onTap, this.build);
-              final VoidCallback onTap;
-              final Builder build;
-
-              void go(void Function() done, int compare(int a, int b), dynamic loose) {
-                done();
-                compare(1, 2);
-                onTap();
-                this.build();
-                final local = () {};
-                local();
-                done.call();
-                Function.apply(done, []);
-                loose.anything();
-              }
-            }
-
-            typedef Builder = Widget Function();
-            """);
-
-        Assert.Equal(
-            [
-                "a call through the function value done", "a call through the function value compare", "a call through the function value onTap",
-                "a call through the function value build", "a call through the function value local", "a call through a function value's call",
-                "a call through Function.apply", "a call on the dynamic value loose",
-            ],
-            extract.Dynamic.Select(dynamic => dynamic.Why));
-        Assert.Equal(Enumerable.Repeat(DartReading.FunctionValue, 7).Append(DartReading.DynamicValue), extract.Dynamic.Select(dynamic => dynamic.Kind));
-        CodeGraphContract.Signed(new DartExtractor(), extract, "lib/f.dart");
-        Assert.Equal(["anything"], Calls(extract, "dart:lib/f.dart.W.go"));
-    }
-
-    /// <summary>
     /// A library's file and its parts are one open scope: a part named by a URI beside it, or under the lib/ directory its
     /// path is under for a package: one, puts its declarations in the library's; one named by the library's name in that
     /// name, which the library declares beside its own; a private name is kept to the library.
@@ -621,34 +460,6 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
             [new ExtractScope("lib/c.dart", Open: true) { Parent = "shapes.c" }, new ExtractScope("shapes.c", Open: true) { Parent = "lib/c.dart" }],
             library.Scopes);
         Assert.Empty(byUri.Scopes);
-    }
-
-    /// <summary>
-    /// Linked, a part sees its library's names and private ones and its imports' prefixes, the library sees its parts', a
-    /// part named by the library's name sees the library's - and an importer of the library sees no private name.
-    /// </summary>
-    [Fact]
-    public void Linked_APartAndItsLibrarySeeEachOther_AndAnImporterSeesNoPrivateName()
-    {
-        var linked = Link(
-            ("lib/a.dart", "import 'src/tools.dart' as t;\npart 'src/a_part.dart';\nvoid go() { _helper(); }\nvoid _secret() {}\n"),
-            ("lib/src/a_part.dart", "part of '../a.dart';\nvoid _helper() { _secret(); t.tool(); }\n"),
-            ("lib/src/tools.dart", "void tool() {}\n"),
-            ("lib/c.dart", "library shapes.c;\npart 'c_part.dart';\nvoid go() { fromPart(); }\nvoid _inC() {}\n"),
-            ("lib/c_part.dart", "part of shapes.c;\nvoid fromPart() { _inC(); }\n"),
-            ("bin/main.dart", "import '../lib/a.dart';\nvoid main() { _secret(); _helper(); go(); }\n"));
-
-        Assert.Equal(
-            new[]
-            {
-                ("dart:lib/a.dart.go", "dart:lib/a.dart._helper", CodeConfidences.Exact),
-                ("dart:lib/a.dart._helper", "dart:lib/a.dart._secret", CodeConfidences.Exact),
-                ("dart:lib/a.dart._helper", "dart:lib/src/tools.dart.tool", CodeConfidences.Exact),
-                ("dart:lib/c.dart.go", "dart:shapes.c.fromPart", CodeConfidences.Exact),
-                ("dart:shapes.c.fromPart", "dart:lib/c.dart._inC", CodeConfidences.Exact),
-                ("dart:bin/main.dart.main", "dart:lib/a.dart.go", CodeConfidences.Unique),
-            }.Order(),
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls).Select(edge => (edge.From, edge.To, edge.Confidence)).Order());
     }
 
     /// <summary>
@@ -705,8 +516,8 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         Assert.Equal(
             [("main", null, true), ("'a $name'", "testGroup", true), ("'renders'", "test", true), ("\"counts\"", "test", true)],
             tests.Nodes.Select(node => (node.Name, node.SubKind == "function" ? null : node.SubKind, node.Test)));
-        Assert.Equal(["render"], Calls(tests, "dart:app/widget_test.dart.main.'a $name'.'renders'"));
-        Assert.Equal(["count"], Calls(tests, "dart:app/widget_test.dart.main.\"counts\""));
+        Assert.Equal(["testWidgets", "render"], Calls(tests, "dart:app/widget_test.dart.main.'a $name'.'renders'"));
+        Assert.Equal(["test", "count"], Calls(tests, "dart:app/widget_test.dart.main.\"counts\""));
         Assert.Equal(["main", "'a $name'", "'renders'", "\"counts\""], Read("test/helpers.dart", Text).Nodes.Where(node => node.Test).Select(node => node.Name));
         Assert.Equal(["group", "testWidgets", "render", "test", "count"], Calls(plain, "dart:lib/main.dart.main"));
     }
@@ -719,102 +530,6 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         Assert.Equal("its name ends .pb.dart, as a generator names what it writes", Read("lib/a.pb.dart", "void x() {}").Generated);
         Assert.Equal("its first lines say DO NOT MODIFY BY HAND, as a generator writes", Read("lib/a.dart", "// GENERATED CODE - DO NOT MODIFY BY HAND\nvoid x() {}").Generated);
         Assert.Null(Read("lib/a.dart", "void x() {}").Generated);
-    }
-
-    /// <summary>
-    /// A pattern names types, which it references, reads the getters its object patterns' fields name - written out or
-    /// short - as uses of the type it tests, and binds locals: a case's object patterns, an arm of a switch expression, a
-    /// declaration's destructuring; a typed variable's type is a reference too, a constant pattern's constructor
-    /// instantiates; what follows is code.
-    /// </summary>
-    [Fact]
-    public void APatternsTypes_AreReferenced_AndWhatFollowsItIsCode()
-    {
-        var extract = Read("lib/m.dart", """
-            String go(Object shape) {
-              switch (shape) {
-                case Circle(radius: var r) when r > 0:
-                  return area(r);
-                case const Square(1):
-                  return 'unit';
-              }
-              final Point(:x, :y) = origin();
-              if (shape case Line(start: Point p)) {
-                p.move();
-              }
-              return switch (shape) {
-                Circle(radius: var r) => round(r),
-                Triangle() => 'three',
-                _ => 'none',
-              };
-            }
-            """);
-
-        Assert.Equal(
-            [
-                (CodeEdgeKinds.References, "Circle", ""), (CodeEdgeKinds.Uses, "radius", "type Circle"), (CodeEdgeKinds.Calls, "area", ""), (CodeEdgeKinds.Instantiates, "Square", ""),
-                (CodeEdgeKinds.References, "Point", ""), (CodeEdgeKinds.Uses, "x", "type Point"), (CodeEdgeKinds.Uses, "y", "type Point"), (CodeEdgeKinds.Calls, "origin", ""),
-                (CodeEdgeKinds.References, "Line", ""), (CodeEdgeKinds.Uses, "start", "type Line"), (CodeEdgeKinds.References, "Point", ""), (CodeEdgeKinds.Calls, "move", "type Point"),
-                (CodeEdgeKinds.References, "Circle", ""), (CodeEdgeKinds.Uses, "radius", "type Circle"), (CodeEdgeKinds.Calls, "round", ""), (CodeEdgeKinds.References, "Triangle", ""),
-            ],
-            extract.References.Select(reference => (reference.Kind, reference.Name, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim())));
-    }
-
-    /// <summary>A local function is no node and no call of another's name: what it calls is its holder's, and a call of it is none.</summary>
-    [Fact]
-    public void ALocalFunction_IsNoCallOfAnotherName_ItsCallsItsHolders()
-    {
-        var extract = Read("lib/l.dart", """
-            void go() {
-              int twice(int x) => x * 2;
-              helper() {
-                inner();
-              }
-              twice(1);
-              helper();
-              outer();
-            }
-            """);
-
-        Assert.Equal(["inner", "outer"], Calls(extract, "dart:lib/l.dart.go"));
-        Assert.Single(extract.Nodes);
-    }
-
-    /// <summary>
-    /// Linked: @override links to the member of that name its base, a mixin or an interface declares - a mixin's on type its
-    /// base, which its super calls reach - and an extension member is found through the type a receiver is declared with.
-    /// </summary>
-    [Fact]
-    public void Linked_AnOverrideFindsItsBasesMember_AndAnExtensionIsFoundThroughItsType()
-    {
-        var linked = Link(
-            ("lib/a.dart", """
-                import 'ext.dart';
-
-                abstract class Animal { void speak(); }
-
-                mixin Loud on Animal {
-                  @override
-                  void speak() { super.speak(); }
-                }
-
-                class Dog extends Animal with Loud {
-                  @override
-                  void speak() {}
-
-                  void go(String name) { name.shout(); }
-                }
-                """),
-            ("lib/ext.dart", "extension Shouting on String {\n  String shout() => toUpperCase();\n}\nextension _Quiet on String {\n  String shout() => this;\n}\n"));
-
-        Assert.Equal(
-            [
-                ("dart:lib/a.dart.Dog.go", "dart:lib/ext.dart.Shouting.shout", CodeEdgeKinds.Calls),
-                ("dart:lib/a.dart.Dog.speak", "dart:lib/a.dart.Loud.speak", CodeEdgeKinds.Overrides),
-                ("dart:lib/a.dart.Loud.speak", "dart:lib/a.dart.Animal.speak", CodeEdgeKinds.Calls),
-                ("dart:lib/a.dart.Loud.speak", "dart:lib/a.dart.Animal.speak", CodeEdgeKinds.Overrides),
-            ],
-            linked.Edges.Where(edge => edge.Kind is CodeEdgeKinds.Overrides or CodeEdgeKinds.Calls).Select(edge => (edge.From, edge.To, edge.Kind)));
     }
 
     /// <summary>
@@ -832,7 +547,6 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
             ("app/lib/main.dart", "import 'package:shapes/shapes.dart';\nvoid main() { Square(); }\n"));
 
         EdgeAssert.Held(new CodeEdge("file:app/lib/main.dart", "file:packages/shapes/lib/shapes.dart", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked);
-        EdgeAssert.Held(new CodeEdge("dart:app/lib/main.dart.main", "dart:packages/shapes/lib/src/square.dart.Square", CodeEdgeKinds.Instantiates, 2, CodeConfidences.Unique), linked);
         EdgeAssert.Held(new CodeEdge("pubspec:app/pubspec.yaml", "pubspec:packages/shapes/pubspec.yaml", CodeEdgeKinds.ProjectReference, 3, CodeConfidences.Unique), linked);
     }
 
@@ -885,7 +599,7 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
     /// </summary>
     [Fact]
     public async Task ATestGroupFiveThousandDeep_IsReadWhole()
-        => Assert.Equal(new ChildRunAnswer(0, "5000 True work 0", ""), await ChildRun.MethodAsync(typeof(DartExtractorTests), nameof(TestGroupsFiveThousandDeep), TestContext.Current.CancellationToken));
+        => Assert.Equal(new ChildRunAnswer(0, "5000 True test,work 0", ""), await ChildRun.MethodAsync(typeof(DartExtractorTests), nameof(TestGroupsFiveThousandDeep), TestContext.Current.CancellationToken));
 
     /// <summary>
     /// The child of <see cref="ATestGroupFiveThousandDeep_IsReadWhole"/>: how many groups it reads, whether each but the
@@ -934,15 +648,13 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         Assert.Single(extract.Nodes, node => node.Name == "Theme2");
         Assert.Equal(["lookup"], Calls(extract, "dart:lib/t.dart.Theme2.of"));
         Assert.Equal(["render"], Calls(extract, "dart:lib/t.dart.Theme2.show"));
-        Assert.Equal(
-            [("Theme2", null, null), ("on", "type", "Theme2"), ("when", "type", "AsyncValue"), ("new", "named", "Theme2")],
-            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls } && reference.From.Is("dart:lib/t.dart.Theme2.go")).Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
+        Assert.Equal(["Theme2", "on", "when", "new"], Calls(extract, "dart:lib/t.dart.Theme2.go"));
         Assert.DoesNotContain(extract.References, reference => reference.Name == "hidden");
     }
 
     /// <summary>
     /// A call's arity counts no comma that ends its arguments, nor the commas of a type's arguments - after as or is, or
-    /// a literal's - and an expression's comparisons are no type's arguments; an enum value's arguments are counted alike.
+    /// a literal's - and an expression's comparisons are no type's arguments.
     /// </summary>
     [Fact]
     public void ACallsArity_CountsNoCommaThatEndsIt_NorATypesArguments()
@@ -969,54 +681,73 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
 
         Assert.Equal(
             [("add", 2), ("fromJson", 1), ("add", 2), ("add", 2), ("add", 2), ("add", 2), ("add", 2), ("add", 2)],
-            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls } && reference.From.Is("dart:lib/a.dart.main")).Select(reference => (reference.Name, reference.Arity ?? -1)));
-        Assert.Equal([2, 2], extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls && reference.From.Whole().StartsWith("dart:lib/a.dart.Size.", StringComparison.Ordinal)).Select(reference => reference.Arity ?? -1));
-        Assert.Equal(7, Link(("lib/a.dart", text)).Edges.Count(edge => edge is { From: "dart:lib/a.dart.main", To: "dart:lib/a.dart.add", Kind: CodeEdgeKinds.Calls }));
+            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Probe: false } && reference.From.Is("dart:lib/a.dart.main")).Select(reference => (reference.Name, reference.Arity ?? -1)));
     }
 
     /// <summary>
-    /// Linked: a field marked @override overrides the getter of its name its base declares; an annotation with type
-    /// arguments before a parameter is passed over, the parameter's type its own.
+    /// Each name the code writes is a reference where it stands, which the analyzer binds: a call where arguments follow it, their type
+    /// arguments between, a use elsewhere; a base, an interface and a mixin by the clause that names it; an operator by
+    /// <c>operator</c> and its symbol, asked for and never said to be one, as a text cannot tell a comparison from a type's arguments; a name a value's dot leads to qualified as such, one after
+    /// <c>super</c> as the base's. A named argument's name, a label's and a local's own declaration are read as names like any other:
+    /// what they are the analyzer says.
     /// </summary>
     [Fact]
-    public void Linked_AFieldMarkedOverride_OverridesItsBasesGetter_AndAParametersAnnotationIsPassedOver()
+    public void EachNameTheCodeWrites_IsAReferenceWhereItStands()
     {
-        var linked = Link(("lib/a.dart", """
-            abstract class A { String get name; double area(); }
-            class B extends A {
-              B(this.name);
-              @override
-              final String name;
-              @override
-              double area() => 0;
-              void use(@Foo<int>() A given) { given.area(); }
+        const string Text = """
+            class A extends B with M implements p.I {
+              A() : super(1);
+              void go(T given) {
+                given.one()?.two = three;
+                super.four();
+                five<int>(-given + 1);
+                this.six[0]++;
+                p.Seven.eight();
+              }
             }
-            """));
+            """;
+        var extract = Read("lib/a.dart", Text);
 
-        EdgeAssert.Held(new CodeEdge("dart:lib/a.dart.B.name", "dart:lib/a.dart.A.name", CodeEdgeKinds.Overrides, 5, CodeConfidences.Exact), linked);
-        Assert.Contains(linked.Edges, edge => edge is { From: "dart:lib/a.dart.B.use", To: "dart:lib/a.dart.A.area", Kind: CodeEdgeKinds.Calls, Confidence: CodeConfidences.Exact });
+        Assert.Equal(
+            [
+                "inherits B", "mixesIn M", "implements I", "calls new base", "uses T", "uses given", "uses given", "calls one value", "uses two value", "uses three", "calls four base",
+                "calls five", "calls operator< probe", "uses int", "calls operator> probe", "calls operator- probe", "uses given", "calls operator+ probe",
+                "uses six value", "calls operator[] probe", "uses operator[] probe", "calls operator+ probe", "uses p", "uses Seven value", "calls eight value",
+            ],
+            extract.References.Select(reference => $"{reference.Kind} {reference.Name}{(reference.Qualifier is { } qualifier ? " " + qualifier.Kind : null)}{(reference.Probe ? " probe" : null)}"));
+        Assert.All(
+            extract.References.Where(reference => reference is { Probe: false, Name: not "new" }),
+            reference => Assert.Equal(reference.Name, Text.Substring(reference.At!.Value, reference.Name.Length)));
+    }
+
+    /// <summary>An import whose string its line leaves open names nothing, and is marked unread; the one after it is read.</summary>
+    [Fact]
+    public void AnImportLeftOpen_NamesNothing_AndIsMarked()
+    {
+        var extract = Read("lib/run.dart", "import 'open.dart\nimport 'closed.dart';\n");
+
+        Assert.Equal([(1, "a string that never closes: what follows its quote is read as its text", DartReading.Unclosed)], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why, dynamic.Kind)));
+        CodeGraphContract.Signed(new DartExtractor(), extract, "lib/run.dart");
+        Assert.Equal([("closed.dart", 2)], extract.Imports.Select(import => (import.Target, import.Line)));
     }
 
     /// <summary>
-    /// Linked: a configurable import stands for the first of its URIs the repository holds, and an export's filter lets
-    /// through only the names it shows.
+    /// A variable is read to its <c>;</c> whatever its value holds - a map given its types, cast, one of a conditional's branches, a
+    /// function's body - and one of a record's type is a variable of its name: nothing after it is lost.
     /// </summary>
     [Fact]
-    public void Linked_AConfigurableImportTakesTheFirstURIHeld_AndAnExportShowsWhatItsFilterLets()
+    public void AVariable_IsReadToItsEnd_WhateverBracesAndTypesItsValueHolds()
     {
-        var main = ("lib/main.dart", "import 'stub.dart' if (dart.library.io) 'io.dart' as platform;\nimport 'all.dart' as all;\nvoid main() { platform.make(); all.Shown(); all.Hidden(); }\n");
-        var io = ("lib/io.dart", "void make() {}\n");
-        var all = ("lib/all.dart", "export 'src/types.dart' show Shown;\n");
-        var types = ("lib/src/types.dart", "class Shown {}\nclass Hidden {}\n");
+        var extract = Read("lib/v.dart", """
+            final Map<A, Map<B, C>>? kept = debug ? <A, Map<B, C>>{} : null;
+            final LinkedHashSet<A> cast = <A>{} as LinkedHashSet<A>, more = <A>{} as LinkedHashSet<A>;
+            ({A start, A end})? handles;
+            final run = () { return 1; }.call;
+            var last = 1;
+            """);
 
-        var noStub = Link(main, io, all, types);
-        var withStub = Link(main, io, ("lib/stub.dart", "void make() {}\n"), all, types);
-
-        EdgeAssert.Held(new CodeEdge("dart:lib/main.dart.main", "dart:lib/io.dart.make", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), noStub);
-        EdgeAssert.Held(new CodeEdge("dart:lib/main.dart.main", "dart:lib/stub.dart.make", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), withStub);
-        Assert.DoesNotContain(withStub.Edges, edge => edge is { From: "dart:lib/main.dart.main", To: "dart:lib/io.dart.make" });
-        EdgeAssert.Held(new CodeEdge("dart:lib/main.dart.main", "dart:lib/src/types.dart.Shown", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Exact), noStub);
-        Assert.DoesNotContain(noStub.Edges, edge => edge is { From: "dart:lib/main.dart.main", To: "dart:lib/src/types.dart.Hidden" });
+        Assert.Equal(["kept", "cast", "more", "handles", "run", "last"], extract.Nodes.Select(node => node.Name));
+        Assert.Empty(extract.Dynamic);
     }
 
     /// <summary>How deep the depth tests nest what they read.</summary>
@@ -1059,18 +790,14 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
                 new LiteralRow(" left\nnow", 6, "dart:lib/t.dart.show"),
             ],
             LiteralRow.Of(extract));
-        Assert.Empty(extract.References);
     }
 
     /// <summary>
-    /// A use is of a value the code reads: each bare hole of a string - <c>'$a$b'</c> two - a map's key, a nested one's
-    /// among them, a named argument's value and not its name - one after a nullable cast's <c>?</c> among them - a
-    /// receiver's first name where it is a value - an import's prefix and a type's name not - and each branch of a
-    /// conditional; and an annotation's arguments - a type's, a field's, a constructor's, a method's, an enum value's - and
+    /// An annotation's arguments - a type's, a field's, a constructor's, a method's, an enum value's - and
     /// a parameter's default, a constructor's or a method's, are the code of what they are written on.
     /// </summary>
     [Fact]
-    public void AUseIsOfAValueTheCodeReads_AnnotationsAndDefaultsTheirDeclarations()
+    public void AnAnnotationsArguments_AndADefault_AreTheCodeOfTheirDeclaration()
     {
         var extract = Read("lib/user.dart", """
             import 'shapes.dart' as p;
@@ -1112,171 +839,6 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
                 new LiteralRow("warm_tone", 24, "dart:lib/user.dart.Tone.warm"),
             ],
             LiteralRow.Of(extract));
-        Assert.Equal(
-            [
-                (Show, "prefix", 13, ""), (Show, "id", 13, ""), (Show, "kRed", 14, ""), (Show, "kBlue", 15, ""), (Show, "width", 16, ""), (Show, "darkColor", 16, ""), (Show, "config", 17, ""),
-                (Show, "verbose", 17, "value config"), (Show, "verbose=", 17, "value config"), (Show, "darkColor", 20, ""), (Show, "lightColor", 20, ""),
-            ],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.From.Whole(), reference.Name, reference.Line, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim())));
-    }
-
-    /// <summary>
-    /// A call's receiver of any number of names is read by them all, and one that begins at a local declared
-    /// <c>dynamic</c> is a value of no name, its call marked dynamic, however many names follow it; and an import whose
-    /// string its line leaves open names nothing, and is marked dynamic.
-    /// </summary>
-    [Fact]
-    public void AReceiverOfAnyNames_IsReadByThemAll_AndAnImportLeftOpenNamesNothing()
-    {
-        var extract = Read("lib/run.dart", """
-            import 'open.dart
-            import 'closed.dart';
-
-            void run(dynamic d) {
-              a.b.c.d.e.f.g.h.go();
-              a.b.c.d.e.f.g.h.i.go();
-              d.x.y.go();
-            }
-            """);
-
-        Assert.Equal(
-            [(5, "value a.b.c.d.e.f.g.h"), (6, "value a.b.c.d.e.f.g.h.i"), (7, "value")],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Line, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim())));
-        Assert.Equal(
-            [(7, "a call on the dynamic value d", DartReading.DynamicValue), (1, "a string that never closes: what follows its quote is read as its text", DartReading.Unclosed)],
-            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why, dynamic.Kind)));
-        CodeGraphContract.Signed(new DartExtractor(), extract, "lib/run.dart");
-        Assert.Equal([("closed.dart", 2)], extract.Imports.Select(import => (import.Target, import.Line)));
-    }
-
-    /// <summary>
-    /// A receiver of sixty names is written as links: the use of its second name names its first, and the use of each name
-    /// from the third on and the call each link to the use of the name before - each read once, from the use before it -
-    /// and its sixty names are read back whole.
-    /// </summary>
-    [Fact]
-    public void ASixtyNameChain_IsWrittenAsLinks()
-    {
-        var names = Enumerable.Range(1, 60).Select(at => string.Create(CultureInfo.InvariantCulture, $"n{at}")).ToList();
-        var text = $"void run() {{ {string.Join('.', names)}.go(); }}\n";
-        var extract = Read("lib/chain.dart", text);
-
-        Assert.Equal([.. names, "go"], extract.References.Select(reference => reference.Name));
-        Assert.Null(extract.References[0].Qualifier);
-        Assert.Equal(new ExtractQualifier(CodeQualifierKinds.Value, "n1"), extract.References[1].Qualifier);
-        Assert.Equal(
-            Enumerable.Range(1, 59).Select(link => new ExtractQualifier(CodeQualifierKinds.Value) { Link = link }),
-            extract.References.Skip(2).Select(reference => reference.Qualifier));
-        Assert.Equal(string.Join('.', names), extract.Written(extract.References[^1].Qualifier));
-        Assert.Null(extract.Problem("dart", CodeFileText.Lines(text).Count));
-    }
-
-    /// <summary>
-    /// Every declarator of a declaration declares a local - <c>final a = 1, b = 2</c>, a typed one's and a <c>for</c>'s
-    /// among them - and none is a use, nor is a type argument's name a declarator's; what their values read is a use.
-    /// </summary>
-    [Fact]
-    public void EachDeclaratorOfADeclaration_IsALocal_AndNoUse()
-    {
-        var extract = Read("lib/sum.dart", """
-            int sum() {
-              final a = 1, b = total;
-              int c = 0, d = 2;
-              var m = <String, int>{}, n = first;
-              for (var i = 0, j = limit; i < j; i++) {}
-              return a + b + c + d + m.length + n;
-            }
-            """);
-
-        Assert.Equal(
-            [("total", 2), ("first", 4), ("limit", 5), ("length", 6)],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.Name, reference.Line)));
-    }
-
-    /// <summary>
-    /// A type a body writes is a reference and no use - a typed local's, plain, nullable or with arguments, a record's, a
-    /// closure's parameter's, a local function's return type and parameter's, one of <c>void</c> among them, a cast's, a
-    /// test's, a call's and a collection literal's type arguments - while what the code reads around them is a use.
-    /// </summary>
-    [Fact]
-    public void ATypeABodyWrites_IsAReference_AndNoUse()
-    {
-        var extract = Read("lib/t.dart", """
-            void go(List<Object> xs, Object o) {
-              PlainModel p = make();
-              NullModel? a = null;
-              Map<String, MapModel> m = {};
-              final (RecordModel, int) pair = (p, 1);
-              xs.map((ItemModel item) => item).toList();
-              final l = <ListModel>[];
-              final g = generic<GenModel>(o);
-              final c = o as CastModel;
-              final t = o is TestModel || o is! OtherModel;
-              void local(LocalModel m) {}
-              ReturnModel helper([ParameterModel? given = fallback]) => given!;
-            }
-            """);
-
-        Assert.Equal(
-            [
-                (CodeEdgeKinds.References, "PlainModel", 2), (CodeEdgeKinds.Calls, "make", 2), (CodeEdgeKinds.References, "NullModel", 3), (CodeEdgeKinds.References, "MapModel", 4),
-                (CodeEdgeKinds.References, "RecordModel", 5), (CodeEdgeKinds.Calls, "map", 6), (CodeEdgeKinds.References, "ItemModel", 6), (CodeEdgeKinds.Calls, "toList", 6),
-                (CodeEdgeKinds.References, "ListModel", 7), (CodeEdgeKinds.Calls, "generic", 8), (CodeEdgeKinds.References, "GenModel", 8), (CodeEdgeKinds.References, "CastModel", 9),
-                (CodeEdgeKinds.References, "TestModel", 10), (CodeEdgeKinds.References, "OtherModel", 10), (CodeEdgeKinds.References, "LocalModel", 11),
-                (CodeEdgeKinds.References, "ReturnModel", 12), (CodeEdgeKinds.References, "ParameterModel", 12), (CodeEdgeKinds.Uses, "fallback", 12),
-            ],
-            extract.References.Select(reference => (reference.Kind, reference.Name, reference.Line)));
-    }
-
-    /// <summary>
-    /// A constant a case matches by is a value read - an enum's value by its enum, a constant alone, an if's case's, a
-    /// switch expression's arm's - its strings literals, while a variable a pattern declares is none: a typed one a guard
-    /// and an arm read, a declaration's destructured names wherever they are read.
-    /// </summary>
-    [Fact]
-    public void ACaseConstant_IsAUse_AndAPatternsVariableNone()
-    {
-        var extract = Read("lib/p.dart", """
-            String go(Color c, Object o, int x, (int, int) pair, List<int> xs) {
-              switch (c) {
-                case Color.red:
-                  return 'red';
-              }
-              switch (x) { case kOne: return 'one'; case 'admin role': return 'admin'; }
-              if (x case kTwo) return 'two';
-              final s = switch (o) { int? n when n > 0 => n, Color.green => 1, _ => 0 };
-              var (first, second) = pair;
-              final [head, ...] = xs;
-              for (final (key, value) in pairs) { use(key, value); }
-              return '$first $second $head $s';
-            }
-            """);
-
-        Assert.Equal(
-            [
-                ("red", "named Color", 3), ("kOne", "", 6), ("kTwo", "", 7), ("green", "named Color", 8), ("pairs", "", 11),
-            ],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.Name, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim(), reference.Line)));
-        Assert.Equal(["red", "one", "admin role", "admin", "two", " ", " ", " "], LiteralRow.Of(extract).Select(literal => literal.Value));
-    }
-
-    /// <summary>A label a <c>break</c> or a <c>continue</c> names is a jump's target and no use, while what the loop reads is one.</summary>
-    [Fact]
-    public void ALabelABreakOrAContinueNames_IsNoUse()
-    {
-        var extract = Read("lib/l.dart", """
-            void go(List<int> xs) {
-              outer:
-              for (final x in xs) {
-                if (x > limit) continue outer;
-                break outer;
-              }
-            }
-            """);
-
-        Assert.Equal(
-            [("limit", 4)],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.Name, reference.Line)));
     }
 
     private static FileExtract Read(string path, string text) => new DartExtractor().Extract(new CodeFileInput(path, text));
@@ -1288,7 +850,7 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
     private static (int?, int?) Arity(FileExtract extract, string id) => (Node(extract, id).MinArity, Node(extract, id).MaxArity);
 
     private static IEnumerable<string> Calls(FileExtract extract, string from)
-        => extract.References.Where(reference => reference.From == from && reference.Kind == CodeEdgeKinds.Calls).Select(reference => reference.Name);
+        => extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Probe: false } && reference.From == from).Select(reference => reference.Name);
 
     /// <summary>The files linked together, each read by the implementation that claims it - Dart's or the pubspec's.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)

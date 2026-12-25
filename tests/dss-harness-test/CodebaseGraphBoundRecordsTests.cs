@@ -59,7 +59,7 @@ public sealed class CodebaseGraphBoundRecordsTests
             (sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "Go", 2) { Targets = ["toy:A", "generated:Toys:"] }] }, $"a reference to 'Go': it is bound to 'generated:Toys:', {Misnamed}"),
             (sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "Go", 2) { Targets = ["toy:A"], Constructor = ["toy:A", " "] }] }, "a reference to 'Go': a constructor it runs is named by nothing"),
             (sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "Go", 2) { Constructor = ["toy:A"] }] }, "a reference to 'Go': it runs a constructor its compiler binds, and is bound to nothing"),
-            (sound with { Bound = false, Nodes = [Node with { At = 0 }, Member], References = [new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "Go", 2)], Edges = null }, "its node 'toy:A' says where a resolver read it, and the extract is not read with one"),
+            (sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "Go", 2) { At = -1, Targets = [] }] }, "a reference to 'Go': its name begins at -1 of its file's text, before the text begins"),
             (sound with { Nodes = [Node, Member with { At = -1 }] }, "its node 'toy:A.b': it begins at -1 of its file's text, before the text begins"),
             (sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "Go", 2) { Targets = ["toy:A"], MakesNone = true }] }, "a reference to 'Go': it names only the type a declaration is of, and names no type"),
             (sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.References, "A", 2) { Targets = [], MakesNone = true }] }, "a reference to 'A': it names only the type a declaration is of, and its compiler bound it to none"),
@@ -68,6 +68,16 @@ public sealed class CodebaseGraphBoundRecordsTests
             (sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.Uses, "A", 2) { Targets = ["toy:A"], Perhaps = ["toy:A.b"] }] }, "a reference to 'A': it only may be of what its compiler bound it to none of, or it says so of nothing"),
             (sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.Uses, "A", 2) { Targets = ["toy:A"], Perhaps = [] }] }, "a reference to 'A': it only may be of what its compiler bound it to none of, or it says so of nothing"),
         ];
+
+        var lack = new ExtractLack("toy", "its tool is not installed here: install it") { Project = "src/toy.proj" };
+        var lacking = sound.UnboundBy(lack);
+
+        // Bound to nothing with its whole project, it says what was lacking and why at its first line; bound to nothing alone, or marked bound whole, it says none.
+        Assert.Null(lacking.Problem("toy", 3));
+        Assert.Equal((lack, new ExtractDynamic(1, lack.Why, CodeGraphResolverMarks.Unbound)), (lacking.Lack, lacking.Dynamic[0]));
+        Assert.Null(lacking.UnboundBy("no build compiles it").Lack);
+        Assert.Equal("it says what its resolver lacked, and is marked bound whole", (sound with { Lack = lack }).Problem("toy", 3));
+        Assert.Equal("it says its resolver lacked something, and not what", (lacking with { Lack = lack with { Why = " " } }).Problem("toy", 3));
 
         Assert.Null((sound with { References = [new ExtractReference("toy:A.b", CodeEdgeKinds.References, "A", 2) { Targets = ["toy:A"], MakesNone = true }] }).Problem("toy", 3));
 
@@ -142,6 +152,7 @@ public sealed class CodebaseGraphBoundRecordsTests
         {
             Dynamic = [new ExtractDynamic(1, "types listed", "reflection"), new ExtractDynamic(1, "none of its code is given", CodeGraphResolverMarks.Unplaced) { Node = generated }],
             Edges = [new ExtractEdge(generated, "toy:A", CodeEdgeKinds.Calls, 1), new ExtractEdge(generated, "toy:B", CodeEdgeKinds.Inherits, 1), new ExtractEdge("toy:A", generated, CodeEdgeKinds.Instantiates, 1)],
+            References = ["lib/toy.proj"],
             Types = [new ExtractBuiltType(kind, ["Outer", "Greeter`1"], "Toys") { RunsNone = true }, new ExtractBuiltType(CodeGraphGeneratedMember.Of("Toys", "T:Top"), ["Top"], null) { Test = true }],
         };
         var extract = new FileExtract([]) { Built = sound };
@@ -153,6 +164,7 @@ public sealed class CodebaseGraphBoundRecordsTests
         Assert.Equal(["toy:A", "toy:B"], back.Built!.Reaches);
         Assert.Equal(["Made.g.cs"], back.Built.Files);
         Assert.Equal("toy", back.Built.Language);
+        Assert.Equal(["lib/toy.proj"], back.Built.References!);
         Assert.Equal([null, generated], back.Built.Dynamic!.Select(mark => mark.Node?.Whole()));
         Assert.Equal(sound.Edges!, back.Built.Edges!);
         Assert.Equal(
@@ -166,6 +178,7 @@ public sealed class CodebaseGraphBoundRecordsTests
             (sound with { Reaches = [" "] }, "it reaches what is no node of the repository's"),
             (sound with { Reaches = [CodeGraphOutside.Of("System.Runtime", "T:System.String")] }, "it reaches what is no node of the repository's"),
             (sound with { Files = [""] }, "it is read of a file named by nothing"),
+            (sound with { References = [" "] }, "it references a project named by nothing"),
             (sound with { Dynamic = [] }, "it lists no mark, no edge or no type: where there is none, the list is absent"),
             (sound with { Edges = [] }, "it lists no mark, no edge or no type: where there is none, the list is absent"),
             (sound with { Types = [] }, "it lists no mark, no edge or no type: where there is none, the list is absent"),
@@ -195,38 +208,6 @@ public sealed class CodebaseGraphBoundRecordsTests
         Assert.Equal(
             $"it holds text that is no whole UTF-16, a surrogate cut from its pair: '{cut}'",
             (extract with { Built = sound with { Edges = [new ExtractEdge(cut, "toy:A", CodeEdgeKinds.Calls, 1)] } }).Problem("toy", 3));
-    }
-
-    /// <summary>
-    /// An extract some of whose references are left out (<see cref="FileExtract.Kept"/>) names each kept one where it now
-    /// stands in every field that names a reference by its place - a chain's link, what a literal and a path bind what they
-    /// read by. A field that names one left out is a defect said, never a place made up.
-    /// </summary>
-    [Fact]
-    public void AnExtractSomeOfWhoseReferencesAreLeftOut_NamesEachKeptOneWhereItNowStands()
-    {
-        var extract = new FileExtract([Node, Member])
-        {
-            References =
-            [
-                new ExtractReference("toy:A.b", CodeEdgeKinds.References, "Box", 2),
-                new ExtractReference("toy:A.b", CodeEdgeKinds.References, "Settings", 3),
-                new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "Run", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Io") },
-                new ExtractReference("toy:A.b", CodeEdgeKinds.Uses, "Text", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Value) { Link = 2 } },
-            ],
-            Literals = [new ExtractLiteral("a.json", [new ExtractLiteralPlace(3) { Node = "toy:A.b", Binds = new ExtractBinding(1) }])],
-            Paths = [new ExtractPath("a.json", 3) { Node = "toy:A.b", Binds = new ExtractBinding(1) }],
-        };
-
-        Assert.Null(extract.Problem("toy", 3));
-
-        var kept = extract.Kept(reference => reference.Name != "Box");
-
-        Assert.Null(kept.Problem("toy", 3));
-        Assert.Equal(["Settings", "Run", "Text"], kept.References.Select(reference => reference.Name));
-        Assert.Equal(1, kept.References[2].Qualifier?.Link);
-        Assert.Equal([0, 0], new[] { kept.Literals![0].Places[0].Binds!.Reference, kept.Paths![0].Binds!.Reference });
-        Assert.Throws<System.Diagnostics.UnreachableException>(() => extract.Kept(reference => reference.Name != "Settings"));
     }
 
     /// <summary>
@@ -327,7 +308,7 @@ public sealed class CodebaseGraphBoundRecordsTests
     }
 
     /// <summary>
-    /// An extract bound to nothing (<see cref="FileExtract.UnboundBy"/>) says of no reference that it names only the type a
+    /// An extract bound to nothing (<see cref="FileExtract.UnboundBy(string)"/>) says of no reference that it names only the type a
     /// declaration is of (<see cref="ExtractReference.MakesNone"/>), as none is bound to a type: it stays sound. Red where the
     /// word is kept on a reference bound to nothing, which is refused.
     /// </summary>

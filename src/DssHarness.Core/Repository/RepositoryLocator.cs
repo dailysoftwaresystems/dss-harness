@@ -103,6 +103,8 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
             return new HarnessLayout(repositoryRoot, lent.MainCheckout);
         }
 
+        var stamp = known is null ? null : SessionTrees.StampOf(repositoryRoot, _fileSystem);
+
         if (AgentRepositoryMark.Read(_fileSystem, repositoryRoot, WorkWrites) is { } mark)
         {
             if (await mark.NotLentAsync(_gitClient, _fileSystem, repositoryRoot, WorkWrites, cancellationToken).ConfigureAwait(false) is { } why)
@@ -114,7 +116,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
                     + $"and delete '{ReportText.Printable(repositoryRoot)}' once nothing in it is needed.");
             }
 
-            known?.KeepLentMark(repositoryRoot, mark);
+            known?.KeepLentMark(repositoryRoot, mark, stamp);
             return new HarnessLayout(repositoryRoot, mark.MainCheckout);
         }
 

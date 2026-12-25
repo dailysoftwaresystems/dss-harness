@@ -119,7 +119,7 @@ public sealed class BuildOutputsReader(IAgentRunner runner, IFileSystem fileSyst
         order = program.Order;
 
         var directory = AdvisorRunner.NextAdviceDirectory(fileSystem, layout, ask.Run.Instance, ask.Run.WorksIn);
-        var workspace = launch.Workspace(record: null, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout.Directory);
+        var workspace = launch.Workspace(record: null, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout, store.MadeAt(layout));
         var ground = AgentStepGround.Of(
             context.Config,
             definition,
@@ -209,7 +209,7 @@ public sealed class BuildOutputsReader(IAgentRunner runner, IFileSystem fileSyst
             },
             ["required"] = new JsonArray("entries"),
             ["additionalProperties"] = false,
-        }.ToJsonString(JsonStateFile.LineOptions);
+        }.ToText(JsonStateFile.LineOptions);
     }
 
     /// <summary>The prompt: the project, where the repository is, and each system with the files its build left, a longer list whole in the agent's own work directory.</summary>

@@ -1,4 +1,5 @@
 using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
@@ -27,7 +28,11 @@ public sealed record FlowStepLast(string Text, DateTimeOffset? At, string From)
 /// <param name="For">How long it has been in flight, by the clock.</param>
 /// <param name="Legs">The state of the legs' run a leg tool's call made; null where it made none, or it is not told.</param>
 /// <param name="Untold">Why the legs' run of a leg tool's call is not told; null where it is, and of every other tool's.</param>
-public sealed record FlowStepCall(AgentOpenCall Call, TimeSpan For, RunState? Legs, string? Untold);
+public sealed record FlowStepCall(AgentOpenCall Call, TimeSpan For, RunState? Legs, string? Untold)
+{
+    /// <summary>How far the call is, the newest state of it as the call's progress tells it; null where it told none.</summary>
+    public ToolCallProgressed? Progress { get; init; }
+}
 
 /// <summary>How long legs that calls of a step's agent ran were held back by their machine, by the clock (<see cref="LegWaits"/>).</summary>
 /// <param name="For">How long one leg of them or more was held back; a moment several were counts once.</param>
@@ -234,7 +239,10 @@ public sealed class FlowStepStates(IFileSystem fileSystem, OrchestrationStore st
             call,
             FlowStatus.Since(call.Since, asOf),
             legs,
-            legs is null && why is null && AgentLegCalls.IsOne(call.Tool) ? "its legs' run has not begun, or the call runs none" : why);
+            legs is null && why is null && AgentLegCalls.IsOne(call.Tool) ? "its legs' run has not begun, or the call runs none" : why)
+        {
+            Progress = CallProgressFile.Read(fileSystem, directory, call.Id),
+        };
     }
 
     /// <summary>The state of the run the ledger kept in <paramref name="records"/> names; neither where no ledger is there, or it names no run.</summary>
