@@ -17,11 +17,11 @@ public sealed class MypyCommandTests
                 "--config-file=/shop/mypy.ini", "--cache-dir=/graph/cache", "--export-ref-info", "--check-untyped-defs", "--explicit-package-bases", "--namespace-packages", "--output=json", "--no-error-summary", "--platform=linux",
                 "--no-sqlite-cache", "--no-fixed-format-cache", "--no-native-parser", "--shadow-file", "a b.py", "/graph/empty.py", "src/shop.py", "./-x.py", "./@y.py",
             ],
-            MypyCommand.Arguments("/shop/mypy.ini", "/graph/cache", null, "linux", ["src/shop.py", "-x.py", "@y.py"], MypyCommand.Forms, ["a b.py"], "/graph/empty.py"));
+            MypyCommand.Arguments("/shop/mypy.ini", "/graph/cache", null, "linux", ["src/shop.py", "-x.py", "@y.py"], MypyCommand.Forms, [("a b.py", "/graph/empty.py")]));
 
         Assert.Equal<IEnumerable<string>>(
             ["--config-file=", "--cache-dir=/graph/cache", "--export-ref-info", "--check-untyped-defs", "--explicit-package-bases", "--namespace-packages", "--output=json", "--no-error-summary"],
-            MypyCommand.Arguments(null, "/graph/cache", null, null, [], [], [], "/graph/empty.py"));
+            MypyCommand.Arguments(null, "/graph/cache", null, null, [], [], []));
     }
 
     /// <summary>An option a version of mypy lacks is told from its own answer; no other end says one.</summary>

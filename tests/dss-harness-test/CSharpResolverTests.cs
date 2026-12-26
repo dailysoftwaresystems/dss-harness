@@ -212,6 +212,8 @@ public sealed class CSharpResolverTests
 
                 public static bool Tested(NoParts parts) => parts is NoParts(var z);
 
+                public static bool Varied(NoParts parts) => parts is var (z, _);
+
                 private static (int, Item) Pair() => default;
             }
             """);
@@ -221,7 +223,7 @@ public sealed class CSharpResolverTests
             [("csharp:/P/Apart.All(Item[])", 9, CodeEdgeKinds.Calls, "csharp:/P/Item.Deconstruct(out string,out int)")],
             bound.References.Where(reference => reference.Name == "Deconstruct").Select(reference => (reference.From.Whole(), reference.Line, reference.Kind, string.Join(",", reference.Targets ?? []))));
         Assert.Equal(
-            [(15, NoDeconstruct, "csharp:/P/Apart.Bad()"), (17, NoDeconstruct, "csharp:/P/Apart.Tested(NoParts)")],
+            [(15, NoDeconstruct, "csharp:/P/Apart.Bad()"), (17, NoDeconstruct, "csharp:/P/Apart.Tested(NoParts)"), (19, NoDeconstruct, "csharp:/P/Apart.Varied(NoParts)")],
             bound.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.InError).Select(mark => (mark.Line, mark.Why, mark.Node?.Whole())));
     }
 

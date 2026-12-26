@@ -230,6 +230,27 @@ public sealed class AffectedTestsTests
     }
 
     /// <summary>
+    /// Where a project taken whole is of a language nothing reads, what it declares is told by none: each unit that holds no test the graph knows runs, as any may be its,
+    /// saying so, and one that holds a test the graph knows, which no change reaches, does not.
+    /// </summary>
+    [Fact]
+    public void AUnitThatHoldsNoTestTheGraphKnows_RunsForAProjectOfALanguageNothingReads_AndOneThatHoldsOneDoesNot()
+    {
+        TestUnit known = new("A", []), theirs = new("B", []);
+        var one = Test("One", CodeTestFrameworks.XUnit);
+        var lack = Lack("tests/T.fsproj", [], [], CodeTestFrameworks.XUnit) with { Unread = ["tests/T.fsproj"] };
+        var ask = Ask(AffectedAnswer.None with { Known = [one], Changes = [new ChangeAsked("src/None.cs")], Lacking = [lack] });
+
+        var leg = AffectedTests.Units("unit", ask, Holds((one, [known])), new TestListing([known, theirs]));
+
+        Assert.Equal(["B changes  src/None.cs"], leg.Units.Select(Said));
+        Assert.Equal("B holds no test the graph knows, as one of 'tests/T.fsproj' does", Said(leg.Units[0].Path)[^1]);
+        Assert.False(leg.Whole);
+        Assert.Equal(["tests/T.fsproj"], Assert.Single(AffectedAsk.OfCarried(Convert.ToBase64String(ask.Carried())).Answer.Lacking).Unread);
+        Assert.Empty(AffectedTests.Units("unit", ask with { Answer = ask.Answer with { Lacking = [lack with { Unread = [] }] } }, Holds((one, [known])), new TestListing([known, theirs])).Units);
+    }
+
+    /// <summary>
     /// A leg whose runner runs no test of a project taken whole chooses nothing for it and is skipped before it is built where
     /// nothing else is selected; one that may run one the graph does not know is not.
     /// </summary>

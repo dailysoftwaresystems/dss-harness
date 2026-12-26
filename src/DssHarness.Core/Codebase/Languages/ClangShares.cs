@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -535,7 +537,7 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
 
             if (unit.Read.Trees[symbol.File] is not { Length: > 0 } path)
             {
-                return [CodeGraphOutside.Of(Path.GetFileName(unit.Read.Files[symbol.File]), symbol.Id)];
+                return [CodeGraphOutside.Of(Path.GetFileName(unit.Read.Files[symbol.File]), Offsets.Replace(symbol.Id, "@@"))];
             }
 
             Unplaced(path, symbol.Line);
@@ -565,20 +567,38 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
             => marks.Add((line, $"'{symbol.Name}' is declared in '{path}' at line {declaredAt.ToString(CultureInfo.InvariantCulture)}, where the graph holds no node of it", CodeGraphResolverMarks.Unplaced, string.Empty));
     }
 
+    /// <summary>
+    /// Where clang's name of a library's template that is given a lambda says at which byte of its file the lambda begins: left out, or what gives one would be another code
+    /// wherever a line above it is edited.
+    /// </summary>
+    private static readonly Regex Offsets = LinearRegex.Compile("@[0-9]+@");
+
     /// <summary>The node of <paramref name="declared"/>: of its name, the innermost that holds its line, and of several that begin alike the one of its number.</summary>
     private ExtractNode? NodeOf(Unit unit, ClangDeclaration declared)
     {
         var holding = Named(unit.Read.Trees[declared.File])[unit.Read.Symbols[declared.Symbol].Name].Where(node => node.Start <= declared.Line && declared.Line <= node.End).ToList();
 
-        if (holding.Count < 2)
+        if (holding.Count == 0)
         {
-            return holding.FirstOrDefault();
+            return MacrosOwn(unit.Read.Trees[declared.File], unit.Read.Symbols[declared.Symbol].Name, declared.Line);
+        }
+
+        if (holding.Count == 1)
+        {
+            return holding[0];
         }
 
         var start = holding.Max(node => node.Start);
         var alike = holding.Where(node => node.Start == start).ToList();
         return alike.Count == 1 ? alike[0] : unit.Nth(declared) is var nth && nth <= alike.Count ? alike[nth - 1] : null;
     }
+
+    /// <summary>
+    /// The node at <paramref name="line"/> that was read as the use of a macro named <paramref name="name"/>, where clang says a declaration of that name stands: a function, then, and no macro -
+    /// <c>ONIDLE(Event) {...}</c> under its type, whose parameter has no name (<see cref="CFamilyReading"/>). Null where none is there.
+    /// </summary>
+    private ExtractNode? MacrosOwn(string path, string name, int line)
+        => Lines(path).At(line) is { TestByMacro: true } use && use.Name.StartsWith(name, StringComparison.Ordinal) && use.Name.AsSpan(name.Length).TrimStart().StartsWith("(") ? use : null;
 
     /// <summary>The node <paramref name="line"/> is made in: that of the declaration clang says it is within, else - a test a macro writes, whose names are none of its own - the innermost that holds its line.</summary>
     private ExtractNode? Within(Unit unit, string path, int file, int within, int line)
@@ -652,6 +672,12 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
                 if (reference.Kind is CodeEdgeKinds.Instantiates or CodeEdgeKinds.Calls)
                 {
                     bound.Targets.UnionWith(Made(reference.Kind != CodeEdgeKinds.Calls, reference.Name).Select(made => made.Node.Id.Whole()));
+
+                    // A macro another is given clang says of no line: it tells no use of one within a macro's text.
+                    if (from.TestByMacro && bound.Targets.Count == 0)
+                    {
+                        bound.Targets.UnionWith(unit.Macros[reference.Name].SelectMany(symbol => unit.Of[symbol]).Select(one => NodeOf(unit, one)).OfType<ExtractNode>().Select(node => node.Id.Whole()));
+                    }
                 }
 
                 break;

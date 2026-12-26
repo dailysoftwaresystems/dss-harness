@@ -49,6 +49,9 @@ internal readonly record struct JsSite(string Name, JsSiteRole Role, long At, in
     /// <summary>Whether it is a member of what stands before it, which only that one's type tells.</summary>
     public bool Member { get; init; }
 
+    /// <summary>Whether nothing there may make a value of it, though code writes it as a value: a member is taken of it by a dot, <c>Cart</c> of <c>Cart.empty()</c>, a value is asked whether it is one, <c>one instanceof Cart</c>, or it is compared, as a <c>switch</c> does by a <c>case</c>, or it is given out whole, <c>export default Cart</c>, and what imports that names it itself.</summary>
+    public bool Holding { get; init; }
+
     /// <summary>Whether it stands in a type a declaration or a cast is written of, which makes no value of it.</summary>
     public bool Erased { get; init; }
 
@@ -149,6 +152,14 @@ internal static class JsSites
         /// <summary>The names a class or an interface is built on, by their token.</summary>
         private readonly Dictionary<int, JsSiteRole> _bases = [];
 
+        /// <summary>The names a file gives out as its default, asks a value by or compares one with, by their token.</summary>
+        private readonly HashSet<int> _held = [];
+
+        /// <summary>What compares the values on both sides of it.</summary>
+        private static readonly HashSet<string> Comparing = new(StringComparer.Ordinal) { "===", "!==", "==", "!=" };
+
+        private bool Compares(int at) => at >= 0 && at < _scan.Count && Comparing.Contains(_scan.Text(at));
+
         /// <summary>The names a <c>new</c> makes a value of, by their token.</summary>
         private readonly HashSet<int> _made = [];
 
@@ -171,13 +182,20 @@ internal static class JsSites
                     continue;
                 }
 
+                var (previous, next) = (_scan.Previous(at), _scan.Next(at));
+
+                // What stands after one of these is asked of or compared, and goes nowhere.
+                if (_scan.IsName(next) && (Compares(at) || ((_scan.Is(at, "instanceof") || _scan.Is(at, "case")) && !JsReading.IsMember(_scan, previous))))
+                {
+                    _held.Add(LastOf(next));
+                }
+
                 if (token.Kind != ScanTokenKind.Name)
                 {
                     continue;
                 }
 
                 var word = _scan.Text(at);
-                var (previous, next) = (_scan.Previous(at), _scan.Next(at));
 
                 if (JsReading.IsMember(_scan, previous))
                 {
@@ -213,6 +231,7 @@ internal static class JsSites
 
                     case "export" when _scan.Is(next, "default") && _scan.Next(next) is var given && !_scan.Is(given, "class") && !_scan.Is(given, "function") && !_scan.Is(given, "async"):
                         Values(at, given, _statements.End(at, _scan.Count));
+                        _held.Add(given);
 
                         // The compiler says it is declared at the word, or where its value begins.
                         if (shapes.Values.TryGetValue(token.Start, out var exported))
@@ -247,6 +266,13 @@ internal static class JsSites
                         continue;
                 }
 
+                // new this(): of the class whose static member it stands in.
+                if (word == "this" && _made.Contains(at))
+                {
+                    Name(at, word, next, member: false);
+                    continue;
+                }
+
                 if (!Words.Contains(word) && word != "super" && !IsKeyword(at, word, previous, next))
                 {
                     Name(at, word, next, member: false);
@@ -258,7 +284,7 @@ internal static class JsSites
         private void Name(int at, string word, int next, bool member)
         {
             var token = _scan[at];
-            JsSite Site(JsSiteRole role) => new(word, role, token.Start, token.Line) { Member = member };
+            JsSite Site(JsSiteRole role) => new(word, role, token.Start, token.Line) { Member = member, Holding = JsReading.IsMember(_scan, next) || Compares(next) || _held.Contains(at) };
 
             if (_bases.TryGetValue(at, out var built))
             {

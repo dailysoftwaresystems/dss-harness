@@ -1,11 +1,13 @@
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Configuration;
-using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 
 namespace DssHarness.Tests;
@@ -351,6 +353,98 @@ public sealed class PythonCheckersRealTests
         await tree.SyncAsync();
         Assert.Contains((await CodebaseGraphToolTests.QueriesAsync(tree)).ExtractOf("test_b.py")!.Dynamic, mark => mark.Why.Contains("it left 2 tests out of what it was asked", StringComparison.Ordinal));
         Assert.Equal(["file:test_a.py", "file:test_b.py"], (await CodebaseGraphToolTests.QueriesAsync(tree)).Related("python:conftest.card", "users", 1).Select(user => user.Card.Id).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A run of the real pytest that ends as used wrongly for what it alone was asked - a folder's conftest.py whose hook says so, a file gone since it was listed - leaves the others of its configuration asked and answered; and a file
+    /// below a folder with a bracket in its name, which pytest takes for a parameter's values, is answered of too. Where no file configures pytest, so are it and one in a folder with a <c>setup.py</c>, each by the fixture of the root.
+    /// </summary>
+    [Theory]
+    [InlineData("hook")]
+    [InlineData("bracket")]
+    [InlineData("bracket, no configuration")]
+    [InlineData("package, no configuration")]
+    [InlineData("gone")]
+    public async Task WhatOneRunOfPytestAloneEndedAt_LeavesTheOthersAnswered(string at)
+    {
+        _ = await PythonTools.WithAsync("pytest");
+        const string Test = "def test_x(card):\n    assert card\n";
+        var first = at.StartsWith("bracket", StringComparison.Ordinal) ? "a[1]" : "a";
+        List<(string Path, string Text)> files = [("conftest.py", "import pytest\n\n\n@pytest.fixture\ndef card():\n    return 1\n"), .. new[] { first, "b", "c" }.Select(folder => ($"{folder}/test_x.py", Test))];
+
+        if (!at.EndsWith("no configuration", StringComparison.Ordinal))
+        {
+            files.Add(("pytest.ini", "[pytest]\n"));
+        }
+        else if (first == "a")
+        {
+            files.Add(("a/setup.py", "NAME = \"a\"\n"));
+        }
+
+        if (at == "hook")
+        {
+            files.Add(("a/conftest.py", "import pytest\n\n\ndef pytest_configure(config):\n    raise pytest.UsageError(\"set DB_URL\")\n"));
+        }
+
+        CodebaseGraphTree? made = null;
+        var starts = new Around(there =>
+        {
+            // Gone as pytest runs, and back as an editor that writes a file anew has it.
+            if (at == "gone" && there)
+            {
+                File.WriteAllText(Path.Combine(made!.Tree, "a", "test_x.py"), Test);
+            }
+            else if (at == "gone")
+            {
+                File.Delete(Path.Combine(made!.Tree, "a", "test_x.py"));
+            }
+        });
+        using var tree = made = await TreeAsync(new PythonTools.Machine(await PythonTools.WithAsync("mypy"), null, starts), files);
+        await tree.SyncAsync();
+
+        var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+        Assert.All(["b/test_x.py", "c/test_x.py"], path => Assert.Equal((null, 0), (queries.ExtractOf(path)!.Lack?.Why, queries.ExtractOf(path)!.Dynamic.Count)));
+        Assert.All(["python:b.test_x.test_x", "python:c.test_x.test_x"], test => Assert.Equal(["python:conftest.card"], Reached(tree, test)));
+        var alone = queries.ExtractOf($"{first}/test_x.py")!;
+        Assert.Null(alone.Lack);
+        var said = at switch { "hook" => "pytest ended with 4: ERROR: set DB_URL", "gone" => "ERROR: file or directory not found: a/test_x.py", _ => null };
+
+        if (said is null)
+        {
+            Assert.Empty(alone.Dynamic);
+            Assert.Equal(["python:conftest.card"], Reached(tree, alone.Nodes.Single(node => node.Test).Id.Whole()));
+        }
+        else
+        {
+            Assert.Contains(alone.Dynamic, mark => mark.Why.Contains(said, StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>The machine's programs, with something done before each run of pytest, told false, and after it, told true.</summary>
+    private sealed class Around(Action<bool> pytest) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            var asked = request.Arguments.Contains("--fixtures-per-test");
+
+            if (asked)
+            {
+                pytest(false);
+            }
+
+            var result = await PythonTools.Runner.RunAsync(request, cancellationToken);
+
+            if (asked)
+            {
+                pytest(true);
+            }
+
+            return result;
+        }
+
+        public ProgramLocation Locate(string command) => PythonTools.Runner.Locate(command);
+
+        public ProgramLocation Locate(string command, string startsIn) => PythonTools.Runner.Locate(command, startsIn);
     }
 
     /// <summary>

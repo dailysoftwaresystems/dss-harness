@@ -91,7 +91,8 @@ internal sealed class TypeScriptServer : IAsyncDisposable
 
         try
         {
-            arguments = copy is null ? ["--lsp", "--stdio"] : [Copied(fileSystem, compiler, copy.Path, cancellationToken), "--disableAutomaticTypingAcquisition", "--suppressDiagnosticEvents", "--canUseWatchEvents"];
+            // Files no configuration includes are one project, as version 7 makes them: scripts of one page name each other's globals, and one program is made and not one a file.
+            arguments = copy is null ? ["--lsp", "--stdio"] : [Copied(fileSystem, compiler, copy.Path, cancellationToken), "--disableAutomaticTypingAcquisition", "--suppressDiagnosticEvents", "--canUseWatchEvents", "--useSingleInferredProject"];
         }
         catch
         {
@@ -259,7 +260,7 @@ internal sealed class TypeScriptServer : IAsyncDisposable
     /// <summary>
     /// The configuration <paramref name="file"/>, one opened, is bound by, as the compiler's own rules give it - the nearest
     /// <c>tsconfig.json</c> or <c>jsconfig.json</c> that includes it, or one such a configuration references; null where none
-    /// does, whose options would be the server's own and no project's.
+    /// does, which it binds in a project of its own making.
     /// </summary>
     /// <param name="file">The file's absolute path.</param>
     /// <param name="cancellationToken">Stops the wait.</param>
@@ -294,13 +295,41 @@ internal sealed class TypeScriptServer : IAsyncDisposable
 
     /// <summary>
     /// The files the compiler compiles by the configuration at <paramref name="configuration"/>, the ones they import among
-    /// them, as its own command line lists them (<c>--listFilesOnly</c>): full paths, as it writes them.
+    /// them, as its own command line lists them (<c>--listFilesOnly</c>): full paths, as it writes them. It is asked as one that writes nothing (<see cref="WritingNothing"/>).
     /// </summary>
     /// <param name="configuration">The configuration's full path.</param>
     /// <param name="cancellationToken">Stops it.</param>
     /// <exception cref="ToolServerException">It lists none, with why.</exception>
     public async Task<IReadOnlyList<string>> FilesOfAsync(string configuration, CancellationToken cancellationToken = default)
-        => [.. (await RunAsync(configuration, "--listFilesOnly", cancellationToken).ConfigureAwait(false)).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(Path.IsPathFullyQualified)];
+        => [.. (await RunAsync(configuration, ["--listFilesOnly", .. WritingNothing], cancellationToken).ConfigureAwait(false)).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(Path.IsPathFullyQualified)];
+
+    /// <summary>
+    /// The files compiled with <paramref name="file"/> by the configuration at <paramref name="configuration"/>, whatever git ignores, as the compiler writes them: <c>tsserver</c> holds them already, and
+    /// version 7's command line listed them where it wrote the declarations. None where it lists none.
+    /// </summary>
+    /// <param name="configuration">The configuration's full path.</param>
+    /// <param name="file">A file it compiles, as the compiler is shown it.</param>
+    /// <param name="cancellationToken">Stops it.</param>
+    public async Task<IReadOnlyList<string>> ProgramOfAsync(string configuration, string file, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (SpeaksProtocol)
+            {
+                return _listed.TryGetValue(configuration, out var listed) ? listed : _listed[configuration] = await FilesOfAsync(configuration, cancellationToken).ConfigureAwait(false);
+            }
+
+            return await AskAsync("projectInfo", Projected(file, new JsonObject { ["file"] = Written(file), ["needFileNameList"] = true }), cancellationToken).ConfigureAwait(false) is { ValueKind: JsonValueKind.Object } body
+                && body.TryGetProperty("fileNames", out var names) && names.ValueKind == JsonValueKind.Array ? [.. names.EnumerateArray().Select(name => name.GetString()).OfType<string>()] : [];
+        }
+        catch (ToolServerException ex) when (SpeaksProtocol || ex.Refused is not null)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>The files version 7 listed for each configuration.</summary>
+    private readonly Dictionary<string, IReadOnlyList<string>> _listed = new(StringComparer.Ordinal);
 
     /// <summary>The configuration at <paramref name="configuration"/> as the compiler reads it, all it extends worked in (<c>--showConfig</c>).</summary>
     /// <param name="configuration">The configuration's full path.</param>
@@ -308,7 +337,7 @@ internal sealed class TypeScriptServer : IAsyncDisposable
     /// <exception cref="ToolServerException">It does not read, with why.</exception>
     /// <exception cref="JsonException">What is shown is no JSON.</exception>
     public async Task<JsonPart> ShownAsync(string configuration, CancellationToken cancellationToken = default)
-        => JsonDepth.ParseDocument(await RunAsync(configuration, "--showConfig", cancellationToken).ConfigureAwait(false)).RootElement;
+        => JsonDepth.ParseDocument(await RunAsync(configuration, ["--showConfig"], cancellationToken).ConfigureAwait(false)).RootElement;
 
     /// <summary>
     /// Has <paramref name="files"/>, which no configuration the compiler looks for leads to, asked by the configuration at
@@ -422,6 +451,38 @@ internal sealed class TypeScriptServer : IAsyncDisposable
         // A field that holds a function is declared where it is, and its type elsewhere: what the type names is no member of the value's.
         return members.Any(types.Contains) ? [.. members.Union(types)] : members;
     }
+
+    /// <summary>
+    /// Where the code of what the name at a place of <paramref name="file"/>, one opened, is bound to stands, where its declaration is one written for JavaScript: the compiler's own way from the one to the
+    /// other. None where it finds none, and none by a server older than the question (<see cref="KnowsSources"/>), whose other answers stand.
+    /// </summary>
+    /// <param name="file">The file's absolute path.</param>
+    /// <param name="line">The line, from 0.</param>
+    /// <param name="character">The character of it the name begins at, from 0.</param>
+    /// <param name="cancellationToken">Stops the wait.</param>
+    public async Task<IReadOnlyList<TypeScriptPlace>> SourceAtAsync(string file, int line, int character, CancellationToken cancellationToken = default)
+    {
+        if (!KnowsSources)
+        {
+            return [];
+        }
+
+        try
+        {
+            return await AskPlacesAsync(SpeaksProtocol ? "custom/textDocument/sourceDefinition" : "findSourceDefinition", file, line, character, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ToolServerException ex) when (!SpeaksProtocol && ex.Refused is { } refused && refused.StartsWith(Unknown, StringComparison.Ordinal))
+        {
+            KnowsSources = false;
+            return [];
+        }
+    }
+
+    /// <summary>Whether the server knows the question where the code of a declaration stands, as far as it was asked: a <c>tsserver</c> of before it was made says it does not.</summary>
+    public bool KnowsSources { get; private set; } = true;
+
+    /// <summary>What <c>tsserver</c> begins its answer with to a command it has none of.</summary>
+    private const string Unknown = "Unrecognized JSON command";
 
     /// <summary>What has the compiler write declarations alone, whatever the project has it write: each type worked out, each member an internal one or not, and no comment.</summary>
     private static Dictionary<string, JsonNode?> Declaring() => new(StringComparer.Ordinal)
@@ -542,7 +603,7 @@ internal sealed class TypeScriptServer : IAsyncDisposable
                 ["paths"] = PathsOf(configuration, shown, root, named),
             };
             _fileSystem.WriteAtomic(ours, stream => stream.Write(Encoding.UTF8.GetBytes(TypeScriptConfigurations.StandingFor(configuration, shown, _fileSystem.IsDirectoryOrRaise, settings))), cancellationToken);
-            var sources = await FilesOfAsync(ours, cancellationToken).ConfigureAwait(false);
+            var sources = _listed[configuration] = await FilesOfAsync(ours, cancellationToken).ConfigureAwait(false);
 
             if (sources.Any(file => !file.Contains("/node_modules/", StringComparison.Ordinal) && !IsDeclaration(file) && Path.GetRelativePath(root, file) is var path && (path.StartsWith("..", StringComparison.Ordinal) || Path.IsPathFullyQualified(path))))
             {
@@ -667,10 +728,16 @@ internal sealed class TypeScriptServer : IAsyncDisposable
     /// <summary>What the compiler says of a configuration that includes no file it sees.</summary>
     private const string NoInputs = "TS18003";
 
+    /// <summary>
+    /// Has the command line compile as one that writes nothing: one that would write is refused for where it would, over a source or into a folder it is not told the root of, though all it is asked is
+    /// which files it reads. A project whose code another tool builds has no need to say it. A compiler of version 5 may refuse the two settings together, so the second is taken back.
+    /// </summary>
+    private static readonly string[] WritingNothing = ["--noEmit", "--emitDeclarationOnly", "false"];
+
     /// <summary>What the project's own command line writes of <paramref name="configuration"/>, asked <paramref name="question"/>: it compiles nothing and writes no file.</summary>
-    private async Task<string> RunAsync(string configuration, string question, CancellationToken cancellationToken)
+    private async Task<string> RunAsync(string configuration, IReadOnlyList<string> question, CancellationToken cancellationToken)
     {
-        IReadOnlyList<string> asked = ["-p", configuration, question];
+        IReadOnlyList<string> asked = ["-p", configuration, .. question];
         var (result, failed) = await ResolverChildren.RunAsync(
             _runner,
             _started with { Arguments = _copy is null ? asked : [Path.Combine(_copy.Path, "typescript", "lib", "tsc.js"), .. asked] },
@@ -760,7 +827,7 @@ internal sealed class TypeScriptServer : IAsyncDisposable
 
         async Task<JsonPart?> AskedAsync() => SpeaksProtocol
             ? await AskAsync(
-                $"textDocument/{question}",
+                question.Contains('/', StringComparison.Ordinal) ? question : $"textDocument/{question}",
                 new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = AddressOf(file) }, ["position"] = new JsonObject { ["line"] = line, ["character"] = character } },
                 cancellationToken).ConfigureAwait(false)
             : await AskAsync(question, Projected(file, new JsonObject { ["file"] = Written(file), ["line"] = line + 1, ["offset"] = character + 1 }), cancellationToken).ConfigureAwait(false);

@@ -149,6 +149,50 @@ public sealed class PythonRunsTests
             ],
             PythonModules.Of(new(["a", "b", "src"], ["src/shop/__init__.py", "src/shop/cart.py", "a/conftest.py", "b/conftest.py", "my-tests/test_x.py", "tests/run-me.py", "tests/test_x.py", "src/shop/st.pyi", "src/shop/st.py", "__init__.py"])));
 
+    /// <summary>
+    /// A name that is a mere folder in each place is of every folder on the path that holds it, a file's own among them, so each file of it is found where it stands; the first folder that holds a module or a package of the name
+    /// takes it whole, and only then is it none of what is installed.
+    /// </summary>
+    [Fact]
+    public void ANamespace_IsOfEveryFolderThatHoldsIt()
+    {
+        var plan = Of(
+            ["one", "two"],
+            ("one/acme/cart.py", []), ("two/acme/bill.py", []), ("tests/acme/help.py", []), ("tests/test_x.py", ["acme.cart", "acme.bill", "acme.help", "shop"]), ("one/shop/data.py", []), ("two/shop/__init__.py", []));
+
+        Assert.Equal([("two", false), ("one", false), ("tests", false), ("", false), ("two", true)], new[] { "acme/bill.py", "acme/cart.py", "acme/help.py", "acme/gone.py", "shop/data.py" }.Select(From));
+
+        (string, bool) From(string target) => plan.TakenFromEach("tests/test_x.py", target) is var (folders, whole) ? (string.Join(' ', folders), whole) : default;
+    }
+
+    /// <summary>Where a namespace's modules stand is told in a step a file, a folder and an import, however many folders hold it, named by the configuration or not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ANamespaceOfManyFolders_IsToldInStepsLinearInThem(bool configured)
+        => LinearWork.HoldsAtAnyWidth(size =>
+        {
+            var modules = Enumerable.Range(0, size).ToList();
+            var files = modules.Select(at => new PythonRunFile($"p{at}/acme/m{at}.py", [])).Append(new("tests/test_x.py", [.. modules.Select(at => $"acme.m{at}")])).ToList();
+            return () =>
+            {
+                var plan = new PythonRuns(files, configured ? [.. modules.Select(at => $"p{at}")] : []);
+                Assert.All(modules, at => Assert.Equal([$"p{at}"], plan.TakenFromEach("tests/test_x.py", $"acme/m{at}.py").Folders));
+            };
+        });
+
+    /// <summary>A file of one name that many folders hold is found in a step for each that imports it, in the folder its own path has: none goes through the others for it.</summary>
+    [Fact]
+    public void AFileOfOneNameInManyFolders_IsFoundInStepsLinearInWhoImportsIt()
+        => LinearWork.HoldsAtAnyWidth(size =>
+        {
+            var folders = Enumerable.Range(0, size).ToList();
+            var files = folders.SelectMany(at => (PythonRunFile[])[new($"p{at}/conftest.py", []), new($"p{at}/tests/helpers.py", []), new($"p{at}/tests/test_x.py", ["tests.helpers"])]).ToList();
+            var plan = new PythonRuns(files, []);
+            _ = plan.TakenFromEach("p0/tests/test_x.py", "tests/helpers.py");
+            return () => Assert.All(folders, at => Assert.Contains($"p{at}", plan.TakenFromEach($"p{at}/tests/test_x.py", "tests/helpers.py").Folders));
+        });
+
     /// <summary>The plan's work, and that of the names of its files, is linear in the files, their folders and their imports, whatever they share a name.</summary>
     [Fact]
     public void ThePlansWork_IsLinearInTheFiles()

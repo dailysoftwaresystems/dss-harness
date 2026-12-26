@@ -33,6 +33,11 @@ internal sealed record PytestError(string Why, IReadOnlyList<string> Through)
     /// </summary>
     /// <param name="why">What pytest says is wrong (<see cref="Why"/>).</param>
     public static bool IsOfNoModule(string why) => why.StartsWith("ModuleNotFoundError: ", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether it says the file was not looked at for another collected before it that has its module's name, as two of one name in folders that are no packages have: a run of its own collects it.
+    /// </summary>
+    public bool IsOfOneName => Why.StartsWith("import file mismatch", StringComparison.Ordinal);
 }
 
 /// <summary>
@@ -50,12 +55,70 @@ internal static class PytestFixtures
     private const string Its = ".../";
 
     /// <summary>
+    /// The folder a run over the file <paramref name="path"/> is started in: <paramref name="home"/>, its configuration's; but where a folder between has a bracket in its name, the last that has, for pytest takes the bracket of a path
+    /// it is given for the values of a test's parameters, and finds its configuration from there all the same. Null where the file's own name has one, which no folder leaves out.
+    /// </summary>
+    /// <param name="home">The folder, from the root; empty for the root.</param>
+    /// <param name="path">The file, from the root, in it.</param>
+    public static string? StartsIn(string home, string path)
+    {
+        ArgumentNullException.ThrowIfNull(home);
+        ArgumentNullException.ThrowIfNull(path);
+
+        return path.LastIndexOf('[') is var bracket && bracket < home.Length ? home
+            : path.IndexOf('/', bracket) is var end and >= 0 ? path[..end] : null;
+    }
+
+    /// <summary>Why a file whose own name holds a bracket is not asked of (<see cref="StartsIn"/>).</summary>
+    public const string Unasked = "pytest takes the bracket in the file's name for the values of a test's parameters, so it can be asked of none";
+
+    /// <summary>
     /// Its arguments, each over what the project's options say of the same: its verbosity whole, so a fixture whose name begins with an
     /// underscore is named too, every error it collects by, each told, and no test left out by a mark or a name. What it keeps of a run goes in
     /// a folder of the graph's, never the project's, that is empty as each run starts: an option that goes by the tests that last failed finds none there, and leaves none out.
     /// </summary>
     /// <param name="cache">That folder, full, of the one run alone.</param>
-    public static IReadOnlyList<string> Arguments(string cache) => ["--fixtures-per-test", "--verbosity=1", "--color=no", "--maxfail=0", "--tb=short", "-m", "", "-k", "", "-o", $"cache_dir={cache}"];
+    /// <param name="options">The options the project's configuration has every run take, its <c>addopts</c>; null where it sets none, or none that can be read.</param>
+    public static IReadOnlyList<string> Arguments(string cache, IReadOnlyList<string>? options = null)
+        => ["--fixtures-per-test", "--verbosity=1", "--color=no", "--maxfail=0", "--tb=short", "-m", "", "-k", "", "-o", $"cache_dir={cache}", "-o", "log_file=", .. options is not null && Without(options) is { } others ? (string[])["-o", $"addopts={string.Join(' ', others.Select(Quoted))}"] : []];
+
+    /// <summary>
+    /// The options by which a run writes beside the code, or sends what it printed to a site: pytest's own, and those of the plugins its documentation names for reports and for coverage, which takes out what an earlier run of the project's left as it starts.
+    /// </summary>
+    private static readonly string[] Writing = ["--junitxml", "--junit-xml", "--log-file", "--pastebin", "--debug", "--html", "--report-log", "--json-report", "--json-report-file", "--alluredir"];
+
+    /// <summary>
+    /// The options that have pytest collect the examples a documentation holds, which no node of the graph is: asked for the fixtures of one that an <c>autouse</c> fixture is used for, pytest breaks off, and answers of no
+    /// test after it.
+    /// </summary>
+    private static readonly string[] Documentation = ["--doctest-modules", "--doctest-glob"];
+
+    /// <summary><paramref name="options"/> without those that write or send (<see cref="Writing"/>), those that collect no test of the code's (<see cref="Documentation"/>), and without coverage's, whose names all begin alike; null where none is among them.</summary>
+    private static List<string>? Without(IReadOnlyList<string> options)
+    {
+        var others = new List<string>();
+
+        for (var at = 0; at < options.Count; at++)
+        {
+            Work.Step();
+            var name = options[at].Split('=')[0];
+
+            if (name != "--cov" && !name.StartsWith("--cov-", StringComparison.Ordinal) && !Writing.Contains(name, StringComparer.Ordinal) && !Documentation.Contains(name, StringComparer.Ordinal))
+            {
+                others.Add(options[at]);
+            }
+            else if (name == options[at] && name is not ("--doctest-modules" or "--json-report" or "--cov-append" or "--cov-branch" or "--cov-reset") && at + 1 < options.Count && options[at + 1] is not ['-', ..])
+            {
+                // Its value, written apart.
+                at++;
+            }
+        }
+
+        return others.Count == options.Count ? null : others;
+    }
+
+    /// <summary>A word as pytest reads it back out of its options (<see cref="Pytest.PytestConfiguration.ShellWords"/>).</summary>
+    private static string Quoted(string word) => $"'{word.Replace("'", "'\"'\"'", StringComparison.Ordinal)}'";
 
     /// <summary>Whether a run that ended so is one of a pytest that reads no file of arguments, which takes <paramref name="given"/> for a file of tests: it is asked of the whole folder it runs in.</summary>
     /// <param name="exit">Its exit code.</param>
@@ -64,7 +127,7 @@ internal static class PytestFixtures
     public static bool ReadsNoArguments(int exit, string error, string given)
     {
         ArgumentNullException.ThrowIfNull(error);
-        return exit == 4 && error.Contains($"file or directory not found: {given}", StringComparison.Ordinal);
+        return exit == Usage && error.Contains($"file or directory not found: {given}", StringComparison.Ordinal);
     }
 
     /// <summary>Why a run that ended with <paramref name="exit"/> is no answer; null where it is one: pytest ends 0 where it collected, whatever it could not, and 5 where it found no test.</summary>
@@ -92,6 +155,31 @@ internal static class PytestFixtures
         static List<string> Lines(string text) => [.. Work.Each(text.ReplaceLineEndings("\n").Split('\n')).Select(line => line.Trim()).Where(line => line.Length > 0)];
     }
 
+    /// <summary>What pytest says before the <c>conftest.py</c> it could not load, at which it ends, whichever files it was asked of.</summary>
+    private const string Loading = "while loading conftest '";
+
+    /// <summary>The <c>conftest.py</c> a run of pytest ended at, as pytest names it: no run over a file at or below its folder answers; null where it ended at none.</summary>
+    /// <param name="exit">Its exit code.</param>
+    /// <param name="error">What it wrote to its error stream.</param>
+    public static string? EndedAt(int exit, string error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+
+        return exit == Usage && error.IndexOf(Loading, StringComparison.Ordinal) is var at and >= 0 && error.IndexOf("'.", at + Loading.Length, StringComparison.Ordinal) is var end and >= 0 ? error[(at + Loading.Length)..end] : null;
+    }
+
+    /// <summary>Whether a run ended at an option pytest does not know, which its configuration gives every run.</summary>
+    /// <param name="exit">Its exit code.</param>
+    /// <param name="error">What it wrote to its error stream.</param>
+    public static bool EndedAtAnOption(int exit, string error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        return exit == Usage && error.Contains(": error: unrecognized arguments: ", StringComparison.Ordinal);
+    }
+
+    /// <summary>What pytest ends with where it takes not what it was given: its options, its configuration, a file it was asked of or a <c>conftest.py</c> (<see cref="EndedAt"/>).</summary>
+    internal const int Usage = 4;
+
     /// <summary>A line of an error without the letter pytest begins it with.</summary>
     private static string Error(string line) => line.StartsWith("E  ", StringComparison.Ordinal) ? line[1..].Trim() : line;
 
@@ -102,6 +190,8 @@ internal static class PytestFixtures
     private static readonly Lazy<Regex> Came = new(() => LinearRegex.Compile(@"^(?:(?<path>[^\s'""].*?):\d+: |E +File ""(?<path>[^""]+)"", line \d+)"));
 
     private const string NotCollected = "ERROR collecting ";
+
+    private const string Unsaid = "it says not why";
 
     /// <summary>
     /// The fixtures of each test <paramref name="output"/> says, in its order, a test with several cases once for each; pytest's own
@@ -133,7 +223,7 @@ internal static class PytestFixtures
             if (line is ['_', ..] && line.Trim('_', ' ') is var headed && headed.StartsWith(NotCollected, StringComparison.Ordinal))
             {
                 failing = PathContainment.Forward(headed[NotCollected.Length..]);
-                uncollected[failing] = ("it says not why", new(StringComparer.Ordinal));
+                uncollected[failing] = (Unsaid, new(StringComparer.Ordinal));
                 fixtures = null;
             }
             else if (failing is not null)
@@ -146,6 +236,10 @@ internal static class PytestFixtures
                 if (line.StartsWith("E  ", StringComparison.Ordinal))
                 {
                     uncollected[failing] = uncollected[failing] with { Why = Error(line) };
+                }
+                else if (uncollected[failing].Why == Unsaid && line is not ['=', ..] && line.Trim() is { Length: > 0 } first)
+                {
+                    uncollected[failing] = uncollected[failing] with { Why = first.TrimEnd(':') };
                 }
                 else if (line is ['=', ..])
                 {

@@ -434,6 +434,90 @@ public static class JsonStateFile
     }
 
     /// <summary>
+    /// Whether the file at <paramref name="path"/> holds, deflated, what <see cref="WriteDeflated"/> would write of <paramref name="record"/>: the record is written once, each piece of it held against
+    /// what the file inflates to, and nothing of the file is read as a record. False where the file does not inflate.
+    /// </summary>
+    /// <typeparam name="T">The record.</typeparam>
+    /// <param name="fileSystem">The file system it is read through.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="record">The record.</param>
+    /// <param name="options">Its options; <see cref="Options"/> where none are given.</param>
+    public static bool HoldsDeflated<T>(IFileSystem fileSystem, string path, T record, JsonSerializerOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        using var stream = fileSystem.OpenRead(path);
+        using var inflated = new GZipStream(stream, CompressionMode.Decompress, leaveOpen: true);
+        using var held = new HeldAgainst(inflated);
+
+        try
+        {
+            Encode(held, record, options);
+            return held.Same && inflated.ReadByte() < 0;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Takes what is written to it, held piece by piece against what <paramref name="other"/> gives; nothing more of that is read once a piece is otherwise.</summary>
+    private sealed class HeldAgainst(Stream other) : Stream
+    {
+        private readonly byte[] _read = new byte[16 * 1024];
+
+        /// <summary>Whether all written so far is what the other gave.</summary>
+        public bool Same { get; private set; } = true;
+
+        /// <inheritdoc/>
+        public override bool CanRead => false;
+
+        /// <inheritdoc/>
+        public override bool CanSeek => false;
+
+        /// <inheritdoc/>
+        public override bool CanWrite => true;
+
+        /// <inheritdoc/>
+        public override long Length => throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        /// <inheritdoc/>
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            while (Same && !buffer.IsEmpty)
+            {
+                var read = _read.AsSpan(0, Math.Min(buffer.Length, _read.Length));
+                Same = other.ReadAtLeast(read, read.Length, throwOnEndOfStream: false) == read.Length && buffer.StartsWith(read);
+                buffer = buffer[read.Length..];
+            }
+        }
+
+        /// <inheritdoc/>
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        /// <inheritdoc/>
+        public override void Flush()
+        {
+        }
+
+        /// <inheritdoc/>
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    /// <summary>
     /// What a state file of <paramref name="record"/> holds, written into <paramref name="stream"/> as <see cref="Write"/>
     /// writes it, ending with a newline: the one form, for a writer that puts the file in place by another way - one never
     /// following a link (<see cref="UnfollowedFiles.Write"/>).

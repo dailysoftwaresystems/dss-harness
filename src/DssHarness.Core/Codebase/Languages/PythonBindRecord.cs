@@ -144,7 +144,7 @@ internal sealed record PythonBoundProject
     /// <summary>What the files that configure it held.</summary>
     public string Configuration { get; init; } = string.Empty;
 
-    /// <summary>Why its pytest did not answer; null where it did, or was not asked. What it left unbound is but for that as its checker had it.</summary>
+    /// <summary>Why its pytest, or a run of it over some of its tests, did not answer; null where it did, or was not asked. What it left unbound is but for that as its checker had it.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Untold { get; init; }
 
@@ -183,6 +183,9 @@ internal sealed record PythonBoundProject
     /// <summary>Each file mypy could not parse, by its path from the root, with its words.</summary>
     public IReadOnlyDictionary<string, string> Unparsed { get; init; } = None<string>();
 
+    /// <summary>Each file whose own comments have mypy say nothing of it, by its path from the root (<see cref="MypySettings.Without(ReadOnlySpan{byte})"/>): read without them.</summary>
+    public IReadOnlyDictionary<string, bool> Silent { get; init; } = None<bool>();
+
     /// <summary>What <see cref="Modules"/> has the module <paramref name="module"/> of the run <paramref name="run"/> by.</summary>
     public static string ModuleOf(string run, string module) => $"{run} {module}";
 
@@ -194,7 +197,7 @@ internal sealed record PythonBoundProject
     [JsonIgnore]
     public bool IsWhole
         => this is { Checker.Length: > 0, Pytest: not null, Configuration.Length: > 0 }
-            && Holds(Blobs, _ => true) && Holds(Facts, facts => facts is { Of: not null, Imports: not null, Asks: not null } && facts.Classes?.All(type => type is { Id: not null, Bases: not null, Functions: not null }) != false) && Holds(Others, _ => true) && Holds(Given, _ => true) && Holds(Unparsed, _ => true)
+            && Holds(Blobs, _ => true) && Holds(Facts, facts => facts is { Of: not null, Imports: not null, Asks: not null } && facts.Classes?.All(type => type is { Id: not null, Bases: not null, Functions: not null }) != false) && Holds(Others, _ => true) && Holds(Given, _ => true) && Holds(Silent, _ => true) && Holds(Unparsed, _ => true)
             && Holds(Tests, file => file is { Key.Length: > 0, Uses: not null } && file.Through?.Any(string.IsNullOrEmpty) != true && file.Uses.All(use => use is { Test.Length: > 0, Fixtures: not null }))
             && (Files is null || Holds(Files, file => file is { Blob: not null, Imports: not null }))
             && Holds(Checked, file => file is { Key.Length: > 0, Said: not null })
@@ -246,6 +249,7 @@ internal sealed record PythonBoundProject
         new KeptList<PythonCheckedFile>("checked", project => project.Checked, (project, held) => project with { Checked = held }),
         new KeptList<MypyCheckedModule>("modules", project => project.Modules, (project, held) => project with { Modules = held }),
         new KeptList<string>("unparsed", project => project.Unparsed, (project, held) => project with { Unparsed = held }),
+        new KeptList<bool>("silent", project => project.Silent, (project, held) => project with { Silent = held }),
     ];
 
     private interface IKeptList

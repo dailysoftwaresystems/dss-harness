@@ -228,6 +228,74 @@ public sealed partial class CSharpResolverKeysTests
     }
 
     /// <summary>
+    /// What another language's resolver answers of its files, bound after this one's, leaves what this one keeps of the tree standing for it: the next change is judged and bound by what it touches,
+    /// in the process that bound the tree and in one begun after. Red where the tree is taken for another, and every project judged again.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatAnotherLanguagesResolverAnswers_LeavesTheTreeTheOneThisOneBound(bool restarted)
+    {
+        using var temp = new TempDirectory();
+        using var tree = new Tree(temp, [Project("App", Plain)]);
+        tree.Answered("tools/run.py", "python", null);
+        await tree.BindAsync();
+        tree.Answered("tools/run.py", "python", "pyright:1:other");
+
+        if (restarted)
+        {
+            tree.Restart();
+        }
+
+        tree.Edit("App/App.cs", Plain + "// more\n");
+        await tree.BindAsync(new HashSet<string> { "App/App.cs" });
+
+        Assert.Empty(tree.Wholes);
+    }
+
+    /// <summary>
+    /// A tree judged whole, what the resolver keeps standing for another, though the change it is told moved nothing of its own, has no extract of a C# file read to learn it: what binds each file, and which builds compile it, is told
+    /// by its tag. Red where each is read.
+    /// </summary>
+    [Fact]
+    public async Task ATreeJudgedWhole_NothingOfItMoved_ReadsNoExtractOfAFile()
+    {
+        using var temp = new TempDirectory();
+        using var tree = new Tree(temp, [Project("Lib", Lib), Project("App", App, references: ["Lib"])]);
+        await tree.BindAsync();
+        tree.Answered("tools/run.py", "python", null);
+        tree.Extracts.Clear();
+
+        Assert.Empty(await tree.BindAsync(new HashSet<string> { "tools/run.py" }));
+        Assert.Equal("judged", Assert.Single(tree.Wholes).What);
+        Assert.DoesNotContain(tree.Extracts, path => path.EndsWith(".cs", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A file one of a project's builds compiles no more, the other as it did, says the builds that compile it, by a change and by a bind of the whole tree alike. Red where its tag tells of its projects alone.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileOneBuildOfAProjectLetsGo_IsBoundByTheOtherAlone(bool whole)
+    {
+        using var temp = new TempDirectory();
+        using var tree = new Tree(temp, [Project("App", Plain)]);
+        var project = new MsbuildProject { BuildWrites = false, Frameworks = ["net9.0", "net10.0"] }.Text;
+        tree.Put("App/App.csproj", project);
+        tree.Edit("App/Far.cs", "namespace App;\npublic static class Far { public static int Go() => 3; }\n");
+        var bound = await tree.BindAsync();
+
+        Assert.Equal(["App/App.csproj|net10.0", "App/App.csproj|net9.0"], bound["App/Far.cs"].Extract.Surface!.Builds);
+
+        tree.Build.Amends(temp.Combine("App", "App.csproj"), line => line.Any(word => word.Contains("NET9_0", StringComparison.Ordinal)) ? [.. line.Where(word => !word.EndsWith("Far.cs", StringComparison.Ordinal))] : line);
+        tree.Put("App/App.csproj", project + "<!-- more -->\n");
+        bound = whole ? await tree.BindAsync() : await tree.BindAsync(new HashSet<string> { "App/App.csproj" });
+
+        Assert.Equal(["App/App.csproj|net10.0"], bound["App/Far.cs"].Extract.Surface!.Builds);
+    }
+
+    /// <summary>
     /// A generated file a project compiles that the tree comes to list, its text as it was, is named as one the project's own
     /// code is read of: what it reaches is told, so it is in doubt by no name it says. Red where the project is taken for one
     /// nothing moved in.
@@ -4153,7 +4221,7 @@ public sealed partial class CSharpResolverKeysTests
         File.WriteAllText(Path.Combine(obj, "App.csproj" + CSharpSdkReads.PropsEnding), "<Project />\n");
         File.WriteAllText(Path.Combine(obj, "App.csproj" + CSharpSdkReads.TargetsEnding), "<Project />\n");
         File.WriteAllText(Path.Combine(obj, "App.csproj" + CSharpPreparation.GraphEnding), "{\"version\":1}");
-        var graph = temp.WriteFile("graph.json", "{\"version\":1}");
+        var graph = JsonNode.Parse("{\"version\":1}");
         File.WriteAllText(Path.Combine(obj, CSharpPreparation.NoOpCache), new JsonObject { ["success"] = true, ["projectFilePath"] = temp.Combine("App", "APP.CSPROJ"), ["expectedPackageFiles"] = new JsonArray() }.ToJsonString());
 
         Assert.Equal(PathCase.In(files, temp.Combine("App")).Equals("a", "A"), CSharpPreparation.IsCurrent(files, project, assets, graph));
@@ -4610,7 +4678,7 @@ public sealed partial class CSharpResolverKeysTests
         private Dictionary<string, CodeGraphFileEntry> _since = new(StringComparer.Ordinal);
 
         /// <summary>The digest of the entries the last bind left, as the tree's maker keeps it (<see cref="CodeGraphTree.SinceDigest"/>).</summary>
-        private string _sinceDigest = CodeGraphLinkedFiles.None.Digest;
+        private string _sinceDigest = CodeGraphLinkedFiles.None.DigestFor(CSharpResolver.Bindings);
 
         private readonly bool _loads;
 
@@ -4675,7 +4743,7 @@ public sealed partial class CSharpResolverKeysTests
             _held[path] = _held[path] with { Lack = null };
             Entry(path, _entries[path] with { Settings = _entries[path].Settings + "13" });
             _since = new Dictionary<string, CodeGraphFileEntry>(_entries, StringComparer.Ordinal);
-            _sinceDigest = _linked.Digest;
+            _sinceDigest = _linked.DigestFor(CSharpResolver.Bindings);
         }
 
         /// <summary>Takes out each project's record the resolver keeps of the tree, as its last bind left them, the tree's index kept.</summary>
@@ -4851,7 +4919,7 @@ public sealed partial class CSharpResolverKeysTests
             }
 
             _since = new Dictionary<string, CodeGraphFileEntry>(_entries, StringComparer.Ordinal);
-            _sinceDigest = _linked.Digest;
+            _sinceDigest = _linked.DigestFor(CSharpResolver.Bindings);
         }
 
         /// <summary>
@@ -5041,6 +5109,14 @@ public sealed partial class CSharpResolverKeysTests
 
         /// <summary>The language of the source at <paramref name="path"/>: Razor's of a file Razor compiles, else C#.</summary>
         private static string LanguageOf(string path) => RazorDouble.Is(path) ? RazorExtractor.Name : CSharpExtractor.Name;
+
+        /// <summary>Holds the file at <paramref name="path"/> as one of <paramref name="language"/>, tagged <paramref name="tag"/> by the resolver of that, bound after this one's: what a sync leaves once each ended.</summary>
+        public void Answered(string path, string language, string? tag)
+        {
+            Entry(path, new CodeGraphFileEntry(new string('1', 40), CodeFileStates.Parsed, 1) { Language = language, Extract = "x", Settings = tag });
+            _since = new Dictionary<string, CodeGraphFileEntry>(_entries, StringComparer.Ordinal);
+            _sinceDigest = _linked.DigestFor(CSharpResolver.Bindings);
+        }
 
         /// <summary>Holds <paramref name="entry"/> as the entry at <paramref name="path"/>, the files each resolver binds changed by it alone.</summary>
         private void Entry(string path, CodeGraphFileEntry entry)

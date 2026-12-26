@@ -26,7 +26,7 @@ internal sealed record ClangOptions
     private static readonly IReadOnlyList<string> Begun =
     [
         "-std=", "--std=", "--target=", "--sysroot=", "-stdlib=", "-march=", "-mcpu=", "-mtune=", "-mabi=", "-mfpu=", "-mfloat-abi=", "-msse", "-mssse", "-mavx",
-        "-mfma", "-mbmi", "-mmacosx-version-min=", "-O", "-fconstexpr-", "-fbracket-depth=", "-ftemplate-depth=", "-fms-compatibility-version=",
+        "-mfma", "-mbmi", "-mmacosx-version-min=", "-O", "-fconstexpr-", "-fbracket-depth=", "-ftemplate-depth=", "-fopenmp=", "-fpack-struct=", "-fms-compatibility-version=",
     ];
 
     /// <summary>The options that say what the code means, whole.</summary>
@@ -38,7 +38,7 @@ internal sealed record ClangOptions
         "-fms-extensions", "-fno-ms-extensions", "-fms-compatibility", "-fno-ms-compatibility", "-fgnu-keywords", "-fno-gnu-keywords", "-fpermissive",
         "-fcoroutines", "-fno-builtin", "-fbuiltin", "-fopenmp", "-fno-openmp", "-fblocks", "-fno-blocks", "-fsized-deallocation", "-fno-sized-deallocation",
         "-faligned-allocation", "-fno-aligned-allocation", "-foperator-names", "-fno-operator-names", "-fdeclspec", "-fno-declspec", "-ffast-math",
-        "-fno-fast-math", "-fno-math-errno", "-fno-threadsafe-statics", "-fdelayed-template-parsing", "-fno-delayed-template-parsing",
+        "-fno-fast-math", "-ffinite-math-only", "-fno-math-errno", "-fopenmp-simd", "-fpack-struct", "-fgnu89-inline", "-fasm", "-ftrigraphs", "-trigraphs", "-fdollars-in-identifiers", "-flax-vector-conversions", "-fexperimental-library", "-fno-threadsafe-statics", "-fdelayed-template-parsing", "-fno-delayed-template-parsing",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>
@@ -56,15 +56,24 @@ internal sealed record ClangOptions
     /// <summary>The options that say only what is written, and whose value is the next word, or joined.</summary>
     private static readonly IReadOnlyList<string> WritesValued = ["-MF", "-MT", "-MQ", "-o"];
 
-    /// <summary>The options that say only what is made of the code or how the compile is told, by how they begin.</summary>
+    /// <summary>
+    /// The options that say only what is made of the code or how the compile is told, by how they begin; one that turns such a thing off (<c>-fno-ipa-sra</c>) is told by the same. Those of gcc
+    /// that clang does not know are among them, for clang would refuse the whole compile for one.
+    /// </summary>
     private static readonly IReadOnlyList<string> MadeBegun =
     [
+        "-fmax-errors=", "-ferror-limit=", "-ftemplate-backtrace-limit=", "-fconcepts-diagnostics-depth=", "-fconstexpr-loop-limit=", "-fconstexpr-ops-limit=", "-fconstexpr-cache-depth=",
+        "-frecord-gcc-switches", "-falign-functions", "-falign-loops", "-falign-jumps", "-falign-labels", "-fstack-", "-fipa-", "-ftree-", "-fgcse", "-floop-", "-fsched", "-fira-", "-frename-registers", "-fprefetch-loop-arrays",
+        "-fpeel-loops", "-fsplit-", "-fvectorize", "-fslp-vectorize", "-fmerge-", "-fkeep-", "-finline-limit=", "-finline-small-functions", "-fvar-tracking", "-ftrivial-auto-var-init=", "-fzero-call-used-regs=",
+        "-fexcess-precision=", "-ffp-", "-ftime-", "-fuse-ld=", "-ftls-model=", "-fvtable-verify=", "-ftrack-macro-expansion=", "-fdeps-", "-fmodule-mapper=", "-fpch-", "-fabi-version=", "-fabi-compat-version=",
+        "-fnew-abi-version=", "-fclang-abi-compat=", "-freorder-", "-fcx-", "-fshow-", "-fwhole-program", "-fdebug-", "-feliminate-", "-save-temps", "-mpreferred-stack-boundary=", "-mincoming-stack-boundary=",
+        "-Wa,", "-Wl,",
         "-W", "-g", "-fdiagnostics-", "-fvisibility", "-fstack-protector", "-flto", "-fmessage-length=", "-fdebug-prefix-map=", "-ffile-prefix-map=", "-fmacro-prefix-map=",
         "-fstack-clash-protection", "-fcf-protection", "-pedantic",
     ];
 
-    /// <summary>What the options of <see cref="MadeBegun"/> hand on to another program than the compiler's own reading: none is left out unsaid.</summary>
-    private static readonly IReadOnlyList<string> HandedOn = ["-Wp,", "-Wa,", "-Wl,"];
+    /// <summary>What begins as a warning does and hands on options that say what the code means, each let through by itself (<see cref="OfPreprocessor"/>).</summary>
+    private const string HandedOn = "-Wp,";
 
     /// <summary>The options that say only what is made of the code or how the compile is told, whole.</summary>
     private static readonly FrozenSet<string> Made = new[]
@@ -72,14 +81,21 @@ internal sealed record ClangOptions
         "-c", "-w", "-M", "-MM", "-MD", "-MMD", "-MP", "-MG", "-pipe", "-v", "-s", "-ffunction-sections", "-fno-function-sections", "-fdata-sections",
         "-fno-data-sections", "-fomit-frame-pointer", "-fno-omit-frame-pointer", "-fno-strict-aliasing", "-fstrict-aliasing", "-fcolor-diagnostics",
         "-fno-color-diagnostics", "-fansi-escape-codes", "-fno-lto", "-fno-plt", "-fno-semantic-interposition", "-fno-common", "-fcommon", "-fwrapv",
-        "-fno-ident", "-funroll-loops", "-fno-keep-inline-dllexport", "-finline-functions", "-fno-inline", "--coverage", "-fprofile-arcs", "-ftest-coverage",
+        "-fident", "-fno-ident", "-funroll-loops", "-fno-keep-inline-dllexport", "-finline-functions", "-fno-inline", "--coverage", "-fprofile-arcs", "-ftest-coverage",
+        "-ftrapv", "-fuse-cxa-atexit", "-fuse-init-array", "-ffat-lto-objects", "-fno-fat-lto-objects", "-fuse-linker-plugin", "-femulated-tls", "-foptimize-sibling-calls", "-fasynchronous-unwind-tables", "-funwind-tables",
+        "-fnon-call-exceptions", "-fstandalone-debug", "-fverbose-asm", "-finstrument-functions", "-fcaret-diagnostics", "-fspell-checking", "-fzero-initialized-in-bss", "-fforce-emit-vtables", "-fstrict-enums",
+        "-fstrict-vtable-pointers", "-fcheck-new", "-frounding-math", "-fsignaling-nans", "-ftrapping-math", "-funsafe-math-optimizations", "-fassociative-math", "-freciprocal-math", "-fsigned-zeros", "-fextended-identifiers", "-fconcepts", "-fmodules-ts",
+        "-fworking-directory", "-fexperimental-new-pass-manager", "-fembed-bitcode", "-fseh-exceptions", "-fapplication-extension", "-fgnu-unique", "-fcanonical-system-headers", "-ftoplevel-reorder", "-faggressive-loop-optimizations",
+        "-fenforce-eh-specs", "-fweak", "-fpretty-templates", "-fimplicit-templates", "-fimplicit-inline-templates", "-fimplement-inlines", "-fnonansi-builtins", "-maccumulate-outgoing-args",
+        "-nostdlib", "-nostdlib++", "-nodefaultlibs", "-nostartfiles", "-static", "-static-libgcc", "-static-libstdc++", "-static-libasan", "-static-pie", "-shared", "-rdynamic", "-pie", "-no-pie", "-pg", "-p", "-time", "-H", "-Q",
+        "-integrated-as", "-no-canonical-prefixes", "-Qunused-arguments",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>cl's options that say what the code means and take a value, joined or as the next word.</summary>
     private static readonly IReadOnlyList<string> ClValued = ["external:I", "imsvc", "FI", "I", "D", "U"];
 
     /// <summary>cl's options that say what the code means, by how they begin.</summary>
-    private static readonly IReadOnlyList<string> ClBegun = ["std:", "Zc:", "EH", "arch:", "openmp", "-target=", "fms-compatibility-version="];
+    private static readonly IReadOnlyList<string> ClBegun = ["std:", "Zc:", "EH", "arch:", "openmp", "constexpr:", "-target=", "fms-compatibility-version="];
 
     /// <summary>cl's options that say what the code means, whole.</summary>
     private static readonly FrozenSet<string> ClWhole = new[]
@@ -94,15 +110,19 @@ internal sealed record ClangOptions
     private static readonly IReadOnlyList<string> ClMadeBegun =
     [
         "Fo", "Fd", "Fa", "FA", "Fp", "Fe", "Fm", "Fr", "FR", "Yu", "Yc", "Y-", "W", "wd", "we", "wo", "w1", "w2", "w3", "w4", "O", "RTC", "GS", "Gs", "Gy", "Gm", "Gw", "GL", "GF", "Gd", "Gr", "Gz", "Gv", "GT",
-        "MP", "Zi", "ZI", "Z7", "Zf", "Zo", "Zp", "errorReport:", "diagnostics:", "fp:", "guard:", "external:W", "external:templates", "Qspectre", "Qpar", "favor:",
-        "doc",
+        "MP", "Zi", "ZI", "Z7", "Zf", "Zo", "Zp", "Zm", "ZH:", "errorReport:", "diagnostics:", "fp:", "guard:", "external:W", "external:templates", "external:anglebrackets", "Q", "favor:",
+        "doc", "analyze", "validate-charset", "d1", "d2", "vd", "experimental:", "options:strict", "volatile:", "cgthreads",
     ];
 
     /// <summary>cl's options that say only what is made of the code or how the compile is told, whole.</summary>
     private static readonly FrozenSet<string> ClMade = new[]
     {
-        "nologo", "c", "w", "FS", "FC", "bigobj", "sdl", "sdl-", "JMC", "JMC-", "showIncludes", "Bt+", "source-charset:utf-8",
+        "nologo", "c", "w", "FS", "FC", "bigobj", "sdl", "sdl-", "JMC", "JMC-", "showIncludes", "Bt+", "source-charset:utf-8", "execution-charset:utf-8", "Brepro", "Zl", "homeparams", "presetPadding", "GA", "Gh", "GH", "hotpatch", "kernel-", "await", "await:strict",
+        "showFilenames",
     }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>How clang-cl is told an option as clang itself writes it.</summary>
+    private const string Clangs = "clang:";
 
     private ClangOptions(IReadOnlyList<string> given, string? refused) => (Given, Refused) = (given, refused);
 
@@ -122,6 +142,12 @@ internal sealed record ClangOptions
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(isFile);
+
+        // No program can be given a null character, and no path holds one.
+        if (command.Skip(1).FirstOrDefault(word => word.Contains('\0')) is { } broken)
+        {
+            return new([], broken);
+        }
 
         var given = new List<string>();
 
@@ -185,15 +211,20 @@ internal sealed record ClangOptions
     /// <summary>The directories <paramref name="given"/>, options let through, have clang look for headers in.</summary>
     internal static IEnumerable<string> IncludedBy(IReadOnlyList<string> given, bool cl)
     {
-        IReadOnlyList<string> named = cl ? ["external:I", "imsvc", "I"] : ["isystem", "iquote", "idirafter", "I"];
+        IReadOnlyList<string> ofCl = ["external:I", "imsvc", "I"];
+        IReadOnlyList<string> ofClang = ["isystem", "iquote", "idirafter", "I"];
 
         for (var at = 0; at < given.Count; at++)
         {
-            if (given[at].Length > 1 && given[at][0] is '-' or '/' && named.FirstOrDefault(option => given[at].AsSpan(1).StartsWith(option, StringComparison.Ordinal)) is { } name)
+            // What clang-cl is told as clang itself writes it is read as clang's.
+            var isClangs = cl && given[at].Length > 1 && given[at].AsSpan(1).StartsWith(Clangs, StringComparison.Ordinal);
+            var word = isClangs ? given[at][(Clangs.Length + 1)..] : given[at];
+
+            if (word.Length > 1 && word[0] is '-' or '/' && (cl && !isClangs ? ofCl : ofClang).FirstOrDefault(option => word.AsSpan(1).StartsWith(option, StringComparison.Ordinal)) is { } name)
             {
-                if (given[at].Length > name.Length + 1)
+                if (word.Length > name.Length + 1)
                 {
-                    yield return given[at][(name.Length + 1)..];
+                    yield return word[(name.Length + 1)..];
                 }
                 else if (at + 1 < given.Count)
                 {
@@ -240,9 +271,14 @@ internal sealed record ClangOptions
             return next is null ? 0 : 2;
         }
 
-        if (Made.Contains(word))
+        if (IsMade(word))
         {
             return 1;
+        }
+
+        if (word.StartsWith(HandedOn, StringComparison.Ordinal))
+        {
+            return OfPreprocessor(word[HandedOn.Length..].Split(','), given) ? 1 : 0;
         }
 
         if (Whole.Contains(word) || Begins(word, Begun) || (word.Length > 2 && word[..2] is "-I" or "-D" or "-U" or "-F") && !word.StartsWith("-Fo", StringComparison.Ordinal))
@@ -257,7 +293,37 @@ internal sealed record ClangOptions
             return 1;
         }
 
-        return (Begins(word, MadeBegun) && !Begins(word, HandedOn)) || Begins(word, WritesValued) || ByForm(word, given) ? 1 : 0;
+        return Begins(word, WritesValued) || ByForm(word, given) ? 1 : 0;
+    }
+
+    /// <summary>Whether <paramref name="word"/>, as gcc and clang write it, says only what is made of the code or how the compile is told, whether it asks for it or against it.</summary>
+    private static bool IsMade(string word)
+    {
+        var asked = word.StartsWith("-fno-", StringComparison.Ordinal) ? $"-f{word[5..]}" : word;
+
+        return Made.Contains(word) || (!Whole.Contains(word) && Made.Contains(asked)) || (Begins(asked, MadeBegun) && !word.StartsWith(HandedOn, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Whether each of <paramref name="words"/>, which a compile hands its preprocessor (<c>-Wp,-D_FORTIFY_SOURCE=2</c>), is let through as a word of the command is, each given in its place: a list of
+    /// the headers read, and the file it is written to, say nothing of the code.
+    /// </summary>
+    private static bool OfPreprocessor(IReadOnlyList<string> words, List<string> given)
+    {
+        for (var at = 0; at < words.Count; at++)
+        {
+            var next = at + 1 < words.Count ? words[at + 1] : null;
+            var taken = words[at] is "-MD" or "-MMD" && next is { Length: > 0 } file && file[0] != '-' ? 2 : OfGnu(words[at], next, given);
+
+            if (taken == 0)
+            {
+                return false;
+            }
+
+            at += taken - 1;
+        }
+
+        return true;
     }
 
     /// <summary>How many words the option <paramref name="word"/> is, as cl takes it, given where it is let through; none of one not known.</summary>
@@ -304,8 +370,17 @@ internal sealed record ClangOptions
             return 1;
         }
 
+        // What clang-cl is told as clang itself writes it, handed on so where it is let through.
+        if (option.StartsWith(Clangs, StringComparison.Ordinal))
+        {
+            var own = new List<string>();
+            var isLet = option[Clangs.Length..] is var inner && OfGnu(inner, null, own) == 1;
+            given.AddRange(own.Select(one => $"/{Clangs}{one}"));
+            return isLet ? 1 : 0;
+        }
+
         // clang-cl takes these of clang's own too; cl's own of a sanitizer is written alike.
-        return Begins(option, ClMadeBegun) || ((word[0] == '-' || option.StartsWith("fsanitize", StringComparison.Ordinal)) && ByForm($"-{option}", given)) ? 1 : 0;
+        return Begins(option, ClMadeBegun) || (word[0] == '-' && IsMade(word)) || ((word[0] == '-' || option.StartsWith("fsanitize", StringComparison.Ordinal)) && ByForm($"-{option}", given)) ? 1 : 0;
     }
 
     /// <summary>Whether <paramref name="word"/> begins as any of <paramref name="options"/> does.</summary>

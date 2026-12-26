@@ -55,6 +55,7 @@ internal static class Containment
     /// <param name="group">Whether the group alone is asked for, apart from the terminal within the session.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals (<see cref="Landlock.Scope"/>), on Linux.</param>
     /// <param name="utf8">Whether the program's console, which is this process's own, is made UTF-8, on Windows.</param>
+    /// <param name="diagnostics">The value the program has of <see cref="ContainExec.DiagnosticsVariable"/>, on Linux and macOS; <see langword="null"/> for none.</param>
     /// <param name="program">The program, by its resolved path.</param>
     /// <param name="arguments">The program's arguments.</param>
     /// <param name="status">The channel the process runner reads the start from.</param>
@@ -64,10 +65,10 @@ internal static class Containment
     /// become. <see cref="ContainExec.Failed"/> where the step failed, the failure said on the channel.
     /// </returns>
     /// <exception cref="ContainExec.StartUnsaidException">How far it got could not be said on the channel; no program of the step's runs.</exception>
-    public static int Place(string? job, string? counted, bool group, bool scope, bool utf8, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
+    public static int Place(string? job, string? counted, bool group, bool scope, bool utf8, string? diagnostics, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
         => OperatingSystem.IsWindows()
             ? PlaceOnWindows(job, counted, utf8, program, arguments, status, error)
-            : PlaceOnPosix(group, scope, program, arguments, status);
+            : PlaceOnPosix(group, scope, diagnostics, program, arguments, status);
 
     /// <summary>
     /// Becomes <paramref name="program"/> under this process's id, on Linux and macOS, Landlock's scope entered first where
@@ -1660,7 +1661,7 @@ internal static class Containment
     /// then Landlock's scope where it is asked, then the program become under the same process id - tried again while the
     /// file is busy, as any start is - and the failure said where it could not be.
     /// </summary>
-    private static int PlaceOnPosix(bool group, bool scope, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status)
+    private static int PlaceOnPosix(bool group, bool scope, string? diagnostics, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status)
     {
         var calls = Posix.Calls();
 
@@ -1674,6 +1675,13 @@ internal static class Containment
         if (scope && Landlock.Scope() is var refused and not 0)
         {
             status.Failed(ContainExec.Stage.Scope, refused);
+            return ContainExec.Failed;
+        }
+
+        // The step's own setting, which the program is not handed: its own value of it, or none.
+        if ((diagnostics is null ? calls.Unset(ContainExec.DiagnosticsVariable) : calls.Set(ContainExec.DiagnosticsVariable, diagnostics)) != 0)
+        {
+            status.Failed(ContainExec.Stage.Start, Marshal.GetLastPInvokeError());
             return ContainExec.Failed;
         }
 
@@ -1984,6 +1992,7 @@ internal static class Containment
         private readonly IdOfFunction _sessionOf;
         private readonly IdOfFunction _groupOf;
         private readonly UnsetFunction _unset;
+        private readonly SetFunction _set;
 
         /// <summary>How macOS becomes a program with no signal's action half kept; <see langword="null"/> on Linux, whose <c>execv</c> keeps none so.</summary>
         private readonly CleanBecoming? _clean;
@@ -1999,11 +2008,15 @@ internal static class Containment
             _sessionOf = Bound<IdOfFunction>(library, "getsid");
             _groupOf = Bound<IdOfFunction>(library, "getpgid");
             _unset = Bound<UnsetFunction>(library, "unsetenv");
+            _set = Bound<SetFunction>(library, "setenv");
             _clean = OperatingSystem.IsMacOS() ? new CleanBecoming(library) : null;
         }
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = true)]
         private delegate int UnsetFunction([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = true)]
+        private delegate int SetFunction([MarshalAs(UnmanagedType.LPUTF8Str)] string name, [MarshalAs(UnmanagedType.LPUTF8Str)] string value, int over);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = true)]
         private delegate int StartSessionFunction();
@@ -2020,7 +2033,7 @@ internal static class Containment
         [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = true)]
         private delegate int IdOfFunction(int process);
 
-        /// <summary>The calls, bound; on any Linux or macOS there is a C library holding all seven.</summary>
+        /// <summary>The calls, bound; on any Linux or macOS there is a C library holding all eight.</summary>
         public static Posix Calls()
         {
             if (_bound is { } bound)
@@ -2067,6 +2080,9 @@ internal static class Containment
 
         /// <summary>Takes <paramref name="name"/> from the environment a program this process becomes is handed; 0 where it is gone, -1 where it could not be taken.</summary>
         public int Unset(string name) => _unset(name);
+
+        /// <summary>Gives <paramref name="name"/> the value <paramref name="value"/> in the environment a program this process becomes is handed, over any it has; 0 where it has it, -1 where it could not be given.</summary>
+        public int Set(string name, string value) => _set(name, value, 1);
 
         /// <summary>
         /// Becomes the program by its whole path, its own name first among <paramref name="arguments"/>,

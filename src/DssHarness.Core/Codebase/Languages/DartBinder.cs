@@ -11,13 +11,14 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </summary>
 /// <param name="root">Where the tree stands.</param>
 /// <param name="linked">The files the graph links.</param>
-/// <param name="extractOf">The extract of a file of them as this bind reads it.</param>
+/// <param name="extractOf">The extract of a file of them, or of <paramref name="made"/>, as this bind reads it.</param>
+/// <param name="made">The files the graph does not link that are bound too, whose declarations are named by ids of their own (<see cref="DartMade"/>).</param>
 /// <param name="configOf">What the packages of a file of the tree were resolved to.</param>
 /// <param name="isOwn">Whether a listed package is one of the tree's own (<see cref="DartPackages.IsOwn"/>).</param>
 /// <param name="sdk">The folder of the SDK asked.</param>
 /// <param name="fileSystem">Reads what stands outside the tree.</param>
 /// <param name="paths">How paths compare where the tree stands.</param>
-internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> linked, Func<string, FileExtract?> extractOf, Func<string, DartPackageConfig?> configOf, Func<DartListedPackage, bool> isOwn, string sdk, IFileSystem fileSystem, StringComparison paths)
+internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> linked, Func<string, FileExtract?> extractOf, DartMade made, Func<string, DartPackageConfig?> configOf, Func<DartListedPackage, bool> isOwn, string sdk, IFileSystem fileSystem, StringComparison paths)
 {
     /// <summary>The analyzer's kinds of what a file's own code declares inside a body, or by an import, which the graph holds no node of.</summary>
     private static readonly HashSet<string> Within = new(StringComparer.Ordinal) { "LOCAL_VARIABLE", "PARAMETER", "TYPE_PARAMETER", "PREFIX", "LABEL", "LIBRARY", "COMPILATION_UNIT" };
@@ -44,7 +45,7 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
     /// </summary>
     public List<(string Path, ExtractReference Reference, string Type, string Member)> Halves { get; } = [];
 
-    private readonly CodeGraphPlaces _places = new(root, linked, extractOf);
+    private readonly CodeGraphPlaces _places = new(root, made.Paths.Count == 0 ? linked : linked.Concat(made.Paths).ToHashSet(StringComparer.Ordinal), extractOf);
 
     /// <summary>Each file outside the graph that was asked, by its path: its declarations by where each stands, and what holds it.</summary>
     private readonly Dictionary<string, (string? Container, ILookup<int, ExtractNode> Nodes, IReadOnlyDictionary<QualifiedName, ExtractNode> ById)> _outside = new(StringComparer.Ordinal);
@@ -76,9 +77,10 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
     /// <param name="path">The file, from the tree's root.</param>
     /// <param name="read">The file as it was read.</param>
     /// <param name="answer">What the analyzer says of it.</param>
+    /// <param name="lines">How many lines it has; any number where the analyzer finds no error in it, which alone is said of a line.</param>
     /// <param name="loose">Each place of it that Dart looks up as it runs.</param>
     /// <param name="configuration">The function Flutter runs the file's tests through, by its id; null where the tree has none for it.</param>
-    public FileExtract Bind(string path, FileExtract read, DartAnswer answer, IReadOnlySet<int> loose, string? configuration)
+    public FileExtract Bind(string path, FileExtract read, DartAnswer answer, int lines, IReadOnlySet<int> loose, string? configuration)
     {
         var nodes = read.Nodes.ToDictionary(node => node.Id);
         var changed = new Dictionary<QualifiedName, ExtractNode>();
@@ -123,9 +125,11 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
             }
         }
 
-        foreach (var fault in answer.Faults.Where(fault => !answer.Links.ContainsKey(fault.At)).OrderBy(fault => fault.At))
+        // A file that is not there is linked to where it would be: that a generator writes it is said all the same.
+        foreach (var fault in answer.Faults.Where(fault => !answer.Links.ContainsKey(fault.At) || fault.Said.StartsWith(DartAnalyzer.NotGenerated, StringComparison.Ordinal)).OrderBy(fault => fault.At))
         {
-            Mark(null, fault.Said, CodeGraphResolverMarks.InError, fault.Line);
+            // One of what is missing at the end - a bracket that never closes - is said past the last line, which is where it is missing.
+            Mark(null, fault.Said, CodeGraphResolverMarks.InError, FileExtract.LineWithin(fault.Line, lines));
         }
 
         foreach (var overriding in answer.Overrides)
@@ -211,6 +215,12 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
                 else
                 {
                     Add(reference, CodeEdgeKinds.Instantiates, declared.Type ?? declared.Id, declared.Id);
+
+                    // A value of the type is made, and this constructor of it is what runs: a factory's is another type's.
+                    if (declared.Type is not null && !CodeGraphOutside.Is(declared.Id))
+                    {
+                        Add(reference, CodeEdgeKinds.Calls, declared.Id, declared.Id);
+                    }
                 }
 
                 return;
@@ -270,7 +280,7 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
                 return;
             }
 
-            if (!linked.Contains(held))
+            if (!linked.Contains(held) && !made.Paths.Contains(held))
             {
                 if (Outside(target.Place.File).Container is not null)
                 {
@@ -308,6 +318,12 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
             if (overriding.Super is { } super && Of(super) is { } overridden)
             {
                 outside |= CodeGraphOutside.Is(overridden.Id);
+
+                if (CodeGraphGeneratedMember.Is(overridden.Id))
+                {
+                    edges.Add(DartMade.Answers(overridden.Id, made.IdOf(path, member), member.Start));
+                }
+
                 references.Add(new ExtractReference(member.Id, CodeEdgeKinds.Overrides, member.Name, member.Start) { At = overriding.At, Targets = [overridden.Id] });
             }
 
@@ -320,7 +336,7 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
                 }
                 else
                 {
-                    edges.Add(new ExtractEdge(answered.Id, member.Id.Whole(), CodeEdgeKinds.Dispatches, member.Start));
+                    edges.Add(DartMade.Answers(answered.Id, made.IdOf(path, member), member.Start));
                 }
             }
 
@@ -356,7 +372,7 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
         }
 
         string? Unnamed(string type)
-            => answerOf.GetValueOrDefault(type) is { } file && extractOf(file)?.Nodes.FirstOrDefault(node => node.SubKind == CodeSubKinds.Constructor && node.Name == DartReading.Unnamed && node.Parent?.Whole() == type) is { } constructor ? constructor.Id.Whole() : null;
+            => answerOf.GetValueOrDefault(type) is { } file && extractOf(file)?.Nodes.FirstOrDefault(node => node.SubKind == CodeSubKinds.Constructor && node.Name == DartReading.Unnamed && node.Parent is { } holder && made.IdOf(file, holder) == type) is { } constructor ? made.IdOf(file, constructor) : null;
 
         // A call by a test framework's name that the analyzer binds to another's function declares what that function makes.
         void Tests()
@@ -367,7 +383,7 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
 
                 if (answer.Links.TryGetValue(node.At!.Value, out var targets) && !targets.Any(target => IsFrameworks(target.Place.File)))
                 {
-                    var own = targets.Select(target => (File: _places.PathOf(target.Place.File), Declared: Of(target))).FirstOrDefault(one => one is { File: not null, Declared: not null });
+                    var own = targets.Select(target => (File: _places.PathOf(target.Place.File), Declared: Of(target))).FirstOrDefault(one => one is { File: { } file, Declared: not null } && linked.Contains(file));
                     Wrapped.Add(new DartWrapped(path, node.Id, node.SubKind!, own.File, own.Declared?.Id));
                 }
             }
@@ -399,12 +415,14 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
                 return null;
             }
 
+            var id = made.IdOf(path, node);
+
             if (node.Kind == CodeNodeKinds.Type)
             {
-                answerOf[node.Id.Whole()] = path;
+                answerOf[id] = path;
             }
 
-            return new(node.Id.Whole(), node, node.Parent?.Whole(), null);
+            return new(id, node, node.Parent is { } holder ? made.IdOf(path, holder) : null, null);
         }
 
         var (container, nodes, byId) = Outside(target.Place.File);
@@ -441,7 +459,7 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
 
         if (_places.PathOf(target.Place.File) is { } path)
         {
-            return extractOf(path)?.Nodes.FirstOrDefault(node => node.Name == name && Equals(node.Parent, written.Node.Parent)) is { } getter ? new(getter.Id.Whole(), getter, written.Type, null) : null;
+            return extractOf(path)?.Nodes.FirstOrDefault(node => node.Name == name && Equals(node.Parent, written.Node.Parent)) is { } getter ? new(made.IdOf(path, getter), getter, written.Type, null) : null;
         }
 
         return Outside(target.Place.File).ById.Values.FirstOrDefault(node => node.Name == name && Equals(node.Parent, written.Node.Parent)) is { } outside ? written with { Id = written.Id[..^1], Node = outside } : null;

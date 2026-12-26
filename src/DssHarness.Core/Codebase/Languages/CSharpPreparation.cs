@@ -62,6 +62,9 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     public Task<bool> IsReadyAsync(string project, CancellationToken cancellationToken = default) => asker.ReadyAsync(project, cancellationToken);
 
     /// <inheritdoc/>
+    public Task ReadyingAsync(IReadOnlyList<string> projects, CancellationToken cancellationToken = default) => asker.ReadyingAsync(projects, cancellationToken);
+
+    /// <inheritdoc/>
     /// <remarks>
     /// The content of the project file and, where its build named its assets file as its readiness was last asked
     /// (<see cref="CSharpProjects.AssetsOf"/>), of that file and of each file a restore writes beside it that its readiness
@@ -213,13 +216,12 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     /// <param name="fileSystem">Reads the restore's files and whether each package file is there.</param>
     /// <param name="project">The project file's full path.</param>
     /// <param name="assets">The assets file its build names, which is there.</param>
-    /// <param name="graph">The file the project's build wrote the dependency graph of its restore to now.</param>
-    public static bool IsCurrent(IFileSystem fileSystem, string project, string assets, string graph)
+    /// <param name="graph">The dependency graph of its restore the project's build gives now; null where it gives none.</param>
+    internal static bool IsCurrent(IFileSystem fileSystem, string project, string assets, JsonNode? graph)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrEmpty(project);
         ArgumentException.ThrowIfNullOrEmpty(assets);
-        ArgumentException.ThrowIfNullOrEmpty(graph);
 
         var written = Written(project, assets);
 
@@ -235,7 +237,7 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
             return false;
         }
 
-        return Read(fileSystem, written.Graph) is { } restored && Read(fileSystem, graph) is { } now && JsonWalk.Same(Inputs(restored), Inputs(now));
+        return Read(fileSystem, written.Graph) is { } restored && graph is { } now && JsonWalk.Same(Inputs(restored), Inputs(now));
     }
 
     /// <summary>
@@ -267,7 +269,7 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     }
 
     /// <summary>The JSON the file at <paramref name="path"/> holds; null where it is not there or holds none.</summary>
-    private static JsonNode? Read(IFileSystem fileSystem, string path)
+    internal static JsonNode? Read(IFileSystem fileSystem, string path)
     {
         if (!fileSystem.IsFileOrUnlooked(path))
         {
@@ -297,7 +299,10 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     /// no restore is run, and why is said, with the restore as far as it is told.
     /// </remarks>
     public Task<ResolverCommand> PrepareAsync(string project, string root, CancellationToken cancellationToken = default)
-        => Task.FromResult(Prepared(project, root));
+    {
+        asker.BuildTool?.Moved();
+        return Task.FromResult(Prepared(project, root));
+    }
 
     /// <inheritdoc/>
     /// <remarks>Those whose own restores are given the same and run by the same SDK - the <c>global.json</c> nearest each the same file -, as nearly always every project of a repository.</remarks>
@@ -328,6 +333,7 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
         var naming = Path.Combine(GraphToolchain.AskedIn(fileSystem), $"dssharness-restore-{Guid.NewGuid():N}.proj");
         var given = Given(projects[0], root).Arguments ?? throw new InvalidOperationException("the restore of several projects was asked of one whose own cannot be told");
 
+        asker.BuildTool?.Moved();
         fileSystem.WriteAllTextAtomic(naming, Naming(projects), cancellationToken);
         return Task.FromResult(new ResolverTogether(new ResolverCommand.Told(CSharpProjects.Dotnet, Restore(naming, given)), Path.GetDirectoryName(projects[0])!, failed => Said(failed.StandardOutput + "\n" + failed.StandardError, projects, naming), () => fileSystem.DeleteFile(naming)));
     }
@@ -348,6 +354,44 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
             .Where(line => line.IndexOf(Error, StringComparison.Ordinal) is > 0 and var at && asked.ContainsKey(line[..at]))
             .GroupBy(line => asked[line[..line.IndexOf(Error, StringComparison.Ordinal)]], line => line.Replace($" [{naming}]", string.Empty, PathCase.ComparisonOf(PathCase.Comparer)), StringComparer.Ordinal)
             .ToDictionary(of => of.Key, of => ResolverChildren.SaidIn(string.Join('\n', of), string.Empty)!, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// What <paramref name="graph"/>, the dependency graph of the restore of several projects, holds of <paramref name="project"/>'s own: the entry of it and of each
+    /// project it refers to, however far, as its build gives them of it alone; null where it holds none of it. A step a reference of those.
+    /// </summary>
+    /// <param name="graph">The graph.</param>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="named">The name of each entry of the graph's projects, as the tree's file system compares paths.</param>
+    internal static JsonObject? Of(JsonObject graph, string project, IReadOnlyDictionary<string, string> named)
+    {
+        if (graph["projects"] is not JsonObject projects || !named.TryGetValue(project, out var own))
+        {
+            return null;
+        }
+
+        var reached = new HashSet<string>(StringComparer.Ordinal) { own };
+        var left = new Stack<string>([own]);
+
+        while (left.TryPop(out var at))
+        {
+            foreach (var reference in ((projects[at]?["restore"] as JsonObject)?["frameworks"] as JsonObject ?? []).SelectMany(framework => framework.Value?["projectReferences"] as JsonObject ?? []))
+            {
+                Work.Step();
+
+                if (named.TryGetValue(reference.Key, out var to) && reached.Add(to))
+                {
+                    left.Push(to);
+                }
+            }
+        }
+
+        // In the graph's own order.
+        return new JsonObject
+        {
+            ["format"] = graph["format"] is { } format ? JsonWalk.Copy(format) : null,
+            ["projects"] = new JsonObject(projects.Where(one => reached.Contains(one.Key)).Select(one => KeyValuePair.Create(one.Key, one.Value is { } entry ? JsonWalk.Copy(entry) : null))),
+        };
     }
 
     /// <summary>The project that names <paramref name="projects"/> to the restore of NuGet's targets, and does nothing else.</summary>
@@ -460,7 +504,7 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
 
     /// <summary>
     /// Where the restore of <paramref name="project"/> keeps its packages, as NuGet itself reads it in the dependency graph the
-    /// project's build wrote at <paramref name="graph"/> - its restore metadata's <c>packagesPath</c>: the project's
+    /// project's build gives, <paramref name="graph"/> - its restore metadata's <c>packagesPath</c>: the project's
     /// <c>RestorePackagesPath</c>, else <c>NUGET_PACKAGES</c> of the environment its build tool runs in, else the
     /// <c>globalPackagesFolder</c> of the NuGet configurations it reads, the user's own among them, else NuGet's default - so
     /// read where its restore reads it, in the environment that restore is started in; or why it cannot be told: the graph
@@ -468,13 +512,13 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     /// </summary>
     /// <param name="fileSystem">Reads the graph.</param>
     /// <param name="project">The project file's full path.</param>
-    /// <param name="graph">The file the project's build wrote the dependency graph of its restore to.</param>
-    internal static (string? Folder, string? Why) PackagesOf(IFileSystem fileSystem, string project, string graph)
+    /// <param name="graph">The dependency graph of its restore the project's build gives; null where it gives none.</param>
+    internal static (string? Folder, string? Why) PackagesOf(IFileSystem fileSystem, string project, JsonNode? graph)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrEmpty(project);
 
-        if (Read(fileSystem, graph) is JsonObject { } whole && whole["projects"] is JsonObject projects)
+        if (graph is JsonObject { } whole && whole["projects"] is JsonObject projects)
         {
             var paths = PathCase.ComparisonOf(PathCase.Nearest(fileSystem, project));
 

@@ -13,6 +13,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
 
@@ -1156,10 +1157,14 @@ public sealed class CodebaseGraphService(
         return files.ToImmutable();
     }
 
+    /// <summary>Told, as a tree is linked by what moved of it alone, each file taken for moved and how many references were found again: what a sync, or a side of a comparison, costs by its change.</summary>
+    internal Action<IReadOnlyCollection<string>, int>? LinkedByMoved { get; set; }
+
     /// <summary>
     /// What <paramref name="files"/>, a tree standing at <paramref name="root"/>, is linked otherwise than <paramref name="from"/>, whose lookups are followed: by the files
     /// <paramref name="changed"/> alone and what they reach, never a link of either tree. Null where only a whole link tells, or is less work
-    /// (<see cref="LinkPatcher"/>), and where a part of the lookups does not read, which is said.
+    /// (<see cref="LinkPatcher"/>), and where a part of the lookups does not read, which is said. One of <paramref name="changed"/> that says what it said (<see cref="LinkedAlike"/>) is none of them:
+    /// a file bound again since what it names moved is most often bound as it was.
     /// </summary>
     private LinkMoving? MovingFrom(OrchestratorLayout run, Tree from, IEnumerable<KeyValuePair<string, CodeGraphFile>> files, Func<string, CodeGraphFile?> file, IReadOnlyCollection<string> changed, CodeGraphTreeRoot root, IReadOnlyList<string>? keyNaming, CancellationToken cancellationToken)
     {
@@ -1167,16 +1172,26 @@ public sealed class CodebaseGraphService(
 
         try
         {
+            string[] asked = [.. changed];
+            var alike = SideBySide.Each(asked, path => LinkedAlike(run, from, path, file(path)), cancellationToken);
+            string[] moved = [.. asked.Where((_, at) => !alike[at])];
+
             var patch = LinkPatcher.Make(
                 new LinkKeptFile(beneath),
                 new LinkPatchTree(from.Files!.Select(PathOf), path => from.Files!.GetValueOrDefault(path), RootOf(from.Lookups!.Made.Tree ?? from.Path)),
                 new LinkPatchTree(files.Select(PathOf), file, root),
-                changed,
+                moved,
                 keyNaming,
                 cancellationToken,
                 from.Lookups!.Made.References);
 
-            return patch is null ? null : new(patch, beneath, changed, from);
+            if (patch is null)
+            {
+                return null;
+            }
+
+            LinkedByMoved?.Invoke(moved, patch.Resolved);
+            return new(patch, beneath, moved, from);
         }
         catch (InvalidDataException ex)
         {
@@ -1186,6 +1201,17 @@ public sealed class CodebaseGraphService(
 
         static KeyValuePair<string, string?> PathOf(KeyValuePair<string, CodeGraphFile> file) => KeyValuePair.Create(file.Key, file.Value.Language);
     }
+
+    /// <summary>
+    /// Whether <paramref name="now"/>, the file at <paramref name="path"/> of a tree made from <paramref name="from"/>, gives a link what the file there gives that one's: read by the same implementation, given the same
+    /// generators, its extract word for word the one kept on the disk for it (<see cref="OrchestrationStore.HoldsGraphExtract"/>). So neither is walked twice, whatever language it is of.
+    /// </summary>
+    private bool LinkedAlike(OrchestratorLayout run, Tree from, string path, CodeGraphFile? now)
+        => now?.Extract is { } extract
+            && from.Files!.TryGetValue(path, out var was) && was.Language == now.Language && (was.Generators ?? []).SequenceEqual(now.Generators ?? [], StringComparer.Ordinal)
+            && from.Entries.TryGetValue(path, out var entry) && entry is { Extract: { } name, Blob: { } blob, Language: { } language } && entry.State != CodeFileStates.Generated
+            && _extractors.Find(language) is { } reader
+            && _store.HoldsGraphExtract(run.GraphExtractFile(name), new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, language, reader.Version, blob, path, entry.Lines ?? 1, extract) { Settings = entry.Settings });
 
     /// <summary>What a change moved of the link a tree's lookups are of.</summary>
     /// <param name="Patch">What it moved.</param>
@@ -3087,7 +3113,7 @@ public sealed class CodebaseGraphService(
                 }
 
                 // Which files each resolver binds made of the manifest's entries once, a step each, as a whole sync makes them: so
-                // the tree each resolver binds names the entries it stands for (CodeGraphTree.Digest).
+                // the tree each resolver binds names the entries it stands for (CodeGraphTree.DigestFor).
                 var relinked = new EntryMap(manifest.Files, _graph.Dropped, linked: CodeGraphLinkedFiles.Of(manifest.Files));
                 linked = await LinkAsync(
                     relinked,
@@ -4349,15 +4375,29 @@ public sealed class CodebaseGraphService(
         /// Writes the extract <paramref name="name"/> into the run's graph - every extract a sync writes, written here - and
         /// takes out its mark where a read left one (<see cref="Marked"/>): it is made again.
         /// </summary>
-        private void Keep(string name, CodeGraphStoredExtract stored)
-        {
-            var file = _run.GraphExtractFile(name);
-            _service._fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
-            _service._store.WriteGraphExtract(file, stored);
+        private void Keep(string name, CodeGraphStoredExtract stored) => Keep([(name, stored)]);
 
-            if (Marked.ContainsKey(name))
+        /// <summary>
+        /// Writes each of <paramref name="extracts"/> as <see cref="Keep(string, CodeGraphStoredExtract)"/> does one, no two of one name, side by side: making the text of one, and packing it, is all the work, and it is of that one alone.
+        /// </summary>
+        private void Keep(IReadOnlyList<(string Name, CodeGraphStoredExtract Stored)> extracts)
+        {
+            _ = SideBySide.Each(extracts, extract =>
             {
-                _service._store.ClearGraphExtractUnread(_run, name);
+                var file = _run.GraphExtractFile(extract.Name);
+                _service._fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
+                _service._store.WriteGraphExtract(file, extract.Stored);
+                return true;
+            }, _cancellationToken);
+
+            foreach (var (name, _) in extracts)
+            {
+                Work.Step();
+
+                if (Marked.ContainsKey(name))
+                {
+                    _service._store.ClearGraphExtractUnread(_run, name);
+                }
             }
         }
 
@@ -4952,6 +4992,10 @@ public sealed class CodebaseGraphService(
                     Note(ResolvedAnew(_run, _view, anew));
                 }
 
+                // Each file bound to another thing than it was, with the name its extract is kept by now: written all together, then taken by the entries.
+                var bound = new List<(string Path, CodeGraphFileEntry Entry, FileExtract Extract)>(binding.Files.Count);
+                var written = new List<(string Name, CodeGraphStoredExtract Stored)>();
+
                 foreach (var (path, file) in binding.Files)
                 {
                     Work.Step();
@@ -4971,17 +5015,31 @@ public sealed class CodebaseGraphService(
 
                     if (name != entry.Extract)
                     {
-                        // The extract the entry named until now - one this sync's read wrote among them, which no record
-                        // names - is dropped by the entry's write over it (EntryMap).
-                        Keep(name, new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, entry.Blob!, path, entry.Lines ?? 1, file.Extract) { Settings = tag });
-                        entries[path] = entry = entry with { Extract = name, Settings = tag };
-                        _read[path] = file.Extract;
+                        written.Add((name, new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, entry.Blob!, path, entry.Lines ?? 1, file.Extract) { Settings = tag }));
+                        entry = entry with { Extract = name, Settings = tag };
+                    }
+
+                    bound.Add((path, entry, file.Extract));
+                }
+
+                Keep(written);
+
+                foreach (var (path, entry, extract) in bound)
+                {
+                    Work.Step();
+
+                    // The extract the entry named until now - one this sync's read wrote among them, which no record
+                    // names - is dropped by the entry's write over it (EntryMap).
+                    if (entries[path].Extract != entry.Extract)
+                    {
+                        entries[path] = entry;
+                        _read[path] = extract;
                     }
 
                     // The very extract it holds handed back keeps the very file, so nothing it is linked by moves: never one left to the resolver.
-                    if (_owed.ContainsKey(path) || !files.TryGetValue(path, out var had) || !ReferenceEquals(had.Extract, file.Extract))
+                    if (_owed.ContainsKey(path) || !files.TryGetValue(path, out var had) || !ReferenceEquals(had.Extract, extract))
                     {
-                        files[path] = Linked(path, entry, _graph.Extracts, file.Extract);
+                        files[path] = Linked(path, entry, _graph.Extracts, extract);
                     }
 
                     // Its extract is at hand from here on: a link made again in this sync, over another process's manifest, tells it as it stands.
@@ -5090,7 +5148,7 @@ public sealed class CodebaseGraphService(
                     : null,
             };
 
-            return changed is null ? tree : tree.Following(resolver.Languages, changed, entries.From, entries.LinkedSince?.Digest);
+            return changed is null ? tree : tree.Following(resolver.Languages, changed, entries.From, entries.LinkedSince?.DigestFor(resolver.Languages));
         }
 
         /// <summary>
@@ -6266,7 +6324,7 @@ public sealed class CodebaseGraphService(
     /// its place - with <paramref name="changed"/>, the files the change compares, beside its own, each of the languages
     /// <paramref name="shape"/> gives its path to; <paramref name="linked"/>,
     /// which of the entries each resolver binds where the view holds it (<see cref="CodeGraphTree.LinkedFiles"/>), names the
-    /// tree the records must stand for (<see cref="CodeGraphTree.Digest"/>) with no look at every entry.
+    /// tree the records must stand for (<see cref="CodeGraphTree.DigestFor"/>) with no look at every entry.
     /// </summary>
     private async Task<SideUnits> UnitsOfAsync(OrchestratorLayout run, string view, string tree, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, Func<string, FileExtract?> held, IReadOnlySet<string> changed, CodebaseGraphShape shape, CancellationToken cancellationToken, CodeGraphLinkedFiles? linked = null)
     {

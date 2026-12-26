@@ -2579,7 +2579,7 @@ public sealed class CSharpProjectsTests
     [Fact]
     public async Task TheCulture_IsAnsweredByTheBuildToolsEvaluation_BesideACallOfTheMachine()
     {
-        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var machine = new HarnessFactory().ProcessRunner;
         BuildTools.Need(machine, "the build tool's evaluation of the machine's calls", CSharpProjects.Dotnet);
 
         using var temp = new TempDirectory();
@@ -3445,7 +3445,7 @@ public sealed class CSharpProjectsTests
         Directory.CreateDirectory(temp.Combine("App"));
         File.WriteAllText(project, $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net{Environment.Version.Major}.{Environment.Version.Minor}</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>\n");
         File.WriteAllText(temp.Combine("App", "Words.cs"), "using System.Text.RegularExpressions;\npublic static partial class Words\n{\n    [GeneratedRegex(\"a+\")]\n    private static partial Regex As();\n\n    public static bool Has(string text) => As().IsMatch(text);\n}\n");
-        var runner = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var runner = new HarnessFactory().ProcessRunner;
         var restored = await runner.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["restore", project, "-nologo"], WorkingDirectory = temp.Combine("App") }, TestContext.Current.CancellationToken);
         Assert.True(restored.Succeeded, restored.StandardOutput + restored.StandardError);
         var projects = new CSharpProjects(runner, Files, TestHost.System);

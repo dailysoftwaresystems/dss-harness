@@ -236,6 +236,30 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     }
 
     /// <summary>
+    /// The files git ignores that are compiled with those asked, by their paths from the root, but the packages': the compiler's own word, wherever they lie. A step each file of each program.
+    /// </summary>
+    /// <param name="cancellationToken">Stops the compiler.</param>
+    public async Task<IReadOnlySet<string>> IgnoredAsync(CancellationToken cancellationToken)
+    {
+        var ignored = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (configuration, path) in _configurationOf.GroupBy(file => file.Value, file => file.Key, StringComparer.Ordinal).Select(group => (group.Key, group.Order(StringComparer.Ordinal).First())))
+        {
+            foreach (var file in await server.ProgramOfAsync(configuration, files.ShownOf(path), cancellationToken).ConfigureAwait(false))
+            {
+                Work.Step();
+
+                if (!TypeScriptGenerated.IsPackaged(file) && TypeScriptProjects.IsScript(file) && files.IsHere(file) && files.PathOf(file) is { } at && !entries.ContainsKey(at) && !files.IsShownComponent(file))
+                {
+                    ignored.Add(at);
+                }
+            }
+        }
+
+        return ignored;
+    }
+
+    /// <summary>
     /// Holds each of <paramref name="paths"/> that adds to what others declare, whatever was found in it, with the files of the tree it comes to: one that adds by what its type extends alone holds no place
     /// a name of another's is found at. A step each file and each module's name.
     /// </summary>
@@ -275,6 +299,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// <summary>The mark of a call read as a test's with no title told, as what it calls is a library's that nothing leads from to a framework.</summary>
     internal const string LibraryTest = "library-test";
 
+    /// <summary>The mark of a name bound to a declaration written for JavaScript beside it, whose code this TypeScript is too old to lead to.</summary>
+    internal const string Undescribed = "undescribed-code";
+
+    /// <summary>The declarations the names of the file being bound led to whose code the server is too old to tell (<see cref="TypeScriptServer.KnowsSources"/>), taken as they are marked.</summary>
+    private readonly SortedSet<string> _undescribed = new(StringComparer.Ordinal);
+
     /// <summary>What each type a file declares is built on, by the file's path: found once a file.</summary>
     private readonly Dictionary<string, ILookup<QualifiedName, Built>> _built = new(StringComparer.Ordinal);
 
@@ -300,6 +330,14 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         foreach (var path in files.Shown.Concat(Emptied()).Concat(files.Components))
         {
             await OpenAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var (path, types) in files.ToolsTypes)
+        {
+            if (_open.Add(path))
+            {
+                server.Open(files.FullOf(path), types);
+            }
         }
 
         // Every file is opened before any is asked of: each opened after a question has the compiler work its program out anew.
@@ -381,6 +419,9 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
 
     private readonly HashSet<string> _asked = new(StringComparer.Ordinal);
 
+    /// <summary>The files asked that no configuration includes, which the compiler binds by a project of its own.</summary>
+    private readonly HashSet<string> _projectless = new(StringComparer.Ordinal);
+
     /// <summary>The configuration each file asked is compiled by, by its full path.</summary>
     private readonly Dictionary<string, string> _configurationOf = new(StringComparer.Ordinal);
 
@@ -417,8 +458,8 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             names = null;
         }
 
-        // What a component shows is not told: what its tools make of it has names of theirs. What it takes is.
-        foreach (var path in paths.Where(VueExtractor.IsComponent))
+        // What a component shows is not told: what its tools make of it has names of theirs. Nor is what a file of no configuration does, which none can be asked to declare. What each takes is.
+        foreach (var path in paths.Where(path => VueExtractor.IsComponent(path) || _projectless.Contains(path)))
         {
             await PutAsync(path, null).ConfigureAwait(false);
         }
@@ -629,7 +670,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         {
             var (configuration, why) = await configurations.OfAsync(path, cancellationToken).ConfigureAwait(false);
 
-            if (configuration is null)
+            // One no configuration includes needs none: the compiler makes it a project of its own, as an editor shows it, by what its package says its modules are.
+            if (configurations.Alone.Contains(path))
+            {
+                _projectless.Add(path);
+            }
+            else if (configuration is null)
             {
                 bound[path] = (null, why);
             }
@@ -810,11 +856,14 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         var told = file.Asked.Sites.Select(site => site.Site.Role == JsSiteRole.Mocked ? null : DeclaredAsync(file, site.Site.At, site.Site.Role == JsSiteRole.MemberCall, cancellationToken)).ToList();
         await Task.WhenAll(told.OfType<Task>()).ConfigureAwait(false);
         var answers = new List<IReadOnlyList<CodePlace>?>(told.Count);
+        var undescribed = new List<IReadOnlyList<string>>(told.Count);
+        _undescribed.Clear();
 
         for (var at = 0; at < told.Count; at++)
         {
             var site = file.Asked.Sites[at].Site;
             answers.Add(told[at] is { } one ? await PlacesAsync(file, site.At, site.Role == JsSiteRole.MemberCall, await one.ConfigureAwait(false), [], cancellationToken).ConfigureAwait(false) : null);
+            undescribed.Add(Taken());
         }
 
         var references = new List<ExtractReference>();
@@ -823,6 +872,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         var marks = file.Asked.Extract.Dynamic.Where(mark => mark.Kind is not (JsReading.FunctionValue or JsReading.AnyValue)).ToList();
 
         marks.AddRange((_libraryTests.GetValueOrDefault(file.Path) ?? []).Select(at => new ExtractDynamic(file.Text.LineIndex.LineAt(at), "what is called here with a title and a function is a library's, and nothing leads from it to a test framework: read as a test whose title is not told, so all of its group or its file is run", LibraryTest)));
+
+        for (var at = 0; at < answers.Count; at++)
+        {
+            Work.Step();
+            marks.AddRange(undescribed[at].Select(declared => UndescribedAt(file.Asked.Sites[at].Site.Line, declared)));
+        }
 
         // The rule an element is styled by is told by its name, which no compiler reads.
         references.AddRange(file.Asked.Extract.References.Where(reference => reference.Styles));
@@ -867,6 +922,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         foreach (var type in file.Asked.Extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Type))
         {
             await AnswerAsync(file, type, references, edges, cancellationToken).ConfigureAwait(false);
+            marks.AddRange(Taken().Select(declared => UndescribedAt(type.Start, declared)));
+        }
+
+        if (file.GivesOn is { } gives)
+        {
+            await GiveAsync(file, gives, references, edges, cancellationToken).ConfigureAwait(false);
         }
 
         return (file.Asked.Extract with
@@ -874,9 +935,44 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             Bound = true,
             References = references,
             Edges = edges.Count > 0 ? [.. edges.Distinct()] : null,
-            Imports = imports,
+            Imports = [.. imports.Distinct()],
             Dynamic = [.. marks.Distinct().OrderBy(mark => mark.Line)],
         }).WithDigests(file.Whole);
+
+        IReadOnlyList<string> Taken()
+        {
+            IReadOnlyList<string> taken = _undescribed.Count == 0 ? [] : [.. _undescribed];
+            _undescribed.Clear();
+            return taken;
+        }
+
+        static ExtractDynamic UndescribedAt(int line, string declared)
+            => new(line, $"what is named here is declared in '{declared}', written for JavaScript beside it, and the project's TypeScript is too old to lead from there to the code: linked to the declaration alone - a newer TypeScript, 4.7 or later, leads on", Undescribed);
+    }
+
+    /// <summary>
+    /// Links the component of <paramref name="file"/> to what its script names as all it is: its script's file's default export, or what its own gives out by name. Whatever takes the component
+    /// takes it itself, and is run by a change of that one through it.
+    /// </summary>
+    private async Task GiveAsync(TypeScriptFile file, (int Line, int Character) gives, List<ExtractReference> references, List<ExtractEdge> edges, CancellationToken cancellationToken)
+    {
+        var component = file.Asked.Extract.Nodes.First(node => node.SubKind == VueExtractor.Component);
+        var told = await ToldAsync(file.Path, server.DeclaredAtAsync(files.ShownOf(file.Path), gives.Line, gives.Character, false, cancellationToken)).ConfigureAwait(false);
+
+        foreach (var place in await PlacesAsync(file, -1, false, told, [], cancellationToken).ConfigureAwait(false) ?? [])
+        {
+            Work.Step();
+            var nodes = files.Places.NodesAt(place).ToList();
+
+            if (nodes.Count == 0 && place.At > 0 && files.PathOf(place.File) is { } path && files.Held(path)?.Around(place.At) is { } around)
+            {
+                nodes.Add(around);
+            }
+
+            // A class the component is, is made as it is mounted.
+            references.AddRange(nodes.Where(node => node.SubKind == "class").Select(node => new ExtractReference(component.Id, CodeEdgeKinds.References, node.Name, component.Start) { Targets = [node.Id.Whole()] }));
+            edges.AddRange(nodes.Where(node => node.Id != component.Id).Select(node => new ExtractEdge(component.Id.Whole(), node.Id.Whole(), CodeEdgeKinds.Uses, component.Start)));
+        }
     }
 
     /// <summary>
@@ -910,15 +1006,23 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// <summary>
     /// The places <paramref name="answered"/> of the name at <paramref name="at"/>, as <see cref="AskAsync"/> gives them. A member an
     /// object or a module is given whole the value of another name is no declaration of the graph's, and is what that name is, which is
-    /// asked in its place: <c>module.exports = { size }</c>. The names followed so are <paramref name="followed"/>, none twice.
+    /// asked in its place: <c>module.exports = { size }</c>; where that is of no file of the tree, it is declared where it is written all the same (<c>size: Number</c>). The names followed so are <paramref name="followed"/>, none twice.
     /// </summary>
     private async Task<IReadOnlyList<CodePlace>?> PlacesAsync(TypeScriptFile file, long at, bool called, IReadOnlyList<TypeScriptPlace> answered, HashSet<(string Path, long At)> followed, CancellationToken cancellationToken)
     {
         var places = new List<CodePlace>();
+        var tools = 0;
 
         foreach (var place in answered)
         {
             Work.Step();
+
+            // What Vue's tools declare for a name nothing else does says of none.
+            if (files.IsToolsOwn(place.File))
+            {
+                tools++;
+                continue;
+            }
 
             if (!files.Stands(place.File))
             {
@@ -971,6 +1075,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
 
             var named = new CodePlace(files.FullOf(path), (int)(stands ?? -1));
 
+            // Declarations written by hand for JavaScript beside them run nothing: what runs is there, where the compiler itself leads from the one to the other.
+            if (path != file.Path && TypeScriptSources.DescribedBy(path).Any(files.IsLinked))
+            {
+                places.AddRange(await RunsAsync(file, at, path, cancellationToken).ConfigureAwait(false));
+            }
+
             if (path != file.Path && declaring is not null && !TypeScriptImports.IsModule(path, declaring.Asked.Extract))
             {
                 See(file.Path, ExtractShape.At(path, string.Empty));
@@ -980,7 +1090,13 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             {
                 await OpenAsync(path, cancellationToken).ConfigureAwait(false);
                 var of = await PlacesAsync(declaring, value, called, await DeclaredAsync(declaring, value, called, cancellationToken).ConfigureAwait(false), followed, cancellationToken).ConfigureAwait(false);
-                places.AddRange(of is { Count: > 0 } ? of : [named]);
+                places.AddRange(of ?? []);
+
+                // One given what no file of the tree declares, as a prop its type (size: Number), is declared where it is written.
+                if (of?.Any(one => files.PathOf(one.File) is { } known && files.IsLinked(known)) != true)
+                {
+                    places.Add(named);
+                }
             }
             else
             {
@@ -988,7 +1104,38 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             }
         }
 
-        return answered.Count > 0 ? places : null;
+        return answered.Count > tools ? places : null;
+    }
+
+    /// <summary>
+    /// The code the name at <paramref name="at"/> of <paramref name="file"/> runs, where the declaration it is bound to stands at <paramref name="declared"/>, one for JavaScript of the tree beside it. That
+    /// JavaScript is taken whole: no import of the file names it.
+    /// </summary>
+    private async Task<List<CodePlace>> RunsAsync(TypeScriptFile file, long at, string declared, CancellationToken cancellationToken)
+    {
+        var runs = new List<CodePlace>();
+
+        foreach (var (line, character) in file.Made is null ? [file.LineOf(at)] : file.AskedAt(at))
+        {
+            foreach (var place in await ToldAsync(file.Path, server.SourceAtAsync(files.ShownOf(file.Path), line, character, cancellationToken)).ConfigureAwait(false))
+            {
+                Work.Step();
+
+                if (files.PathOf(place.File) is { } path && path != declared && path != file.Path && files.IsHere(place.File) && files.IsLinked(path)
+                    && await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is { EndsLinesApart: false } holds)
+                {
+                    See(file.Path, ExtractShape.At(path, string.Empty));
+                    runs.Add(new CodePlace(files.FullOf(path), (int)(holds.At(place.Line, place.Character) ?? -1)));
+                }
+            }
+        }
+
+        if (!server.KnowsSources)
+        {
+            _undescribed.Add(declared);
+        }
+
+        return [.. runs.Distinct()];
     }
 
     /// <summary>The file of the tree whose whole path the file at <paramref name="from"/> writes as <paramref name="name"/>, from its own folder; null where it writes none.</summary>
@@ -1057,7 +1204,7 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
 
             var name = ExtractText.Whole(site.Name);
 
-            if (!site.Member && JsSites.IsInnate(name))
+            if (!site.Member && (name == "this" || JsSites.IsInnate(name)))
             {
                 return;
             }
@@ -1124,7 +1271,10 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             return;
         }
 
-        var made = nodes.Where(node => node.SubKind == "constructor").Select(node => node.Id.Whole()).ToList();
+        // The compiler says a class is made where that declares no constructor of its own, and so it says of a function that is one: what it writes runs.
+        var made = nodes.Where(node => node.SubKind == CodeSubKinds.Constructor)
+            .Concat(site.Role != JsSiteRole.Make ? [] : places.SelectMany(ConstructorsAt))
+            .Select(node => node.Id.Whole()).Distinct(StringComparer.Ordinal).ToList();
         var types = nodes.Where(node => node.Kind == CodeNodeKinds.Type).Select(node => node.Id.Whole()).ToList();
         var all = targets.Order(StringComparer.Ordinal).ToList();
 
@@ -1144,12 +1294,25 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
 
             // A component is a value that is handed on to be mounted: what takes it runs it.
             { Erased: false } when nodes.Count > 0 && nodes.All(node => node.SubKind == VueExtractor.Component) => told with { Kind = CodeEdgeKinds.Uses, Targets = all, Arity = null },
-            _ when types.Count > 0 && types.Count == all.Count => told with { Kind = CodeEdgeKinds.References, Targets = all, MakesNone = site.Erased, Arity = null },
+            _ when types.Count > 0 && types.Count == all.Count => told with { Kind = CodeEdgeKinds.References, Targets = all, MakesNone = site.Erased || (site.Holding && nodes.All(node => node.SubKind == "class")), Arity = null },
             _ => told with { Kind = CodeEdgeKinds.Uses, Targets = all, Arity = null },
         });
 
-        // A type a component's compiler makes code of is used as it runs, besides being named.
-        if (site.Compiled && references[^1] is { Kind: CodeEdgeKinds.References } named)
+        // The constructor a new runs is called, besides the type a value of is made.
+        if (made.Count > 0 && references[^1] is { Kind: CodeEdgeKinds.Instantiates } making)
+        {
+            references.Add(making with { Kind = CodeEdgeKinds.Calls, Targets = made });
+        }
+
+        // A component handed on is named too, as what takes it makes one.
+        if (!site.Erased && nodes.Count > 0 && nodes.All(node => node.SubKind == VueExtractor.Component) && references[^1] is { Kind: CodeEdgeKinds.Uses } mounted)
+        {
+            references.Add(mounted with { Kind = CodeEdgeKinds.References });
+        }
+
+        // A type a component's compiler makes code of is used as it runs, besides being named; so is a class code writes as a value, which what takes it may
+        // make one of, or takes a static member of, which makes none and has run what the class does as it is evaluated.
+        if ((site.Compiled || (!site.Erased && nodes.Any(node => node.SubKind == "class"))) && references[^1] is { Kind: CodeEdgeKinds.References } named)
         {
             references.Add(named with { Kind = CodeEdgeKinds.Uses, MakesNone = false });
         }
@@ -1280,6 +1443,14 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// <summary>Whether <paramref name="node"/> is a member a value of its type has.</summary>
     private static bool IsMemberOfType(ExtractNode node) => node is { Kind: CodeNodeKinds.Member, Parent: not null, SubKind: not ("constructor" or "test" or "testGroup") } && !node.Modifiers.Contains("static", StringComparer.Ordinal);
 
+    private static bool IsConstructor(ExtractNode node) => node.SubKind == CodeSubKinds.Constructor;
+
+    /// <summary>The constructor the type declared at <paramref name="place"/> writes itself; none where it writes none, or no type is declared there.</summary>
+    private IEnumerable<ExtractNode> ConstructorsAt(CodePlace place)
+        => files.PathOf(place.File) is { } path && files.Held(path) is { } declaring
+            ? files.Places.NodesAt(place).Where(node => node.Kind == CodeNodeKinds.Type).SelectMany(type => declaring.MembersOf(type.Id)).Where(IsConstructor)
+            : [];
+
     /// <summary>
     /// What the members of the class <paramref name="type"/> override in the classes it extends, and what answers each member of
     /// the interfaces it, or one of them, implements: its own of that name, or the nearest of theirs - the language's own rule,
@@ -1295,6 +1466,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         }
 
         var held = await HeldAsync(file, type, cancellationToken).ConfigureAwait(false);
+
+        // A class that writes no constructor runs the nearest one above it as a value of it is made, which no word of it says.
+        if (held.Above.Constructors is { Count: > 0 } run && !file.MembersOf(type.Id).Any(IsConstructor))
+        {
+            edges.AddRange(run.Select(node => node.Id.Whole()).Distinct(StringComparer.Ordinal).Select(runs => new ExtractEdge(type.Id.Whole(), runs, CodeEdgeKinds.Calls, type.Start) { Initializes = true }));
+        }
 
         foreach (var member in file.MembersOf(type.Id).Where(IsMemberOfType))
         {
@@ -1511,6 +1688,9 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         /// <summary>What the class it extends holds.</summary>
         public Held Above { get => field ?? Nothing; init; }
 
+        /// <summary>The constructor a value of it is made by: its own, or the nearest above it where it writes none.</summary>
+        public IReadOnlyList<ExtractNode> Constructors { get; init; } = [];
+
         /// <summary>The members of the interfaces it names itself, and of those they are built on.</summary>
         public IReadOnlyList<ExtractNode> Contracts { get; init; } = [];
 
@@ -1572,7 +1752,8 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                 owed[member.Name] = (owed.GetValueOrDefault(member.Name) ?? []).Add(member);
             }
 
-            above = _held[one.Class.Id] = new Held(members.ToImmutable(), owed.ToImmutable()) { Above = above, Contracts = one.Contracts, OwesWorked = one.Owes, ExtendsWorked = one.Extends || above.ExtendsWorked };
+            var own = one.File.MembersOf(one.Class.Id).Where(IsConstructor).ToList();
+            above = _held[one.Class.Id] = new Held(members.ToImmutable(), owed.ToImmutable()) { Constructors = own.Count > 0 ? own : above.Constructors, Above = above, Contracts = one.Contracts, OwesWorked = one.Owes, ExtendsWorked = one.Extends || above.ExtendsWorked };
         }
 
         return above;

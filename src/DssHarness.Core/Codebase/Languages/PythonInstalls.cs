@@ -36,7 +36,8 @@ internal sealed record PytestTool(string Program, IReadOnlyList<string> Leading,
 /// <param name="runner">Says which program a name starts, and what a run of it sees of the environment.</param>
 internal sealed class PythonInstalls(IFileSystem fileSystem, bool windows, IProcessRunner runner)
 {
-    private const string Marker = "pyvenv.cfg";
+    /// <summary>The file that says a folder is an environment.</summary>
+    internal const string Marker = "pyvenv.cfg";
 
     /// <summary>The environment that stands at or above each folder asked for of a checkout, by its root and the folder.</summary>
     private readonly Dictionary<(string Root, string Folder), PythonEnvironment?> _environments = [];
@@ -83,6 +84,28 @@ internal sealed class PythonInstalls(IFileSystem fileSystem, bool windows, IProc
             && !PathContainment.Forward(path).Split('/').Any(folder => folder is "site-packages" or "dist-packages" or "node_modules")
                 ? stand.Checkout : null;
     }
+
+    /// <summary>
+    /// The folders of the tree at <paramref name="root"/> the environment of the project at <paramref name="folder"/> puts on Python's path, by their paths from the root, each once: where a project of the tree is
+    /// installed to be edited, by a <c>.pth</c> file, its source stands. One that names another checkout of the repository is the same folder of the tree. None of an environment's own.
+    /// </summary>
+    /// <param name="root">The tree's root, full.</param>
+    /// <param name="folder">The project's folder, from the root; empty for the root.</param>
+    public IReadOnlyList<string> SourcesOf(string root, string folder)
+        => EnvironmentOf(root, folder) is not { } environment ? []
+            : [.. environment.Packages.SelectMany(packages => PathsOf(packages).SelectMany(file => Work.Each(file.Lines)).Select(line => Path.GetFullPath(line, packages)))
+                .Where(path => !PathContainment.IsInsideOrSame(environment.Folder, path, Paths))
+                .Select(path => _checkouts[root].Of(path)?.Path).OfType<string>()
+                .Where(path => fileSystem.IsDirectoryOrUnlooked(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)))).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>How two paths of the machine compare.</summary>
+    private StringComparison Paths => windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary>Each file of <paramref name="packages"/> that puts folders on Python's path, by its name in order, with the folders it writes: as Python reads one, a line that begins with <c>#</c> or runs an import names none.</summary>
+    private IEnumerable<(string Name, IReadOnlyList<string> Lines)> PathsOf(string packages)
+        => Work.Each(fileSystem.EnumerateFiles(packages, recursive: false)).Where(file => file.EndsWith(".pth", StringComparison.Ordinal)).Order(StringComparer.Ordinal)
+            .Select(file => (Path.GetFileName(file), (IReadOnlyList<string>)[.. fileSystem.ReadAllText(file).ReplaceLineEndings("\n").Split('\n').Select(line => line.TrimEnd())
+                .Where(line => line.Length > 0 && line[0] != '#' && !line.StartsWith("import ", StringComparison.Ordinal) && !line.StartsWith("import\t", StringComparison.Ordinal) && !line.Any(char.IsControl))]));
 
     /// <summary>The environment that stands at <paramref name="folder"/> of the checkout at <paramref name="root"/>, or at the nearest folder above it there; null where none does.</summary>
     private PythonEnvironment? Standing(string root, string folder)
@@ -237,9 +260,10 @@ internal sealed class PythonInstalls(IFileSystem fileSystem, bool windows, IProc
                 .Select(version => Path.Combine(version, "site-packages"))
                 .Where(fileSystem.IsDirectoryOrRaise)];
 
-    /// <summary>A digest of <paramref name="program"/> and each package installed in <paramref name="packages"/>, whose record is named by its version.</summary>
+    /// <summary>A digest of <paramref name="program"/>, each package installed in <paramref name="packages"/>, whose record is named by its version, and each folder a file there puts on the path.</summary>
     private string KeyOf(string program, IReadOnlyList<string> packages)
         => FileContentHash.OfText(string.Join('\n', packages.Distinct(StringComparer.Ordinal)
-            .SelectMany(folder => Work.Each(fileSystem.EnumerateDirectories(folder)).Select(package => Path.GetFileName(package)).Where(name => name.EndsWith(".dist-info", StringComparison.Ordinal)).Order(StringComparer.Ordinal))
+            .SelectMany(folder => Work.Each(fileSystem.EnumerateDirectories(folder)).Select(package => Path.GetFileName(package)).Where(name => name.EndsWith(".dist-info", StringComparison.Ordinal)).Order(StringComparer.Ordinal)
+                .Concat(PathsOf(folder).Select(file => $"{file.Name} {string.Join('|', file.Lines)}")))
             .Prepend(program)));
 }

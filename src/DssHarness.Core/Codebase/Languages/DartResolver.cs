@@ -1,6 +1,7 @@
 using DssHarness.Core.Codebase.ToolServers;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Projects;
@@ -25,13 +26,13 @@ internal sealed class DartJudgement(IReadOnlyList<string> projects, DartPackages
 /// for it (<see cref="DartPackages"/>): every name a file writes is linked to the declaration the analyzer binds it to
 /// (<see cref="DartBinder"/>), and to none where it binds it to none. A package with no SDK here, or whose packages were not resolved,
 /// binds to nothing with why and how it is prepared; nothing is fetched, and no program is started but the analyzer. Each file's
-/// tag holds the key of all its binding reads - its content, what the files it imports show at any remove, the SDK and the resolved
-/// packages - so a change binds again the file it is of, and those that import it where it changed what they see.
+/// tag holds the key of all its binding reads - its content, what the files it imports show at any remove, each file the graph does not link that it says
+/// the code of (<see cref="DartMade"/>), the SDK and the resolved packages - so a change binds again the file it is of, and those that import it where it changed what they see.
 /// </summary>
 internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system) : ICodeGraphResolver
 {
     /// <summary>The version of what a binding makes of the analyzer's answer: another binds every file again.</summary>
-    internal const int Version = 1;
+    internal const int Version = 2;
 
     /// <summary>What begins the tag of a file bound.</summary>
     internal const string BoundTag = "bound:dart:";
@@ -192,6 +193,10 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
         private readonly Dictionary<string, FileExtract?> _extracts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, DartFileFacts> _facts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, DartUnlistedFile> _unlisted = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyList<(string Address, string Path)>> _imports = new(StringComparer.Ordinal);
+        private DartMade? _made;
+        private Dictionary<string, List<string>>? _owned;
+        private DartTranslations? _translations;
 
         /// <summary>What was lacking for each file whose analyzer failed as it ran, by its path.</summary>
         public Dictionary<string, ExtractLack> Failed { get; } = new(StringComparer.Ordinal);
@@ -215,7 +220,74 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
             var configuration = DartReading.IsSuite(path) ? ConfigurationOf(path) : null;
 
             // One bound to nothing is bound of why alone.
-            return _tags[path] = package.Lack is not null ? package.Tag + FactsOf(path)!.Blob : package.Tag + _keys.Of(path, $"{FactsOf(path)!.Blob}\n{configuration}");
+            return _tags[path] = package.Lack is not null ? package.Tag + FactsOf(path)!.Blob
+                : package.Tag + _keys.Of(path, string.Join('\n', [FactsOf(path)!.Blob, configuration, .. Translations.Of(path), .. OwnedBy(path).Select(made => $"{made}={_keys.Of(made, FactsOf(made)!.Blob)}")]));
+        }
+
+        /// <summary>What Flutter's translations say is made of what.</summary>
+        private DartTranslations Translations => _translations ??= new DartTranslations(tree, _fileSystem);
+
+        /// <summary>
+        /// The files the graph does not link that the file at <paramref name="path"/> says the code of: each that it leads to, by its imports and theirs, and no file
+        /// before it by name does. All are told at once, a look at every file's imports.
+        /// </summary>
+        private IReadOnlyList<string> OwnedBy(string path)
+        {
+            if (_owned is null)
+            {
+                _owned = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+                var met = new HashSet<string>(StringComparer.Ordinal);
+
+                foreach (var owner in Work.Each(_linked).Where(owner => packages.Of(owner).Lack is null).Order(StringComparer.Ordinal))
+                {
+                    var open = new Queue<string>([owner]);
+
+                    while (open.TryDequeue(out var at))
+                    {
+                        foreach (var made in ImportsOf(at).Select(import => import.Path).Where(made => !_linked.Contains(made) && FactsOf(made) is not null && met.Add(made)))
+                        {
+                            Work.Step();
+                            open.Enqueue(made);
+                            (_owned.TryGetValue(owner, out var held) ? held : _owned[owner] = []).Add(made);
+                        }
+                    }
+                }
+            }
+
+            return _owned.GetValueOrDefault(path) ?? [];
+        }
+
+        private DartMade Made
+        {
+            get
+            {
+                _ = OwnedBy(string.Empty);
+                return _made ??= new DartMade(_owned!.Values.SelectMany(made => made).ToHashSet(StringComparer.Ordinal), ExtractOf);
+            }
+        }
+
+        /// <summary>Each file of the tree the file at <paramref name="path"/> imports, exports or takes as a part, with the address it writes.</summary>
+        private IReadOnlyList<(string Address, string Path)> ImportsOf(string path)
+            => _imports.TryGetValue(path, out var held) ? held
+                : _imports[path] = [.. (FactsOf(path)?.Imports ?? []).Distinct(StringComparer.Ordinal).Select(address => (Address: address, Path: Standing(PathOf(path, address))!)).Where(import => import.Path is not null)];
+
+        /// <summary>
+        /// Where the file at <paramref name="path"/> stands, as the analyzer finds it: there, or, where nothing is, in the folder of its package build_runner puts what it writes in where
+        /// it is told to write nothing beside the sources; <paramref name="path"/> itself where it is in neither.
+        /// </summary>
+        private string? Standing(string? path)
+        {
+            if (path is null || _linked.Contains(path) || FactsOf(path) is not null)
+            {
+                return path;
+            }
+
+            var package = packages.Of(path);
+            var pubspec = CodeGraphIds.In(package.Folder, DartPackages.Pubspec);
+            var below = package.Folder.Length == 0 ? path : path[(package.Folder.Length + 1)..];
+
+            return package.Config?.Packages.Values.FirstOrDefault(listed => packages.IsOwn(listed) && _root.PathOf(Path.Combine(listed.Folder, DartPackages.Pubspec)) == pubspec) is { } own
+                && CodeGraphIds.In(package.Folder, $".dart_tool/build/generated/{own.Name}/{below}") is var built && FactsOf(built) is not null ? built : path;
         }
 
         /// <summary>The bound extract of each of <paramref name="asked"/>.</summary>
@@ -239,7 +311,7 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
             {
                 try
                 {
-                    await BindAsync(of.Key, [.. of], bound, cancellationToken).ConfigureAwait(false);
+                    await BindAsync(of.Key, [.. of, .. of.SelectMany(OwnedBy)], bound, cancellationToken).ConfigureAwait(false);
                 }
                 catch (ToolServerException ex)
                 {
@@ -255,14 +327,113 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
                 }
             }
 
-            foreach (var path in asked)
+            foreach (var path in bound.Keys)
             {
                 _extracts[path] = bound[path];
-                _facts[path] = Read(path, FactsOf(path)!.Blob, bound[path]) with { Tag = TagOf(path) };
+                _facts[path] = Read(path, FactsOf(path)!.Blob, bound[path]) with { Tag = _linked.Contains(path) ? TagOf(path) : null };
+
+                if (_unlisted.TryGetValue(path, out var unlisted))
+                {
+                    _unlisted[path] = unlisted with { Facts = _facts[path] };
+                }
             }
 
-            Answered(asked, bound);
+            Answered(bound);
+
+            foreach (var path in asked)
+            {
+                bound[path] = _extracts[path] = Told(path, bound);
+            }
+
+            foreach (var made in bound.Keys.Where(path => !_linked.Contains(path)).ToList())
+            {
+                bound.Remove(made);
+            }
+
             return bound;
+        }
+
+        /// <summary>
+        /// The extract <paramref name="bound"/> holds of the file at <paramref name="path"/> with what the files it owns name (<see cref="DartMade"/>), what one of them could not tell,
+        /// what a generator that did not run here would have written, and, of a file Flutter's translations are written into, the files those are read of as its imports.
+        /// </summary>
+        private FileExtract Told(string path, Dictionary<string, FileExtract> bound)
+        {
+            var extract = bound[path];
+
+            if (!extract.Bound)
+            {
+                return extract;
+            }
+
+            var edges = new List<ExtractEdge>();
+            var marks = new List<ExtractDynamic>();
+
+            foreach (var made in OwnedBy(path).Where(bound.ContainsKey))
+            {
+                Work.Step();
+                var line = extract.Imports.FirstOrDefault(import => Standing(PathOf(path, import.Target)) == made)?.Line ?? 1;
+                edges.AddRange(Made.EdgesOf(made, bound[made], line));
+
+                if (bound[made].Dynamic.FirstOrDefault(mark => mark.Kind is CodeGraphResolverMarks.InError or CodeGraphResolverMarks.Unbound) is { } mark)
+                {
+                    marks.Add(new ExtractDynamic(line, $"'{made}', which the graph does not link, {CodeGraphResolverMarks.Said(mark.Kind)}, on its line {mark.Line}: {mark.Why}", mark.Kind == CodeGraphResolverMarks.InError ? mark.Kind : CodeGraphResolverMarks.Unplaced));
+                }
+            }
+
+            if (Unmade(path, extract) is { } unmade)
+            {
+                marks.Insert(0, new ExtractDynamic(1, unmade, CodeGraphResolverMarks.PartlyBound));
+            }
+
+            var read = Translations.Of(path);
+
+            return edges.Count == 0 && marks.Count == 0 && read.Count == 0 ? extract
+                : extract with
+                {
+                    Edges = edges.Count == 0 ? extract.Edges : [.. (extract.Edges ?? []).Concat(edges).Distinct()],
+                    Dynamic = [.. marks, .. extract.Dynamic],
+                    Imports = [.. extract.Imports, .. read.Select(from => new ExtractImport(CodeImportForms.Relative, CodeGraphIds.Slashed(Path.GetRelativePath(Path.GetDirectoryName(DartResolver.Whole(tree.Root, path))!, DartResolver.Whole(tree.Root, from))), 1))],
+                };
+        }
+
+        /// <summary>
+        /// What the file at <paramref name="path"/> names that a generator writes and none did here, with what does: a file the analyzer knows by its name to be one, or one
+        /// Flutter's own configuration of translations says is made of them. Null where there is none.
+        /// </summary>
+        private string? Unmade(string path, FileExtract bound)
+        {
+            var away = ImportsOf(path).Where(import => !_linked.Contains(import.Path) && FactsOf(import.Path) is null).ToList();
+
+            if (away.Count == 0)
+            {
+                return null;
+            }
+
+            var folder = packages.Of(path).Folder is { Length: > 0 } named ? $" in '{named}'" : string.Empty;
+
+            if (away.Where(import => Translations.Writes(import.Path)).Select(import => import.Path).FirstOrDefault() is { } translated)
+            {
+                return $"'{translated}', which Flutter writes of the translations l10n.yaml names, is not there: flutter gen-l10n{folder} writes it";
+            }
+
+            // It names the file by the address it made of what is written: a part beside a library of a package by the package's.
+            var said = bound.Dynamic.Where(mark => mark.Why.StartsWith(DartAnalyzer.NotGenerated, StringComparison.Ordinal)).Select(mark => Addressed(mark.Why)).ToHashSet(StringComparer.Ordinal);
+            var written = away.Select(import => import.Path).Distinct(StringComparer.Ordinal).Where(said.Contains).ToList();
+
+            return written.Count == 0 ? null
+                : $"{ReportText.Listed(written.Select(each => $"'{each}'"), "and")}, which a generator writes, {(written.Count == 1 ? "is" : "are")} not there: dart run build_runner build{folder} writes {(written.Count == 1 ? "it" : "them")}, where the package's generator is build_runner's";
+
+            // The path of the file the analyzer's words of one that is not there name, between their last quotes; null of one outside the tree.
+            string? Addressed(string why)
+            {
+                const string Quoted = ": '";
+                var from = why.LastIndexOf(Quoted, StringComparison.Ordinal);
+                var to = why.LastIndexOf('\'');
+
+                return from < 0 || to < from + Quoted.Length ? null
+                    : why[(from + Quoted.Length)..to] is var address && Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.IsFile ? _root.PathOf(uri.LocalPath) : PathOf(path, address);
+            }
         }
 
         /// <summary>Keeps what was read of the tree's files, for the next bind; of a file bound to nothing, or gone, nothing.</summary>
@@ -278,7 +449,7 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
 
         private async Task BindAsync(DartSdk sdk, IReadOnlyList<string> asked, Dictionary<string, FileExtract> bound, CancellationToken cancellationToken)
         {
-            _binders.Add(new DartBinder(_root, _linked, ExtractOf, path => packages.Of(path).Config, packages.IsOwn, sdk.Folder, _fileSystem, PathCase.ComparisonOf(PathCase.Nearest(_fileSystem, tree.Root))));
+            _binders.Add(new DartBinder(_root, _linked, ExtractOf, Made, path => packages.Of(path).Config, packages.IsOwn, sdk.Folder, _fileSystem, PathCase.ComparisonOf(PathCase.Nearest(_fileSystem, tree.Root))));
             var binder = _binders[^1];
 
             // How far into each file its last name stands: one that writes none asks nothing.
@@ -289,6 +460,18 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
             foreach (var (path, experiments) in asked.Select(packages.Of).Distinct().SelectMany(package => package.Experiments))
             {
                 given[Whole(path)] = experiments.Count == 0 ? string.Empty : $"analyzer:\n  enable-experiment:\n{string.Concat(experiments.Select(experiment => $"    - {experiment}\n"))}";
+            }
+
+            // One git ignores, which no package holds, would be the nearest to the files below it, with the plugins it names.
+            foreach (var folder in asked.Select(CodeGraphIds.DirectoryOf).Distinct(StringComparer.Ordinal).SelectMany(Above).Distinct(StringComparer.Ordinal))
+            {
+                Work.Step();
+                var options = Whole(CodeGraphIds.In(folder, DartPackages.Options));
+
+                if (!given.ContainsKey(options) && _fileSystem.IsFileOrUnlooked(options))
+                {
+                    given[options] = string.Empty;
+                }
             }
 
             // What names a package of the tree by another checkout's copy, naming the tree's own.
@@ -314,6 +497,9 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
 
             await using (analyzer.ConfigureAwait(false))
             {
+                // What the analyzer said of each file that may be bound otherwise where a condition of an import holds, until each such condition was asked of.
+                var open = new SortedDictionary<string, (DartAnswer Answer, IReadOnlySet<int> Loose)>(StringComparer.Ordinal);
+
                 foreach (var together in asked.Chunk(DartAnalyzer.Together))
                 {
                     var answers = await analyzer.AskAsync([.. together.Select(path => (Whole(path), lengths[path]))], cancellationToken).ConfigureAwait(false);
@@ -329,17 +515,86 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
                             answer = answer with { Faults = [.. answer.Faults.Select(fault => fault with { Said = names.Aggregate(fault.Said, (said, name) => said.Replace(name.Given, name.Address, StringComparison.Ordinal)) })] };
                         }
 
-                        if (answer.Refused is { } refused)
-                        {
-                            bound[path] = read.UnboundBy($"the analyzer of Dart {sdk.Version} failed on it: {refused}", toolFailed: true);
-                            continue;
-                        }
+                        var loose = answer.Refused is null && DartBinder.Loose(read, answer) is { Count: > 0 } places ? await analyzer.DynamicAsync(Whole(path), places, cancellationToken).ConfigureAwait(false) : new HashSet<int>();
 
-                        var loose = DartBinder.Loose(read, answer) is { Count: > 0 } places ? await analyzer.DynamicAsync(Whole(path), places, cancellationToken).ConfigureAwait(false) : new HashSet<int>();
-                        bound[path] = binder.Bind(path, read, answer, loose, DartReading.IsSuite(path) ? ConfigurationOf(path) : null);
+                        if (answer.Refused is null && Choosing.Any(condition => condition.Moves(path, answer, loose, _root)))
+                        {
+                            open[path] = (answer, loose);
+                        }
+                        else
+                        {
+                            bound[path] = Bound(path, answer, loose);
+                        }
                     }
                 }
+
+                // Each condition as though it alone held: the analyzer takes the first address whose condition does, of those it knows, and an app the one of where it runs.
+                var chosen = new Dictionary<string, string>(StringComparer.Ordinal);
+
+                foreach (var condition in open.Count == 0 ? [] : Choosing)
+                {
+                    var moved = open.Where(file => condition.Moves(file.Key, file.Value.Answer, file.Value.Loose, _root)).Select(file => file.Key).ToList();
+
+                    if (moved.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    // Those the condition before this one gave otherwise are given again as they are.
+                    var texts = chosen.Keys.ToDictionary(path => path, TextGiven, StringComparer.Ordinal);
+                    chosen = condition.Files.ToDictionary(path => path, path => condition.Chosen(path, TextGiven(path)), StringComparer.Ordinal);
+
+                    foreach (var (path, text) in chosen)
+                    {
+                        texts[path] = text;
+                    }
+
+                    await analyzer.GiveAsync(texts.ToDictionary(text => Whole(text.Key), text => text.Value, StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+
+                    foreach (var together in moved.Chunk(DartAnalyzer.Together))
+                    {
+                        foreach (var (file, answer) in await analyzer.AskAsync([.. together.Select(path => (Whole(path), lengths[path]))], cancellationToken).ConfigureAwait(false))
+                        {
+                            Work.Step();
+                            var path = _root.PathOf(file)!;
+                            open[path] = open[path] with { Answer = open[path].Answer.With(answer) };
+                        }
+                    }
+                }
+
+                foreach (var (path, (answer, loose)) in open)
+                {
+                    bound[path] = Bound(path, answer, loose);
+                }
             }
+
+            // The folder and each above it in its package.
+            IEnumerable<string> Above(string folder)
+            {
+                for (var (at, top) = (folder, packages.Of(CodeGraphIds.In(folder, DartPackages.Pubspec)).Folder); at != top && at.Length > 0; at = CodeGraphIds.DirectoryOf(at))
+                {
+                    yield return at;
+                }
+            }
+
+            string TextGiven(string path) => given.GetValueOrDefault(Whole(path)) ?? ReadWhole(path);
+
+            FileExtract Bound(string path, DartAnswer answer, IReadOnlySet<int> loose)
+                => answer.Refused is { } refused ? ExtractOf(path)!.UnboundBy($"the analyzer of Dart {sdk.Version} failed on it: {refused}", toolFailed: true)
+                    : binder.Bind(path, ExtractOf(path)!, answer, answer.Faults.Count == 0 ? 1 : CodeText.Of(TextGiven(path)).Lines.Count, loose, DartReading.IsSuite(path) ? ConfigurationOf(path) : null);
+        }
+
+        private IReadOnlyList<DartCondition>? _choosing;
+
+        /// <summary>Each condition an import or an export of the tree's files asks, with the files that ask it: none, and no file read again for it, where none does.</summary>
+        private IReadOnlyList<DartCondition> Choosing
+            => _choosing ??= DartCondition.Of([.. Work.Each(_linked).Concat(Made.Paths)], FactsOf, ImportsOf, path => ChoicesOf(path));
+
+        private List<DartChoice> ChoicesOf(string path)
+        {
+            var reading = new DartReading(DartExtractor.Name, path, CodeText.Of(texts.GetValueOrDefault(path) ?? ReadWhole(path)));
+            reading.Read();
+            return reading.Choices;
         }
 
         /// <summary>
@@ -399,9 +654,9 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
         /// (<see cref="DartWrappers"/>), what reads a member changed in place whose type declares the writing half alone, and what its types answer by members
         /// they take from others (<see cref="DartAnswers"/>).
         /// </summary>
-        private void Answered(IReadOnlyList<string> asked, Dictionary<string, FileExtract> bound)
+        private void Answered(Dictionary<string, FileExtract> bound)
         {
-            var types = new Lazy<Dictionary<string, DartTypeFacts>>(() => Work.Each(_linked).SelectMany(path => FactsOf(path)!.Types).GroupBy(type => type.Id, StringComparer.Ordinal).ToDictionary(type => type.Key, type => type.First(), StringComparer.Ordinal));
+            var types = new Lazy<Dictionary<string, DartTypeFacts>>(() => Work.Each(_linked).Concat(Made.Paths).SelectMany(path => FactsOf(path)!.Types).GroupBy(type => type.Id, StringComparer.Ordinal).ToDictionary(type => type.Key, type => type.First(), StringComparer.Ordinal));
             var answers = new DartAnswers(id => types.Value.GetValueOrDefault(id));
 
             foreach (var (path, settled) in DartWrappers.Settled([.. _binders.SelectMany(binder => binder.Wrapped)], ExtractOf))
@@ -419,9 +674,9 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
                 };
             }
 
-            foreach (var path in asked)
+            foreach (var path in bound.Keys.ToList())
             {
-                var edges = _facts[path].Types.SelectMany(type => answers.Of(type).Select(pair => new ExtractEdge(pair.Called, pair.Runs, CodeEdgeKinds.Dispatches, type.Line))).ToList();
+                var edges = _facts[path].Types.SelectMany(type => answers.Of(type).Select(pair => DartMade.Answers(pair.Called, pair.Runs, type.Line))).ToList();
 
                 if (edges.Count > 0)
                 {
@@ -430,8 +685,8 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
             }
         }
 
-        /// <summary>The extract of the file at <paramref name="path"/>: of one bound now, as it is bound; else as the graph holds it.</summary>
-        private FileExtract? ExtractOf(string path) => _extracts.TryGetValue(path, out var held) ? held : _extracts[path] = heldOf(path);
+        /// <summary>The extract of the file at <paramref name="path"/>: of one bound now, as it is bound; else as the graph holds it, and of one it does not link, as it is read.</summary>
+        private FileExtract? ExtractOf(string path) => _extracts.TryGetValue(path, out var held) ? held : _extracts[path] = _linked.Contains(path) ? heldOf(path) : ReadAgain(path);
 
         /// <summary>The file at <paramref name="path"/> read as it stands, or as the version bound has it.</summary>
         private FileExtract ReadAgain(string path)
@@ -453,7 +708,7 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
 
         /// <summary>What a file shows and what it imports, by paths of the tree: a linked one's as it is kept, another's read where it stands.</summary>
         private (string Shows, IReadOnlyList<string> Imports)? ShownBy(string path)
-            => FactsOf(path) is { } facts ? (facts.Shows, [.. facts.Imports.Select(address => PathOf(path, address)).OfType<string>().Distinct(StringComparer.Ordinal)]) : null;
+            => FactsOf(path) is { } facts ? (facts.Shows, [.. ImportsOf(path).Select(import => import.Path).Distinct(StringComparer.Ordinal)]) : null;
 
         private DartFileFacts? FactsOf(string path)
         {
@@ -487,38 +742,54 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
             var file = standing is not null && index.Unlisted.TryGetValue(path, out var kept) && kept.Standing == standing ? kept
                 : new DartUnlistedFile(standing, _fileSystem.IsFileOrUnlooked(Whole(path)) ? Told(ReadWhole(path)) : null);
 
+            // Written again as it was, it is what it was bound to.
+            if (file.Facts is { } facts && index.Unlisted.GetValueOrDefault(path)?.Facts is { } were && were.Blob == facts.Blob)
+            {
+                file = file with { Facts = were };
+            }
+
             _unlisted[path] = file;
             return file.Facts;
 
-            DartFileFacts Told(string text) => Read(path, FileContentHash.HalfOf(FileContentHash.OfText(text)), new DartReading(DartExtractor.Name, path, CodeText.Of(text)).Read());
+            // Kept as it was read: bound with the file that owns it, it is read no more.
+            DartFileFacts Told(string text)
+                => Read(path, FileContentHash.HalfOf(FileContentHash.OfText(text)), _extracts[path] = new DartReading(DartExtractor.Name, path, CodeText.Of(text)).Read());
         }
 
-        private static DartFileFacts Read(string path, string blob, FileExtract extract)
+        private DartFileFacts Read(string path, string blob, FileExtract extract)
         {
+            var imports = extract.Imports.Where(import => import.Form is CodeImportForms.Relative or CodeImportForms.Address && !import.Target.EndsWith(DartTranslations.Extension, StringComparison.Ordinal)).ToList();
             var bases = extract.References.Where(reference => reference.Kind is CodeEdgeKinds.Inherits or CodeEdgeKinds.Implements or CodeEdgeKinds.MixesIn && reference.Targets is { Count: > 0 }).ToLookup(reference => reference.From);
             var members = extract.Nodes.Where(node => node is { Kind: CodeNodeKinds.Member, Parent: not null } && node.SubKind is "method" or "getter" or "setter" or "operator" or "field").ToLookup(node => node.Parent!);
 
             return new DartFileFacts(
                 blob,
                 extract.Surface?.Rows.FirstOrDefault()?.Digest ?? blob,
-                [.. extract.Imports.Where(import => import.Form is CodeImportForms.Relative or CodeImportForms.Address).Select(import => import.Target)],
-                [.. extract.Nodes.Where(node => node is { Kind: CodeNodeKinds.Type, SubKind: "class" or "mixin" or "enum" }).Select(type => new DartTypeFacts(
-                    type.Id.Whole(),
+                [.. imports.Select(import => import.Target)],
+                [.. imports.Where(import => import.Export).Select(import => import.Target)],
+                imports.Any(import => import.Shares) || (extract.Nodes.FirstOrDefault()?.Scope is { } scope && scope != path),
+                imports.Zip(imports.Skip(1)).Any(pair => pair.First.Line == pair.Second.Line && pair.First.Export == pair.Second.Export && pair.First.Prefix == pair.Second.Prefix),
+                extract.Nodes.Any(DartCondition.Infers),
+                !extract.Bound && !_linked.Contains(path) ? [] : [.. extract.Nodes.Where(node => node is { Kind: CodeNodeKinds.Type, SubKind: "class" or "mixin" or "enum" }).Select(type => new DartTypeFacts(
+                    IdOf(type.Id),
                     type.SubKind!,
                     type.Start,
                     [.. bases[type.Id].SelectMany(reference => reference.Targets!.Select(target => new DartSuper(reference.Kind, target)))],
                     [.. members[type.Id].Where(member => !member.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal)).SelectMany(MembersOf)]))],
                 null);
 
+            // Of a file whose own ids are the graph's, those: which files the graph links is told before any is read.
+            string IdOf(QualifiedName node) => _linked.Contains(path) ? node.Whole() : Made.IdOf(path, node);
+
             // A field answers a getter of its name, and a setter where it may be written.
-            static IEnumerable<DartMemberFacts> MembersOf(ExtractNode member)
+            IEnumerable<DartMemberFacts> MembersOf(ExtractNode member)
             {
                 var runs = !member.Prototype && !member.Modifiers.Contains("abstract", StringComparer.Ordinal);
-                yield return new DartMemberFacts(member.Name, member.Id.Whole(), runs, member.SeenIn?.Whole());
+                yield return new DartMemberFacts(member.Name, IdOf(member.Id), runs, member.SeenIn?.Whole());
 
                 if (member.SubKind == "field" && !member.Modifiers.Contains("final", StringComparer.Ordinal))
                 {
-                    yield return new DartMemberFacts(member.Name + "=", member.Id.Whole(), runs, member.SeenIn?.Whole());
+                    yield return new DartMemberFacts(member.Name + "=", IdOf(member.Id), runs, member.SeenIn?.Whole());
                 }
             }
         }

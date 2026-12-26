@@ -434,8 +434,8 @@ public sealed partial class CodebaseGraphToolTests
 
             // The line itself, as the answer writes it: a limit some file shows by its name and how many show it, how many others there are, and
             // where each is said in full - never its words, the same in every answer.
-            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python computed-attributes (1 file(s)), none of its 27 other kinds"], Tail(computed));
-            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python untyped-values (1 file(s)), none of its 27 other kinds"], Tail(duck));
+            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python computed-attributes (1 file(s)), none of its 28 other kinds"], Tail(computed));
+            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python untyped-values (1 file(s)), none of its 28 other kinds"], Tail(duck));
 
             // A language the tree holds files of - C#'s - and the answer shows no place in: nothing of it is said.
             Assert.All(new[] { computed, duck }, answer => Assert.DoesNotContain(Tail(answer), line => line.Contains("csharp ", StringComparison.Ordinal)));
@@ -469,7 +469,7 @@ public sealed partial class CodebaseGraphToolTests
 
             Assert.Equal(
                 [
-                    "cannot be followed in these files ('help codebase-graph-languages' says each kind): python unseen-roots (1 file(s)), unclosed (1 file(s)), none of its 26 other kinds",
+                    "cannot be followed in these files ('help codebase-graph-languages' says each kind): python unseen-roots (1 file(s)), unclosed (1 file(s)), none of its 27 other kinds",
                 ],
                 shown);
             Assert.DoesNotContain(shown, line => line.Contains("html ", StringComparison.Ordinal));

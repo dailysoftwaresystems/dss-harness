@@ -29,13 +29,13 @@ internal abstract class ClangOlderSide : OlderSide
     public override string Test => "Shop.Prices";
 
     /// <inheritdoc/>
-    public override string? Missing => ClangReadersTests.FoundAsync().GetAwaiter().GetResult() is null ? ClangReadersTests.Missing : null;
+    public override Task NeedAsync() => ClangReadersTests.ClangAsync();
 
     /// <inheritdoc/>
     public override async Task<CodebaseGraphTree> TreeAsync((string Path, string Text)[] files)
     {
         var tree = await CodebaseGraphTree.CreateAsync();
-        tree.Over([.. Core.Codebase.CodeGraphExtractors.OfThisBuild.All]).Resolving(ClangTrees.Resolver(await ClangReadersTests.FoundAsync()));
+        tree.Over([.. Core.Codebase.CodeGraphExtractors.OfThisBuild.All]).Resolving(ClangTrees.Resolver(await ClangReadersTests.ClangAsync()));
 
         foreach (var (path, text) in files.Append((".gitignore", "build/\n")))
         {

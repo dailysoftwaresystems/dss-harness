@@ -235,11 +235,11 @@ public sealed class BuildToolsTests
     }
 
     /// <summary>
-    /// One runner the suite is dealt to, and no other, is given a real libclang, by the variable the suite reads: a release
-    /// of LLVM's own held to its checksum before anything of it is unpacked, as each program the workflow downloads is.
+    /// One Windows runner the suite is dealt to and one Linux one, and no other, are given a real libclang, by the variable the suite reads: a release
+    /// of LLVM's own held to its checksum before anything of it is unpacked, as each program the workflow downloads is, and Ubuntu's own package.
     /// </summary>
     [Fact]
-    public void OneRunner_IsGivenALibclang_AndEveryDownloadIsHeldToItsChecksum()
+    public void AWindowsAndALinuxRunner_AreGivenALibclang_AndEveryDownloadIsHeldToItsChecksum()
     {
         var step = WorkflowFiles.StepNamed("test.yml", "libclang").ToList();
         var test = WorkflowFiles.Job("test.yml", "test").ToList();
@@ -249,6 +249,13 @@ public sealed class BuildToolsTests
         Assert.Contains("echo \"DSSHARNESS_TESTS_LIBCLANG=$(cygpath -w \"$PWD/bin/libclang.dll\")\" >> \"$GITHUB_ENV\"", step);
         Assert.InRange(step.FindIndex(line => line.EndsWith("| sha256sum --check", StringComparison.Ordinal)), 0, step.FindIndex(line => line.StartsWith("zstd -dc ", StringComparison.Ordinal)));
         Assert.InRange(test.IndexOf("- name: libclang"), 0, test.IndexOf("- name: Test"));
+
+        var ubuntus = WorkflowFiles.StepNamed("test.yml", "Ubuntu's libclang").ToList();
+
+        Assert.Contains("if: matrix.os == 'ubuntu-latest'", ubuntus);
+        Assert.Contains("echo \"DSSHARNESS_TESTS_LIBCLANG=/usr/lib/llvm-$LLVM/lib/libclang-$LLVM.so.1\" >> \"$GITHUB_ENV\"", ubuntus);
+        Assert.InRange(test.IndexOf("- name: Ubuntu's libclang"), test.IndexOf("- name: Test runners"), test.IndexOf("- name: Test"));
+        Assert.Equal(2, test.Count(line => line.Contains("DSSHARNESS_TESTS_LIBCLANG=", StringComparison.Ordinal)));
 
         // A download of several lines is one that names its file, then its address, then the check of its checksum.
         var downloads = Enumerable.Range(0, test.Count).Where(line => test[line].StartsWith("curl ", StringComparison.Ordinal)).ToList();

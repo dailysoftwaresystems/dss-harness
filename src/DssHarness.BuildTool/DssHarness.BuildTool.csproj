@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The program the codebase graph asks MSBuild's questions of C#'s projects through, one process for all of an SDK's
+       instead of one a question (Core's Codebase/Languages/CSharpBuildTool). Started by the runtime itself (dotnet exec),
+       with the folder of the SDK whose MSBuild it loads. Built against the MSBuild of the SDK that builds this repository,
+       as a contract alone: nothing of it is carried, and no package is. An SDK whose MSBuild lacks what it calls refuses
+       the question, and its project is asked as before. -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <RollForward>latestMajor</RollForward>
+
+    <!-- An evaluation formats and compares by the machine's culture, as it does under dotnet msbuild. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <RootNamespace>DssHarness.BuildTool</RootNamespace>
+    <AssemblyName>dssharness-buildtool</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../DssHarness.Core/DssHarness.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="$(MSBuildToolsPath)/Microsoft.Build.dll" Private="false" />
+    <Reference Include="$(MSBuildToolsPath)/Microsoft.Build.Framework.dll" Private="false" />
+  </ItemGroup>
+
+</Project>

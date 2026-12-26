@@ -125,5 +125,26 @@ public sealed class PythonFixturesTests
             return () => Assert.Equal(["shared"], new PythonFixtures(uses, Asks).Of($"t{size - 1}", "shared"));
         });
 
+    /// <summary>
+    /// The fixture each of many of one file stands before is told in steps linear in them and in what the file and the conftest.py above it load: what a file declares, and what it loads, is gone over once and not once a name.
+    /// </summary>
+    [Fact]
+    public void ManyFixturesOfTheirOwnNames_AreToldWhatTheyStandBefore_InLinearSteps()
+        => LinearWork.HoldsAtAnyWidth(size =>
+        {
+            var facts = Enumerable.Range(0, size).ToDictionary(at => $"m{at}.py", at => Of($"m{at}", $"card{at}"));
+            facts["tests/test_x.py"] = Of("test_x", [.. Enumerable.Range(0, size).Select(at => $"card{at}")]);
+            IEnumerable<string> Next(string path) => path == "conftest.py" ? ["m0.py"] : path.StartsWith('m') && facts.ContainsKey($"m{Number(path) + 1}.py") ? [$"m{Number(path) + 1}.py"] : [];
+            return () =>
+            {
+                var levels = new PythonFixtureLevels(facts.Keys, facts.GetValueOrDefault, path => path == "conftest.py", Next, []);
+                Assert.All(Enumerable.Range(0, size), at => Assert.Equal([$"python:m{at}.card{at}"], levels.Before($"python:test_x.card{at}", $"card{at}")));
+            };
+
+            static int Number(string path) => int.Parse(path[1..^3], System.Globalization.CultureInfo.InvariantCulture);
+            static PythonFileFacts Of(string module, params string[] fixtures)
+                => new() { Asks = [new() { Id = $"python:{module}" }, .. fixtures.Select(name => new PythonAsker { Id = $"python:{module}.{name}", Holder = $"python:{module}", Fixture = true, Names = [name] })] };
+        });
+
     private static PythonTestUse Use(string test, params (string Name, string Id)[] fixtures) => new() { Test = test, Fixtures = fixtures.ToDictionary(fixture => fixture.Name, fixture => fixture.Id, StringComparer.Ordinal) };
 }

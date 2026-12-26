@@ -59,6 +59,12 @@ internal sealed class TypeScriptSources(TypeScriptServer server, TypeScriptFiles
         => Sources.OrderByDescending(end => end.Length).FirstOrDefault(end => path.EndsWith(end, StringComparison.OrdinalIgnoreCase)) is { } ending && Rank(ending) is var rank
             && Sources.Where(end => Rank(end) < rank).Any(end => files(path[..^ending.Length] + end));
 
+    /// <summary>The files of JavaScript the declarations at <paramref name="path"/> may be written for, by where they stand: none of any other file.</summary>
+    /// <param name="path">A path.</param>
+    public static IEnumerable<string> DescribedBy(string path)
+        => new[] { (Declares: ".d.ts", Runs: new[] { ".js", ".jsx" }), (Declares: ".d.mts", Runs: [".mjs"]), (Declares: ".d.cts", Runs: [".cjs"]) }
+            .Where(kind => path.EndsWith(kind.Declares, StringComparison.OrdinalIgnoreCase)).SelectMany(kind => kind.Runs.Select(ending => path[..^kind.Declares.Length] + ending));
+
     private static int Rank(string ending) => ending switch { ".ts" or ".mts" or ".cts" => 0, ".tsx" => 1, ".d.ts" or ".d.mts" or ".d.cts" => 2, ".jsx" => 4, _ => 3 };
 
     /// <summary>Whether a file of <paramref name="text"/> may declare what no import of it says: it is no module, or one that declares in another's name or to the program.</summary>

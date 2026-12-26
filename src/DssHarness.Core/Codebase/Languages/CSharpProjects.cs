@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Xml;
 using DssHarness.Core.Agents;
@@ -186,6 +187,20 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     private readonly Dictionary<string, string?> _environment = ResolverChildren.Environment(own, Settings);
 
     /// <summary>
+    /// The program its projects are asked of MSBuild through while a tree is bound, the bind's own and no other's (<see cref="CodeGraphBind"/>); null where each question is a start of the build
+    /// tool's own, as under no bind.
+    /// </summary>
+    internal CSharpBuildTool? BuildTool => _through is { } through ? CodeGraphBind.Current?.Kept(this, () => new CSharpBuildTool(runner, _environment, through.Program, through.SdkOf)) : null;
+
+    /// <summary>The program's assembly, and the SDK a build run in a folder runs; null where its projects are asked by starts alone.</summary>
+    private (string Program, Func<string, CancellationToken, Task<string?>> SdkOf)? _through;
+
+    /// <summary>Has its projects asked through the program, of the SDK <paramref name="sdkOf"/> says a build run in a folder runs.</summary>
+    /// <param name="program">The program's assembly.</param>
+    /// <param name="sdkOf">The SDK's folder; null where it cannot be told.</param>
+    internal void AskThrough(string program, Func<string, CancellationToken, Task<string?>> sdkOf) => _through = (program, sdkOf);
+
+    /// <summary>
     /// Where each project's restore keeps its packages, as the dependency graph its build gave as its readiness was asked
     /// (<see cref="ReadyAsync"/>) names it (<see cref="CSharpPreparation.PackagesOf"/>), by the project's full path; or why it
     /// cannot be told.
@@ -206,7 +221,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     internal string? AssetsOf(string project) => _assets.TryGetValue(project, out var assets) ? assets : null;
 
     /// <summary>What the build tool said of a project's properties as its readiness was asked (<see cref="ReadyAsync"/>), taken by the ask that follows where no restore ran between.</summary>
-    private readonly ConcurrentDictionary<string, (JsonText? Json, string? Why)> _evaluated = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (JsonPart? Json, string? Why)> _evaluated = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Where the restore of the project at <paramref name="project"/> keeps its packages, as the dependency graph its build
@@ -217,12 +232,91 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     internal (string? Folder, string? Why) PackagesOf(string project)
         => _packages.TryGetValue(project, out var told) ? told : (null, "its readiness was not asked of its build tool, whose dependency graph of its restore names it");
 
+    /// <summary>The dependency graph of its restore each project was told of with others (<see cref="ReadyingAsync"/>), by its full path, taken as its readiness is asked.</summary>
+    private readonly ConcurrentDictionary<string, JsonObject> _graphs = new(StringComparer.Ordinal);
+
     /// <summary>
-    /// Whether <paramref name="said"/>, a project's own properties, are a C# project's: its language is C#, or it builds for several frameworks and says none -
-    /// the targets that name the language are imported by each framework's evaluation alone, which its compiler command line then is asked of.
+    /// Has the program they are asked through (<see cref="BuildTool"/>) give the dependency graph of the restores of <paramref name="projects"/> by one build
+    /// for all that one SDK's builds run and that are evaluated alike, which reads each project they refer to once, where a build for each reads all that
+    /// one refers to. Nothing where they are asked by starts of the build tool's own; what is not told so is asked of each as its readiness is.
+    /// </summary>
+    /// <param name="projects">Each project file's full path.</param>
+    /// <param name="cancellationToken">Stops the build tool.</param>
+    internal async Task ReadyingAsync(IReadOnlyList<string> projects, CancellationToken cancellationToken)
+    {
+        if (BuildTool is not { } tool)
+        {
+            return;
+        }
+
+        var alike = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var project in projects)
+        {
+            Work.Step();
+            _graphs.TryRemove(project, out _);
+            var restoring = Responded(project).Restoring;
+
+            // A source or a configuration a response file names is read from the folder the build tool is started in, each project's own.
+            if (await tool.SdkAsync(Path.GetDirectoryName(project)!, cancellationToken).ConfigureAwait(false) is { } sdk
+                && MSBuildResponseFiles.GlobalProperties(restoring) is { } given && !given.Keys.Any(name => name.StartsWith("Restore", StringComparison.OrdinalIgnoreCase)))
+            {
+                var by = string.Join('\0', [sdk, .. restoring]);
+                (alike.TryGetValue(by, out var held) ? held : alike[by] = []).Add(project);
+            }
+        }
+
+        foreach (var together in alike.Values.Where(together => together.Count > 1))
+        {
+            var naming = Path.Combine(GraphToolchain.AskedIn(fileSystem), $"dssharness-restore-{Guid.NewGuid():N}.proj");
+            using var output = new ToolOutput(fileSystem, $"dssharness-restore-{Guid.NewGuid():N}{CSharpPreparation.GraphEnding}");
+
+            try
+            {
+                fileSystem.WriteAllTextAtomic(naming, CSharpPreparation.Naming(together), cancellationToken);
+                var asked = await tool.AskAsync(naming, Responded(together[0]).Restoring, ["-t:GenerateRestoreGraphFile", MSBuildResponseFiles.Set("RestoreGraphOutputPath", output.Path)], [], Path.GetDirectoryName(together[0])!, cancellationToken).ConfigureAwait(false);
+
+                // One that does not evaluate keeps every other from being told: each is asked by itself, and says why.
+                tool.Started(naming, answered: false, naming);
+
+                if (asked is null || CSharpPreparation.Read(fileSystem, output.Taken()) is not JsonObject { } graph || graph["projects"] is not JsonObject entries)
+                {
+                    continue;
+                }
+
+                var named = new Dictionary<string, string>(PathCase.Nearest(fileSystem, together[0]));
+
+                foreach (var (entry, _) in entries)
+                {
+                    Work.Step();
+                    named[entry] = entry;
+                }
+
+                foreach (var project in together)
+                {
+                    if (CSharpPreparation.Of(graph, project, named) is { } own)
+                    {
+                        _graphs[project] = own;
+                    }
+                }
+            }
+            finally
+            {
+                if (fileSystem.StandsAtNameOrUnlooked(naming))
+                {
+                    fileSystem.DeleteFile(naming);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="said"/>, a project's own properties, are a C# project's: its language is C#, or it builds for several frameworks, whatever language it then says -
+    /// the targets that name the language are imported by each framework's evaluation alone, which its compiler command line then is asked of, and what stands there is a variable's of the machine
+    /// (<c>LANGUAGE</c>, the translations a Linux shell asks for), which MSBuild takes for the property.
     /// </summary>
     private static bool IsCSharp(JsonPart said)
-        => Property(said, "Language") is { Length: > 0 } language ? language == "C#" : Property(said, "TargetFrameworks") is { Length: > 0 };
+        => Property(said, "Language") == "C#" || (Property(said, "TargetFrameworks") is { Length: > 0 } && Property(said, "TargetFramework") is not { Length: > 0 });
 
     /// <summary>
     /// The assets file the restore of the project whose own properties <paramref name="said"/> are writes, as it names it (<c>ProjectAssetsFile</c>); of one that builds for several
@@ -260,8 +354,13 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         var responded = Responded(project);
         var restoring = responded.Restoring;
 
-        var evaluated = await MsbuildAsync(project, restoring, ["-t:GenerateRestoreGraphFile", MSBuildResponseFiles.Set("RestoreGraphOutputPath", output.Path), .. Evaluated.Select(name => $"-getProperty:{name}")], cancellationToken).ConfigureAwait(false);
-        var graph = output.Taken();
+        JsonNode? graph = _graphs.TryRemove(project, out var told) ? told : null;
+
+        // Told of it with others already (ReadyingAsync): its properties alone are left.
+        var evaluated = graph is not null
+            ? await MsbuildAsync(project, restoring, [.. Evaluated.Select(name => $"-getProperty:{name}")], cancellationToken).ConfigureAwait(false)
+            : await MsbuildAsync(project, restoring, ["-t:GenerateRestoreGraphFile", MSBuildResponseFiles.Set("RestoreGraphOutputPath", output.Path), .. Evaluated.Select(name => $"-getProperty:{name}")], cancellationToken).ConfigureAwait(false);
+        graph ??= CSharpPreparation.Read(fileSystem, output.Taken());
         _packages[project] = evaluated.Why is null
             ? CSharpPreparation.PackagesOf(fileSystem, project, graph)
             : (null, $"its build tool did not write the dependency graph its restore restores from: {evaluated.Why}");
@@ -273,7 +372,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
         _evaluated.TryRemove(project, out _);
 
-        var said = evaluated.Json is { } json && json.RootElement.TryGetProperty("Properties", out var named) ? named : default;
+        var said = evaluated.Json is { } json && json.TryGetProperty("Properties", out var named) ? named : default;
 
         if (evaluated.Why is null && AssetsIn(said) is { } stated)
         {
@@ -367,7 +466,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         // Undone where what the build tool answers is read, and nowhere after (MsbuildAsync).
         var asGiven = CodeGraphTreeRoot.Spelling(fileSystem, new[] { root, intermediate.Path }.OfType<string>());
 
-        (JsonText? Json, string? Why) handed = _evaluated.TryRemove(project, out var read) ? read : (null, null);
+        (JsonPart? Json, string? Why) handed = _evaluated.TryRemove(project, out var read) ? read : (null, null);
 
         // What the build tool's response files give the project's evaluation, carried by each run of it after it is told to
         // read none of them itself (MSBuildResponseFiles.Evaluation).
@@ -382,8 +481,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             return CSharpProjectRead.Unread(project, $"the build tool reads no properties of it: {unread}");
         }
 
-        var properties = evaluated.Json!;
-        var said = properties.RootElement.TryGetProperty("Properties", out var named) ? named : default;
+        var properties = evaluated.Json!.Value;
+        var said = properties.TryGetProperty("Properties", out var named) ? named : default;
 
         if (!IsCSharp(said))
         {
@@ -438,13 +537,13 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
             if (compiled.Json is { } first && types.Computed.Count > 0)
             {
-                var told = Told(first.RootElement, types);
+                var told = Told(first, types);
 
                 if (told.Unasked.Count > 0)
                 {
                     types = types with { Types = [.. new SortedSet<string>(types.Types.Concat(told.Unasked), StringComparer.OrdinalIgnoreCase)] };
                     compiled = await DesignAsync(framework, placed, types, values).ConfigureAwait(false);
-                    told = compiled.Json is { } again ? Told(again.RootElement, types) : told;
+                    told = compiled.Json is { } again ? Told(again, types) : told;
                 }
 
                 untold = [.. told.Untold, .. told.Unasked.Select(name => $"'{name}': its build names it only once asked again")];
@@ -460,8 +559,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
                 continue;
             }
 
-            var items = compiled.Json!;
-            var listed = items.RootElement.TryGetProperty("Items", out var all) ? all : default;
+            var items = compiled.Json!.Value;
+            var listed = items.TryGetProperty("Items", out var all) ? all : default;
             var arguments = Items(listed, "CscCommandLineArgs").Select(item => Metadata(item, "Identity")).OfType<string>().ToList();
 
             if (arguments.Count == 0)
@@ -546,33 +645,15 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         // targets make given of the graph's (placed: Placed) - kept off the projects it references, each evaluated as its own
         // build is - its own items on its command line, and every item of each type listed declares and the value of each
         // property of asking by a response file.
-        async Task<(JsonText? Json, string? Why)> DesignAsync(string at, IReadOnlyList<string> placed, CSharpItemTypes listed, IReadOnlyList<string> asking)
+        async Task<(JsonPart? Json, string? Why)> DesignAsync(string at, IReadOnlyList<string> placed, CSharpItemTypes listed, IReadOnlyList<string> asking)
         {
-            var response = Path.Combine(GraphToolchain.AskedIn(fileSystem), $"dssharness-items-{Guid.NewGuid():N}.rsp");
-
-            try
-            {
-                var lines = listed.Types.Where(type => !AskedItems.Contains(type, StringComparer.OrdinalIgnoreCase)).Select(type => $"-getItem:{type}\n")
-                    .Concat(asking.Select(name => $"-getProperty:{name}\n"));
-                fileSystem.WriteAtomic(response, stream => stream.Write(Encoding.UTF8.GetBytes(string.Concat(lines))), cancellationToken);
-                return await MsbuildAsync(
-                    project,
-                    responded.Carried,
-                    [
-                        "-t:Compile", MSBuildResponseFiles.Set("TargetFramework", at), .. DesignProperties, .. placed,
-                        .. AskedItems.Select(type => $"-getItem:{type}"),
-                        $"@{response}",
-                    ],
-                    cancellationToken,
-                    asGiven: asGiven).ConfigureAwait(false);
-            }
-            finally
-            {
-                if (fileSystem.StandsAtNameOrUnlooked(response))
-                {
-                    fileSystem.DeleteFile(response);
-                }
-            }
+            return await MsbuildAsync(
+                project,
+                responded.Carried,
+                ["-t:Compile", MSBuildResponseFiles.Set("TargetFramework", at), .. DesignProperties, .. placed, .. AskedItems.Select(type => $"-getItem:{type}")],
+                cancellationToken,
+                listed: [.. listed.Types.Where(type => !AskedItems.Contains(type, StringComparer.OrdinalIgnoreCase)).Select(type => $"-getItem:{type}"), .. asking.Select(name => $"-getProperty:{name}")],
+                asGiven: asGiven).ConfigureAwait(false);
         }
 
         // What answer tells of the names listed makes through values of its build's: each it makes that no type asked of it
@@ -966,18 +1047,25 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
         try
         {
-            var (result, failed) = await ResolverChildren.RunAsync(
+            string[] asks = [$"-pp:{output.Path}", MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties];
+            var answered = BuildTool is { } tool && await tool.AskAsync(project, carried, asks, [], Path.GetDirectoryName(project)!, cancellationToken).ConfigureAwait(false) is not null;
+            var (result, failed) = answered ? (null, null) : await ResolverChildren.RunAsync(
                 runner,
                 new ProcessRequest
                 {
                     FileName = Dotnet,
-                    Arguments = ["exec", Path.Combine(Property(told, ToolsFolder) ?? string.Empty, "MSBuild.dll"), .. Evaluating(project, carried).Skip(1), $"-pp:{output.Path}", MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties],
+                    Arguments = ["exec", Path.Combine(Property(told, ToolsFolder) ?? string.Empty, "MSBuild.dll"), .. Evaluating(project, carried).Skip(1), .. asks],
                     WorkingDirectory = Path.GetDirectoryName(project),
                     Environment = environment,
                 },
                 cancellationToken).ConfigureAwait(false);
 
-            if (failed is not null || result is null)
+            if (!answered)
+            {
+                BuildTool?.Started(project, failed is null && result is not null, project);
+            }
+
+            if (!answered && (failed is not null || result is null))
             {
                 return (null, null, failed);
             }
@@ -1028,7 +1116,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             return (null, $"it says not where its build writes: {why}");
         }
 
-        var said = json!.RootElement.TryGetProperty("Properties", out var named) ? named : default;
+        var said = json!.Value.TryGetProperty("Properties", out var named) ? named : default;
         var written = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var name in WrittenProperties)
@@ -1064,7 +1152,6 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         }
 
         var copy = Path.Combine(GraphToolchain.AskedIn(fileSystem), $"dssharness-property-pass-{Guid.NewGuid():N}.proj");
-        var response = Path.Combine(GraphToolchain.AskedIn(fileSystem), $"dssharness-property-pass-{Guid.NewGuid():N}.rsp");
 
         try
         {
@@ -1077,17 +1164,16 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
             IReadOnlyList<string> asked = [.. made.Asked, .. finals];
             fileSystem.WriteAtomic(copy, stream => stream.Write(Encoding.UTF8.GetBytes(made.Text)), cancellationToken);
-            fileSystem.WriteAtomic(response, stream => stream.Write(Encoding.UTF8.GetBytes(string.Concat(asked.Append("MSBuildProjectFullPath").Select(name => $"-getProperty:{name}\n")))), cancellationToken);
 
-            var (json, why) = await MsbuildAsync(copy, carried, [MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties, $"@{response}"], cancellationToken, Path.GetDirectoryName(project), asGiven: asGiven).ConfigureAwait(false);
+            var (json, why) = await MsbuildAsync(copy, carried, [MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties], cancellationToken, Path.GetDirectoryName(project), of: project, listed: [.. asked.Append("MSBuildProjectFullPath").Select(name => $"-getProperty:{name}")], asGiven: asGiven).ConfigureAwait(false);
 
             if (why is not null)
             {
                 return listed with { Uncaptured = $"{UncapturedSaid}{why}" };
             }
 
-            var answer = json!;
-            var said = answer.RootElement.TryGetProperty("Properties", out var named) ? named : default;
+            var answer = json!.Value;
+            var said = answer.TryGetProperty("Properties", out var named) ? named : default;
 
             foreach (var name in asked)
             {
@@ -1131,7 +1217,6 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         finally
         {
             fileSystem.DeleteFile(copy);
-            fileSystem.DeleteFile(response);
         }
     }
 
@@ -1632,8 +1717,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
                         break;
                     }
 
-                    var answer = json!;
-                    var named = answer.RootElement.TryGetProperty("Properties", out var values) ? values : default;
+                    var answer = json!.Value;
+                    var named = answer.TryGetProperty("Properties", out var values) ? values : default;
 
                     foreach (var each in left)
                     {
@@ -1775,42 +1860,81 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// give it first (<paramref name="carried"/>, <see cref="Evaluating"/>), started from <paramref name="from"/> - the
     /// project's own folder where none is given - with <paramref name="environment"/>, the one every child of C#'s toolchain
     /// runs with where none is given: its JSON, or what it said where it failed. A target, or a property's function, that makes a path whole does so from where the system says the folder is, which is
-    /// another path than the tree is given by where that leads through a link: each text of the answer is written by the one the tree and the graph's place are given by (<paramref name="asGiven"/>,
-    /// <see cref="CodeGraphTreeRoot.Spelling"/>) here, so whoever reads one of them - an argument, a reference, where a build writes - knows the file by it; as it was answered where none is given.
+    /// another path than the tree is given by where that leads through a link: each text of the answer, the one program's as a start's, is written by the one the tree and the graph's place are given by
+    /// (<paramref name="asGiven"/>, <see cref="CodeGraphTreeRoot.Spelling"/>) here, so whoever reads one of them - an argument, a reference, where a build writes - knows the file by it; as it was answered
+    /// where none is given. What the one program leaves of it is said of <paramref name="of"/>, the project of the tree <paramref name="project"/> is a copy of, where it is one.
     /// </summary>
-    private async Task<(JsonText? Json, string? Why)> MsbuildAsync(string project, IReadOnlyList<string> carried, IReadOnlyList<string> arguments, CancellationToken cancellationToken, string? from = null, IReadOnlyDictionary<string, string?>? environment = null, Func<string, string>? asGiven = null)
+    private async Task<(JsonPart? Json, string? Why)> MsbuildAsync(string project, IReadOnlyList<string> carried, IReadOnlyList<string> arguments, CancellationToken cancellationToken, string? from = null, IReadOnlyDictionary<string, string?>? environment = null, IReadOnlyList<string>? listed = null, string? of = null, Func<string, string>? asGiven = null)
     {
-        var (result, failed) = await ResolverChildren.RunAsync(
-            runner,
-            new ProcessRequest
+        var folder = from ?? Path.GetDirectoryName(project)!;
+
+        // A question put in variables of its own is a start's: the programs stand in one set of them.
+        if (environment is null && BuildTool is { } tool && await tool.AskAsync(project, carried, arguments, listed ?? [], folder, cancellationToken).ConfigureAwait(false) is { } answered)
+        {
+            return (asGiven is null ? answered : JsonDepth.ParseDocument(JsonDepth.WithTexts(answered.GetRawText(), asGiven)).RootElement, null);
+        }
+
+        var asked = await StartedAsync().ConfigureAwait(false);
+        BuildTool?.Started(project, asked.Json is not null, of ?? project);
+        return asked;
+
+        async Task<(JsonPart? Json, string? Why)> StartedAsync()
+        {
+            if (listed is null)
             {
-                FileName = Dotnet,
-                Arguments = [.. Evaluating(project, carried), .. arguments],
-                WorkingDirectory = from ?? Path.GetDirectoryName(project),
-                Environment = environment ?? _environment,
-            },
-            cancellationToken).ConfigureAwait(false);
+                return await RunAsync(arguments).ConfigureAwait(false);
+            }
 
-        if (failed is not null || result is null)
-        {
-            return (null, failed);
+            var response = Path.Combine(GraphToolchain.AskedIn(fileSystem), $"dssharness-asked-{Guid.NewGuid():N}.rsp");
+
+            try
+            {
+                fileSystem.WriteAtomic(response, stream => stream.Write(Encoding.UTF8.GetBytes(string.Concat(listed.Select(argument => argument + "\n")))), cancellationToken);
+                return await RunAsync([.. arguments, $"@{response}"]).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (fileSystem.StandsAtNameOrUnlooked(response))
+                {
+                    fileSystem.DeleteFile(response);
+                }
+            }
         }
 
-        var output = result.StandardOutput;
-        var start = output.IndexOf('{', StringComparison.Ordinal);
+        async Task<(JsonPart? Json, string? Why)> RunAsync(IReadOnlyList<string> given)
+        {
+            var (result, failed) = await ResolverChildren.RunAsync(
+                runner,
+                new ProcessRequest
+                {
+                    FileName = Dotnet,
+                    Arguments = [.. Evaluating(project, carried), .. given],
+                    WorkingDirectory = folder,
+                    Environment = environment ?? _environment,
+                },
+                cancellationToken).ConfigureAwait(false);
 
-        if (start < 0)
-        {
-            return (null, "it answered no JSON");
-        }
+            if (failed is not null || result is null)
+            {
+                return (null, failed);
+            }
 
-        try
-        {
-            return (JsonDepth.ParseDocument(asGiven is null ? output[start..] : JsonDepth.WithTexts(output[start..], asGiven)), null);
-        }
-        catch (JsonException ex)
-        {
-            return (null, $"its answer is no JSON: {ex.Message}");
+            var output = result.StandardOutput;
+            var start = output.IndexOf('{', StringComparison.Ordinal);
+
+            if (start < 0)
+            {
+                return (null, "it answered no JSON");
+            }
+
+            try
+            {
+                return (JsonDepth.ParseDocument(asGiven is null ? output[start..] : JsonDepth.WithTexts(output[start..], asGiven)).RootElement, null);
+            }
+            catch (JsonException ex)
+            {
+                return (null, $"its answer is no JSON: {ex.Message}");
+            }
         }
     }
 

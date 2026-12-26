@@ -105,7 +105,7 @@ public interface ICodeGraphResolver
     /// tree of this build's (<c>CSharpJudgement.ReadOfNoTree</c>), where it judges the tree again then
     /// (<see cref="CodeGraphResolveRequest.JudgedAsync"/>) - its toolchain asked as it judges where what it
     /// read is told by what that answers, never by a file. What it kept of a tree stands for the tree it was kept of
-    /// (<see cref="CodeGraphTree.Digest"/>): one that judges by records a bind of another tree kept - one that stopped before
+    /// (<see cref="CodeGraphTree.DigestFor"/>): one that judges by records a bind of another tree kept - one that stopped before
     /// the graph's manifest named that tree, the change then put back exactly - says so (<see cref="CodeGraphJudgement.KeptOfAnother"/>),
     /// for the link that stands on this tree was not made from them. One that throws fails as a bind that throws does: each
     /// file of its language bound to nothing with what it said (<see cref="CodeGraphResolvers.MovedAsync"/>).
@@ -181,8 +181,8 @@ public interface ICodeGraphResolver
     IReadOnlyList<string> ChildrenWrite => [];
 
     /// <summary>
-    /// What it lacks on this machine to bind the tree at <paramref name="root"/>, told by looking alone - nothing of the
-    /// tree's started or read by a tool of it, though a program of the machine's own, at its fixed place, may be asked where one is installed: a tool that is nowhere, by the project it is missing for where each project has its own. What
+    /// What it lacks on this machine to bind the tree at <paramref name="root"/>, told by looking at the machine - nothing of the
+    /// tree's started or read by a tool of it, though a program of the machine's own, at its fixed place, may be asked where one is installed, and a library found be loaded in a child of this tool: a tool that is nowhere, by the project it is missing for where each project has its own. What
     /// <c>init</c> says before anything is spent; what a sync finds, a tool that is there and fails among it, its bind says of
     /// each file (<see cref="FileExtract.Lack"/>). None of a resolver that needs no tool, or lacks none.
     /// </summary>
@@ -391,7 +391,7 @@ public class CodeGraphJudgement(IReadOnlyList<string> projects)
 
     /// <summary>
     /// Whether what it keeps of the tree, which it judged by, was kept by a bind of another tree than this one, or of none
-    /// (<see cref="CodeGraphTree.Digest"/>) - a sync that stopped once its records were written, before the graph's manifest
+    /// (<see cref="CodeGraphTree.DigestFor"/>) - a sync that stopped once its records were written, before the graph's manifest
     /// named its tree, the change then put back exactly: what its toolchain reads may stand as those records say, yet the link
     /// that stands on this tree was not made from them, so the tree is linked again - every file bound by them as they stand,
     /// no project read again for it.
@@ -547,13 +547,14 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
     internal IReadOnlyDictionary<string, CodeGraphFileEntry>? Since { get; init; }
 
     /// <summary>
-    /// The digest of the tree as a resolver reads it - each file's path, blob and the language whose resolver binds it
-    /// and what its bindings are (<see cref="CodeGraphLinkedFiles.Digest"/>) - read off what its maker keeps (<see cref="LinkedFiles"/>). What a resolver's own record of a tree names the tree it stands for by, so it
+    /// The digest of the tree as the resolver of <paramref name="languages"/> reads it - each file's path, blob and the language whose resolver binds it
+    /// and what its own bindings are (<see cref="CodeGraphLinkedFiles.DigestFor"/>) - read off what its maker keeps (<see cref="LinkedFiles"/>). What a resolver's own record of a tree names the tree it stands for by, so it
     /// is used by a change only where it is of the entries the change is of (<see cref="SinceDigest"/>), and by a whole judgement
     /// or a comparison's units only where it is of this tree. Where its maker keeps none, made by a look at every entry, as
     /// <see cref="Linked(string)"/> is.
     /// </summary>
-    internal string Digest => (LinkedFiles ?? CodeGraphLinkedFiles.Of(Entries)).Digest;
+    /// <param name="languages">The languages the resolver binds.</param>
+    internal string DigestFor(IReadOnlyList<string> languages) => (LinkedFiles ?? CodeGraphLinkedFiles.Of(Entries)).DigestFor(languages);
 
     /// <summary>
     /// The digest of the tree once it holds what the resolver of <paramref name="languages"/> answered of it (<paramref name="answer"/>),
@@ -569,11 +570,11 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
         return (LinkedFiles ?? CodeGraphLinkedFiles.Of(Entries)).With(answer
             .Where(file => Entries.GetValueOrDefault(file.Key) is { Extract: not null })
             .Select(file => (file.Key, Entries[file.Key], file.Value.Tag))
-            .Select(file => (file.Key, (CodeGraphFileEntry?)file.Item2, (CodeGraphFileEntry?)(file.Item2 with { Settings = files.Contains(file.Key) ? file.Tag : CodeGraphReadings.WithBuilt(file.Item2.Settings, file.Tag) })))).Digest;
+            .Select(file => (file.Key, (CodeGraphFileEntry?)file.Item2, (CodeGraphFileEntry?)(file.Item2 with { Settings = files.Contains(file.Key) ? file.Tag : CodeGraphReadings.WithBuilt(file.Item2.Settings, file.Tag) })))).DigestFor(languages);
     }
 
     /// <summary>
-    /// The digest of the entries the change is of (<see cref="Since"/>), as <see cref="Digest"/> is of the tree's, where its
+    /// The digest of the entries the change is of (<see cref="Since"/>), as <see cref="DigestFor"/> is of the tree's, where its
     /// maker keeps it beside them; null where it keeps none - no record of a resolver's is then taken for theirs.
     /// </summary>
     internal string? SinceDigest { get; init; }
@@ -673,7 +674,7 @@ public sealed record CodeGraphBefore(IReadOnlyDictionary<string, CodeGraphFileEn
 /// <summary>
 /// Which files of a tree each resolver binds (<see cref="CodeGraphTree.Linked(string)"/>), by its language, which of them hold a
 /// binding to nothing a failure gave (<see cref="CodeGraphTree.Failing(string)"/>), and the digest of the tree as a resolver reads it
-/// (<see cref="Digest"/>), with how many files it holds of each language and each ending (<see cref="Languages"/>,
+/// (<see cref="DigestFor"/>), with how many files it holds of each language and each ending (<see cref="Languages"/>,
 /// <see cref="Endings"/>), by which a resolver is asked of it: what a tree's maker keeps beside its entries, made once by a look at each (<see cref="Of"/>) and
 /// changed by the paths a sync changed alone (<see cref="With"/>) - a step each, in the depth of the sets - so a sync by paths
 /// asks no resolver's question of every entry.
@@ -689,15 +690,27 @@ internal sealed record CodeGraphLinkedFiles(ImmutableSortedDictionary<string, Im
     public static CodeGraphLinkedFiles None { get; } = new(ImmutableSortedDictionary.Create<string, ImmutableSortedSet<string>>(StringComparer.Ordinal), ImmutableSortedDictionary.Create<string, ImmutableSortedSet<string>>(StringComparer.Ordinal));
 
     /// <summary>
-    /// The sum of what a resolver reads of each entry (<see cref="OrderFreeSum"/>) and what it answered of it: its path, its blob,
-    /// the language whose resolver binds it (<see cref="CodeGraphTree.LinkedBy"/>), and the settings its extract holds, a
-    /// resolver's tag of its binding among them. So a record of a tree whose bindings no manifest or view came to hold - a sync
-    /// stopped between the two - stands for no tree a later sync follows, though no file of it changed.
+    /// The sum of what every resolver reads of each entry (<see cref="OrderFreeSum"/>): its path, its blob, the language whose resolver binds
+    /// it (<see cref="CodeGraphTree.LinkedBy"/>), and the settings its extract holds where no resolver binds it, or where they hold the tag of
+    /// what a project's own code reaches (<see cref="CodeGraphReadings.BuiltBy"/>).
     /// </summary>
     public OrderFreeSum Sum { get; init; }
 
-    /// <summary>The digest of the tree as a resolver reads it (<see cref="Sum"/>), as 64 lower-case hexadecimal digits.</summary>
-    public string Digest => Sum.ToString();
+    /// <summary>
+    /// The sum of the settings the extracts of the files of each language hold, a resolver's tag of its binding among them, by the
+    /// language: apart, for they are written by its resolver, after those bound before it ended.
+    /// </summary>
+    public ImmutableSortedDictionary<string, OrderFreeSum> Bindings { get; init; } = ImmutableSortedDictionary.Create<string, OrderFreeSum>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The digest of the tree as the resolver of <paramref name="languages"/> reads it, as 64 lower-case hexadecimal digits: every file's part
+    /// (<see cref="Sum"/>) and what it answered of its own (<see cref="Bindings"/>). So a record of a tree whose bindings no manifest or view came to
+    /// hold - a sync stopped between the two - stands for no tree a later sync follows, though no file of it changed; and what another
+    /// resolver, bound after it, answered of its files leaves the record standing.
+    /// </summary>
+    /// <param name="languages">The languages the resolver binds.</param>
+    public string DigestFor(IReadOnlyList<string> languages)
+        => FileContentHash.OfText(string.Join('\n', languages.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(language => $"{language}\0{Bindings.GetValueOrDefault(language)}").Prepend(Sum.ToString())));
 
     /// <summary>How many files an implementation of each language read, by the language, the ones the graph keeps out among them; none where none did.</summary>
     public ImmutableSortedDictionary<string, int> Languages { get; init; } = ImmutableSortedDictionary.Create<string, int>(StringComparer.Ordinal);
@@ -715,7 +728,7 @@ internal sealed record CodeGraphLinkedFiles(ImmutableSortedDictionary<string, Im
     public CodeGraphLinkedFiles With(IEnumerable<(string Path, CodeGraphFileEntry? Before, CodeGraphFileEntry? After)> changes)
     {
         var (paths, failing, sum) = (Paths.ToBuilder(), Failing.ToBuilder(), Sum);
-        var (languages, endings) = (Languages.ToBuilder(), Endings.ToBuilder());
+        var (languages, endings, bindings) = (Languages.ToBuilder(), Endings.ToBuilder(), Bindings.ToBuilder());
 
         foreach (var (path, before, after) in changes)
         {
@@ -728,8 +741,18 @@ internal sealed record CodeGraphLinkedFiles(ImmutableSortedDictionary<string, Im
                     continue;
                 }
 
-                var read = $"{path}\0{entry.Blob}\0{CodeGraphTree.LinkedBy(entry)}\0{entry.Settings}";
+                var linked = CodeGraphTree.LinkedBy(entry);
+                var bound = linked is not null && CodeGraphReadings.BuiltBy(entry.Settings) is null;
+                var read = $"{path}\0{entry.Blob}\0{linked}\0{(bound ? null : entry.Settings)}";
                 sum = by > 0 ? sum.Plus(read) : sum.Minus(read);
+
+                if (bound && entry.Settings is { } settings)
+                {
+                    var held = bindings.GetValueOrDefault(linked!);
+                    var tagged = $"{path}\0{settings}";
+                    bindings[linked!] = by > 0 ? held.Plus(tagged) : held.Minus(tagged);
+                }
+
                 Count(endings, Path.GetExtension(path), by);
 
                 if (entry.Extract is not null)
@@ -737,7 +760,7 @@ internal sealed record CodeGraphLinkedFiles(ImmutableSortedDictionary<string, Im
                     Count(languages, entry.Language, by);
                 }
 
-                if (CodeGraphTree.LinkedBy(entry) is { } language)
+                if (linked is { } language)
                 {
                     Move(paths, language, path, by);
                 }
@@ -749,7 +772,7 @@ internal sealed record CodeGraphLinkedFiles(ImmutableSortedDictionary<string, Im
             }
         }
 
-        return new(paths.ToImmutable(), failing.ToImmutable()) { Sum = sum, Languages = languages.ToImmutable(), Endings = endings.ToImmutable() };
+        return new(paths.ToImmutable(), failing.ToImmutable()) { Sum = sum, Bindings = bindings.ToImmutable(), Languages = languages.ToImmutable(), Endings = endings.ToImmutable() };
     }
 
     /// <summary>Counts <paramref name="by"/> more files of <paramref name="name"/> in <paramref name="counts"/>, where there is a name; one left with none taken out.</summary>
@@ -1098,9 +1121,12 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
             return new(new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal), null);
         }
 
-        IReadOnlyDictionary<string, CodeGraphBoundFile> answer;
-        string? whole = null;
+        IReadOnlyDictionary<string, CodeGraphBoundFile> answer = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
+        string? whole = null, failed = null;
         var anew = new List<string>();
+
+        // What the resolver keeps running for this tree is this bind's alone, and ends with it however it ends.
+        var bind = CodeGraphBind.Begin();
 
         try
         {
@@ -1128,7 +1154,16 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
                 await heldAsync().ConfigureAwait(false);
             }
 
-            return Failing(resolver, tree, held, FailedWith(ex, resolver, tree));
+            failed = FailedWith(ex, resolver, tree);
+        }
+        finally
+        {
+            anew.AddRange(await bind.EndAsync().ConfigureAwait(false));
+        }
+
+        if (failed is not null)
+        {
+            return Failing(resolver, tree, held, failed) with { Anew = anew };
         }
 
         var bound = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);

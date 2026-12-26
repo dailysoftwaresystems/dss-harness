@@ -225,7 +225,7 @@ public sealed class CSharpRazorTests
     /// <param name="oldest">Whether the oldest of the machine's of it is asked, not the newest.</param>
     private static async Task SdkBindsAsync(int major, bool oldest = false)
     {
-        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
         var sdks = (await SdksAsync(machine)).Where(sdk => sdk.Major == major).OrderBy(sdk => Version.Parse(sdk.Version.Split('-')[0])).ToList();
@@ -321,7 +321,7 @@ public sealed class CSharpRazorTests
     }
 
     /// <summary>Each SDK of this machine, as <paramref name="machine"/>'s build tool lists them.</summary>
-    private static async Task<IReadOnlyList<SdkListing>> SdksAsync(ProcessRunner machine)
+    private static async Task<IReadOnlyList<SdkListing>> SdksAsync(IProcessRunner machine)
     {
         var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"], WorkingDirectory = Path.GetTempPath() }, TestContext.Current.CancellationToken);
         Assert.True(listed.Succeeded, listed.StandardError);

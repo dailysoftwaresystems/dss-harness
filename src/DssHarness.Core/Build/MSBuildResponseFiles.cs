@@ -656,6 +656,38 @@ internal static class MSBuildResponseFiles
     }
 
     /// <summary>
+    /// The global properties <paramref name="switches"/> give an evaluation, as <see cref="Evaluated.Properties"/> reads them but each value as it is
+    /// written, its escapes in it, as MSBuild itself holds one; null where one of them is no property's switch of a run of the graph's (<see cref="Set"/>).
+    /// </summary>
+    /// <param name="switches">Arguments of MSBuild's.</param>
+    internal static Dictionary<string, string>? GlobalProperties(IEnumerable<string> switches)
+    {
+        var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var given in switches)
+        {
+            Work.Step();
+
+            if (!given.StartsWith($"-{Property}:", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            foreach (var value in Split(given[(Property.Length + 2)..], ",;", unquote: true))
+            {
+                Work.Step();
+
+                if (value.IndexOf('=', StringComparison.Ordinal) is var equals and > 0)
+                {
+                    properties[value[..equals]] = value[(equals + 1)..];
+                }
+            }
+        }
+
+        return properties;
+    }
+
+    /// <summary>
     /// <paramref name="input"/> split as MSBuild splits a line into arguments and a switch's parameters into values (its
     /// <c>QuotingUtilities.SplitUnquoted</c>): at each of <paramref name="separators"/> - at white space where none are
     /// given - outside quotes, a quote after an even number of backslashes opening or closing them and two in quotes standing
@@ -881,29 +913,8 @@ internal static class MSBuildResponseFiles
         /// </summary>
         public IReadOnlyDictionary<string, string> Properties()
         {
-            var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var given in Carried)
-            {
-                Work.Step();
-
-                if (!given.StartsWith($"-{Property}:", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                foreach (var value in Split(given[(Property.Length + 2)..], ",;", unquote: true))
-                {
-                    Work.Step();
-
-                    if (value.IndexOf('=', StringComparison.Ordinal) is var equals and > 0)
-                    {
-                        properties[value[..equals]] = MSBuildArguments.Unescaped(value[(equals + 1)..]);
-                    }
-                }
-            }
-
-            return properties;
+            var properties = GlobalProperties(Carried.Where(given => given.StartsWith($"-{Property}:", StringComparison.Ordinal)))!;
+            return properties.ToDictionary(set => set.Key, set => MSBuildArguments.Unescaped(set.Value), StringComparer.OrdinalIgnoreCase);
         }
 
         /// <summary>

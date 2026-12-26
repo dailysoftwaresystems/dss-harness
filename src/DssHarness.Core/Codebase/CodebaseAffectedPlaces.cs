@@ -272,6 +272,9 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     private readonly List<(string Test, string? Type)> _runs = [];
     private readonly Dictionary<(string Test, string? Type), int> _runOrders = [];
 
+    /// <summary>Whether a part of each member asked of is declared in a type (<see cref="IsOfAType"/>).</summary>
+    private readonly Dictionary<string, bool> _ofTypes = new(StringComparer.Ordinal);
+
     /// <summary>The place of <paramref name="of"/> as <paramref name="as"/> says, as a walk names it.</summary>
     /// <param name="as">What of it the place is.</param>
     /// <param name="of">A node's id, or what else that says it is by.</param>
@@ -451,12 +454,12 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>
     /// What <paramref name="change"/> begins at besides (<see cref="Began"/>) where a language's tool was lacking: each project the
     /// file is of, whole where that project is bound to nothing (<see cref="Every"/>), else as what is built on it may be
-    /// (<see cref="Depended"/>). Nothing where none was, for a change whose own file did not change, and for a document's.
+    /// (<see cref="Depended"/>) - but one of code no implementation reads that only stands above the file (<see cref="CodebaseAffectedIndex.MayBuildOf"/>). Nothing where none was, for a change whose own file did not change, and for a document's.
     /// </summary>
     /// <param name="change">A change.</param>
     public IEnumerable<GraphStep> BeganLacked(GraphAffecting change)
         => Lacked.Lacking.Count == 0 || change.Rebound || !_index.IsBuiltOf(change.Path) ? []
-            : _index.ProjectsOf(change.Path).Select(project => Lacked.IsLacked(project) ? Step(Key(Every, project), Lacks) : Step(Key(Depended, project), Holds));
+            : _index.ProjectsOf(change.Path).Where(project => _index.MayBuildOf(project, change.Path)).Select(project => Lacked.IsLacked(project) ? Step(Key(Every, project), Lacks) : Step(Key(Depended, project), Holds));
 
     /// <summary>
     /// What <paramref name="change"/> begins at besides (<see cref="Began"/>) where a language's tool failed on a file alone: the file changed, as what
@@ -678,10 +681,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>
     /// The type <paramref name="step"/> leads to from <paramref name="id"/>, a constructor only generated code declares, over that
     /// type's edge to it (<see cref="CodeEdgeKinds.Instantiates"/>): as what may make one and names no constructor
-    /// (<see cref="Constructed"/>); null for any other step.
+    /// (<see cref="Constructed"/>); a type that only as a value of it is made runs <paramref name="id"/>, the constructor of one it is built on
+    /// (<see cref="CodebaseAffectedIndex.OnlyInitializes"/>), as what makes one (<see cref="Making"/>); null for any other step.
     /// </summary>
     private string? MadeAs(string id, GraphStep step)
-        => step.Kind == CodeEdgeKinds.Instantiates && CodeGraphGeneratedMember.Is(id) && IsType(step.To) ? Key(Constructed, step.To) : null;
+        => !IsType(step.To) ? null
+            : step.Kind == CodeEdgeKinds.Instantiates && CodeGraphGeneratedMember.Is(id) ? Key(Constructed, step.To)
+            : step is { Side: GraphSide.In, Kind: CodeEdgeKinds.Calls } && _index.OnlyInitializes(step.To, id) ? Key(Making, step.To)
+            : null;
 
     /// <summary>Whether <paramref name="id"/> names a type: one a file declares, or only generated code.</summary>
     private bool IsType(string id) => queries.KindOfNode(id) == CodeNodeKinds.Type || queries.GeneratedType(id) is not null;
@@ -779,7 +786,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         }
 
         // A static constructor its compiler binds is run by what it says runs it: what it stores to, or its type; an operator, by each expression it binds to it.
-        if (node.WithHolder && !(IsBoundConstructor(path, node) && IsTypes(node)) && !(node.Unwritten && IsBoundFile(path)))
+        // A member defined outside its type - C++'s, in a source - is run with that type, which its declaration there says, and never with the source that holds its body.
+        if (node.WithHolder && !(IsBoundConstructor(path, node) && IsTypes(node)) && !(node.Unwritten && IsBoundFile(path)) && (type is not null || !IsOfAType(id)))
         {
             // What a type's own code, and no value's, does is done before any of its members is reached. What answers code
             // outside the repository, and what a test framework runs with its class, runs where a value of the type is made.
@@ -1186,6 +1194,17 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>The type <paramref name="node"/> is a member of, by id; null where it is in a member, or in nothing.</summary>
     private string? TypeOf(ExtractNode node) => _index.Holder(node) is { } holder && queries.KindOfNode(holder) == CodeNodeKinds.Type ? holder : null;
+
+    /// <summary>Whether any part of the member <paramref name="id"/> is declared in a type: told once an id, however many parts it has.</summary>
+    private bool IsOfAType(string id)
+    {
+        if (!_ofTypes.TryGetValue(id, out var said))
+        {
+            _ofTypes[id] = said = queries.PartsOf(id).Any(part => TypeOf(part.Node) is not null);
+        }
+
+        return said;
+    }
 
     /// <summary>Whether <paramref name="node"/>, a member, is its type's own, and no value's.</summary>
     private static bool IsTypes(ExtractNode node) => Is(node, CodeModifiers.Static) || Is(node, CodeModifiers.Constant);

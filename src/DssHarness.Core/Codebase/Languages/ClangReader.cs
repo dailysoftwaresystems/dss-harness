@@ -55,7 +55,9 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         // it is never named by the path a build's command writes, which may stand where an agent writes.
         // For Visual Studio's targets clang leaves the body of a template no code of the unit uses unread, and says nothing of
         // it: asked to read each, unless the build's own options, which follow, ask otherwise.
-        string[] words = [Path.Combine(programs, question.Cl ? "clang-cl" : "clang"), "-resource-dir", resources, "-fno-delayed-template-parsing", .. question.Options, question.File];
+        // What clang warns of is the build's compiler's to say, and some of it clang takes for an error where that one goes on - a function of C no declaration
+        // says, a value narrowed in braces -, so all of it is left out: an error is what clang cannot make sense of.
+        string[] words = [Path.Combine(programs, question.Cl ? "clang-cl" : "clang"), "-resource-dir", resources, "-fno-delayed-template-parsing", .. question.Options, "-Wno-everything", question.File];
         var index = library.CreateIndex(0, 0);
         var ended = library.Parse(index, words, ClangLibrary.DetailedPreprocessingRecord, question.Texts ?? new Dictionary<string, string>(StringComparer.Ordinal), out var unit);
 
@@ -192,6 +194,9 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// <summary>The column each symbol's name is at.</summary>
         private readonly List<int> _columns = [];
         private readonly HashSet<ClangDeclaration> _declarations = [];
+
+        /// <summary>The symbols of the compiler's own functions, which stand in no file but where code declares one itself.</summary>
+        private readonly HashSet<int> _builtIn = [];
         private readonly HashSet<ClangLink> _links = [];
         private readonly HashSet<ClangUnbound> _unbound = [];
         private readonly Dictionary<string, Members> _members = new(StringComparer.Ordinal);
@@ -218,8 +223,8 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// <summary>By where a template of the tree's is first declared, the name of each thing of the tree's the bodies of its instances mean.</summary>
         private readonly Dictionary<(IntPtr File, uint At), HashSet<string>> _covered = [];
 
-        /// <summary>By a class, whether it holds a value of one of the graph's, or of an instance of a library's (<see cref="Holds"/>).</summary>
-        private readonly Dictionary<(string Type, bool IsOurs), bool> _holding = [];
+        /// <summary>By a class, whether it holds a value of one of the graph's, or of an instance of a library's (<see cref="IsTold"/>).</summary>
+        private readonly Dictionary<string, bool> _holding = new(StringComparer.Ordinal);
 
         /// <summary>By a range's class and whether the range may change, what a loop over it calls (<see cref="Ranging"/>).</summary>
         private readonly Dictionary<(string Type, bool IsConstant), (IReadOnlyList<ClangLibrary.Cursor> Called, IReadOnlyList<string> Open)> _ranges = [];
@@ -1020,7 +1025,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 }
 
                 // A value holds one of each base and each field, which no word may say; of a class code writes, its own code says what those are.
-                body.Next.UnionWith((_library.VisitBases is null ? MembersOf(at).Bases : Held(_library.VisitBases, at).Select(from => ClassOf(_library.Type(from))).OfType<ClangLibrary.Cursor>())
+                body.Next.UnionWith(Held(_library.VisitBases, at).Select(from => ClassOf(_library.Type(from))).OfType<ClangLibrary.Cursor>()
                     .Concat(Held(_library.VisitFields, at).Select(field => ClassOf(_library.Type(field))).OfType<ClangLibrary.Cursor>()).Select(Born));
 
                 if (IsInstanceOfClass(at))
@@ -1232,7 +1237,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                     kept.Add(_symbols[at]);
 
                     // A type is held before the constructor that makes it is done with, and never the other way.
-                    kept[settled[at]] = _symbols[at] with { Of = Settle(_symbols[at].Of) };
+                    kept[settled[at]] = _symbols[at] with { Of = Settle(_symbols[at].Of), File = _builtIn.Contains(at) && !declared.Contains(at) ? -1 : _symbols[at].File };
                 }
 
                 return settled[at];
@@ -1489,7 +1494,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
 
             if (cursor.Kind == Kinds.NameUse && named.Kind == Kinds.Function && IsBuiltIn(cursor))
             {
-                _symbols[symbol] = _symbols[symbol] with { File = -1 };
+                _ = _builtIn.Add(symbol);
             }
 
             var kind = cursor.Kind switch
@@ -1521,8 +1526,8 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         }
 
         /// <summary>
-        /// Whether the function <paramref name="name"/> names is the compiler's own, which no file declares: clang says it is declared where it is first
-        /// named, whatever file that is in, and gives the name a type that is no function's.
+        /// Whether the function <paramref name="name"/> names is the compiler's own: clang gives the name a type that is no function's, and where no code
+        /// declares it says it is declared where it is first named, whatever file that is in.
         /// </summary>
         private bool IsBuiltIn(ClangLibrary.Cursor name) => _library.CanonicalType(_library.Type(name)).Kind == ClangLibrary.TypeKinds.Unexposed;
 
@@ -1792,13 +1797,6 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             if (called.Kind == Kinds.Method)
             {
                 Link(AsksOf(called));
-
-                // Such a clang tells neither what an instance's bases are nor what it writes itself: what a library's copies of what it holds is not known.
-                if (_library.VisitMethods is null && Holds(type, isOurs: false))
-                {
-                    _unbound.Add(new(file, line, column, ClangUnboundKind.Dependent, "operator="));
-                }
-
                 return;
             }
 
@@ -1970,17 +1968,17 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             }
         }
 
-        /// <summary>What <paramref name="visit"/> of clang's tells of the class <paramref name="type"/>; nothing where the clang is one that has none.</summary>
-        private List<ClangLibrary.Cursor> Held(ClangLibrary.MemberFunction? visit, ClangLibrary.Cursor type)
+        /// <summary>What <paramref name="visit"/> of clang's tells of the class <paramref name="type"/>.</summary>
+        private List<ClangLibrary.Cursor> Held(ClangLibrary.MemberFunction visit, ClangLibrary.Cursor type)
         {
             var members = new List<ClangLibrary.Cursor>();
-            _ = visit?.Invoke(_library.Type(type), (member, _) => { members.Add(member); return 1; }, IntPtr.Zero);
+            _ = visit(_library.Type(type), (member, _) => { members.Add(member); return 1; }, IntPtr.Zero);
             return members;
         }
 
         /// <summary>
         /// What clang says the class <paramref name="type"/> holds: of an instance of a template no code writes, what the instance does, a library's too, for that may
-        /// hold a value of the graph's; by a clang that does not say it, what the template does. Nothing of any other that is none of the graph's.
+        /// hold a value of the graph's. Nothing of any other that is none of the graph's.
         /// </summary>
         private Members MembersOf(ClangLibrary.Cursor type)
         {
@@ -2007,7 +2005,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
 
             // An instance holds an initializer once something ran it; its template always does.
             var initialized = written.Where(child => child.Kind == Kinds.Field && Children(child).Any(IsExpression)).Select(child => _library.Take(_library.Spelling(child))).ToHashSet(StringComparer.Ordinal);
-            var children = pattern is null || (isOurs && _library.VisitMethods is null) ? written
+            var children = pattern is null ? written
                 : [
                     .. Held(_library.VisitBases, from),
                     .. Held(_library.VisitFields, from),
@@ -2201,12 +2199,9 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// <summary>
         /// Whether what a loop calls of the range or iterator <paramref name="type"/> may come to code of the graph's: it is the graph's, or a library's that holds a value of one that is, however deep.
         /// </summary>
-        private bool IsTold(ClangLibrary.Cursor type) => Holds(type, isOurs: true);
-
-        /// <summary>Whether <paramref name="type"/>, or a class it holds a value of, however deep, is the graph's (<paramref name="isOurs"/>), or an instance of a library's.</summary>
-        private bool Holds(ClangLibrary.Cursor type, bool isOurs)
+        private bool IsTold(ClangLibrary.Cursor type)
         {
-            var key = (NameOf(type), isOurs);
+            var key = NameOf(type);
 
             if (_holding.TryGetValue(key, out var known))
             {
@@ -2218,7 +2213,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
 
             while (left.TryDequeue(out var next))
             {
-                if (PlaceOf(next).File >= 0 == isOurs && (isOurs || IsInstanceOfClass(next)))
+                if (PlaceOf(next).File >= 0)
                 {
                     return _holding[key] = true;
                 }

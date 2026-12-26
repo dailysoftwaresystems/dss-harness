@@ -202,8 +202,9 @@ internal sealed class DartTree : IDisposable
     public CodeGraphLinked Linked() => CodeGraphLinker.Link([.. _extracts.Select(file => new CodeGraphFile(file.Key, DartExtractor.Name, file.Value))], TreeRoots.Any);
 
     /// <summary>The tree as it is held, to ask the graph's questions of.</summary>
-    public AffectedTree Affecting()
-        => _extracts.Aggregate(AffectedTree.Of([.. _extracts.Keys.Select(path => (path, _texts[path]))]), (tree, file) => tree.Rebound(file.Key, _ => file.Value));
+    /// <param name="also">Each file of no Dart code to hold beside them.</param>
+    public AffectedTree Affecting(params IReadOnlyList<string> also)
+        => _extracts.Aggregate(AffectedTree.Of([.. _extracts.Keys.Concat(also).Select(path => (path, _texts[path]))]), (tree, file) => tree.Rebound(file.Key, _ => file.Value));
 
     /// <inheritdoc/>
     public void Dispose()

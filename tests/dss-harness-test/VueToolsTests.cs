@@ -91,6 +91,55 @@ public sealed class VueToolsTests : IDisposable
         Assert.Null(second.ValueOf(second.Text.IndexOf("other", StringComparison.Ordinal)));
     }
 
+    /// <summary>
+    /// A component given out by another's name is given out as itself, of that one's type, each place of the text where it then stands; one that gives itself out, or whose line is in a comment,
+    /// a text or another expression, is as the tools made it.
+    /// </summary>
+    [Theory]
+    [InlineData(".ts", "import a from './a.js';\nexport default a;\nlet b;\n", "import a from './a.js';\nconst __VLS_itself = {} as typeof a; type __VLS_itself = InstanceType<typeof a>; export default __VLS_itself;\nlet b;\n")]
+    [InlineData(".ts", "export default a\nconst b = 1;\n", "const __VLS_itself = {} as typeof a; type __VLS_itself = InstanceType<typeof a>; export default __VLS_itself\nconst b = 1;\n")]
+    [InlineData(".js", "// b\nexport default a;\nlet b;\n", "// b\nconst __VLS_itself = /** @type {typeof a} */ ({}); /** @typedef {InstanceType<typeof a>} __VLS_itself */ export default __VLS_itself;\nlet b;\n")]
+    [InlineData(".ts", "export * from './a.js';\nexport { default } from './a.js';\nlet b;\n", "export * from './a.js';\nimport __VLS_given from './a.js';\nconst __VLS_itself = {} as typeof __VLS_given; type __VLS_itself = InstanceType<typeof __VLS_given>; export default __VLS_itself;\nlet b;\n")]
+    [InlineData(".ts", "export default {} as typeof a;\nlet b;\n", null)]
+    [InlineData(".ts", "/*\nexport default a;\n*/ let b = `\nexport default a;\n`;\n", null)]
+    [InlineData(".ts", "export default a.b;\nlet b;\n", null)]
+    [InlineData(".ts", "@A\nexport default class C extends V { }\nlet b;\n", "@A\nclass C extends V { }\nlet b;\n\nconst __VLS_itself = {} as typeof C; type __VLS_itself = InstanceType<typeof C>; export default __VLS_itself;\n")]
+    [InlineData(".ts", "export default @A @B.b({ c }) @(d) class C { }\nlet b;\n", "@A @B.b({ c }) @(d) class C { }\nlet b;\n\nconst __VLS_itself = {} as typeof C; type __VLS_itself = InstanceType<typeof C>; export default __VLS_itself;\n")]
+    [InlineData(".ts", "export default class C { }\nlet b;\nexport default {} as typeof __VLS_export;\nb;\n", "class C { }\nlet b;\nvoid {} as typeof __VLS_export;\nb;\n\nconst __VLS_itself = {} as typeof C; type __VLS_itself = InstanceType<typeof C>; export default __VLS_itself;\n")]
+    [InlineData(".ts", "export default abstract class { }\nlet b;\n", "abstract class __VLS_given { }\nlet b;\n\nconst __VLS_itself = {} as typeof __VLS_given; type __VLS_itself = InstanceType<typeof __VLS_given>; export default __VLS_itself;\n")]
+    [InlineData(".js", "export default class extends V { }\nlet b;\n", "class __VLS_given extends V { }\nlet b;\n\nconst __VLS_itself = /** @type {typeof __VLS_given} */ ({}); /** @typedef {InstanceType<typeof __VLS_given>} __VLS_itself */ export default __VLS_itself;\n")]
+    [InlineData(".ts", "export default a\n  .b;\n", null)]
+    public void AComponentGivenOutByAnothersName_IsGivenOutAsItself(string extension, string text, string? given)
+    {
+        var made = VueShown.Of("src/A.vue", _ => string.Empty, extension, text, [new(100, text.Length, 0, text.Length), new(7, 0, text.LastIndexOf('b'), 0)]);
+
+        Assert.Equal(given ?? text, made.Text);
+        Assert.Equal(given is null ? null : given.IndexOf("typeof ", given.IndexOf("const __VLS_itself", StringComparison.Ordinal), StringComparison.Ordinal) + 7, made.GivesOn);
+        Assert.Equal([made.Text.LastIndexOf('b')], made.MadeOf(7));
+        Assert.Equal(100 + text.LastIndexOf('b'), made.WrittenOf(made.Text.LastIndexOf('b')));
+        Assert.All(Enumerable.Range(0, made.Text.Length), at => Assert.True(made.WrittenOf(at) is not (>= 100 and var held) || text[held - 100] == made.Text[at]));
+
+        // What was made so is left as it is.
+        Assert.Equal(made.Text, VueShown.Of("src/A.vue", _ => string.Empty, extension, made.Text, []).Text);
+    }
+
+    /// <summary>The types version 2.2 of the tools declares to every file are a file each component names, from its own folder, and in no component; one the component's own script declares so is the component's.</summary>
+    [Fact]
+    public void TheTypesTheToolsDeclareToEveryFile_StandInOneFile_EachComponentNames()
+    {
+        const string Own = "declare global { type A = 1; }\nconst a = 1;\n; ";
+        const string Theirs = "declare global { const __VLS_unref: typeof import('@acme/vue').unref; function __VLS_as<T>(t: T): { a: T }; }";
+        VueMade[] made = [.. ((string[])["web/src/A.vue", "web/B.vue"]).Select(path => VueShown.Of(path, package => package == "@acme/vue" ? "web" : string.Empty, ".ts", $"{Own}{Theirs}\nvoid one;\n", [new(3, 5, Own.IndexOf("const", StringComparison.Ordinal), 5)]))];
+        var types = new VueTypes($"export {{}};\n{Theirs}\n", "web");
+        var name = types.Path["web/".Length..];
+
+        Assert.StartsWith("web/vue-tools-types-", types.Path, StringComparison.Ordinal);
+        Assert.All(made, one => Assert.Equal(types, one.Types));
+        Assert.Equal([$"/// <reference path=\"./../{name}\" />\n{Own}\nvoid one;\n", $"/// <reference path=\"./{name}\" />\n{Own}\nvoid one;\n"], made.Select(one => one.Text));
+        Assert.Equal([made[0].Text.IndexOf("const", StringComparison.Ordinal)], made[0].MadeOf(3));
+        Assert.Null(VueShown.Of("B.vue", _ => string.Empty, ".ts", $"{Own}\n", []).Types);
+    }
+
     /// <summary>Each place is found in as many steps whatever stands beside it.</summary>
     [Fact]
     public void APlace_IsFoundWithoutPassingThoseBesideIt()

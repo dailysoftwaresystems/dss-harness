@@ -20,11 +20,14 @@ internal sealed class ClangInstalls(IHostPlatform platform, IFileSystem fileSyst
     internal const string Component = "Microsoft.VisualStudio.Component.VC.Llvm.Clang";
 
     /// <summary>What a machine without one is told: what is lacking, and what installs it.</summary>
-    internal static string Missing(PlatformId system) => "no installed clang with its library, libclang, was found: " + system switch
+    internal static string Missing(PlatformId system) => $"no installed clang with its library, libclang, was found. {Needed(system)}";
+
+    /// <summary>Which clang C and C++ are read with, and what installs one on <paramref name="system"/>.</summary>
+    internal static string Needed(PlatformId system) => $"C and C++ are read with clang {ClangLibrary.Oldest.ToString(System.Globalization.CultureInfo.InvariantCulture)} or a later one: " + system switch
     {
-        PlatformId.Windows => "LLVM's own installer has it, and Visual Studio's component 'C++ Clang Compiler for Windows' where it holds libclang.dll",
-        PlatformId.MacOs => "Xcode and its Command Line Tools have it",
-        _ => "a distribution's libclang package has it, as Ubuntu's libclang1 with its version, beside that version's libclang-common",
+        PlatformId.Windows => "LLVM's own installer has it, and a Visual Studio whose component 'C++ Clang Compiler for Windows' is that new, as Visual Studio 2022's is not",
+        PlatformId.MacOs => "a newer Xcode or its Command Line Tools have it; Apple numbers its clang otherwise, so the one there is asked what it tells, and not judged by its number",
+        _ => $"a distribution's libclang package of that version has it, as Ubuntu's libclang1-{ClangLibrary.Oldest.ToString(System.Globalization.CultureInfo.InvariantCulture)} beside libclang-common-{ClangLibrary.Oldest.ToString(System.Globalization.CultureInfo.InvariantCulture)}-dev: clang 18, Ubuntu 24.04's own, is too old",
     };
 
     /// <summary>The clang to read with; null where this machine has none.</summary>
@@ -43,7 +46,7 @@ internal sealed class ClangInstalls(IHostPlatform platform, IFileSystem fileSyst
 
     /// <summary>
     /// The newest clang of <paramref name="folders"/>, by the version its own headers' folder is named for; the first of two
-    /// alike. A folder with no library, or with no headers of its own, holds none.
+    /// alike. So where it is too old (<see cref="ClangLibrary.TooOld"/>) each other is too, for the numbers of one system's clangs are of one maker. A folder with no library, or with no headers of its own, holds none.
     /// </summary>
     /// <param name="folders">Each folder a clang is installed whole in.</param>
     /// <param name="system">The system, whose name for the library is looked for.</param>
@@ -58,7 +61,8 @@ internal sealed class ClangInstalls(IHostPlatform platform, IFileSystem fileSyst
             {
                 PlatformId.Windows => [Path.Combine("bin", "libclang.dll")],
                 PlatformId.MacOs => [Path.Combine("lib", "libclang.dylib")],
-                _ => [Path.Combine("lib", "libclang.so.1"), Path.Combine("lib", "libclang.so")],
+                // Debian's and Ubuntu's packages name it by its version alone since 20.
+                _ => [Path.Combine("lib", "libclang.so.1"), Path.Combine("lib", $"libclang-{Path.GetFileName(folder)[(Path.GetFileName(folder).LastIndexOf('-') + 1)..]}.so.1"), Path.Combine("lib", "libclang.so")],
             };
 
             if (names.Select(name => Path.Combine(folder, name)).FirstOrDefault(fileSystem.FileExists) is not { } library)

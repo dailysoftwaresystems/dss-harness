@@ -66,6 +66,51 @@ internal sealed class ClangReaders(IProcessRunner runner, (string Program, IRead
             : Left(state);
     }
 
+    /// <summary>Why <paramref name="clang"/> is not read with, as a child says it that loads its library in <paramref name="root"/> and is asked for no file; null where it is.</summary>
+    public async Task<string?> RefusalAsync(ClangInstall clang, string root, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(clang);
+
+        var lines = new ChildLines();
+        lines.End();
+        var ready = false;
+        var (_, failed) = await RunAsync(clang, root, lines, _ => ready = true, cancellationToken).ConfigureAwait(false);
+
+        return ready ? null : Refused(clang, failed);
+    }
+
+    /// <summary>What is said of <paramref name="clang"/> where a child ended before it said it loaded it.</summary>
+    private static string Refused(ClangInstall clang, string? failed) => $"libclang '{clang.Library}' could not be used: {failed ?? "it said nothing"}";
+
+    /// <summary>Runs one child that loads <paramref name="clang"/> for the tree at <paramref name="root"/>, given <paramref name="lines"/> and each line it answers handed to <paramref name="said"/>.</summary>
+    private Task<(ProcessResult? Result, string? Failed)> RunAsync(ClangInstall clang, string root, ChildLines lines, Action<string> said, CancellationToken cancellationToken)
+    {
+        var environment = ResolverChildren.Environment(own, new Dictionary<string, string>(StringComparer.Ordinal));
+
+        foreach (var name in Options)
+        {
+            environment[name] = null;
+        }
+
+        return ResolverChildren.RunAsync(
+            runner,
+            new ProcessRequest
+            {
+                FileName = self.Program,
+                Arguments = [.. self.Prefix, .. ClangReadExec.Words(clang, root)],
+                WorkingDirectory = root,
+                Environment = environment,
+                StandardInput = string.Empty,
+                HoldStandardInputOpen = true,
+                StandardInputLines = lines,
+                OutputKept = StreamKept.TailOfWholeLines,
+                ErrorKept = StreamKept.Tail,
+                Contained = true,
+                OnOutputLine = said,
+            },
+            cancellationToken);
+    }
+
     /// <summary>What they came to, each file no child was left to read told so.</summary>
     private static ClangReadings Left(State state)
     {
@@ -100,60 +145,42 @@ internal sealed class ClangReaders(IProcessRunner runner, (string Program, IRead
                 }
             }
 
-            var environment = ResolverChildren.Environment(own, new Dictionary<string, string>(StringComparer.Ordinal));
-
-            foreach (var name in Options)
-            {
-                environment[name] = null;
-            }
-
-            var (result, failed) = await ResolverChildren.RunAsync(
-                runner,
-                new ProcessRequest
+            var (result, failed) = await RunAsync(
+                clang,
+                root,
+                lines,
+                line =>
                 {
-                    FileName = self.Program,
-                    Arguments = [.. self.Prefix, .. ClangReadExec.Words(clang, root)],
-                    WorkingDirectory = root,
-                    Environment = environment,
-                    StandardInput = string.Empty,
-                    HoldStandardInputOpen = true,
-                    StandardInputLines = lines,
-                    OutputKept = StreamKept.TailOfWholeLines,
-                    ErrorKept = StreamKept.Tail,
-                    Contained = true,
-                    OnOutputLine = line =>
+                    if (!ready)
                     {
-                        if (!ready)
-                        {
-                            ready = true;
-                            state.Loaded(Version(line));
-                            lines.Write(state.Files);
-                        }
-                        else if (reading is { } at)
-                        {
-                            var (answer, ends) = Answer(line);
-                            reading = null;
-                            state.Answer(at, answer);
+                        ready = true;
+                        state.Loaded(Version(line));
+                        lines.Write(state.Files);
+                    }
+                    else if (reading is { } at)
+                    {
+                        var (answer, ends) = Answer(line);
+                        reading = null;
+                        state.Answer(at, answer);
 
-                            if (ends)
-                            {
-                                lines.End();
-                                return;
-                            }
-                        }
-                        else
+                        if (ends)
                         {
+                            lines.End();
                             return;
                         }
+                    }
+                    else
+                    {
+                        return;
+                    }
 
-                        Next();
-                    },
+                    Next();
                 },
                 cancellationToken).ConfigureAwait(false);
 
             if (!ready)
             {
-                state.Problem = $"libclang '{clang.Library}' could not be used: {failed ?? "it said nothing"}";
+                state.Problem = Refused(clang, failed);
                 return;
             }
 

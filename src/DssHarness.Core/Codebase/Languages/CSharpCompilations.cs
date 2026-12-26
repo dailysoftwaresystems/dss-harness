@@ -314,14 +314,19 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
     }
 
     /// <summary>
-    /// The first error of <paramref name="diagnostics"/> as the code has them, by where each begins, its id, then its message; null where none is one. The compiler binds
+    /// The first error of <paramref name="diagnostics"/> as the code has them (<see cref="Errors"/>); null where none is one.
+    /// </summary>
+    internal static Diagnostic? FirstError(IEnumerable<Diagnostic> diagnostics) => Errors(diagnostics).FirstOrDefault();
+
+    /// <summary>
+    /// The errors of <paramref name="diagnostics"/> as the code has them, by where each begins, its id, then its message. The compiler binds
     /// declarations at once and gives its errors as they come, so the first it gives is another from run to run, and what is said of it would be too.
     /// Of an attribute it finds by neither name it gives two alike, and the one of the name as the code writes it comes first here: the other's goes on where that ends.
     /// </summary>
-    internal static Diagnostic? FirstError(IEnumerable<Diagnostic> diagnostics)
+    internal static IEnumerable<Diagnostic> Errors(IEnumerable<Diagnostic> diagnostics)
         => diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
             .OrderBy(error => error.Location.SourceSpan.Start).ThenBy(error => error.Id, StringComparer.Ordinal)
-            .ThenBy(error => error.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparer.Ordinal).FirstOrDefault();
+            .ThenBy(error => error.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparer.Ordinal);
 
     /// <summary>Why a command line does not read, as the compiler's parser that read it says it: its first error; null where it found none.</summary>
     /// <param name="parsed">A command line, parsed (<see cref="Parse"/>).</param>

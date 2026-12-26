@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using DssHarness.Core.Codebase.Pytest;
 using DssHarness.Core.Codebase.ToolServers;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
@@ -75,7 +76,8 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
         using var hold = await store.HoldGraphResolvedAsync(request.Place, cancellationToken).ConfigureAwait(false);
 
-        var files = request.Tree.Linked(Language);
+        var environments = EnvironmentsOf(request.Entries.Keys);
+        var files = OwnOf(request.Tree.Linked(Language), environments);
         var projects = ProjectsOf(request.Root, request.Entries.Keys, cancellationToken);
         var before = Before(request.Tree);
         var broken = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -88,7 +90,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         foreach (var held in files.GroupBy(file => PythonCheckers.ProjectOf(projects, file)).OrderBy(held => held.Key.Folder, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var bind = new ProjectBind(this, request, held.Key, [.. held.Order(StringComparer.Ordinal)], projects, seen, found, found.PytestOf(request.Root, held.Key.Folder), new(request.Root, request.Place, MadeIn(request.Place)));
+            var bind = new ProjectBind(this, request, held.Key, [.. held.Order(StringComparer.Ordinal)], files, projects, seen, found, found.PytestOf(request.Root, held.Key.Folder), new(request.Root, request.Place, MadeIn(request.Place)));
 
             var last = before?.Projects.GetValueOrDefault(held.Key.Folder);
             string? untaken = null;
@@ -159,6 +161,17 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                     // Asked by a checker of other packages, it may have read those: what is kept is of neither's, and the next run takes both for moved.
                     kept[held.Key.Folder] = last with { Checker = asked is null || asked == last.Checker ? last.Checker : NoChecker, Blobs = Work.Each(last.Blobs).ToDictionary(file => file.Key, file => file.Value == BlobOf(request.Entries, file.Key) ? file.Value : string.Empty, StringComparer.Ordinal) };
                 }
+            }
+        }
+
+        foreach (var path in environments.Count == 0 ? [] : Work.Each(request.Tree.Linked(Language)).Where(path => !files.Contains(path)))
+        {
+            const string Installed = "it is of a Python environment the tree holds, what is installed there and none of the project's code; have git ignore the environment";
+            var tag = Tag + FileContentHash.HalfOf(FileContentHash.OfText(Installed));
+
+            if (CodeGraphReadings.BoundBy(request.Entries[path].Settings) != tag && request.Held(path) is { } extract)
+            {
+                bound[path] = new(extract.UnboundBy(Installed), tag);
             }
         }
 
@@ -267,7 +280,8 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         ArgumentNullException.ThrowIfNull(version);
 
         var (root, place) = (version.Tree.Root, version.Tree.Place);
-        var linked = version.Side.Linked(Language);
+        var environments = EnvironmentsOf(version.Side.Entries.Keys);
+        var linked = OwnOf(version.Side.Linked(Language), environments);
         var record = Before(version.Tree) ?? new();
         var projects = ProjectsOf(root, version.Side.Entries.Keys, cancellationToken);
         var touched = version.Texts.Keys.Where(IsPython).Select(path => PythonCheckers.ProjectOf(projects, path))
@@ -293,7 +307,10 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             var needed = Needed(record, projects, touched);
             var above = needed.SelectMany(project => PathPrefixes(project.Folder)).ToHashSet(StringComparer.Ordinal);
 
-            foreach (var path in Work.Each(version.Side.Entries.Keys).Where(path => (IsPython(path) || PythonCheckers.MayConfigure(path) || Configures.Contains(NameOf(path)) || NameOf(path) == "py.typed")
+            // Without what is installed in an environment the tree holds: the tree's own is what they are bound by.
+            var code = OwnOf(version.Side.Entries.Keys.ToHashSet(StringComparer.Ordinal), environments);
+
+            foreach (var path in Work.Each(version.Side.Entries.Keys).Where(path => code.Contains(path) && (IsPython(path) || PythonCheckers.MayConfigure(path) || Configures.Contains(NameOf(path)) || NameOf(path) == "py.typed")
                 && (needed.Contains(PythonCheckers.ProjectOf(projects, path)) || ((NameOf(path) == "conftest.py" || Configures.Contains(NameOf(path))) && above.Contains(FolderOf(path))))))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -327,7 +344,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
             foreach (var held in linked.GroupBy(file => PythonCheckers.ProjectOf(projects, file)).Where(held => touched.Contains(held.Key)).OrderBy(held => held.Key.Folder, StringComparer.Ordinal))
             {
-                var bind = new ProjectBind(this, request, held.Key, [.. held.Order(StringComparer.Ordinal)], projects, [], found, found.PytestOf(root, held.Key.Folder), new(root, copy, making));
+                var bind = new ProjectBind(this, request, held.Key, [.. held.Order(StringComparer.Ordinal)], linked, projects, [], found, found.PytestOf(root, held.Key.Folder), new(root, copy, making));
 
                 try
                 {
@@ -432,6 +449,48 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         }
     }
 
+    /// <summary>The folders of the tree that are Python environments, of whose files git lists any.</summary>
+    private static HashSet<string> EnvironmentsOf(IEnumerable<string> paths) => Work.Each(paths).Where(path => NameOf(path) == PythonInstalls.Marker).Select(FolderOf).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>Those of <paramref name="files"/> that are in none of <paramref name="environments"/>. A step a file and a folder above it, each folder once.</summary>
+    private static IReadOnlySet<string> OwnOf(IReadOnlySet<string> files, HashSet<string> environments)
+    {
+        if (environments.Count == 0)
+        {
+            return files;
+        }
+
+        var installed = new Dictionary<string, bool>(StringComparer.Ordinal) { [string.Empty] = environments.Contains(string.Empty) };
+        return Work.Each(files).Where(file => !Installed(FolderOf(file))).ToHashSet(StringComparer.Ordinal);
+
+        bool Installed(string folder)
+        {
+            var open = new Stack<string>();
+            bool held;
+
+            while (!installed.TryGetValue(folder, out held))
+            {
+                Work.Step();
+                open.Push(folder);
+
+                if (environments.Contains(folder))
+                {
+                    held = true;
+                    break;
+                }
+
+                folder = FolderOf(folder);
+            }
+
+            while (open.TryPop(out var below))
+            {
+                installed[below] = held;
+            }
+
+            return held;
+        }
+    }
+
     /// <summary>The projects of the tree at <paramref name="root"/>, by their folders: a look at each path, and a read of each file that may configure a checker.</summary>
     private IReadOnlyDictionary<string, PythonProject> ProjectsOf(string root, IEnumerable<string> files, CancellationToken cancellationToken)
     {
@@ -483,12 +542,13 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
     /// <param name="request">What is asked.</param>
     /// <param name="project">The project.</param>
     /// <param name="files">Its files the graph links, by their paths from the tree's root, in order.</param>
+    /// <param name="linked">Every Python file of the repository's code: what stands in an environment the tree holds is installed there, and named as what is outside the repository, whether or not git ignores it.</param>
     /// <param name="projects">The tree's projects.</param>
     /// <param name="seen">Each file read, as it stood before.</param>
     /// <param name="found">What is installed on the machine.</param>
     /// <param name="pytest">Its pytest; null where it has none.</param>
     /// <param name="keeps">Where what is installed is looked for, and what is made is kept.</param>
-    private sealed class ProjectBind(PythonResolver owner, CodeGraphResolveRequest request, PythonProject project, IReadOnlyList<string> files, IReadOnlyDictionary<string, PythonProject> projects, List<(string Path, FileStanding? Seen)> seen, PythonInstalls found, PytestTool? pytest, Kept keeps)
+    private sealed class ProjectBind(PythonResolver owner, CodeGraphResolveRequest request, PythonProject project, IReadOnlyList<string> files, IReadOnlySet<string> linked, IReadOnlyDictionary<string, PythonProject> projects, List<(string Path, FileStanding? Seen)> seen, PythonInstalls found, PytestTool? pytest, Kept keeps)
     {
         private readonly HashSet<string> _files = files.ToHashSet(StringComparer.Ordinal);
 
@@ -630,7 +690,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                     }
                 }
 
-                return last with { Pytest = pytest?.Key ?? string.Empty, Facts = Facts(bound), Tests = given.Tests, Untold = given.Lack?.Why, Blobs = BlobsOf(last.Others.Keys) };
+                return last with { Pytest = pytest?.Key ?? string.Empty, Facts = Facts(bound), Tests = given.Tests, Untold = given.Owed, Blobs = BlobsOf(last.Others.Keys) };
             }
 
             var read = new SortedDictionary<string, PythonCheckedFile>(StringComparer.Ordinal);
@@ -642,6 +702,9 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             {
                 Unparsed = last.Checker == tool.Key ? last.Unparsed.Where(file => last.Blobs.GetValueOrDefault(file.Key) == Blob(file.Key)).ToDictionary(file => OfProject(file.Key), file => file.Value, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
             };
+
+            var silent = await SilentAsync().ConfigureAwait(false);
+            var handed = await ConfigurationAsync().ConfigureAwait(false);
 
             // Each run once, and one once more where files of another were moved to it.
             while (asked.TryDequeue(out var at))
@@ -683,12 +746,46 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             async Task<MypyRunAnswer> AskAsync(PythonRun run, string? platform)
             {
                 var its = NameOfPlace($"{run.Beside}\n{platform}\n{string.Join('\n', run.Folders)}");
-                var answer = await new MypyRunner(owner.Runner, owner.FileSystem, tool).AskAsync(folder, configuration, Path.Combine(place, its), keeps.Made.Below(NameOfPlace(project.Folder)).Below(its), run, platform, moved, module => last?.Modules.GetValueOrDefault(PythonBoundProject.ModuleOf(its, module)), cancellationToken).ConfigureAwait(false);
+                var answer = await new MypyRunner(owner.Runner, owner.FileSystem, tool).AskAsync(folder, handed, Path.Combine(place, its), keeps.Made.Below(NameOfPlace(project.Folder)).Below(its), run with { Beyond = [.. Beyond.Select(from => FullPath(request.Root, from))] }, silent, platform, moved, module => last?.Modules.GetValueOrDefault(PythonBoundProject.ModuleOf(its, module)), cancellationToken).ConfigureAwait(false);
                 told[its] = answer.Answers;
                 Anew ??= answer.Anew is null || last is not null ? answer.Anew : "it kept nothing of it yet";
 
                 return answer.Failed is null && answer.Answers is not null ? answer
                     : throw new CodeGraphLackingException((platform is null ? string.Empty : $"mypy was asked of the code of {platform}: ") + (answer.Failed ?? "mypy answered nothing"));
+            }
+
+            // Each file whose own comments have mypy say nothing of it, with the one read in its place: looked for in each that is otherwise than the last bind read it, or had one then.
+            async Task<IReadOnlyDictionary<string, string>> SilentAsync()
+            {
+                var shadows = new Dictionary<string, string>(StringComparer.Ordinal);
+
+                foreach (var path in Work.Each(files).Where(path => last is null || last.Blobs.GetValueOrDefault(path) != Blob(path) || last.Silent.ContainsKey(path)))
+                {
+                    if (MypySettings.Without(await owner.FileSystem.ReadAllBytesAsync(FullPath(request.Root, path), cancellationToken).ConfigureAwait(false)) is { } without)
+                    {
+                        var shadow = Path.Combine(place, "shadows", $"{NameOfPlace(path)}.py");
+                        owner.FileSystem.CreateDirectory(Path.GetDirectoryName(shadow)!);
+                        await owner.FileSystem.WriteAllBytesAtomicAsync(shadow, without, cancellationToken).ConfigureAwait(false);
+                        shadows[OfProject(path)] = shadow;
+                    }
+                }
+
+                return shadows;
+            }
+
+            // The project's configuration, or a copy of it without what keeps mypy from answering or has it write beside the code.
+            async Task<string?> ConfigurationAsync()
+            {
+                if (configuration is null || MypySettings.Without(owner.FileSystem.ReadAllText(configuration), folder, owner.FileSystem.IsFileOrUnlooked) is not { } without)
+                {
+                    return configuration;
+                }
+
+                // mypy reads one by its name.
+                var copy = Path.Combine(place, "configuration", Path.GetFileName(configuration));
+                owner.FileSystem.CreateDirectory(Path.GetDirectoryName(copy)!);
+                await owner.FileSystem.WriteAllBytesAtomicAsync(copy, System.Text.Encoding.UTF8.GetBytes(without), cancellationToken).ConfigureAwait(false);
+                return copy;
             }
 
             // What the project's own platform's run says of a file, read again where its record moved.
@@ -715,7 +812,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             }
 
             var modules = Work.Each(told).SelectMany(run => Work.Each(run.Value?.Modules ?? []).Select(module => KeyValuePair.Create(PythonBoundProject.ModuleOf(run.Key, module.Key), module.Value))).ToDictionary(StringComparer.Ordinal);
-            return new() { Checker = tool.Key, Pytest = pytest?.Key ?? string.Empty, Configuration = Configuration(), Facts = Facts(bound), Others = others, Checked = read, Modules = modules, Tests = fixtures.Tests, Untold = fixtures.Lack?.Why, Unparsed = answers.Values.SelectMany(each => each[0].Unparsed).DistinctBy(file => file.Key).ToDictionary(file => OfTree(file.Key), file => file.Value, StringComparer.Ordinal), Blobs = BlobsOf(others.Keys) };
+            return new() { Checker = tool.Key, Pytest = pytest?.Key ?? string.Empty, Configuration = Configuration(), Facts = Facts(bound), Others = others, Checked = read, Modules = modules, Tests = fixtures.Tests, Untold = fixtures.Owed, Silent = silent.Keys.ToDictionary(OfTree, _ => true, StringComparer.Ordinal), Unparsed = answers.Values.SelectMany(each => each[0].Unparsed).DistinctBy(file => file.Key).ToDictionary(file => OfTree(file.Key), file => file.Value, StringComparer.Ordinal), Blobs = BlobsOf(others.Keys) };
         }
 
         /// <summary>Each file pytest loads for the project's tests that is none of the project's, a <c>conftest.py</c> it would, were it there, among them.</summary>
@@ -733,7 +830,6 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         {
             var folder = FullPath(request.Root, project.Folder);
             var packages = files.Where(file => NameOf(file) is "__init__.py" or "__init__.pyi").Select(FolderOf).ToHashSet(StringComparer.Ordinal);
-            var linked = request.Tree.Linked("python");
             var runs = new PythonRuns([.. files.Select(file => new PythonRunFile(OfProject(file), ImportsOf(file, packages)))], Roots(null));
             var kept = files.ToDictionary(file => file, file => new PythonReadFile { Blob = request.Entries[file].Blob ?? string.Empty, Imports = [.. Reached(file, runs, linked)] }, StringComparer.Ordinal);
             var configuration = Configuration();
@@ -743,10 +839,14 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             var made = new Dictionary<string, FileExtract>(StringComparer.Ordinal);
             var binder = new PyrightBinder(root, linked, Held);
             PyrightTestCases? cases = null;
+            var temporary = keeps.Made.Below(NameOfPlace(project.Folder)).Below("temporary");
 
             try
             {
-                await using var server = asked.Count == 0 ? null : await PyrightServer.StartAsync(owner.Runner, tool, folder, cancellationToken).ConfigureAwait(false);
+                // The folder of all that is kept, which is there before a child is given one below it.
+                owner.FileSystem.CreateDirectory(PlaceOf(keeps.Handed, project.Folder));
+                temporary.Fresh();
+                await using var server = asked.Count == 0 ? null : await PyrightServer.StartAsync(owner.Runner, tool, folder, [.. runs.OnEveryPath.Select(from => FullPath(folder, from)), .. Beyond.Select(from => FullPath(request.Root, from))], temporary.Path, cancellationToken).ConfigureAwait(false);
 
                 foreach (var path in asked.Order(StringComparer.Ordinal))
                 {
@@ -772,6 +872,10 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             {
                 throw new CodeGraphLackingException($"pyright failed: {ex.Message}");
             }
+            finally
+            {
+                temporary.Remove();
+            }
 
             var orders = Orders(made);
             orders.Tell(made.Values.SelectMany(PyrightBinder.Members));
@@ -794,7 +898,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             }
 
             var others = kept.Values.SelectMany(file => file.Imports).Where(path => !_files.Contains(path)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToDictionary(path => path, _ => string.Empty, StringComparer.Ordinal);
-            return new() { Checker = tool.Key, Pytest = pytest?.Key ?? string.Empty, Configuration = configuration, Facts = Facts(bound), Others = others, Blobs = BlobsOf(others.Keys), Files = kept, Tests = fixtures.Tests, Untold = fixtures.Lack?.Why, Given = files.ToDictionary(file => file, file => Given(file, fixtures), StringComparer.Ordinal) };
+            return new() { Checker = tool.Key, Pytest = pytest?.Key ?? string.Empty, Configuration = configuration, Facts = Facts(bound), Others = others, Blobs = BlobsOf(others.Keys), Files = kept, Tests = fixtures.Tests, Untold = fixtures.Owed, Given = files.ToDictionary(file => file, file => Given(file, fixtures), StringComparer.Ordinal) };
 
             FileExtract? Held(string path) => made.GetValueOrDefault(path) ?? request.Held(path);
 
@@ -841,8 +945,12 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         /// <param name="Tests">What is kept of it: each file it answered of - that it could not collect it is its answer too -, and none of one it did not, so that is asked of again.</param>
         /// <param name="Uncollected">Each file of tests it could not collect, by its path, with why, and what leads that file to every fixture it may be given.</param>
         /// <param name="Lack">What the project lacks to have its fixtures named; null where pytest answered.</param>
-        private sealed record FixturesSaid(PythonFixtures Fixtures, IReadOnlyDictionary<string, PythonTestFile> Tests, IReadOnlyDictionary<string, (string Why, IReadOnlyList<ExtractEdge> Leads)> Uncollected, ExtractLack? Lack)
+        /// <param name="Partly">Why a run of several did not answer, where another did; null where none did not.</param>
+        private sealed record FixturesSaid(PythonFixtures Fixtures, IReadOnlyDictionary<string, PythonTestFile> Tests, IReadOnlyDictionary<string, (string Why, IReadOnlyList<ExtractEdge> Leads)> Uncollected, ExtractLack? Lack, string? Partly = null)
         {
+            /// <summary>Why pytest is to be asked again though nothing changed; null where it answered of all it was asked.</summary>
+            public string? Owed => Lack?.Why ?? Partly;
+
             /// <summary>
             /// The file at <paramref name="path"/>, bound but for its fixtures, bound to those too. One pytest cannot collect, of whose tests
             /// nothing says which they are given, leads as a whole to each it may be: all its tests run where one of those changes.
@@ -878,7 +986,6 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         /// </summary>
         private async Task<FixturesSaid> FixturesAsync(PythonBoundProject? last, PythonRuns runs, string place, CancellationToken cancellationToken)
         {
-            var linked = request.Tree.Linked("python");
             var tests = new SortedDictionary<string, PythonTestFile>(StringComparer.Ordinal);
 
             var by = $"{pytest?.Key}\n{Configuration()}";
@@ -912,10 +1019,10 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
             if (asked.Count == 0)
             {
-                return new(new(tests.Values.SelectMany(file => file.Uses), Asks), tests, Untold(Uncollected()), null);
+                return new(Fixtures(), tests, Untold(Uncollected()), null);
             }
 
-            var (uses, uncollected, failed) = await UsesAsync(installed, runs.OnEveryPath, asked, place, cancellationToken).ConfigureAwait(false);
+            var (uses, uncollected, failed, partly) = await UsesAsync(installed, runs.OnEveryPath, asked, tests.Count > 0, place, cancellationToken).ConfigureAwait(false);
 
             if (failed is null && uncollected.Count > 0)
             {
@@ -945,8 +1052,11 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             }
 
             return failed is not null && Older
-                ? new(new(tests.Values.SelectMany(file => file.Uses), Asks), tests, Untold(asked.ToDictionary(path => path, _ => failed, StringComparer.Ordinal)), null)
-                : new(new(tests.Values.SelectMany(file => file.Uses), Asks), tests, Untold(Uncollected().Concat(uncollected.Where(file => !tests.ContainsKey(file.Key)).Select(file => KeyValuePair.Create(file.Key, file.Value.Why)))), failed is null ? null : LackOf(failed));
+                ? new(Fixtures(), tests, Untold(asked.ToDictionary(path => path, _ => failed, StringComparer.Ordinal)), null)
+                : new(Fixtures(), tests, Untold(Uncollected().Concat(uncollected.Where(file => !tests.ContainsKey(file.Key)).Select(file => KeyValuePair.Create(file.Key, file.Value.Why)))), failed is null ? null : LackOf(failed), partly);
+
+            PythonFixtures Fixtures()
+                => new(tests.Values.SelectMany(file => file.Uses), Asks, new PythonFixtureLevels(files, FactsOf, request.Entries.ContainsKey, file => Reached(file, runs, linked), tests.Values.SelectMany(file => file.Uses)).Before);
 
             // Each kept as one it could not collect, with why.
             IEnumerable<KeyValuePair<string, string>> Uncollected()
@@ -983,17 +1093,139 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
         /// <summary>
         /// What pytest gives each test of <paramref name="asked"/>, by the file and the node of the test, each of those files it could not
-        /// collect, with why and the files of the tree its error came through - null of one it collected and left tests of out -, and why it answered of none, where it did not. The project's own folders are first on Python's path, before
+        /// collect, with why and the files of the tree its error came through - null of one it collected and left tests of out -, why it answered of none of the project, where it did not - <paramref name="answered"/> says whether it did before, of a file not asked of now -, and why a run of it did not where another did. The project's own folders are first on Python's path, before
         /// any its environment names.
         /// </summary>
-        private async Task<(IReadOnlyList<(string File, PythonTestUse Use)> Uses, IReadOnlyDictionary<string, (string Why, IReadOnlyList<string>? Through)> Uncollected, string? Failed)> UsesAsync(PytestTool tool, IReadOnlyList<string> common, IReadOnlyList<string> asked, string place, CancellationToken cancellationToken)
+        private async Task<(IReadOnlyList<(string File, PythonTestUse Use)> Uses, IReadOnlyDictionary<string, (string Why, IReadOnlyList<string>? Through)> Uncollected, string? Failed, string? Partly)> UsesAsync(PytestTool tool, IReadOnlyList<string> common, IReadOnlyList<string> asked, bool answered, string place, CancellationToken cancellationToken)
         {
-            var folder = FullPath(request.Root, project.Folder);
+            var uses = new List<(string, PythonTestUse)>();
+            var uncollected = new Dictionary<string, (string Why, IReadOnlyList<string>? Through)>(StringComparer.Ordinal);
+            var failed = new List<(string Why, IReadOnlyList<string> Of)>();
+
+            foreach (var group in asked.GroupBy(path => ConfigurationOfPytest(FolderOf(path))).OrderBy(group => group.Key, StringComparer.Ordinal))
+            {
+                // A run holds one module of a name, so there are as many as the most files of one, each file in one of them. What pytest says all the same is of one name goes in a run after, which collects one at least.
+                var endings = new PytestEndings(folder => request.Entries.ContainsKey(folder.Length == 0 ? "conftest.py" : $"{folder}/conftest.py"));
+                var home = group.Key is null ? project.Folder : FolderOf(group.Key);
+
+                foreach (var startsIn in group.GroupBy(path => PytestFixtures.StartsIn(home, path), StringComparer.Ordinal).OrderBy(start => start.Key is not null).ThenBy(start => start.Key, StringComparer.Ordinal))
+                {
+                    if (startsIn.Key is not { } from)
+                    {
+                        foreach (var path in startsIn)
+                        {
+                            uncollected[path] = (PytestFixtures.Unasked, null);
+                        }
+
+                        continue;
+                    }
+
+                    foreach (var alone in ByModule([.. startsIn], OptionsOf(group.Key)))
+                    {
+                        // What ended others ends it too, with no start to learn it by.
+                        if (endings.Of(alone) is { } known)
+                        {
+                            failed.Add((known, alone));
+                            continue;
+                        }
+
+                        for (var left = alone; left.Count > 0;)
+                        {
+                            Work.Step();
+                            var (said, not, why) = await UsesAsync(tool, common, group.Key, from, left, place, cancellationToken).ConfigureAwait(false);
+                            var again = not.Where(file => file.Value.OneName).Select(file => file.Key).ToList();
+
+                            if (why is var (reason, below, usage))
+                            {
+                                failed.Add((reason, left));
+                                endings.Ended(left, reason, below, usage);
+                            }
+                            else
+                            {
+                                endings.Answered(left);
+                            }
+
+                            uses.AddRange(said);
+
+                            foreach (var (path, (words, through, _)) in not.Where(file => !file.Value.OneName || again.Count == left.Count))
+                            {
+                                uncollected[path] = (words, through);
+                            }
+
+                            left = again.Count < left.Count ? again : [];
+                        }
+                    }
+                }
+            }
+
+            // Where it answers of some, those of a run it did not end are files it did not collect, and nothing is kept of them: it is asked again. So too where it answered of others at a sync before, as a graph made whole would have it.
+            if (!answered && failed.Sum(run => run.Of.Count) == asked.Count)
+            {
+                return ([], None, failed[0].Why, null);
+            }
+
+            foreach (var (why, of) in failed)
+            {
+                foreach (var path in of)
+                {
+                    uncollected[path] = (why, []);
+                }
+            }
+
+            return ([.. uses.DistinctBy(use => (use.Item2.Test, string.Join(' ', use.Item2.Fixtures.Select(given => $"{given.Key}={given.Value}"))))], uncollected, null, failed.Count > 0 ? failed[0].Why : null);
+        }
+
+        /// <summary>
+        /// <paramref name="asked"/> in as many parts as the most of them that are one module to pytest: by its name from the folder its outermost package stands in, but where the options <paramref name="options"/> have it tell each file by its
+        /// path. A step a file and a folder it is a package of.
+        /// </summary>
+        private List<IReadOnlyList<string>> ByModule(IReadOnlyList<string> asked, List<string>? options)
+        {
+            if (options?.Index().Any(option => option.Item == "--import-mode=importlib" || (option.Item == "--import-mode" && option.Index + 1 < options.Count && options[option.Index + 1] == "importlib")) == true)
+            {
+                return [asked];
+            }
+
+            var parts = new List<IReadOnlyList<string>>();
+            var of = new Dictionary<string, int>(StringComparer.Ordinal);
+
+            foreach (var path in asked)
+            {
+                Work.Step();
+                var top = FolderOf(path);
+
+                while (top.Length > 0 && request.Entries.ContainsKey($"{top}/__init__.py"))
+                {
+                    Work.Step();
+                    top = FolderOf(top);
+                }
+
+                var part = of[top.Length == 0 ? path : path[(top.Length + 1)..]] = of.GetValueOrDefault(top.Length == 0 ? path : path[(top.Length + 1)..], -1) + 1;
+
+                if (part == parts.Count)
+                {
+                    parts.Add(new List<string>());
+                }
+
+                ((List<string>)parts[part]).Add(path);
+            }
+
+            return parts;
+        }
+
+        /// <summary>One run of <paramref name="tool"/> over the files of tests <paramref name="asked"/>, configured by <paramref name="configuration"/>, the file it takes its own from, and started in the folder <paramref name="from"/> (<see cref="PytestFixtures.StartsIn"/>).</summary>
+        private async Task<(IReadOnlyList<(string File, PythonTestUse Use)> Uses, IReadOnlyDictionary<string, (string Why, IReadOnlyList<string>? Through, bool OneName)> Uncollected, (string Why, string? Below, bool Usage)? Failed)> UsesAsync(PytestTool tool, IReadOnlyList<string> common, string? configuration, string from, IReadOnlyList<string> asked, string place, CancellationToken cancellationToken)
+        {
+            var none = new Dictionary<string, (string Why, IReadOnlyList<string>? Through, bool OneName)>(StringComparer.Ordinal);
+            var own = FullPath(request.Root, project.Folder);
+            var home = configuration is null ? own : FullPath(request.Root, FolderOf(configuration));
+            var folder = FullPath(request.Root, from);
+            var options = OptionsOf(configuration);
             var root = CodeGraphTreeRoot.Of(owner.FileSystem, request.Root);
             var standing = new Dictionary<string, ILookup<int, ExtractNode>>(StringComparer.Ordinal);
             var list = Path.Combine(place, "tests");
             owner.FileSystem.CreateDirectory(place);
-            await owner.FileSystem.WriteAllBytesAtomicAsync(list, System.Text.Encoding.UTF8.GetBytes(string.Join('\n', asked.Select(OfProject).Where(path => !path.Any(char.IsControl))) + "\n"), cancellationToken).ConfigureAwait(false);
+            await owner.FileSystem.WriteAllBytesAtomicAsync(list, System.Text.Encoding.UTF8.GetBytes(string.Join('\n', asked.Where(path => !path.Any(char.IsControl)).Select(path => PathContainment.Forward(Path.GetRelativePath(folder, FullPath(request.Root, path))))) + "\n"), cancellationToken).ConfigureAwait(false);
             var listed = $"@{list}";
             var (result, failed) = await StartAsync(listed).ConfigureAwait(false);
 
@@ -1004,17 +1236,21 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
             if (result is null)
             {
-                return ([], None, failed ?? "pytest did not end");
+                return ([], none, (failed ?? "pytest did not end", failed is null ? null : string.Empty, false));
             }
 
             if (PytestFixtures.Failure(result.ExitCode, result.StandardOutput, result.StandardError) is { } ended)
             {
-                return ([], None, ended);
+                return ([], none, (
+                    ended,
+                    PytestFixtures.EndedAt(result.ExitCode, result.StandardError) is { } conftest ? FolderOf(root.PathOf(Path.GetFullPath(conftest, folder)) ?? string.Empty)
+                        : PytestFixtures.EndedAtAnOption(result.ExitCode, result.StandardError) ? string.Empty : null,
+                    result.ExitCode == PytestFixtures.Usage));
             }
 
             if (PytestFixtures.Read(result.StandardOutput, out var unread) is not { } answer)
             {
-                return ([], None, $"pytest's answer is not written as this reader knows it: {unread}");
+                return ([], none, ($"pytest's answer is not written as this reader knows it: {unread}", null, false));
             }
 
             var uses = new List<(string, PythonTestUse)>();
@@ -1056,7 +1292,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 }
             }
 
-            var uncollected = new Dictionary<string, (string Why, IReadOnlyList<string>? Through)>(StringComparer.Ordinal);
+            var uncollected = new Dictionary<string, (string Why, IReadOnlyList<string>? Through, bool OneName)>(StringComparer.Ordinal);
             var came = new Dictionary<PytestError, IReadOnlyList<string>>(ReferenceEqualityComparer.Instance);
 
             foreach (var file in broken.Count == 0 ? [] : asked)
@@ -1068,7 +1304,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                     if (broken.TryGetValue(at, out var why))
                     {
                         uncollected[file] = (why.Why, came.TryGetValue(why, out var held) ? held
-                            : came[why] = [.. why.Through.Select(through => root.PathOf(Path.GetFullPath(through, folder))).OfType<string>().Where(request.Tree.Linked("python").Contains).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]);
+                            : came[why] = [.. why.Through.Select(through => root.PathOf(Path.GetFullPath(through, folder))).OfType<string>().Where(linked.Contains).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], why.IsOfOneName);
                         break;
                     }
                 }
@@ -1081,11 +1317,11 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
                 foreach (var file in asked.Where(file => Work.Each(request.Held(file)?.Nodes ?? []).Any(node => node.Kind == CodeNodeKinds.Member && (node.Test || node.TestByType) && Asking.GetValueOrDefault(node.Id.Whole())?.Names.Count > 0 && !told.Contains(node.Id.Whole()))))
                 {
-                    uncollected.TryAdd(file, ($"it left {answer.LeftOut.ToString(CultureInfo.InvariantCulture)} tests out of what it was asked, as an option or the code of the project has it, and not which", null));
+                    uncollected.TryAdd(file, ($"it left {answer.LeftOut.ToString(CultureInfo.InvariantCulture)} tests out of what it was asked, as an option or the code of the project has it, and not which", null, false));
                 }
             }
 
-            return ([.. uses.DistinctBy(use => (use.Item2.Test, string.Join(' ', use.Item2.Fixtures.Select(given => $"{given.Key}={given.Value}"))))], uncollected, null);
+            return (uses, uncollected, null);
 
             async Task<(ProcessResult? Result, string? Failed)> StartAsync(string of)
             {
@@ -1096,17 +1332,24 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 return await PythonChildren.RunAsync(
                     owner.Runner,
                     tool.Program,
-                    [.. tool.Leading, .. PytestFixtures.Arguments(cache.Path), of],
+                    [
+                        .. tool.Leading,
+                        .. PytestFixtures.Arguments(cache.Path, options),
+
+                        // With no configuration, pytest goes by where what it is given stands, and loads no conftest.py above that. From the folder it is started in, which a link may lead to.
+                        .. configuration is null ? (string[])["--confcutdir", Path.GetRelativePath(folder, FullPath(request.Root, Topmost))] : [],
+                        of,
+                    ],
                     folder,
                     new Dictionary<string, string?>(StringComparer.Ordinal)
                     {
                         ["PYTHONSAFEPATH"] = null,
-                        ["PYTHONPATH"] = string.Join(Path.PathSeparator, common.Append(string.Empty).Select(from => FullPath(folder, from)).Where(from => !from.Contains(Path.PathSeparator, StringComparison.Ordinal))),
+                        ["PYTHONPATH"] = string.Join(Path.PathSeparator, common.Append(string.Empty).Select(one => FullPath(own, one)).Concat(Beyond.Select(one => FullPath(request.Root, one))).Concat(folder == home ? [] : [home]).Distinct(StringComparer.Ordinal).Where(from => !from.Contains(Path.PathSeparator, StringComparison.Ordinal))),
                     },
                     cancellationToken).ConfigureAwait(false);
             }
 
-            string? FileOf(string named) => root.PathOf(Path.GetFullPath(named, folder)) is { } path && request.Tree.Linked("python").Contains(path) ? path : null;
+            string? FileOf(string named) => root.PathOf(Path.GetFullPath(named, folder)) is { } path && linked.Contains(path) ? path : null;
 
             // The function whose code begins on the line: at its first decorator, as its node does.
             ExtractNode? NodeAt(string file, int line)
@@ -1142,7 +1385,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         {
             var classes = new Dictionary<string, PythonClass>(StringComparer.Ordinal);
 
-            foreach (var type in Work.Each(request.Tree.Linked("python")).SelectMany(ClassesOf))
+            foreach (var type in Work.Each(linked).SelectMany(ClassesOf))
             {
                 classes[type.Id] = type;
             }
@@ -1207,9 +1450,15 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                         Add(from, import.Target);
                     }
                 }
-                else if (import.Form == CodeImportForms.Rooted && runs.TakenFrom(OfProject(file), import.Target.Split('/', 2)[0].Replace(".py", string.Empty, StringComparison.Ordinal)) is { } from)
+                else if (import.Form == CodeImportForms.Rooted)
                 {
-                    Add(OfTree(from).TrimEnd('/'), import.Target);
+                    // Where no folder of the project holds the name whole, another project of the tree may hold some of it, by where the environment has it installed.
+                    var (folders, whole) = runs.TakenFromEach(OfProject(file), import.Target);
+
+                    foreach (var from in folders.Select(from => OfTree(from).TrimEnd('/')).Concat(whole ? [] : Beyond))
+                    {
+                        Add(from, import.Target);
+                    }
                 }
             }
 
@@ -1266,7 +1515,6 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             var answer = each[0];
             var asked = run.Files.ToHashSet(StringComparer.Ordinal);
             var root = CodeGraphTreeRoot.Of(owner.FileSystem, request.Root);
-            var linked = request.Tree.Linked("python");
             var platforms = each.Select(one => (
                 Answer: one,
                 Answers: one.Answers!,
@@ -1364,10 +1612,86 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
         /// <summary>What the project's files that configure anything of it hold, by their blobs.</summary>
         private string Configuration()
-            => string.Join('\n', Configures
-                .Select(OfTree).Select(path => $"{path} {request.Entries.GetValueOrDefault(path)?.Blob}"));
+            => _configuration ??= string.Join('\n', Configures.Select(OfTree)
+                .Concat(files.Select(FolderOf).Distinct(StringComparer.Ordinal).Select(ConfigurationOfPytest).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Where(path => FolderOf(path) != project.Folder))
+                .Select(path => $"{path} {request.Entries.GetValueOrDefault(path)?.Blob}").Append($"topmost {Topmost}"));
 
-        /// <summary>The folders the project's configuration has modules looked for in: mypy's own path, and each its projects' and pytest's files name.</summary>
+        private string? _configuration;
+
+        /// <summary>
+        /// The folder no <c>conftest.py</c> above which is of a run of the project's tests that no file configures, as pytest started in the project's folder over all of it has it: the nearest at or above it with a <c>pyproject.toml</c>,
+        /// else with a <c>setup.py</c>, else its own.
+        /// </summary>
+        private string Topmost => _topmost ??= AtOrAbove("pyproject.toml") ?? AtOrAbove("setup.py") ?? project.Folder;
+
+        private string? _topmost;
+
+        /// <summary>The nearest folder at or above the project's that holds a <paramref name="name"/>; null where none does.</summary>
+        private string? AtOrAbove(string name)
+        {
+            for (var folder = project.Folder; ; folder = FolderOf(folder))
+            {
+                Work.Step();
+
+                if (request.Entries.ContainsKey(folder.Length == 0 ? name : $"{folder}/{name}"))
+                {
+                    return folder;
+                }
+
+                if (folder.Length == 0)
+                {
+                    return null;
+                }
+            }
+        }
+
+        /// <summary>The file pytest takes its configuration from, of tests that stand in each folder asked for; null where none does.</summary>
+        private readonly Dictionary<string, string?> _pytestBy = new(StringComparer.Ordinal);
+
+        /// <summary>The options <paramref name="configuration"/>, a file pytest takes its own from, has every run take; null where there is none, or it sets none that can be read.</summary>
+        private List<string>? OptionsOf(string? configuration)
+            => configuration is null ? null : PytestConfiguration.PytestArgs(configuration, owner.FileSystem.ReadAllText(FullPath(request.Root, configuration)).ReplaceLineEndings("\n").Split('\n'), "addopts", out _);
+
+        /// <summary>The file the tests in <paramref name="folder"/> are configured by, as pytest finds it: that of the nearest folder at or above theirs, in the tree, that holds one; null where none does. A step a folder, once.</summary>
+        private string? ConfigurationOfPytest(string folder)
+        {
+            var open = new Stack<string>();
+            string? found;
+
+            while (!_pytestBy.TryGetValue(folder, out found))
+            {
+                Work.Step();
+                open.Push(folder);
+                found = Configures.Select(name => folder.Length == 0 ? name : $"{folder}/{name}").Where(request.Entries.ContainsKey)
+                    .Select(path => (Path: path, request.Held(path)?.Gives)).Where(file => file.Gives?.Kind == PytestNaming.Kind).OrderBy(file => file.Gives!.Rank).Select(file => file.Path).FirstOrDefault();
+
+                if (found is not null || folder.Length == 0)
+                {
+                    break;
+                }
+
+                folder = FolderOf(folder);
+            }
+
+            while (open.TryPop(out var below))
+            {
+                _pytestBy[below] = found;
+            }
+
+            return found;
+        }
+
+        private IReadOnlyList<string>? _sources;
+
+        /// <summary>The folders of the tree the project's environment has on Python's path, where what is installed to be edited stands (<see cref="PythonInstalls.SourcesOf"/>).</summary>
+        private IReadOnlyList<string> Sources => _sources ??= found.SourcesOf(keeps.Installed, project.Folder);
+
+        /// <summary>Those of <see cref="Sources"/> that are outside the project's folder.</summary>
+        private IEnumerable<string> Beyond => Sources.Where(folder => !IsOwn(folder));
+
+        private bool IsOwn(string folder) => project.Folder.Length == 0 || folder == project.Folder || folder.StartsWith($"{project.Folder}/", StringComparison.Ordinal);
+
+        /// <summary>The folders the project's configuration has modules looked for in - mypy's own path, and each its projects' and pytest's files name - and then those its environment does.</summary>
         private IReadOnlyList<string> Roots(string? configuration)
         {
             var roots = new List<string>();
@@ -1382,7 +1706,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 roots.AddRange(request.Held(OfTree(file))?.LayoutRoots ?? []);
             }
 
-            return [.. roots.Select(root => PythonRoots.Within(root)).OfType<string>().Distinct(StringComparer.Ordinal)];
+            return [.. roots.Select(root => PythonRoots.Within(root)).OfType<string>().Concat(Sources.Where(IsOwn).Select(folder => folder == project.Folder ? string.Empty : OfProject(folder))).Distinct(StringComparer.Ordinal)];
         }
 
         /// <summary>The whole name of each module the file imports: a bare one's as it writes it, and its own outermost package's where it imports beside it.</summary>

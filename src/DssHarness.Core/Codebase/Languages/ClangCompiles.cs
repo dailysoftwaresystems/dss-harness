@@ -1,12 +1,15 @@
 using System.Text.Json;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Results;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>One compile a build runs, as its <c>compile_commands.json</c> says it.</summary>
-/// <param name="Directory">The directory it runs in, which a path of it that is no whole one is of.</param>
+/// <param name="Directory">The full path of the directory it runs in, which a path of it that is no whole one is of.</param>
 /// <param name="File">The full path of the file it compiles.</param>
 /// <param name="Command">Its words, its program the first.</param>
 internal sealed record ClangCompile(string Directory, string File, IReadOnlyList<string> Command)
@@ -125,10 +128,13 @@ internal static class ClangCompiles
     /// passed over would leave files unread in silence.
     /// </summary>
     /// <param name="json">The file's text.</param>
+    /// <param name="build">The full path of the folder that holds the file: a directory it says that is no full path, as <c>.</c>, or one of no drive on Windows, is taken from there.</param>
     /// <param name="windows">Whether the build ran on Windows, whose programs split their own command line; any other system's is split as its shell does.</param>
-    public static (IReadOnlyList<ClangCompile> Compiles, string? Problem) Read(string json, bool windows)
+    /// <param name="textOf">The text of the file at a full path, or null where none stands: read of each file of words a command names (<c>@includes.rsp</c>).</param>
+    public static (IReadOnlyList<ClangCompile> Compiles, string? Problem) Read(string json, string build, bool windows, Func<string, string?> textOf)
     {
         ArgumentNullException.ThrowIfNull(json);
+        ArgumentNullException.ThrowIfNull(textOf);
 
         var compiles = new List<ClangCompile>();
 
@@ -146,12 +152,14 @@ internal static class ClangCompiles
                 if (entry.ValueKind != JsonValueKind.Object
                     || Text(entry, "directory") is not { Length: > 0 } directory
                     || Text(entry, "file") is not { Length: > 0 } file
-                    || Words(entry, windows) is not { Count: > 0 } words)
+                    || Words(entry, windows) is not { Count: > 0 } words
+                    || directory.Contains('\0') || file.Contains('\0'))
                 {
                     return ([], string.Create(System.Globalization.CultureInfo.InvariantCulture, $"its compile {compiles.Count + 1} says no directory, file or command"));
                 }
 
-                compiles.Add(new(directory, Whole(file, directory), words));
+                directory = Whole(directory, build);
+                compiles.Add(Spelt(new(directory, Whole(file, directory), words), textOf));
             }
         }
         catch (JsonException ex)
@@ -162,8 +170,67 @@ internal static class ClangCompiles
         return (compiles, null);
     }
 
-    /// <summary><paramref name="path"/> whole, taken from <paramref name="directory"/> where it is not, its dots gone.</summary>
-    internal static string Whole(string path, string directory) => Path.GetFullPath(Path.Combine(directory, path));
+    /// <summary>
+    /// <paramref name="compile"/> with the words of each file its command names in that file's place, as CMake writes the include directories of a MinGW's Makefiles, once a file: each is
+    /// let through as a word of the command is. Where a file does not stand or read, or one of the words is not let through, the command stays as it is and the file alone is what is
+    /// named, for a build directory an agent's work may have written can name any file, whose words are not to be told.
+    /// </summary>
+    private static ClangCompile Spelt(ClangCompile compile, Func<string, string?> textOf)
+    {
+        if (!compile.Command.Any(IsFileOfWords))
+        {
+            return compile;
+        }
+
+        var words = new List<string>();
+        var read = new HashSet<string>(StringComparer.Ordinal);
+        var left = new Stack<string>(compile.Command.Reverse());
+
+        while (left.TryPop(out var word))
+        {
+            Work.Step();
+
+            if (!IsFileOfWords(word))
+            {
+                words.Add(word);
+                continue;
+            }
+
+            // No path holds a null character: such a word names no file.
+            if (word.Contains('\0') || Whole(word[1..], compile.Directory) is not { } file || !read.Add(file) || TextOf(file) is not { } text)
+            {
+                return compile;
+            }
+
+            IEnumerable<string> inside = compile.Cl ? text.Split(['\r', '\n']).SelectMany(NinjaRebuildGraph.CommandLineArguments) : IncludeSearch.ShellWords(text);
+
+            foreach (var inner in inside.Reverse())
+            {
+                left.Push(inner);
+            }
+        }
+
+        var spelt = compile with { Command = words };
+        return words.Count > 0 && spelt.Options().Refused is null ? spelt : compile;
+
+        static bool IsFileOfWords(string word) => word.Length > 1 && word[0] == '@';
+
+        // One that stands and does not read is as one that does not stand: its own source alone is left unread for it.
+        string? TextOf(string file)
+        {
+            try
+            {
+                return textOf(file);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is LinkCycleException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary><paramref name="path"/> whole, taken from <paramref name="directory"/>, a full path, where it is not - its drive too, where it says none -, its dots gone.</summary>
+    internal static string Whole(string path, string directory) => Path.GetFullPath(path, directory);
 
     private static string? Text(JsonPart entry, string name)
         => entry.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

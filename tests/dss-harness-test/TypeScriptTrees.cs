@@ -144,7 +144,7 @@ internal sealed class TypeScriptTrees : IDisposable
 
         if (changed.Length > 0)
         {
-            tree = tree with { Changed = changed.ToHashSet(StringComparer.Ordinal), Since = _before, SinceDigest = CodeGraphLinkedFiles.Of(_before!).Digest };
+            tree = tree with { Changed = changed.ToHashSet(StringComparer.Ordinal), Since = _before, SinceDigest = CodeGraphLinkedFiles.Of(_before!).DigestFor(_resolvers.All[0].Languages) };
         }
 
         var binding = await _resolvers.BindAsync(_resolvers.All[0], tree, path => Held.GetValueOrDefault(path), new ResolverPreparation(_harness.ProcessRunner, CSharpTrees.RowEnvironment()), TestContext.Current.CancellationToken);

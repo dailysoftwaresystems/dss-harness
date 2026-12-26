@@ -14,6 +14,61 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class CSharpBoundClosureTests
 {
+    /// <summary>
+    /// A method given where any delegate is wanted, as a web application's routes are given theirs, is the method, by its name alone or read off its type, and no word says the compiler cannot bind it; one of a
+    /// group no type chooses from is in error, as the compiler says.
+    /// </summary>
+    [Fact]
+    public void AMethodGivenAsADelegate_IsTheMethod_AndNoErrorOfTheCompilers()
+    {
+        const string Routes = """
+            namespace App;
+            public static class Costs { public static int Apart() => 1; public static int Two() => 1; public static int Two(int of) => of; }
+            public static class Routes
+            {
+                public static int Own() => 1;
+                public static void Map(string path, System.Delegate handler) { }
+                public static void All() { Map("/apart", Costs.Apart); Map("/own", Own); }
+            }
+            """;
+        var bound = AffectedTree.BoundExtracts(("App/Routes.cs", Routes))["App/Routes.cs"];
+
+        Assert.Empty(bound.Dynamic);
+        Assert.Equal(["csharp:/Tree/App.Costs.Apart()", "csharp:/Tree/App.Routes.Own()"], bound.References.Where(reference => reference is { Line: 7, Name: "Apart" or "Own" }).SelectMany(reference => reference.Targets!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+        Assert.Contains("App/Routes.cs:7", Assert.Throws<InvalidOperationException>(() => AffectedTree.BoundExtracts(("App/Routes.cs", Routes.Replace("Costs.Apart", "Costs.Two", StringComparison.Ordinal)))).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether the compiler has an error at a method given where any delegate is wanted, or at a name it cannot bind, is read of the file's errors, asked once for them all: ten times the routes of one body cost ten times as much
+    /// and not a hundred. Red where they are asked for each name.
+    /// </summary>
+    /// <param name="given">The method each route is given.</param>
+    [Theory]
+    [InlineData("Costs.Apart")]
+    [InlineData("Costs.Two")]
+    public void AFilesErrors_AreAskedOnce_HoweverManyMethodsItGivesAsDelegates(string given)
+    {
+        long Steps(int routes)
+        {
+            var text = $$"""
+                namespace App;
+                public static class Costs { public static int Apart() => 1; public static int Two() => 1; public static int Two(int of) => of; }
+                public static class Routes
+                {
+                    public static void Map(string path, System.Delegate handler) { }
+                    public static void All()
+                    {
+                {{string.Join('\n', Enumerable.Repeat($"        Map(\"/at\", {given});", routes))}}
+                    }
+                }
+                """;
+            return DssHarness.Core.Work.Counted(() => AffectedTree.BoundInError(("App/Routes.cs", text)));
+        }
+
+        var (few, some, many) = (Steps(10), Steps(110), Steps(1010));
+        Assert.InRange(many - some, 1, (some - few) * 12);
+    }
+
     private const string Job = "src/Job.cs";
 
     /// <summary>

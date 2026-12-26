@@ -103,6 +103,201 @@ public sealed class ClangFrameworkTests
     }
 
     /// <summary>
+    /// The tests a list of the project's own has a macro write, once for each thing it holds, are chosen by what they call and by what the list or that macro says, wherever the list
+    /// is defined; and what calls a like list for something else is no test.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATestAListHasAMacroWrite_IsChosenByWhatItCalls(bool isOfAHeader)
+    {
+        const string List = "#define SIZES(X) X(Small, 1) X(Large, 2)\n";
+        var tree = AffectedTree.Of(
+            ("code.hpp", "#pragma once\nint low(int);\nint high(int);\n" + (isOfAHeader ? List : string.Empty)),
+            ("tests/test.cpp", "#include <gtest/gtest.h>\n#include \"../code.hpp\"\n" + (isOfAHeader ? string.Empty : List) + """
+                #define SIZE_TEST(name, value) TEST(Sizes, name) { EXPECT_EQ(value, low(value)); }
+                SIZES(SIZE_TEST)
+                #define SIZE_OF(name, value) int of_##name() { return high(value); }
+                SIZES(SIZE_OF)
+                TEST(Alone, Holds) { EXPECT_EQ(1, 1); }
+                TEST(Alone, Calls) { EXPECT_EQ(1, of_Small()); }
+                """));
+
+        Assert.Equal(["SIZES(SIZE_TEST)"], Tests(tree, "code.hpp", "cpp:low(int)"));
+        Assert.Equal(["Alone.Calls"], Tests(tree, "code.hpp", "cpp:high(int)"));
+    }
+
+    /// <summary>
+    /// The tests a macro alone on its line writes, and those a list writes by a macro another file defines, are chosen by what they call, whatever follows them and
+    /// whichever file defines the list and the macro; and what stands beside them is read as ever.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATestAMacroAloneWrites_AndOneAListOfAnotherFileWrites_AreChosenByWhatTheyCall(bool isOfAHeader)
+    {
+        const string Lists = """
+            #define ONE(name, call) TEST(Made, name) { EXPECT_EQ(1, call(1)); }
+            #define BOTH ONE(First, low) ONE(Second, low)
+            #define LAST ONE(Third, last)
+            #define MIDDLE ONE(Fourth, middle)
+            #define SIZES(X) X(Small, 1) X(Large, 2)
+            #define SIZE_TEST(name, value) TEST(Sizes, name) { EXPECT_EQ(value, high(value)); }
+
+            """;
+        var tree = AffectedTree.Of(
+            ("code.hpp", "#pragma once\nint low(int);\nint high(int);\nint last(int);\nint middle(int);\nint other(int);\n"),
+            ("tests/lists.hpp", "#pragma once\n#include <gtest/gtest.h>\n" + (isOfAHeader ? Lists : string.Empty)),
+            ("tests/test.cpp", "#include \"lists.hpp\"\n#include \"../code.hpp\"\n" + (isOfAHeader ? string.Empty : Lists) + """
+                BOTH
+                TEST(Alone, Holds) { EXPECT_EQ(1, other(1)); }
+                MIDDLE
+                int twice(int n) { return 2 * n; }
+                SIZES(SIZE_TEST)
+                LAST
+                """));
+
+        Assert.Equal(["BOTH"], Tests(tree, "code.hpp", "cpp:low(int)"));
+        Assert.Equal(["Alone.Holds"], Tests(tree, "code.hpp", "cpp:other(int)"));
+        Assert.Equal(["SIZES(SIZE_TEST)"], Tests(tree, "code.hpp", "cpp:high(int)"));
+        Assert.Equal(["MIDDLE"], Tests(tree, "code.hpp", "cpp:middle(int)"));
+        Assert.Equal(["LAST"], Tests(tree, "code.hpp", "cpp:last(int)"));
+    }
+
+    /// <summary>
+    /// A function in capitals under its type in capitals, as firmware and Windows' code write one, is a function and no use of a list: a change of its body, or of what that calls,
+    /// chooses the tests that call it by the header's declaration.
+    /// </summary>
+    [Fact]
+    public void AFunctionInCapitalsUnderItsType_IsAFunction_WhoseBodyChoosesItsTests()
+    {
+        var tree = AffectedTree.Of(
+            ("crc.hpp", "#pragma once\ntypedef unsigned int UINT32;\ntypedef unsigned char BYTE;\nUINT32\nCRC32(const BYTE* data, int size);\nUINT32\nSEED();\nUINT32\nPOLY(UINT32);\nint spun(int);\n"),
+            ("crc.cpp", """
+                #include "crc.hpp"
+                int spun(int x) { return x; }
+                UINT32
+                CRC32(const BYTE* data, int size)
+                {
+                    return spun(size);
+                }
+                UINT32
+                SEED()
+                {
+                    return 1;
+                }
+                UINT32
+                POLY(UINT32 of)
+                {
+                    return of;
+                }
+                """),
+            ("tests/test.cpp", """
+                #include <gtest/gtest.h>
+                #include "../crc.hpp"
+                TEST(Crc, IsOfNothing) { EXPECT_EQ(0, CRC32(nullptr, 0)); }
+                TEST(Crc, Begins) { EXPECT_EQ(1, SEED()); }
+                TEST(Crc, Turns) { EXPECT_EQ(1, POLY(1)); }
+                """));
+
+        Assert.Equal(["Crc.IsOfNothing"], Tests(tree, "crc.cpp", "cpp:CRC32(const BYTE*,int)"));
+        Assert.Equal(["Crc.IsOfNothing"], Tests(tree, "crc.cpp", "cpp:spun(int)"));
+        Assert.Equal(["Crc.Begins"], Tests(tree, "crc.cpp", "cpp:SEED()"));
+        Assert.Equal(["Crc.Turns"], Tests(tree, "crc.cpp", "cpp:POLY(UINT32)"));
+    }
+
+    /// <summary>A test of a framework is read whatever name stands alone before it, under a condition or not, in capitals or not, one or several.</summary>
+    [Theory]
+    [InlineData("ALL_CASES\n", true)]
+    [InlineData("all_cases\n", false)]
+    [InlineData("all_cases\n", true)]
+    [InlineData("all_cases more_cases\nALL_CASES\n", false)]
+    [InlineData("all_cases ", false)]
+    public void ATestAfterAListThatIsNotSeen_IsATestStill(string before, bool isConditional)
+    {
+        const string Lists = "#pragma once\n#include <gtest/gtest.h>\n#define CASE(name) TEST(Listed, name) { EXPECT_EQ(1, 1); }\n#define ALL_CASES CASE(A)\n#define all_cases CASE(B)\n#define more_cases CASE(C)\n";
+        var tree = AffectedTree.Of(
+            ("code.hpp", "#pragma once\nint other(int);\n"), ("tests/lists.hpp", Lists),
+            ("tests/test.cpp", $"#include \"lists.hpp\"\n#include \"../code.hpp\"\n#define HAS_LISTS\n{(isConditional ? "#ifdef HAS_LISTS\n" : string.Empty)}{before}TEST(Alone, Holds) {{ EXPECT_EQ(1, other(1)); }}\n{(isConditional ? "#endif\n" : string.Empty)}"));
+
+        Assert.Equal(["Alone.Holds"], Tests(tree, "code.hpp", "cpp:other(int)"));
+    }
+
+    /// <summary>
+    /// A project's own test macro, of another file, is a test after another file's list, or several, in capitals: parentheses that hold names alone are no function's. Those that hold names in capitals
+    /// alone may be: a function under its type that gives its parameter no name.
+    /// </summary>
+    [Theory]
+    [InlineData("ALL_CASES\nMY_TEST(Cart, adds)")]
+    [InlineData("ALL_CASES\nMORE_CASES\nMY_TEST(Cart, adds)")]
+    [InlineData("ALL_CASES\nMY_TEST(CART, adds)")]
+    public void ATestOfAnotherFilesMacroAfterAnotherFilesList_IsATestStill(string written)
+    {
+        var tree = AffectedTree.Of(
+            ("code.hpp", "#pragma once\nint low(int);\nint other(int);\n"),
+            ("tests/lists.hpp", "#pragma once\n#include <gtest/gtest.h>\n#include \"../code.hpp\"\n#define MY_TEST(suite, name) TEST(suite, name)\n#define CASE(name) TEST(Listed, name) { EXPECT_EQ(1, other(1)); }\n#define ALL_CASES CASE(A)\n#define MORE_CASES CASE(B)\n"),
+            ("tests/test.cpp", $"#include \"lists.hpp\"\n{written} {{ EXPECT_EQ(1, low(1)); }}\n"));
+
+        Assert.Equal([written.Split('\n')[^1]], Tests(tree, "code.hpp", "cpp:low(int)"));
+        Assert.Equal(written.Split('\n')[..^1], Tests(tree, "code.hpp", "cpp:other(int)"));
+    }
+
+    /// <summary>A function in capitals under its type whose one parameter has no name, or is Windows' word for none, stays a function: a change of its body chooses what calls it.</summary>
+    [Theory]
+    [InlineData("DATA", "DATA()")]
+    [InlineData("VOID", "")]
+    public void AFunctionInCapitalsWhoseParameterHasNoName_IsAFunctionStill(string parameter, string given)
+    {
+        var tree = AffectedTree.Of(
+            ("crc.hpp", $"#pragma once\n#define VOID void\ntypedef unsigned int UINT32;\nstruct DATA {{}};\nUINT32\nCRC32({parameter});\nint other(int);\n"),
+            ("crc.cpp", $"#include \"crc.hpp\"\nUINT32\nCRC32({parameter})\n{{\n    return 1;\n}}\n"),
+            ("tests/test.cpp", $"#include <gtest/gtest.h>\n#include \"../crc.hpp\"\nTEST(Crc, Is) {{ EXPECT_EQ(1, CRC32({given})); }}\nTEST(Crc, IsNot) {{ EXPECT_EQ(1, other(1)); }}\n"));
+
+        Assert.Equal(["Crc.Is"], Tests(tree, "crc.cpp", $"cpp:CRC32({(parameter == "VOID" ? "VOID" : parameter)})"));
+    }
+
+    /// <summary>
+    /// A function in capitals under its type whose one parameter has no name and a type not in capitals is read as a macro's use where its body stands, and clang says it is that function: a change of
+    /// its body, or of what that calls, chooses the tests that call it by its header's declaration, and no other.
+    /// </summary>
+    [Theory]
+    [InlineData("ONIDLE(Event)")]
+    [InlineData("ONIDLE (Event)")]
+    public void AFunctionReadAsAMacrosUse_IsTheFunctionClangSaysItIs(string written)
+    {
+        var tree = AffectedTree.Of(
+            ("events.hpp", $"#pragma once\ntypedef int BOOL;\nstruct Event {{}};\nBOOL\n{written};\nint low(int);\nint other(int);\n"),
+            ("events.cpp", $"#include \"events.hpp\"\nint low(int x) {{ return x; }}\nint other(int x) {{ return x; }}\nBOOL\n{written}\n{{\n    return low(1);\n}}\n"),
+            ("tests/test.cpp", "#include <gtest/gtest.h>\n#include \"../events.hpp\"\nTEST(Idle, Runs) { EXPECT_EQ(1, ONIDLE(Event())); }\nTEST(Idle, RunsNot) { EXPECT_EQ(1, other(1)); }\n"));
+
+        Assert.Equal(["Idle.Runs"], Tests(tree, "events.cpp", "cpp:low(int)"));
+        Assert.Equal(["Idle.Runs"], Tests(tree, "events.cpp", $"cpp:events.cpp:{written}"));
+    }
+
+    /// <summary>
+    /// A constructor and a destructor whose bodies stand in a source, as most classes write them, are run by what makes a value of their class: a change of what either
+    /// calls chooses that class's tests, and none that calls something else the same source holds.
+    /// </summary>
+    [Fact]
+    public void AChangeOfWhatAConstructorOfASourceCalls_ChoosesNoTestOfThatSourcesOthers()
+    {
+        var tree = AffectedTree.Of(
+            ("cart.hpp", "#pragma once\nint opened();\nint closed();\nstruct Cart {\n  Cart();\n  ~Cart();\n};\nint tax(int);\n"),
+            ("cart.cpp", "#include \"cart.hpp\"\nint opened() { return 1; }\nint closed() { return 1; }\nCart::Cart() { opened(); }\nCart::~Cart() { closed(); }\nint tax(int x) { return x; }\n"),
+            ("tests/test.cpp", """
+                #include <gtest/gtest.h>
+                #include "../cart.hpp"
+                TEST(Cart, IsMade) { Cart cart; }
+                TEST(Tax, IsTaken) { EXPECT_EQ(1, tax(1)); }
+                """));
+
+        Assert.Equal(["Cart.IsMade"], Tests(tree, "cart.cpp", "cpp:opened()"));
+        Assert.Equal(["Cart.IsMade"], Tests(tree, "cart.cpp", "cpp:closed()"));
+        Assert.Equal(["Cart.IsMade"], Tests(tree, "cart.cpp", "cpp:Cart.Cart()"));
+        Assert.Equal(["Tax.IsTaken"], Tests(tree, "cart.cpp", "cpp:tax(int)"));
+    }
+
+    /// <summary>
     /// A change of a template, or of what its member does, chooses the test that uses what is made of it, and not the one that uses a specialization code
     /// writes, which holds nothing of it; and the other way.
     /// </summary>

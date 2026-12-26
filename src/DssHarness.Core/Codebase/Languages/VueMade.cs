@@ -1,3 +1,5 @@
+using DssHarness.Core.Text;
+
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>One part of a component's file that stands in what Vue's tools make of it, each place counted in characters from its text's beginning.</summary>
@@ -29,6 +31,7 @@ internal sealed class VueMade
         _made = [.. places.OrderBy(place => place.MadeAt)];
         _writtenEnds = Ends(_written, place => place.At + place.Length);
         _madeEnds = Ends(_made, place => place.MadeAt + place.MadeLength);
+        GivesOn = VueShown.NameOf(text);
     }
 
     /// <summary>The ending of a file of its kind.</summary>
@@ -39,6 +42,12 @@ internal sealed class VueMade
 
     /// <summary>What of it stands where in the component's file.</summary>
     public IReadOnlyList<VuePlace> Places { get; }
+
+    /// <summary>
+    /// The types the tools declare to every file, where they wrote them into what they made, as version 2.2 does: a file of their own, which it names;
+    /// null where they stand in the tools' own files.
+    /// </summary>
+    public VueTypes? Types { get; init; }
 
     /// <summary>Its lines.</summary>
     public CodeLineIndex Lines => (_text ??= CodeText.Of(Text)).LineIndex;
@@ -65,7 +74,10 @@ internal sealed class VueMade
     /// <param name="at">A character of what is made.</param>
     public int? WrittenOf(int at)
         => Holding(_made, _madeEnds, at, place => place.MadeAt, place => place.MadeLength).Select(place => (int?)(place.At + Math.Min(at - place.MadeAt, place.Length))).FirstOrDefault()
-            ?? (at < Text.Length - 1 && Text[at] is '\'' or '"' ? WrittenOf(at + 1) : at == 0 || Text.AsSpan(at).StartsWith("export default", StringComparison.Ordinal) ? 0 : null);
+            ?? (at < Text.Length - 1 && Text[at] is '\'' or '"' ? WrittenOf(at + 1) : at == 0 || Text.AsSpan(at).StartsWith("export default", StringComparison.Ordinal) || Text.AsSpan(at).StartsWith(VueShown.Itself, StringComparison.Ordinal) ? 0 : null);
+
+    /// <summary>Where the name stands that says what the component is, of one that gives itself out by another's type (<see cref="VueShown"/>); null where its own script says it.</summary>
+    public int? GivesOn { get; }
 
     /// <summary>
     /// Where the name stands that the member at <paramref name="at"/> of what is made is the value of, a member the tools of version 2 write to hand the script's names to the template

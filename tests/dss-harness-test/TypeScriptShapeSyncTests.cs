@@ -64,6 +64,14 @@ public sealed class TypeScriptShapeSyncTests
             ("src/base.ts", "  size() { return 1; }\n", "", null),
             ("src/cart.ts", "  size() { return 2; }\n", "", null),
         ],
+        ["constructors"] =
+        [
+            ("src/base.ts", "  name = 'base';\n", "  name = 'base';\n  constructor() { void 1; }\n", null),
+            ("src/base.ts", "void 1;", "void 2;", "base.ts"),
+            ("src/cart.ts", "  total() {", "  constructor() { super(); }\n  total() {", null),
+            ("src/cart.ts", "  constructor() { super(); }\n", "", null),
+            ("src/base.ts", "  constructor() { void 2; }\n", "", null),
+        ],
         ["given"] =
         [
             ("src/held.ts", "{ add, run:", "{ add: sum, run:", null),

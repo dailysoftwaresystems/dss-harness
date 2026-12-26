@@ -6,7 +6,7 @@ using DssHarness.Core.Codebase.MSBuild;
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
-/// MSBuild's projects and solutions: a <c>.csproj</c> or <c>.slnx</c> is one <c>project</c> node over the whole file,
+/// MSBuild's projects and solutions: a <c>.csproj</c>, <c>.fsproj</c>, <c>.vbproj</c> or <c>.slnx</c> is one <c>project</c> node over the whole file,
 /// named by its file name, its header its root element's line and a project's summary the first sentence of its
 /// <c>&lt;Description&gt;</c>, with a <c>projectReference</c> to each project it names - a project's
 /// <c>&lt;ProjectReference Include&gt;</c>, a solution's <c>&lt;Project Path&gt;</c> - by that project's file name. Each
@@ -96,12 +96,36 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     private static readonly string[] Computed = ["$(", "@(", "%("];
 
     /// <inheritdoc/>
-    /// <remarks>A project's <c>Using</c> item's names, read as C# reads a using directive's (<see cref="MsbuildItems"/>); a solution writes none.</remarks>
-    public IReadOnlyList<string> NamesReadBy(string path) => IsSolution(path) ? [] : [UsingNames.CSharp.Language];
+    /// <remarks>A project's <c>Using</c> item's names, read as C# reads a using directive's (<see cref="MsbuildItems"/>); a solution writes none, and a project of another language none C# reads.</remarks>
+    public IReadOnlyList<string> NamesReadBy(string path) => IsSolution(path) || UnreadLanguageOf(path) is not null ? [] : [UsingNames.CSharp.Language];
 
     /// <summary>Whether the file at <paramref name="path"/> is a solution, which holds no item: what it reads is a project's, never its own.</summary>
     /// <param name="path">The file's path.</param>
     private static bool IsSolution(string path) => path.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The language each kind of project whose code no implementation reads builds, by how its file's name ends, with how those of its code's files end and of what else the SDK's own items
+    /// take in below it: resources, and the pages of WPF, whose code none of F#'s is. An F# project lists its code, whose order it is compiled in: a file of it that is not listed is its code still.
+    /// </summary>
+    private static readonly (string Ending, string Language, string[] Files)[] UnreadProjects =
+        [(".fsproj", "F#", [".fs", ".fsi", ".resx"]), (".vbproj", "Visual Basic", [".vb", ".resx", ".xaml"])];
+
+    /// <inheritdoc/>
+    public string? UnreadLanguageOf(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return UnreadProjects.FirstOrDefault(project => path.EndsWith(project.Ending, StringComparison.OrdinalIgnoreCase)).Language;
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> UnreadFilesOf(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return UnreadProjects.FirstOrDefault(project => path.EndsWith(project.Ending, StringComparison.OrdinalIgnoreCase)).Files ?? [];
+    }
+
+    /// <summary>What a project whose code no implementation reads makes its own of the code below it that one does: none, whatever stands there - its compiler takes no C#.</summary>
+    private static readonly ExtractCode NoCode = new(["csharp", "razor"], []);
 
     /// <summary>The language's name.</summary>
     internal const string Name = "msbuild";
@@ -111,10 +135,10 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     public static string ProjectId(string path) => $"{Name}:{path}";
 
     /// <inheritdoc/>
-    public int Version => 13;
+    public int Version => 14;
 
     /// <inheritdoc/>
-    public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".csproj", ".slnx");
+    public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions([".csproj", ".slnx", .. UnreadProjects.Select(project => project.Ending)]);
 
     /// <inheritdoc/>
     public bool Outlines => true;
@@ -125,11 +149,12 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "MSBuild projects (.csproj) and solutions (.slnx): a project node for each, named by its file name, a project's summary from its Description, a projectReference to each project it names that the repository holds, each property its own PropertyGroup declares a key of the project's alone with its value as its summary, each property a $( an attribute or an element's text writes reads by its name, as MSBuild's expander reads it - $(Name), and the value $(Name.Trim()) calls a function of, never $(Name:x) or $( Name ), which read none; a Condition's as MSBuild's condition scanner cuts it, each entity the character it stands for and each text the cut hands the expander read on its own, so a $( a string leaves never closed is read to that string's end - a uses of it: the project's own of that name, in any case, as MSBuild compares a property's name, the last declared before it under no condition and each after that one where it is read as properties are (in a PropertyGroup or an Import), every one elsewhere, else the key of that name an XML file declares, a .props or .targets PropertyGroup's property, found in any case, as MSBuild compares its name. What a project is built and tested with it imports: the file each Import Project names, the nearest above that GetPathOfFileAbove asks for among them; what AppConfig, NuGetLockFilePath, RestoreConfigFile and RunSettingsFilePath name; an assembly a Reference takes by its path; each file an item names, by its path or a wildcard, that the build makes something of (a Protobuf, an AdditionalFiles, an OpenApiReference: any type but code, views, Content, None, and those whose name ends with Resource, Asset, Image, Font, Icon or SplashScreen); and what the tools look for by names of their own - in its directory and each above it Directory.Build.props, .targets and .rsp, Directory.Packages.props, global.json, nuget.config, .config/dotnet-tools.json and .runsettings, in its own app.config, runtimeconfig.template.json, packages.config, packages.lock.json, xunit.runner.json, testconfig.json, those NuGet and xUnit name after the project or its assembly, and its .user file; and what an item brings where the program or a test runner reads it - a file copied beside the assembly as xUnit's configuration by its own name, or as xUnit's or the testing platform's by the assembly's, and a None or a Content whose file is named app.config, whatever its case and wherever it stands, which the build takes for the program's. A solution imports those above it alike, Directory.Solution.props and .targets in the place of a project's, and the targets named before and after it. What a project takes in is what its items say once Include, Exclude, Update and Remove are worked out in their order: what it embeds, under its LogicalName or the default name its RootNamespace and its place make - a .resx, those the SDK embeds by itself among them, under the name a ResourceManager is given; what it copies beside what it builds, at its TargetPath, its Link or below its LinkBase - one from outside it that nothing places by its name alone, but, in a project that takes in an SDK, one of the types it links (Compile, AdditionalFiles, None, Content, EmbeddedResource, Page and Resource) below its LinkBase, in its RecursiveDir; what it packs or carries along; and code from outside its directory. Which of the C# below a project is its code is what its Compile items say, worked out in their order: every file, as an SDK includes them by itself - not where EnableDefaultItems or EnableDefaultCompileItems is false whatever the condition - less what its DefaultItemExcludes leaves out, then what each Include takes in, less its Exclude, and what each Remove takes out; so a project's own tests are those of its code, and of the other files below it those of a language its kind builds, and a file's project the nearest above it whose code holds it - files below a project are not its code by where they stand alone. Each key its assembly's metadata gives by a name it writes - an AssemblyMetadata item's, an AssemblyAttribute of AssemblyMetadataAttribute's _Parameter1 - is a key of the project's that code reads by that name, which the keys' join links to the strings that name it in the files below the project's folder.",
+        "MSBuild projects (.csproj, and .fsproj and .vbproj, whose code nothing here reads) and solutions (.slnx): a project node for each, named by its file name, a project's summary from its Description, a projectReference to each project it names that the repository holds, each property its own PropertyGroup declares a key of the project's alone with its value as its summary, each property a $( an attribute or an element's text writes reads by its name, as MSBuild's expander reads it - $(Name), and the value $(Name.Trim()) calls a function of, never $(Name:x) or $( Name ), which read none; a Condition's as MSBuild's condition scanner cuts it, each entity the character it stands for and each text the cut hands the expander read on its own, so a $( a string leaves never closed is read to that string's end - a uses of it: the project's own of that name, in any case, as MSBuild compares a property's name, the last declared before it under no condition and each after that one where it is read as properties are (in a PropertyGroup or an Import), every one elsewhere, else the key of that name an XML file declares, a .props or .targets PropertyGroup's property, found in any case, as MSBuild compares its name. What a project is built and tested with it imports: the file each Import Project names, the nearest above that GetPathOfFileAbove asks for among them; what AppConfig, NuGetLockFilePath, RestoreConfigFile and RunSettingsFilePath name; an assembly a Reference takes by its path; each file an item names, by its path or a wildcard, that the build makes something of (a Protobuf, an AdditionalFiles, an OpenApiReference: any type but code, views, Content, None, and those whose name ends with Resource, Asset, Image, Font, Icon or SplashScreen); and what the tools look for by names of their own - in its directory and each above it Directory.Build.props, .targets and .rsp, Directory.Packages.props, global.json, nuget.config, .config/dotnet-tools.json and .runsettings, in its own app.config, runtimeconfig.template.json, packages.config, packages.lock.json, xunit.runner.json, testconfig.json, those NuGet and xUnit name after the project or its assembly, and its .user file; and what an item brings where the program or a test runner reads it - a file copied beside the assembly as xUnit's configuration by its own name, or as xUnit's or the testing platform's by the assembly's, and a None or a Content whose file is named app.config, whatever its case and wherever it stands, which the build takes for the program's. A solution imports those above it alike, Directory.Solution.props and .targets in the place of a project's, and the targets named before and after it. What a project takes in is what its items say once Include, Exclude, Update and Remove are worked out in their order: what it embeds, under its LogicalName or the default name its RootNamespace and its place make - a .resx, those the SDK embeds by itself among them, under the name a ResourceManager is given; what it copies beside what it builds, at its TargetPath, its Link or below its LinkBase - one from outside it that nothing places by its name alone, but, in a project that takes in an SDK, one of the types it links (Compile, AdditionalFiles, None, Content, EmbeddedResource, Page and Resource) below its LinkBase, in its RecursiveDir; what it packs or carries along; and code from outside its directory. Which of the C# below a project is its code is what its Compile items say, worked out in their order: every file, as an SDK includes them by itself - not where EnableDefaultItems or EnableDefaultCompileItems is false whatever the condition - less what its DefaultItemExcludes leaves out, then what each Include takes in, less its Exclude, and what each Remove takes out; so a project's own tests are those of its code, and of the other files below it those of a language its kind builds, and a file's project the nearest above it whose code holds it - files below a project are not its code by where they stand alone. Each key its assembly's metadata gives by a name it writes - an AssemblyMetadata item's, an AssemblyAttribute of AssemblyMetadataAttribute's _Parameter1 - is a key of the project's that code reads by that name, which the keys' join links to the strings that name it in the files below the project's folder.",
         [
             ("evaluation", "what MSBuild evaluates beyond the project's own words: a reference, an import and an item under a condition are taken whatever the condition, a Remove under one is not, and a property declared under several conditions is an edge of candidates to each declaration a use may read. An import's and an item's paths and names are worked out from the project's own properties and from MSBuild's of where it stands and what it is called, and one that needs anything else names nothing: a property of another file or the SDK's, $(SolutionDir) among them, one whose declarations under conditions differ, a property function, an item list (@(Name)), an item's metadata in a path or a wildcard written by its code (%2A, %3F); nor does one longer than any path, of 32,767 characters"),
             ("imported-items", "what a .props or .targets file says of a project's items and properties: its own are read as though no other file said more, so a RootNamespace set for a whole tree is not in the names resources are embedded by; and where such a file, at any remove, may say more of which of the C# below a project is its code - a Compile that includes, a switch of the SDK's own items not told off, an import of what is not seen - every file below the project is its code, what the file only takes out never taken out"),
             ("project-code", "which of the C# below a project is its code where the reader cannot tell: of a project that takes in no SDK, whose code is what the files it imports include, of one with an Include of its code or an import that names what is not seen - a package whose own build files it leaves in, an SDK of no one's but Microsoft's .NET and MSBuild, which may say anything of its items - every file below it is, and a test of a file its own items leave out is built only where a runner lists it, so one no unit of its listing holds is built by none; and the SDK's own exclusions are not read - its bin and obj folders, and each whose name begins with a dot - so a C# file there is its code by where it stands"),
+            ("unread-projects", "what the code of an F# or a Visual Basic project (.fsproj, .vbproj) does: of a change that comes to one - of it, or of a project it is built on - every test of it and of each project built on it runs, and why is said; none of the C# below it is its code"),
             ("wildcard-imports", "a file an Import names by a wildcard: no import"),
             ("resource-names", "the name a resource is embedded by where another file decides it: a class of another name than its file's that a DependentUpon names or a form's .resx stands beside, and the culture in a file's name (Strings.fr.resx), which puts it in an assembly of its own. Nor is the .resources that the name of a compiled table ends with, which a ResourceManager is not given"),
             ("target-tasks", "what a target's tasks and a package's targets read, write and copy; the items a target holds are read as any other's, whether it runs or not"),
@@ -160,6 +185,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
         var index = text.LineIndex;
         var name = CodeGraphIds.FileName(input.Path);
         var solution = IsSolution(name);
+        var unread = UnreadLanguageOf(input.Path) is not null;
         var id = ProjectId(input.Path);
         var references = new List<ExtractReference>();
         var files = new ProjectFiles(input.Path, lines.Count);
@@ -429,12 +455,12 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
         {
             Scopes = properties.Count > 0 ? [new ExtractScope(OwnProperties, Open: false)] : [],
             References = references,
-            Imports = [.. files.Imports, .. items?.Usings ?? []],
+            Imports = [.. files.Imports, .. (unread ? null : items?.Usings) ?? []],
             Dynamic = [.. dynamic, .. files.Doubts],
             Items = files.Items,
-            Code = items?.Code,
-            Generates = items?.Generates,
-            Analyzers = items?.Analyzers,
+            Code = unread ? NoCode : items?.Code,
+            Generates = unread ? null : items?.Generates,
+            Analyzers = unread ? null : items?.Analyzers,
             ProjectsUnseen = items?.ProjectsUnseen ?? false,
         };
     }

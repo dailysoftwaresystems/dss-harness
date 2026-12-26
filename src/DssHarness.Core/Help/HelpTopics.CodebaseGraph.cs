@@ -281,7 +281,7 @@ public static partial class HelpTopics
             + "submodule is listed and not entered. "
             + "Generated code is kept, its file's entry naming why it is generated, or - under generated: exclude - listed with its "
             + "declarations left out. What a program cannot bind by reading the code - reflection, a call a macro writes, a call "
-            + "through a pointer, what dependency injection hands in - is no edge; an interface's call reaches each implementation "
+            + "through a pointer, what dependency injection hands in, a program started by a path or a command in a text - is no edge; an interface's call reaches each implementation "
             + "through a dispatches edge. "
             + string.Join(" ", CodeGraphResolvers.HelpOfThisBuild));
         builder.AppendLine();

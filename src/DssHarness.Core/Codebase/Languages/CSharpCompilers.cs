@@ -320,6 +320,9 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         => string.Join('\n', AssembliesAt(folder).Select(path => CSharpAssemblyIds.Told(fileSystem, path, assembly: true)).Select(id => $"{id.Id}\t{id.Unread}"));
 
     /// <inheritdoc/>
+    public async Task<string?> SdkFolderAsync(string folder, CancellationToken cancellationToken) => (await SdkAsync(folder, cancellationToken).ConfigureAwait(false)).Sdk?.Folder;
+
+    /// <inheritdoc/>
     /// <remarks>
     /// A folder an SDK keeps its compiler in (<see cref="CompilerBelow"/>) is that SDK's, its version its folder's name, loaded
     /// as a tree's own is (<see cref="Of"/>); any other - a compiler a package brings the build - is none's the run loads.

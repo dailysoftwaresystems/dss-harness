@@ -17,8 +17,9 @@ names generator as solution items.
 | Project | What it is |
 |---|---|
 | [`src/DssHarness.Cli`](../../../../src/DssHarness.Cli/DssHarness.Cli.csproj) | The tool: assembly `dssharness`, packed as the .NET tool `DssHarness` with command `dssharness`. Argument parsing, the console and the exit code only; the registrations are Core's. Holds the one `<Version>` |
-| [`src/DssHarness.Core`](../../../../src/DssHarness.Core/DssHarness.Core.csproj) | Every service, model and abstraction. Grants `InternalsVisibleTo` to the test project and the C# part alone. Embeds the anchor-registry template and the mutation fixture |
+| [`src/DssHarness.Core`](../../../../src/DssHarness.Core/DssHarness.Core.csproj) | Every service, model and abstraction. Grants `InternalsVisibleTo` to the test project, the C# part and the build tool program alone. Embeds the anchor-registry template and the mutation fixture |
 | [`src/DssHarness.CSharp`](../../../../src/DssHarness.CSharp/DssHarness.CSharp.csproj) | The codebase graph's C# language, compiled apart so it loads again beside the compiler of the SDK a tree's build runs (`CSharpCompilers`). Its files stay in Core's `Codebase/Languages` folder; [`CSharpSources.props`](../../../../src/DssHarness.CSharp/CSharpSources.props) is the one list of them, which Core leaves out and the part takes in. Core finds it by name (`CoreParts`) |
+| [`src/DssHarness.BuildTool`](../../../../src/DssHarness.BuildTool/DssHarness.BuildTool.csproj) | The program the graph asks MSBuild of C#'s projects through (`CSharpBuildTool` starts it), one process an SDK. Every MSBuild call in `MSBuildCalls.cs`; built against the building SDK's own assemblies, no package |
 | [`tests/dss-harness-test`](../../../../tests/dss-harness-test/dss-harness-test.csproj) | The xunit v3 suite, an executable on the Microsoft Testing Platform runner. Namespace `DssHarness.Tests`, one flat directory. Embeds three workflows so tests can pin them |
 
 [`tests/mutation-fixture`](../../../../tests/mutation-fixture) is not a .NET project: it is a small CMake project with

@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -41,13 +42,14 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
                 SimpleNameSyntax name when names.Contains(name.Identifier.ValueText) => Named(name),
                 QueryExpressionSyntax when _queries => false,
                 AttributeArgumentSyntax { Expression: not LiteralExpressionSyntax } argument => Texted(argument.Expression),
-                AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax { Designation: ParenthesizedVariableDesignationSyntax } } taken when _apart => TakenApart(model.GetDeconstructionInfo(taken), taken.Right),
-                ForEachVariableStatementSyntax each when _apart => TakenApart(model.GetDeconstructionInfo(each), each.Expression),
+                AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax { Designation: ParenthesizedVariableDesignationSyntax } } taken when _apart => TakenApart(model.GetDeconstructionInfo(taken), taken.Left, model.GetTypeInfo(taken.Right, cancellationToken).Type, taken.Right as TupleExpressionSyntax, taken.Right),
+                ForEachVariableStatementSyntax each when _apart => TakenApart(model.GetDeconstructionInfo(each), each.Variable, model.GetForEachStatementInfo(each).ElementType, null, each.Expression),
                 InvocationExpressionSyntax { ArgumentList.Arguments: var arguments } call when _prints && NameOf(call) is { } called && CSharpBases.IsPrinting(called) => arguments.All(argument => Listed(argument.Expression)),
                 InterpolationSyntax written when _prints => Printed(written.Expression),
                 BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } put when _prints => !IsText(put) || (Printed(put.Left) && Printed(put.Right)),
                 AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.AddAssignmentExpression } put when _prints => !IsText(put) || Printed(put.Right),
-                RecursivePatternSyntax { PositionalPatternClause: not null } => !_apart,
+                RecursivePatternSyntax { PositionalPatternClause: not null } when _apart => Matched(node),
+                VarPatternSyntax { Designation: ParenthesizedVariableDesignationSyntax parts } when _apart => Varied(parts),
                 _ => true,
             };
 
@@ -157,36 +159,80 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
             return IsApart(symbol) && Settled(name);
         }
 
-        // Whether a value taken apart is of no type one of the members is looked up on, nor any it is taken apart into.
-        bool TakenApart(DeconstructionInfo info, ExpressionSyntax value)
-        {
-            if (model.GetTypeInfo(value, cancellationToken).Type is not { } type || !(value is TupleExpressionSyntax || IsApart(type) || info.Method is null))
-            {
-                return false;
-            }
+        // Whether each value a pattern takes apart by "var (one, two)", and by such a one within, is so proven: the compiler says it of each such pair of parentheses.
+        bool Varied(ParenthesizedVariableDesignationSyntax parts) => parts.DescendantNodesAndSelf().OfType<ParenthesizedVariableDesignationSyntax>().All(Matched);
 
-            var open = new Stack<DeconstructionInfo>([info]);
+        // Whether what is matched part by part is a tuple, whose parts are matched as they stand - each that is matched part by part itself is a place of its own -, or is of no type one of the members is looked up on and taken
+        // apart by a method that is none of them. One taken apart as whatever may be one, or by nothing the compiler says, is no proof.
+        bool Matched(SyntaxNode place)
+        {
+            Work.Step();
+
+            return model.GetOperation(place, cancellationToken) is IRecursivePatternOperation matched
+                && (matched.DeconstructSymbol is IMethodSymbol method ? IsApart(matched.MatchedType) && Calls(method) : matched is { DeconstructSymbol: null, MatchedType: INamedTypeSymbol { IsTupleType: true } })
+                && Settled(place);
+        }
+
+        // Whether a method that takes a value apart is none of them, nor gives one a part they are looked up on.
+        bool Calls(IMethodSymbol method) => IsApart(method) && method.Parameters.All(part => IsApart(part.Type)) && (method.TypeArguments.Length == 0 || method.TypeArguments.All(IsApart));
+
+        // Whether each value taken apart, the whole and each of its parts, is of no type one of the members is looked up on, nor any it is taken apart into: a tuple gives each part as it stands - one written there by what
+        // is written, of no type where that is a null or a [] -, and any other value by the method that takes it apart. One taken apart by nothing the compiler says is no proof.
+        bool TakenApart(DeconstructionInfo info, SyntaxNode into, ITypeSymbol? type, TupleExpressionSyntax? written, SyntaxNode place)
+        {
+            var open = new Stack<(DeconstructionInfo Info, SyntaxNode Into, ITypeSymbol? Type, TupleExpressionSyntax? Written)>([(info, into, type, written)]);
 
             while (open.TryPop(out var at))
             {
                 Work.Step();
 
-                // One that takes a tuple apart calls nothing; one that calls a method gives each part by it.
-                if (at.Method is { } method && !(IsApart(method) && method.Parameters.All(part => IsApart(part.Type)) && (method.TypeArguments.Length == 0 || method.TypeArguments.All(IsApart))))
+                // A part that takes its value whole takes nothing apart.
+                if (CSharpBinder.PartsOf(at.Into) is not { } parts)
+                {
+                    continue;
+                }
+
+                IReadOnlyList<(ITypeSymbol? Type, TupleExpressionSyntax? Written)> given;
+
+                if (at.Info.Method is { } method)
+                {
+                    if (at.Type is not { } taken || !IsApart(taken) || !Calls(method))
+                    {
+                        return false;
+                    }
+
+                    given = [.. method.Parameters.Select(part => ((ITypeSymbol?)part.Type, (TupleExpressionSyntax?)null))];
+                }
+                else if (at.Written is { } tuple)
+                {
+                    given = [.. tuple.Arguments.Select(part => (model.GetTypeInfo(part.Expression, cancellationToken).Type, part.Expression as TupleExpressionSyntax))];
+                }
+                else if (at.Type is INamedTypeSymbol { IsTupleType: true } held)
+                {
+                    given = [.. held.TupleElements.Select(part => ((ITypeSymbol?)part.Type, (TupleExpressionSyntax?)null))];
+                }
+                else
                 {
                     return false;
                 }
 
-                foreach (var inner in at.Nested.IsDefault ? [] : at.Nested)
+                var nested = at.Info.Nested.IsDefault ? [] : at.Info.Nested;
+
+                if (nested.Length != parts.Count || given.Count != parts.Count)
                 {
-                    open.Push(inner);
+                    return false;
+                }
+
+                for (var part = 0; part < parts.Count; part++)
+                {
+                    open.Push((nested[part], parts[part], given[part].Type, given[part].Written));
                 }
             }
 
-            return Settled(value);
+            return Settled(place);
         }
 
-        // Whether each call the place's code is given to, as a function or a part of one, is bound to one thing: the compiler reads such code once for each type it may be given, and a place it reads for one it did not take is said by no binding.
+        // Whether each call the place's code is given to, as a function or a part of one, is bound to one thing, and gives it one type whichever overload it is (CSharpGivenFunctions): the compiler reads such code once for each type it may be given, and a place it reads for one it did not take is said by no binding, nor is one it took before and does not now.
         bool Settled(SyntaxNode place)
         {
             var climbed = new List<(SyntaxNode At, bool Function)>();
@@ -219,6 +265,10 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
                 else if (settled && within && step is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax or ElementAccessExpressionSyntax)
                 {
                     settled = model.GetSymbolInfo(step, cancellationToken).Symbol is not null;
+                }
+                else if (settled && within && step is ArgumentSyntax argument)
+                {
+                    settled = CSharpGivenFunctions.IsReadOnce(model, argument, cancellationToken);
                 }
 
                 given[climbed[back]] = settled;

@@ -60,7 +60,7 @@ public sealed class CodebaseAffectedLacks
             var told = new HashSet<string>(StringComparer.Ordinal);
 
             // Every language of a file in no project, and every project, named apart: an id holds a colon, no language does.
-            return [.. Work.Each(files).Where(file => (_index.BuildersOf(file) is { Count: > 0 } its ? its : LanguagesOf(_queries, _index, file)).Count(told.Add) > 0)];
+            return [.. Work.Each(files).Where(file => (LeftBy(_queries, _index, file) is { Count: > 0 } its ? its : LanguagesOf(_queries, _index, file)).Count(told.Add) > 0)];
         }
     }
 
@@ -81,14 +81,14 @@ public sealed class CodebaseAffectedLacks
 
         foreach (var file in Work.Each(lack.Files))
         {
-            var its = index.BuildersOf(file);
+            var its = LeftBy(queries, index, file);
 
             if (!named)
             {
                 projects.UnionWith(its);
             }
 
-            if (its.Count == 0)
+            if (its.Count == 0 && index.UnreadLanguageOf(file) is null)
             {
                 unstated.UnionWith(LanguagesOf(queries, index, file));
             }
@@ -96,6 +96,10 @@ public sealed class CodebaseAffectedLacks
 
         return ([.. projects.Order(StringComparer.Ordinal)], unstated);
     }
+
+    /// <summary>The projects a lack of <paramref name="file"/> leaves bound to nothing: those that build it, or, of a project file whose code no implementation reads, those it declares - none beside it.</summary>
+    private static IReadOnlyList<string> LeftBy(CodebaseGraphQueries queries, CodebaseAffectedIndex index, string file)
+        => index.UnreadLanguageOf(file) is null ? index.BuildersOf(file) : [.. queries.InFile(file).Where(id => queries.KindOfNode(id) == CodeNodeKinds.Project)];
 
     /// <summary>The language of <paramref name="file"/>, a file's path: one the view holds no more, as a change took it away, is of those its name says.</summary>
     private static IReadOnlyList<string> LanguagesOf(CodebaseGraphQueries queries, CodebaseAffectedIndex index, string file)

@@ -51,6 +51,18 @@ public sealed class ClangInstallsTests
         Assert.Null(Installs().Newest([root.Combine("d"), root.Combine("none")], system));
     }
 
+    /// <summary>The packages of Debian and Ubuntu, whose library has its version in its name alone since 20 and one of no version before, are found and taken by their number.</summary>
+    [Fact]
+    public void ALibraryNamedByItsVersion_IsFoundInItsOwnFolder()
+    {
+        using var root = new TempDirectory();
+        var older = Install(root, "llvm-18", "18", "lib/libclang.so.1");
+        var newer = Install(root, "llvm-22", "22", "lib/libclang-22.so.1");
+
+        Assert.Equal(Path.GetFullPath(root.Combine("llvm-22", "lib", "libclang-22.so.1")), Path.GetFullPath(Installs().Newest([older, newer], PlatformId.Linux)!.Library));
+        Assert.Null(Installs().Newest([Install(root, "llvm-21", "21", "lib/libclang-22.so.1")], PlatformId.Linux));
+    }
+
     /// <summary>
     /// On macOS the SDK beside the clang is read, the Command Line Tools' or Xcode's by where each keeps it, as nothing tells a library of
     /// the system's headers what starts a compiler tells that; a compile that names its own keeps it.
@@ -78,10 +90,10 @@ public sealed class ClangInstallsTests
     [Fact]
     public void AMachineWithNone_IsToldWhatInstallsIt()
     {
-        const string None = "no installed clang with its library, libclang, was found: ";
+        const string None = "no installed clang with its library, libclang, was found. C and C++ are read with clang 20 or a later one: ";
 
-        Assert.Equal(None + "LLVM's own installer has it, and Visual Studio's component 'C++ Clang Compiler for Windows' where it holds libclang.dll", ClangInstalls.Missing(PlatformId.Windows));
-        Assert.Equal(None + "Xcode and its Command Line Tools have it", ClangInstalls.Missing(PlatformId.MacOs));
-        Assert.Equal(None + "a distribution's libclang package has it, as Ubuntu's libclang1 with its version, beside that version's libclang-common", ClangInstalls.Missing(PlatformId.Linux));
+        Assert.Equal(None + "LLVM's own installer has it, and a Visual Studio whose component 'C++ Clang Compiler for Windows' is that new, as Visual Studio 2022's is not", ClangInstalls.Missing(PlatformId.Windows));
+        Assert.Equal(None + "a newer Xcode or its Command Line Tools have it; Apple numbers its clang otherwise, so the one there is asked what it tells, and not judged by its number", ClangInstalls.Missing(PlatformId.MacOs));
+        Assert.Equal(None + "a distribution's libclang package of that version has it, as Ubuntu's libclang1-20 beside libclang-common-20-dev: clang 18, Ubuntu 24.04's own, is too old", ClangInstalls.Missing(PlatformId.Linux));
     }
 }

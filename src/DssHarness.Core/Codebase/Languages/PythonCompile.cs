@@ -50,7 +50,7 @@ internal static class PythonCompile
     }
 }
 
-/// <summary>The settings Python's programs run with for the graph: no file of theirs written in the tree, their output UTF-8, and the folder they run in never a place their own modules are looked for in.</summary>
+/// <summary>The settings Python's programs run with for the graph: no file of theirs written in the tree, nothing fetched by an installer one of them starts, their output UTF-8, and the folder they run in never a place their own modules are looked for in.</summary>
 internal static class PythonChildren
 {
     /// <summary>The settings.</summary>
@@ -60,6 +60,8 @@ internal static class PythonChildren
         ["PYTHONSAFEPATH"] = "1",
         ["PYTHONUTF8"] = "1",
         ["NO_COLOR"] = "1",
+        ["PIP_NO_INDEX"] = "1",
+        ["UV_OFFLINE"] = "1",
     };
 
     /// <summary>Runs one of them, held as what a tree's toolchain starts is, for it may run code the project holds (<see cref="GraphToolchain"/>): its result, or why it could not be started or did not end.</summary>
@@ -76,8 +78,10 @@ internal static class PythonChildren
         var environment = ResolverChildren.Environment(null, Settings);
 
         // What the tool's own environment says of Python is the user's shell's, and none of the project's.
-        environment["PYTHONPATH"] = null;
-        environment["MYPYPATH"] = null;
+        foreach (var name in (string[])["PYTHONPATH", "MYPYPATH", "MYPY_NUM_WORKERS", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DEBUG"])
+        {
+            environment[name] = null;
+        }
 
         foreach (var (name, value) in settings)
         {

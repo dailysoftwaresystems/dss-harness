@@ -59,15 +59,18 @@ public sealed class TypeScriptResolverTests : IDisposable
             "src/shape.ts.Square.area uses src/shape.ts.Square.side",
             "src/shape.ts.Square.constructor calls src/shape.ts.Base by src/shape.ts.Base",
             "src/shape.ts.Square.size uses src/shape.ts.Square.side",
+            "src/shape.ts.make calls src/shape.ts.Square.constructor by src/shape.ts.Square.constructor",
             "src/shape.ts.make instantiates src/shape.ts.Square by src/shape.ts.Square.constructor",
             "src/shape.ts.make references (type) src/shape.ts.Shape",
         ], _tree.LinksOf("src/shape.ts"));
         Assert.Equal([
             "src/shape.ts.Shape.size dispatches src/use.ts.Cube.size",
             "src/shape.ts.Shape.size dispatches src/use.ts.literal",
+            "src/use.ts.Cube calls src/shape.ts.Square.constructor",
             "src/use.ts.Cube inherits src/shape.ts.Square",
             "src/use.ts.Cube.size calls src/shape.ts.Square.size",
             "src/use.ts.Cube.size overrides src/shape.ts.Square.size",
+            "src/use.ts.direct calls src/shape.ts.Square.constructor by src/shape.ts.Square.constructor",
             "src/use.ts.direct calls src/shape.ts.Square.size",
             "src/use.ts.direct calls src/shape.ts.make",
             "src/use.ts.direct calls src/use.ts.through",
@@ -122,6 +125,7 @@ public sealed class TypeScriptResolverTests : IDisposable
 
         Assert.Equal([
             "lib/loose.js.(module) references lib/area.js.Area",
+            "lib/loose.js.(module) uses lib/area.js.Area",
             "lib/loose.js.(module) uses lib/area.js.twice",
             "lib/loose.js.(module) uses lib/loose.js.use",
             "lib/loose.js.use calls lib/area.js.Area.of",
@@ -392,14 +396,78 @@ public sealed class TypeScriptResolverTests : IDisposable
     }
 
     /// <summary>
-    /// A file no configuration compiles is marked and its project bound on, as a tool's own configuration is; where one of them
+    /// A TypeScript whose server has no question for the code behind a declaration written beside it, as one before 4.7, still binds the file: to the declaration, saying what it is not led to. The server here is
+    /// version 6's own with that one command taken out, so it answers it as it does any it does not know.
+    /// </summary>
+    [Fact]
+    public async Task ACompilerTooOldToLeadToTheCodeOfADeclaration_BindsTheFileToTheDeclaration_AndSaysSo()
+    {
+        Project("6").Write("src/area.js", "export function area() { return 1; }\n").Write("src/area.d.ts", "export declare function area(): number;\n")
+            .Write("src/size.ts", "export function size() { return 1; }\n")
+            .Write("src/shop.ts", "import { area } from './area.js';\nimport { size } from './size.js';\nexport const cost = () => area();\nexport const tall = () => size();\n");
+        await _tree.BindAsync();
+        Assert.Equal(["src/shop.ts.cost calls src/area.js.area | src/area.d.ts.area", "src/shop.ts.tall calls src/size.ts.size"], _tree.LinksOf("src/shop.ts"));
+        Assert.Empty(_tree.MarksOf("src/shop.ts"));
+
+        const string Command = "[\"findSourceDefinition\" /* FindSourceDefinition */]:";
+        var library = _tree.Tree.Combine("node_modules", "typescript", "lib", "typescript.js");
+        var text = await File.ReadAllTextAsync(library, TestContext.Current.CancellationToken);
+        Assert.Equal(2, text.Split(Command).Length);
+        await File.WriteAllTextAsync(library, text.Replace(Command, "[\"taken out\"]:", StringComparison.Ordinal), TestContext.Current.CancellationToken);
+
+        await _tree.BindAsync("src/shop.ts");
+
+        Assert.Null(_tree.Held["src/shop.ts"].Lack);
+        Assert.Equal(["src/shop.ts.cost calls src/area.d.ts.area", "src/shop.ts.tall calls src/size.ts.size"], _tree.LinksOf("src/shop.ts"));
+        Assert.All(_tree.Held["src/shop.ts"].Dynamic, mark => Assert.Equal(TypeScriptBinder.Undescribed, mark.Kind));
+        Assert.Contains(_tree.Held["src/shop.ts"].Dynamic, mark => mark.Line == 3 && mark.Why.Contains("'src/area.d.ts'", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A configuration the compiler would refuse to write by - over its own JavaScript, into a folder with no root named, or with names of TypeScript files, all of which a project another tool builds may
+    /// hold - still says which files it includes, and binds them.
+    /// </summary>
+    [Theory]
+    [InlineData("6", "\"allowJs\": true")]
+    [InlineData("7", "\"allowJs\": true")]
+    [InlineData("6", "\"allowJs\": true, \"outDir\": \"out\"")]
+    [InlineData("7", "\"allowJs\": true, \"outDir\": \"out\"")]
+    [InlineData("6", "\"allowJs\": true, \"allowImportingTsExtensions\": true")]
+    [InlineData("7", "\"allowJs\": true, \"allowImportingTsExtensions\": true")]
+    [InlineData("6", "\"allowJs\": true, \"declaration\": true, \"emitDeclarationOnly\": true, \"outDir\": \"out\"")]
+    [InlineData("7", "\"allowJs\": true, \"declaration\": true, \"emitDeclarationOnly\": true, \"outDir\": \"out\"")]
+    public async Task AConfigurationThatCouldNotWrite_StillSaysWhatItIncludes(string major, string settings)
+    {
+        Project(major).Write("src/size.ts", "export function size() { return 1; }\n")
+            .Write("tsconfig.test.json", $$"""{ "compilerOptions": { "module": "nodenext", "types": [], {{settings}} }, "include": ["test"] }""")
+            .Write("test/size.test.js", "import { size } from '../src/size.js';\ntest('one', () => { size(); });\n");
+
+        await _tree.BindAsync();
+
+        Assert.Null(_tree.Held["test/size.test.js"].Lack);
+        Assert.Contains("test/size.test.js.'one' calls src/size.ts.size", _tree.LinksOf("test/size.test.js"));
+    }
+
+    /// <summary>
+    /// A file no configuration includes is bound by the project the compiler makes for it, a test's as any; one that several others include is marked and its project bound on; where one of them
     /// holds a test, which any change might reach unseen, the project is lacking for it, and each file a configuration compiles bound all the same.
     /// </summary>
     [Fact]
-    public async Task AFileNoConfigurationCompiles_IsMarked_AndATestOfOne_LeavesItsProjectLacking()
+    public async Task AFileSeveralConfigurationsInclude_IsMarked_AndATestOfOne_LeavesItsProjectLacking_AndOneNoneIncludesIsBound()
     {
-        Project("7").Write("src/size.ts", "export function size() { return 1; }\nexport const used = size();\n").Write("eslint.config.js", "export default [];\n");
+        Project("7").Write("src/size.ts", "export function size() { return 1; }\nexport const used = size();\n")
+            .Write("lone/size.test.js", "import { size } from '../src/size.js';\ntest('one', () => { size(); });\n");
+
+        foreach (var name in (string[])["one", "two"])
+        {
+            _tree.Write($"tsconfig.{name}.json", """{ "compilerOptions": { "module": "nodenext", "allowJs": true, "types": [] }, "include": ["eslint.config.js", "test"] }""");
+        }
+
+        _tree.Write("eslint.config.js", "export default [];\n");
         await _tree.BindAsync();
+
+        Assert.Contains("lone/size.test.js.'one' calls src/size.ts.size", _tree.LinksOf("lone/size.test.js"));
+        Assert.Null(_tree.Held["lone/size.test.js"].Lack);
 
         Assert.Null(_tree.Held["eslint.config.js"].Lack);
         Assert.Equal(["1 unbound"], _tree.MarksOf("eslint.config.js"));
@@ -408,7 +476,7 @@ public sealed class TypeScriptResolverTests : IDisposable
         await _tree.BindAsync("test/size.test.js");
 
         Assert.Equal(
-            "a test of it is compiled by no configuration: no tsconfig.json or jsconfig.json leads to it, and no other tsconfig of its project includes it - include it in one, or name the one it is compiled by in the \"references\" of the project's tsconfig.json: { \"path\": \"./tsconfig.test.json\" }",
+            "a test of it is compiled by no configuration: no tsconfig.json or jsconfig.json leads to it, and 'tsconfig.one.json' and 'tsconfig.two.json' each include it - include it in one, or name the one it is compiled by in the \"references\" of the project's tsconfig.json: { \"path\": \"./tsconfig.test.json\" }",
             _tree.Held["test/size.test.js"].Lack?.Why);
         Assert.Equal("tsconfig.json", _tree.Held["test/size.test.js"].Lack?.Project);
         Assert.Equal(["src/size.ts.used calls src/size.ts.size"], _tree.LinksOf("src/size.ts"));

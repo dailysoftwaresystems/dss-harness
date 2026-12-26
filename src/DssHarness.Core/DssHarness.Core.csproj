@@ -21,6 +21,7 @@
     <!-- The C# part (CoreParts.CSharp) is the core's own code, compiled apart so it can be loaded beside an SDK's
          compiler: it reaches the core's internals as the core's other languages do. -->
     <InternalsVisibleTo Include="DssHarness.CSharp" />
+    <InternalsVisibleTo Include="dssharness-buildtool" />
   </ItemGroup>
 
   <ItemGroup>

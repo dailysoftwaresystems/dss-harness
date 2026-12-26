@@ -177,6 +177,44 @@ public sealed class CSharpRestoreTests : IDisposable
     }
 
     /// <summary>
+    /// A project of several frameworks is read as one of C# where the machine sets <c>LANGUAGE</c>, as a Linux shell does for its translations: MSBuild takes the variable for the property its own evaluation
+    /// leaves unset. Asked by a start of the build tool and through the one program alike. Red where that value is read as the project's language.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AProjectOfSeveralFrameworks_IsOneOfCSharp_WhereTheMachineSetsLANGUAGE(bool through)
+    {
+        var framework = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
+        _ = CSharpTrees.Write(
+            _temp,
+            ("One/One.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>{framework};netstandard2.1</TargetFrameworks></PropertyGroup>{CSharpTrees.WithoutItsPack(framework)}</Project>\n"),
+            ("One/One.cs", "public static class One { }\n"),
+            ("Directory.Build.props", "<Project />\n"),
+            ("Directory.Build.targets", "<Project />\n"),
+            ("Directory.Packages.props", "<Project />\n"),
+            ("nuget.config", "<configuration><packageSources><clear /></packageSources></configuration>\n"));
+        var project = _temp.Combine("One", "One.csproj");
+        var machine = new Started(new HarnessFactory().ProcessRunner) { Language = "en_US:en" };
+        var projects = new CSharpProjects(machine, CSharpTrees.Files, TestHost.System);
+        var bind = CodeGraphBind.Begin();
+
+        if (through)
+        {
+            projects.AskThrough(CSharpBuildTool.Program, new CSharpCompilers(machine, CSharpTrees.Files, TestHost.System).SdkFolderAsync);
+        }
+
+        var prepared = await new ResolverPreparation(machine, []).PrepareAllAsync(new CSharpPreparation(CSharpTrees.Files, projects), [project], _temp.Path, Token);
+        var read = await projects.AskAsync(project, CSharpProjectsTests.Intermediate(project), root: _temp.Path, cancellationToken: Token);
+
+        Assert.Empty(await bind.EndAsync());
+
+        Assert.True(prepared[project] is ResolverPrepared.Ran { Failed: null }, prepared[project]?.Doubt);
+        Assert.Null(read.Why);
+        Assert.Equal([(framework, null), ("netstandard2.1", null)], read.Builds.Select(build => (build.TargetFramework, build.Why)));
+    }
+
+    /// <summary>
     /// A project that builds for several frameworks is restored and read by the machine's own SDK, each framework's build with the compiler command line it gives, though its own evaluation, which imports no language's
     /// targets, names no language; and its file is bound with the links of every framework's build, joined: what one framework's defines alone take in is called there, beside what all of them
     /// compile, each link once; and code is marked unread only where no framework's build takes it. Red where such a project is said to be no C# project: none of its files is bound.
@@ -250,6 +288,9 @@ public sealed class CSharpRestoreTests : IDisposable
         /// <summary>The account folder its programs are given as <c>dotnet</c>'s; the machine's own where none is.</summary>
         public string? Account { get; init; }
 
+        /// <summary>What its programs find <c>LANGUAGE</c> set to; as the machine has it where none is.</summary>
+        public string? Language { get; init; }
+
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
@@ -260,6 +301,11 @@ public sealed class CSharpRestoreTests : IDisposable
                 Assert.All(DotnetFirstRun.Settings, set => Assert.Equal(set.Value, request.Environment[set.Key]));
                 var packages = Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
                 request = request with { Environment = new Dictionary<string, string?>(request.Environment) { ["DOTNET_CLI_HOME"] = Account, ["NUGET_PACKAGES"] = packages } };
+            }
+
+            if (Language is not null)
+            {
+                request = request with { Environment = new Dictionary<string, string?>(request.Environment) { ["LANGUAGE"] = Language } };
             }
 
             return inner.RunAsync(request, cancellationToken);

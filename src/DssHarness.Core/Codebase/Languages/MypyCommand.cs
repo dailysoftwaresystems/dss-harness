@@ -68,15 +68,13 @@ internal static class MypyCommand
     /// <param name="platform">The platform whose code it looks at; null for the one the configuration says, else the machine's.</param>
     /// <param name="files">The files to check, from the folder it runs in or full.</param>
     /// <param name="forms">Those of <see cref="Forms"/> it takes.</param>
-    /// <param name="unparsed">The files it cannot parse, as mypy names them.</param>
-    /// <param name="empty">An empty file, full, read in the place of each of <paramref name="unparsed"/>.</param>
-    public static IReadOnlyList<string> Arguments(string? configuration, string cache, string? reads, string? platform, IEnumerable<string> files, IReadOnlyList<string> forms, IReadOnlyCollection<string> unparsed, string empty)
+    /// <param name="shadows">Each file it reads another in the place of, as mypy names it, with that other, full.</param>
+    public static IReadOnlyList<string> Arguments(string? configuration, string cache, string? reads, string? platform, IEnumerable<string> files, IReadOnlyList<string> forms, IEnumerable<(string File, string Read)> shadows)
     {
         ArgumentException.ThrowIfNullOrEmpty(cache);
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(forms);
-        ArgumentNullException.ThrowIfNull(unparsed);
-        ArgumentException.ThrowIfNullOrEmpty(empty);
+        ArgumentNullException.ThrowIfNull(shadows);
 
         return
         [
@@ -91,7 +89,7 @@ internal static class MypyCommand
             .. reads is null ? [] : (string[])[$"--python-executable={reads}"],
             .. platform is null ? [] : (string[])[$"--platform={platform}"],
             .. forms,
-            .. unparsed.SelectMany(file => new[] { "--shadow-file", Word(file), empty }),
+            .. shadows.SelectMany(file => new[] { "--shadow-file", Word(file.File), file.Read }),
             .. files.Select(Word),
         ];
     }

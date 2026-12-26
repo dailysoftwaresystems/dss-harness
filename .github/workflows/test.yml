@@ -529,8 +529,8 @@ jobs:
           echo "DSSHARNESS_TYPESCRIPT_7=$at/typescript-7/node_modules" >> "$GITHUB_ENV"
 
       - name: libclang
-        # The rows of the codebase graph that read C and C++ through a real clang, on the one runner that is meant to hold it:
-        # LLVM's own release for Windows, held to its checksum, and of it the library and the headers it finds beside itself
+        # The rows of the codebase graph that read C and C++ through a real clang, on the Windows runner that is meant to hold it, as
+        # the step after it has the Linux one: LLVM's own release for Windows, held to its checksum, and of it the library and the headers it finds beside itself
         # alone. It is compressed over a window past what a reader takes unasked - Windows' own tar cannot read it -, so the image's
         # zstd is told to take the largest.
         # The suite reads where the library is from the variable set here, for the steps after this one.
@@ -554,6 +554,21 @@ jobs:
           test -f bin/libclang.dll
           test -d "lib/clang/${LLVM%%.*}/include"
           echo "DSSHARNESS_TESTS_LIBCLANG=$(cygpath -w "$PWD/bin/libclang.dll")" >> "$GITHUB_ENV"
+
+      - name: Ubuntu's libclang
+        # The same on Linux, by Ubuntu's own packages: the image's clang of that version brings them, so nothing is installed
+        # while it does, and an image without them, or an Ubuntu that has none of that version, fails here and not in silence.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          LLVM: "22"
+        run: |
+          set -eo pipefail
+          sudo apt-get install --yes --no-install-recommends "libclang1-$LLVM" "libclang-common-$LLVM-dev"
+
+          test -f "/usr/lib/llvm-$LLVM/lib/libclang-$LLVM.so.1"
+          test -d "/usr/lib/llvm-$LLVM/lib/clang/$LLVM/include"
+          echo "DSSHARNESS_TESTS_LIBCLANG=/usr/lib/llvm-$LLVM/lib/libclang-$LLVM.so.1" >> "$GITHUB_ENV"
 
       - name: The deal
         # The run's deal, which every shard of it runs by: an earlier attempt's, where this one runs a

@@ -45,6 +45,43 @@ public sealed class JsonStateFileTests
     }
 
     /// <summary>
+    /// A deflated file is told to hold a record by what it inflates to: the record it was written of, and none that is another in one place, however far into the file, nor one that begins as it
+    /// does and goes on, or ends before it; and a file that does not inflate holds none.
+    /// </summary>
+    [Fact]
+    public void ADeflatedFile_HoldsTheRecordItWasWrittenOf_AndNoOther()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var file = temp.Combine("held.json.gz");
+        string[] names = [.. Enumerable.Range(0, 20_000).Select(at => $"name {at}")];
+
+        JsonStateFile.WriteDeflated(fileSystem, file, names, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+
+        Assert.True(Holds([.. names]));
+        Assert.False(Holds(["other", .. names.Skip(1)]));
+        Assert.False(Holds([.. names.SkipLast(1), "other"]));
+        Assert.False(Holds([.. names, "more"]));
+        Assert.False(Holds([.. names.SkipLast(1)]));
+        Assert.False(Holds([]));
+
+        File.WriteAllText(file, "no deflated text");
+        Assert.False(Holds(names));
+
+        // What the file holds after the record is no part of it.
+        JsonStateFile.WriteDeflated(fileSystem, file, names, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+        using (var end = new FileStream(file, FileMode.Append))
+        using (var more = new System.IO.Compression.GZipStream(end, System.IO.Compression.CompressionLevel.Optimal))
+        {
+            more.Write("more"u8);
+        }
+
+        Assert.False(Holds(names));
+
+        bool Holds(string[] record) => JsonStateFile.HoldsDeflated(fileSystem, file, record, JsonStateFile.LineOptions);
+    }
+
+    /// <summary>
     /// A whole write through a helper over it - a text, a record, a record's lines - hands on its caller's stop: stopped
     /// while its put in place waits on a holder (<see cref="StoppedWhileHeld"/>), it ends as asked, the file it was to write
     /// not made - never a wait its caller cannot end. Red where a helper hands the write no stop (WholeFiles.WriteAllTextAtomic,

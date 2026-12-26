@@ -43,20 +43,22 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
 {
     /// <summary>The run over <paramref name="run"/>'s files.</summary>
     /// <param name="project">The project's folder, full.</param>
-    /// <param name="configuration">The file of its configuration of mypy, full; null where it has none.</param>
+    /// <param name="configuration">The file its configuration of mypy is handed it by, full; null where it has none.</param>
     /// <param name="place">The folder of the graph's own what this run is handed is kept in, full, which no child of it writes: this run's alone.</param>
     /// <param name="made">The folder it writes its cache in: this run's alone, and its children's to write.</param>
     /// <param name="run">The run.</param>
+    /// <param name="shadows">Each file of the project, by its path from its folder, that another is read in the place of, by that one's full path (<see cref="MypySettings"/>).</param>
     /// <param name="platform">The platform whose code it looks at; null for the one the project's configuration says, else the machine's.</param>
     /// <param name="moved">What may be otherwise than when mypy last read the project. Null where nothing says what its cache is of, and all of that is taken out.</param>
     /// <param name="kept">What this run's records said of a module when they were last read, by its name; null of one not read.</param>
     /// <param name="cancellationToken">Stops it.</param>
-    public async Task<MypyRunAnswer> AskAsync(string project, string? configuration, string place, ToolFolder made, PythonRun run, string? platform, MypyMoved? moved, Func<string, MypyCheckedModule?> kept, CancellationToken cancellationToken)
+    public async Task<MypyRunAnswer> AskAsync(string project, string? configuration, string place, ToolFolder made, PythonRun run, IReadOnlyDictionary<string, string> shadows, string? platform, MypyMoved? moved, Func<string, MypyCheckedModule?> kept, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(project);
         ArgumentException.ThrowIfNullOrEmpty(place);
         ArgumentNullException.ThrowIfNull(made);
         ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(shadows);
 
         var (cache, copies, empty, words) = (made.Below("cache"), Path.Combine(place, "copies"), Path.Combine(place, "empty.py"), Path.Combine(place, "arguments"));
         var modules = PythonModules.Of(run).ToList();
@@ -66,7 +68,8 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
         var forms = MypyCommand.Forms.ToList();
         var settings = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
-            ["MYPYPATH"] = string.Join(Path.PathSeparator, run.Folders.Where(folder => !folder.Contains(Path.PathSeparator, StringComparison.Ordinal)).Select(folder => Path.Combine(project, folder.Replace('/', Path.DirectorySeparatorChar))).Append(copies)),
+            ["MYPYPATH"] = string.Join(Path.PathSeparator, run.Folders.Where(folder => !folder.Contains(Path.PathSeparator, StringComparison.Ordinal)).Select(folder => Path.Combine(project, folder.Replace('/', Path.DirectorySeparatorChar)))
+                .Concat(run.Beyond.Where(folder => !folder.Contains(Path.PathSeparator, StringComparison.Ordinal))).Append(copies)),
             ["MYPY_CACHE_DIR"] = null,
         };
 
@@ -92,7 +95,7 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
         {
             Work.Step();
 
-            var arguments = MypyCommand.Arguments(configuration, cache.Path, tool.Reads, platform, [Path.Combine(copies, $"{MypyProbe.Module}.py"), .. modules.Select(module => module.Copied ? CopyOf(module) : module.Path)], forms, unparsed.Keys, empty);
+            var arguments = MypyCommand.Arguments(configuration, cache.Path, tool.Reads, platform, [Path.Combine(copies, $"{MypyProbe.Module}.py"), .. modules.Select(module => module.Copied ? CopyOf(module) : module.Path)], forms, [.. unparsed.Keys.Select(file => (file, empty)), .. Work.Each(shadows).Where(file => !unparsed.ContainsKey(file.Key)).Select(file => (file.Key, file.Value))]);
             await WriteAsync(words, string.Join('\n', arguments) + "\n").ConfigureAwait(false);
             var (result, failed) = await PythonChildren.RunAsync(runner, tool.Program, [.. tool.Leading, $"@{words}"], project, settings, cancellationToken).ConfigureAwait(false);
 
@@ -174,17 +177,11 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
 
         Task WriteAsync(string path, string text) => fileSystem.WriteAllBytesAtomicAsync(path, Encoding.UTF8.GetBytes(text), cancellationToken);
 
-        // The file's own bytes, whatever they are written in.
+        // The file's own bytes, whatever they are written in, but for a comment by which mypy says nothing of it.
         async Task CopyAsync(PythonRunModule module)
         {
-            using var held = new MemoryStream();
-
-            await using (var opened = fileSystem.OpenRead(Path.Combine(project, module.Path.Replace('/', Path.DirectorySeparatorChar))))
-            {
-                await opened.CopyToAsync(held, cancellationToken).ConfigureAwait(false);
-            }
-
-            await fileSystem.WriteAllBytesAtomicAsync(CopyOf(module), held.ToArray(), cancellationToken).ConfigureAwait(false);
+            var from = shadows.GetValueOrDefault(module.Path) ?? Path.Combine(project, module.Path.Replace('/', Path.DirectorySeparatorChar));
+            await fileSystem.WriteAllBytesAtomicAsync(CopyOf(module), await fileSystem.ReadAllBytesAsync(from, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
         }
 
         // A file as the run was given it, however mypy writes its path: from the project's folder, or a copy's own.

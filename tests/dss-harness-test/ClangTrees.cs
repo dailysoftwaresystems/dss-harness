@@ -43,7 +43,7 @@ internal static class ClangTrees
     /// <summary>
     /// What the resolver makes of each C and C++ file of <paramref name="files"/>, by its path, each source compiled by one build
     /// with the stand-ins of the frameworks' headers (<see cref="ClangFrameworks"/>) on its include path, C++ as of 2017 whatever a clang takes by itself. Refused where clang
-    /// cannot read one, with its words, as a fixture is what it is of alone; skipped where the machine's clang is too old for its own toolset's headers.
+    /// cannot read one, with its words, as a fixture is what it is of alone; skipped where the machine's clang is too old for its own toolset's headers, and no other is named.
     /// </summary>
     public static IReadOnlyDictionary<string, FileExtract> Extracts(IReadOnlyList<(string Path, string Text)> files, Func<string, FileExtract> read)
     {
@@ -79,7 +79,8 @@ internal static class ClangTrees
             .Distinct(StringComparer.Ordinal).ToList();
 
         // Visual Studio's own headers, read by a clang older than they ask for: the machine's want, as none is, and no fixture's.
-        Assert.SkipWhen(refused.Any(why => why.Contains("error STL1000", StringComparison.Ordinal)), $"the clang of this machine is too old for its toolset's headers, and {ClangReadersTests.Variable} names no other.");
+        // Where a clang is named for the rows it is meant to read them, so there the row fails.
+        Assert.SkipWhen(Environment.GetEnvironmentVariable(ClangReadersTests.Variable) is not { Length: > 0 } && refused.Any(why => why.Contains("error STL1000", StringComparison.Ordinal)), $"the clang of this machine is too old for its toolset's headers, and {ClangReadersTests.Variable} names no other.");
 
         return refused.Count == 0
             ? bound.ToDictionary(file => file.Key, file => file.Value.Extract, StringComparer.Ordinal)

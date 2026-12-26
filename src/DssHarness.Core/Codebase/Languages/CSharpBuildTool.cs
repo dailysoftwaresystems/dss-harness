@@ -1,0 +1,225 @@
+using System.Text.Json.Nodes;
+using DssHarness.Core.Build;
+using DssHarness.Core.Codebase.MSBuild;
+using DssHarness.Core.Codebase.ToolServers;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
+using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Core.Codebase.Languages;
+
+/// <summary>
+/// The program C#'s projects are asked of MSBuild through (<c>DssHarness.BuildTool</c>), one process for each SDK their builds run
+/// while one tree is bound - of that bind alone (<see cref="CodeGraphBind"/>), in its isolation and until its stop - where a start of the build tool a question costs more than its answer: the same questions, of the
+/// SDK's own MSBuild, by its own interface. What it does not answer - a question it cannot put, one MSBuild refused, all of
+/// them once it has gone - is asked by a start of its own as before, and said (<see cref="LetGoAsync"/>) but where that start
+/// failed too: that failure is the project's own.
+/// </summary>
+/// <param name="runner">Starts the program.</param>
+/// <param name="environment">The variables a start of the build tool has.</param>
+/// <param name="program">The program's assembly.</param>
+/// <param name="sdkOf">The folder of the SDK a build run in a folder runs; null where it cannot be told.</param>
+internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary<string, string?> environment, string program, Func<string, CancellationToken, Task<string?>> sdkOf) : IKeptWhileBound
+{
+    /// <summary>The program's assembly, beside this one.</summary>
+    public static string Program { get; } = Path.Combine(AppContext.BaseDirectory, "dssharness-buildtool.dll");
+
+    /// <summary>Each program running, by the folder of the SDK whose MSBuild it answers with.</summary>
+    private readonly Dictionary<string, ToolServer> _running = new(StringComparer.Ordinal);
+
+    /// <summary>Why each question left to a start of its own was, by its project, not known yet to be the program's lack.</summary>
+    private readonly Dictionary<string, string> _left = new(StringComparer.Ordinal);
+
+    /// <summary>What is to be said, in order: once of a project, by the first question of it left, and once of a program that has gone.</summary>
+    private readonly List<string> _said = [];
+
+    /// <summary>Each project already said to be left to starts of its own.</summary>
+    private readonly HashSet<string> _told = new(StringComparer.Ordinal);
+
+    /// <summary>The SDK whose program has gone, none started for it again until the tree is bound.</summary>
+    private readonly HashSet<string> _gone = new(StringComparer.Ordinal);
+
+    /// <summary>Whether a file the programs read may have moved since the last question.</summary>
+    private bool _moved;
+
+    /// <summary>The SDK of each program that is to read anew before its next question.</summary>
+    private readonly HashSet<string> _stale = new(StringComparer.Ordinal);
+
+    /// <summary>Has each program read what it is asked of anew: a restore writes what an evaluation imports.</summary>
+    public void Moved() => _moved = true;
+
+    /// <summary>The folder of the SDK a build run in <paramref name="folder"/> runs, whose MSBuild is asked of a project there; null where it cannot be told.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="cancellationToken">Stops what is asked for it.</param>
+    public Task<string?> SdkAsync(string folder, CancellationToken cancellationToken) => sdkOf(folder, cancellationToken);
+
+    /// <summary>
+    /// What MSBuild answers <paramref name="arguments"/> of the project at <paramref name="project"/>, as a start of it given
+    /// <paramref name="carried"/> before them would, <paramref name="listed"/> asked beside; null where it is not answered here.
+    /// </summary>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="carried">What the project's response files give its evaluation.</param>
+    /// <param name="arguments">What the run asks.</param>
+    /// <param name="listed">What it asks by a response file, an argument each.</param>
+    /// <param name="from">The folder the run is started from.</param>
+    /// <param name="cancellationToken">Stops it.</param>
+    public async Task<JsonPart?> AskAsync(string project, IReadOnlyList<string> carried, IReadOnlyList<string> arguments, IReadOnlyList<string> listed, string from, CancellationToken cancellationToken)
+    {
+        if (Question(project, carried, arguments, listed, from) is not var (method, asked))
+        {
+            return null;
+        }
+
+        if (await sdkOf(from, cancellationToken).ConfigureAwait(false) is not { } sdk || _gone.Contains(sdk))
+        {
+            return null;
+        }
+
+        if (_moved)
+        {
+            _moved = false;
+            _stale.UnionWith(_running.Keys);
+        }
+
+        try
+        {
+            if (_running.TryGetValue(sdk, out var stale) && _stale.Remove(sdk))
+            {
+                await stale.AskAsync("renew", new JsonObject { ["project"] = project, ["from"] = from }, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!_running.TryGetValue(sdk, out var running))
+            {
+                _running[sdk] = running = ToolServer.Start(
+                    runner,
+                    new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["exec", program, sdk], WorkingDirectory = from, Environment = environment },
+                    new LanguageServerProtocol(),
+                    cancellationToken: cancellationToken);
+            }
+
+            return await running.AskAsync(method, asked, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ToolServerException ex) when (ex.Refused is { } refused)
+        {
+            _left[project] = refused;
+            return null;
+        }
+        catch (ToolServerException ex)
+        {
+            _gone.Add(sdk);
+            _said.Add($"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}', answers no more, so each question of them is a start of the build tool's own: {OnOneLine(ex.Message)}");
+            return null;
+        }
+    }
+
+    /// <summary>Takes how the start of its own ended that the last question of <paramref name="project"/> was left to: one that failed too is the project's failure, nothing of the program's.</summary>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="answered">Whether that start answered it.</param>
+    /// <param name="of">The project it is said of, where <paramref name="project"/> is a file of the tool's own made to ask of that one.</param>
+    public void Started(string project, bool answered, string of)
+    {
+        if (_left.Remove(project, out var why) && answered && _told.Add(of))
+        {
+            _said.Add($"'{of}' is asked by starts of the build tool's own, for the program C#'s projects are asked of MSBuild through did not answer of it: {OnOneLine(why)}");
+        }
+    }
+
+    /// <summary>The first line of <paramref name="why"/> that says anything, as one line: a project's own error among it is told as the project wrote it, over as many as that is.</summary>
+    private static string OnOneLine(string why)
+        => ReportText.Printable(LineSplitter.LinesOf(why).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? "it said nothing");
+
+    /// <inheritdoc/>
+    /// <remarks>Each program ended whatever the end of another met; one that could not be, or that another failure ended, is said, for what it answered stands. What of a question they did not answer is said with it.</remarks>
+    public async Task<IReadOnlyList<string>> LetGoAsync()
+    {
+        var running = _running.ToList();
+        _running.Clear();
+
+        // All of them are waited for, whatever the end of one raises.
+        var ended = await Task.WhenAll(running.Select(one => EndedAsync(one.Key, one.Value))).ConfigureAwait(false);
+        var said = _said.Concat(ended.OfType<string>()).ToList();
+        _said.Clear();
+        _told.Clear();
+        _gone.Clear();
+        _left.Clear();
+        _stale.Clear();
+        _moved = false;
+        return said;
+    }
+
+    /// <summary>Ends the program <paramref name="one"/> of the SDK at <paramref name="sdk"/>: null, or what is to be said of an end that was not well - every question it did not answer was a start's.</summary>
+    private static async Task<string?> EndedAsync(string sdk, ToolServer one)
+    {
+        try
+        {
+            await one.DisposeAsync().ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
+        {
+            return $"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}', did not end well: {OnOneLine(ex.Message)}";
+        }
+    }
+
+    /// <summary>
+    /// The question as the program takes it: what is evaluated or built, under which global properties - what the response
+    /// files give, then the run's own, the last of a name winning, as MSBuild reads a command line's - and what of it is
+    /// asked. Null where an argument is none of a property, a target, a preprocessed project's file or what is asked of it.
+    /// </summary>
+    private static (string Method, JsonObject Asked)? Question(string project, IReadOnlyList<string> carried, IReadOnlyList<string> arguments, IReadOnlyList<string> listed, string from)
+    {
+        const string Target = "-t:", Into = "-pp:", Property = "-getProperty:", Item = "-getItem:";
+        var switches = new List<string>(carried);
+        var (properties, items) = (new JsonArray(), new JsonArray());
+        string? target = null, into = null;
+
+        foreach (var argument in arguments.Concat(listed))
+        {
+            Work.Step();
+
+            if (argument.StartsWith(Target, StringComparison.Ordinal))
+            {
+                target = argument[Target.Length..];
+            }
+            else if (argument.StartsWith(Into, StringComparison.Ordinal))
+            {
+                into = argument[Into.Length..];
+            }
+            else if (argument.StartsWith(Property, StringComparison.Ordinal))
+            {
+                properties.Add(argument[Property.Length..]);
+            }
+            else if (argument.StartsWith(Item, StringComparison.Ordinal))
+            {
+                items.Add(argument[Item.Length..]);
+            }
+            else
+            {
+                switches.Add(argument);
+            }
+        }
+
+        if (MSBuildResponseFiles.GlobalProperties(switches) is not { } given)
+        {
+            return null;
+        }
+
+        var asked = new JsonObject { ["project"] = project, ["from"] = from, ["given"] = new JsonObject(given.Select(set => KeyValuePair.Create(set.Key, (JsonNode?)set.Value))), ["properties"] = properties, ["items"] = items };
+
+        if (into is not null)
+        {
+            asked["into"] = into;
+            return ("preprocess", asked);
+        }
+
+        if (target is not null)
+        {
+            asked["target"] = target;
+            return ("build", asked);
+        }
+
+        return ("evaluate", asked);
+    }
+}

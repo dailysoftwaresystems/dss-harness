@@ -41,7 +41,8 @@ public static partial class HelpTopics
             + "builds and chooses, of the tests its own runner lists, those the changes reach - here, in WSL and on an ssh host "
             + "alike: a host is sent the answer made here and never asks its copy. A test is chosen only by references known to be of one "
             + "declaration, member by member - in C# as the compiler bound them, in any other language as its code's own names and imports lead to it: one that reads a changed file, or finds what it runs by a name, is not - but one of "
-            + "ctest's whose command names the changed file by its path. In C#, a type a library is given is taken as made where the "
+            + "ctest's whose command names the changed file by its path. A program a test starts by a path or a command it writes as a text is followed in no language, "
+            + "for no compiler says which file that is: a change of that program chooses the tests that import its code and no other. In C#, a type a library is given is taken as made where the "
             + "library's signature says it makes one, as a container's registration and a deserializer do, and where the library is known to make one, as a "
             + "test framework does a fixture; what else a library makes by reflection chooses no test. C# is bound by the compiler of the .NET SDK its build "
             + "runs, from SDK 8 on; with an older one, as a global.json may pin, nothing says what the code names, as below. A test of a runner another leg has is that leg's.");

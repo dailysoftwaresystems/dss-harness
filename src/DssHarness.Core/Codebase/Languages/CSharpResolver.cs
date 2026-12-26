@@ -84,7 +84,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     private readonly Dictionary<string, Seen> _seen = new(StringComparer.Ordinal);
 
     /// <summary>The revision of how a project's record and key are made: one made by another is made again.</summary>
-    public const int Revision = 17;
+    public const int Revision = 18;
 
     /// <summary>What begins the settings a bound extract is named with (<see cref="CodeGraphIds.ExtractName"/>): its projects' key follows.</summary>
     public const string Tag = "bound:";
@@ -168,7 +168,11 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     /// <param name="compiler">The folder of the SDK's compiler.</param>
     /// <param name="compilers">Loads the compiler of a project whose build runs another SDK's (<see cref="Compilers"/>).</param>
     internal static ICodeGraphResolver Bound(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system, string sdk, string compiler, ICompilerLoader compilers)
-        => new CSharpResolver(runner, fileSystem, store, system, binding: CSharpBinding.Of(sdk, compiler)) { Compilers = compilers };
+    {
+        var resolver = new CSharpResolver(runner, fileSystem, store, system, binding: CSharpBinding.Of(sdk, compiler)) { Compilers = compilers };
+        resolver._asker.AskThrough(CSharpBuildTool.Program, compilers.SdkFolderAsync);
+        return resolver;
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -353,7 +357,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         }
 
         var of = standing is { } held ? held.Index.Tree : onDisk.Value.Index?.Tree;
-        return !StandsFor(of, tree.Digest);
+        return !StandsFor(of, tree.DigestFor(Bindings));
     }
 
     /// <summary>
@@ -1380,7 +1384,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     /// Tags each of <paramref name="files"/> (<see cref="Tag"/>): a file no project compiles bound to nothing, with why; one
     /// whose binding the graph holds under the tag it would be given now, by the very extract it was bound to as the tree was
     /// last bound (<see cref="CodeGraphTree.Before"/>), kept as it is; each other to be bound. A tag is of what a file's projects
-    /// are compiled with - their options, their references, what their generators wrote, their files the graph links not - and
+    /// are compiled with - their options, their references, what their generators wrote, their files the graph links not, which of their builds compile a file not all do - and
     /// never of another file's text: what that moves is told by what the file shows (<see cref="TellMoved"/>). Each of
     /// <paramref name="projects"/> is tagged by its own key alike, for what its own code reaches (<see cref="FileExtract.Built"/>),
     /// which its extract's settings hold beside what it was read with (<see cref="CodeGraphReadings.BuiltBy"/>).
@@ -1473,7 +1477,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     /// Tells the files that are not as they were when the graph was last bound (<see cref="Binding.Moved"/>): each whose text
     /// is another, or come, or gone since - of those <paramref name="changed"/> names, or of every one where none are named, a
     /// change not known to be of that tree -, and each of <paramref name="files"/> other builds compile now. Where the tree does
-    /// not say how it was (<see cref="CodeGraphTree.Before"/>), each file to be bound, untold.
+    /// not say how it was (<see cref="CodeGraphTree.Before"/>), each file to be bound, untold. Nothing is read of a file whose text and binding are as they were.
     /// </summary>
     private static void TellMoved(Binding binding, Held state, IReadOnlyDictionary<string, List<CSharpPlanned>> builds, CodeGraphTree tree, IReadOnlySet<string> linked, IReadOnlySet<string>? changed, IReadOnlyCollection<string> files, Func<string, FileExtract?> held, string root)
     {
@@ -1516,7 +1520,8 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         {
             Work.Step();
 
-            if (!linked.Contains(path) || told.Contains(path))
+            // One whose binding is kept is compiled by the builds it was: its tag is of the projects that compile it and of which of their builds do (Keys).
+            if (!linked.Contains(path) || told.Contains(path) || binding.Kept.ContainsKey(path))
             {
                 continue;
             }
@@ -1964,7 +1969,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         var builds = new Lazy<BuildUnits>(() =>
         {
             var paths = PathCase.In(fileSystem, tree.Root);
-            var of = tree.Digest;
+            var of = tree.DigestFor(Bindings);
             return BuildUnits.Of(paths, PublishedOf(tree.Place, paths, of) ?? (ReadIndex(tree.Place, paths, out _) is { } read && StandsFor(read.Tree, of) ? read.Snapshot : null), tree, changed);
         });
         return Task.FromResult<Func<string, CodeGraphUnits>>(path => UnitsOf(held(path), path, builds, (project, path) => ClassAt(tree, project, path)));
@@ -1995,7 +2000,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             throw Unheld("its index does not read");
         }
 
-        if (!StandsFor(index.Tree, tree.Digest))
+        if (!StandsFor(index.Tree, tree.DigestFor(Bindings)))
         {
             throw Unheld(index.Tree is null ? "its index stands for no tree, as that bind did not end" : "its index stands for another tree");
         }
@@ -5194,12 +5199,20 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
 
             var key = new StringBuilder();
             var with = compilations.BoundWithOf(records[project].Read);
-            key.Append(Revision).Append('\n').Append(CSharpExtractor.Name).Append('\n').Append(with.Sdk).Append('\0').Append(with.Compiler).Append('\n')
+            key.Append(Revision).Append('\n').Append(project).Append('\n').Append(CSharpExtractor.Name).Append('\n').Append(with.Sdk).Append('\0').Append(with.Compiler).Append('\n')
                 .Append(records[project].Outside).Append('\n').Append(state.AssembliesKey).Append('\n');
+
+            var apart = Apart(builds.GetValueOrDefault(full) ?? []);
 
             foreach (var (at, build) in (builds.GetValueOrDefault(full) ?? []).Index())
             {
                 key.Append("build\0").Append(build.TargetFramework).Append('\0').Append(build.Why).Append('\n');
+
+                // Which of the repository's files this build compiles, where another of the project's does not: with the project, all that says which builds compile a file.
+                foreach (var source in apart[at])
+                {
+                    key.Append("apart\0").Append(source).Append('\n');
+                }
 
                 foreach (var source in build.Sources)
                 {
@@ -5260,6 +5273,22 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             }
 
             return keys[full] = Digest(Work.Text(key.ToString()));
+        }
+
+        // The repository's files each of a project's builds that compiles does and not every other does, in order: of one build, none.
+        List<IReadOnlyList<string>> Apart(IReadOnlyList<CSharpPlanned> its)
+        {
+            var compiled = its.Select(build => build.Compiles ? state.SourcesOf(build, root) : null).ToList();
+            var by = new Dictionary<string, int>(StringComparer.Ordinal);
+
+            foreach (var source in compiled.Count(sources => sources is not null) > 1 ? compiled.SelectMany(sources => sources ?? []) : [])
+            {
+                Work.Step();
+                by[source] = by.GetValueOrDefault(source) + 1;
+            }
+
+            var all = compiled.Count(sources => sources is not null);
+            return [.. compiled.Select(sources => (IReadOnlyList<string>)[.. (sources ?? []).Where(source => by.GetValueOrDefault(source, all) < all).Order(StringComparer.Ordinal)])];
         }
 
         // Whether the binder takes a source a build compiles as the repository's, by the one owner of that; and of one it does

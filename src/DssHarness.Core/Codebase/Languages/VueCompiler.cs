@@ -27,7 +27,8 @@ internal sealed class VueCompiler : IAsyncDisposable
 {
     /// <summary>
     /// What Node runs, given the folder of Vue's tools and that of TypeScript: it answers a question a line, in the shape of TypeScript's
-    /// own server's (<see cref="TypeScriptServerProtocol"/>). They are given no way to write: version 2 would lay a file of types in the project's packages, and with none it writes them into what it makes. A configuration's plugins are the project's code, and may write what they
+    /// own server's (<see cref="TypeScriptServerProtocol"/>). They are given no way to write: version 2 would lay a file of types in the project's packages, and with none it writes them into the first component a plugin of its makes. So
+    /// each component is given one of its own: what is made of it hangs on no other. A configuration's plugins are the project's code, and may write what they
     /// please to the console, which is not where the answers go.
     /// </summary>
     internal const string Program = """
@@ -39,7 +40,7 @@ internal sealed class VueCompiler : IAsyncDisposable
             const { options, vueOptions } = file ? vue.createParsedCommandLine(ts, host, file) : { options: {}, vueOptions: vue.getDefaultCompilerOptions() };
             const others = vue.getAllExtensions(vueOptions).map(ending => ({ extension: ending.slice(1), isMixedContent: true, scriptKind: ts.ScriptKind.Deferred }));
             const read = file ? ts.parseJsonConfigFileContent(ts.readConfigFile(file, ts.sys.readFile).config, ts.sys, dirname(file), {}, file, undefined, others) : { fileNames: [] };
-            held.set(file, { read, plugin: vue.createVueLanguagePlugin(ts, options, vueOptions, name => name) });
+            held.set(file, { read, options, vueOptions });
           }
           return held.get(file);
         };
@@ -49,7 +50,7 @@ internal sealed class VueCompiler : IAsyncDisposable
             return { files: read.fileNames, references: (read.projectReferences ?? []).map(ts.resolveProjectReferencePath), scripts: !!read.options.allowJs };
           },
           component({ configuration, file, text }) {
-            const { plugin } = project(configuration), made = plugin.createVirtualCode(file, 'vue', ts.ScriptSnapshot.fromString(text));
+            const { options, vueOptions } = project(configuration), plugin = vue.createVueLanguagePlugin(ts, options, vueOptions, name => name), made = plugin.createVirtualCode(file, 'vue', ts.ScriptSnapshot.fromString(text));
             const { extension, code } = plugin.typescript.getServiceScript(made), { snapshot, mappings } = code;
             const places = mappings.flatMap(({ data, sourceOffsets, generatedOffsets, lengths, generatedLengths }) => data.navigation ? sourceOffsets.map((at, n) => [at, lengths[n], generatedOffsets[n], (generatedLengths ?? lengths)[n]]) : []);
             plugin.disposeVirtualCode?.(file, made);
@@ -108,18 +109,22 @@ internal sealed class VueCompiler : IAsyncDisposable
 
     /// <summary>The TypeScript the tools make of the component <paramref name="text"/> is, by its project's configuration.</summary>
     /// <param name="configuration">The configuration's full path; null of a component none compiles, made as Vue does by default.</param>
-    /// <param name="file">The component's full path.</param>
+    /// <param name="path">The component's path from the root.</param>
+    /// <param name="holding">The folder, by its path from the root, a file beside the component finds the package of that name from (<see cref="VueShown.Of"/>).</param>
+    /// <param name="file">Its full path.</param>
     /// <param name="text">What it holds, each line ended by one line feed.</param>
     /// <param name="cancellationToken">Stops the wait.</param>
     /// <exception cref="ToolServerException">They make none of it, or answer nothing more, with why.</exception>
-    public async Task<VueMade> MakeAsync(string? configuration, string file, string text, CancellationToken cancellationToken = default)
+    public async Task<VueMade> MakeAsync(string? configuration, string path, Func<string, string> holding, string file, string text, CancellationToken cancellationToken = default)
     {
         var said = Object(await _server.AskAsync(
             "component",
             new JsonObject { ["configuration"] = configuration is null ? string.Empty : PathContainment.Forward(configuration), ["file"] = PathContainment.Forward(file), ["text"] = text },
             cancellationToken).ConfigureAwait(false));
 
-        return new(
+        return VueShown.Of(
+            path,
+            holding,
             said.GetProperty("extension").GetString()!,
             said.GetProperty("text").GetString()!,
             [.. said.GetProperty("places").EnumerateArray().Select(place => place.EnumerateArray().Select(number => number.GetInt32()).ToArray()).Select(place => new VuePlace(place[0], place[1], place[2], place[3]))]);

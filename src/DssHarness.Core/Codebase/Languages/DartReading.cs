@@ -5,6 +5,18 @@ using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Codebase.Languages;
 
+/// <summary>An import or an export whose file a condition chooses: <c>import 'a.dart' if (dart.library.io) 'b.dart';</c>.</summary>
+/// <param name="Address">The address it names where none of its conditions holds.</param>
+/// <param name="Start">Where that is written.</param>
+/// <param name="Branches">Each other address, in order: the first whose condition holds is taken.</param>
+internal sealed record DartChoice(string Address, int Start, IReadOnlyList<DartBranch> Branches);
+
+/// <summary>One of the addresses a condition chooses.</summary>
+/// <param name="Condition">The condition, its words one space apart.</param>
+/// <param name="Start">Where its address is written, its quotes with it.</param>
+/// <param name="End">Where that ends.</param>
+internal readonly record struct DartBranch(string Condition, int Start, int End);
+
 /// <summary>
 /// One Dart file's reading over the structural scanner: its directives - <c>library</c>, <c>import</c>, <c>export</c>,
 /// <c>part</c> and <c>part of</c> - as imports; what stands at its top and in its types - each class, mixin, extension,
@@ -205,6 +217,9 @@ internal sealed class DartReading
     /// <summary>The library's name, where it has one and parts that may name it by it; <see langword="null"/> otherwise.</summary>
     private QualifiedName? _named;
 
+    /// <summary>Each import and export of the file whose file a condition chooses, in order.</summary>
+    internal List<DartChoice> Choices { get; } = [];
+
     /// <summary>Whether the file is a part of another's library.</summary>
     private bool _part;
 
@@ -286,8 +301,8 @@ internal sealed class DartReading
     // ---- Directives: the library, its imports, exports and parts ----
 
     /// <summary>
-    /// Each directive at the file's top: a <c>library</c>'s name; an <c>import</c> or an <c>export</c> of a file, its
-    /// configurations' URIs as imports that stand in for it; a <c>part</c> as an import of the part; a <c>part of</c> as
+    /// Each directive at the file's top: a <c>library</c>'s name; an <c>import</c> or an <c>export</c> of a file, and of the file
+    /// each of its configurations names, as any of them may be the one taken; a <c>part</c> as an import of the part; a <c>part of</c> as
     /// the library the file's declarations are put in, an import of its file that shares its imports.
     /// </summary>
     private void Directives()
@@ -333,12 +348,14 @@ internal sealed class DartReading
         var line = _scan[at].Line;
         var uriAt = _scan.Next(at);
         var conditions = new List<string>();
+        var branches = new List<DartBranch>();
         var next = _scan.Next(uriAt);
 
-        // import 'a.dart' if (dart.library.io) 'b.dart' - each configuration's URI stands in for the one before it.
+        // import 'a.dart' if (dart.library.io) 'b.dart' - the first whose condition holds is taken, else the one before them all.
         while (_scan.Is(next, "if") && _scan.Is(_scan.Next(next), "("))
         {
-            var past = _scan.Past(_scan.Next(next));
+            var asks = _scan.Next(next);
+            var past = _scan.Past(asks);
 
             if (!IsText(past))
             {
@@ -348,6 +365,7 @@ internal sealed class DartReading
             if (Uri(past) is { } other)
             {
                 conditions.Add(other);
+                branches.Add(new DartBranch(string.Join(' ', _scan.Code(asks + 1, past - 1).Select(at => _scan.Text(at))), (int)_scan[past].Start, (int)_scan[past].End));
             }
 
             next = _scan.Next(past);
@@ -397,6 +415,11 @@ internal sealed class DartReading
             return;
         }
 
+        if (branches.Count > 0)
+        {
+            Choices.Add(new DartChoice(uri, (int)_scan[uriAt].Start, branches));
+        }
+
         if (prefix is not null && !export)
         {
             _prefixes.Add(prefix);
@@ -419,7 +442,7 @@ internal sealed class DartReading
             _testFile |= _testLibrary.Imported || _blocLibrary.Imported || _goldenLibrary.Imported;
         }
 
-        foreach (var (target, fallback) in conditions.Select(condition => (condition, true)).Prepend((uri, false)))
+        foreach (var target in conditions.Prepend(uri))
         {
             _extract.Import(File(target, line) with
             {
@@ -427,7 +450,6 @@ internal sealed class DartReading
                 Show = show,
                 Hide = hide,
                 Export = export,
-                Fallback = fallback,
             });
         }
     }

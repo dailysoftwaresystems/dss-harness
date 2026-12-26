@@ -34,6 +34,7 @@ DssHarness.Core       domain, services, abstractions; the lifecycle every comman
                       (Application), the registrations (Composition) and the help's text (Help)
 DssHarness.CSharp     the codebase graph's C# language: files of Core's Codebase/Languages folder
                       (CSharpSources.props), compiled apart so they load beside an SDK's compiler
+DssHarness.BuildTool  the program the graph asks MSBuild of C#'s projects through, one process an SDK
 dss-harness-test      tests
 
 (DssHarness.Adapters was planned for the build adapters; they arrived in
@@ -58,6 +59,12 @@ Where it loads, the C# language's extractors and resolver are registered as ever
 MSBuild reader asks the C# reader's reading of a `Using` item's name through a contract of its own
 (`IUsingNameReader`). The part reaches the core's internals as the core's other languages do
 (`InternalsVisibleTo`).
+
+`DssHarness.BuildTool` is a program of its own (`dssharness-buildtool.dll`, beside the tool, started by `dotnet exec` with the
+folder of an SDK) because MSBuild answers by the process it runs in: its current folder, its variables, the
+assemblies its tasks load. It is built against the `Microsoft.Build.dll` of the SDK that builds this repository, as a contract
+alone - no package, and nothing of it carried - and loads the one of the SDK it is given. Every call it makes of MSBuild is in one file
+(`MSBuildCalls`), so what an older SDK lacks refuses the question that meets it, and that question is asked by a start of the build tool.
 
 `Core` is a library, so "no logic in Program.cs" is enforced by the assembly
 boundary rather than by discipline. The seam a front end reaches Core through is narrower
@@ -972,7 +979,11 @@ from another process, as it can while a child of its own ends. So on macOS the s
 program by `posix_spawn` with `POSIX_SPAWN_SETEXEC` and `POSIX_SPAWN_SETSIGDEF` for each signal the
 step's process does not ignore (`Containment.CleanBecoming`): in the one call, since a signal of the step's
 own runtime coming between a reset and an `execv` would end the step. An ignored signal stays
-ignored, and everything else goes to the program as `execv` hands it on. On Windows the job is ended as the child ends or is stopped, and every
+ignored, and everything else goes to the program as `execv` hands it on. The step is a .NET process whose own
+end never runs, and .NET would leave in the temporary folder the files it listens on for a debugger there
+(`clr-debug-pipe-*`, `dotnet-diagnostic-*`): so on Linux and macOS the runner starts it with
+`DOTNET_EnableDiagnostics=0`, which makes none, and the step gives the program its own value of that variable
+back (`contain-exec --diagnostics`), or none, before it becomes it. On Windows the job is ended as the child ends or is stopped, and every
 member goes with it - one whose own security refuses another its end among them, since the job's end asks nothing of
 it, and each is waited for by a handle that only waits and asks when it was created; and since its members also end when its last handle closes, what a killed
 engine leaves behind ends with it there. On Linux and macOS the runner ends the child's session as
@@ -14363,7 +14374,9 @@ a closure's the code keeps in a variable or hands back - a test of a Python clas
 a function makes, a use of a C++ macro of the project's own that writes a framework's test - another file's, given
 arguments and a body where a declaration stands, a test where the link finds the macro it calls is one, or a macro
 whose text calls one, any number of macros up, each the macro of that name a unit clang read defines (`ExtractNode.TestByMacro`, `CodeGraphLinker.TestsByMacro`), the macro then no test itself, and the code it is where the
-macro writes none - each run in groups its caller's code makes, which every strategy that
+macro writes none, a list alone on its line (`ALL_CASES`) and a test's macro given to a list by name (`SIZES(SIZE_TEST)`) read so too, but under an `#if`
+or where another file defines it by a name not all in capitals, or before what may be a function whose type it would be, as `UINT32` before
+`CRC32(...)` is (the limit `unseen-test-lists`; `CFamilyReading.AloneAt` is the one owner of what a lone name is) - each run in groups its caller's code makes, which every strategy that
 names a test by its groups takes for any. Such a test runs in its caller's file, never the function's: the files it is
 listed by (`GraphAffectedTest.Files`) are those of the code that calls the function - through each function that calls
 that one in turn, to a test, a group or a file's top (`CodebaseAffectedIndex.CalledIn`), told once a function after the
@@ -14857,10 +14870,13 @@ with one above it refused -, told every file asked in one message, so that it ma
 watching of files to the tool, which watches none, version 7 on by its own language server, the program of its package for the system. Which
 configuration a file is compiled by is the compiler's answer; a file it finds none for is bound by the one other
 `tsconfig.*.json` or `jsconfig.*.json` of its folder or above that includes it, by the compiler's list of each one's
-files (`TypeScriptConfigurations`), told to the compiler and written nowhere, and by none where none or several do. A project of
+files (`TypeScriptConfigurations`) - asked with `--noEmit`, so that one it would refuse to write by, over its own JavaScript say, is listed too -, told to the compiler and written nowhere; where none does (`TypeScriptConfigurations.Alone`), in the project
+the server makes for such a file by itself, as it does for an editor - a script beside the sources, a repository of
+JavaScript with no configuration at all -, one project for all of them (`--useSingleInferredProject`, as version 7 does), by its own options and what the nearest `package.json` says its modules are; and by none where several do. What such a file
+shows the others is not told, for no command line declares it, so an edit of one asks each file that takes of it. A project of
 more than 20 MB of JavaScript, whose language service `tsserver` turns off, is bound by the same configuration told to it without that limit
 (`disableSizeLimit`, `TypeScriptServer.StandingAsync`); a JavaScript file of more than 4 MB, which it reads as empty, is shown to it. What a compiled file imports is compiled with it, so only another
-such file reaches one: where one of them holds a test its project is lacking and every test of it runs, and else each is
+file bound by none reaches one: where one of them holds a test its project is lacking and every test of it runs, and else each is
 marked unbound and chooses none.
 The reader gives each node's place and each name's (`JsReading.ReadAsked`, `JsSites`): by the grammar alone, no scope
 kept and no type guessed. `TypeScriptBinder` asks each where it is declared - what an object literal calls a function
@@ -14875,12 +14891,15 @@ what its source map or its project's `outDir` says it is made from - the compile
 so what stands behind it is bound as it stands here. Where the tree's manifest gives a package's name other files than that checkout's, or
 a name of a package of the tree finds nothing, the project of the file that imports it is lacking, and tied to the package it names, on which it is built - the file asked again at each sync, what imports it once it is told -; a file nothing leads from is marked, and looked at again
 once it or a map beside it moved. A call in a test file of the project's own test function
-is followed the same way to a framework's (`TypeScriptTests`), and the file read again with what it makes. A member
+is followed the same way to a framework's (`TypeScriptTests`), and the file read again with what it makes. A `new` is linked
+to the class it makes and calls the constructor that runs: the class's own, each declaration of an overloaded one, or the nearest above where it writes none, which such a class itself is said
+to run as it is made (`ExtractEdge.Initializes`), as `new this()` runs its class's; so a change of a constructor chooses what makes a value by it. A class written as a value is used, besides being named, for what takes it may make one; one
+a static member is taken of, a value is asked by (`instanceof`) or compared with, or a file gives out as its default (`JsSite.Holding`), is used and makes none, and that is how a static block, its class's own code, reaches what runs it: code that only loads the file is not told. A member
 of a value with no type (`JsReading.AnyValue`), a name it finds no declaration of (`TypeScriptBinder.Undeclared`), a module it finds nothing of (`TypeScriptImports.Unfound`) and one a
 mock names by a string (`TypeScriptBinder.Mocked`) are marks, and links of nothing. Each file is kept with what it shows those that import it and what its own code takes of others (`ExtractShape`): the
 declarations its compiler writes of it, inferred types worked out (`TypeScriptServer.DeclarationsAsync` - `tsserver`'s `emit-output`, version 7's command line into a folder of the graph's own), read by
 name (`TypeScriptDeclarations`), with which node each name of them is here (`TypeScriptShapes`); where they write out a type with no name, which says nothing of where its members are from, what is made of
-it is made of the code that makes it, and of each name that code uses, of the file and of others (`TypeScriptCode`), and what is made of a name declared to every file is made of the file that declares it, whole (a file git ignores that comes to add to such a name asks each file made of the one that declares it). A file git ignores that is written again, or goes, moves whatever is made of it. One that adds to what others declare is held for that, whether or not a name was found in it. That is told of one that stands beside a file of the tree's own code: of one in a folder that holds generated files alone, as `.nuxt/types`, only the names found in it are followed, and what it adds by what a type of it extends alone is not: who uses that type keeps the link it had until its own file is asked, or the graph is made whole again. Where what moves is taken by a file that adds to what others declare (`declare module`, or an interface or a namespace every file sees), every file that reaches the change is asked, and each a name of which was bound to nothing: no name says who uses what was added. Of the files that reach a changed one through the imports the compiler resolved - those JavaScript's
+it is made of the code that makes it, and of each name that code uses, of the file and of others (`TypeScriptCode`), and what is made of a name declared to every file is made of the file that declares it, whole (a file git ignores that comes to add to such a name asks each file made of the one that declares it). A file git ignores that is written again, or goes, moves whatever is made of it. One that adds to what others declare is held for that, whether or not a name was found in it. Such a file is held wherever it lies: the compiler's own list of a program's files names it (`TypeScriptServer.ProgramOfAsync` - what `tsserver` holds already, and what version 7's command line lists where it writes the declarations), read at each bind, the packages' left out. Between two binds a sync looks at the folders those stand in, at each an `include` names that holds no file of the graph's, and at each configuration git ignores that one of the tree's extends (`TypeScriptGenerated`), which is of the stamp a project's bindings are made with: a framework's `.next/types`, `.nuxt` and `.svelte-kit` are followed so with no edit beside. A new folder no `include` names is seen at the next edit of its project. Where what moves is taken by a file that adds to what others declare (`declare module`, or an interface or a namespace every file sees), every file that reaches the change is asked, and each a name of which was bound to nothing: no name says who uses what was added. Of the files that reach a changed one through the imports the compiler resolved - those JavaScript's
 comments write its types by, and those a file git ignores writes, among them -, and through what its names were bound into with no import, a component registered for every template or a declaration to
 the program, at any remove (`TypeScriptImports`), a change asks again the files it names, and then, round by round, those whose code
 takes a name that moved, or one made of it (`TypeScriptMoves`), a file git ignores between two giving on whatever moves behind it: an edit inside a body asks its file alone. One whose declarations are not told moves whole - the compiler writes none, a type of it has no
@@ -14897,15 +14916,19 @@ these (`TypeScriptProjects.IsScript`): nothing is made of it, so what imports it
 from (`CodeGraphTree.MadeFrom`), each such file told by the view's own at its path, but where a package's name leads to that checkout from the view too: so its first sync asks what differs from the main checkout and no more; and a sync in another process
 follows the tree's own last bind, a view its own and not the main checkout's, by the entries that bind left (`CodeGraphTree.Before`). A side of a comparison is bound with its texts shown to the compiler in
 place of the tree's, by the tree's configurations as they stand. A project with no compiler, or one that cannot be
-asked, is lacking whole (`ExtractLack`), so every test of it runs; one question the compiler refuses leaves so the project of that file. A
+asked, is lacking whole (`ExtractLack`), so every test of it runs; one question the compiler refuses leaves so the project of that file. One its server does not know at
+all, as a `tsserver` before 4.7 the one that leads from a declaration written beside JavaScript to the code, leaves the file bound to the declaration, marked (`TypeScriptServer.KnowsSources`). A
 project built on a lacking one is bound as any: that a change which comes to the lacking one runs its tests too is for the affected walk to say.
 A Vue component is bound by that compiler too, over the TypeScript the project's own Vue tools make of it - `@vue/language-core`,
 which `vue-tsc` and the editor's plugin bring (`VueToolsFinder`), from version 2.2 on -, the text `vue-tsc` has TypeScript check. The
 compiler is shown it as a file beside the component's, on no disk (`Cart.vue.ts`), where an import of `./Cart.vue` finds it; each name is asked at the
 place that text holds it, and each answer led back to where the component's file writes it, by the tools' own map (`VueMade`). What is in that text
-and in no place of the file is the component itself, where it is its module or default export, and is else marked and linked to nothing. A file that stands where a component is shown, or that is found before it (`Cart.vue.ts`), is itself, and the component lacking.
+and in no place of the file is the component itself, where it is its module or default export, and is else marked and linked to nothing. A component whose script is a file of its own (`<script src>`), or gives a name another declares or a class,
+would be that one to the compiler wherever it is taken: it is given out as itself, a value of that one's type and the type of what one made of it is (`VueShown`), so what takes it is linked to the component, whose template and styles run with it, and the component to that one. As a type it is none for a class with parameters of its own, nor, with version 3 of the tools, for a name given out, which they write as a value alone. The file a script's `src` names is found by the compiler, as an import's module is, by an alias of the configuration's too.
+A file that stands where a component is shown, or that is found before it (`Cart.vue.ts`), is itself, and the component lacking.
 A component registered for every template (`GlobalComponents`) is what the compiler says of the last name of each `typeof` its declaration writes (`VueRegistering`), in a file of the tree or in one a
-plugin generated and git ignores. The tools make a
+plugin generated and git ignores. Each component is made by a plugin of its own, for version 2.2 writes its own types into the first component a plugin makes
+and into no other: what is made hangs on the component alone, never on which came before it, and those types stand in one file, on no disk, that every component of its options names, in the folder whose packages hold the Vue it takes (`VueTypes`): declared by each, every function of them would be weighed once a component at each element. What they say is no declaration of the project's. The tools make a
 component once for what it holds: what they made is kept in the graph's place (`VueComponents`), and read from that of the graph a view's was made from, all of it made again only where a
 configuration, the packages or the tools moved, or a plugin of the project's own that a configuration names for them - any file of the tree they loaded with `require`
 (`TypeScriptIndex.Loaded`) -, and none are started where no component changed. What was made of one that is gone
@@ -15927,7 +15950,10 @@ reads to a type its reference names. What its joins read is kept in a table of t
 of a node reads -, so where a change makes another file the first, that one is found too; and which passes of a node are made
 is told by every file that declares it, so those that give it a base are found with the one, and the others stand with what they say of it. A file that holds only a key that was read stands with the nodes that hold it alone (`CodeGraphLinker.Cut`, held to give every key read what
 the whole file does), placed again as more of it is asked and whole once its cuts together come to cost what it does, and one a lookup of a path or of the files' join finds by its path alone. What moved of the graph is what the owners of the one link gave
-less what those of the other did, summed as each link is made (`OutputMoved`) and put to the counts the lookups keep (`LinkPatch`). Only where the bases' rounds come back to an earlier
+less what those of the other did, summed as each link is made (`OutputMoved`) and put to the counts the lookups keep (`LinkPatch`). A file the change gave another extract that says what the one
+kept says is not one that changed (`CodebaseGraphService.LinkedAlike`): most files bound again since something they name moved are bound as they were. It is told by the text the extract is kept as - each text and each
+list of texts of it written once, by what it says and never by which object holds it (`StoredTexts`) - held piece by piece against the kept file (`JsonStateFile.HoldsDeflated`), so the extract is written once and the kept
+one is never read as one; it holds for a sync, a view over its base and each side of a comparison, whatever language the file is of. Only where the bases' rounds come back to an earlier
 round does a whole link alone tell; and a change that reaches so much that its links would find more references than a link of the whole tree does is linked whole, which is less work. The proof is `LinkPatcherTests` and `GraphLookupsFileTests`: over trees and changes made at random under seeds, what is patched
 is, table by table, what the whole link of the tree as it then stands leaves.
 
@@ -16614,8 +16640,9 @@ follows, though no file changed; and a bind a compiler of which
 read a source otherwise than the listing that made its keys - written between the two, and maybe put back before the next sync - keeps no
 index, no metadata and no generated file by those keys, and tags what it bound as no binding of the listed text is, so the next sync binds it
 again: each source's bytes are held to its listed blob as they are read, those git cleans asked of git once more after, and what a child
-compiler was given held to how it stood before it began (`SourceReads`) - `CodeGraphLinkedFiles.Digest`, a sum of no order the tree's maker keeps beside its entries, changed by the
-paths a sync changed alone), and what the process holds of the tree - taken by a judgement, by a change or whole alike,
+compiler was given held to how it stood before it began (`SourceReads`) - `CodeGraphLinkedFiles.DigestFor`, sums of no order the tree's maker keeps beside its entries, changed by the
+paths a sync changed alone: every file's text and language, and what the resolver that asks answered of its own files, never what
+another did, bound after it - so a first sync, or one that moved another language's bindings, leaves the next judged by its change), and what the process holds of the tree - taken by a judgement, by a change or whole alike,
 only where the writing of the index its last bind left is still the last on disk (`CSharpResolver.StandingHeld`, the
 one rule), else the index on disk - is taken on by a change only
 where it stands for the entries the change is of (`CodeGraphTree.SinceDigest`): the sync after one whose bind failed
@@ -16647,7 +16674,7 @@ process holds where the writing of it its last bind left is still the last on di
 bind leaves its own), else the one on disk - stands for another tree or none, says what it judged by was kept of another tree
 (`CodeGraphJudgement.KeptOfAnother`), which judges the tree moved though no project is read again for it; and the units a
 comparison tells are read off an index - published by this process's last bind or on disk - only where it stands for the
-view compared (`CSharpResolver.StandsFor`, the one rule; `CodeGraphTree.Digest`, made by a look at every entry where the
+view compared (`CSharpResolver.StandsFor`, the one rule; `CodeGraphTree.DigestFor`, made by a look at every entry where the
 tree's maker keeps none): a bind of another tree that stopped once its records were written, before the graph's manifest
 named that tree, left records of what its builds read then, which the link standing on the tree as it was was never made
 from - with the change put back exactly, the next sync of any process, by paths or whole - the one that stopped, one begun
@@ -17270,6 +17297,12 @@ test of the files each is built of is reached as any other is, with the way ther
 projects (`CodebaseAffected.Lacking`, `GraphAffectedDoubts.Lacking`); a change of one that has no test is `Untested` as any is.
 Such a project is one that builds the language (`CodebaseAffectedIndex.BuildersOf`): a C# project that embeds a Python script takes it in as data, and its own code is bound without Python,
 so its changes choose as if there were no Python here.
+A .NET project of a language no implementation reads - an F# or a Visual Basic one, whose project file the graph reads and whose code it does not
+(`ICodeGraphExtractor.UnreadLanguageOf`) - is such a project always, by the same rule and in the same places: a change of a project it is built on comes to it, and every
+test of what is built on it runs. No C# below it is its code (`FileExtract.Code`), whatever a file it imports adds.
+A change of a file begins at it where the file is its project file, one an item of it takes in, or one it is built of by where it stands - of its language, a resource, a page of WPF
+(`ICodeGraphExtractor.UnreadFilesOf`, `CodebaseAffectedIndex.MayBuildOf`) -; a workflow or a setting that only stands below it goes by the graph's links, as below a C# project. What it declares is not told, so a leg runs for it each unit that holds no
+test the graph knows (`AffectedLack.Unread`).
 Where no project the graph reads builds the changed file, nothing says what is built on it (`CodebaseAffectedLacks.UnstatedOf`,
 `CodebaseAffected.Unstated`): each leg whose project's adapter builds the file's language, or, where the adapter names no language, whose project's folder holds the file, runs whole,
 and any other is told so once and chooses nothing for it, a doubt adding no test, which is decided where the leg runs, by its
@@ -17643,7 +17676,7 @@ properties first (`dotnet msbuild -getProperty`, as each run about a project in 
 command inside the isolation, where the account is read-only: two variables keep it from the PATH and the certificate (`DotnetFirstRun`), and its first-use mark, which
 no variable stops, is made by no command that asks a property (`-getProperty`), as each of these does and a restore too, nor by the SDK's MSBuild started itself, as
 the preprocessed project is asked, `dotnet exec <SDK>/MSBuild.dll`, with the variables `dotnet msbuild` gives it as the properties told them: its language - none of one that builds for several frameworks,
-whose own evaluation imports no language's targets, so each framework's command line tells whether it is one of C#'s -, its target frameworks, where its restore writes - of such a one, which names no assets file either, the folder
+whose own evaluation imports no language's targets, so each framework's command line tells whether it is one of C#'s, and what stands there is the machine's variable `LANGUAGE`, which MSBuild takes for the property -, its target frameworks, where its restore writes - of such a one, which names no assets file either, the folder
 (`MSBuildProjectExtensionsPath`) each framework's takes it in -, the
 dotnet root its SDK is installed in (`NetCoreRoot`) and where the build's compiler is), then for each framework the compiler command line a design-time build gives - the `Compile`
 target with the compiler not run, its `CscCommandLineArgs` and the references it resolved
@@ -18344,6 +18377,30 @@ graph's own, deleted after, that names them to NuGet's targets (`RestoreGraphPro
 those targets restore a solution, with none of the properties a solution gives its projects. A build tool that fails after a restore
 ran is said as the build tool's failure.
 
+While a tree is bound, those questions are put to a program that runs on instead of to a start of the build tool each (`CSharpBuildTool`, over the client
+every language's tool is asked by, `ToolServer`): one process for each SDK the projects' builds run, asked in turn, begun in the bind, held by it alone and ended with it
+(`CodeGraphBind`). Several trees are bound at once, by one resolver, and no process answers for two: it runs the code of its tree's projects, in the isolation and until the stop of that tree's sync. One that
+cannot be ended, or that any failure ended, is said, and costs the bind nothing. A question is the same either way - the arguments a start is given, read back to what they ask - and so is its answer: the program
+evaluates and builds by the SDK's own MSBuild, standing in the project's folder with the variables it was started with, whatever a task left of them
+(`Conversation.Stand`), and in the language those name for .NET's commands, which `dotnet` hands on to the MSBuild it starts and this program, started by none of its commands, takes itself (`Program.Speak`). A project built is evaluated so too and handed to the build (`MSBuildCalls`), for one MSBuild evaluates itself stands in the folder its first build was begun from; a project another refers to is
+evaluated by MSBuild there, where a start has it evaluated in the folder of the project that refers to it. The program so evaluates it in both and compares all that is left - properties, items, what a type gives
+its items, imports, the targets it begins with, the tasks its own files name - and one that differs by the folder leaves the project that refers to it to a start (below), where what was built could read it: a target run of it names it, or what says whether
+one runs does (the SDK makes some values of a project of several frameworks by the folder that nothing asked reads). A value that is another each time it is made, a time or an id, is told from the folder's by making
+the first folder's again, once. That costs each project referred to one evaluation in each of two folders, and one more for each folder it is referred to from where the two differ or a file of its own that is not the
+SDK's calls a function of a type's (`]::`): one alike in two folders, with none, is alike in all. What it saves is what the questions share: a file imported by every project is read once, and what a project gives those that refer to it is
+built once. Before the projects' readiness is asked, the dependency graphs of the restores of all that are evaluated alike are asked by one build, and each project's own part - its entry and
+that of each it refers to - cut from it (`CSharpProjects.ReadyingAsync`, `CSharpPreparation.Of`), as a restore of a solution reads them. After a restore all it holds is read
+anew (`renew`). It keeps the state of each project it built, as a build of the solution does, until the bind ends, once for each tree bound at the time: its working set reached 264 MB over this repository's
+own solution and 365 MB over one of 50 small projects (Windows, .NET 11, one run each), and grows with the projects and with what their evaluations hold.
+
+What it does not answer is asked by a start as before: a question under a switch that is no property's, one in variables of its own (the plain project of calls of the machine), one MSBuild refuses, and one of a
+project whose files, or those of a project it refers to, read `MSBuildStartupDirectory`, the folder MSBuild was started in, which is the program's own for every project, and one of a project that refers to one
+that reads something by a relative path, by a function of its own (`$([System.IO.File]::Exists('near.txt'))`) or of the SDK's given a value it wrote, where the program's folder gives another answer. The program takes the streams it was
+started with for its own (`OwnStreams`) and puts the null device in their place, so a task that reads the standard input, by the console, by opening it or by a program it starts, finds it ended as under a start,
+and never a question. Where that start answers, the sync says the project and why; where it fails too, the
+failure is the project's, in the start's words, and nothing is said of the program. One that ends, or cannot be started, is said once, and every question after it is a start's. A task that keeps
+something in a static member keeps it from one project to the next there, as it does in a build of the solution.
+
 The contract's rules are held once, by the service and not by each provider (`CodeGraphResolvers.BindAsync`): each
 project a resolver judges it reads again this sync is prepared by the service through the resolver's entry - its
 judgement (`ICodeGraphResolver.JudgeAsync`, the one thing the service asks of it before it binds - asynchronous, as the
@@ -18381,7 +18438,8 @@ whole sync does. A resolver that fails, or that throws `CodeGraphLackingExceptio
 language needs, so leaves its whole language lacking (`FileExtract.Lack`); one that lacks it for a project alone answers
 each file of that project by `CodeGraphResolvers.Lacking`, the one answer a resolver gives under the service's tag, and
 binds the rest. The graph's step says each as it ends and among its notes, before an agent spends anything
-(`GraphifyCodebaseRunner`), and `init` says what a resolver sees missing by looking alone, nothing run
+(`GraphifyCodebaseRunner`), and `init` says what a resolver sees missing by looking at the machine, nothing of the tree run - Visual
+Studio's installer is asked where its clang is, and clang's library is loaded in a child to know whether it is too old -, each waited for to its end and told while it lasts
 (`ICodeGraphResolver.LackingAsync`). What it says a project's own code reaches is held to the same checks: one unsound by its own
 (`ExtractBuilt.Problem`) or tagged in the service's `failed:` space (`CodeGraphResolvers.NotOwnProjectTag`) is refused, the
 project reaching nothing sure by it and marked with why, one so tagged let go as a failure lets it go; the service's
@@ -18555,7 +18613,7 @@ one whose held extract is bound to a declaration that moved, written or not; one
 the other way round; one left in error, candidates or nothing, which a declaration come may bind, where its compiler is given what declares it; and the names moved go on through each
 declaration that writes one, a type's by its signature and a constant's by its value, until none is added. A member C# looks up on what is of its type, and a type declared in another - no extension, constructor,
 indexer, or one looked up where no code writes it (`CSharpSurface.IsToldByPlaces`) - asks each file that writes its name but one the compiler proves untouched (`CSharpUntouched`): each place of it that writes the name is looked up on a type that is neither the member's
-own nor one built on that, or is bound to something the code has of its own, and each call that is given the code around it, as a function, is bound to one thing. What the compiler does not say so of - a name bound to nothing or to one of several, a `dynamic` value, a query, an attribute given a constant whose text names it, a kind of place not known there - is no
+own nor one built on that, or is bound to something the code has of its own; a tuple taken apart, or matched part by part, calls nothing for itself, and each value taken apart within it, by `var (one, two)` in a pattern too, is looked at by its own type and by the method the compiler says; and each call that is given the code around it, as a function, is bound to one thing, and to none of another overload that would give the function other types (`CSharpGivenFunctions`). What the compiler does not say so of - a name bound to nothing or to one of several, a `dynamic` value, a query, an attribute given a constant whose text names it, a kind of place not known there - is no
 proof, and the file is asked: a case nobody thought of costs a binding, and never leaves a link that is no more. Nor is a file proven that is read for a compiler other than C#'s own reading of it, or one with a text that names the member and the type. A private member that came, or is written with what moved, asks
 its type's own files alone, and a file with such a text: a test framework finds a data source whatever its access. Such a name goes on through the declarations of the files that write the name of a type it came to so far, or of one built on it - one set for them all, so each type and each file is looked at once, and what was passed over in a file is looked at after all when a type that file names is come to later; where an alias or a global using may say the type otherwise, its name asks and goes on wherever it is written. A property or a field that is no constant
 of which the type alone moved goes on through no name: whoever its new type rebinds is bound to it already, but in code the compiler tries for several types, of which the binding taken alone is held. So asked are the files whose held extract is bound to it, those that name it in an
@@ -18841,7 +18899,8 @@ lists is there; a package it lists by another checkout's copy, as pub writes a d
 network. Nothing of the project is run: each `analysis_options.yaml` is handed to the analyzer as the experiments it turns on
 alone, itself or by what it includes, so a plugin it names never starts. The server's home and cache are two folders of the tree's
 own place, the only ones of it that it writes (`DartResolver.Written`), with its analytics off; of a tree that holds agents' work it
-runs inside their isolation, as every child of a resolver does (`GraphToolchain`). `DartReading` says which names the code writes and
+runs inside their isolation, as every child of a resolver does (`GraphToolchain`). It asks pub's site of a `pubspec.yaml` an editor shows alone, which it is never shown, and the pub command it would run
+is off by its own setting; the `flutter` program, which may update itself, and the `dart` beside it that may fetch an SDK are never started, but the `dart` of the SDK itself. `DartReading` says which names the code writes and
 where, and `DartBinder` links each to the node that stands where the analyzer says (`CodeGraphPlaces`), one outside the repository
 by its library or package and its own name (`outside:dart:core:List.add`); what the analyzer binds to nothing is linked to nothing,
 and said where Dart looks it up as it runs - its hover says the type `dynamic` - or where its diagnostics find it in error. What
@@ -18851,6 +18910,19 @@ last, what it extends. A file's tag holds the digest of its content, of what eac
 its functions' bodies, and the tests a function makes for its caller, `DartKeys`), of the SDK, the resolved packages and the experiments: an edit of a body binds one file again, and
 one of what a file shows those that see it. A file git ignores that a library names is held by how it stands on disk
 (`DartTreeIndex`), so one a builder writes again is seen, and one that stands as it did is not read again.
+
+A constructor's call is of the type it makes and of the constructor it runs, so a factory leads on to the constructor it redirects to. An import whose file a condition chooses
+(`if (dart.library.io) 'io.dart'`) is bound in each file it may take: the analyzer takes one by its own configuration, so once it has answered it is given, for each condition, the files that ask
+it with every other address of those imports blank (`DartCondition.Chosen`), each place of the text where it was, and asked again of the files that reach one of them and name something of a file
+another stands in place of, something bound to nothing, or something of a file that declares what has no type written, as an inferred type may be another's then; what it says is joined to what it said (`DartAnswer.With`), and its
+errors are those of its own configuration. A tree that asks no condition is asked once.
+
+A file the graph does not link that its files import or take as a part - what a generator writes and git ignores, or one kept out - is bound with them (`DartMade`). Its declarations are nodes only generated
+code declares (`CodeGraphGeneratedMember`), by the file's path and their names, and what each names is said as edges from it (`FileExtract.Edges`) by the one file that owns it: the first by name of those
+that lead to it, whose tag holds its content too. Only what leads on to a declaration of the repository is said. One that is not there leaves the file that names it bound in part
+(`CodeGraphResolverMarks.PartlyBound`), saying what writes it, where the analyzer knows its name as a generator's or `l10n.yaml` says it is written; no name it would declare is guessed. A Dart file Flutter writes
+of translations of one language imports the `.arb` files it is made of, by what `l10n.yaml` says alone (`DartTranslations`): those whose names say that language, and the template where they lack a message of it. What build_runner keeps in its own folder
+(`.dart_tool/build/generated`) is found there, as the analyzer finds it.
 
 A call by a framework's name (`test`, `testWidgets`, `group`) that is bound to a function of the project's own declares what that function
 makes of the framework's, itself or by another (`DartWrappers`, told once every file is bound; `ExtractNode.MadeBy`): that test, by
@@ -18916,11 +18988,12 @@ the cache of one that must be asked is copied, under that place's hold and never
 go (`CodeGraphMadeFrom.Stays`). `--export-ref-info` writes for each module the whole name each expression is bound to, by the line and the byte its
 expression begins at, and its cache what each module declares; `MypyAnswers` reads both strictly. An expression's name begins
 elsewhere than the expression - `cart` of `cart.items.add` - so `PythonChains` reads the chains of the text and gives each name
-the answer of its own link; an annotation, of which mypy exports nothing, is told by the module's table of names. A file mypy
+the answer of its own link; a name declared more than once - overloads, a property and what sets it, a function of each branch of a condition - is each of its declarations, by either checker; what mypy says nothing of is said; an annotation, of which mypy exports nothing, is told by the module's table of names. A file mypy
 cannot parse stops all of it, so Python's own compiler is asked first which those are, and each is given to it empty and said; one whose text stands is given so from the first run on (`MypyMoved.Unparsed`).
 A run of mypy holds one module of a name, as a process of Python does, so files that take one name from two folders - each
 folder of tests its own `helpers.py` - are of as many runs as the most files of one name (`PythonRuns`, `PythonModules`), and
-one whose imports reach a file of another run is moved there. A folder mypy is given as a base answers the imports of every
+one whose imports reach a file of another run is moved there. A name no `__init__.py` makes a package is of every folder of the path that holds it, as Python has it, but where one there holds a module or a package of the name, which takes it whole (`PythonRuns.TakenFromEach`). Where the environment has another
+project of the tree installed to be edited, the folder its `.pth` file names is on the path too (`PythonInstalls.SourcesOf`), and an environment git does not ignore is none of the project's code: what is named of it is named as what is outside the repository, of the tree and of a version before alike. A folder mypy is given as a base answers the imports of every
 other folder too, which Python's does not: each import mypy followed to another file than Python's own rule gives for the
 importing file is bound to nothing, said. A module and the stub beside it are two files of one module: those modules are read in a
 run of their own, by their own names, so what each imports beside it is found. A file's tag is a digest of what mypy says of it and of
@@ -18950,7 +19023,7 @@ A class whose base is declared outside the repository is a `TestCase` where pyri
 unittest's (`PyrightTestCases`).
 
 No checker binds a fixture to the test that names it as a parameter; pytest does. The project's own is asked
-(`PytestFixtures`, `--fixtures-per-test`) of the test files whose text, `conftest.py` or configuration changed, or a file that gives
+(`PytestFixtures`, `--fixtures-per-test`), in a run for each configuration the tests' folders have it take and, of files of tests that are one module by name, as many as the most of one, each file in one of them (a run that does not answer where another does is asked again at the next sync; what ended it, a `conftest.py` that does not load or an option not known, ends each other it is above with no start, and other words of a wrong use only what is below each `conftest.py` two runs that ended with them were both below, once one of the two was below no other, `PytestEndings`; a file below a folder with a bracket in its name is asked of from that folder, for pytest takes no such path; where no file configures pytest it is told which folder is the topmost a `conftest.py` is loaded from, `--confcutdir`, for it would go by the files it is given), of the test files whose text, `conftest.py` or configuration changed, or a file that gives
 them a fixture by whatever import of an import (`PythonFixtures.KeysOf`), by a file of their paths; it loads them and runs no test.
 Where there is no pytest, or it does not answer, the files that ask for a fixture say the project lacks it, their other names bound,
 and nothing is kept: pytest alone is asked at the next sync, for what the checker answered stands (`PythonBoundProject.Untold`). A file it cannot collect, or one it leaves tests of out as an option or the project's code has it,
@@ -18959,13 +19032,20 @@ on, so many such files share the way (`PythonFixtures.Reaching`). That it cannot
 configuration or the packages moved (`PythonTestFile.Through`) - where a module is nowhere, as of a package not installed, no text of an imported file mends it, so only which files the imports find is looked at (`PytestError.IsOfNoModule`): a project whose packages are not all installed would else have every such file loaded at each edit, and what else may mend one leaves too many tests chosen, never too few.
 The sync that asked says of how many files pytest does not say it, and why of the most (`CodebaseGraphSynced.Notes`); each is marked with its own. One whose error names no file is kept nothing of. A test's names are what it was given, a class's what its tests were, and a
 fixture's what the tests given that fixture were, each of them where they differ (`PythonFixtures`); one used for a test that asks for none is an edge
-from the test. One it names for no test - a file it cannot collect, one a fixture of its own name stands before,
+from the test. One that asks for a fixture of its own name, in whose place it stands, is given that one, of which pytest says nothing: the nearest around it by pytest's own levels, class, module and
+the `conftest.py` of each folder above, with what the module takes from another file (`PythonFixtureLevels`). One it names for no test - a file it cannot collect,
 one asked for as the test runs - is bound to nothing and marked (`PythonFixtures.Unbound`).
 
 mypy's plugins, the project's own interpreter, a pyright of its `node_modules` and the test files pytest loads are code of the tree, so
 of a tree that may hold agents' work each of them starts inside the isolation (`GraphToolchain`), and not at all where one is required and there
 is none. What they may write of the resolver's place is mypy's caches alone (`PythonResolver.ChildrenWrite`): the arguments, the
 lists and the copies they are handed are written by the tool, in a folder beside those.
+
+None of them fetches, installs or writes beside the code, whatever the project has its own runs do. mypy installs the stubs it misses by pip where a configuration sets `install_types`, writes the reports one
+names and starts workers whose files stand in the project, and has no option that takes those back: a configuration that sets any is handed it as a copy without them (`MypySettings`), its plugins' files named whole. So is one that has it say no error of a module, by which it says nothing of what that one's functions reach; and a file whose own comment says so is read without the comment. The
+options of pytest's that write a report or a log, send what it printed to a site, or start coverage, which takes out what the project's last run left, are taken out of the `addopts` of the file each test's own folder has pytest take (`PytestFixtures.Arguments`). An installer any code
+of theirs starts finds no index (`PIP_NO_INDEX`, `UV_OFFLINE`), and what the user's shell tells pytest and mypy is not theirs (`PythonChildren`). pyright leaves a folder of its own in the temporary one each time it is ended, so that one
+is the graph's (`PYRIGHT_TMPDIR`) and is taken out with the run. No environment is asked for of uv, Poetry or any manager, only looked for.
 
 A tool may name a file of the repository by another checkout of it: a worktree finds the packages of its workspace where the main checkout
 installed them, or by a whole path a configuration writes. Such a file is the tree's own at that path, told by one owner (`CodeGraphCheckouts`):
@@ -19000,13 +19080,17 @@ five lines that includes `<vector>` and `<string>` is 166 MB of JSON, and the li
   however deep the code nests; clang's own reading of a sum of 14,000 calls ends it, and leaves that file out. What a child answers is held to its form (`ClangUnit.Read`).
 - **Options.** The compiles of a CMake build are read from its file API (`CMakeToolchainReader.Compiles`), which every
   generator answers, Visual Studio's too; any other build's from its `compile_commands.json` (`ClangCompiles`). An option is
-  handed on only where it is known to say what the code means (`ClangOptions`); one that says only what is written is dropped;
+  handed on only where it is known to say what the code means (`ClangOptions`); one that says only what is written is dropped, those of gcc that clang does not know among them;
   what a target, a sanitizer or a thing turned off is told is let through by its form, and a profile's and a coverage's options are dropped;
-  any other - a plugin's, a file of options' - leaves the file unread, named. A child has none of the variables clang takes
+  any other - a plugin's - leaves the file unread, named. The words of a file a command names (`@includes.rsp`) stand in its place where each is let through, and else that file is what is named, never what
+  it holds. Clang is told to warn of nothing: what it takes for an error where the build's compiler only warns, as a function of C no declaration says, leaves no file unread. A child has none of the variables clang takes
   options or directories of. Clang is never named by the path a command
   writes, for it takes options of a file beside the program it is named as.
 - **Whose headers.** Clang is told the toolset or the gcc the build's compiler is of, and reads that one's headers. A toolset's
   headers may refuse a clang older than they ask for: Visual Studio's 14.52 refuses one before 22, and such a file is what its project lacks. On macOS a compiler is told the SDK by what starts it, and a library by nobody: a compile that names none is read with the one beside the clang (`ClangInstall.Sdk`).
+- **Which clang.** The newest installed (`ClangInstalls`), of LLVM's 20 or a later one. An older one's library tells nothing of what an instance of a library's template
+  holds, so what a test runs through one would have no link and no mark - Ubuntu 24.04's own clang 18, Visual Studio 2022's 19, and Apple's 17 of Xcode 16.4: a library without `clang_visitCXXMethods` is not asked, whatever number it says of itself, for Apple's
+  are not LLVM's, and that is what the project lacks, said with what installs a newer one (`ClangLibrary.TooOld`).
 - **Every body.** Clang is asked to read the body of a template no code uses, which it leaves unread by itself for Visual
   Studio's targets before C++20. Code that only compiles with such bodies unread is then refused, and its file left out.
 - **What it says.** Each name by where clang says what it names is written, in the unit that reads it, and by clang's own unique
@@ -19014,7 +19098,9 @@ five lines that includes `<vector>` and `<string>` is 166 MB of JSON, and the li
   writes its own, which names nothing of the template; clang's index says which a use is of, and where only a template's
   parameters say, the template is linked and the place marked. A name that depends on a template's
   parameters, and a call through a value, are bound to nothing and said so. What a macro's use expands to is bound, at the
-  line the use begins on. Clang binds no macro's body; the names there that are macros of a unit that reads both are linked
+  line the use begins on. A function of the
+  compiler's own (`__builtin_memcpy`, which a system's headers may call for `memcpy`) stands in no file and leads out of the repository, but where
+  the repository declares one itself. Clang binds no macro's body; the names there that are macros of a unit that reads both are linked
   to those, since one name is one macro to a preprocessor, and each it may be where a unit defines it again.
 - **What no word says.** Making, copying, assigning and ending a value runs what its type's bases and fields do, and libclang gives no
   place of that: `ClangReader` tells it from the classes clang says, any number down and through a library's - an `std::array` of the tree's
@@ -19076,12 +19162,14 @@ five lines that includes `<vector>` and `<string>` is 166 MB of JSON, and the li
   one that a macro names (`__has_include(CONFIG)`) is not seen, so a file that comes or goes by it alone has none asked again.
   And each name it read a graph file by that is not the file's own path, as through a link in the tree, with the file it led to (`ClangUnitRecord.Links`): the link may come to lead to another, and neither file move.
   Clang is asked of a unit again where any of those moved, and of no other. A change that leads a link of the tree elsewhere has its older side said to be unread, for what git keeps of a link is a place and no text;
-  one limit: of a link that is a folder, or one the change takes out, only that the graph follows no link is said, and no test is run for it.
+  one limit, of a link that is a folder and of one the change takes out or puts a file in the place of. Of the folder only that the graph follows no link is said, and no test is run for it. The other is no link in the tree
+  as it stands, so its older text, a place, is given as code: clang's error in that text is what is said, and the tests that import the file run.
 - **Which file of the tree a name is** (`ClangTreeFiles`, the one owner of it, for the child and for the parent, on either side of a change). A build and an `#include` name one file many ways - in another letter case, by
   `..`, by a link in the tree or to it, by a short name - so no name is compared as text: the system is asked what it opens by it, once a distinct name. Clang's own answer is not taken: observed with clang 23 on
   Windows, Linux and macOS, while anything is laid over the tree by an overlay `clang_File_tryGetRealPathName` gives back the name a file that stands was asked by, made whole, and no more the file's own. A file that is gone the system
   opens by no name: one laid is the entry of the overlay clang found it by, its path compared as the overlay compares, and any other is where the name would lead. A place on the way that cannot be looked at is raised and said, never taken for no file.
-  A file outside the graph is kept by the name it was asked by, since a link on the way may lead elsewhere by the next sync while what it led to stands. One limit: the file a compile names is made whole by its text first
+  A file outside the graph is kept by the name it was asked by, since a link on the way may lead elsewhere by the next sync while what it led to stands. A `compile_commands.json` may give a directory
+  that is no full path (`.`, or on Windows one that says no drive): it is made whole once, where the list is read, from the folder the list stands in. One limit: the file a compile names is made whole by its text first
   (`ClangCompiles`), so off Windows a build that names a source by a `..` past a link has another file read, or none.
 - **The older side of a change** (`ClangResolver.BindVersionAsync`). The older text of a file that stands is handed to libclang with the question, which
   takes it for that file by whichever path clang comes to it, a link in the tree too, since the system says which file a path is. Of one that is gone the system says nothing, and the path alone tells: its text is

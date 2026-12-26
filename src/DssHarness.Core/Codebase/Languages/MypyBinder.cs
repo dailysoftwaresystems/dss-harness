@@ -152,12 +152,12 @@ internal sealed class MypyBinder(MypyAnswers answers, Func<string, string?> path
                 : Unknown(reference);
         }
 
-        // A name alone mypy says nothing of is the code's own: a local, a parameter. Where a condition mypy answers itself stands
-        // before it, one the module gives may be of code the answer leaves out, which mypy never looks at.
+        // A name alone mypy says nothing of is one a function around it declares, else what mypy's records of names say it is where it is written - as Protocol, a base of a class -, else is said: the reader names none of a
+        // function's own values. Where a condition mypy answers itself stands before it, one the module gives may be of code the answer leaves out, which mypy never looks at.
         MypyDeclaration? Alone(ExtractReference reference)
-            => reference.Line > condition && (imported.Value.Contains(reference.Name) || answers.DeclarationNamed(module, string.Empty, reference.Name) is { Module: not "builtins" })
+            => Around(reference, reference.Name) is { } inner ? inner : reference.Line > condition && (imported.Value.Contains(reference.Name) || answers.DeclarationNamed(module, string.Empty, reference.Name) is { Module: not "builtins" })
                 ? Unsaid(reference, "mypy says nothing of it, as of all code that a condition on the version of Python, on the platform or on a type checker's run leaves out")
-                : null;
+                : Written(reference, reference.Name) ?? Unsaid(reference, "mypy says nothing of it");
 
         MypyDeclaration? Unknown(ExtractReference reference) => Unsaid(reference, "it is reached through a value whose type mypy does not know");
 
@@ -172,9 +172,11 @@ internal sealed class MypyBinder(MypyAnswers answers, Func<string, string?> path
             return null;
         }
 
-        // The declaration of a whole name mypy says; one of a class that declares no such member is none.
+        // The declaration of a whole name mypy says; one of a class that declares no such member is none. A name an import gave that mypy could not follow is what its module declares of it beside that import, which
+        // stands where the import does not: the function an except ImportError makes.
         MypyDeclaration? Named(string target, ExtractReference reference)
             => answers.DeclarationOf(target) is { } declared ? declared
+                : answers.ValueOf(target) is { } value && FileOf(value) is { } file && NamedIn(file)[value.Name].Any() ? value
                 : reference.Name.StartsWith("__", StringComparison.Ordinal) ? null
                 : Unsaid(reference, $"mypy finds no declaration of {target}");
 
@@ -186,9 +188,30 @@ internal sealed class MypyBinder(MypyAnswers answers, Func<string, string?> path
                 return Unknown(reference);
             }
 
+            if (Around(reference, written) is { } inner)
+            {
+                return inner;
+            }
+
+            return Written(reference, written) ?? Unsaid(reference, "mypy's records hold no such name");
+        }
+
+        // What mypy's records say a name is where the reference writes it: of the class whose body it is in, else of the module.
+        MypyDeclaration? Written(ExtractReference reference, string written)
+        {
+            var from = byId[reference.From].FirstOrDefault();
+            var body = from is null || (from.Kind == CodeNodeKinds.Member && !reference.Around && from.SubKind is not ("field" or "constant")) ? null
+                : from.Kind == CodeNodeKinds.Type ? from
+                : from.Parent is { } holder ? byId[holder].FirstOrDefault(node => node.Kind == CodeNodeKinds.Type) : null;
+
+            return answers.DeclarationNamed(module, body is null ? string.Empty : Under(body.Id), written);
+        }
+
+        // What a function around the reference declares of the name, of which mypy exports nothing: what stands in a function's body sees the functions' names around it, and no class's.
+        MypyDeclaration? Around(ExtractReference reference, string written)
+        {
             var from = byId[reference.From].FirstOrDefault();
 
-            // What stands in a function's body sees the functions' names around it, and no class's.
             for (var around = from is { Kind: CodeNodeKinds.Member, SubKind: not ("field" or "constant" or "module") } && !reference.Around ? from : from?.Parent is { } parent ? byId[parent].FirstOrDefault() : null;
                 around is not null;
                 around = around.Parent is { } above ? byId[above].FirstOrDefault() : null)
@@ -201,12 +224,7 @@ internal sealed class MypyBinder(MypyAnswers answers, Func<string, string?> path
                 }
             }
 
-            var body = from is null || (from.Kind == CodeNodeKinds.Member && !reference.Around && from.SubKind is not ("field" or "constant")) ? null
-                : from.Kind == CodeNodeKinds.Type ? from
-                : from.Parent is { } holder ? byId[holder].FirstOrDefault(node => node.Kind == CodeNodeKinds.Type) : null;
-
-            return answers.DeclarationNamed(module, body is null ? string.Empty : Under(body.Id), written)
-                ?? Unsaid(reference, "mypy's records hold no such name");
+            return null;
         }
 
         // The reference bound to what is declared: a node of the graph's, or what stands outside the repository.
@@ -220,7 +238,8 @@ internal sealed class MypyBinder(MypyAnswers answers, Func<string, string?> path
                     return reference;
                 }
 
-                if (NamedIn(file)[declared.Name].ToList() is not [var node, ..])
+                // A name declared more than once - overloads and the function they are of, a property and what sets it, a function of each branch of a condition - is each of them.
+                if (NamedIn(file)[declared.Name].ToList() is not [var node, ..] nodes)
                 {
                     marks.TryAdd((reference.Line, reference.Name), new(reference.Line, $"{reference.Name}: '{file}' declares it as {declared.Name}, which no declaration of the graph is", CodeGraphResolverMarks.Unplaced));
                     return reference;
@@ -229,7 +248,7 @@ internal sealed class MypyBinder(MypyAnswers answers, Func<string, string?> path
                 // What is called says whether that makes a value, and no letter its name begins with.
                 var called = reference.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Instantiates;
                 var makes = called && node.Kind == CodeNodeKinds.Type;
-                return reference with { Kind = !called ? reference.Kind : makes ? CodeEdgeKinds.Instantiates : CodeEdgeKinds.Calls, Targets = [node.Id.Whole()], Constructor = makes ? Constructor(declared) : null };
+                return reference with { Kind = !called ? reference.Kind : makes ? CodeEdgeKinds.Instantiates : CodeEdgeKinds.Calls, Targets = [.. nodes.Select(one => one.Id.Whole())], Constructor = makes ? Constructor(declared) : null };
             }
 
             // A module of the project's the file's own path gives, which mypy took from its library: what it says is of another.
@@ -253,9 +272,12 @@ internal sealed class MypyBinder(MypyAnswers answers, Func<string, string?> path
 
             foreach (var (called, answering, type) in answers.Answering(module, file => pathOf(file) is not null))
             {
-                if (own[type].FirstOrDefault() is { } at && IdOf(called) is { } from && IdOf(answering) is { } to && from != to)
+                if (own[type].FirstOrDefault() is { } at && IdOf(called) is { } from && FileOf(answering) is { } file)
                 {
-                    edges.Add(new(from, to, CodeEdgeKinds.Dispatches, own[answering.Name].FirstOrDefault(node => node.Id.Whole() == to)?.Start ?? at.Start));
+                    foreach (var to in NamedIn(file)[answering.Name].Where(node => node.Id.Whole() != from))
+                    {
+                        edges.Add(new(from, to.Id.Whole(), CodeEdgeKinds.Dispatches, file == path ? to.Start : at.Start));
+                    }
                 }
             }
 

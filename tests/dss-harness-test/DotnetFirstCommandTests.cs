@@ -2,6 +2,7 @@ using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 
@@ -111,6 +112,22 @@ public sealed class DotnetFirstCommandTests : IDisposable
             $".NET SDK 10.0.200, which the tree's global.json has dotnet look for in '{_temp.Combine("tree", ".dotnet")}', has run no command in this account, and what a tree brings is not run outside the isolation: a dotnet command of it fails inside until one has, for it writes to '{_temp.Combine("account", ".dotnet")}'; where you trust that SDK, run 'dotnet nuget list source' with it yourself, where the account can be written",
             said);
         Assert.Empty(_dotnet.Started);
+    }
+
+    /// <summary>The names a tree gives its SDK and the folder of it are told on one line, a line's end in one escaped. Red where one is told as it stands: an agent's name would write a line that reads as the tool's.</summary>
+    [Fact]
+    public async Task AnSdkTheTreeNamesOverTwoLines_IsSaidOnOne()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows gives no file a name with a line's end in it.");
+        _ = Directory.CreateDirectory(_temp.Combine("tree", "own\nfolder", "sdk", "10\nbuild: OK"));
+        File.WriteAllText(_temp.Combine("tree", "global.json"), """{ "sdk": { "paths": [ "own\nfolder" ] } }""");
+        _dotnet.Mark("10.0.100");
+        _dotnet.Mark("11.0.100");
+
+        var said = Assert.Single(await Command().ReadyAsync([_temp.Combine("tree")], [_temp.Combine("tree")], _temp.Combine("empty"), Token));
+
+        Assert.StartsWith($".NET SDK {ReportText.Printable("10\nbuild: OK")}, which the tree's global.json has dotnet look for in ", said, StringComparison.Ordinal);
+        Assert.DoesNotContain('\n', said);
     }
 
     /// <summary>A file that cannot be written before the command is one more thing said, and the work starts. Red where that failure ends it.</summary>

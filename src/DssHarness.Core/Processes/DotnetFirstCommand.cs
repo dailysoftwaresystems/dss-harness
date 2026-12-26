@@ -5,6 +5,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
@@ -97,7 +98,7 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
             foreach (var sdk in SdksIn(folder).Where(sdk => !Ran(sdk)))
             {
                 said.Add(
-                    $".NET SDK {sdk}, which the tree's global.json has dotnet look for in '{folder}', has run no command in this account, and what a tree brings is not run outside the isolation: a dotnet command of it fails inside until one has, "
+                    $".NET SDK {ReportText.Printable(sdk)}, which the tree's global.json has dotnet look for in '{ReportText.Printable(folder)}', has run no command in this account, and what a tree brings is not run outside the isolation: a dotnet command of it fails inside until one has, "
                     + $"for it writes to '{Marks}'; where you trust that SDK, run '{Command}' with it yourself, where the account can be written");
             }
         }

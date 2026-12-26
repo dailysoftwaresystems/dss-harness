@@ -430,6 +430,28 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
         /// <inheritdoc/>
         public async Task<IReadOnlyList<IReadOnlyList<string>>> TogetherAsync(IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
         {
+            var parts = new List<IReadOnlyList<string>>();
+
+            foreach (var of in await HeldByAsync(projects, cancellationToken).ConfigureAwait(false))
+            {
+                parts.AddRange(await of.Key.Preparation!.TogetherAsync([.. of], root, cancellationToken).ConfigureAwait(false));
+            }
+
+            return parts;
+        }
+
+        /// <inheritdoc/>
+        public async Task ReadyingAsync(IReadOnlyList<string> projects, CancellationToken cancellationToken = default)
+        {
+            foreach (var of in await HeldByAsync(projects, cancellationToken).ConfigureAwait(false))
+            {
+                await of.Key.Preparation!.ReadyingAsync([.. of], cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>The projects by the resolver whose tree holds each.</summary>
+        private async Task<IEnumerable<IGrouping<ICodeGraphResolver, string>>> HeldByAsync(IReadOnlyList<string> projects, CancellationToken cancellationToken)
+        {
             var held = new List<(ICodeGraphResolver Resolver, string Project)>();
 
             foreach (var project in projects)
@@ -438,14 +460,7 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
                 held.Add((await front.OfProjectAsync(project, cancellationToken).ConfigureAwait(false), project));
             }
 
-            var parts = new List<IReadOnlyList<string>>();
-
-            foreach (var of in held.GroupBy(one => one.Resolver, one => one.Project))
-            {
-                parts.AddRange(await of.Key.Preparation!.TogetherAsync([.. of], root, cancellationToken).ConfigureAwait(false));
-            }
-
-            return parts;
+            return held.GroupBy(one => one.Resolver, one => one.Project);
         }
 
         /// <inheritdoc/>

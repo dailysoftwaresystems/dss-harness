@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -6,8 +7,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// libclang's C interface, bound from the library of an installed clang (<see cref="TryLoad"/>): clang's own reading of a
 /// file, asked in the process that loads it. Native code reading what an agent may have written, so it is loaded by the
 /// child <see cref="ClangReadExec"/> is and by nothing else. The functions are those the interface has held since clang
-/// <see cref="Oldest"/>, an older one being told so by its version before any is asked for, and the kinds are its own numbers,
-/// which have not moved since.
+/// <see cref="Oldest"/>, one that lacks the last of them being told so before any is asked for (<see cref="TooOld"/>), and the kinds are
+/// its own numbers, which have not moved since.
 /// </summary>
 internal sealed class ClangLibrary
 {
@@ -17,11 +18,17 @@ internal sealed class ClangLibrary
     /// <summary>The option of a parse that keeps the macros: each defined, and each used with the one it is a use of.</summary>
     internal const uint DetailedPreprocessingRecord = 1;
 
-    /// <summary>The oldest clang that has every function used here: <c>clang_getFileContents</c> came with it.</summary>
-    internal const int Oldest = 7;
+    /// <summary>
+    /// The oldest clang of LLVM's that has every function used here: <see cref="Members"/> came with it. Before it nothing of the interface says what the methods of an
+    /// instance of a library's template are, so what a test runs through one had no link, in silence.
+    /// </summary>
+    internal const int Oldest = 20;
 
-    /// <summary>The oldest of Apple's own numbers whose clang is that one or a later one.</summary>
-    internal const int OldestOfApple = 11;
+    /// <summary><see cref="Oldest"/> as the help says it.</summary>
+    internal const string OldestText = "20 (Apple's own numbers are others)";
+
+    /// <summary>The function a library is judged by, whatever number it says of itself, for Apple's are not LLVM's.</summary>
+    internal const string Members = "clang_visitCXXMethods";
 
     /// <summary>The option of an index that goes into the instances of templates too.</summary>
     private const uint IndexInstances = 4;
@@ -31,11 +38,6 @@ internal sealed class ClangLibrary
         T Bound<T>(string name)
             where T : Delegate
             => Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(library, name));
-
-        // Of a clang before 20, which has no such function, the index says these of what stands in no system header.
-        T? Newer<T>(string name)
-            where T : Delegate
-            => NativeLibrary.TryGetExport(library, name, out var export) ? Marshal.GetDelegateForFunctionPointer<T>(export) : null;
 
         TextOf = Bound<StringFunction>("clang_getCString");
         Dispose = Bound<StringDisposal>("clang_disposeString");
@@ -50,8 +52,8 @@ internal sealed class ClangLibrary
         Format = Bound<FormatFunction>("clang_formatDiagnostic");
         UnitCursor = Bound<UnitCursorFunction>("clang_getTranslationUnitCursor");
         Visit = Bound<VisitFunction>("clang_visitChildren");
-        VisitMethods = Newer<MemberFunction>("clang_visitCXXMethods");
-        VisitBases = Newer<MemberFunction>("clang_visitCXXBaseClasses");
+        VisitMethods = Bound<MemberFunction>(Members);
+        VisitBases = Bound<MemberFunction>("clang_visitCXXBaseClasses");
         VisitFields = Bound<MemberFunction>("clang_Type_visitFields");
         Referenced = Bound<CursorFunction>("clang_getCursorReferenced");
         Template = Bound<CursorFunction>("clang_getSpecializedCursorTemplate");
@@ -282,10 +284,10 @@ internal sealed class ClangLibrary
     internal VisitFunction Visit { get; }
 
     /// <summary>The functions of a class, of an instance of a template too, which a walk says none of; null where clang is older.</summary>
-    internal MemberFunction? VisitMethods { get; }
+    internal MemberFunction VisitMethods { get; }
 
     /// <summary>The bases of a class, as <see cref="VisitMethods"/>.</summary>
-    internal MemberFunction? VisitBases { get; }
+    internal MemberFunction VisitBases { get; }
 
     /// <summary>The fields of a class, of an instance of a template with their own initializers.</summary>
     internal MemberFunction VisitFields { get; }
@@ -414,8 +416,15 @@ internal sealed class ClangLibrary
         try
         {
             var library = NativeLibrary.Load(path);
-            why = TooOld(Told(library));
-            return why is null ? new(library) : null;
+
+            if (!NativeLibrary.TryGetExport(library, Members, out _))
+            {
+                why = TooOld(Told(library), new HostPlatform().Current);
+                return null;
+            }
+
+            why = null;
+            return new(library);
         }
         catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException)
         {
@@ -424,17 +433,9 @@ internal sealed class ClangLibrary
         }
     }
 
-    /// <summary>Why the clang that says <paramref name="version"/> of itself is not asked: it is older than <see cref="Oldest"/>; null of any other, and of one that says no number.</summary>
-    internal static string? TooOld(string version)
-    {
-        const string Word = "clang version ";
-
-        return version.IndexOf(Word, StringComparison.Ordinal) is var at and >= 0
-            && int.TryParse(version.AsSpan(at + Word.Length) is var rest && rest.IndexOfAnyExceptInRange('0', '9') is var end and >= 0 ? rest[..end] : rest, System.Globalization.CultureInfo.InvariantCulture, out var number)
-            && (version.StartsWith("Apple", StringComparison.Ordinal) ? OldestOfApple : Oldest) is var oldest && number < oldest
-                ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"it is too old: it says it is '{version}', and what reads C and C++ here needs version {oldest} or a later one")
-                : null;
-    }
+    /// <summary>What is said of the clang that says <paramref name="version"/> of itself and lacks <see cref="Members"/>: that it is too old to be asked, and what installs one that is not.</summary>
+    internal static string TooOld(string version, PlatformId system)
+        => $"it is too old: it says it is '{version}', and does not tell what an instance of a template holds, without which a test would be missed in silence. {ClangInstalls.Needed(system)}";
 
     /// <summary>What the clang of <paramref name="library"/> says of itself, asked by the functions every libclang has.</summary>
     private static string Told(IntPtr library)

@@ -306,6 +306,79 @@ public sealed class CodebaseAffectedDoubtTests
     }
 
     /// <summary>
+    /// A project of a language nothing reads - F#'s, Visual Basic's - between a library and what is tested: a change of the library comes to it, and nothing says what its code does
+    /// with that, so every test of what is built on it runs, at any remove, said once with the project named; so of a change of its own project file. No test of a project beside
+    /// it runs, nor of C# that stands below it, which it compiles none of, though a file above it adds code; and a change that comes to no such project says nothing of it.
+    /// </summary>
+    [Theory]
+    [InlineData("src/Mid/Mid.fsproj", "F#")]
+    [InlineData("src/Mid/Mid.vbproj", "Visual Basic")]
+    public void AChangeThatComesToAProjectOfALanguageNothingReads_RunsEveryTestBuiltOnIt_AndNoOthers(string mid, string language)
+    {
+        const string Test = "tests/Shop/Shop.Tests.csproj";
+        var tree = AffectedTree.Of(
+            [
+                .. Projects.Where(file => file.Path != Test),
+                (mid, "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../Shop/Shop.csproj\" /></ItemGroup></Project>\n"),
+                ("src/Directory.Build.targets", "<Project><ItemGroup><Compile Include=\"more/*.cs\" /></ItemGroup></Project>\n"),
+                ("src/Mid/samples/StrayTests.cs", "public class StrayTests { [Fact] public void Stray() { } }\n"),
+                (Test, $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../../{mid}\" /></ItemGroup></Project>\n"),
+                (Cart, "public class Cart { public void Add() { } }\n"),
+            ]);
+        var said = $"lacking {mid}: {language} is bound to nothing here, so nothing says which tests the changes reach through it, and every test of '{mid}' and '{Test}' runs: the graph reads no {language}, so what that code does with what it is given is not told";
+
+        foreach (var affected in new[] { tree.Affected(Cart, "csharp:Cart.Add()"), tree.Affected(mid) })
+        {
+            Assert.Equal(["ShopTests.Shops"], Tests(affected));
+            Assert.Equal([said], Doubts(affected));
+            var reached = Assert.Single(affected.Lacking);
+            Assert.Equal([mid], reached.Unread);
+            Assert.Equal([CodeTestFrameworks.XUnit, CodeTestFrameworks.NUnit, CodeTestFrameworks.MSTest], reached.Frameworks);
+        }
+
+        var beside = tree.Affected("tests/Other/OtherTests.cs");
+        Assert.Equal(["OtherTests.Other"], Tests(beside));
+        Assert.Empty(beside.Doubts);
+    }
+
+    /// <summary>
+    /// Such a project at the repository's root has every file below it, and is built of few: a change of one of its language, there or gone, of a resource, of a file an item of it names and of
+    /// one it imports runs every test built on it, and a change of a workflow, a setting or a script that only stands there runs none.
+    /// </summary>
+    [Theory]
+    [InlineData("Mid.fsproj", "Domain.fs", true)]
+    [InlineData("Mid.fsproj", "src/Gone.FS", true)]
+    [InlineData("Mid.fsproj", "Words.resx", true)]
+    [InlineData("Mid.fsproj", "data/prices.yml", true)]
+    [InlineData("Mid.fsproj", "Directory.Build.props", true)]
+    [InlineData("Mid.fsproj", "Module.vb", false)]
+    [InlineData("Mid.fsproj", ".github/workflows/ci.yml", false)]
+    [InlineData("Mid.fsproj", ".editorconfig", false)]
+    [InlineData("Mid.fsproj", "package.json", false)]
+    [InlineData("Mid.fsproj", "tools/pack.ps1", false)]
+    [InlineData("Mid.vbproj", "Module.vb", true)]
+    [InlineData("Mid.vbproj", "Window.xaml", true)]
+    [InlineData("Mid.vbproj", "Domain.fs", false)]
+    [InlineData("Mid.vbproj", ".github/workflows/ci.yml", false)]
+    public void AProjectOfALanguageNothingReadsAtTheRoot_IsChangedByWhatItIsBuiltOf_NotByWhatOnlyStandsBelowIt(string mid, string changed, bool runs)
+    {
+        const string Test = "tests/Shop/Shop.Tests.csproj";
+        var tree = AffectedTree.Of(
+            [
+                .. Projects.Where(file => file.Path != Test),
+                (mid, "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><Content Include=\"data/prices.yml\" /></ItemGroup></Project>\n"),
+                (Test, $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><ProjectReference Include=\"../../{mid}\" /></ItemGroup></Project>\n"),
+                (Cart, "public class Cart { public void Add() { } }\n"),
+                ("Directory.Build.props", "<Project><PropertyGroup><Nullable>enable</Nullable></PropertyGroup></Project>\n"),
+                ("Domain.fs", "module Domain\n"), ("Module.vb", "Module Costs\nEnd Module\n"), ("Words.resx", "<root />\n"), ("Window.xaml", "<Window />\n"),
+                ("data/prices.yml", "a: 1\n"), (".github/workflows/ci.yml", "on: push\n"), (".editorconfig", "root = true\n"), ("package.json", "{ \"name\": \"shop\" }\n"), ("tools/pack.ps1", "exit 0\n"),
+            ]);
+
+        // The properties come to the C# test projects below them by their own imports.
+        Assert.Equal(!runs ? [] : changed == "Directory.Build.props" ? ["OtherTests.Other", "ShopTests.Shops"] : ["ShopTests.Shops"], Tests(tree.Affected(changed)));
+    }
+
+    /// <summary>
     /// A project bound to nothing as it was before a change, and bound with it, is taken whole for the change with what is built on it: what the
     /// change came to as the project was, nothing says. So too where it was bound to nothing with the change alike, and is bound by a later view, and
     /// where no project the graph reads holds its files. It is said as of a side of the change, and nothing else is taken; a change of a project beside it is none of it.

@@ -109,7 +109,7 @@ the real client and intercept one call.
   touches the console: `ConsoleHarnessOutput` is its one writer. The Cli writes it directly only for `help`, a
   parser-refused command line's errors, the superuser prompt and the commands that hand the tool its streams: the host's, and `query-codebase-graph --serve`.
 - **Shape:** file-scoped namespaces; classes `sealed` unless built to be derived; records for data; primary
-  constructors with `_camelCase` fields; collection expressions; `InternalsVisibleTo` is the one seam: the Core grants it to the tests and the C# part (`DssHarness.CSharp`) alone, the part to the tests.
+  constructors with `_camelCase` fields; collection expressions; `InternalsVisibleTo` is the one seam: the Core grants it to the tests, the C# part (`DssHarness.CSharp`) and the build tool program (`DssHarness.BuildTool`) alone, the part to the tests.
 - **Async:** async work that waits on I/O takes a `CancellationToken cancellationToken` and passes it on. The
   long-standing seams (`IGitClient`, `IFileSystem`, `IProcessRunner`, `IProcessTable`, `ISyncTransport`) and the
   services' entry points declare it `= default`; newer internal seams take it without one. Core awaits with

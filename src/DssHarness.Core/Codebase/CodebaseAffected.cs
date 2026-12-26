@@ -668,6 +668,8 @@ public sealed class CodebaseAffected
                 .ToList();
             var files = taken.SelectMany(index.FilesOfProject).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
 
+            var unread = FilesDeclaring(taken).Where(file => index.UnreadLanguageOf(file) is not null).ToList();
+
             lacks.Add(new GraphLackingReached(
                 _places.Lacked.Lacking[order].Lack,
                 FilesDeclaring(taken),
@@ -676,9 +678,10 @@ public sealed class CodebaseAffected
                     .. Work.Each(files).SelectMany(_queries.InFile).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Type).Distinct(StringComparer.Ordinal)
                         .Select(id => (Around: TypesAround(id), Files: FilesOf(id))).Select(type => new GraphDeclaredType(type.Around[^1].Scope?.Whole(), [.. type.Around.Select(one => one.Name).Reverse()], type.Files)),
                 ],
-                FrameworksOf(files),
+                FrameworksOf(files, unread),
                 [.. taken.SelectMany(project => changesOf[Every(project)]).Distinct()])
             {
+                Unread = unread,
                 Unseen = FilesDeclaring(taken.Where(project => !_places.Lacked.IsLacked(project) && index.Unseen(CodebaseAffectedIndex.LanguageOf(project)).Contains(project, StringComparer.Ordinal))),
             });
         }
@@ -690,11 +693,12 @@ public sealed class CodebaseAffected
         static string Every(string project) => CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Every, project);
     }
 
-    /// <summary>The frameworks a test in <paramref name="files"/> may be of (<see cref="CodeTestFrameworks.Of"/>); none where it may be of any.</summary>
-    private IReadOnlyList<string> FrameworksOf(IEnumerable<string> files)
+    /// <summary>The frameworks a test in <paramref name="files"/>, or of the project files <paramref name="unread"/>, whose code nothing reads, may be of (<see cref="CodeTestFrameworks.Of"/>); none where it may be of any.</summary>
+    private IReadOnlyList<string> FrameworksOf(IEnumerable<string> files, IEnumerable<string> unread)
     {
         var each = files.Select(file => _queries.Files[file].Language).OfType<string>().Distinct(StringComparer.Ordinal)
             .Where(language => CodeGraphExtractors.OfThisBuild.Find(language)?.BuiltBy is not null)
+            .Concat(unread.Select(file => _queries.Affecting.UnreadLanguageOf(file)!).Distinct(StringComparer.Ordinal))
             .Select(CodeTestFrameworks.Of).ToList();
 
         return each.Exists(frameworks => frameworks.Count == 0) ? [] : [.. each.SelectMany(frameworks => frameworks).Distinct(StringComparer.Ordinal)];
@@ -988,6 +992,9 @@ public sealed record GraphLackingReached(ExtractLack Lack, IReadOnlyList<string>
 {
     /// <summary>Those of <see cref="Projects"/> that are bound, and taken whole as what they are built on is not all told by their project files (<see cref="CodebaseAffectedIndex.Unseen"/>).</summary>
     public IReadOnlyList<string> Unseen { get; init; } = [];
+
+    /// <summary>Those of <see cref="Projects"/> whose code no implementation reads (<see cref="CodebaseAffectedIndex.UnreadLanguageOf"/>): what types they declare, and which of them are tests, is not told.</summary>
+    public IReadOnlyList<string> Unread { get; init; } = [];
 }
 
 /// <summary>What a language's resolver lacked, of whose language changed files no project the graph reads builds (<see cref="CodebaseAffected.Unstated"/>).</summary>
@@ -1089,7 +1096,7 @@ public static class GraphAffectedDoubts
 
     /// <summary>
     /// A language's resolver lacked what binds a project the changes come to - its tool is not installed here, or failed, or could
-    /// not be isolated -, so nothing says which tests they reach through it: every test of it and of each project built on it is
+    /// not be isolated - or no implementation reads the language its project file builds, so nothing says which tests they reach through it: every test of it and of each project built on it is
     /// reached (<see cref="CodebaseAffected.Lacking"/>), and a leg runs whole, where no project says what is built on it (<see cref="CodebaseAffected.Unstated"/>). The one
     /// kind that chooses tests, for it is of all of a project's at once.
     /// </summary>

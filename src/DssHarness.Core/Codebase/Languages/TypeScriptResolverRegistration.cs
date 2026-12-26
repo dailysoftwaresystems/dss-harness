@@ -13,7 +13,8 @@ public sealed class TypeScriptResolverRegistration : ICodeGraphResolverRegistrat
         + "node_modules/typescript from the project's folder up to the tree's root, or to that of the checkout the tree stands in, as a worktree in the main one, version 6 and before by its own tsserver, which node on the "
         + "PATH runs, version 7 on by its own language server - with the tsconfig.json or jsconfig.json it finds for each file itself; a "
         + "project's folder is the nearest above a file that holds a package.json, a tsconfig.json or a jsconfig.json. A file none of "
-        + "those includes is bound by the one other tsconfig.*.json of its folder or above that includes it; where none or several do it is "
+        + "those includes is bound by the one other tsconfig.*.json of its folder or above that includes it, and where "
+        + "none does, by the project that TypeScript makes for it by itself, as an editor shows it, by what its package.json says; where several do it is "
         + "not bound, which says so with the references entry that settles it - and where it holds a test, every test of its project runs. No plugin a configuration names is loaded, nothing is "
         + "installed or written in the project, and nothing is linked by its spelling. A project with no TypeScript installed is bound to "
         + "nothing, said with how to install it, and every test of it runs. A Vue component is bound by the same TypeScript over what the "
@@ -42,10 +43,10 @@ public sealed class TypeScriptResolverRegistration : ICodeGraphResolverRegistrat
             + "an untyped literal that only happens to fit an interface is linked to none of its members. An edit has "
             + "the compiler asked again of the file itself and of those whose code takes what the edit moved. What a Vue "
             + "component shows others is not told, so an edit of one asks every file that uses it, and those that use what "
-            + "is made of it. A file git ignores that adds to a type of another module or of a package by what it extends "
-            + "alone (declare module) is followed where it stands beside code of the repository, and not in a folder of "
-            + "generated files alone, as .nuxt/types: there, a change of what it extends may leave who uses the type linked as "
-            + "before, until that file changes itself or the whole graph is made again.";
+            + "is made of it. What a framework generates and git ignores is followed too, wherever the compiler takes it "
+            + "from but an installed package, .next/types, .nuxt and .svelte-kit among them, and so is a configuration there "
+            + "that a project's own extends: once either is written again, the next sync binds by it with no edit beside. A new "
+            + "folder of generated files that no include of a configuration names is seen at the next edit of its project.";
 
     /// <inheritdoc/>
     public ICodeGraphResolver Make(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system) => new TypeScriptResolver(runner, fileSystem, store, system);

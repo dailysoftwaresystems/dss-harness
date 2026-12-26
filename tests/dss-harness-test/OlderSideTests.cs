@@ -1,4 +1,6 @@
+using System.Text.Json;
 using DssHarness.Core.Codebase;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Testing.Affected;
 using NSubstitute;
@@ -32,6 +34,17 @@ internal abstract class OlderSide
 
     /// <summary>What its toolchain needs that is not on this machine, as a skip says it; null where nothing is.</summary>
     public virtual string? Missing => null;
+
+    /// <summary>Skips the row where its toolchain lacks what it needs, or fails it where the machine is meant to hold every test runner, whose step brings the toolchains.</summary>
+    public virtual Task NeedAsync()
+    {
+        if (Missing is { } missing)
+        {
+            BuildTools.LacksRunner(missing);
+        }
+
+        return Task.CompletedTask;
+    }
 
     /// <summary>The tree of <paramref name="files"/>, committed and synced, its files bound.</summary>
     public virtual Task<CodebaseGraphTree> TreeAsync((string Path, string Text)[] files) => CodebaseGraphTree.RepositoryAsync(files);
@@ -126,10 +139,7 @@ public sealed class OlderSideTests
     {
         var side = OlderSide.All.Single(side => side.Name == name);
 
-        if (side.Missing is { } missing)
-        {
-            BuildTools.LacksRunner(missing);
-        }
+        await side.NeedAsync();
 
         using var tree = await side.TreeAsync([.. side.Files]);
         tree.Write(side.Changed, change switch
@@ -288,14 +298,85 @@ public sealed class OlderSideTests
         }
     }
 
+    /// <summary>
+    /// A file bound again that came out as it was is linked no more than one that was not bound: with every file of the language given back at each sync, each a new object kept by a new name,
+    /// a change links the files, and finds the references, it does where the resolver gives back those it moved alone, the graph is what a build of it whole makes, and what is told of the side before
+    /// the change is the same - whatever language its files are of. Red where a file is told to have changed by the object that holds it.
+    /// </summary>
+    /// <param name="language">The language of the files.</param>
+    /// <param name="synced">Whether each sync has every file given back, or each side of a comparison.</param>
+    [Theory]
+    [InlineData("toy", true)]
+    [InlineData("toy", false)]
+    [InlineData("csharp", true)]
+    [InlineData("csharp", false)]
+    public async Task AFileBoundAgainAsItWas_IsNotLinkedAgain(string language, bool synced)
+    {
+        var plain = await LinkedAsync(again: false);
+        var again = await LinkedAsync(again: true);
+
+        Assert.Equal((plain.Whole, plain.Resolved), (again.Whole, again.Resolved));
+        Assert.Equal(plain.Tests, again.Tests);
+        Assert.NotEmpty(plain.Again);
+        Assert.Equal(plain.Again, again.Again);
+        Assert.True(again.Whole > again.Resolved, $"{again.Resolved} references linked again of {again.Whole}");
+
+        async Task<(int? Whole, int? Resolved, string Tests, IReadOnlyList<string> Again)> LinkedAsync(bool again)
+        {
+            using var tree = await CodebaseGraphTree.CreateAsync();
+            ICodeGraphResolver inner = new ToyResolver([]);
+            var changed = "src/c.toy";
+
+            if (language == "csharp")
+            {
+                tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+                tree.Project("shop/Shop.csproj", CodebaseGraphTree.RepositoryBuild);
+                tree.Write("shop/Shop.cs", "public static class Shop\n{\n    public static int Price() => Tax.Of(1);\n}\n");
+                tree.Write("shop/Tax.cs", "public static class Tax\n{\n    public static int Of(int cents) => cents;\n}\n");
+                tree.Write("shop/ShopTests.cs", "using Xunit;\n\npublic class ShopTests\n{\n    [Fact] public void Prices() { _ = Shop.Price(); }\n}\n");
+                inner = CodeGraphResolvers.OfThisBuild(tree.Msbuild, tree.Harness.FileSystem, tree.Store, TestHost.System).All.Single(resolver => resolver.Language == "csharp");
+                changed = "shop/Tax.cs";
+            }
+            else
+            {
+                tree.Write("src/a.toy", "class A\ncall B\n");
+                tree.Write("src/b.toy", "class B\ncall A\ncall C\n");
+                tree.Write(changed, "class C\n");
+            }
+
+            tree.Resolving(again ? new GivingBackAll(inner, synced) : inner);
+            await tree.CommitAsync();
+            var whole = await tree.SyncAsync();
+            var links = new List<string>();
+            ((CodebaseGraphService)tree.Service).LinkedByMoved = (files, found) => links.Add($"{string.Join(' ', files.Order(StringComparer.Ordinal))}: {found}");
+            tree.Write(changed, language == "csharp" ? "public static class Tax\n{\n    public static int Of(int cents) => cents + 1;\n}\n" : "class C\ncall A\n");
+            var moved = await tree.SyncAsync();
+            var linked = Linked();
+            var ask = synced ? null : (await AskAsync(tree, changed)).Answer;
+            var before = links.ToList();
+            await tree.SyncAsync(rebuild: true);
+            Assert.Equal(Linked(), linked);
+            return (whole.Resolved, moved.Resolved, JsonSerializer.Serialize(ask, JsonStateFile.LineOptions), before);
+
+            // The graph names the tags its files were bound under, which are others at each bind here.
+            string Linked() => JsonSerializer.Serialize(tree.Symbols() with { Graph = string.Empty }, JsonStateFile.LineOptions);
+        }
+    }
+
     private static CodeGraphResolvers Registered() => CodeGraphResolvers.OfThisBuild(Substitute.For<IProcessRunner>(), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
 
-    /// <summary>What the change of <paramref name="path"/> since the last commit asks for, by the tree's own graph.</summary>
-    internal static async Task<AffectedAsk> AskAsync(CodebaseGraphTree tree, string path)
+    /// <summary>What the change of <paramref name="paths"/> since the last commit asks for, by the tree's own graph.</summary>
+    internal static async Task<AffectedAsk> AskAsync(CodebaseGraphTree tree, params string[] paths)
     {
-        var file = Path.Combine(tree.Tree, path.Replace('/', Path.DirectorySeparatorChar));
-        var sides = new CodeFileSides(path, new CodeFileSide.Blob((await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim()), File.Exists(file) ? new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))) : CodeFileSide.Nothing);
-        return await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", [sides], [], programs: false, Token);
+        var changed = new List<CodeFileSides>();
+
+        foreach (var path in paths)
+        {
+            var file = Path.Combine(tree.Tree, path.Replace('/', Path.DirectorySeparatorChar));
+            changed.Add(new CodeFileSides(path, new CodeFileSide.Blob((await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim()), File.Exists(file) ? new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))) : CodeFileSide.Nothing));
+        }
+
+        return await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", changed, [], programs: false, Token);
     }
 
     /// <summary><paramref name="inner"/>, but its older side bound by none, which the contract's own answer says.</summary>
@@ -328,6 +409,52 @@ public sealed class OlderSideTests
         public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => inner.JudgeAsync(tree, cancellationToken);
 
         public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default) => inner.BindAsync(request, cancellationToken);
+    }
+
+    /// <summary>
+    /// A resolver that binds as <paramref name="inner"/> does, and gives back every other file of its languages too, as it was: each time another object, under another tag, as a build that moved
+    /// has a file of it bound again.
+    /// </summary>
+    /// <param name="inner">The resolver.</param>
+    /// <param name="synced">Whether a sync's bind gives every file back, or a comparison's: one keeps what stands for the tree as it tagged it, so a comparison is asked of no other tags.</param>
+    private sealed class GivingBackAll(ICodeGraphResolver inner, bool synced) : OneSided(inner), ICodeGraphResolver
+    {
+        private int _binds;
+
+        public new async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
+        {
+            var bound = (await Inner.BindAsync(request, cancellationToken)).ToDictionary(StringComparer.Ordinal);
+            var at = ++_binds;
+
+            foreach (var (path, entry) in request.Entries.Where(entry => synced && Languages.Contains(entry.Value.Language)))
+            {
+                if ((bound.TryGetValue(path, out var its) ? its.Extract : request.Held(path)) is { Bound: true } extract)
+                {
+                    bound[path] = new CodeGraphBoundFile(Copy(extract), $"{its?.Tag ?? $"bound:{Language}:"}{at}");
+                }
+            }
+
+            return bound;
+        }
+
+        public async Task<IReadOnlyDictionary<string, FileExtract>> BindVersionAsync(CodeGraphVersion version, CancellationToken cancellationToken = default)
+        {
+            var bound = (await Inner.BindVersionAsync(version, cancellationToken)).ToDictionary(StringComparer.Ordinal);
+
+            foreach (var (path, _) in version.Side.Entries.Where(entry => !synced && Languages.Contains(entry.Value.Language)))
+            {
+                if (!bound.ContainsKey(path) && version.Held(path) is { } extract)
+                {
+                    bound[path] = Copy(extract);
+                }
+            }
+
+            return bound;
+        }
+
+        /// <summary>What <paramref name="extract"/> says, no list of it the very one.</summary>
+        private static FileExtract Copy(FileExtract extract)
+            => extract with { Nodes = [.. extract.Nodes], References = [.. extract.References.Select(reference => reference with { Targets = reference.Targets is { } targets ? [.. targets] : null })] };
     }
 
     /// <summary><paramref name="inner"/>, but what it gives of an older side, and where <paramref name="both"/> of the tree too, bound to nothing as <paramref name="unbound"/> says.</summary>

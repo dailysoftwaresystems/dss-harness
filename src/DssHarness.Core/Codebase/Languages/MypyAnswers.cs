@@ -136,6 +136,17 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read, Func<string, strin
     }
 
     /// <summary>
+    /// The name <paramref name="target"/> of a module, which an import gave there that mypy could not follow, so its records hold it as a value of that module; null of any other. No declaration by itself
+    /// (<see cref="DeclarationOf"/>).
+    /// </summary>
+    /// <param name="target">The whole name, as mypy's references say it.</param>
+    public MypyDeclaration? ValueOf(string target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        return Split(target) is var (module, names) && names is [var name] && module.Own.Suppresses(name) ? module.Own.Declares(name) : null;
+    }
+
+    /// <summary>
     /// What <paramref name="written"/> - a name, or names joined by dots - says where the code of a class's body, or of the module's,
     /// writes it: its first name the class's own, else the module's, else a builtin, as mypy's records of names say, whatever name an
     /// import gave it; each after it a name of the module or a member of the class before it. What mypy's references leave out, a
@@ -597,9 +608,12 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read, Func<string, strin
 
         /// <summary>Whether <paramref name="name"/> is declared here: not one an import gave that mypy could not follow, which its records hold as a value of its own.</summary>
         public bool Has(string name)
-            => Names.TryGetValue(name, out var entry)
-                && !(Node(entry) is { } node && node.TryGetProperty("flags", out var flags) && flags.ValueKind == JsonValueKind.Array
-                    && flags.EnumerateArray().Any(flag => flag.ValueKind == JsonValueKind.String && flag.GetString() == "is_suppressed_import"));
+            => Names.ContainsKey(name) && !Suppresses(name);
+
+        /// <summary>Whether an import gave <paramref name="name"/> here that mypy could not follow.</summary>
+        public bool Suppresses(string name)
+            => Names.TryGetValue(name, out var entry) && Node(entry) is { } node && node.TryGetProperty("flags", out var flags) && flags.ValueKind == JsonValueKind.Array
+                && flags.EnumerateArray().Any(flag => flag.ValueKind == JsonValueKind.String && flag.GetString() == "is_suppressed_import");
 
         /// <summary>The declaration of <paramref name="name"/> here.</summary>
         public MypyDeclaration Declares(string name) => new(Module.Name, Module.Path, Under(name));

@@ -158,12 +158,28 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
         var answers = new Dictionary<string, ResolverPrepared?>(StringComparer.Ordinal);
         var lacking = new List<string>();
 
+        var asking = new List<string>();
+
         foreach (var project in projects)
         {
             Work.Step();
             var unit = units[project] = entry.UnitOf(project, root);
 
             if (answers.TryAdd(unit, null) && !await StandsAsync(unit).ConfigureAwait(false))
+            {
+                asking.Add(unit);
+            }
+        }
+
+        await entry.ReadyingAsync(asking, cancellationToken).ConfigureAwait(false);
+
+        foreach (var unit in asking)
+        {
+            if (await ReadyAsync(entry, unit, _prepared.TryGetValue((entry.Language, unit), out var before) ? before.Answer : null, cancellationToken).ConfigureAwait(false))
+            {
+                answers[unit] = _prepared[(entry.Language, unit)].Answer;
+            }
+            else
             {
                 lacking.Add(unit);
             }
@@ -191,18 +207,15 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
 
         return projects.Distinct(StringComparer.Ordinal).ToDictionary(project => project, project => answers[units[project]], StringComparer.Ordinal);
 
-        // Whether nothing need run of it: what was kept of it holds, or it is ready.
+        // Whether what was kept of it holds, its answer that then.
         async Task<bool> StandsAsync(string unit)
         {
-            var kept = _prepared.TryGetValue((entry.Language, unit), out var done);
-
-            if (!(kept && string.Equals(done.Standing, await entry.StandingAsync(unit, cancellationToken).ConfigureAwait(false), StringComparison.Ordinal))
-                && !await ReadyAsync(entry, unit, kept ? done.Answer : null, cancellationToken).ConfigureAwait(false))
+            if (!_prepared.TryGetValue((entry.Language, unit), out var done) || !string.Equals(done.Standing, await entry.StandingAsync(unit, cancellationToken).ConfigureAwait(false), StringComparison.Ordinal))
             {
                 return false;
             }
 
-            answers[unit] = _prepared[(entry.Language, unit)].Answer;
+            answers[unit] = done.Answer;
             return true;
         }
     }
@@ -382,6 +395,14 @@ public interface IResolverPreparationEntry
     /// <param name="project">The project file's full path, as the resolver's judgement names it (<see cref="CodeGraphJudgement.Projects"/>).</param>
     /// <param name="root">The tree's root, no file above which is one.</param>
     string UnitOf(string project, string root) => project;
+
+    /// <summary>
+    /// Told each project about to be asked whether it is ready (<see cref="IsReadyAsync"/>), so a toolchain that answers of several at less than each
+    /// by itself is asked of them once. Nothing where it gains nothing by that; what it does not answer so, the ask of the project asks.
+    /// </summary>
+    /// <param name="projects">Each project file's full path.</param>
+    /// <param name="cancellationToken">Stops the toolchain.</param>
+    Task ReadyingAsync(IReadOnlyList<string> projects, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     /// <summary>Whether the project at <paramref name="project"/> is ready for its resolver, as its toolchain says where it keeps what preparing it writes.</summary>
     /// <param name="project">The project file's full path.</param>

@@ -121,6 +121,7 @@ internal sealed class CodebaseAffectedIndex
         [
             .. Work.Each(_queries.Answering(GraphFileAnswers.Lacking))
                 .SelectMany(path => _queries.ExtractOf(path) is { } extract ? new[] { extract.Lack, extract.Built?.Lack }.OfType<ExtractLack>().Distinct().Select(lack => (Path: path, Lack: lack)) : [])
+                .Concat(UnreadProjects().Select(project => (project.Path, Lack: new ExtractLack(project.Language, $"the graph reads no {project.Language}, so what that code does with what it is given is not told"))))
                 .GroupBy(file => file.Lack, file => file.Path)
                 .OrderBy(lack => lack.Key.Language, StringComparer.Ordinal)
                 .ThenBy(lack => lack.Key.Project, StringComparer.Ordinal)
@@ -178,6 +179,35 @@ internal sealed class CodebaseAffectedIndex
     private IReadOnlySet<string>? _failed;
 
     private readonly Lazy<IReadOnlyList<GraphLacking>> _lacking;
+
+    /// <summary>
+    /// Each project file of the view that builds code no implementation reads, by path in order, with the language (<see cref="ICodeGraphExtractor.UnreadLanguageOf"/>): what a language's
+    /// resolver lacks, no resolver is there to lack, so its project is taken whole alike.
+    /// </summary>
+    private IEnumerable<(string Path, string Language)> UnreadProjects()
+        => Work.Each(_queries.NodesOf(CodeNodeKinds.Project)).SelectMany(_queries.PartsOf).Select(part => part.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+            .Select(path => (Path: path, Language: UnreadLanguageOf(path)!)).Where(project => project.Language is not null);
+
+    /// <summary>The language of the code the project file at <paramref name="path"/> builds, where no implementation reads it (<see cref="ICodeGraphExtractor.UnreadLanguageOf"/>); null for any other file.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    public string? UnreadLanguageOf(string path) => ReadersOf(path).Select(reader => reader.UnreadLanguageOf(path)).FirstOrDefault(language => language is not null);
+
+    /// <summary>
+    /// Whether a change of the file at <paramref name="path"/>, which is of the project <paramref name="id"/> (<see cref="ProjectsOf(string)"/>), may change what the project's code does. Of a project
+    /// whose code no implementation reads, only one of its project files, one an item of it takes in, and one of a kind it is built of by where it stands
+    /// (<see cref="ICodeGraphExtractor.UnreadFilesOf"/>): that any other stands below it says nothing of it, and a project read by none is so always. Of any other project, each.
+    /// </summary>
+    /// <param name="id">A project's id, the view's.</param>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    public bool MayBuildOf(string id, string path)
+    {
+        var files = _queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal).ToList();
+
+        return !files.Exists(file => UnreadLanguageOf(file) is not null)
+            || files.Contains(path, StringComparer.Ordinal)
+            || files.SelectMany(file => ReadersOf(file).SelectMany(reader => reader.UnreadFilesOf(file))).Any(ending => path.EndsWith(ending, StringComparison.OrdinalIgnoreCase))
+            || Takes(path).Contains(id, StringComparer.Ordinal);
+    }
 
     private List<(string Path, ExtractDynamic Mark)> UnboundFiles()
         =>
@@ -434,10 +464,11 @@ internal sealed class CodebaseAffectedIndex
     /// What of the code below it the project file at <paramref name="path"/> makes its own, read once; none where it says nothing
     /// of it. Where what it imports may say more of it than its items do (<see cref="ExtractCode.Untold"/>), or a file it
     /// imports, at any remove, may (<see cref="FileExtract.SaysOfCode"/>, <see cref="CodeSaid"/>), every file below it is its
-    /// code (<see cref="HeldCode.Untold"/>), and its items say only which of them they take in themselves.
+    /// code (<see cref="HeldCode.Untold"/>), and its items say only which of them they take in themselves - but of a project of code no implementation reads, which
+    /// compiles none of what one does, whatever a file it imports adds.
     /// </summary>
     private HeldCode? CodeOf(string path)
-        => _held.GetOrAdd(path, of => _queries.ExtractOf(of)?.Code is { } code ? new HeldCode(code, code.Untold || _codeSaid.Value.Contains(CodeGraphIds.FileId(of))) : null);
+        => _held.GetOrAdd(path, of => _queries.ExtractOf(of)?.Code is { } code ? new HeldCode(code, code.Untold || (UnreadLanguageOf(of) is null && _codeSaid.Value.Contains(CodeGraphIds.FileId(of)))) : null);
 
     /// <summary>
     /// Whether the file at <paramref name="path"/> is built only where what is not seen takes it in: a project of a kind that

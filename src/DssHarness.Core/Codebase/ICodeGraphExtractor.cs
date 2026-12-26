@@ -64,6 +64,20 @@ public interface ICodeGraphExtractor
     /// <param name="name">A project's name, or how a project file names another.</param>
     string? ProjectKey(string name) => name;
 
+    /// <summary>
+    /// The language of the code a project file it reads builds, as a reader says it, where no implementation reads that code - F#'s, Visual Basic's:
+    /// the graph sees what the project is built on and what is built on it, and nothing of what its code does with either. <see langword="null"/> for any other file.
+    /// </summary>
+    /// <param name="path">The file's path, relative to the tree with forward separators.</param>
+    string? UnreadLanguageOf(string path) => null;
+
+    /// <summary>
+    /// How the names of the files end that the project a project file of a language no implementation reads (<see cref="UnreadLanguageOf"/>) declares is built of for standing below it, no item of its
+    /// own naming them. Any other file is one it is built of only where an item of it says so. None for any other file.
+    /// </summary>
+    /// <param name="path">The project file's path, relative to the tree with forward separators.</param>
+    IReadOnlyList<string> UnreadFilesOf(string path) => [];
+
     /// <summary>The files beside a project file it reads, by name, whose code may say what the project is built on, which no reading of it tells.</summary>
     IReadOnlyList<string> ProjectsSaidBeside => [];
 

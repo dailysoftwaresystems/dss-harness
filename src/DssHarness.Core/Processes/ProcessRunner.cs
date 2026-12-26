@@ -422,6 +422,19 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 startInfo.ArgumentList.Add(ContainExec.Utf8Option);
             }
 
+            // The step becomes the program on Linux and macOS, and .NET's own end never runs in it: it listens for no debugger,
+            // which would leave files in the program's temporary folder, and hands the program what it was to have.
+            if (!windows)
+            {
+                if (startInfo.Environment.TryGetValue(ContainExec.DiagnosticsVariable, out var diagnostics) && diagnostics is not null)
+                {
+                    startInfo.ArgumentList.Add(ContainExec.DiagnosticsOption);
+                    startInfo.ArgumentList.Add(diagnostics);
+                }
+
+                startInfo.Environment[ContainExec.DiagnosticsVariable] = ContainExec.NoDiagnostics;
+            }
+
             startInfo.ArgumentList.Add(ContainExec.StatusOption);
             startInfo.ArgumentList.Add(statusName!);
             startInfo.ArgumentList.Add(ContainExec.StarterOption);

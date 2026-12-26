@@ -758,6 +758,16 @@ public static partial class CSharpBinder
             _ => null,
         };
 
+    /// <summary>The parts a part of a deconstruction's left side names in its parentheses, by place; null of one that names one variable.</summary>
+    /// <param name="part">The left side whole, or a part of it.</param>
+    internal static IReadOnlyList<SyntaxNode>? PartsOf(SyntaxNode? part) => part switch
+    {
+        ParenthesizedVariableDesignationSyntax designation => [.. designation.Variables],
+        DeclarationExpressionSyntax { Designation: ParenthesizedVariableDesignationSyntax designation } => [.. designation.Variables],
+        TupleExpressionSyntax tuple => [.. tuple.Arguments.Select(argument => argument.Expression)],
+        _ => null,
+    };
+
     /// <summary>Whether <paramref name="symbol"/> is declared by no source the compilation reads: code outside the repository.</summary>
     internal static bool Outside(ISymbol symbol) => !symbol.Locations.Any(location => location.IsInSource);
 
@@ -1172,6 +1182,7 @@ public static partial class CSharpBinder
         private readonly Dictionary<ISymbol, (IReadOnlyList<string> Nodes, bool ItsTypes)> _across = new(SymbolEqualityComparer.Default);
 
         private readonly SemanticModel _model = read.Sites.Model;
+        private readonly CSharpFileErrors _errors = new(read.Sites.Model);
         private readonly CSharpMakers _makers = CSharpMakers.Of(read.Sites.Model.Compilation);
         private readonly Dictionary<SyntaxKey, QualifiedName> _declarations = Keyed(read.Sites.Declarations);
 
@@ -2085,9 +2096,25 @@ public static partial class CSharpBinder
             }
 
             var named = Named(_model, site);
+
+            if (Given(site, named) is { } method)
+            {
+                return [method];
+            }
+
             told = named;
             return Meant(named);
         }
+
+        /// <summary>
+        /// The method the code at <paramref name="site"/> gives as a value where a <see cref="Delegate"/> of no one type is wanted, so by its own type - <c>app.MapGet("/", Costs.Of)</c> -: the compiler binds
+        /// it, and says of the name (<paramref name="named"/>) alone that it chose none of its group, though nothing is in error; its operation says which it is. Null of any other name.
+        /// </summary>
+        private IMethodSymbol? Given(SyntaxNode site, SymbolInfo named)
+            => named is { Symbol: null, CandidateReason: CandidateReason.OverloadResolutionFailure }
+                && Qualified(site) is var whole
+                && _model.GetOperation(whole) is Microsoft.CodeAnalysis.Operations.IMethodReferenceOperation { Method: var method }
+                && _errors.First(whole.Span) is null ? method : null;
 
         /// <summary>
         /// What a name the compiler binds as <paramref name="info"/> says means, the one rule of it: the symbol it binds to; else
@@ -2292,8 +2319,8 @@ public static partial class CSharpBinder
                     Reaches(operation, CodeEdgeKinds.Calls, deconstruct);
                     break;
 
-                // A positional pattern whose Deconstruct the compiler does not bind.
-                case IRecursivePatternOperation { DeconstructSymbol: null, Syntax: RecursivePatternSyntax { PositionalPatternClause: not null } pattern } positional:
+                // A positional pattern, or a "var (one, two)", whose Deconstruct the compiler does not bind.
+                case IRecursivePatternOperation { DeconstructSymbol: null, Syntax: (RecursivePatternSyntax { PositionalPatternClause: not null } or ParenthesizedVariableDesignationSyntax) and var pattern } positional:
                     NoDeconstruct(pattern, positional.MatchedType);
                     break;
 
@@ -2813,15 +2840,6 @@ public static partial class CSharpBinder
                     pending.Push((at.Info.Nested[place], parts[place], PartType(at.Info.Method, at.Type, place)));
                 }
             }
-
-            // The parts a part of a deconstruction's left side names in its parentheses, by place; null of one that names one variable.
-            static IReadOnlyList<SyntaxNode>? PartsOf(SyntaxNode? part) => part switch
-            {
-                ParenthesizedVariableDesignationSyntax designation => [.. designation.Variables],
-                DeclarationExpressionSyntax { Designation: ParenthesizedVariableDesignationSyntax designation } => [.. designation.Variables],
-                TupleExpressionSyntax tuple => [.. tuple.Arguments.Select(argument => argument.Expression)],
-                _ => null,
-            };
 
             // The type of the part at place: what the Deconstruct called gives its out there - an extension's after what it is
             // called on - or the tuple's item there.
@@ -3842,7 +3860,7 @@ public static partial class CSharpBinder
         /// </summary>
         private void CannotBind(SyntaxNode site, string name, SymbolInfo? told = null)
         {
-            var why = CSharpCompilations.FirstError(_model.GetDiagnostics(Qualified(site).Span)) is { } error
+            var why = _errors.First(Qualified(site).Span) is { } error
                 ? $"{error.Id}: {error.GetMessage(System.Globalization.CultureInfo.InvariantCulture)}"
                 : told is { Symbol: null, CandidateReason: not (CandidateReason.None or CandidateReason.MemberGroup or CandidateReason.LateBound) and var reason } ? $"{reason}" : null;
 

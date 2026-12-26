@@ -344,6 +344,20 @@ public sealed partial class HelpTests
         Assert.Equal([$"  csharp (version {csharp.Version.ToString(CultureInfo.InvariantCulture)}; .cs)"], lines.Where(line => Regex.IsMatch(line, pattern)));
     }
 
+    /// <summary>
+    /// The same check starts the program the graph asks MSBuild through by the name the tool starts it by: a package without it binds every tree, slowly, and nothing else would show it.
+    /// </summary>
+    [Fact]
+    public void ThePackagesCheck_StartsTheProgramMSBuildIsAskedThrough_ByItsName()
+    {
+        var action = File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), ".github", "actions", "verify-tool-package", "action.yml"));
+        var program = DssHarness.Core.Codebase.Languages.CSharpBuildTool.Program;
+
+        Assert.Contains($"-name {Path.GetFileName(program)} -print -quit)", action, StringComparison.Ordinal);
+        Assert.Contains("dotnet exec \"$program\" . < /dev/null", action, StringComparison.Ordinal);
+        Assert.All(new[] { program, Path.ChangeExtension(program, ".runtimeconfig.json") }, file => Assert.True(File.Exists(file), file));
+    }
+
     /// <summary>C#'s help says a handler an event's <c>+=</c> stores is named by the member that writes it, whatever raises the event.</summary>
     [Fact]
     public void CSharpsHelp_SaysAHandlerAnEventStoresIsNamedByTheMemberThatWritesIt()

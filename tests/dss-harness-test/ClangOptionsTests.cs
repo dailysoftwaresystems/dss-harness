@@ -42,7 +42,7 @@ public sealed class ClangOptionsTests
     [InlineData(false, "-fpass-plugin=evil.so")]
     [InlineData(false, "-Xclang", "-load", "-Xclang", "evil.so")]
     [InlineData(false, "-load")]
-    [InlineData(false, "-Wp,-MD,a.d")]
+    [InlineData(false, "-Wp,-DA,-fplugin=evil.so")]
     [InlineData(false, "@options.rsp")]
     [InlineData(false, "--config=evil.cfg")]
     [InlineData(false, "-fmodules")]
@@ -51,11 +51,12 @@ public sealed class ClangOptionsTests
     [InlineData(false, "b.cpp")]
     [InlineData(false, "-I")]
     [InlineData(true, "/clang:-fplugin=evil.dll")]
+    [InlineData(true, "/clang:-I")]
     [InlineData(true, "-Xclang", "-load", "-Xclang", "evil.dll")]
     [InlineData(true, "/winsysroot", "evil")]
     [InlineData(true, "@options.rsp")]
     [InlineData(true, "/clr")]
-    [InlineData(true, "/analyze")]
+    [InlineData(true, "/kernel")]
     [InlineData(true, "b.cpp")]
     public void AnOptionThatIsNotKnown_LeavesTheFileUnread_ByItsName(bool cl, params string[] words)
     {
@@ -85,12 +86,36 @@ public sealed class ClangOptionsTests
         Assert.Equal(["-fsanitize=address", "-mavx10.1"], cl.Given);
     }
 
+    /// <summary>
+    /// What projects often tell their compiler of its warnings, its optimizer, its linker and its assembler is left out, asked for or against, gcc's own that clang would refuse a compile for among it; what
+    /// they hand the preprocessor by gcc, or clang by cl's way, is let through as the command's own words are.
+    /// </summary>
+    [Fact]
+    public void WhatProjectsOftenSay_LeavesNoFileUnread()
+    {
+        var gnu = Of(
+            false, "-fmax-errors=5", "-ftemplate-backtrace-limit=0", "-fconstexpr-ops-limit=100000000", "-fno-gnu-unique", "-fno-ipa-sra", "-ftree-vectorize", "-fno-tree-vectorize", "-falign-functions=32",
+            "-fno-canonical-system-headers", "-fno-var-tracking-assignments", "-ftls-model=initial-exec", "-ffp-contract=off", "-ftrapv", "-pg", "-static", "-shared", "-Wa,-mbig-obj", "-Wl,-z,now",
+            "-Wp,-D_FORTIFY_SOURCE=2,-MD,a.d", "-fmodules-ts", "-fmodule-mapper=a.modmap", "-fdeps-format=p1689r5", "-fopenmp-simd", "-fno-rtti", "a.cpp");
+
+        Assert.Null(gnu.Refused);
+        Assert.Equal(["-D_FORTIFY_SOURCE=2", "-fopenmp-simd", "-fno-rtti"], gnu.Given);
+
+        var cl = Of(
+            true, "/analyze", "/analyze:external-", "/Brepro", "/external:anglebrackets", "/volatile:iso", "/experimental:external", "/execution-charset:utf-8", "/validate-charset", "/Zm200", "/d2FH4-", "/Qvec-report:1", "/await",
+            "-fcolor-diagnostics", "-flto=thin", "-gcodeview", "/clang:-O3", "/clang:-Wall", "/clang:-DB=1", "/constexpr:steps1000", "a.cpp");
+
+        Assert.Null(cl.Refused);
+        Assert.Equal(["/clang:-O3", "/clang:-DB=1", "/constexpr:steps1000"], cl.Given);
+    }
+
     /// <summary>The directories the options let through have clang look in are told, however they are written.</summary>
     [Fact]
     public void TheDirectoriesClangLooksIn_AreToldFromItsOptions()
     {
         Assert.Equal(["a", "b", "c"], ClangOptions.IncludedBy(["-Ia", "-isystem", "b", "-DX", "-iquotec"], cl: false));
         Assert.Equal(["a", "b", "c"], ClangOptions.IncludedBy(["/Ia", "/external:I", "b", "/imsvcc"], cl: true));
+        Assert.Equal(["a", "b", "c"], ClangOptions.IncludedBy(["/clang:-Ia", "/clang:-isystemb", "/clang:-DI", "-Ic"], cl: true));
     }
 
     /// <summary>
@@ -118,13 +143,94 @@ public sealed class ClangOptionsTests
         var json = "[{\"directory\":\"" + directory + "\",\"command\":\"g++ -DNAME=\\\\\\\"x y\\\\\\\" '-DB=1 2' -c a.cpp\",\"file\":\"a.cpp\"},"
             + "{\"directory\":\"" + directory + "\",\"arguments\":[\"cl.exe\",\"/DA=1 2\",\"b.cpp\"],\"file\":\"b.cpp\"}]";
 
-        var (compiles, problem) = ClangCompiles.Read(json, windows: false);
+        var (compiles, problem) = ClangCompiles.Read(json, temp.Path, windows: false, _ => null);
 
         Assert.Null(problem);
         Assert.Equal([temp.Combine("a.cpp"), temp.Combine("b.cpp")], compiles.Select(compile => compile.File));
         Assert.Equal(["g++", "-DNAME=\"x", "y\"", "-DB=1 2", "-c", "a.cpp"], compiles[0].Command);
         Assert.Equal([false, true], compiles.Select(compile => compile.Cl));
         Assert.Equal(["/DA=1 2"], compiles[1].Options().Given);
+    }
+
+    /// <summary>
+    /// A directory that is no full path is one from the folder the list stands in, made whole once: the file, the word of the command
+    /// that names it and the question go by the one directory. One from the root that says no drive is of that folder's, on Windows.
+    /// </summary>
+    [Theory]
+    [InlineData(".", "")]
+    [InlineData("../sub/./deep", "../sub/deep")]
+    [InlineData("/proj/build", "/proj/build")]
+    public void ADirectoryThatIsNotWhole_IsTakenFromTheListsOwnFolder(string directory, string whole)
+    {
+        using var temp = new TempDirectory();
+        var build = temp.Combine("build", "leg");
+        var expected = whole.StartsWith('/') ? Path.Combine(Path.GetPathRoot(build)!, "proj", "build") : Path.GetFullPath(Path.Combine(build, whole));
+
+        var (compiles, problem) = ClangCompiles.Read($$"""[{"directory":"{{directory}}","file":"src/a.cpp","arguments":["g++","-Iinc","-c","src/a.cpp"]}]""", build, windows: OperatingSystem.IsWindows(), _ => null);
+
+        Assert.Null(problem);
+        var (question, refused) = Assert.Single(compiles).Question();
+        Assert.Null(refused);
+        Assert.Equal((Path.Combine(expected, "src", "a.cpp"), expected), (question!.File, question.Directory));
+        Assert.Equal(["-x", "c++", "-Iinc"], question.Options);
+    }
+
+    /// <summary>
+    /// The words of a file a command names stand in its place, those of a file that one names too, taken from the directory of the compile. Where one is missing, names itself, or holds a word
+    /// that is not let through, the file is what leaves the source unread, and nothing it holds is told.
+    /// </summary>
+    [Theory]
+    [InlineData("g++", "-Iinc \"-DA=1 2\"\n@more.rsp", "-DB", "-Iinc|-DA=1 2|-DB")]
+    [InlineData("cl.exe", "/Iinc \"/DA=1 2\"\n@more.rsp", "/DB", "/Iinc|/DA=1 2|/DB")]
+    [InlineData("g++", "-Iinc", null, "-Iinc")]
+    [InlineData("g++", "-Iinc @more.rsp", null, null)]
+    [InlineData("g++", "-Iinc @flags.rsp", null, null)]
+    [InlineData("g++", "[a secret]", null, null)]
+    public void AFileOfWords_IsReadInItsPlace_OrIsWhatLeavesTheSourceUnread(string program, string words, string? more, string? given)
+    {
+        using var temp = new TempDirectory();
+        var texts = new Dictionary<string, string?>(StringComparer.Ordinal) { [temp.Combine("flags.rsp")] = words, [temp.Combine("more.rsp")] = more };
+
+        var (compiles, problem) = ClangCompiles.Read($$"""[{"directory":".","file":"a.cpp","arguments":["{{program}}","@flags.rsp","-c","a.cpp"]}]""", temp.Path, windows: false, path => texts[path]);
+
+        Assert.Null(problem);
+        var options = Assert.Single(compiles).Options();
+        Assert.Equal((given ?? string.Empty, given is null ? "@flags.rsp" : null), (string.Join('|', options.Given), options.Refused));
+    }
+
+    /// <summary>A file of words that stands and does not read leaves its own source unread by its name, and every other compile of the list as it is.</summary>
+    [Fact]
+    public void AFileOfWordsThatDoesNotRead_LeavesItsOwnSourceUnreadAlone()
+    {
+        using var temp = new TempDirectory();
+
+        var (compiles, problem) = ClangCompiles.Read(
+            """[{"directory":".","file":"a.cpp","arguments":["g++","@flags.rsp","a.cpp"]},{"directory":".","file":"b.cpp","arguments":["g++","-DB","b.cpp"]}]""",
+            temp.Path, windows: false, _ => throw new UnauthorizedAccessException("denied"));
+
+        Assert.Null(problem);
+        Assert.Equal(["@flags.rsp", null], compiles.Select(compile => compile.Options().Refused));
+        Assert.Equal(["-DB"], compiles[1].Options().Given);
+    }
+
+    /// <summary>A word that is no path, a null character in it, leaves its own source unread by its name, wherever it stands; a list that says such a directory or file does not read.</summary>
+    [Fact]
+    public void AWordThatIsNoPath_LeavesItsOwnSourceUnreadAlone()
+    {
+        using var temp = new TempDirectory();
+
+        var (compiles, problem) = ClangCompiles.Read(
+            """[{"directory":".","file":"a.cpp","arguments":["g++","@a\u0000b","a.cpp"]},{"directory":".","file":"b.cpp","arguments":["g++","-Ia\u0000b","b.cpp"]},{"directory":".","file":"c.cpp","arguments":["g++","-DC","c.cpp"]}]""",
+            temp.Path, windows: false, _ => string.Empty);
+
+        Assert.Null(problem);
+        Assert.Equal(["@a\0b", "-Ia\0b", null], compiles.Select(compile => compile.Options().Refused));
+        Assert.Equal(["-DC"], compiles[2].Options().Given);
+
+        foreach (var entry in new[] { """{"directory":"a\u0000b","file":"a.cpp","arguments":["g++","a.cpp"]}""", """{"directory":".","file":"a\u0000b.cpp","arguments":["g++","a.cpp"]}""" })
+        {
+            Assert.Equal("its compile 1 says no directory, file or command", ClangCompiles.Read($"[{entry}]", temp.Path, windows: false, _ => null).Problem);
+        }
     }
 
     /// <summary>
@@ -172,7 +278,7 @@ public sealed class ClangOptionsTests
     [InlineData("[{\"directory\":\"/b\",\"file\":\"a.c\",\"arguments\":[\"cc\",1]}]", "its compile 1 says no directory, file or command")]
     public void ACompileDatabaseThatDoesNotRead_SaysWhy(string json, string why)
     {
-        var (compiles, problem) = ClangCompiles.Read(json, windows: false);
+        var (compiles, problem) = ClangCompiles.Read(json, Path.GetTempPath(), windows: false, _ => null);
 
         Assert.Empty(compiles);
         Assert.Equal(why, problem);

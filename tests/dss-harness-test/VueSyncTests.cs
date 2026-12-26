@@ -41,15 +41,18 @@ public sealed class VueSyncTests
     /// <param name="registered">Whether it takes a component by the tag a declaration registers it by for every template, and imports none.</param>
     /// <param name="ignored">Whether that declaration is a generated one git ignores.</param>
     /// <param name="again">Whether each sync is of a process begun again, as each command's is.</param>
+    /// <param name="second">Whether Vue's tools are of version 2.2, which write their own types into each component they make.</param>
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]
     [InlineData(true, true, false)]
     [InlineData(true, false, true)]
     [InlineData(true, true, true)]
-    public async Task EachSync_LinksAnUnchangedComponentToWhatItUsesNow(bool registered, bool ignored, bool again)
+    [InlineData(false, false, false, true)]
+    [InlineData(true, true, true, true)]
+    public async Task EachSync_LinksAnUnchangedComponentToWhatItUsesNow(bool registered, bool ignored, bool again, bool second = false)
     {
-        using var graph = await RepositoryAsync(TypeScriptTrees.InstallVueIn);
+        using var graph = await RepositoryAsync([.. second ? [TypeScriptTrees.InstallVue2ToolsIn] : Array.Empty<Action<string>>(), TypeScriptTrees.InstallVueIn]);
 
         if (ignored)
         {
@@ -105,11 +108,21 @@ public sealed class VueSyncTests
             }
 
             await graph.SyncAsync();
-            var (edges, digest) = (graph.Symbols().Edges, graph.Manifest().Digest);
+            var (edges, marks, digest) = (graph.Symbols().Edges, Marks(), graph.Manifest().Digest);
             await graph.SyncAsync(rebuild: true);
             Assert.Equal(graph.Symbols().Edges, edges);
+            Assert.Equal(Marks(), marks);
             Assert.Equal(graph.Manifest().Digest, digest);
+
+            // What the tools declare to every file is in no component: the compiler would weigh one more overload of it for each at each element.
+            Assert.All(
+                Directory.EnumerateFiles(Path.Combine(graph.Run.GraphDirectory, OrchestratorLayout.GraphResolvedDirectoryName), "*.json", SearchOption.AllDirectories).Where(file => Path.GetFileName(Path.GetDirectoryName(file)) == "vue"),
+                file => Assert.DoesNotContain("function __VLS_", JsonStateFile.Read<VueKept>(graph.Harness.FileSystem, file)!.Text, StringComparison.Ordinal));
         }
+
+        // What each file's names are marked by, as the graph keeps it.
+        string[] Marks() => [.. graph.Manifest().Files.Where(file => file.Value.Extract is not null).OrderBy(file => file.Key, StringComparer.Ordinal)
+            .Select(file => (Path: file.Key, Text: CodebaseGraphTree.ExtractText(graph.Run.GraphExtractFile(file.Value.Extract!)))).Select(file => $"{file.Path} {(file.Text.IndexOf("\"dynamic\"", StringComparison.Ordinal) is var at and >= 0 ? file.Text[at..] : string.Empty)}")];
     }
 
     /// <summary>A test that mounts a component is chosen by a change of its script, of its template and of its style, and of a component its template makes; one that mounts another by none of them.</summary>
@@ -170,20 +183,28 @@ public sealed class VueSyncTests
         }
     }
 
-    /// <summary>A plugin of the project's own that its configuration names for Vue's tools makes every component again when it changes, whether the graph holds it or git ignores it.</summary>
+    /// <summary>A plugin of the project's own that its configuration names for Vue's tools makes every component again when it changes, whether the graph holds it or git ignores it, and by whichever path the repository is given: Node names it by the system's.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task APluginOfTheProjectsOwn_MakesEveryComponentAgain_WhenItChanges(bool ignored)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task APluginOfTheProjectsOwn_MakesEveryComponentAgain_WhenItChanges(bool ignored, bool linked)
     {
         using var graph = await RepositoryAsync(TypeScriptTrees.InstallVueIn);
+        using var beside = new TempDirectory();
+
+        if (linked)
+        {
+            TestLinks.DirectoryLink(beside.Combine("linked"), graph.Tree);
+            graph.GivenAs(beside.Combine("linked"));
+        }
 
         if (ignored)
         {
             graph.Exclude("node_modules/", "vue-plugin.cjs");
         }
 
-        const string Plugin = "module.exports = () => ({ version: 2.2, resolveEmbeddedCode(name, sfc, code) { if (code.id.startsWith('script_')) { code.content.push('import { one } from \"./size\";\\nvoid one;\\n'); } } });\n";
+        const string Plugin = "module.exports = () => ({ version: 2.1, resolveEmbeddedCode(name, sfc, code) { if (code.id.startsWith('script_')) { code.content.push('import { one } from \"./size\";\\nvoid one;\\n'); } } });\n";
         graph.Write("vue-plugin.cjs", Plugin);
         graph.Write("tsconfig.json", VueResolverTests.Configuration.Replace("{ \"compilerOptions\"", "{ \"vueCompilerOptions\": { \"plugins\": [\"./vue-plugin.cjs\"] }, \"compilerOptions\"", StringComparison.Ordinal));
         graph.Write("src/size.ts", "export const one = 1;\n");
@@ -247,6 +268,80 @@ public sealed class VueSyncTests
         Assert.Equal(["test/cart.test.ts.'shows the cart'"], answer.Tests.Select(reached => reached.Test.Qualified));
     }
 
+    /// <summary>
+    /// A component whose script is another file's is asked again as that file changes, and so is the page that makes it: a prop it gains, which the page already writes, is linked, as in the
+    /// graph a whole build makes, and goes with it.
+    /// </summary>
+    /// <param name="source">The file of the script, as the component names it: from its folder, or by a path the project's configuration maps.</param>
+    [Theory]
+    [InlineData("./item.ts")]
+    [InlineData("@/item.ts")]
+    public async Task APropAComponentGainsInTheFileOfItsScript_IsLinkedFromThePageThatWritesIt(string source)
+    {
+        const string Without = "import { defineComponent } from 'vue';\nexport default defineComponent({ props: {} });\n";
+        const string With = "import { defineComponent } from 'vue';\nexport default defineComponent({ props: { size: Number } });\n";
+        const string Item = "vue:src/Item.vue";
+        using var graph = await RepositoryAsync(TypeScriptTrees.InstallVueIn);
+        graph.Write("src/item.ts", Without);
+        graph.Write("tsconfig.json", VueResolverTests.Configuration.Replace("{ \"compilerOptions\": {", "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] },", StringComparison.Ordinal));
+        graph.Write("src/Item.vue", $"<script lang=\"ts\" src=\"{source}\"></script>\n<template><i /></template>\n");
+        graph.Write("src/Use.vue", "<script setup lang=\"ts\">\nimport Item from './Item.vue';\n</script>\n<template><Item :size=\"1\" /></template>\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Assert.Equal([Item], Of());
+        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "file:src/Item.vue", To: "file:src/item.ts", Kind: CodeEdgeKinds.Imports });
+
+        foreach (var (text, linked) in ((string, bool)[])[(With, true), (Without, false)])
+        {
+            graph.Write("src/item.ts", text);
+            await graph.SyncAsync();
+            var (edges, digest) = (graph.Symbols().Edges, graph.Manifest().Digest);
+            Assert.Equal(linked ? ["typescript:src/item.ts.default", Item] : [Item], Of());
+            await graph.SyncAsync(rebuild: true);
+            Assert.Equal(graph.Symbols().Edges, edges);
+            Assert.Equal(graph.Manifest().Digest, digest);
+        }
+
+        string[] Of() => [.. graph.Symbols().Edges.Where(edge => edge.From == Use && edge.Kind is not (CodeEdgeKinds.Contains or CodeEdgeKinds.Imports)).Select(edge => edge.To).Distinct().Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
+    /// A component whose script is a file of its own, or gives a name another declares, is that one to the compiler wherever it is taken: a change of its template chooses the test that mounts
+    /// it all the same, as one of its script does, and no other.
+    /// </summary>
+    [Theory]
+    [InlineData("<script lang=\"ts\" src=\"./cart.ts\"></script>", false)]
+    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default cart;\n</script>", false)]
+    [InlineData("<script lang=\"ts\" src=\"./cart.ts\"></script>", true)]
+    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default cart;\n</script>", true)]
+    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default class Cart extends cart { }\n</script>", false)]
+    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default class Cart extends cart { }\n</script>", true)]
+    public async Task AComponentWhoseScriptGivesAnothersName_IsStillWhatTheTestMounts(string script, bool second)
+    {
+        const string Script = "import { defineComponent } from 'vue';\nexport default defineComponent({ data() { return { total: 1 }; }, methods: { again() { return 1; } } });\n";
+        using var graph = await RepositoryAsync([.. second ? [TypeScriptTrees.InstallVue2ToolsIn] : Array.Empty<Action<string>>(), TypeScriptTrees.InstallVueIn, TypeScriptTrees.InstallVueTestUtilsIn]);
+        graph.Write("src/cart.ts", Script);
+        graph.Write("src/Cart.vue", $"{script}\n<template><b>cart</b></template>\n");
+        graph.Write("src/Other.vue", "<template><b>other</b></template>\n");
+        graph.Write("test/runner.d.ts", "declare module 'vitest' { export function test(name: string, run: () => void): void; }\n");
+        graph.Write("test/cart.test.ts", Mounted);
+        graph.Write("test/other.test.ts", Apart);
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        foreach (var (path, was, now) in ((string, string, string)[])[("src/Cart.vue", "<b>cart</b>", "<i>cart</i>"), ("src/cart.ts", "total: 1", "total: 2")])
+        {
+            var file = Path.Combine(graph.Tree, path.Replace('/', Path.DirectorySeparatorChar));
+            var text = await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken);
+            graph.Write(path, text.Replace(was, now, StringComparison.Ordinal));
+            var answer = (await OlderSideTests.AskAsync(graph, path)).Answer;
+
+            Assert.Empty(answer.Lacking);
+            Assert.Equal(["test/cart.test.ts.'shows the cart'"], answer.Tests.Select(reached => reached.Test.Qualified));
+            graph.Write(path, text);
+        }
+    }
+
     /// <summary>A file of data a component takes in, and its template alone names, chooses the test that mounts the component as it changes, and no other.</summary>
     [Theory]
     [InlineData(false)]
@@ -268,6 +363,53 @@ public sealed class VueSyncTests
 
         Assert.Empty(answer.Lacking);
         Assert.Equal(["test/cart.test.ts.'shows the cart'"], answer.Tests.Select(reached => reached.Test.Qualified));
+    }
+
+    /// <summary>
+    /// A class component's name is a type where another file writes it so, and a member called through it is linked: of a class the component declares, decorated or not, and of one it gives out by name, as
+    /// version 2.2 of the tools leaves it.
+    /// </summary>
+    [Theory]
+    [InlineData("export default class Cart extends Base { total() { return 1; } }", "vue:src/Cart.vue.Cart.total", false)]
+    [InlineData("export default class Cart extends Base { total() { return 1; } }", "vue:src/Cart.vue.Cart.total", true)]
+    [InlineData("const Named = (made: unknown, _: unknown) => {};\nexport default @Named class Cart extends Base { total() { return 1; } }", "vue:src/Cart.vue.Cart.total", true)]
+    [InlineData("export default Base;", "typescript:src/base.ts.Base.total", true)]
+    public async Task AMemberCalledOnAClassComponentsType_IsLinked(string code, string called, bool second)
+    {
+        using var graph = await RepositoryAsync([.. second ? [TypeScriptTrees.InstallVue2ToolsIn] : Array.Empty<Action<string>>(), TypeScriptTrees.InstallVueIn]);
+        graph.Write("src/base.ts", "export class Base { total() { return 0; } }\n");
+        graph.Write("src/Cart.vue", $"<script lang=\"ts\">\nimport {{ Base }} from './base';\n{code}\n</script>\n<template><b>cart</b></template>\n");
+        graph.Write("src/sum.ts", "import Cart from './Cart.vue';\nexport function sum(cart: Cart) { return cart.total(); }\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        Assert.Equal([called, "vue:src/Cart.vue"], graph.Symbols().Edges.Where(edge => edge.From == "typescript:src/sum.ts.sum" && edge.Kind != CodeEdgeKinds.Contains).Select(edge => edge.To).Distinct().OrderBy(to => to == "vue:src/Cart.vue"));
+    }
+
+    /// <summary>
+    /// An application of a repository with Vue in its own folder alone has its templates bound: an imported component, a registered one and their props, whichever version of the tools it holds. What
+    /// those declare to every file names Vue, which is found from the application and not from the repository's root.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATemplate_IsBound_WhereVueStandsInTheApplicationsFolderAlone(bool second)
+    {
+        using var graph = await RepositoryAsync([.. second ? [root => TypeScriptTrees.InstallVue2ToolsIn(Path.Combine(root, "packages", "web"))] : Array.Empty<Action<string>>(), root => TypeScriptTrees.InstallVueIn(Path.Combine(root, "packages", "web")), root => TypeScriptTrees.InstallIn(root, "6")]);
+        File.Delete(Path.Combine(graph.Tree, "tsconfig.json"));
+        graph.Write("packages/web/package.json", "{ \"name\": \"web\", \"type\": \"module\" }");
+        graph.Write("packages/web/tsconfig.json", VueResolverTests.Configuration);
+        graph.Write("packages/web/src/components.d.ts", "export {};\ndeclare module 'vue' {\n  export interface GlobalComponents {\n    Known: typeof import('./Known.vue')['default']\n  }\n}\n");
+        graph.Write("packages/web/src/Item.vue", "<script setup lang=\"ts\">\ndefineProps<Props>();\ninterface Props { size: number }\n</script>\n<template><i /></template>\n");
+        graph.Write("packages/web/src/Known.vue", "<script setup lang=\"ts\">\ndefineProps<Props>();\ninterface Props { wide: number }\n</script>\n<template><i /></template>\n");
+        graph.Write("packages/web/src/Page.vue", "<script setup lang=\"ts\">\nimport Item from './Item.vue';\n</script>\n<template><Item :size=\"1\" /><Known :wide=\"2\" /></template>\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        Assert.Empty((await OlderSideTests.AskAsync(graph, "packages/web/src/Page.vue")).Answer.Lacking);
+        Assert.Equal(
+            ["vue:packages/web/src/Item.vue", "vue:packages/web/src/Item.vue.Props.size", "vue:packages/web/src/Item.vue.size", "vue:packages/web/src/Known.vue", "vue:packages/web/src/Known.vue.Props.wide", "vue:packages/web/src/Known.vue.wide"],
+            graph.Symbols().Edges.Where(edge => edge.From == "vue:packages/web/src/Page.vue" && edge.To.StartsWith("vue:", StringComparison.Ordinal)).Select(edge => edge.To).Distinct().Order(StringComparer.Ordinal));
     }
 
     /// <summary>A file that bears the name a component is shown by, gone and come back between syncs, leaves the graph a whole build makes each time.</summary>

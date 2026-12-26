@@ -857,14 +857,14 @@ public sealed class CodebaseGraphRecordsTests
 
     /// <summary>
     /// Each text of an extract's record is written once: a text met again - the very one, or one spelled the same - is written
-    /// as the first one's place, and read back as that one instance; each list of texts met again by being the very list is
-    /// written as its place and read back as one instance again, while a list equal to it and another instance is an array of
-    /// its texts' places, read back another instance. So a type every reference names, a long address and a list every
+    /// as the first one's place, and read back as that one instance; each list of texts met again - the very list, or one of the
+    /// same texts - is written as its place and read back as that one instance too, so an extract is written the same whichever of
+    /// its lists are one object. So a type every reference names, a long address and a list every
     /// configuration of one import repeats cost their length once. A place nothing stands at, and a text written as anything
     /// but a string or a place, are refused.
     /// </summary>
     [Fact]
-    public void EachTextOfAnExtract_IsWrittenOnce_AndEachListTheVeryOneOnce_AndReadBackAsOneInstance()
+    public void EachTextOfAnExtract_IsWrittenOnce_AndEachListOnce_AndReadBackAsOneInstance()
     {
         const string Type = "System.Collections.Generic.List<Line>";
         var spelledTheSame = new string(Type.ToCharArray());
@@ -893,10 +893,10 @@ public sealed class CodebaseGraphRecordsTests
             """\{"from":0,"kind":"instantiates","name":"System\.Collections\.Generic\.List<Line>","line":2\},\{"from":0,"kind":\d+,"name":\d+,"line":2\},\{"from":0,"kind":"calls","name":\d+,"line":3\}""",
             text);
 
-        // A list is written as an array the first time and as its place each time the very list is met; one spelled the same
-        // and another instance is an array of its texts' places.
+        // A list is written as an array the first time and as its place each time after, whichever instance holds its texts.
         Assert.Equal(1, text.Split("[\"Line\",\"Cart\"]").Length - 1);
-        Assert.Matches("""(?:"show":\["Line","Cart"\]).*?(?:"show":\d+\b).*?(?:"show":\[\d+,\d+\])""", text);
+        Assert.Matches("""(?:"show":\["Line","Cart"\]).*?(?:"show":\d+\b).*?(?:"show":\d+\b)""", text);
+        Assert.Equal(text, Json(extract with { Imports = [.. extract.Imports.Select(import => import with { Show = [.. import.Show!] })] }));
 
         var back = JsonSerializer.Deserialize<FileExtract>(text, JsonStateFile.LineOptions)!;
 
@@ -905,7 +905,7 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Same(back.References[0].Name, back.References[1].Name);
         Assert.Same(back.References[0].Name, back.References[2].Name);
         Assert.Same(back.Imports[0].Show, back.Imports[1].Show);
-        Assert.NotSame(back.Imports[0].Show, back.Imports[2].Show);
+        Assert.Same(back.Imports[0].Show, back.Imports[2].Show);
         Assert.Equal(["Line", "Cart"], back.Imports[2].Show!);
 
         static string Refused(string written) => Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<FileExtract>(written, JsonStateFile.LineOptions)).Message;

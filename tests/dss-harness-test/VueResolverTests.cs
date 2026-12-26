@@ -109,6 +109,7 @@ public sealed class VueResolverTests : IDisposable
         Assert.Equal([
             "src/Cart.vue calls src/Cart.vue.add",
             "src/Cart.vue instantiates src/LineItem.vue by src/LineItem.vue",
+            "src/Cart.vue references src/LineItem.vue",
             "src/Cart.vue uses src/Cart.vue.LIMIT",
             "src/Cart.vue uses src/Cart.vue.add",
             "src/Cart.vue uses src/Cart.vue.again",
@@ -165,6 +166,7 @@ public sealed class VueResolverTests : IDisposable
         await _trees.BindAsync();
 
         Assert.Equal([
+            "src/use.ts.all references src/Cart.vue",
             "src/use.ts.all uses src/Cart.vue",
             "src/use.ts.all uses src/Cart.vue.LIMIT",
             "src/use.ts.run calls src/LineItem.vue.pick",
@@ -203,7 +205,7 @@ public sealed class VueResolverTests : IDisposable
             "src/Old.vue.grow uses src/Old.vue.held",
         ], _trees.LinksOf("src/Old.vue"));
         Assert.Equal(["1 undeclared-name", "1 undeclared-name", "8 any-value"], _trees.MarksOf("src/Old.vue"));
-        Assert.Equal(["src/use.ts.all uses src/Old.vue"], _trees.LinksOf("src/use.ts"));
+        Assert.Equal(["src/use.ts.all references src/Old.vue", "src/use.ts.all uses src/Old.vue"], _trees.LinksOf("src/use.ts"));
     }
 
     /// <summary>A model both ways and one of a name, a directive of the script's own, a module's class, and a value a style is written by.</summary>
@@ -373,7 +375,7 @@ public sealed class VueResolverTests : IDisposable
 
         await _trees.BindAsync();
 
-        Assert.Equal(["src/use.ts.all uses src/LineItem.vue"], _trees.LinksOf("src/use.ts"));
+        Assert.Equal(["src/use.ts.all references src/LineItem.vue", "src/use.ts.all uses src/LineItem.vue"], _trees.LinksOf("src/use.ts"));
     }
 
     /// <summary>Under Node's own rules of naming modules, which add no extension to a name, no component is found: what imports one is lacking, with what mends it, though a declaration says what every one is.</summary>
@@ -429,7 +431,7 @@ public sealed class VueResolverTests : IDisposable
         await _trees.BindAsync();
 
         Assert.All(_trees.Held.Values, file => Assert.Null(file.Lack));
-        Assert.Equal(["src/main.ts.all uses src/LineItem.vue"], _trees.LinksOf("src/main.ts"));
+        Assert.Equal(["src/main.ts.all references src/LineItem.vue", "src/main.ts.all uses src/LineItem.vue"], _trees.LinksOf("src/main.ts"));
         Assert.Contains("src/LineItem.vue calls src/lines.ts.price", _trees.LinksOf("src/LineItem.vue"));
         Assert.Equal(["src/pages/Alone.vue instantiates src/LineItem.vue by src/LineItem.vue", "src/pages/Alone.vue uses src/LineItem.vue.line"], _trees.LinksOf("src/pages/Alone.vue"));
         Assert.Empty(_trees.MarksOf("src/pages/Alone.vue"));
@@ -527,7 +529,7 @@ public sealed class VueResolverTests : IDisposable
     [Fact]
     public async Task APluginAViewChanged_MakesTheViewsComponentsAgain()
     {
-        static string Plugin(string says) => $"module.exports = () => ({{ version: 2.2, resolveEmbeddedCode(name, sfc, code) {{ if (code.id.startsWith('script_')) {{ code.content.push('void {says};\\n'); }} }} }});\n";
+        static string Plugin(string says) => $"module.exports = () => ({{ version: 2.1, resolveEmbeddedCode(name, sfc, code) {{ if (code.id.startsWith('script_')) {{ code.content.push('void {says};\\n'); }} }} }});\n";
         Project().Write("tsconfig.json", Configuration.Replace("{ \"compilerOptions\"", "{ \"vueCompilerOptions\": { \"plugins\": [\"./vue-plugin.cjs\"] }, \"compilerOptions\"", StringComparison.Ordinal))
             .Write("vue-plugin.cjs", Plugin("1")).Write("src/LineItem.vue", Item);
         await _trees.BindAsync();

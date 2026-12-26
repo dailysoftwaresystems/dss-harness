@@ -102,8 +102,8 @@ public sealed partial class CodebaseGraphServingTests
     {
         AssertPinned(
             [
-                ("vue", "Show a cart's lines with a button that adds one and its total", 152.2),
-                ("vue", "Change what a line of the cart shows", 769.7),
+                ("vue", "Show a cart's lines with a button that adds one and its total", 153.6),
+                ("vue", "Change what a line of the cart shows", 775.5),
             ],
             await TasksServedAsync(["vue"]));
         AssertPinned(
@@ -167,8 +167,8 @@ public sealed partial class CodebaseGraphServingTests
     {
         AssertPinned(
             [
-                ("dart", "Find the largest of the shapes by its area", 203.0),
-                ("dart", "Build the report table of the shapes with each described", 258.3),
+                ("dart", "Find the largest of the shapes by its area", 204.5),
+                ("dart", "Build the report table of the shapes with each described", 260.1),
             ],
             await TasksServedAsync(["dart"]));
         AssertPinned([("dart", "largest", 15.3), ("dart", "describe", 14.6)], await SitesServedAsync(["dart"]));

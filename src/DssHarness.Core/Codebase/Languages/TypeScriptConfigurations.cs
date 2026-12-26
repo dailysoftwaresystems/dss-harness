@@ -31,6 +31,15 @@ internal sealed class TypeScriptConfigurations(IEnumerable<string> configuration
             && (name.StartsWith("tsconfig.", StringComparison.Ordinal) || name.StartsWith("jsconfig.", StringComparison.Ordinal))
             && !Found.Contains(name, StringComparer.Ordinal);
 
+    /// <summary>Whether the file at <paramref name="path"/> is a configuration by its name, one the compiler looks for or one a command names.</summary>
+    /// <param name="path">A path.</param>
+    public static bool Is(string path) => IsOther(path) || Found.Contains(CodeGraphIds.FileName(path), StringComparer.Ordinal);
+
+    /// <summary>The files asked of that no configuration includes, each that might having been read.</summary>
+    public IReadOnlySet<string> Alone => _alone;
+
+    private readonly HashSet<string> _alone = new(StringComparer.Ordinal);
+
     /// <summary>The configuration of <paramref name="file"/>, or why it has none.</summary>
     /// <param name="file">The file's path from the root.</param>
     /// <param name="cancellationToken">Stops the compiler.</param>
@@ -72,6 +81,11 @@ internal sealed class TypeScriptConfigurations(IEnumerable<string> configuration
         if (unread is not null)
         {
             return (null, $"no tsconfig.json or jsconfig.json leads to it, and which other tsconfig does is not told: {unread}");
+        }
+
+        if (including.Count == 0)
+        {
+            _alone.Add(file);
         }
 
         return including switch

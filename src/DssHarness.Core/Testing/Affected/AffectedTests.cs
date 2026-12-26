@@ -785,18 +785,31 @@ public static class AffectedTests
     /// Chooses each unit of the projects taken whole as a language's resolver lacked what binds one (<see cref="AffectedAnswer.Lacking"/>),
     /// by the files they are built of and the types they declare (<see cref="ITestShardStrategy.OfProjects"/>), so one that runs a
     /// test the graph does not know - a class that only inherits its tests - is chosen as those it knows are. A unit of any other
-    /// project is not: what the graph does not know of one is said as it is where nothing is lacking.
+    /// project is not: what the graph does not know of one is said as it is where nothing is lacking - but where one of the projects is of a language nothing
+    /// reads (<see cref="AffectedLack.Unread"/>), each unit that holds no test the graph knows is chosen, as any may be that project's.
     /// </summary>
     private static void Lacked(AffectedAnswer answer, ITestShardStrategy strategy, TestListing listing, Chooser chooser)
     {
+        List<TestUnit>? unknown = null;
+
         foreach (var lack in answer.Lacking.Where(lack => MayRun(strategy, lack)))
         {
             foreach (var unit in strategy.OfProjects(listing, lack).Where(chooser.Holds))
             {
                 Work.Step();
-                chooser.Choose(unit, AffectedSources.Changes, [new AffectedStep($"lacking:{lack.Of}", lack.Of, "is bound to nothing here"), new AffectedStep($"unit:{unit.Name}", unit.Name, "is of a project taken whole for it")]).SelectedBy(lack.Changes);
+                Choose(lack, unit, "is of a project taken whole for it");
+            }
+
+            // What a project of a language nothing reads declares is told by none: its units are among those that hold no test the graph knows.
+            foreach (var unit in lack.Unread.Count == 0 ? [] : (unknown ??= [.. new UntoldAsk([.. answer.Tests.Select(reach => reach.Test)], [], answer.Known).UnknownTo(strategy, listing).Select(one => one.Unit).Where(chooser.Holds)]))
+            {
+                Work.Step();
+                Choose(lack, unit, $"holds no test the graph knows, as one of {AffectedLeg.Quoted(lack.Unread)} does");
             }
         }
+
+        void Choose(AffectedLack lack, TestUnit unit, string why)
+            => chooser.Choose(unit, AffectedSources.Changes, [new AffectedStep($"lacking:{lack.Of}", lack.Of, "is bound to nothing here"), new AffectedStep($"unit:{unit.Name}", unit.Name, why)]).SelectedBy(lack.Changes);
     }
 
     /// <summary>

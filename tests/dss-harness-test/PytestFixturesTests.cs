@@ -56,6 +56,90 @@ public sealed class PytestFixturesTests
         Assert.Equal(why, unread);
     }
 
+    /// <summary>Words of a run used wrongly that may be of what it alone was asked are of another once two ended with them, and that one is below each conftest.py both were below that no run that answered was.</summary>
+    [Fact]
+    public void WhatTwoRunsEndedWith_EndsEachBelowTheSameConftests()
+    {
+        const string Words = "pytest ended with 4: ERROR: set DB_URL";
+        var endings = Over("", "in", "a", "b");
+        endings.Ended(["in/x/test_x.py", "a/test_y.py"], Words, null, usage: true);
+        Assert.Null(endings.Of(["in/y/test_x.py"]));
+        endings.Ended(["in/y/test_x.py"], Words, null, usage: true);
+
+        // What is said is the root's or in's: below both, a run ends; below one alone it is asked, and its answer leaves in's.
+        Assert.Equal(Words, endings.Of(["in/z/test_x.py", "b/test_x.py"]));
+        Assert.Null(endings.Of(["b/test_x.py"]));
+        endings.Answered(["b/test_x.py"]);
+        Assert.Equal(Words, endings.Of(["in/z/test_x.py"]));
+
+        // Of a configuration with one at the root alone it is every run's, until one answers.
+        var all = Over("");
+        all.Ended(["a/test_x.py"], Words, null, usage: true);
+        all.Ended(["b/test_x.py"], Words, null, usage: true);
+        Assert.Equal(Words, all.Of(["c/test_x.py"]));
+        all.Answered(["d/test_x.py"]);
+        Assert.Null(all.Of(["c/test_x.py"]));
+
+        // Two that may each have said them by its own tell nothing of a third; a run below neither does, with either.
+        var copies = Over("", "a", "b");
+        copies.Ended(["a/test_x.py"], Words, null, usage: true);
+        copies.Ended(["b/test_x.py"], Words, null, usage: true);
+        Assert.Null(copies.Of(["c/test_x.py"]));
+        copies.Ended(["c/test_x.py"], Words, null, usage: true);
+        Assert.Equal(Words, copies.Of(["d/test_x.py"]));
+
+        // What is learnt of one folder stays, whoever says the same after.
+        var one = Over("", "a", "b");
+        one.Ended(["a/test_x.py"], Words, null, usage: true);
+        one.Ended(["a/in/test_x.py"], Words, null, usage: true);
+        one.Ended(["b/test_x.py"], Words, null, usage: true);
+        Assert.Equal(Words, one.Of(["a/on/test_x.py"]));
+        Assert.Null(one.Of(["c/test_x.py"]));
+
+        // One that ended otherwise says nothing of another, however many did.
+        var crashed = Over("");
+        crashed.Ended(["a/test_x.py"], Words, null, usage: false);
+        crashed.Ended(["b/test_x.py"], Words, null, usage: false);
+        Assert.Null(crashed.Of(["c/test_x.py"]));
+
+        static PytestEndings Over(params string[] conftests) => new(folder => conftests.Contains(folder));
+    }
+
+    /// <summary>What a run costs to be looked at, and to end, is of its own files alone, however many ended before it, each folder's with words of its own.</summary>
+    [Fact]
+    public void WhatARunCosts_IsTheSameHoweverManyEndedBefore()
+    {
+        Assert.Equal(StepsOf(200) - StepsOf(100), StepsOf(300) - StepsOf(200));
+
+        static long StepsOf(int folders)
+        {
+            var endings = new PytestEndings(folder => folder.Length > 0);
+            return Core.Work.Counted(() =>
+            {
+                for (var folder = 1000; folder < 1000 + folders; folder++)
+                {
+                    var why = $"pytest ended with 4: ERROR: set {folder}";
+                    Assert.Null(endings.Of([$"{folder}/test_x.py"]));
+                    endings.Ended([$"{folder}/test_x.py"], why, null, usage: true);
+                    Assert.Null(endings.Of([$"{folder}/test_y.py"]));
+                    endings.Ended([$"{folder}/test_y.py"], why, null, usage: true);
+                    Assert.Equal(why, endings.Of([$"{folder}/test_z.py"]));
+                    endings.Ended([$"{folder}/test_z.py"], why + " alone", null, usage: true);
+                }
+            });
+        }
+    }
+
+    /// <summary>A run is started in its configuration's folder, or in the last with a bracket in its name; no folder leaves out the bracket of a file's own name.</summary>
+    [Theory]
+    [InlineData("", "tests/test_x.py", "")]
+    [InlineData("svc", "svc/tests/test_x.py", "svc")]
+    [InlineData("", "app/[id]/in/test_x.py", "app/[id]")]
+    [InlineData("", "app/[id]/[slug]/test_x.py", "app/[id]/[slug]")]
+    [InlineData("app/[id]", "app/[id]/in/test_x.py", "app/[id]")]
+    [InlineData("", "app/test_[x].py", null)]
+    public void ARun_IsStartedWhereNoBracketIsInWhatItIsGiven(string home, string path, string? folder) => Assert.Equal(folder, PytestFixtures.StartsIn(home, path));
+
     /// <summary>Each file it could not collect is told with its own error, and the tests of the others beside it; an output that counts more of them than it names, or none it collected, is no answer.</summary>
     [Fact]
     public void AFileItCouldNotCollect_IsToldWithWhy()
@@ -90,6 +174,11 @@ public sealed class PytestFixturesTests
         Assert.Equal([("tests/deep", "it says not why"), ("tests/test_gone.py", "ModuleNotFoundError: No module named 'gone'")], answer.Uncollected.Select(file => (file.Key, file.Value.Why)).Order());
         Assert.Equal(["/shop/src/shop/broken.py", "<frozen importlib._bootstrap>", "src/shop/odd name.py", "tests/test_gone.py"], answer.Uncollected["tests/test_gone.py"].Through);
         Assert.Empty(answer.Uncollected["tests/deep"].Through);
+        Assert.False(answer.Uncollected["tests/deep"].IsOfOneName);
+
+        // One of a module another file of tests has, whose words come before any error's.
+        var alike = PytestFixtures.Read(Said.Replace("ERROR collecting tests/deep ____", "ERROR collecting tests/deep ____\nimport file mismatch:\nimported module 'test_x' has this __file__ attribute:\n  /shop/a/test_x.py", StringComparison.Ordinal), out _)!.Uncollected["tests/deep"];
+        Assert.Equal(("import file mismatch", true), (alike.Why, alike.IsOfOneName));
 
         Assert.Equal(0, answer.LeftOut);
         Assert.Equal(3, PytestFixtures.Read(Said.Replace("2 errors", "2 errors / 3 deselected / 1 selected", StringComparison.Ordinal), out _)!.LeftOut);

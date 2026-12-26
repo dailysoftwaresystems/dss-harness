@@ -43,6 +43,11 @@ internal static class ContainExecCommand
         {
             Description = "Make the console the program is started in UTF-8, on Windows.",
         };
+        var diagnostics = new Option<string>(ContainExec.DiagnosticsOption)
+        {
+            Description = "The value of DOTNET_EnableDiagnostics the program is started with, on Linux and macOS; none where not given.",
+            HelpName = "value",
+        };
         var status = new Option<string>(ContainExec.StatusOption)
         {
             Description = "The channel the process runner reads whether the program started from.",
@@ -59,6 +64,7 @@ internal static class ContainExecCommand
         command.Options.Add(group);
         command.Options.Add(scope);
         command.Options.Add(utf8);
+        command.Options.Add(diagnostics);
         command.Options.Add(status);
         command.Options.Add(starter);
 
@@ -84,6 +90,7 @@ internal static class ContainExecCommand
                 parseResult.GetValue(group),
                 parseResult.GetValue(scope),
                 parseResult.GetValue(utf8),
+                parseResult.GetValue(diagnostics),
                 parseResult.GetValue(status),
                 parseResult.GetValue(starter),
                 tokens[0],

@@ -106,10 +106,15 @@ public abstract class OlderCompilerRows(string version)
         var method = type.GetMethod(row)!;
         await using var held = new DisposalTracker();
         var failed = new List<string>();
+        var ran = 0;
 
-        foreach (var given in await GivenAsync(method, held))
+        var all = await GivenAsync(method, held);
+        Assert.True(all.Count > 0, "the row is given nothing, so it would hold through nothing");
+
+        foreach (var given in all)
         {
             var instance = Activator.CreateInstance(type);
+            ran++;
 
             try
             {
@@ -124,13 +129,16 @@ public abstract class OlderCompilerRows(string version)
             }
             catch (Exception)
             {
-                // The row itself says it cannot run on this machine.
+                // The row itself says it cannot run on this machine, or through this compiler.
+                ran--;
             }
             finally
             {
                 (instance as IDisposable)?.Dispose();
             }
         }
+
+        Assert.SkipUnless(ran > 0, $"No run of the row can be asked through Roslyn {version} on this machine: each says so itself.");
 
         // A row that asks what came to C# after the compiler is held to that: listed for nothing, it would hide what fails later.
         if (Later.TryGetValue(row, out var asks) && Version.Parse(version) < asks.Since)
@@ -150,6 +158,12 @@ public abstract class OlderCompilerRows(string version)
 
         foreach (var source in sources)
         {
+            // The runner says it of its own rows: with no type, a member's data is none, and the row would hold through nothing.
+            if (source is MemberDataAttributeBase { MemberType: null } member)
+            {
+                member.MemberType = method.DeclaringType;
+            }
+
             foreach (var row in await source.GetData(method, held))
             {
                 given.Add(Taken(method.GetParameters(), row.GetData()));

@@ -9,7 +9,11 @@ internal sealed record PythonRunFile(string Path, IReadOnlyList<string> Imports)
 /// <param name="Folders">The folders a module is looked for in, in their order, before the project's own.</param>
 /// <param name="Files">The files whose answers are taken of it.</param>
 /// <param name="Beside">Whether its files are the modules that have a stub beside them, which a run holds in their stubs' place.</param>
-internal sealed record PythonRun(IReadOnlyList<string> Folders, IReadOnlyList<string> Files, bool Beside = false);
+internal sealed record PythonRun(IReadOnlyList<string> Folders, IReadOnlyList<string> Files, bool Beside = false)
+{
+    /// <summary>The folders outside the project a module is looked for in after those, full: where the other projects of the tree the project's environment has installed stand.</summary>
+    public IReadOnlyList<string> Beyond { get; init; } = [];
+}
 
 /// <summary>
 /// Which folders the modules of a project are looked for in, and so in how many runs a checker reads it. Python finds a module by
@@ -17,7 +21,8 @@ internal sealed record PythonRun(IReadOnlyList<string> Folders, IReadOnlyList<st
 /// run. The path is the one Python has where a file's process starts, whichever file of the process imports: first the file's
 /// folder - its own, where it is in no package, else the one its outermost package stands in - then each above it that holds a
 /// <c>conftest.py</c>, which pytest puts on the path, then those the project's configuration names, then the project's own; and a
-/// name none of these hold is looked for in the one folder of the project that holds a package of it, where one alone does. Where
+/// name none of these hold is looked for in the one folder of the project that holds a package of it, where one alone does, else in
+/// each that holds a folder of it that is no package, as those of one name are one to Python, with a module a file imports there. Where
 /// files take one name from different folders - two folders of tests each with a <c>helpers.py</c> - no run can answer for both,
 /// for the run of one gives the other the wrong module and says nothing: so there are as many runs as that takes, at the fewest as
 /// many as the folders one name is taken from, and one for a project where no name is. So too for a module with a stub beside it,
@@ -78,10 +83,10 @@ internal sealed class PythonRuns
 
         _files = files.ToDictionary(file => file.Path, StringComparer.Ordinal);
         _beside = files.Select(file => file.Path).Where(path => _files.ContainsKey($"{path}i")).ToHashSet(StringComparer.Ordinal);
-        _layout = new Layout(files, configured);
+        _layout = new Layout(files, configured, _files.ContainsKey);
 
         var asked = files.SelectMany(file => Work.Each(file.Imports)).Select(FirstOf).ToHashSet(StringComparer.Ordinal);
-        _common = [.. configured.Concat(asked.Select(_layout.CommonOf).OfType<string>().Order(StringComparer.Ordinal)).Where(folder => folder != Own).Distinct(StringComparer.Ordinal)];
+        _common = [.. configured.Concat(asked.SelectMany(_layout.CommonsOf).Order(StringComparer.Ordinal)).Where(folder => folder != Own).Distinct(StringComparer.Ordinal)];
         var common = _common.ToHashSet(StringComparer.Ordinal);
 
         foreach (var name in asked)
@@ -120,6 +125,14 @@ internal sealed class PythonRuns
     /// <param name="path">The file's path.</param>
     /// <param name="name">The module's first name.</param>
     public string? TakenFrom(string path, string name) => _layout.TakenFrom(path, name);
+
+    /// <summary>
+    /// The folders the file <paramref name="target"/> of a module is looked for in, imported by the file <paramref name="path"/>, from the project's; and whether they are all: the one that holds a module or a package of its first
+    /// name, the first on the path of the process that starts there, takes the name whole; where none does, the name is a namespace of every folder on the path that holds it, and may be of one outside the project too: those of the file's own path that hold the target, and of those every process has the first that does.
+    /// </summary>
+    /// <param name="path">The file's path.</param>
+    /// <param name="target">The module's file, from the folder it stands in: <c>shop/cart.py</c>.</param>
+    public (IReadOnlyList<string> Folders, bool Whole) TakenFromEach(string path, string target) => _layout.FoldersOf(path, target);
 
     /// <summary>
     /// Holds each file of the run at <paramref name="run"/>, once it ended, to what its own path gives: one that reaches, through
@@ -344,8 +357,13 @@ internal sealed class PythonRuns
         /// <summary>The folders that hold a module, a package or a folder of Python files of each name, in ordinal order.</summary>
         private readonly Dictionary<string, SortedSet<string>> _holders = new(StringComparer.Ordinal);
 
-        /// <summary>What <see cref="CommonOf"/> answered of each name.</summary>
-        private readonly Dictionary<string, string?> _commons = new(StringComparer.Ordinal);
+        /// <summary>What <see cref="CommonsOf"/> answered of each name.</summary>
+        private readonly Dictionary<string, IReadOnlyList<string>> _commons = new(StringComparer.Ordinal);
+
+        private readonly Func<string, bool> _isFile;
+
+        /// <summary>Every module a file imports, by its first name.</summary>
+        private readonly ILookup<string, string> _imported;
 
         /// <summary>The folder a process that starts at a file of each folder begins its path with.</summary>
         private readonly Dictionary<string, string> _starts = new(StringComparer.Ordinal);
@@ -353,9 +371,11 @@ internal sealed class PythonRuns
         /// <summary>The nearest folder at or above each that holds a <c>conftest.py</c> and is no package; null where none does.</summary>
         private readonly Dictionary<string, string?> _above = new(StringComparer.Ordinal);
 
-        public Layout(IReadOnlyList<PythonRunFile> files, IReadOnlyList<string> configured)
+        public Layout(IReadOnlyList<PythonRunFile> files, IReadOnlyList<string> configured, Func<string, bool> isFile)
         {
             _configured = configured;
+            _isFile = isFile;
+            _standing = new(() => Standing(files).ToLookup(file => file.Below, file => file.Folder, StringComparer.Ordinal));
             _packages = files.Where(file => NameOf(file.Path) is "__init__.py" or "__init__.pyi").Select(file => FolderOf(file.Path)).ToHashSet(StringComparer.Ordinal);
             _conftests = files.Where(file => NameOf(file.Path) == Conftest).Select(file => FolderOf(file.Path)).ToHashSet(StringComparer.Ordinal);
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -376,6 +396,7 @@ internal sealed class PythonRuns
             }
 
             _begun = [.. _starts.Values];
+            _imported = files.SelectMany(file => Work.Each(file.Imports)).Distinct(StringComparer.Ordinal).ToLookup(FirstOf, StringComparer.Ordinal);
 
             void Holds(string folder, string name) => (_holders.TryGetValue(name, out var folders) ? folders : _holders[name] = new(StringComparer.Ordinal)).Add(folder);
         }
@@ -425,19 +446,107 @@ internal sealed class PythonRuns
         /// configuration names, the project's own, else the one that holds an outermost package of it; null where none does, or
         /// several do. Looked for once a name.
         /// </summary>
-        public string? CommonOf(string name)
+        public string? CommonOf(string name) => CommonsOf(name).FirstOrDefault();
+
+        /// <summary>
+        /// The folders every process takes the module <paramref name="name"/> from: the first on its path - those the configuration names, the project's own - that holds a module or a package of it, else each there that holds a
+        /// folder of it that is no package, as those of one name are one to Python. Where none there holds it, the one that holds an outermost package of it, else each that holds a folder of it with a module a file imports. A step
+        /// a holder of the name and a module imported by it, once a name.
+        /// </summary>
+        public IReadOnlyList<string> CommonsOf(string name)
         {
             if (!_commons.TryGetValue(name, out var common))
             {
                 var holders = _holders.GetValueOrDefault(name) ?? [];
+                var onPath = _configured.Append(Own).Where(holders.Contains).Distinct(StringComparer.Ordinal).ToList();
 
-                _commons[name] = common = _configured.FirstOrDefault(holders.Contains)
-                    ?? (holders.Contains(Own) ? Own
-                        : Work.Each(holders).Where(holder => _packages.Contains($"{holder}/{name}") && !_packages.Contains(holder)).Take(2).ToList() is [var one] ? one
-                        : null);
+                _commons[name] = common = onPath.Find(folder => IsWhole(folder, name)) is { } first ? [first]
+                    : onPath.Count > 0 ? onPath
+                    : Work.Each(holders).Where(holder => _packages.Contains($"{holder}/{name}") && !_packages.Contains(holder)).Take(2).ToList() is { Count: > 0 } packages ? (packages is [var one] ? [one] : [])
+                    : [.. Work.Each(_imported[name]).Where(module => module.Contains('.', StringComparison.Ordinal)).Select(module => module.Replace('.', '/'))
+                        .SelectMany(module => ((string[])[$"{module}.py", $"{module}.pyi", $"{module}/__init__.py", $"{module}/__init__.pyi"]).SelectMany(file => Work.Each(_standing.Value[file])))
+                        .Where(holder => !_packages.Contains(holder)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
             }
 
             return common;
+        }
+
+        /// <summary>As <see cref="PythonRuns.TakenFromEach"/> says. A step a folder the file's own path begins with; and once for a target, one for each folder that holds it.</summary>
+        public (IReadOnlyList<string> Folders, bool Whole) FoldersOf(string path, string target)
+        {
+            var name = target.IndexOf('/', StringComparison.Ordinal) is var at and >= 0 ? target[..at] : target[..target.LastIndexOf('.')];
+
+            if (!_holders.TryGetValue(name, out var holders))
+            {
+                return ([], false);
+            }
+
+            var commons = CommonsOf(name);
+            var folders = LocalsOf(path).Where(holders.Contains).ToList();
+
+            // Of those every process has, one that takes the name whole is the only one.
+            if (folders.Concat(commons.Take(1)).FirstOrDefault(folder => IsWhole(folder, name)) is { } first)
+            {
+                return ([first], true);
+            }
+
+            return ([.. Work.Each(folders).Where(folder => Holds(folder, target)).Union(CommonOf(name, commons, target), StringComparer.Ordinal)], false);
+        }
+
+        /// <summary>
+        /// Of <paramref name="commons"/>, the folders every process has the namespace <paramref name="name"/> from, the one a process takes the file <paramref name="target"/> from: the first that holds it, and the project's own
+        /// where that does too, which pyright looks in before any other. Told once a target.
+        /// </summary>
+        private IReadOnlyList<string> CommonOf(string name, IReadOnlyList<string> commons, string target)
+        {
+            if (!_taken.TryGetValue(target, out var taken))
+            {
+                var order = _order.TryGetValue(name, out var held) ? held : _order[name] = Work.Each(commons).Index().ToDictionary(folder => folder.Item, folder => folder.Index, StringComparer.Ordinal);
+                var holding = Work.Each(_standing.Value[target]).Concat(Work.Each(_standing.Value[$"{target}i"])).Where(order.ContainsKey).ToList();
+                _taken[target] = taken = holding.Count == 0 ? [] : [.. ((string[])[holding.MinBy(folder => order[folder])!, .. holding.Where(folder => folder == Own)]).Distinct(StringComparer.Ordinal)];
+            }
+
+            return taken;
+        }
+
+        private readonly Dictionary<string, IReadOnlyList<string>> _taken = new(StringComparer.Ordinal);
+
+        /// <summary>The place of each folder <see cref="CommonsOf"/> answered of a name, by the name.</summary>
+        private readonly Dictionary<string, Dictionary<string, int>> _order = new(StringComparer.Ordinal);
+
+        private bool Holds(string folder, string target)
+        {
+            var path = folder.Length == 0 ? target : $"{folder}/{target}";
+            return _isFile(path) || _isFile($"{path}i");
+        }
+
+        /// <summary>Whether <paramref name="folder"/> holds a module or a package named <paramref name="name"/>, and no mere folder of it.</summary>
+        private bool IsWhole(string folder, string name)
+        {
+            var path = folder.Length == 0 ? name : $"{folder}/{name}";
+            return _packages.Contains(path) || _isFile($"{path}.py") || _isFile($"{path}.pyi");
+        }
+
+        /// <summary>The folders each file of a name that is a mere folder somewhere stands below, by its path from there: a step a file and a folder above it.</summary>
+        private readonly Lazy<ILookup<string, string>> _standing;
+
+        private IEnumerable<(string Below, string Folder)> Standing(IReadOnlyList<PythonRunFile> files)
+        {
+            foreach (var file in files)
+            {
+                for (var folder = FolderOf(file.Path); folder.Length > 0;)
+                {
+                    Work.Step();
+                    var above = FolderOf(folder);
+
+                    if (!_packages.Contains(folder))
+                    {
+                        yield return (above.Length == 0 ? file.Path : file.Path[(above.Length + 1)..], above);
+                    }
+
+                    folder = above;
+                }
+            }
         }
 
         /// <summary>The folder a process that starts at a file of <paramref name="folder"/> begins its path with: itself where it is no package, else the one its outermost package stands in.</summary>

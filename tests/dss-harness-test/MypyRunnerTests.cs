@@ -73,14 +73,14 @@ public sealed class MypyRunnerTests : IDisposable
         Write("a.py", "b.py", "c.py");
         var moved = new MypyMoved(new HashSet<string>(), [], Packages: false) { Unparsed = new Dictionary<string, string> { ["a.py"] = "line 1: no", ["gone.py"] = "line 1: no" } };
         var known = new Scripted(this, _ => (0, "", ""));
-        var again = await new MypyRunner(known, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py", "b.py", "c.py"]), null, moved, _ => null, TestContext.Current.CancellationToken);
+        var again = await new MypyRunner(known, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py", "b.py", "c.py"]), None, null, moved, _ => null, TestContext.Current.CancellationToken);
 
         Assert.Equal(["mypy"], known.Modules);
         Assert.Equal(["a.py"], Shadowed(Words(known, 0)));
         Assert.Equal(new Dictionary<string, string> { ["a.py"] = "line 1: no" }, again.Unparsed);
 
         var more = new Scripted(this, words => Shadowed(words).Count == 1 ? (2, Error("b.py", 1, "syntax", "nor this"), "") : (0, "", ""));
-        Assert.Equal(["a.py", "b.py"], (await new MypyRunner(more, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py", "b.py", "c.py"]), null, moved, _ => null, TestContext.Current.CancellationToken)).Unparsed.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["a.py", "b.py"], (await new MypyRunner(more, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py", "b.py", "c.py"]), None, null, moved, _ => null, TestContext.Current.CancellationToken)).Unparsed.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(["mypy", "compileall", "mypy"], more.Modules);
     }
 
@@ -158,7 +158,7 @@ public sealed class MypyRunnerTests : IDisposable
             _directory.WriteFile($"made/cache/3.14/{record}", "{}");
         }
 
-        _ = await new MypyRunner(runner, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py", "b/__init__.py", "c.py"]), null, new MypyMoved(new HashSet<string> { "a.py", "b/__init__.py" }, ["far"], false), _ => null, TestContext.Current.CancellationToken);
+        _ = await new MypyRunner(runner, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py", "b/__init__.py", "c.py"]), None, null, new MypyMoved(new HashSet<string> { "a.py", "b/__init__.py" }, ["far"], false), _ => null, TestContext.Current.CancellationToken);
         Assert.Equal([false, false, true, false], new[] { "a.meta.json", "b/__init__.meta.json", "c.meta.json", "far.meta.json" }.Select(record => File.Exists(Kept(record))));
     }
 
@@ -184,7 +184,7 @@ public sealed class MypyRunnerTests : IDisposable
             _directory.WriteFile($"made/cache/3.14/{record}", text);
         }
 
-        var answer = await new MypyRunner(new Scripted(this, _ => (0, "", "")), PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py"]), null, new MypyMoved(new HashSet<string>(), [], true), _ => null, TestContext.Current.CancellationToken);
+        var answer = await new MypyRunner(new Scripted(this, _ => (0, "", "")), PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py"]), None, null, new MypyMoved(new HashSet<string>(), [], true), _ => null, TestContext.Current.CancellationToken);
 
         Assert.Null(answer.Anew);
         Assert.Equal(records.Select(record => (record.Record, record.Stays)), records.Select(record => (record.Record, File.Exists(Path.Combine(Made.Path, "cache", "3.14", record.Record)))));
@@ -210,7 +210,7 @@ public sealed class MypyRunnerTests : IDisposable
         await Assert.ThrowsAsync<MypyAnswerException>(() => RunAsync(kept.GetValueOrDefault, writes: false));
 
         async Task<MypyAnswers> RunAsync(Func<string, MypyCheckedModule?> of, bool writes = true)
-            => (await new MypyRunner(new Scripted(this, _ => (0, "", "")) { Writes = writes }, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py"]), null, new MypyMoved(new HashSet<string>(), [], false), of, TestContext.Current.CancellationToken)).Answers!;
+            => (await new MypyRunner(new Scripted(this, _ => (0, "", "")) { Writes = writes }, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun([], ["a.py"]), None, null, new MypyMoved(new HashSet<string>(), [], false), of, TestContext.Current.CancellationToken)).Answers!;
     }
 
     /// <summary>The real mypy takes a file of the same length written in the same second for the one it read; one said to have moved it reads.</summary>
@@ -226,7 +226,7 @@ public sealed class MypyRunnerTests : IDisposable
         async Task<string> ReachedAsync(string called, string[]? moved)
         {
             File.SetLastWriteTimeUtc(_directory.WriteFile("project/use.py", $"def a(): ...\ndef b(): ...\n{called}()\n"), second);
-            var answer = await runner.AskAsync(Project, null, Place, Made, new PythonRun([], ["use.py"]), null, moved is null ? null : new MypyMoved(moved.ToHashSet(), [], false), _ => null, TestContext.Current.CancellationToken);
+            var answer = await runner.AskAsync(Project, null, Place, Made, new PythonRun([], ["use.py"]), None, null, moved is null ? null : new MypyMoved(moved.ToHashSet(), [], false), _ => null, TestContext.Current.CancellationToken);
             return Assert.Single(answer.Answers!.ReferencesOf("use")!).Name;
         }
     }
@@ -308,7 +308,7 @@ public sealed class MypyRunnerTests : IDisposable
         string[] files = ["src/shop/__init__.py", "src/shop/cart.py", "alike.py", "broken.py", "a/conftest.py", "b/conftest.py", "tests/test_x.py"];
 
         var runner = new MypyRunner(PythonTools.Runner, PythonTools.Files, new MypyTool(python, ["-m", "mypy"], python, null, "key"));
-        var answer = await runner.AskAsync(Project, null, Place, Made, new PythonRun(["a", "b", "src"], files), null, null, _ => null, TestContext.Current.CancellationToken);
+        var answer = await runner.AskAsync(Project, null, Place, Made, new PythonRun(["a", "b", "src"], files), None, null, null, _ => null, TestContext.Current.CancellationToken);
 
         Assert.Null(answer.Failed);
         Assert.Equal(["broken.py"], answer.Unparsed.Keys);
@@ -336,8 +336,10 @@ public sealed class MypyRunnerTests : IDisposable
         }
     }
 
+    private static readonly Dictionary<string, string> None = [];
+
     private Task<MypyRunAnswer> AskAsync(IProcessRunner runner, string[] folders, params string[] files)
-        => new MypyRunner(runner, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun(folders, files), null, new MypyMoved(new HashSet<string>(), [], false), _ => null, TestContext.Current.CancellationToken);
+        => new MypyRunner(runner, PythonTools.Files, Tool).AskAsync(Project, null, Place, Made, new PythonRun(folders, files), None, null, new MypyMoved(new HashSet<string>(), [], false), _ => null, TestContext.Current.CancellationToken);
 
     private static MypyTool Tool { get; } = new("python", ["-m", "mypy"], "python", null, "key");
 

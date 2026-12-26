@@ -38,7 +38,7 @@ public sealed class CSharpCompilersTests
     [Fact]
     public async Task EachTree_IsBoundByTheCompilerOfTheSdkItsBuildRuns_LoadedOnceARun_AndItsIndexNamesThem()
     {
-        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
         using var first = new TempDirectory();
@@ -899,7 +899,7 @@ public sealed class CSharpCompilersTests
     [Fact]
     public async Task TheCompilerOfEachSdkOfThisMachine_LoadsHere_AndBinds_OrIsSaidToLackWhatTheBindingCalls()
     {
-        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
         var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"] }, TestContext.Current.CancellationToken);
@@ -927,7 +927,7 @@ public sealed class CSharpCompilersTests
     [Fact]
     public async Task ATuplesElementReadByItsName_IsTheTuplesOwnField_ByEveryCompiler()
     {
-        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
         var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"] }, TestContext.Current.CancellationToken);
@@ -2075,6 +2075,8 @@ public sealed class CSharpCompilersTests
     /// <summary>The compilers <paramref name="inner"/> loads, each said to be of version <paramref name="compiler"/>.</summary>
     private sealed class SaidCompilers(ICompilerLoader inner, string compiler) : ICompilerLoader
     {
+        public Task<string?> SdkFolderAsync(string folder, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+
         /// <inheritdoc/>
         public CompilerPart At(string folder) => inner.At(folder) is { Sdk: { } sdk, Unread: { } unread, Open: { } open } ? CompilerPart.Fit(sdk, compiler, unread, open) : inner.At(folder);
     }
@@ -2082,6 +2084,8 @@ public sealed class CSharpCompilersTests
     /// <summary>The compiler at any folder one that says by <paramref name="unread"/>, given its folder, why it does not read a command line, and compiles in no bind.</summary>
     private sealed class ReadingCompilers(Func<string, IReadOnlyList<string>, string, string?> unread) : ICompilerLoader
     {
+        public Task<string?> SdkFolderAsync(string folder, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+
         /// <inheritdoc/>
         public CompilerPart At(string folder)
             => CompilerPart.Fit("8.8.8", "8.8.8-compiler", (arguments, directory) => unread(folder, arguments, directory), (_, _, _) => throw new InvalidOperationException("no share of it is opened"));

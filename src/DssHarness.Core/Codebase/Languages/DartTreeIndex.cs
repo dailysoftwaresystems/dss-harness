@@ -17,7 +17,7 @@ internal sealed record DartTreeIndex(int Schema, IReadOnlyDictionary<string, Dar
     internal const string What = "the Dart resolver's record of a tree's files";
 
     /// <summary>The schema this build writes, and alone reads.</summary>
-    internal const int CurrentSchema = 2;
+    internal const int CurrentSchema = 3;
 
     /// <summary>An index of nothing.</summary>
     internal static DartTreeIndex None { get; } = new(CurrentSchema, new Dictionary<string, DartFileFacts>(StringComparer.Ordinal), new Dictionary<string, DartUnlistedFile>(StringComparer.Ordinal));
@@ -25,7 +25,7 @@ internal sealed record DartTreeIndex(int Schema, IReadOnlyDictionary<string, Dar
     /// <inheritdoc/>
     public string? Problem()
         => new SchemaAlone(Schema).Problem(CurrentSchema)
-            ?? (Files is null || Unlisted is null || Unlisted.Values.Any(file => file is null) || Files.Values.Any(file => file is null || string.IsNullOrEmpty(file.Blob) || file.Shows is null || file.Imports is null || file.Types is null) ? "it holds a file of no blob, or one it keeps nothing of"
+            ?? (Files is null || Unlisted is null || Unlisted.Values.Any(file => file is null) || Files.Values.Any(file => file is null || string.IsNullOrEmpty(file.Blob) || file.Shows is null || file.Imports is null || file.Exports is null || file.Types is null) ? "it holds a file of no blob, or one it keeps nothing of"
             : null);
 }
 
@@ -38,9 +38,13 @@ internal sealed record DartUnlistedFile(FileStanding? Standing, DartFileFacts? F
 /// <param name="Blob">The content it is true of.</param>
 /// <param name="Shows">The digest of what it shows the files that import it.</param>
 /// <param name="Imports">Each address it imports, exports or takes as a part, or is a part of, as it is written.</param>
+/// <param name="Exports">Those of <paramref name="Imports"/> it exports.</param>
+/// <param name="Part">Whether it is a part of another's library.</param>
+/// <param name="Chooses">Whether a condition chooses the file one of its imports or exports names.</param>
+/// <param name="Infers">Whether it declares what has no type written, which another file may then see changed where a name of this one is bound otherwise.</param>
 /// <param name="Types">Each type it declares, with what it is built on where the file is bound.</param>
 /// <param name="Tag">The tag its binding was of when <paramref name="Types"/> was read of it; null where it is not bound.</param>
-internal sealed record DartFileFacts(string Blob, string Shows, IReadOnlyList<string> Imports, IReadOnlyList<DartTypeFacts> Types, string? Tag);
+internal sealed record DartFileFacts(string Blob, string Shows, IReadOnlyList<string> Imports, IReadOnlyList<string> Exports, bool Part, bool Chooses, bool Infers, IReadOnlyList<DartTypeFacts> Types, string? Tag);
 
 /// <summary>A type, as a member of another's is answered through it.</summary>
 /// <param name="Id">Its node's id.</param>

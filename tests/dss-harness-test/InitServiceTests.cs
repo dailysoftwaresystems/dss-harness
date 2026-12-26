@@ -695,6 +695,50 @@ public sealed class InitServiceTests
             outcome.Details!.Where(line => line.Contains("is bound to nothing here", StringComparison.Ordinal)));
     }
 
+    /// <summary>Looking whether a language is bound here may load a library that does not answer: init waits to its end, and says every five minutes what it waits for.</summary>
+    [Fact]
+    public async Task InitializeAsync_SaysWhatItWaitsFor_WhileALanguagesToolIsLookedAt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        var ends = new TaskCompletionSource<IReadOnlyList<ExtractLack>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var toy = Substitute.For<ICodeGraphResolver>();
+        toy.Language.Returns("toy");
+        toy.Languages.Returns(["toy"]);
+        toy.LackingAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(ends.Task);
+        var clock = new TimerClock();
+        var init = new InitService(
+            harness.FileSystem,
+            harness.RepositoryLocator,
+            harness.ConfigStore,
+            harness.GitIgnoreManager,
+            harness.ProjectDetector,
+            harness.VerifyGitService,
+            harness.AnchorRegistryLocator,
+            harness.ToolProvisionService,
+            harness.GitClient,
+            new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
+            harness.Platform,
+            harness.PathBudget,
+            harness.ShippedCopiesUpdate,
+            new([toy], harness.ProcessRunner),
+            harness.Output,
+            clock);
+
+        var going = init.InitializeAsync(temp.Path, token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, token);
+        clock.Advance(DssHarness.Core.Waiting.Waits.SaidEvery);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, token);
+
+        Assert.False(going.IsCompleted);
+        Assert.Contains("has waited 5m00s for what binds toy on this machine to be looked at", $"{harness.StandardOutput}{harness.StandardError}", StringComparison.Ordinal);
+
+        ends.SetResult([]);
+        Assert.True((await going.WaitAsync(ClockDrive.Within, token)).Succeeded);
+    }
+
     /// <summary>
     /// A file of the implementation workflow the disk will not write ends init in the code of a file failure the harness met
     /// (16), never a refusal of what was asked (13) nor the tool's own failure (70): the end names the file and those written

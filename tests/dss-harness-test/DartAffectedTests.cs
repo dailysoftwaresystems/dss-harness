@@ -796,22 +796,23 @@ public sealed class DartAffectedTests
     {
         var help = new DartExtractor().Help;
 
-        Assert.Equal(8, new DartExtractor().Version);
+        Assert.Equal(9, new DartExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(
             [
                 "unbound-packages", "compile-errors", "unplaced-declarations", "dynamic-values", "function-values", "reflection", "configurable-imports", "part-of-name", "local-functions",
-                "computed-paths", "other-patterns", "package-files", "test-names", "test-helpers", "framework-calls", "builder-code", "passed-over", "unclosed",
+                "computed-paths", "other-patterns", "package-files", "test-names", "test-helpers", "framework-calls", "generated-files", "builder-code", "passed-over", "unclosed",
             ],
             help.DoesNotSee.Select(limit => limit.Name));
         Assert.Equal(
             [
                 (CodeGraphResolverMarks.Unbound, "unbound-packages"), (CodeGraphResolverMarks.InError, "compile-errors"), (CodeGraphResolverMarks.Unplaced, "unplaced-declarations"),
                 (DartReading.DynamicValue, "dynamic-values"), (DartReading.FunctionValue, "function-values"), (DartReading.Reflection, "reflection"),
+                (CodeGraphResolverMarks.PartlyBound, "generated-files"),
                 (DartReading.PassedOver, "passed-over"), (DartReading.Unclosed, "unclosed"),
             ],
-            ((string[])[CodeGraphResolverMarks.Unbound, CodeGraphResolverMarks.InError, CodeGraphResolverMarks.Unplaced, DartReading.DynamicValue, DartReading.FunctionValue, DartReading.Reflection, DartReading.PassedOver, DartReading.Unclosed])
+            ((string[])[CodeGraphResolverMarks.Unbound, CodeGraphResolverMarks.InError, CodeGraphResolverMarks.Unplaced, DartReading.DynamicValue, DartReading.FunctionValue, DartReading.Reflection, CodeGraphResolverMarks.PartlyBound, DartReading.PassedOver, DartReading.Unclosed])
                 .Select(sign => (sign, Assert.Single(help.DoesNotSee, limit => limit.Signs.Contains(sign)).Name)));
     }
 

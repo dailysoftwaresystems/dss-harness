@@ -281,7 +281,8 @@ Both pipelines verify a package through one composite action,
 `.github/actions/verify-tool-package`, so a pull request and a release check a package
 in exactly the same way: installed from that package alone, the tool must report the version it was
 packed as, list the exit codes (`help exit-codes`) and list the C# language (`help graph-languages`),
-whose assembly (`DssHarness.CSharp`) sits beside the core's. Packages are written to `build/package`, inside the `build/`
+whose assembly (`DssHarness.CSharp`) sits beside the core's, and the program MSBuild is asked C#'s projects
+through (`DssHarness.BuildTool`), beside it too, must start. Packages are written to `build/package`, inside the `build/`
 directory every build writes to and git ignores.
 
 ### How the suite is built

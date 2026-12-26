@@ -30,25 +30,59 @@ internal sealed record DartOverride(int At, DartTarget? Super, IReadOnlyList<Dar
 /// <param name="Overrides">Each member of it that overrides or answers another's.</param>
 /// <param name="Faults">Its errors.</param>
 /// <param name="Refused">Why the analyzer did not tell its links, where it failed on this file alone; null where it did.</param>
-internal sealed record DartAnswer(IReadOnlyDictionary<int, IReadOnlyList<DartTarget>> Links, IReadOnlyList<DartOverride> Overrides, IReadOnlyList<DartFault> Faults, string? Refused);
+internal sealed record DartAnswer(IReadOnlyDictionary<int, IReadOnlyList<DartTarget>> Links, IReadOnlyList<DartOverride> Overrides, IReadOnlyList<DartFault> Faults, string? Refused)
+{
+    /// <summary>
+    /// This with what <paramref name="other"/> says of the same file where a condition of an import chooses otherwise: each place bound to what either
+    /// binds it to. Its errors are this one's alone: one of the two that lacks a name the other has is no error of the code as it is analysed.
+    /// </summary>
+    /// <param name="other">What the analyzer says of it then.</param>
+    public DartAnswer With(DartAnswer other)
+    {
+        var links = new Dictionary<int, IReadOnlyList<DartTarget>>(Links);
+
+        foreach (var (at, targets) in other.Links)
+        {
+            Work.Step();
+            links[at] = links.TryGetValue(at, out var held) ? [.. held.Union(targets)] : targets;
+        }
+
+        var own = Overrides.ToLookup(each => each.At);
+        var more = other.Overrides
+            .Select(each => each with
+            {
+                Super = own[each.At].Any(held => held.Super == each.Super) ? null : each.Super,
+                Interfaces = [.. each.Interfaces.Except(own[each.At].SelectMany(held => held.Interfaces))],
+            })
+            .Where(each => each.Super is not null || each.Interfaces.Count > 0);
+
+        return this with { Links = links, Overrides = [.. Overrides, .. more], Refused = Refused ?? other.Refused };
+    }
+}
 
 /// <summary>
 /// The analysis server of a Dart SDK, asked by its own protocol (<c>dart language-server --protocol=analyzer</c>), which gives every
 /// link of a file in one answer - the language server protocol has one question a name, about a thousand times the work for a
 /// framework of 1,700 files. Its files are asked a few at a time as those an editor shows, so what it resolves of each is kept for
-/// everything asked of it: its links, its overrides, its errors and the type of a place. It is told nothing to do with telemetry,
-/// keeps what it caches in the tree's own place, and is given each package's configuration without what would start a plugin.
+/// everything asked of it: its links, its overrides, its errors and the type of a place. Its telemetry is off and it is shown no
+/// <c>pubspec.yaml</c>, of which alone it asks pub's site; it keeps what it caches in the tree's own place, and is given each package's configuration without what would start a plugin.
 /// </summary>
 internal sealed class DartAnalyzer : IAsyncDisposable
 {
     /// <summary>How many files are asked together: each kept resolved while it is asked of.</summary>
     internal const int Together = 32;
 
+    /// <summary>What begins its words of a file that is not there and is named as one a generator writes.</summary>
+    internal const string NotGenerated = "uri_has_not_been_generated:";
+
     /// <summary>The folder of its place it keeps its cache in.</summary>
     internal const string CacheFolder = "cache";
 
     /// <summary>The folder of its place it is given as the user's home, where it puts its settings.</summary>
     internal const string HomeFolder = "home";
+
+    /// <summary>Each variable a Dart tool finds the folder of its settings, its records or its cache by.</summary>
+    internal static readonly IReadOnlyList<string> Homes = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "DART_DATA_HOME"];
 
     private readonly ToolServer _server;
     private readonly ConcurrentDictionary<string, JsonPart> _overrides = new(StringComparer.Ordinal);
@@ -61,9 +95,11 @@ internal sealed class DartAnalyzer : IAsyncDisposable
 
     private DartAnalyzer(IProcessRunner runner, string program, string place, CancellationToken cancellationToken)
     {
-        // Its settings and its records go where the tree's own do, never into the user's home.
+        // Its settings and its records go where the tree's own do, never into the user's home, by whichever variable a system names that.
+        // It asks pub's site only of a pubspec.yaml an editor shows, which it is never given as one; the pub command it would run then is off by its own setting too.
         var home = Path.Combine(place, HomeFolder);
-        var settings = new Dictionary<string, string>(StringComparer.Ordinal) { ["HOME"] = home, ["USERPROFILE"] = home, ["APPDATA"] = home, ["LOCALAPPDATA"] = home };
+        var settings = Homes.ToDictionary(name => name, _ => home, StringComparer.Ordinal);
+        settings["DART_SERVER_DISABLE_PUB_COMMAND"] = "1";
 
         _server = ToolServer.Start(
             runner,
@@ -92,15 +128,8 @@ internal sealed class DartAnalyzer : IAsyncDisposable
 
         try
         {
-            var given = new JsonObject();
-
-            foreach (var (path, text) in texts)
-            {
-                given[path] = new JsonObject { ["type"] = "add", ["content"] = text };
-            }
-
             await analyzer._server.AskAsync("server.setSubscriptions", new JsonObject { ["subscriptions"] = new JsonArray("STATUS") }, cancellationToken).ConfigureAwait(false);
-            await analyzer._server.AskAsync("analysis.updateContent", new JsonObject { ["files"] = given }, cancellationToken).ConfigureAwait(false);
+            await analyzer._server.AskAsync("analysis.updateContent", new JsonObject { ["files"] = Given(texts) }, cancellationToken).ConfigureAwait(false);
             await analyzer._server.AskAsync("analysis.setAnalysisRoots", new JsonObject { ["included"] = Listed(files), ["excluded"] = new JsonArray() }, cancellationToken).ConfigureAwait(false);
             return analyzer;
         }
@@ -110,6 +139,19 @@ internal sealed class DartAnalyzer : IAsyncDisposable
             throw;
         }
     }
+
+    /// <summary>Gives it <paramref name="texts"/> to read in place of what each file was read as until now, one at least another text than that.</summary>
+    /// <param name="texts">The text of each file, by its absolute path.</param>
+    /// <param name="cancellationToken">Stops the wait.</param>
+    public async Task GiveAsync(IReadOnlyDictionary<string, string> texts, CancellationToken cancellationToken)
+    {
+        // It has what a changed file moves to read again, and says so once it has: until then it is not done, whatever it said before.
+        _idle = false;
+        await _server.AskAsync("analysis.updateContent", new JsonObject { ["files"] = Given(texts) }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static JsonObject Given(IReadOnlyDictionary<string, string> texts)
+        => new(texts.Select(text => KeyValuePair.Create(text.Key, (JsonNode?)new JsonObject { ["type"] = "add", ["content"] = text.Value })));
 
     /// <summary>All it says of each of <paramref name="files"/>, which it holds resolved until it is asked of others.</summary>
     /// <param name="files">Each file, absolute, with how much of its text is asked of: never past its end, of which the analyzer says nothing at all.</param>

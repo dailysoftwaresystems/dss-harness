@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
@@ -5025,7 +5026,7 @@ public sealed class FlowPreExistingTests
                 onFailure: continue
             """);
         var cancel = TestContext.Current.CancellationToken;
-        var found = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        var found = new ConcurrentDictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         var runner = new FakeRunner();
         var looked = new StepStarts.Gate(runner.Starts);
         var watched = new Watched(runner.Starts, null, snapshot => snapshot.Steps.Any(step => step.Instance == "triage+2" && step.State == FlowInstanceState.Done));

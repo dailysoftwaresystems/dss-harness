@@ -4477,6 +4477,27 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>
+    /// Whether the extract kept at <paramref name="path"/> is what <paramref name="extract"/> would be written as (<see cref="WriteGraphExtract"/>), told by its text alone (<see cref="JsonStateFile.HoldsDeflated"/>):
+    /// what is made again of a file is what it was, whichever object holds it. False where none is there or it cannot be read: what reads it says why.
+    /// </summary>
+    /// <param name="path">The extract's file (<see cref="OrchestratorLayout.GraphExtractFile"/>).</param>
+    /// <param name="extract">The extract.</param>
+    public bool HoldsGraphExtract(string path, Codebase.CodeGraphStoredExtract extract)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(extract);
+
+        try
+        {
+            return _fileSystem.IsFileOrUnlooked(path) && JsonStateFile.HoldsDeflated(_fileSystem, path, extract, JsonStateFile.LineOptions);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// A resolver's record of the run's codebase graph, kept at <paramref name="path"/>, or null where none is there - or one
     /// there does not read as one, told so (<see cref="MadeAgain"/>): the resolver asks it again. The resolver's own type, which
     /// says what is wrong with it, and what it is called where it does not read - the store names no language.

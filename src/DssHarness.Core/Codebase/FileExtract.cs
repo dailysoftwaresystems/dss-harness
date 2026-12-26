@@ -3144,7 +3144,7 @@ public sealed record ExtractEdge(string From, string To, string Kind, int Line)
 
     /// <summary>
     /// Whether it only says that making a value of a type - by its head, a constructor or its initialization as a whole - runs the
-    /// initializer of the member it runs to, which no code writes: never a reference to that member, as a constructor's call
+    /// initializer of the member it runs to, or the constructor of a type above one that writes none, which no code writes: never a reference to that member, as a constructor's call
     /// of the delegate it holds is. What makes the type meets a change of the initializer; what else changed of the member, none
     /// but what names it (<see cref="CodebaseAffectedIndex.OnlyInitializes"/>).
     /// </summary>
@@ -4058,10 +4058,10 @@ public static class CodeTestFrameworks
     ];
 
     /// <summary>The frameworks a test written in <paramref name="language"/> may be of, whatever its code names; none where that is not said here, so it may be of any.</summary>
-    /// <param name="language">A language, by its implementation's name (<see cref="ICodeGraphExtractor.Language"/>).</param>
+    /// <param name="language">A language, by its implementation's name (<see cref="ICodeGraphExtractor.Language"/>), or one no implementation reads, as its project file's says it (<see cref="ICodeGraphExtractor.UnreadLanguageOf"/>).</param>
     public static IReadOnlyList<string> Of(string language) => language switch
     {
-        "csharp" or "razor" => [XUnit, NUnit, MSTest],
+        "csharp" or "razor" or "F#" or "Visual Basic" => [XUnit, NUnit, MSTest],
         "c" or "cpp" => [GoogleTest, Catch2, Doctest, Boost],
         "javascript" or "typescript" or "vue" => [Jest, Vitest, Playwright, Mocha, Jasmine, Node, Cypress],
         "dart" => [Dart],

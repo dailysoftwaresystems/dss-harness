@@ -47,7 +47,21 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
     {
         _components[path] = made;
         _read[path] = _read[path]!.As(made.Made);
+
+        if (made.Made.Types is { } types)
+        {
+            _types.TryAdd(types.Path, types.Text);
+        }
     }
+
+    /// <summary>Each file of types Vue's tools declare to every file that they wrote into what they made (<see cref="VueMade.Types"/>), by its path from the root, where none stands.</summary>
+    public IReadOnlyDictionary<string, string> ToolsTypes => _types;
+
+    private readonly SortedDictionary<string, string> _types = new(StringComparer.Ordinal);
+
+    /// <summary>Whether <paramref name="file"/>, as the compiler writes it, is one of those: what it declares is no one's of the project.</summary>
+    /// <param name="file">A file it names.</param>
+    public bool IsToolsOwn(string file) => _types.Count > 0 && PathOf(file) is { } path && _types.ContainsKey(path);
 
     /// <summary>Each component made, by its path from the root, in ordinal order.</summary>
     public IEnumerable<string> Components => _components.Keys.Order(StringComparer.Ordinal);
@@ -218,6 +232,15 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
 
     private readonly Dictionary<string, bool> _stands = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The full path of the file at <paramref name="path"/> for a program that runs held (<see cref="GraphToolchain.Held"/>): where the tree itself stands, for a link to it, which the tree may be
+    /// given by, is nothing such a program is shown.
+    /// </summary>
+    /// <param name="path">The file's path from the root; empty for the root.</param>
+    public string StandingOf(string path) => Path.GetFullPath(Path.Combine(_standing ??= fileSystem.ResolveLinks(tree.Root), path.Replace('/', Path.DirectorySeparatorChar)));
+
+    private string? _standing;
+
     /// <summary>The full path of the file at <paramref name="path"/>.</summary>
     /// <param name="path">The file's path from the root.</param>
     public string FullOf(string path) => Path.GetFullPath(Path.Combine(tree.Root, path.Replace('/', Path.DirectorySeparatorChar)));
@@ -347,6 +370,9 @@ internal sealed class TypeScriptFile
     public long? At(int line, int character)
         => Made is not null ? (line >= 0 && line < Made.Lines.Count && character >= 0 && Made.Lines.StartOf(line + 1) + character is var made && made <= Made.Text.Length ? (long?)Made.WrittenOf((int)made) ?? (Asked.Shapes.Model is { } model && Made.Text.AsSpan((int)made).StartsWith("modelValue", StringComparison.Ordinal) ? model : (long?)null) : null)
             : line >= 0 && line < Text.LineIndex.Count && character >= 0 && Text.LineIndex.StartOf(line + 1) + character is var at && at <= Text.Length ? at : null;
+
+    /// <summary>The line and the character, each from 0, of the name that says what the component is (<see cref="VueMade.GivesOn"/>); null of one whose own script says it, and of any other file.</summary>
+    public (int Line, int Character)? GivesOn => Made?.GivesOn is { } at ? LineOf(Made.Lines, at) : null;
 
     /// <summary>The line and the character of what the compiler is shown where the name stands that the member there is the value of (<see cref="VueMade.ValueOf"/>); null of any other place.</summary>
     public (int Line, int Character)? ValueAt(int line, int character)

@@ -28,22 +28,33 @@ internal sealed class PyrightServer : IAsyncDisposable
     /// <param name="runner">Starts it.</param>
     /// <param name="tool">The project's pyright.</param>
     /// <param name="folder">The project's folder, full.</param>
+    /// <param name="paths">The folders a module is looked for in before the packages of its environment, full, where the project's configuration names none.</param>
+    /// <param name="temporary">The folder it writes what is of its run alone in, full, which whoever started it takes out: one ended leaves the folder it made.</param>
     /// <param name="cancellationToken">Ends it.</param>
     /// <exception cref="ToolServerException">It could not be started, or answers nothing.</exception>
-    public static async Task<PyrightServer> StartAsync(IProcessRunner runner, PyrightTool tool, string folder, CancellationToken cancellationToken)
+    public static async Task<PyrightServer> StartAsync(IProcessRunner runner, PyrightTool tool, string folder, IReadOnlyList<string> paths, string temporary, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tool);
+        ArgumentNullException.ThrowIfNull(paths);
         ArgumentException.ThrowIfNullOrEmpty(folder);
+        ArgumentException.ThrowIfNullOrEmpty(temporary);
+        var environment = ResolverChildren.NodeEnvironment(null, PythonChildren.Settings);
+
+        // Its own name for it, and the ones a system has, which a version without that goes by.
+        foreach (var name in (string[])["PYRIGHT_TMPDIR", "TMPDIR", "TEMP", "TMP"])
+        {
+            environment[name] = temporary;
+        }
 
         var root = new Uri(folder.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar).AbsoluteUri.TrimEnd('/');
         var server = ToolServer.Start(
             runner,
-            new ProcessRequest { FileName = tool.Node, Arguments = [tool.Server, "--stdio"], WorkingDirectory = folder, Environment = ResolverChildren.NodeEnvironment(null, PythonChildren.Settings) },
+            new ProcessRequest { FileName = tool.Node, Arguments = [tool.Server, "--stdio"], WorkingDirectory = folder, Environment = environment },
             new LanguageServerProtocol(),
             asked: (method, parameters) => method switch
             {
-                // What an editor's settings say: the interpreter alone, so every other is the project's own configuration's.
-                "workspace/configuration" => ToolReply.Of(new JsonArray([.. Items(parameters).Select(item => Setting(item, tool))])),
+                // What an editor's settings say: the interpreter and where the project's own modules stand, so every other is the project's own configuration's.
+                "workspace/configuration" => ToolReply.Of(new JsonArray([.. Items(parameters).Select(item => Setting(item, tool, paths))])),
                 "client/registerCapability" or "client/unregisterCapability" or "window/workDoneProgress/create" => ToolReply.Of(null),
                 _ => null,
             },
@@ -135,5 +146,21 @@ internal sealed class PyrightServer : IAsyncDisposable
             ? items.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.Object && item.TryGetProperty("section", out var section) && section.ValueKind == JsonValueKind.String ? section.GetString() : null)
             : [];
 
-    private static JsonNode? Setting(string? section, PyrightTool tool) => section == "python" && tool.Reads is { } python ? new JsonObject { ["pythonPath"] = python } : new JsonObject();
+    /// <summary>What it is told where it asks for its settings: all it reads of them stand in one, of the language's name.</summary>
+    private static JsonNode? Setting(string? section, PyrightTool tool, IReadOnlyList<string> paths)
+    {
+        var settings = new JsonObject();
+
+        if (section == "python" && tool.Reads is { } python)
+        {
+            settings["pythonPath"] = python;
+        }
+
+        if (section == "python" && paths.Count > 0)
+        {
+            settings["analysis"] = new JsonObject { ["extraPaths"] = new JsonArray([.. paths.Select(path => (JsonNode)path)]) };
+        }
+
+        return settings;
+    }
 }

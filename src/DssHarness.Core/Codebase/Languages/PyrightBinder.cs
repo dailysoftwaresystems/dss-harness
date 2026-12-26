@@ -15,6 +15,8 @@ internal sealed class PyrightBinder(CodeGraphTreeRoot root, IReadOnlySet<string>
 {
     private readonly CodeGraphPlaces _places = new(root, linked, extractOf);
 
+    private readonly Dictionary<string, ILookup<QualifiedName, ExtractNode>> _named = new(StringComparer.Ordinal);
+
     /// <summary>The places of <paramref name="extract"/> pyright is asked of, each once: every reference's that says where its name begins.</summary>
     public static IReadOnlyList<int> Asked(FileExtract extract)
     {
@@ -67,7 +69,7 @@ internal sealed class PyrightBinder(CodeGraphTreeRoot root, IReadOnlySet<string>
                 continue;
             }
 
-            var reached = _places.Bound(plain, places, place => OutsideOf(place.File, plain.Name)).Reference;
+            var reached = Each(_places.Bound(plain, places, place => OutsideOf(place.File, plain.Name)).Reference, places);
 
             // What is called says whether that makes a value, and no letter its name begins with.
             bound.Add(reached.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Instantiates && reached.Targets is { Count: > 0 }
@@ -83,6 +85,20 @@ internal sealed class PyrightBinder(CodeGraphTreeRoot root, IReadOnlySet<string>
             Dynamic = [.. extract.Dynamic.Where(mark => mark.Kind is not (MypyBinder.Untyped or PythonFixtures.Unbound) && !CodeGraphResolverMarks.IsOne(mark.Kind)), .. marks.Values],
         };
     }
+
+    /// <summary>
+    /// <paramref name="reference"/>, bound to what stands at <paramref name="places"/>, with every other declaration of the same whole name in the same file: of a name declared more than once - a function of each branch of
+    /// a condition, overloads and the function they are of, a property and what sets it - pyright gives the last alone, and which one is there is known as the code runs.
+    /// </summary>
+    private ExtractReference Each(ExtractReference reference, IReadOnlyList<CodePlace> places)
+    {
+        var alike = places.SelectMany(place => _places.NodesAt(place).SelectMany(node => NamedIn(_places.PathOf(place.File)!)[node.Qualified])).Select(node => node.Id.Whole()).ToHashSet(StringComparer.Ordinal);
+        return reference.Targets is { } targets && !alike.IsSubsetOf(targets) ? reference with { Targets = [.. targets.Union(alike, StringComparer.Ordinal).Order(StringComparer.Ordinal)] } : reference;
+    }
+
+    /// <summary>The nodes of the file at <paramref name="path"/> by their whole names, put so once.</summary>
+    private ILookup<QualifiedName, ExtractNode> NamedIn(string path)
+        => _named.TryGetValue(path, out var named) ? named : _named[path] = Work.Each(extractOf(path)?.Nodes ?? []).ToLookup(node => node.Qualified);
 
     /// <summary>Each member the binding of <paramref name="extract"/>, bound, is told of by its classes' orders (<see cref="Ordered"/>), to be found together (<see cref="PythonOrders.Tell"/>).</summary>
     public static IEnumerable<(string Type, string Name, bool Past)> Members(FileExtract extract)

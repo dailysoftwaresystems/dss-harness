@@ -37,33 +37,61 @@ public sealed class ClangReadersTests
 
     internal static async Task<ClangInstall> ClangAsync()
     {
-        var found = await FoundAsync();
-        Assert.SkipWhen(found is null, Missing);
+        var (found, why) = await FoundAsync();
+        Assert.SkipWhen(found is null, why ?? string.Empty);
         return found!;
     }
 
-    /// <summary>What a row says that is skipped for want of a libclang.</summary>
-    internal static string Missing => $"{Variable} names no libclang, and {ClangInstalls.Missing(new HostPlatform().Current)}.";
-
-    /// <summary>The libclang the rows read with; null where there is none.</summary>
-    internal static async Task<ClangInstall?> FoundAsync()
+    /// <summary>The libclang the rows read with - the one the variable names, whatever it is -, or why there is none.</summary>
+    internal static async Task<(ClangInstall? Clang, string? Why)> FoundAsync()
     {
         if (Environment.GetEnvironmentVariable(Variable) is not { Length: > 0 } library)
         {
-            return await InstalledAsync();
+            var (clang, why) = await InstalledAsync();
+            return (clang, why is null ? null : $"{Variable} names no libclang, and {why}");
         }
 
         // lib/clang/<version> beside bin on Windows and beside the library elsewhere.
         var above = Path.GetDirectoryName(Path.GetDirectoryName(library))!;
-        return new(library, Assert.Single(Directory.GetDirectories(Path.Combine(above, "lib", "clang"))));
+        return (new(library, Assert.Single(Directory.GetDirectories(Path.Combine(above, "lib", "clang")))), null);
     }
 
-    /// <summary>The clang this machine has installed, which is the one a command finds, whatever the rows are given; null where it has none.</summary>
-    internal static async Task<ClangInstall?> InstalledAsync()
+    /// <summary>The clang this machine has installed, which is the one a command finds, whatever the rows are given; or, where it has none or one too old, what a command says of that.</summary>
+    internal static async Task<(ClangInstall? Clang, string? Why)> InstalledAsync()
     {
         var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
         var platform = new HostPlatform();
-        return await new ClangInstalls(platform, files, new DeveloperEnvironmentProbe(platform, Runner, files)).FindAsync(TestContext.Current.CancellationToken);
+
+        if (await new ClangInstalls(platform, files, new DeveloperEnvironmentProbe(platform, Runner, files)).FindAsync(TestContext.Current.CancellationToken) is not { } clang)
+        {
+            return (null, ClangInstalls.Missing(platform.Current));
+        }
+
+        return await Refused.GetOrAdd(clang.Library, _ => RefusalAsync(clang)) is { } why ? (null, why) : (clang, null);
+    }
+
+    /// <summary>Why each clang asked is not read with; null of one that is.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<string?>> Refused = new(StringComparer.Ordinal);
+
+    /// <summary>What a child says that does not load the library of <paramref name="clang"/>; null where it does.</summary>
+    private static async Task<string?> RefusalAsync(ClangInstall clang)
+    {
+        using var tree = new TempDirectory();
+        return await Readers().RefusalAsync(clang, tree.Path, TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Skips a row that asks as Visual Studio's compiler is asked (<paramref name="cl"/>) where <paramref name="clang"/> reads no command line of that form, not even a file's alone, as Apple's does not.</summary>
+    private static async Task SkipWhereNoneOfClAsync(ClangInstall clang, bool cl)
+    {
+        if (!cl)
+        {
+            return;
+        }
+
+        using var tree = new TempDirectory();
+        tree.WriteFile("a.cpp", "int a;\n");
+        var problem = Assert.Single((await ReadAsync(clang, tree, 1, new ClangQuestion(tree.Combine("a.cpp"), tree.Path, true, []))).Answers).Problem;
+        Assert.SkipWhen(problem is not null, $"this clang reads no command line as Visual Studio's compiler takes one: {problem}.");
     }
 
     internal static ClangReaders Readers(IProcessRunner? runner = null) => new(runner ?? Runner, (TestHost.DotnetExecutable, ["exec", CliRunner.CliAssemblyPath]));
@@ -140,7 +168,9 @@ public sealed class ClangReadersTests
         tree.WriteFile("shape.h", Header);
         tree.WriteFile("main.cpp", "#include \"shape.h\"\n");
 
-        var answer = Assert.Single((await ReadAsync(await ClangAsync(), tree, 1, new ClangQuestion(tree.Combine("main.cpp"), tree.Path, cl, options))).Answers);
+        var clang = await ClangAsync();
+        await SkipWhereNoneOfClAsync(clang, cl);
+        var answer = Assert.Single((await ReadAsync(clang, tree, 1, new ClangQuestion(tree.Combine("main.cpp"), tree.Path, cl, options))).Answers);
         Assert.Null(answer.Problem);
         var unit = answer.Unit!;
 
@@ -792,17 +822,16 @@ public sealed class ClangReadersTests
         Assert.Contains("8 Use a.cpp:6 Name", links);
     }
 
-    /// <summary>A clang older than the functions asked of it is told so by the version it says, and one of Apple's by Apple's own numbers.</summary>
+    /// <summary>A clang whose library does not tell what is asked of it is told so with the version it says, and with what installs one that does, on each system by its own means.</summary>
     [Theory]
-    [InlineData("clang version 6.0.1 (tags/RELEASE_601/final)", 7)]
-    [InlineData("Ubuntu clang version 3.8.0-2ubuntu4", 7)]
-    [InlineData("Apple clang version 10.0.0 (clang-1000.11.45.5)", 11)]
-    [InlineData("clang version 7.0.0", null)]
-    [InlineData("Apple clang version 17.0.0 (clang-1700.0.13.3)", null)]
-    [InlineData("clang version 23.1.7", null)]
-    [InlineData("a clang of one's own", null)]
-    public void AClangTooOld_IsToldSoByItsVersion(string version, int? needed)
-        => Assert.Equal(needed is null ? null : $"it is too old: it says it is '{version}', and what reads C and C++ here needs version {needed} or a later one", ClangLibrary.TooOld(version));
+    [InlineData(PlatformId.Windows, "LLVM's own installer has it, and a Visual Studio whose component 'C++ Clang Compiler for Windows' is that new, as Visual Studio 2022's is not")]
+    [InlineData(PlatformId.MacOs, "a newer Xcode or its Command Line Tools have it; Apple numbers its clang otherwise, so the one there is asked what it tells, and not judged by its number")]
+    [InlineData(PlatformId.Linux, "a distribution's libclang package of that version has it, as Ubuntu's libclang1-20 beside libclang-common-20-dev: clang 18, Ubuntu 24.04's own, is too old")]
+    public void AClangTooOld_IsToldSo_WithWhatInstallsANewerOne(PlatformId system, string installs)
+        => Assert.Equal(
+            "it is too old: it says it is 'clang version 18.1.3', and does not tell what an instance of a template holds, without which a test would be missed in silence. "
+                + $"C and C++ are read with clang 20 or a later one: {installs}",
+            ClangLibrary.TooOld("clang version 18.1.3", system));
 
     /// <summary>
     /// A loop over a range calls the range's own <c>begin</c> and <c>end</c>, a constant one's where it is constant, and its iterator's
@@ -935,8 +964,10 @@ public sealed class ClangReadersTests
         tree.WriteFile("a.cpp", "#ifdef FROM_A_FILE\n#error it was read\n#endif\nint a;\n");
         var json = System.Text.Json.JsonSerializer.Serialize(new[] { new { directory = tree.Path, file = "a.cpp", arguments = new[] { tree.Combine("tools", program), "a.cpp" } } });
 
-        var compile = Assert.Single(ClangCompiles.Read(json, OperatingSystem.IsWindows()).Compiles);
-        var readings = await ReadAsync(await ClangAsync(), tree, 1, compile.Question().Question!);
+        var compile = Assert.Single(ClangCompiles.Read(json, tree.Path, OperatingSystem.IsWindows(), _ => null).Compiles);
+        var clang = await ClangAsync();
+        await SkipWhereNoneOfClAsync(clang, compile.Cl);
+        var readings = await ReadAsync(clang, tree, 1, compile.Question().Question!);
 
         Assert.Null(Assert.Single(readings.Answers).Problem);
     }
@@ -953,6 +984,25 @@ public sealed class ClangReadersTests
         Assert.Equal((int)HarnessExit.UsageError, CodeGraphReadingChildren.Run(language, [], TextReader.Null, output, error));
         Assert.Equal(why, error.ToString().TrimEnd());
         Assert.Equal(0, output.Length);
+    }
+
+    /// <summary>
+    /// What a build's compiler only warns of, and clang by itself takes for an error, leaves no file unread: a function of C no declaration says, as gcc before 14 builds it, and a value narrowed in
+    /// braces. What no compiler makes sense of does.
+    /// </summary>
+    [Theory]
+    [InlineData("a.c", "int use(void) { return undeclared(1); }\n", "-std=gnu11", true)]
+    [InlineData("a.c", "int *use(int x) { return x; }\n", "-std=gnu11", true)]
+    [InlineData("a.cpp", "int use(long long x) { int all[] = { x }; return all[0]; }\n", "-std=c++17", true)]
+    [InlineData("a.cpp", "int use() { return undeclared(1); }\n", "-std=c++17", false)]
+    public async Task WhatABuildsCompilerWarnsOf_LeavesNoFileUnread(string name, string text, string standard, bool isRead)
+    {
+        using var tree = new TempDirectory();
+        tree.WriteFile(name, text);
+
+        var answer = Assert.Single((await ReadAsync(await ClangAsync(), tree, 1, new ClangQuestion(tree.Combine(name), tree.Path, false, [standard]))).Answers);
+
+        Assert.Equal(isRead, answer.Problem is null);
     }
 
     /// <summary>

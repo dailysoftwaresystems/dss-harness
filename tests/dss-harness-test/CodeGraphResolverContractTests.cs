@@ -1994,6 +1994,50 @@ public sealed class CodeGraphResolverContractTests
     }
 
     /// <summary>
+    /// The digest a resolver knows a tree by moves with each file's path, blob and language, with what the resolver answered of its own files and with a project's tag, and never with what another resolver answered
+    /// of its files; and is the same whether made of every entry or of what changed. Red where a tag of another language's file moves it, or where one of its own does not.
+    /// </summary>
+    [Fact]
+    public void TheDigestAResolverKnowsATreeBy_IsMovedByWhatItReads_AndNotByWhatAnotherAnswered()
+    {
+        var entries = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal)
+        {
+            ["a.cs"] = Of("csharp", "bound:one"),
+            ["b.py"] = Of("python", null),
+            ["c.md"] = Of("markdown", "shape"),
+            ["d.csproj"] = Of("xml", "shape+bound:one"),
+        };
+
+        Assert.False(Moves("b.py", Of("python", "pyright:1:one")));
+        Assert.False(Moves("c.md", Of("markdown", "other")));
+        Assert.True(Moves("a.cs", Of("csharp", "bound:two")));
+        Assert.True(Moves("d.csproj", Of("xml", "shape+bound:two")));
+        Assert.True(Moves("b.py", Of("python", null) with { Blob = new string('1', 40) }));
+        Assert.True(Moves("b.py", Of("toy", null)));
+        Assert.True(Moves("b.py", null));
+
+        bool Moves(string path, CodeGraphFileEntry? now)
+        {
+            var (before, after) = (CodeGraphLinkedFiles.Of(entries), new Dictionary<string, CodeGraphFileEntry>(entries, StringComparer.Ordinal));
+
+            if (now is null)
+            {
+                after.Remove(path);
+            }
+            else
+            {
+                after[path] = now;
+            }
+
+            var made = CodeGraphLinkedFiles.Of(after).DigestFor(["csharp", "razor"]);
+            Assert.Equal(made, before.With([(path, entries[path], now)]).DigestFor(["razor", "csharp"]));
+            return made != before.DigestFor(["csharp", "razor"]);
+        }
+
+        static CodeGraphFileEntry Of(string language, string? settings) => new(new string('0', 40), CodeFileStates.Parsed, 1) { Language = language, Extract = "read", Settings = settings };
+    }
+
+    /// <summary>
     /// A project's tag in the service's failed: space that names no language - one a build that took a resolver's tag unchecked
     /// may have written - is read as a project no failure let go, never a throw that ends every sync while the entry stands; one
     /// that names a language is that resolver's, and one outside the space no one's. Red where the reader cuts the tag by where
@@ -2358,7 +2402,7 @@ public sealed class CodeGraphResolverContractTests
         public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
         {
             var record = File.Exists(RecordOf(tree.Place)) ? File.ReadAllText(RecordOf(tree.Place)).Split('\n') : null;
-            return Task.FromResult(new CodeGraphJudgement(record?[0] == Outside ? [] : ["src/a.toy"]) { KeptOfAnother = record?[1] != tree.Digest });
+            return Task.FromResult(new CodeGraphJudgement(record?[0] == Outside ? [] : ["src/a.toy"]) { KeptOfAnother = record?[1] != tree.DigestFor([Language]) });
         }
 
         public async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)

@@ -1125,7 +1125,7 @@ public sealed class PythonAffectedTests
             [
                 "computed-attributes", "dynamic-imports", "found-declarations", "named-by-strings", "unseen-roots", "monkey-patching",
                 "plain-decorators", "bound-tests", "exec-eval", "untyped-values", "unchecked-projects", "unplaced-names", "computed-all", "unclosed", "refused-escapes", "unreadable-heads",
-                "module-getattr", "unnamed-fixtures", "lambdas", "test-helpers", "test-cases", "lowercase-annotations", "outside-attributes",
+                "module-getattr", "unnamed-fixtures", "protocols", "lambdas", "test-helpers", "test-cases", "lowercase-annotations", "outside-attributes",
                 "computed-paths", "other-patterns", "package-files", "plugin-files", "manifests",
             ],
             limits.Select(limit => limit.Name));

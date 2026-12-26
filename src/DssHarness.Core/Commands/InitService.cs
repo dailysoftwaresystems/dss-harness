@@ -52,7 +52,9 @@ public sealed class InitService(
     IHostPlatform platform,
     IPathBudget pathBudget,
     ShippedCopiesUpdate shippedCopies,
-    CodeGraphResolvers resolvers) : IUseCase
+    CodeGraphResolvers resolvers,
+    IHarnessOutput? output = null,
+    TimeProvider? clock = null) : IUseCase
 {
     /// <summary>The command's name, as it is typed.</summary>
     public const string CommandName = "init";
@@ -719,7 +721,7 @@ public sealed class InitService(
 
     /// <summary>
     /// What this machine lacks for the codebase graph to bind a language the tree at <paramref name="root"/> holds code of, a
-    /// sentence each, told by looking alone (<see cref="ICodeGraphResolver.LackingAsync"/>): said here, before a run spends
+    /// sentence each, told by looking at the machine (<see cref="ICodeGraphResolver.LackingAsync"/>), each waited for to its end and told while it lasts (<see cref="ProgramWait"/>): said here, before a run spends
     /// anything, though nothing of init needs it.
     /// </summary>
     /// <exception cref="HarnessException">git could not list the tree.</exception>
@@ -730,7 +732,11 @@ public sealed class InitService(
 
         foreach (var resolver in resolvers.All)
         {
-            said.AddRange((await resolver.LackingAsync(root, await files.Value.ConfigureAwait(false), cancellationToken).ConfigureAwait(false))
+            var listed = await files.Value.ConfigureAwait(false);
+            var lacks = await ProgramWait
+                .ToItsEndAsync(token => resolver.LackingAsync(root, listed, token), $"what binds {resolver.Language} on this machine to be looked at", ProgramWait.Told(output, CommandName), clock, cancellationToken)
+                .ConfigureAwait(false);
+            said.AddRange(lacks
                 .Select(lack => $"{lack.Said}; the codebase graph follows none of its code: in a run's test step {CodebaseAffectedLacks.OfProjects}, and {CodebaseAffectedLacks.OfNoProject}"));
         }
 

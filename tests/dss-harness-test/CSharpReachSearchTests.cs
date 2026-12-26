@@ -5,6 +5,7 @@ using DssHarness.Core.Codebase.Languages;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace DssHarness.Tests;
 
@@ -635,6 +636,70 @@ public sealed class CSharpReachSearchTests
     }
 
     /// <summary>
+    /// A method that takes a value apart, come to a type, asks each file that takes a value of the type apart, in whatever part of a tuple it stands, and none that takes a tuple apart, written with parts of no type of
+    /// their own or not, or a value of another type. Red where a file is asked for a tuple alone, or where one the compiler binds otherwise is not.
+    /// </summary>
+    /// <param name="come">What comes to the type: a method, or two of which the compiler takes neither.</param>
+    [Theory]
+    [InlineData("public void Deconstruct(out int one, out object two) { one = 1; two = null; }")]
+    [InlineData("public void Deconstruct(out int one, out object two) { one = 1; two = null; } public void Deconstruct(out object one, out int two) { one = null; two = 1; }")]
+    public void AMethodThatTakesATypeApart_AsksNoFileThatTakesATupleApartAlone(string come)
+    {
+        SortedDictionary<string, string> Texts(string more) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = $"public class Moved {{ {more} }}",
+            ["Rest.cs"] = "public static class Holds { public static Moved Held; } public record Pair(int One, object Two); public interface IParts { void Deconstruct(out int one, out object two); } public static class Adds { public static void Deconstruct(this Moved on, out int one, out object two) { one = 1; two = null; } }",
+            ["Given.cs"] = "class Given { int _one; object _two; void Go() { (_one, _two) = (1, null); ((_one, _two), _) = ((2, null), Holds.Held); (_one, _two) = new Pair(1, null); foreach (var (one, two) in new System.Collections.Generic.List<Pair>()) { } } }",
+            ["Matched.cs"] = "class Matched { int Go(bool on, object of) => (on, of) switch { (true, null) => 1, (_, { } some) => 2, var (_, _) => 3 }; bool Is(Pair of) => of is (1, null) && (of, Holds.Held) is ((1, _), { }) && of is var (_, _) && (1, of) is var (_, (_, _)); }",
+            ["AGiven.cs"] = "class AGiven { int _one; object _two; void Go() { (_, (_one, _two)) = (1, Holds.Held); } }",
+            ["AMatched.cs"] = "class AMatched { bool Go() => (1, Holds.Held) is (1, (1, null)); }",
+            ["AMatchedEach.cs"] = "class AMatchedEach { bool Go<T>(T one) where T : Moved, IParts => (one, 1) is ((_, _), 1); }",
+            ["AGivenEach.cs"] = "class AGivenEach { int _one; object _two; void Go<T>(T one) where T : Moved, IParts { ((_one, _two), _) = (one, 1); } }",
+            ["ALoopedEach.cs"] = "class ALoopedEach { void Go<T>(System.Collections.Generic.List<T> all) where T : Moved, IParts { foreach (var (one, two) in all) { } } }",
+            ["AVaried.cs"] = "class AVaried { bool Go() => Holds.Held is var (_, _); }",
+            ["AVariedArm.cs"] = "class AVariedArm { int Go() => Holds.Held switch { var (_, _) => 1 }; }",
+            ["AVariedPart.cs"] = "class AVariedPart { bool Go() => (Holds.Held, 1) is (var (_, _), 1); }",
+            ["AVariedWithin.cs"] = "class AVariedWithin { bool Go() => (Holds.Held, 1) is var ((_, _), _); }",
+            ["ATried.cs"] = "class ATried { static int Take(System.Func<Moved, bool> one) => 1; static int Take(System.Func<Pair, bool> one, int more = 0) => 2; int Go() => Take(one => one is (1, null)); }",
+        };
+
+        var (before, after) = (Texts(string.Empty), Texts(come));
+        var one = Compiled(before);
+        var found = Asked(Compiled(after), one.SyntaxTrees.ToDictionary(tree => tree.FilePath, tree => Bound(one, tree).Extract, StringComparer.Ordinal), after.Keys, "Moved.cs");
+
+        Assert.Equal([.. after.Keys.Where(path => path is ['A', ..])], found!.Where(path => path != "Moved.cs").Order(StringComparer.Ordinal));
+        Assert.Equal([.. after.Keys.Where(path => path is ['A', ..])], Judged(before, after, "Moved.cs", out _, out _).Otherwise.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Code given to a call the compiler reads for more than one type is asked where a member come to one of those has it read for another, though what it is bound to then is no member of that type and what it was bound to is none
+    /// either; and code each overload is given the same types for is not, nor one within a value given to a call of many. Red where the first is taken for untouched, or where the second is asked.
+    /// </summary>
+    [Fact]
+    public void CodeReadForMoreThanOneType_IsAskedWhereAMemberComeHasItReadForAnother()
+    {
+        static SortedDictionary<string, string> Texts(string more) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = $"public class Moved {{ {more} }}",
+            ["Rest.cs"] = "public class Pair { public bool Far() => true; } public static class Adds { public static bool Far(this Moved on) => true; }"
+                + " public static class Takes { public static int Take(System.Func<Moved, bool> one) => 1; public static int Take(System.Func<Pair, bool> one, int more = 0) => 2;"
+                + " public static int Only(System.Func<Pair, bool> one) => 1; public static int Only(System.Func<Pair, int> one) => 2; public static int Only(System.Func<Moved, int, bool> one) => 3; public static int Only(int one, int two = 0) => 4; }"
+                + " public class Made { public Made(System.Func<Moved, bool> one) { } public Made(System.Func<Pair, bool> one, int more = 0) { } }",
+            ["Called.cs"] = "class Called { int Go() => Takes.Take(one => one.Far()); }",
+            ["Created.cs"] = "class Created { object Go() => new Made(one => one.Far()); }",
+            ["Alone.cs"] = "class Alone { int Go() => Takes.Only(one => one.Far()); }",
+            ["Listed.cs"] = "using System.Linq; class Listed { int Go(System.Collections.Generic.List<Pair> of) => System.Math.Max(of.Where(one => one.Far()).Select(one => one.Far()).Count(one => one), of.Sum(one => one.Far() ? 1 : 2)); }",
+        };
+
+        var (before, after) = (Texts(string.Empty), Texts("public string Far() => null;"));
+        var one = Compiled(before);
+        var found = Asked(Compiled(after), one.SyntaxTrees.ToDictionary(tree => tree.FilePath, tree => Bound(one, tree).Extract, StringComparer.Ordinal), after.Keys, "Moved.cs");
+
+        Assert.Equal(["Called.cs", "Created.cs"], Judged(before, after, "Moved.cs", out _, out _).Otherwise.Order(StringComparer.Ordinal));
+        Assert.Equal(["Called.cs", "Created.cs"], found!.Where(path => path != "Moved.cs").Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// A constant another file's is given the value of, through two files more, moves the call the last is handed to, and a text that names the one between beside its type is asked: neither names the type that moved.
     /// </summary>
     [Fact]
@@ -1078,7 +1143,7 @@ public sealed class CSharpReachSearchTests
             {
                 if (info.Method is { } method)
                 {
-                    Reaches(node, method.ReducedFrom ?? method);
+                    Apart(node, method);
                 }
 
                 foreach (var inner in info.Nested.IsDefault ? [] : info.Nested)
@@ -1087,9 +1152,10 @@ public sealed class CSharpReachSearchTests
                 }
             }
 
-            if (node is RecursivePatternSyntax { PositionalPatternClause: not null } && model.GetOperation(node) is Microsoft.CodeAnalysis.Operations.IRecursivePatternOperation { DeconstructSymbol: IMethodSymbol apart })
+            // By "var (one, two)" too, which the compiler says of the parentheses and not of the pattern.
+            if (node is RecursivePatternSyntax { PositionalPatternClause: not null } or ParenthesizedVariableDesignationSyntax && model.GetOperation(node) is IRecursivePatternOperation { DeconstructSymbol: IMethodSymbol apart })
             {
-                Reaches(node, apart.ReducedFrom ?? apart);
+                Apart(node, apart);
             }
         }
 
@@ -1123,6 +1189,12 @@ public sealed class CSharpReachSearchTests
             }
 
             return [];
+        }
+
+        void Apart(SyntaxNode from, IMethodSymbol method)
+        {
+            said.Add($"{from.SpanStart} is taken apart by {method.ToDisplayString()}");
+            Reaches(from, method.ReducedFrom ?? method);
         }
 
         // Each declaration of the sources the symbol is, what the compiler makes by its type's, and one of none by its outside id.
@@ -1606,13 +1678,13 @@ public sealed class CSharpReachSearchTests
             5 => $"{{ Makes.Out{_random.Next(3).ToString(CultureInfo.InvariantCulture)}(out var given); Takes.{Of("Take", "Run")}(given); }}",
             6 => $"_ = from one in {Value()} select {Given(1)};",
             8 => $"foreach (var each in {Value()}) Takes.Take(each);",
-            9 => $"{{ var (left, right) = {Value()}; Takes.Take(left); }}",
+            9 => Of($"{{ var (left, right) = {Value()}; Takes.Take(left); }}", $"{{ object left; object right; (left, right) = (null, {Value()}); }}", $"{{ object left; (_, (left, _)) = (1, {Value()}); (left, _) = ([], {Given(0)}); }}"),
             10 => $"Takes.Run(await {Value()});",
             11 => $"{{ using var held = {Value()}; }}",
             12 => $"Takes.Take({Value()} + {Of(Value(), "1")});",
             13 => $"_ = from one in {Value()} where one != null select {Given(1)};",
             14 => $"{Type()} said{_random.Next(1000).ToString(CultureInfo.InvariantCulture)} = {Given(1)};",
-            15 => $"_ = {Value()} is {{ P: 1 }} or (_, 1) or [1, ..];",
+            15 => Of($"_ = {Value()} is {{ P: 1 }} or (_, 1) or [1, ..];", $"_ = ({Value()}, 1) is ({{ }}, 1);", $"_ = (1, {Value()}) is (1, (_, _));", $"_ = {Value()} is var (_, _);", $"_ = ({Value()}, 1) is (var (_, _), 1);", $"_ = (1, {Value()}) switch {{ var (_, (_, _)) => {Given(0)} }};", $"foreach (var (left, _) in new[] {{ {Value()} }}) Takes.Take(left);", $"_ = ({Value()}, 1) switch {{ ((var left, _), 1) => {Given(0)}, (_, _) => {Given(0)} }};"),
             16 => $"Own({Given(1)});",
             18 => $"Makes.Value{_random.Next(3).ToString(CultureInfo.InvariantCulture)} = {Given(0)};",
             17 => $"{{ static object Near<T>(T one) {Constraint()} => null; Takes.Run(Near({Value()})); }}",

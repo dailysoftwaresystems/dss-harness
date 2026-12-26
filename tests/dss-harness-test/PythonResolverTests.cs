@@ -466,6 +466,146 @@ public sealed class PythonResolverTests : IDisposable
     }
 
     /// <summary>
+    /// Of tests two configurations of pytest's are of, the run of one that did not answer is asked again at the next sync, whatever the other's said, and the other's is not, for as long as it does not; and each time the graph is as one made whole. Red where its files are kept as answered of, or where a second
+    /// failure is taken for the project's.
+    /// </summary>
+    [Fact]
+    public async Task ARunOfPytestThatDidNotAnswer_IsAskedAgain_WhereAnotherDid()
+    {
+        const string Fixture = "import pytest\n\n@pytest.fixture\ndef card():\n    return 1\n";
+        (string, string)[] files =
+        [
+            ("pytest.ini", "[pytest]\n"), ("conftest.py", Fixture), ("test_a.py", "def test_a(card): ...\n"),
+            ("back/pytest.ini", "[pytest]\n"), ("back/conftest.py", Fixture), ("back/test_b.py", "def test_b(card): ...\n"),
+        ];
+        using var tree = await TreeAsync(files);
+        _ = _mypy.Of("conftest", "conftest.py").Function("card");
+        _ = _mypy.Of("test_a", "test_a.py").Function("test_a");
+        _ = _mypy.Of("back.conftest", "back/conftest.py").Function("card");
+        _ = _mypy.Of("back.test_b", "back/test_b.py").Function("test_b");
+        var asked = new List<string>();
+        var service = false;
+        _mypy.WithPytest = true;
+        _mypy.Pytest = request =>
+        {
+            var folder = Path.GetFileName(request.WorkingDirectory!);
+            asked.Add(folder == "back" ? folder : "root");
+            return folder == "back" && !service ? new(4, string.Empty, "ImportError while loading conftest\n", TimeSpan.Zero, TimedOut: false)
+                : Named(folder == "back" ? "test_b" : "test_a");
+        };
+
+        await tree.SyncAsync();
+        Assert.Equal(["back", "root"], asked);
+        var first = await SaidAsync(tree);
+        Assert.Contains((await ExtractAsync(tree, "back/test_b.py")).Dynamic, mark => mark.Why.EndsWith("pytest ended with 4: ImportError while loading conftest", StringComparison.Ordinal));
+
+        // Still not there: the run is asked again and fails again, and nothing of the project moves.
+        await tree.SyncAsync();
+        Assert.Equal(["back", "root", "back"], asked);
+        Assert.Equal(first, await SaidAsync(tree));
+        Assert.Equal(first, await WholeAsync());
+
+        service = true;
+        asked.Clear();
+        await tree.SyncAsync();
+        await tree.SyncAsync();
+        Assert.Equal(["back"], asked);
+        Assert.Equal(await WholeAsync(), await SaidAsync(tree));
+        Assert.Equal(["python:back.test_b.test_b references python:back.conftest.card"], Leaving(tree, "python:back.test_b.test_b"));
+
+        async Task<string> WholeAsync()
+        {
+            using var whole = await TreeAsync(files);
+            await whole.SyncAsync();
+            return await SaidAsync(whole);
+        }
+
+        // Every link, and what each file lacks and is marked with.
+        async Task<string> SaidAsync(CodebaseGraphTree of)
+        {
+            var said = of.Symbols().Edges.Select(edge => $"{edge.From} {edge.Kind} {edge.To}").Order(StringComparer.Ordinal).ToList();
+
+            foreach (var (path, _) in files.Where(file => file.Item1.EndsWith(".py", StringComparison.Ordinal)))
+            {
+                var extract = await ExtractAsync(of, path);
+                said.Add($"{path} {extract.Lack?.Why} {string.Join('|', extract.Dynamic.Select(mark => $"{mark.Line} {mark.Kind} {mark.Why}"))}");
+            }
+
+            return string.Join('\n', said);
+        }
+
+        static ProcessResult Named(string test) => new(0, $"collected 1 item\n--- fixtures used by {test} ---\n--- ({test}.py:2) ---\ncard -- conftest.py:4\n", string.Empty, TimeSpan.Zero, TimedOut: false);
+    }
+
+    /// <summary>
+    /// Files of tests that are one module to pytest are asked of in as many runs as there are of one, each file in one run: no run is given what another collects. Files a package tells apart, and any where an option has pytest go by
+    /// their paths, are in one.
+    /// </summary>
+    [Theory]
+    [InlineData("", "a/test_x.py b/test_y.py p/a/test_x.py|b/test_x.py|c/test_x.py")]
+    [InlineData("addopts = --import-mode=importlib\n", "a/test_x.py b/test_x.py b/test_y.py c/test_x.py p/a/test_x.py")]
+    public async Task FilesOfTestsOfOneName_AreEachInOneRun(string options, string runs)
+    {
+        string[] tests = ["a/test_x.py", "b/test_x.py", "b/test_y.py", "c/test_x.py", "p/a/test_x.py"];
+        using var tree = await TreeAsync(
+            [("pytest.ini", $"[pytest]\n{options}"), ("conftest.py", "import pytest\n\n@pytest.fixture\ndef card():\n    return 1\n"), ("p/__init__.py", ""), ("p/a/__init__.py", ""), .. tests.Select(test => (test, "def test_it(card): ...\n"))]);
+
+        foreach (var path in (string[])["conftest.py", "p/__init__.py", "p/a/__init__.py", .. tests])
+        {
+            _ = _mypy.Of(path[..^3].Replace('/', '.').Replace(".__init__", "", StringComparison.Ordinal), path);
+        }
+
+        var asked = new List<string>();
+        _mypy.WithPytest = true;
+        _mypy.Pytest = request =>
+        {
+            asked.Add(string.Join(' ', File.ReadAllLines(request.Arguments[^1][1..])));
+            return new(0, "collected 0 items\n", string.Empty, TimeSpan.Zero, TimedOut: false);
+        };
+
+        await tree.SyncAsync();
+        Assert.Equal(runs, string.Join('|', asked));
+    }
+
+    /// <summary>
+    /// What ends a run of pytest's ends each other of its configuration that it is above, with no start of theirs: one start a sync for a <c>conftest.py</c> of the root that does not load, or an option not known, however many files of
+    /// tests are of one name. One of a folder ends its own alone, and one that ends otherwise no other.
+    /// </summary>
+    [Theory]
+    [InlineData(4, "ImportError while loading conftest '{0}/conftest.py'.\n", "0")]
+    [InlineData(4, "ERROR: usage: __main__.py [options]\n__main__.py: error: unrecognized arguments: --nope\n", "0")]
+    [InlineData(4, "ImportError while loading conftest '{0}/t0/conftest.py'.\n", "0 1 2 3 4")]
+    [InlineData(4, "ERROR: set DB_URL\n", "0 1 2 3 4")]
+    [InlineData(4, "ERROR: file or directory not found: t0/test_x.py\n", "0 1 2 3 4")]
+    [InlineData(3, "INTERNALERROR> Exit\n", "0 1 2 3 4")]
+    public async Task WhatEndsARunOfPytest_IsLearntByOneStart(int exit, string error, string started)
+    {
+        var tests = Enumerable.Range(0, 5).Select(at => $"t{at}/test_x.py").ToList();
+        using var tree = await TreeAsync([("conftest.py", "import pytest\n\n@pytest.fixture\ndef card():\n    return 1\n"), ("t0/conftest.py", "import gone\n"), .. tests.Select(test => (test, "def test_it(card): ...\n"))]);
+
+        foreach (var path in (string[])["conftest.py", "t0/conftest.py", .. tests])
+        {
+            _ = _mypy.Of(path[..^3].Replace('/', '.'), path);
+        }
+
+        var asked = new List<string>();
+        _mypy.WithPytest = true;
+        _mypy.Pytest = request =>
+        {
+            asked.Add(string.Join(' ', File.ReadAllLines(request.Arguments[^1][1..]))[1..2]);
+            return asked[^1] == "0" ? new(exit, string.Empty, error.Replace("{0}", tree.Tree, StringComparison.Ordinal), TimeSpan.Zero, TimedOut: false) : new(0, "collected 0 items\n", string.Empty, TimeSpan.Zero, TimedOut: false);
+        };
+
+        await tree.SyncAsync();
+        Assert.Equal(started, string.Join(' ', asked));
+
+        // The next sync asks again of what is owed alone, with one start.
+        asked.Clear();
+        await tree.SyncAsync();
+        Assert.Equal("0", string.Join(' ', asked));
+    }
+
+    /// <summary>
     /// A process begun again binds one changed file by what the last one kept: no file that did not change is read again, nor its extract, though what each imports and asks pytest for says how the
     /// project is run; and what is kept is written as the change is, never whole. Red where a sync's work or what it writes grows with the files that stayed as they were.
     /// </summary>

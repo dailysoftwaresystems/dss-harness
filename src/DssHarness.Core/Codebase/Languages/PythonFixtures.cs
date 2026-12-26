@@ -42,8 +42,8 @@ internal sealed record PythonTestFile
 /// <summary>
 /// Which fixture each name a test or a fixture asks for is, by what pytest gave the tests (<see cref="PytestFixtures"/>): a test's by
 /// its own answer, a class's or a module's by each test of it, and one fixture's by each test given that fixture, for which one
-/// a name is may differ from test to test. A fixture that asks for one of its own name, in whose place it stands, is told nothing
-/// of: pytest names the one that stands first alone.
+/// a name is may differ from test to test. A fixture that asks for one of its own name, in whose place it stands, is given the one
+/// it stands before (<see cref="PythonFixtureLevels"/>): of a name pytest says the one that stands first alone.
 /// </summary>
 internal sealed class PythonFixtures
 {
@@ -58,7 +58,8 @@ internal sealed class PythonFixtures
     /// <summary>Put together from what pytest gave each test. A step for each name each test, what holds it and each fixture it is given asks for.</summary>
     /// <param name="uses">The tests.</param>
     /// <param name="asks">What a node asks for and what holds it, by its id; null of none the graph holds.</param>
-    public PythonFixtures(IEnumerable<PythonTestUse> uses, Func<string, (IReadOnlyList<string> Names, string? Holder)?> asks)
+    /// <param name="before">The fixtures of a name one of that name stands before, by its id and the name; null where none is looked for.</param>
+    public PythonFixtures(IEnumerable<PythonTestUse> uses, Func<string, (IReadOnlyList<string> Names, string? Holder)?> asks, Func<string, string, IReadOnlyCollection<string>>? before = null)
     {
         ArgumentNullException.ThrowIfNull(uses);
         ArgumentNullException.ThrowIfNull(asks);
@@ -66,6 +67,9 @@ internal sealed class PythonFixtures
         foreach (var use in uses)
         {
             var named = new HashSet<string>(StringComparer.Ordinal);
+            var open = new Queue<string>(use.Fixtures.Values.Distinct(StringComparer.Ordinal));
+            var past = new HashSet<string>(open, StringComparer.Ordinal);
+            var behind = new Dictionary<string, string>(StringComparer.Ordinal);
             _told.Add(use.Test);
 
             for (var (from, held) = ((string?)use.Test, use.Holder); from is not null;)
@@ -75,7 +79,7 @@ internal sealed class PythonFixtures
                 (from, held) = (holder, null);
             }
 
-            foreach (var fixture in use.Fixtures.Values.Distinct(StringComparer.Ordinal))
+            while (open.TryDequeue(out var fixture))
             {
                 if (asks(fixture) is var (names, _))
                 {
@@ -95,9 +99,23 @@ internal sealed class PythonFixtures
                 {
                     named.Add(name);
 
-                    if (use.Fixtures.TryGetValue(name, out var fixture) && fixture != from)
+                    if (!use.Fixtures.TryGetValue(name, out var fixture))
                     {
-                        (_given.TryGetValue((from, name), out var held) ? held : _given[(from, name)] = new(StringComparer.Ordinal)).Add(fixture);
+                        continue;
+                    }
+
+                    // One that asks for its own name is given the one it stands before, which may ask in turn.
+                    var given = fixture == from || behind.GetValueOrDefault(from) == name ? before?.Invoke(from, name) ?? [] : [fixture];
+
+                    foreach (var one in given)
+                    {
+                        (_given.TryGetValue((from, name), out var held) ? held : _given[(from, name)] = new(StringComparer.Ordinal)).Add(one);
+
+                        if (one != fixture && past.Add(one))
+                        {
+                            behind[one] = name;
+                            open.Enqueue(one);
+                        }
                     }
                 }
             }

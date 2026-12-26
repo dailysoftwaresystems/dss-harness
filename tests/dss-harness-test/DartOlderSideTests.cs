@@ -71,4 +71,47 @@ public sealed class DartOlderSideTests
         Assert.Empty(answer.Lacking);
         Assert.Equal(tests, string.Join(' ', answer.Tests.Select(reached => reached.Test.Qualified).Order(StringComparer.Ordinal)));
     }
+
+    /// <summary>
+    /// A language taken away with its translations, and a configuration of them taken away beside a change of code, leave the older side bound: the test that named what is gone is
+    /// chosen, whose file no change touched. Red where what the change deleted is opened as though it stood, and what the change reaches is not known.
+    /// </summary>
+    [Theory]
+    [InlineData("lib/words/words_fr.arb", "lib/words/words_fr.dart", "greets")]
+    [InlineData("l10n.yaml", "lib/shop.dart", "prices")]
+    public async Task ATranslationOrItsConfigurationTakenAway_LeavesTheOlderSideBound(string gone, string changed, string test)
+    {
+        var side = new DartOlderSide();
+
+        if (side.Missing is { } missing)
+        {
+            BuildTools.LacksRunner(missing);
+        }
+
+        using var tree = await side.TreeAsync(
+        [
+            .. side.Files,
+            ("l10n.yaml", "arb-dir: lib/words\ntemplate-arb-file: words_en.arb\noutput-localization-file: words.dart\n"),
+            ("lib/words/words_en.arb", "{\"title\": \"Shop\"}\n"),
+            ("lib/words/words_fr.arb", "{\"title\": \"Magasin\"}\n"),
+            ("lib/words/words_en.dart", "String title() => 'Shop';\n"),
+            ("lib/words/words_fr.dart", "String title() => 'Magasin';\n"),
+            ("test/words_test.dart", "import 'package:shop/words/words_fr.dart';\nimport 'package:test/test.dart';\n\nvoid main() {\n  test('greets', () { title(); });\n}\n"),
+        ]);
+        File.Delete(Path.Combine(tree.Tree, gone));
+
+        if (changed == side.Changed)
+        {
+            tree.Write(changed, side.Newer.Removed);
+        }
+        else
+        {
+            File.Delete(Path.Combine(tree.Tree, changed));
+        }
+
+        var answer = (await OlderSideTests.AskAsync(tree, gone, changed)).Answer;
+
+        Assert.Empty(answer.Lacking);
+        Assert.Contains(answer.Tests, reached => reached.Test.Qualified.EndsWith($".'{test}'", StringComparison.Ordinal));
+    }
 }

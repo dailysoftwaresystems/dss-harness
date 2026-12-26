@@ -1419,15 +1419,15 @@ internal sealed class CFamilyReading
             at = rest;
         }
 
-        // A name alone on its line before what begins a declaration is a macro too: Qt's Q_OBJECT, glib's G_BEGIN_DECLS - one
-        // written as a macro is before a declaration that names its own type, as G_BEGIN_DECLS before GType f(void) does.
-        if (_scan.IsName(at) && !_keywords.Contains(_scan.Text(at)) && !Specifiers.Contains(_scan.Text(at)) && _scan.Next(at) is var after && after < end
-            && _scan[after].Line > _scan[at].Line
-            && (Beginners.Contains(_scan.Text(after)) || _scan.Is(after, "}")
-                || (IsMacroName(_scan.Text(at)) && _scan.IsName(after) && _scan.IsName(_scan.Next(after)))))
+        if (AloneAt(at, end, isDeclared: frame.Owner is null && !local && !templated) is var alone && alone != Alone.None)
         {
+            if (alone == Alone.List)
+            {
+                return MacroUse(at, end, at + 1, frame);
+            }
+
             _extract.Dynamic(_scan[at].Line, $"the macro {_scan.Text(at)} stands here in the place of a declaration, which is not seen", UnexpandedMacro, unread: true);
-            return after;
+            return _scan.Next(at);
         }
 
         var (stop, body) = StatementOf(at, end);
@@ -1500,14 +1500,15 @@ internal sealed class CFamilyReading
     /// <summary>
     /// A macro standing where a declaration begins: marked, its arguments passed over - and its body, where one follows. In
     /// C++, a macro the file does not define, or defines writing a framework's test, given arguments - and a body, where one
-    /// follows: <c>MY_TEST(Cart, adds) { ... }</c>, <c>STACK_TESTS(VectorTest)</c> - is a node of its own over them, its body
-    /// its code, that calls the macro: a test of names code makes where the link finds the macro's text writes a framework's
+    /// follows: <c>MY_TEST(Cart, adds) { ... }</c>, <c>STACK_TESTS(VectorTest)</c> - or any that is given a macro by name,
+    /// as a list is what it calls for each thing it holds, is a node of its own over them, its body
+    /// its code, that calls the macro, and the one it is given: a test of names code makes where the link finds the macro's text writes a framework's
     /// test (<see cref="ExtractNode.TestByMacro"/>), whichever file defines it (<see cref="MacroUse"/>).
     /// </summary>
     private int Macro(int at, int end, int past, ScanFrame frame)
     {
         // A framework's own macro in a form the reader does not read (TEST(a) {}, TEST(a, b);) is no project's macro: unread.
-        if (_cpp && ((!_macros.Contains(_scan.Text(at)) && CFamilyTests.Find(_scan.Text(at)) is null) || _testMacros.ContainsKey(_scan.Text(at)))
+        if (_cpp && ((!_macros.Contains(_scan.Text(at)) && CFamilyTests.Find(_scan.Text(at)) is null) || _testMacros.ContainsKey(_scan.Text(at)) || Given(at).Any())
             && _scan.Is(_scan.Next(at), "(") && !_conditional[at])
         {
             return MacroUse(at, end, past, frame);
@@ -1560,6 +1561,11 @@ internal sealed class CFamilyReading
         _extract.Dynamic(line, $"the macro {name} stands here in the place of a declaration, which is not expanded: a test where its text writes one", UnexpandedMacro);
         _extract.Reference(key, CodeEdgeKinds.Calls, name, line);
 
+        foreach (var given in Given(at))
+        {
+            _extract.Reference(key, CodeEdgeKinds.Calls, given, line);
+        }
+
         if (body >= 0)
         {
             Inside(body, last, key);
@@ -1567,6 +1573,154 @@ internal sealed class CFamilyReading
 
         return _scan.Is(stop, ";") ? stop + 1 : stop;
     }
+
+    /// <summary>What a name with no arguments is where a declaration begins (<see cref="AloneAt"/>).</summary>
+    private enum Alone
+    {
+        /// <summary>A part of the declaration, its type's name most of all.</summary>
+        None,
+
+        /// <summary>A macro, which declares nothing this reader sees.</summary>
+        Macro,
+
+        /// <summary>A macro that may be a list of tests, as <c>ALL_CASES</c>, which the link says of its text.</summary>
+        List,
+    }
+
+    /// <summary>
+    /// What the name at <paramref name="at"/> is, where it stands with no arguments and a declaration begins: the one owner of that. It is told by what follows it, as only clang knows
+    /// what another file defines: a type's name is followed by what it is the type of. So a macro stands before a word that begins a declaration - Qt's <c>Q_OBJECT</c>, glib's
+    /// <c>G_BEGIN_DECLS</c> -, before a test of a framework, whatever its own name is, and, written as a macro is, before a type and a name - <c>G_BEGIN_DECLS</c> before <c>GType f(void)</c>.
+    /// Where a file or a namespace declares (<paramref name="isDeclared"/>), one written as a macro is that the file does not define may be a list, as is the file's own whose text writes a
+    /// test; but before a name in capitals and its parentheses it is the type of a function, <c>UINT32</c> before <c>CRC32(...)</c>, unless what follows those can end no declaration.
+    /// </summary>
+    private Alone AloneAt(int at, int end, bool isDeclared)
+    {
+        if (!_scan.IsName(at) || _keywords.Contains(_scan.Text(at)) || Specifiers.Contains(_scan.Text(at)) || _scan.Next(at) is var after && after < end && _scan.Is(after, "("))
+        {
+            return Alone.None;
+        }
+
+        var isTestNext = _cpp && isDeclared && AfterNames(at, end) is var next && next > at && IsTestAt(next, end);
+        var isWritten = IsMacroName(_scan.Text(at));
+        var isBelow = after < end && _scan[after].Line > _scan[at].Line;
+        var isBeforeNames = isBelow && _scan.IsName(after) && _scan.IsName(_scan.Next(after));
+
+        if (_cpp && isDeclared && !_conditional[at]
+            && (_testMacros.ContainsKey(_scan.Text(at))
+                || (isWritten && !_macros.Contains(_scan.Text(at)) && CFamilyTests.Find(_scan.Text(at)) is null
+                    && (isTestNext || after >= end || _scan.Is(after, ";") || (isBelow && (Beginners.Contains(_scan.Text(after)) || IsUseAlone(AfterNames(at, end), end)))
+                        // A calling convention stands between a function's type and its name: WINAPI, __stdcall.
+                        || (isBeforeNames && !IsMacroName(_scan.Text(after)) && !_scan.Text(after).StartsWith('_'))))))
+        {
+            return Alone.List;
+        }
+
+        return isTestNext || (isBelow && (Beginners.Contains(_scan.Text(after)) || _scan.Is(after, "}") || (isWritten && isBeforeNames))) ? Alone.Macro : Alone.None;
+    }
+
+    /// <summary>The index past the names with no arguments that stand one after another from <paramref name="at"/> on, none of them a word of the language: told once of each run of them, so that reading on from the next is linear.</summary>
+    private int AfterNames(int at, int end)
+    {
+        if (at >= _names.From && at < _names.To && end == _names.End)
+        {
+            return _names.To;
+        }
+
+        var past = at;
+
+        while (past < end && _scan.IsName(past) && !_keywords.Contains(_scan.Text(past)) && !Specifiers.Contains(_scan.Text(past)) && !Builtins.Contains(_scan.Text(past))
+            && !(_scan.Next(past) is var open && open < end && _scan.Is(open, "(")))
+        {
+            Work.Step();
+            past = _scan.Next(past);
+        }
+
+        _names = (at, past, end);
+        return past;
+    }
+
+    /// <summary>The last run of names <see cref="AfterNames"/> told: where it begins, the index past it, and the end it was read to.</summary>
+    private (int From, int To, int End) _names;
+
+    /// <summary>Whether a test's macro stands at <paramref name="at"/>, written as its framework has it, or one of the file's own whose text writes one.</summary>
+    private bool IsTestAt(int at, int end)
+    {
+        if (_asked.At != at || _asked.End != end)
+        {
+            _asked = (at, end, at < end && _scan.IsName(at)
+                && ((_testMacros.ContainsKey(_scan.Text(at)) && _scan.Is(_scan.Next(at), "("))
+                    || (TestMacroAt(at, at, end) is { } written
+                        && (written.Macro.Form is not (CFamilyTestForm.Test or CFamilyTestForm.Defines) || (TestBody(written.Close, end) >= 0 && (written.Macro.Suite < 0 || IsGoogleTest(written)))))));
+        }
+
+        return _asked.Is;
+    }
+
+    /// <summary>What <see cref="IsTestAt"/> answered last: a run of names before one test asks of it at each.</summary>
+    private (int At, int End, bool Is) _asked = (-1, -1, false);
+
+    /// <summary>
+    /// Whether what stands at <paramref name="at"/> is a macro's use and no function: a name in capitals and its parentheses, with neither a body nor a semicolon before the next declaration,
+    /// which every function has, or with a body and names alone in the parentheses (<see cref="IsGivenNames"/>).
+    /// </summary>
+    private bool IsUseAlone(int at, int end)
+    {
+        if (_used.At != at || _used.End != end)
+        {
+            _used = (at, end, TellUseAlone(at, end));
+        }
+
+        return _used.Is;
+    }
+
+    /// <summary>What <see cref="IsUseAlone"/> answered last: a run of names before one use asks of it at each.</summary>
+    private (int At, int End, bool Is) _used = (-1, -1, false);
+
+    /// <summary>What <see cref="IsUseAlone"/> answers, told from the code.</summary>
+    private bool TellUseAlone(int at, int end)
+    {
+        if (!_scan.IsName(at) || !IsMacroName(_scan.Text(at)) || !_scan.Is(_scan.Next(at), "("))
+        {
+            return false;
+        }
+
+        var past = _scan.Past(_scan.Next(at));
+
+        if (past < end && _scan.Is(past, "{"))
+        {
+            return IsGivenNames(_scan.Next(at));
+        }
+
+        var next = AfterNames(past, end);
+        return next >= end || _scan.Is(next, "}") || IsTestAt(next, end) || (next == past && Beginners.Contains(_scan.Text(next)));
+    }
+
+    /// <summary>
+    /// Whether the parentheses that open at <paramref name="open"/> hold single names alone, none a type of the language's and one at least not in capitals: <c>(Cart, adds)</c>, which as a function's
+    /// parameters would each be a type and have no name. All in capitals they may be that: <c>CRC32(VOID)</c> and <c>CRC32(DATA)</c>, as Windows' code writes them.
+    /// </summary>
+    private bool IsGivenNames(int open)
+    {
+        if (_scan.Match(open) is not (var close and > 0))
+        {
+            return false;
+        }
+
+        var given = Arguments(open, close).ToList();
+        return given.Count > 0
+            && given.All(argument => _scan.IsName(argument.Start) && argument.End == _scan.Next(argument.Start) && !_keywords.Contains(_scan.Text(argument.Start)) && !Builtins.Contains(_scan.Text(argument.Start)))
+            && given.Any(argument => !IsMacroName(_scan.Text(argument.Start)));
+    }
+
+    /// <summary>
+    /// The macros the use of a macro at <paramref name="at"/> is given by name, once each: what a list of a project's own calls for each thing it holds, as <c>KINDS(KIND_TEST)</c>.
+    /// One the file defines, and one written as a macro is, which is one where a unit that reads both says so (<see cref="ClangShares"/>).
+    /// </summary>
+    private IEnumerable<string> Given(int at)
+        => _scan.Next(at) is var open && _scan.Is(open, "(") && _scan.Match(open) is var close and > 0
+            ? Arguments(open, close).Where(argument => argument.End == _scan.Next(argument.Start) && _scan.IsName(argument.Start)).Select(argument => _scan.Text(argument.Start)).Where(name => _macros.Contains(name) || (IsMacroName(name) && !_values.Contains(name))).Distinct(StringComparer.Ordinal)
+            : [];
 
     /// <summary>
     /// The index past the statement that begins at <paramref name="at"/>, and the index of its body's brace: -1 where it

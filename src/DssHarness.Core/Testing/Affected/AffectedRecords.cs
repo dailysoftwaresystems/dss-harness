@@ -171,17 +171,23 @@ public sealed record AffectedLack(
     IReadOnlyList<string> Frameworks,
     IReadOnlyList<AffectedChange> Changes)
 {
+    /// <summary>
+    /// Those of <see cref="Projects"/> whose code no implementation reads - an F# or a Visual Basic project: what they declare is in neither <see cref="Files"/> nor
+    /// <see cref="Types"/>, so of a listing the units that hold no test the graph knows are theirs.
+    /// </summary>
+    public IReadOnlyList<string> Unread { get; init; } = [];
+
     /// <summary>The graph's lack in the selection's words.</summary>
     /// <param name="lacking">What the graph says was lacking.</param>
     public static AffectedLack From(GraphLackingReached lacking)
     {
         ArgumentNullException.ThrowIfNull(lacking);
-        return new AffectedLack(lacking.Lack.Of, lacking.Lack.Why, lacking.Projects, lacking.Files, lacking.Types, lacking.Frameworks, [.. lacking.Changes.Select(AffectedChange.Of)]);
+        return new AffectedLack(lacking.Lack.Of, lacking.Lack.Why, lacking.Projects, lacking.Files, lacking.Types, lacking.Frameworks, [.. lacking.Changes.Select(AffectedChange.Of)]) { Unread = lacking.Unread };
     }
 
     /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
-        => Of is { Length: > 0 } && Why is { Length: > 0 } && Projects is { Count: > 0 } && Files is not null && Frameworks is not null && Changes is not null
+        => Of is { Length: > 0 } && Why is { Length: > 0 } && Projects is { Count: > 0 } && Files is not null && Frameworks is not null && Changes is not null && Unread is not null
             && Types is not null && Types.All(type => type is { Types: { Count: > 0 } names, Files: not null } && names.All(name => !string.IsNullOrEmpty(name)))
             ? null
             : "it says not what was lacking to tell which tests its changes reach, or of which projects";

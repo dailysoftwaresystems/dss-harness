@@ -68,12 +68,12 @@ public sealed class DartResolverTests
         Assert.True(use.Bound);
         Assert.Empty(use.Dynamic);
         Assert.Equal(["references outside:dart:core:double", "references dart:lib/shapes.dart.Shape", "calls dart:lib/shapes.dart.Shape.area"], DartTree.Links(use, "dart:lib/use.dart.of"));
-        Assert.Equal(["references outside:dart:core:double", "instantiates dart:lib/shapes.dart.Circle", "calls dart:lib/shapes.dart.Circle.area"], DartTree.Links(use, "dart:lib/use.dart.made"));
+        Assert.Equal(["references outside:dart:core:double", "instantiates dart:lib/shapes.dart.Circle", "calls dart:lib/shapes.dart.Circle.new", "calls dart:lib/shapes.dart.Circle.area"], DartTree.Links(use, "dart:lib/use.dart.made"));
         Assert.Equal(
-            ["references dart:lib/shapes.dart.Circle", "references dart:lib/shapes.dart.Circle", "instantiates dart:lib/shapes.dart.Circle", "calls dart:lib/shapes.dart.Circle.operator+", "instantiates dart:lib/shapes.dart.Circle"],
+            ["references dart:lib/shapes.dart.Circle", "references dart:lib/shapes.dart.Circle", "instantiates dart:lib/shapes.dart.Circle", "calls dart:lib/shapes.dart.Circle.unit", "calls dart:lib/shapes.dart.Circle.operator+", "instantiates dart:lib/shapes.dart.Circle", "calls dart:lib/shapes.dart.Circle.new"],
             DartTree.Links(use, "dart:lib/use.dart.sum"));
         Assert.Equal(
-            ["references dart:lib/shapes.dart.Circle", "uses dart:lib/shapes.dart.Circle.made", "calls outside:dart:core:num.operator+", "references dart:lib/shapes.dart.Circle", "instantiates dart:lib/shapes.dart.Circle", "calls dart:lib/shapes.dart.Doubled.twice"],
+            ["references dart:lib/shapes.dart.Circle", "uses dart:lib/shapes.dart.Circle.made", "calls outside:dart:core:num.operator+", "references dart:lib/shapes.dart.Circle", "instantiates dart:lib/shapes.dart.Circle", "calls dart:lib/shapes.dart.Circle.unit", "calls dart:lib/shapes.dart.Doubled.twice"],
             DartTree.Links(use, "dart:lib/use.dart.count"));
         Assert.Equal([new ExtractEdge("dart:lib/shapes.dart.Shape.area", "dart:lib/shapes.dart.Circle.area", CodeEdgeKinds.Dispatches, 8)], tree[Lib].Edges);
 
@@ -188,7 +188,7 @@ public sealed class DartResolverTests
         Assert.Empty(forms.Dynamic);
         Assert.Equal(["uses dart:lib/a.dart._hidden", "calls outside:dart:core:num.operator+", "uses dart:lib/src/b.dart.limit"], Of(tree["lib/src/part.dart"], "dart:lib/a.dart.fromPart"));
         Assert.Equal(["calls dart:lib/src/b.dart.Box.open"], Of(tree["lib/src/b.dart"], "dart:lib/src/b.dart.Lid.open").Where(link => link.StartsWith("calls", StringComparison.Ordinal)));
-        Assert.Equal(["references dart:lib/src/b.dart.Box", "instantiates dart:lib/src/b.dart.Box", "references dart:lib/src/b.dart.Tint"], Of(forms, "dart:lib/forms.dart.constructs"));
+        Assert.Equal(["references dart:lib/src/b.dart.Box", "instantiates dart:lib/src/b.dart.Box", "calls dart:lib/src/b.dart.Box.of", "references dart:lib/src/b.dart.Tint"], Of(forms, "dart:lib/forms.dart.constructs"));
         Assert.Equal(
             [
                 "references dart:lib/src/b.dart.Box", "uses dart:lib/src/b.dart.Box.size=", "uses dart:lib/src/b.dart.Box.size=", "uses dart:lib/src/b.dart.Box.size",
@@ -593,12 +593,12 @@ public sealed class DartResolverTests
     public async Task AGeneratedFileThatStandsAsItDid_IsReadNoMore()
     {
         var files = new Opened(DartTree.Files, "model.g.dart");
-        using var tree = new DartTree(null, files, ("lib/model.dart", "part 'model.g.dart';\nclass Model {}\nModel read() => _made();\n"));
+        using var tree = new DartTree(null, files, ("lib/model.dart", "part 'model.g.dart';\nclass Model {}\nModel read() => _made();\n"), ("lib/use.dart", "import 'model.dart';\nModel use() => read();\n"));
         tree.Ignored("lib/model.g.dart", "part of 'model.dart';\nModel _made() => Model();\n");
         await tree.BindAsync();
         Assert.Equal(1, files.Times);
 
-        tree.Write(("lib/model.dart", "part 'model.g.dart';\nclass Model {}\nModel read() { return _made(); }\n"));
+        tree.Write(("lib/use.dart", "import 'model.dart';\nModel use() { return read(); }\n"));
         await tree.BindAsync();
         Assert.Equal(1, files.Times);
 
@@ -897,21 +897,20 @@ public sealed class DartResolverTests
     }
 
     /// <summary>
-    /// A file a generator writes and git ignores is read by the analyzer and linked by no graph: a name it declares is said, not
-    /// linked and not called outside the repository, and one written again names its package as moved.
+    /// A file a generator writes and git ignores is read by the analyzer and is no file of the graph: a name it declares is linked to a
+    /// declaration of generated code's own, whose code the file that names it says, and one written again names its package as moved.
     /// </summary>
     [Fact]
-    public async Task AnIgnoredGeneratedFile_IsSaidWhereItIsNamed_AndSeenWhereItMoves()
+    public async Task AnIgnoredGeneratedFile_IsLinkedWhereItIsNamed_AndSeenWhereItMoves()
     {
         using var tree = new DartTree(null, ("lib/model.dart", "part 'model.g.dart';\nclass Model {}\nModel read() => _made();\n"));
         tree.Ignored("lib/model.g.dart", "part of 'model.dart';\nModel _made() => Model();\n");
 
         await tree.BindAsync();
 
-        Assert.Equal(["references dart:lib/model.dart.Model"], DartTree.Links(tree["lib/model.dart"], "dart:lib/model.dart.read"));
-        Assert.Equal(
-            ["3 unplaced: _made names what 'lib/model.g.dart' declares, which the graph does not link: a file a generator writes and git ignores, or one kept out"],
-            DartTree.Marks(tree["lib/model.dart"]));
+        Assert.Equal(["references dart:lib/model.dart.Model", "calls generated:lib/model.g.dart:_made"], DartTree.Links(tree["lib/model.dart"], "dart:lib/model.dart.read"));
+        Assert.Equal([new ExtractEdge("generated:lib/model.g.dart:_made", "dart:lib/model.dart.Model", CodeEdgeKinds.Instantiates, 1)], tree["lib/model.dart"].Edges!);
+        Assert.Empty(DartTree.Marks(tree["lib/model.dart"]));
         Assert.Empty((await tree.Resolver.JudgeAsync(tree.Tree(), TestContext.Current.CancellationToken)).Projects);
 
         tree.Ignored("lib/model.g.dart", "part of 'model.dart';\nModel _made([int? again]) => Model();\n");
@@ -989,12 +988,22 @@ public sealed class DartResolverTests
 
     /// <summary>
     /// What a package's <c>analysis_options.yaml</c> says is never handed to the analyzer but the experiments it turns on: a plugin it
-    /// names, which would be code of the project's choosing run beside it, is not started, and nothing is written in the project.
+    /// names, which would be code of the project's choosing run beside it, is not started, and nothing is written in the project: of one
+    /// the tree holds, and of one git ignores, nearer the file.
     /// </summary>
-    [Fact]
-    public async Task AnAnalyzersPlugin_IsNeverRun_AndNothingIsWrittenInTheProject()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnalyzersPlugin_IsNeverRun_AndNothingIsWrittenInTheProject(bool ignored)
     {
-        using var tree = new DartTree(null, (Lib, "int area() => 1;\n"), ("analysis_options.yaml", "analyzer:\n  plugins: [spy]\n  exclude: [lib/**]\n"));
+        const string Options = "analyzer:\n  plugins: [spy]\n  exclude: [lib/**]\n";
+        using var tree = new DartTree(null, (Lib, "int area() => 1;\n"), ("analysis_options.yaml", ignored ? string.Empty : Options));
+
+        if (ignored)
+        {
+            tree.Ignored("lib/analysis_options.yaml", Options);
+        }
+
         tree.Resolved(string.Empty, DartTree.Name, ("spy", Path.Combine(tree.Beside, "spy")));
         var started = Path.Combine(tree.Beside, "started.txt");
 
@@ -1211,7 +1220,8 @@ public sealed class DartResolverTests
         Assert.StartsWith($"the analyzer of the Dart 3.9.0 in '{sdk}' failed: ", tree[Lib].Lack!.Why, StringComparison.Ordinal);
         Assert.Equal("pubspec.yaml", tree[Lib].Lack!.Project);
         Assert.Equal(["--suppress-analytics", "language-server", "--protocol=analyzer", $"--cache={Path.Combine(tree.Beside, "place", "cache")}"], Assert.Single(runner.Started).Arguments);
-        Assert.All(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"], name => Assert.Equal(Path.Combine(tree.Beside, "place", "home"), runner.Started[0].Environment[name]));
+        Assert.Equal("1", runner.Started[0].Environment["DART_SERVER_DISABLE_PUB_COMMAND"]);
+        Assert.All(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "DART_DATA_HOME"], name => Assert.Equal(Path.Combine(tree.Beside, "place", "home"), runner.Started[0].Environment[name]));
 
         Assert.Equal([Lib], await tree.BindAsync());
         Assert.Equal(2, runner.Started.Count);

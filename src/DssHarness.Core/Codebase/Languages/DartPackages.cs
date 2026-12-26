@@ -66,7 +66,7 @@ internal sealed class DartPackages
     internal const string Pubspec = "pubspec.yaml";
 
     /// <summary>The name of the analyzer's own configuration, of which only the experiments change what a name is bound to.</summary>
-    private const string Options = "analysis_options.yaml";
+    internal const string Options = "analysis_options.yaml";
 
     private readonly CodeGraphTree _tree;
     private readonly IFileSystem _fileSystem;

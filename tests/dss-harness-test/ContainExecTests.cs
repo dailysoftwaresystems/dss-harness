@@ -109,6 +109,65 @@ public sealed class ContainExecTests
     }
 
     /// <summary>
+    /// However many programs are started through the step, contained or apart from the terminal, none finds or leaves in its
+    /// temporary folder a file of the .NET process that became it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManyProgramsStartedThroughTheStep_LeaveNothingInTheirTemporaryFolder(bool contained)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "on Windows .NET listens for a debugger on no file, and the step starts the program and ends by itself.");
+
+        using var temporary = new TempDirectory();
+        var asked = new ProcessRequest
+        {
+            FileName = "/bin/sh",
+            Arguments = ["-c", "printf %s \"$TMPDIR\"; ls -A \"$TMPDIR\""],
+            Environment = new Dictionary<string, string?>(StringComparer.Ordinal) { ["TMPDIR"] = temporary.Path },
+            Contained = contained,
+            ApartFromTerminal = !contained,
+        };
+
+        for (var started = 0; started < 12; started++)
+        {
+            var result = await ContainingRunner().RunAsync(asked, TestContext.Current.CancellationToken).WaitAsync(LongBound, TestContext.Current.CancellationToken);
+            Assert.Equal((0, temporary.Path, string.Empty), (result.ExitCode, result.StandardOutput, result.StandardError));
+        }
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(temporary.Path));
+    }
+
+    /// <summary>
+    /// The step listens for no debugger, and its program is not started so: it has the value its caller gave
+    /// <c>DOTNET_EnableDiagnostics</c>, one that holds nothing among them, and none where it gave none.
+    /// </summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    [InlineData("", true)]
+    [InlineData("0", true)]
+    [InlineData("1", true)]
+    [InlineData("1", false)]
+    public async Task AProgramStartedThroughTheStep_HasItsCallersOwnDiagnosticsSetting(string? value, bool contained)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "on Windows .NET listens for a debugger on no file, and the step's environment is the program's as it is.");
+
+        var result = await ContainingRunner().RunAsync(
+            new ProcessRequest
+            {
+                FileName = "/bin/sh",
+                Arguments = ["-c", "printf %s \"${DOTNET_EnableDiagnostics-none}\""],
+                Environment = new Dictionary<string, string?>(StringComparer.Ordinal) { ["DOTNET_EnableDiagnostics"] = value },
+                Contained = contained,
+                ApartFromTerminal = !contained,
+            },
+            TestContext.Current.CancellationToken).WaitAsync(LongBound, TestContext.Current.CancellationToken);
+
+        Assert.Equal((0, value ?? "none", string.Empty), (result.ExitCode, result.StandardOutput, result.StandardError));
+    }
+
+    /// <summary>
     /// A .NET program started through the step goes on where another process sends it the signal its runtime stops its
     /// threads with, as it does where a child of its own ends while a collection begins: on macOS a runtime before 10.0.13
     /// ended there, signal 11, where the step had left that signal's default flagged as a handler.
@@ -2915,7 +2974,7 @@ public sealed class ContainExecTests
         using var error = new StringWriter();
 
         // No process carries this id, on any system: past Linux's and macOS's highest, and no multiple of four on Windows.
-        var code = ContainExec.Run(job: null, counted: null, group: true, scope: false, utf8: false, channel, starter: int.MaxValue, CliRunner.CliProgram, ["--version"], error);
+        var code = ContainExec.Run(job: null, counted: null, group: true, scope: false, utf8: false, diagnostics: null, status: channel, starter: int.MaxValue, CliRunner.CliProgram, ["--version"], error);
 
         Assert.Equal((ContainExec.Failed, ContainExec.StarterEndedLine(channel, int.MaxValue) + Environment.NewLine), (code, error.ToString()));
     }
@@ -3024,6 +3083,7 @@ public sealed class ContainExecTests
             group: false,
             scope: false,
             utf8: false,
+            diagnostics: null,
             Path.Combine(Environment.SystemDirectory, "waitfor.exe"),
             ["/T", "60", "DssHarnessNeverGiven"],
             status,

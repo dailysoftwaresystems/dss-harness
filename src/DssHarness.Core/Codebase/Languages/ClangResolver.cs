@@ -32,7 +32,7 @@ internal sealed class ClangResolver(
     Func<string, CancellationToken, Task<IDisposable>> hold) : ICodeGraphResolver
 {
     /// <summary>What begins the tag of every file it answers; a change of what it makes of clang's answers changes it.</summary>
-    internal const string Tag = "clang:4:";
+    internal const string Tag = "clang:7:";
 
     /// <summary>Why no file of a tree none of whose builds is there is bound, and what to do about it.</summary>
     internal const string NoBuild = $"no build of the tree says how its C and C++ files are compiled: run '{ToolPackage.Command} build --legs <leg>' in it once, naming a leg of its project, whose CMake is 3.20 or later";
@@ -60,15 +60,24 @@ internal sealed class ClangResolver(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// A clang with its library, where a file is one of C's or C++'s by its name. On Windows Visual Studio's own installer is
-    /// asked where its clang is, the one program started; nothing of the tree is. That no build is there yet is no lack of the
+    /// A clang with its library, new enough, where a file is one of C's or C++'s by its name. On Windows Visual Studio's own installer is
+    /// asked where its clang is, and a child of the tool loads the library found, reading no file; nothing of the tree is started. That no build is there yet is no lack of the
     /// machine's, and is said by a sync alone.
     /// </remarks>
     public async Task<IReadOnlyList<ExtractLack>> LackingAsync(string root, IReadOnlyList<string> files, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(files);
 
-        return files.Any(IsSource) && await find(cancellationToken).ConfigureAwait(false) is null ? [new ExtractLack(Language, ClangInstalls.Missing(system))] : [];
+        if (!files.Any(IsSource))
+        {
+            return [];
+        }
+
+        var why = await find(cancellationToken).ConfigureAwait(false) is { } clang
+            ? await readers.RefusalAsync(clang, root, cancellationToken).ConfigureAwait(false)
+            : ClangInstalls.Missing(system);
+
+        return why is null ? [] : [new ExtractLack(Language, why)];
     }
 
     /// <summary>Whether the name of <paramref name="file"/> is one a file of C or C++ has.</summary>
@@ -89,7 +98,7 @@ internal sealed class ClangResolver(
 
         return new Judgement(clang, units, untold, records, before, standing, of)
         {
-            KeptOfAnother = standing.Count < units.Count || before.Count > units.Count || of is not { } bound || bound.Tree != tree.Digest || bound.Elsewhere != Named(new(records, standing, untold)),
+            KeptOfAnother = standing.Count < units.Count || before.Count > units.Count || of is not { } bound || bound.Tree != tree.DigestFor(Languages) || bound.Elsewhere != Named(new(records, standing, untold)),
         };
     }
 
@@ -464,7 +473,7 @@ internal sealed class ClangResolver(
 
             if (files.IsFileOrUnlooked(list))
             {
-                var (compiles, why) = ClangCompiles.Read(files.ReadAllText(list), system == PlatformId.Windows);
+                var (compiles, why) = ClangCompiles.Read(files.ReadAllText(list), build, system == PlatformId.Windows, path => files.IsFileOrUnlooked(path) ? files.ReadAllText(path) : null);
 
                 if (why is not null)
                 {

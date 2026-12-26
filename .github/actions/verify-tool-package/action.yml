@@ -77,3 +77,12 @@ runs:
           echo "::error::'dssharness help graph-languages' did not list the C# language."
           exit 1
         fi
+
+        # The program the graph asks MSBuild of C#'s projects through is carried beside the tool and started by the
+        # runtime (DssHarness.BuildTool): a package that lost it, or the files the runtime starts it by, would bind every
+        # tree all the same, at a start of the build tool for each question. With nothing asked of it, it ends.
+        program=$(find "$RUNNER_TEMP/verify-tool-package/tool" -name dssharness-buildtool.dll -print -quit)
+        if [ -z "$program" ] || ! dotnet exec "$program" . < /dev/null; then
+          echo "::error::The package carries no dssharness-buildtool.dll that starts."
+          exit 1
+        fi

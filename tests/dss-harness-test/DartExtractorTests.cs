@@ -464,7 +464,7 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
 
     /// <summary>
     /// An import or an export carries its prefix, its combinators and whether it is deferred as Dart writes them; each of
-    /// its configurations' URIs stands in for it, with them; a dart: library and a package are imports by an address.
+    /// its configurations' URIs is an import of its own, with them; a dart: library and a package are imports by an address.
     /// </summary>
     [Fact]
     public void AnImport_CarriesItsPrefix_ItsCombinators_AndItsConfigurations()
@@ -481,8 +481,8 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
                 new ExtractImport(CodeImportForms.Address, "dart:async", 1),
                 new ExtractImport(CodeImportForms.Address, "package:http/http.dart", 2) { Prefix = "http" },
                 new ExtractImport(CodeImportForms.Relative, "stub.dart", 3) { Prefix = "platform" },
-                new ExtractImport(CodeImportForms.Relative, "io.dart", 3) { Prefix = "platform", Fallback = true },
-                new ExtractImport(CodeImportForms.Relative, "web.dart", 3) { Prefix = "platform", Fallback = true },
+                new ExtractImport(CodeImportForms.Relative, "io.dart", 3) { Prefix = "platform" },
+                new ExtractImport(CodeImportForms.Relative, "web.dart", 3) { Prefix = "platform" },
                 new ExtractImport(CodeImportForms.Relative, "src/api.dart", 4) { Export = true },
             ],
             extract.Imports.Select(import => import with { Show = null, Hide = null }));

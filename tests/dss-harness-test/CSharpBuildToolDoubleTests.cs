@@ -29,7 +29,7 @@ public sealed class CSharpBuildToolDoubleTests
     [Fact]
     public async Task TheDoublesAnswer_IsTheBuildToolsShape_AndBindsTheFixtureAsItDoes()
     {
-        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
         using var real = new TempDirectory();
@@ -92,7 +92,7 @@ public sealed class CSharpBuildToolDoubleTests
     [InlineData("throw new System.InvalidOperationException(\"no\");", "made.AddSource(\"Made.g.cs\", \"\")", "CS8784")]
     public async Task ABuildsGenerators_RunByItsOwnCompilerForItsMetadataAlone_AreToldAsABuildTellsThem(string begins, string writes, string? told)
     {
-        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
         using var temp = new TempDirectory();

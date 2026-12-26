@@ -109,6 +109,12 @@ public sealed class PythonInstallsTests : IDisposable
         Assert.Null(installs.OfAnother(tree, _tree.Combine("app", ".venv", "Lib", "site-packages", "requests", "api.py")));
         Assert.Null(installs.OfAnother(tree, _elsewhere.Combine("cart.py")));
 
+        // A project of that checkout installed to be edited is the worktree's own folder; what is outside the repository, and a line that runs code, name none of it.
+        Assert.Empty(installs.SourcesOf(tree, "app/deep"));
+        _tree.WriteFile("trees/a1/libs/pay/src/pay.py", string.Empty);
+        _tree.WriteFile("app/.venv/Lib/site-packages/pay.pth", $"# pay\nimport pay\n{_tree.Combine("libs", "pay", "src")}\n{_tree.Combine("libs", "gone")}\n{_elsewhere.Path}\n");
+        Assert.Equal(["libs/pay/src"], (await Installs(null, null).OverAsync(tree, TestContext.Current.CancellationToken)).SourcesOf(tree, "app/deep"));
+
         async Task<string?> Of(string root, string folder) => (await Installs(null, _tree.Combine("active")).OverAsync(root, TestContext.Current.CancellationToken)).EnvironmentOf(root, folder) is { } found ? Path.GetFullPath(found.Folder) : null;
     }
 
@@ -124,6 +130,16 @@ public sealed class PythonInstallsTests : IDisposable
 
         Assert.Equal(server, (await Installs(null, null, pyright: path).OverAsync(_tree.Path, TestContext.Current.CancellationToken)).PyrightOf(_tree.Path, string.Empty)?.Server);
         Assert.Null((await Installs(null, null).OverAsync(_tree.Path, TestContext.Current.CancellationToken)).PyrightOf(_tree.Path, string.Empty));
+    }
+
+    /// <summary>The program of pip's package of that name, which fetches pyright, and Node.js where there is none, as it runs, is no pyright: none is started where it is all there is.</summary>
+    [Fact]
+    public async Task ThePyrightOfPipsPackage_IsNone()
+    {
+        _elsewhere.WriteFile("venv/lib/python3.14/site-packages/pyright/langserver.py", string.Empty);
+        var path = _elsewhere.WriteFile("venv/bin/pyright-langserver", "#!/venv/bin/python\n");
+
+        Assert.Null((await Installs(null, null, pyright: path).OverAsync(_tree.Path, TestContext.Current.CancellationToken)).PyrightOf(_tree.Path, string.Empty));
     }
 
     /// <summary>pytest is the environment's, run by its interpreter; the PATH's where the project has no environment, and none in place of one an environment lacks.</summary>

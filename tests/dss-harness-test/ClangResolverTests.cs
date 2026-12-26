@@ -115,6 +115,22 @@ public sealed class ClangResolverTests
         Assert.All(main.References.Where(reference => reference.Targets is []), reference => Assert.StartsWith("__", reference.Name, StringComparison.Ordinal));
     }
 
+    /// <summary>What a runtime of the repository's own defines of the compiler's functions, as clang lets it for some machines, is linked as any function is.</summary>
+    [Fact]
+    public async Task ACompilersFunctionTheRepositoryDefines_IsLinkedToItsBody()
+    {
+        using var tree = await TreeAsync(
+            ("cache.hpp", "extern \"C\" void __clear_cache(void* from, void* to);\n"),
+            ("cache.cpp", "#include \"cache.hpp\"\nvoid __clear_cache(void* from, void* to) {}\n"),
+            ("jit.cpp", "#include \"cache.hpp\"\nvoid written(char* code) { __clear_cache(code, code + 4); }\n"));
+        Compiles(tree, "x", ("cache.cpp", ["--target=aarch64-linux-gnu"]), ("jit.cpp", ["--target=aarch64-linux-gnu"]));
+
+        var jit = await OfAsync(tree, "jit.cpp");
+
+        Assert.Empty(jit.Dynamic);
+        Assert.Equal(["2 calls __clear_cache -> cpp:__clear_cache(void*,void*)"], Said(jit));
+    }
+
     /// <summary>A method that overrides another is run by whoever calls that one: the edge is said from the one overridden, whatever file it is in.</summary>
     [Fact]
     public async Task AnOverride_IsReachedFromWhatItOverrides()
@@ -250,6 +266,27 @@ public sealed class ClangResolverTests
         tree.Write("one.h", "inline int one() { return 2; }\n");
         Assert.Empty(Marks(await OfAsync(tree, "two.cpp")));
         Assert.Equal(["one.cpp three.cpp two.cpp", "one.cpp two.cpp"], _asked.Select(files => string.Join(' ', files)));
+    }
+
+    /// <summary>What gives a library's template a lambda is the code it was where a line above it is edited, though clang names that template by the place the lambda begins at.</summary>
+    [Fact]
+    public async Task WhatGivesALibraryALambda_IsTheSame_WhereTheCodeAboveItIsEdited()
+    {
+        using var system = new TempDirectory();
+        system.WriteFile("each.hpp", "template <class F> int each(F f) { return f(1); }\n");
+        using var tree = await TreeAsync(("a.cpp", "#include <each.hpp>\nint above() { return 1; }\nint use() { return each([](int x) { return x; }); }\n"));
+        Compiles(tree, "x", ("a.cpp", ["-isystem", system.Path]));
+        await tree.SyncAsync();
+        var before = await GivenAsync();
+
+        tree.Write("a.cpp", "#include <each.hpp>\nint above() { return 1 + 1; }\nint use() { return each([](int x) { return x; }); }\n");
+        await tree.SyncAsync();
+
+        Assert.Contains("each -> outside:each.hpp:", before, StringComparison.Ordinal);
+        Assert.Equal(before, await GivenAsync());
+
+        async Task<string> GivenAsync()
+            => string.Join('\n', (await OfAsync(tree, "a.cpp")).References.Where(reference => reference.From.Whole() == "cpp:use()").Select(reference => $"{reference.Name} -> {string.Join(' ', reference.Targets ?? [])}"));
     }
 
     /// <summary>
@@ -1076,6 +1113,11 @@ public sealed class ClangResolverTests
         Assert.Equal([new ExtractLack("cpp", ClangInstalls.Missing(new HostPlatform().Current))], await Resolver(null).LackingAsync(tree.Tree, ["docs/a.md", "src/a.CPP"], token));
         Assert.Empty(await Resolver(null).LackingAsync(tree.Tree, ["docs/a.md"], token));
         Assert.Empty(await Resolver(await ClangReadersTests.ClangAsync()).LackingAsync(tree.Tree, ["a.c"], token));
+
+        // One found whose library cannot be used, one too old among them, is told as one that lacks: its library is loaded to know.
+        var broken = new ClangInstall(Path.Combine(tree.Tree, "a.cpp"), tree.Tree);
+        Assert.StartsWith($"libclang '{broken.Library}' could not be used: ", Assert.Single(await Resolver(broken).LackingAsync(tree.Tree, ["a.c"], token)).Why);
+        Assert.Empty(await Resolver(broken).LackingAsync(tree.Tree, ["docs/a.md"], token));
 
         tree.Resolving(Resolver(null));
         var lacking = await OfAsync(tree, "a.cpp");
