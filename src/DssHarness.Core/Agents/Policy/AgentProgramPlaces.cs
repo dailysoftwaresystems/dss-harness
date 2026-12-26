@@ -52,13 +52,15 @@ internal sealed class AgentProgramPlaces(IFileSystem files, string directory, st
     /// <summary>Where the system opens <paramref name="spelt"/>; null where it is no path, or one of another machine, which is asked for nothing.</summary>
     /// <param name="spelt">The path.</param>
     /// <exception cref="UntoldPathException">Where it leads cannot be told past a place, which is named.</exception>
-    public string? PlaceOf(string spelt)
-    {
-        if (spelt.Length == 0 || (windows && PlatformPaths.NamesAShare(spelt)))
-        {
-            return null;
-        }
+    public string? PlaceOf(string spelt) => spelt.Length == 0 || (windows && PlatformPaths.NamesAShare(spelt)) ? null : Opened(files, directory, spelt);
 
+    /// <summary>Where the system opens <paramref name="spelt"/>, a share's among them, for whoever knows it for a place that may be asked; null where it is no path.</summary>
+    /// <param name="files">Says where the system opens a path.</param>
+    /// <param name="directory">Where the program starts, whole.</param>
+    /// <param name="spelt">The path.</param>
+    /// <exception cref="UntoldPathException">Where it leads cannot be told past a place, which is named.</exception>
+    public static string? Opened(IFileSystem files, string directory, string spelt)
+    {
         try
         {
             return files.Opened(spelt, directory).Path;

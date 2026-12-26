@@ -1,5 +1,8 @@
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Orchestration;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 
@@ -178,7 +181,8 @@ public sealed class CSharpRazorTests
     }
 
     /// <summary>
-    /// Each SDK of this machine writes the C# of the rows' files with its own Razor generator, and binds them as the double's
+    /// Each SDK of this machine whose compiler the tool binds through - an older one's lacks what the binding calls, so a tree whose build runs it is
+    /// said unread (<see cref="CSharpCompilersTests"/>) - writes the C# of the rows' files with its own Razor generator, and binds them as the double's
     /// does: each file's declarations and each reference of the repository's alike, on the same lines. And a version of them no
     /// disk holds - a component's text another, a page come - binds as a tree of those texts does, by its generator run over
     /// copies. Needs the targeting packs of ASP.NET Core, which each SDK holds; no package.
@@ -196,8 +200,10 @@ public sealed class CSharpRazorTests
         var (doubled, doubledThen) = (await BoundAsync(files), await BoundAsync([.. files.Where(file => texts.All(text => text.Path != file.Path)), .. texts]));
 
         var otherwise = new List<string>();
+        var sdks = await SdksAsync(machine);
+        Assert.SkipUnless(sdks.Count > 0, "No SDK on this machine holds a compiler the tool binds through.");
 
-        foreach (var sdk in await SdksAsync(machine))
+        foreach (var (sdk, make) in sdks)
         {
             var framework = $"net{sdk[..sdk.IndexOf('.', sdk.IndexOf('.', StringComparison.Ordinal) + 1)]}";
             using var temp = new TempDirectory();
@@ -211,7 +217,7 @@ public sealed class CSharpRazorTests
                     _ => file,
                 }),
             ]);
-            var resolver = new CSharpResolver(machine, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System, []);
+            var resolver = make(machine, CSharpTrees.Files, new HarnessFactory().OrchestrationStore);
             var real = await CSharpTrees.BoundByAsync(resolver, machine, temp, entries);
 
             Assert.Equal(doubled.Keys.Order(StringComparer.Ordinal), real.Keys.Order(StringComparer.Ordinal));
@@ -283,12 +289,26 @@ public sealed class CSharpRazorTests
         static IReadOnlyList<string> Told(FileExtract extract) => [.. extract.Nodes.Select(node => $"{node.Id} {node.Start}-{node.End}"), .. Said(extract)];
     }
 
-    /// <summary>The version of each SDK of this machine that <paramref name="machine"/>'s build tool lists.</summary>
-    private static async Task<IReadOnlyList<string>> SdksAsync(ProcessRunner machine)
+    /// <summary>Each SDK of this machine whose compiler the tool binds through, as <paramref name="machine"/>'s build tool lists them: its version, and what makes the resolver that runs through it.</summary>
+    private static async Task<IReadOnlyList<(string Version, Func<IProcessRunner, IFileSystem, OrchestrationStore, ICodeGraphResolver> Make)>> SdksAsync(ProcessRunner machine)
     {
         var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"], WorkingDirectory = Path.GetTempPath() }, TestContext.Current.CancellationToken);
         Assert.True(listed.Succeeded, listed.StandardError);
-        return [.. listed.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(line => line.Split(' ')[0])];
+        var compilers = new CSharpCompilers(machine, CSharpTrees.Files, TestHost.System);
+        var sdks = new List<(string Version, Func<IProcessRunner, IFileSystem, OrchestrationStore, ICodeGraphResolver> Make)>();
+
+        foreach (var sdk in HostProbes.ReadSdks(listed.StandardOutput))
+        {
+            var compiler = compilers.Of(new DotnetSdk(sdk.Version, Path.Combine(sdk.Location, sdk.Version)));
+            TestContext.Current.TestOutputHelper?.WriteLine($"{sdk.Version}: {compiler.Unbound ?? "binds"}");
+
+            if (compiler.Make is { } make)
+            {
+                sdks.Add((sdk.Version, make));
+            }
+        }
+
+        return sdks;
     }
 
     /// <summary>

@@ -458,6 +458,11 @@ internal sealed class CSharpReach
 
         asked.UnionWith(Touched());
 
+        if (walk.Compared.Count > 0)
+        {
+            asked.UnionWith(Holding(types, kin.Below(walk.Compared)).SelectMany(type => declaring.GetValueOrDefault(type) ?? []));
+        }
+
         // What a Razor file sets on a component by a name's text is of a parameter no word of it names, and no binding holds one that comes: each that uses the component is asked.
         var components = Components();
 
@@ -670,6 +675,39 @@ internal sealed class CSharpReach
         }
     }
 
+    /// <summary>The records and the structures that hold a value of one of <paramref name="below"/>, or one with a part of it (<see cref="CSharpBases.PartsOf"/>): what their compiler makes of them runs its <c>Equals</c>, its <c>GetHashCode</c> and its <c>ToString</c>.</summary>
+    private static HashSet<string> Holding(IReadOnlyDictionary<string, List<INamedTypeSymbol>> types, HashSet<string> below)
+    {
+        var holding = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (whole, symbols) in types)
+        {
+            foreach (var symbol in symbols.Where(symbol => symbol.IsRecord || symbol.TypeKind == TypeKind.Struct))
+            {
+                var open = new Stack<ITypeSymbol>(symbol.GetMembers().Where(member => !member.IsStatic).Select(member => (member as IFieldSymbol)?.Type ?? (member as IPropertySymbol)?.Type).OfType<ITypeSymbol>());
+
+                while (open.TryPop(out var at))
+                {
+                    Work.Step();
+
+                    if (CSharpBases.PartsOf(at) is { } parts)
+                    {
+                        foreach (var part in parts)
+                        {
+                            open.Push(part);
+                        }
+                    }
+                    else if (at is INamedTypeSymbol of && below.Contains(CSharpSurface.WholeOf(of)))
+                    {
+                        holding.Add(whole);
+                    }
+                }
+            }
+        }
+
+        return holding;
+    }
+
     /// <summary>What proves a file that writes one of <paramref name="names"/> untouched, each a member's looked up on one of <paramref name="below"/>.</summary>
     private static CSharpUntouched Untouched(IReadOnlySet<string> names, IReadOnlySet<string> worded, HashSet<string> below, IReadOnlyDictionary<string, List<INamedTypeSymbol>> types)
     {
@@ -811,6 +849,9 @@ internal sealed class CSharpReach
         /// <summary>Each type a member of which moved, by its whole name.</summary>
         public HashSet<string> Touched { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>Each type a member of which moved that a value of it is compared or printed by, by its whole name: what the compiler makes of a type that holds one runs it with no word of either.</summary>
+        public HashSet<string> Compared { get; } = new(StringComparer.Ordinal);
+
         /// <summary>Each type a constructor of which moved, by its whole name: met wherever a value of it is made or handed on, with no word of it.</summary>
         public HashSet<string> Making { get; } = new(StringComparer.Ordinal);
 
@@ -881,6 +922,11 @@ internal sealed class CSharpReach
             var type = CSharpSurface.Outer(within);
             Touched.Add(type);
             Answers(within, name);
+
+            if (name is WellKnownMemberNames.ObjectEquals or WellKnownMemberNames.ObjectGetHashCode or WellKnownMemberNames.ObjectToString)
+            {
+                Compared.Add(type);
+            }
 
             if (name == CSharpSurface.Constructor)
             {

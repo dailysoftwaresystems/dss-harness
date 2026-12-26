@@ -1108,7 +1108,7 @@ public sealed class CodebaseGraphService(
     /// Where the tree at <paramref name="tree"/> stands, as a link of it is told (<see cref="CodeGraphTreeRoot"/>): how paths
     /// compare there asked of the file system where a link reads a path of the machine, once.
     /// </summary>
-    private CodeGraphTreeRoot RootOf(string tree) => new(tree, () => PathCase.Nearest(_fileSystem, tree));
+    private CodeGraphTreeRoot RootOf(string tree) => CodeGraphTreeRoot.Of(_fileSystem, tree);
 
     /// <summary>The file <paramref name="path"/> as the linker is given it: a generated file under <c>generated: exclude</c> is listed and its extract kept, its declarations left out of the link.</summary>
     /// <param name="path">Its path.</param>
@@ -4966,14 +4966,15 @@ public sealed class CodebaseGraphService(
 
                     // A file a resolver binds is of a language it binds, each of which an implementation reads: the service refuses a resolver of one none does (Readable).
                     var extractor = _service._extractors.Find(entry.Language!)!;
-                    var name = CodeGraphIds.ExtractName(entry.Blob!, path, extractor.Language, extractor.Version, file.Tag);
+                    var tag = CodeGraphReadings.WithBound(entry.Settings, file.Tag, extractor.Takes.Count > 0);
+                    var name = CodeGraphIds.ExtractName(entry.Blob!, path, extractor.Language, extractor.Version, tag);
 
                     if (name != entry.Extract)
                     {
                         // The extract the entry named until now - one this sync's read wrote among them, which no record
                         // names - is dropped by the entry's write over it (EntryMap).
-                        Keep(name, new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, entry.Blob!, path, entry.Lines ?? 1, file.Extract) { Settings = file.Tag });
-                        entries[path] = entry = entry with { Extract = name, Settings = file.Tag };
+                        Keep(name, new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, entry.Blob!, path, entry.Lines ?? 1, file.Extract) { Settings = tag });
+                        entries[path] = entry = entry with { Extract = name, Settings = tag };
                         _read[path] = file.Extract;
                     }
 

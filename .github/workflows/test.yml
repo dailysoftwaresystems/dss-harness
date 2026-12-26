@@ -187,14 +187,15 @@ jobs:
           # the Test step's limit, the answer is more shards here, or that method made several - never
           # a longer limit. macOS on arm64 has the shorter shards of the two macOS runners, for its machines
           # wander the most: over seven runs one took three and a half times as long as the middle one.
-          # Windows and Linux on x86_64 have one more than their middle shard asks, so one on a slow machine ends within 45 too.
+          # Linux on x86_64 has one more than its middle shard asks, so one on a slow machine ends within 45 too. Windows on x86_64
+          # has more, for a test's own time wanders most there: six shards dealt evenly took 23 to 38 minutes in one run.
           #
           # macOS on Intel is macOS 15, for GitHub loses contact with macos-26-intel machines in the middle of a job; macOS 26
           # runs on arm64. GitHub removes macos-15-intel in November 2027: see docs/releasing.md.
           RUNNERS: |
             ubuntu-latest 5           # Linux x86_64
             ubuntu-24.04-arm 5        # Linux arm64
-            windows-latest 6          # Windows x86_64
+            windows-latest 8          # Windows x86_64
             windows-11-vs2026-arm 10  # Windows arm64
             macos-15-intel 27         # macOS x86_64
             macos-latest 17           # macOS arm64

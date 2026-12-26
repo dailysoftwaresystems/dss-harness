@@ -295,6 +295,16 @@ internal sealed class CodebaseGraphTree : IDisposable
         return Restarted();
     }
 
+    /// <summary>The same tree given by <paramref name="root"/>, another path that leads to it, and synced by a service that holds nothing of it from now on.</summary>
+    /// <param name="root">A short name of its folder, a link to it, a letter mapped to it.</param>
+    public CodebaseGraphTree GivenAs(string root)
+    {
+        Tree = root;
+        Layout = new HarnessLayout(root, root);
+        Run = RecordLess(Layout, Run.Name);
+        return Restarted();
+    }
+
     /// <summary>This graph synced by a service that holds nothing of it, over <paramref name="files"/>, from now on.</summary>
     public CodebaseGraphTree WithFiles(IFileSystem files)
     {

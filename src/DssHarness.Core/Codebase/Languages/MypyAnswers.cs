@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 
@@ -27,6 +28,31 @@ internal readonly record struct MypyReference(int Line, int Column, string Targe
 /// <param name="Name">The declaration's name from the module, its classes before it, joined by dots; empty for the module itself.</param>
 internal sealed record MypyDeclaration(string Module, string Path, string Name);
 
+/// <summary>What mypy's own record of a module it checked says, but for the names it declares: kept while the record stands as it did, so a run that checked one module again has that one's read alone.</summary>
+internal sealed record MypyCheckedModule
+{
+    /// <summary>How its records of the cache stood as it was read.</summary>
+    public string Stamp { get; init; } = string.Empty;
+
+    /// <summary>The file mypy read it from, as mypy names it.</summary>
+    public string Path { get; init; } = string.Empty;
+
+    /// <summary>The modules it imports, as mypy found them.</summary>
+    public IReadOnlyList<string> Imports { get; init; } = [];
+
+    /// <summary>What tells one checking of it from another (<see cref="MypyAnswers.KeyOf"/>); null where that was not asked.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Key { get; init; }
+
+    /// <summary>What tells one state of what it declares from another (<see cref="MypyAnswers.DeclaredBy"/>); null where its record does not say it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Declared { get; init; }
+
+    /// <summary>The modules its classes are built on (<see cref="MypyAnswers.BasedOn"/>); null where that was not asked.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Based { get; init; }
+}
+
 /// <summary>An answer of mypy's in a shape this reader does not know: nothing is read of it, never a part.</summary>
 /// <param name="file">The file of its cache.</param>
 /// <param name="why">What is not as it is known.</param>
@@ -36,13 +62,19 @@ internal sealed class MypyAnswerException(string file, string why) : Exception($
 /// What a run of mypy answered, read from the JSON its cache holds: the references of a module (<c>.refs.json</c>), and the
 /// declaration a whole name is of, looked for in the records of the modules' own names (<c>.data.json</c>), a class's member along
 /// the order mypy says its bases are looked through. A member no class of that order declares, which mypy writes as the class's
-/// all the same, is of no declaration. Each module's record is read once, when a name first asks for it. A file in any other
+/// all the same, is of no declaration. Each module's record is read once, when it is first asked for, and not at all where what an earlier read of it said is at hand and its files stand
+/// as they did; and what it declares, the most of it, only when a name of it is. A file in any other
 /// shape than the one known is refused whole (<see cref="MypyAnswerException"/>).
 /// </summary>
 /// <param name="read">The bytes of a file of the cache, by its path from the cache's folder of the Python version with forward separators; null where none is.</param>
-internal sealed class MypyAnswers(Func<string, byte[]?> read)
+/// <param name="stampOf">How a file of the cache stands, by the same path: another text wherever it was written since; null where none is.</param>
+/// <param name="kept">What an earlier read said of each module, by its name.</param>
+internal sealed class MypyAnswers(Func<string, byte[]?> read, Func<string, string?> stampOf, Func<string, MypyCheckedModule?> kept)
 {
     private readonly Dictionary<string, Module?> _modules = new(StringComparer.Ordinal);
+
+    /// <summary>What its record says of each module asked for, by its name: what the next read is told as kept.</summary>
+    public IEnumerable<KeyValuePair<string, MypyCheckedModule>> Modules => _modules.Values.OfType<Module>().Select(module => KeyValuePair.Create(module.Name, module.About));
 
     /// <summary>The declaration of each whole name asked for, looked for once however many references name it.</summary>
     private readonly Dictionary<string, MypyDeclaration?> _declarations = new(StringComparer.Ordinal);
@@ -213,7 +245,7 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read)
 
     /// <summary>The modules <paramref name="module"/> imports, as mypy found them; none where it checked no such module.</summary>
     /// <param name="module">The module's whole name.</param>
-    public IReadOnlyList<string> ImportsOf(string module) => Named(module)?.Imports ?? [];
+    public IReadOnlyList<string> ImportsOf(string module) => Named(module)?.About.Imports ?? [];
 
     /// <summary>
     /// What tells one checking of the module <paramref name="module"/> from another: a digest of what mypy's own records say it was
@@ -225,28 +257,25 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read)
     public string? KeyOf(string module)
     {
         ArgumentNullException.ThrowIfNull(module);
-        var stem = module.Replace('.', '/');
 
-        return Of($"{stem}/__init__") ?? Of(stem);
-
-        string? Of(string stem)
+        if (Named(module) is not { } found)
         {
-            var file = $"{stem}.meta.json";
-            var about = Parsed(file);
-
-            if (about is null)
-            {
-                return null;
-            }
-
-            if (about.RootElement.ValueKind != JsonValueKind.Object || Keyed.Any(name => !about.RootElement.TryGetProperty(name, out _)))
-            {
-                throw new MypyAnswerException(file, "it does not say all a module is checked by");
-            }
-
-            var more = Parsed($"{stem}.meta_ex.json");
-            return FileContentHash.OfText($"{string.Join('\n', Keyed.Select(name => about.RootElement.GetProperty(name).GetRawText()))}\n{more?.RootElement.GetRawText()}");
+            return null;
         }
+
+        if (found.About.Key is null)
+        {
+            var about = found.Record;
+
+            if (Keyed.Any(name => !about.TryGetProperty(name, out _)))
+            {
+                throw new MypyAnswerException($"{found.Stem}.meta.json", "it does not say all a module is checked by");
+            }
+
+            found.About = found.About with { Key = FileContentHash.OfText($"{string.Join('\n', Keyed.Select(name => about.GetProperty(name).GetRawText()))}\n{Parsed($"{found.Stem}.meta_ex.json")?.RootElement.GetRawText()}") };
+        }
+
+        return found.About.Key;
     }
 
     /// <summary>
@@ -260,8 +289,18 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read)
     {
         ArgumentNullException.ThrowIfNull(module);
 
+        if (Named(module) is not { } found)
+        {
+            return [];
+        }
+
+        if (found.About.Based is { } known)
+        {
+            return known;
+        }
+
         var based = new SortedSet<string>(StringComparer.Ordinal);
-        var open = new Stack<Scope>(Named(module)?.Own.Classes() ?? []);
+        var open = new Stack<Scope>(found.Own.Classes());
 
         while (open.TryPop(out var type))
         {
@@ -283,7 +322,8 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read)
             }
         }
 
-        return [.. based];
+        found.About = found.About with { Based = [.. based] };
+        return found.About.Based!;
     }
 
     /// <summary>What tells one state of what the module <paramref name="module"/> declares from another, as mypy's records say it; empty where it checked no such module. Reads its record alone.</summary>
@@ -291,15 +331,8 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read)
     public string DeclaredBy(string module)
     {
         ArgumentNullException.ThrowIfNull(module);
-        var stem = module.Replace('.', '/');
-
-        return Of($"{stem}/__init__") ?? Of(stem) ?? string.Empty;
-
-        string? Of(string stem)
-        {
-            var about = Parsed($"{stem}.meta.json");
-            return about is null ? null : Text(about.RootElement, "interface_hash") ?? throw new MypyAnswerException($"{stem}.meta.json", "it does not say all a module is checked by");
-        }
+        return Named(module) is not { } found ? string.Empty
+            : found.About.Declared ?? throw new MypyAnswerException($"{found.Stem}.meta.json", "it does not say all a module is checked by");
     }
 
     /// <summary>What of a module's record says what it was checked by.</summary>
@@ -443,28 +476,35 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read)
     {
         var (meta, data) = ($"{stem}.meta.json", $"{stem}.data.json");
 
-        var about = Parsed(meta);
-
-        if (about is null)
+        if (stampOf(meta) is not { } standing)
         {
             return null;
         }
 
-        if (about.RootElement.ValueKind != JsonValueKind.Object || Text(about.RootElement, "id") != name || Text(about.RootElement, "path") is not { } path)
+        var stamp = $"{meta[(meta.LastIndexOf('/') + 1)..]} {standing} {stampOf($"{stem}.meta_ex.json")}";
+        JsonPart? record = null;
+        var about = kept(name) is { } held && held.Stamp == stamp ? held : Read(Record());
+
+        return about is null ? null : new Module(name, stem, about, () => Record() ?? throw new MypyAnswerException(meta, "it is not there"), module =>
         {
-            throw new MypyAnswerException(meta, $"it is not the record of the module '{name}' and its file");
-        }
+            var held = (Parsed(data) ?? throw new MypyAnswerException(data, "it is not there")).RootElement;
 
-        var held = (Parsed(data) ?? throw new MypyAnswerException(data, "it is not there")).RootElement;
+            return held.ValueKind == JsonValueKind.Object && Text(held, ".class") == "MypyFile" && Text(held, "_fullname") == name ? new Scope(module, string.Empty, held, data)
+                : throw new MypyAnswerException(data, $"it is not the names of the module '{name}'");
+        });
 
-        if (held.ValueKind != JsonValueKind.Object || Text(held, ".class") != "MypyFile" || Text(held, "_fullname") != name)
-        {
-            throw new MypyAnswerException(data, $"it is not the names of the module '{name}'");
-        }
+        JsonPart? Record() => record ??= Parsed(meta)?.RootElement;
 
-        var module = new Module(name, path, stem, about.RootElement.TryGetProperty("dependencies", out var imports) ? [.. Items(imports, meta).Select(import => import.ValueKind == JsonValueKind.String ? import.GetString()! : throw new MypyAnswerException(meta, "a module it imports is no name"))] : []);
-        module.Own = new Scope(module, string.Empty, held, data);
-        return module;
+        MypyCheckedModule? Read(JsonPart? said)
+            => said is not { } root ? null
+                : root.ValueKind != JsonValueKind.Object || Text(root, "id") != name || Text(root, "path") is not { } path ? throw new MypyAnswerException(meta, $"it is not the record of the module '{name}' and its file")
+                : new()
+                {
+                    Stamp = stamp,
+                    Path = path,
+                    Declared = Text(root, "interface_hash"),
+                    Imports = root.TryGetProperty("dependencies", out var imports) ? [.. Items(imports, meta).Select(import => import.ValueKind == JsonValueKind.String ? import.GetString()! : throw new MypyAnswerException(meta, "a module it imports is no name"))] : [],
+                };
     }
 
     /// <summary>The JSON of the file <paramref name="file"/>; null where there is none.</summary>
@@ -497,19 +537,23 @@ internal sealed class MypyAnswers(Func<string, byte[]?> read)
     private static string? Text(JsonPart holder, string name)
         => holder.TryGetProperty(name, out var element) && element.ValueKind == JsonValueKind.String ? element.GetString() : null;
 
-    /// <summary>A module mypy checked: its name, its file, what its files of the cache begin with and the modules it imports.</summary>
-    private sealed class Module(string name, string path, string stem, IReadOnlyList<string> imports)
+    /// <summary>A module mypy checked: its name, what its files of the cache begin with, what its record says, that record, read when first asked, and its own names, as theirs are.</summary>
+    private sealed class Module(string name, string stem, MypyCheckedModule about, Func<JsonPart> record, Func<Module, Scope> own)
     {
-        public IReadOnlyList<string> Imports { get; } = imports;
+        private Scope? _own;
+
+        public MypyCheckedModule About { get; set; } = about;
+
+        public JsonPart Record => record();
 
         public string Name { get; } = name;
 
-        public string Path { get; } = path;
+        public string Path => About.Path;
 
         public string Stem { get; } = stem;
 
         /// <summary>Its own names.</summary>
-        public Scope Own { get; set; } = null!;
+        public Scope Own => _own ??= own(this);
     }
 
     /// <summary>The names a module or a class declares, by the name, each read once.</summary>

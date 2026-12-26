@@ -302,13 +302,24 @@ public sealed partial class AgentToolRuntimeTests
         Assert.False(runner.Started[2].Environment.ContainsKey("npm_config_ignore_scripts"));
         Assert.Equal((true, "exit 0:\n[install]"), await Run("composer", TestIsolation.Under(new PassThroughMechanism())));
 
+        await File.WriteAllTextAsync(Path.Combine(_worktree, "a.ts"), "\n", Token);
+        async Task<string> Runtime(string runtime, TestIsolation isolation, params string[] words)
+            => Said(await Call(Open(legs: Programs(isolation: isolation, config: config), processes: runner), AgentProgramCalls.ToolName, ("program", AProgram(runtime)), ("args", words))).Text;
+        string Fetched(string runtime, string word) => $"exit 0; {runtime} fetched nothing a script imports, for this machine has no isolation to hold it: what is not there yet is missing ({word}, which this tool gave it):\n";
+
+        Assert.Equal(Fetched("bun", "--no-install") + "[--no-install]\n[a.ts]\n[-x]", await Runtime("bun", new TestIsolation(), "a.ts", "-x"));
+        Assert.Equal(Fetched("bun", "--no-install") + "[--no-install]\n[test]", await Runtime("bun", new TestIsolation(), "test"));
+        Assert.Equal(Fetched("deno", "--cached-only") + "[run]\n[--cached-only]\n[-A]\n[a.ts]", await Runtime("deno", new TestIsolation(), "run", "-A", "a.ts"));
+        Assert.Equal(Fetched("deno", "--cached-only") + "[--cached-only]\n[a.ts]", await Runtime("deno", new TestIsolation(), "a.ts"));
+        Assert.Equal("exit 0:\n[a.ts]", await Runtime("bun", TestIsolation.Under(new PassThroughMechanism()), "a.ts"));
+
         var (ran, text) = await Run("bun", new TestIsolation());
         Assert.False(ran);
         Assert.EndsWith(
             "is refused: it may run scripts of the packages it installs, which a shell reads, and nothing it can be told is proven to keep it from them, and this machine has no isolation, in which it would run (the test asked none). Nothing was run",
             text,
             StringComparison.Ordinal);
-        Assert.Equal(4, runner.Started.Count);
+        Assert.Equal(9, runner.Started.Count);
     }
 
     /// <summary>

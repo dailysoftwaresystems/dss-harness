@@ -28,6 +28,9 @@ internal enum PackageManager
     /// <summary>Any other of JavaScript's: by nothing that is proven for every place a package comes from, so by the isolation alone.</summary>
     Unproven,
 
+    /// <summary>deno: what runs a script by the option that has it fetch nothing (<see cref="AgentProgramStarts.DenoOff"/>), what installs by the scripts it runs none of but where a file of its settings names some.</summary>
+    Deno,
+
     /// <summary>uv: its <c>run</c> by its environment (<see cref="AgentProgramStarts.UvOff"/>), which installs nothing first; every other verb as those below.</summary>
     Uv,
 
@@ -42,6 +45,9 @@ internal enum PackageManager
 /// <param name="Said">What the answer says of it, after what the program came to.</param>
 internal sealed record PackageHooks(string? Unheld, IReadOnlyList<string>? Given = null, IReadOnlyDictionary<string, string>? Set = null, string? Said = null)
 {
+    /// <summary>Whether <see cref="Given"/> stands before the call's first word, no verb: a script's.</summary>
+    public bool First { get; init; }
+
     /// <summary>This one with <paramref name="next"/>, what keeps the program this one's starts.</summary>
     /// <param name="next">What keeps the next; null where nothing need.</param>
     public PackageHooks With(PackageHooks? next)
@@ -59,7 +65,7 @@ internal sealed record PackageHooks(string? Unheld, IReadOnlyList<string>? Given
             set[name] = value;
         }
 
-        return new(Unheld ?? next.Unheld, Given ?? next.Given, set, next.Said is not { } said || Said?.Contains(said, StringComparison.Ordinal) == true ? Said : Said + said);
+        return new(Unheld ?? next.Unheld, Given ?? next.Given, set, next.Said is not { } said || Said?.Contains(said, StringComparison.Ordinal) == true ? Said : Said + said) { First = First };
     }
 }
 
@@ -230,7 +236,7 @@ internal static class AgentProgramStarts
         ["flutter"] = new(Outside: [new(["pub global", "upgrade", "downgrade", "channel"]), new(["config", "pub token", "pub login", "pub logout"], Settings: true)]), ["mvn"] = Maven, ["mvnDebug"] = Maven, ["mvnw"] = Maven, ["R"] = new([new("CMD", [], [])]), ["nix"] = new(Verbs: ["run", "shell", "develop", "fmt"], Outside: [new(["profile", "upgrade-nix"]), new(["registry"], Settings: true)]), ["nix-env"] = Machine, ["nix-channel"] = Machine,
         ["deno"] = new(
             Verbs: ["task", "x", "create"],
-            Outside: [new(["install", "i", "uninstall"], ["-g", "--global"]), new(["upgrade"]), new(["install", "i", "add", "cache"], ["--allow-scripts"], Runs: true), new(["init"], ["--npm", "--jsr"], Runs: true)], Fetched: Address), ["bun"] = new([Npm("x")], Only: ["install", "i", "add", "a", "remove", "rm", "update", "outdated", "pm", "build", "test", "init", "audit", "why", "info"], Files: true, Packages: PackageManager.Unproven, Fetched: Address),
+            Outside: [new(["install", "i", "uninstall"], ["-g", "--global"]), new(["upgrade"]), new([string.Empty], ["--allow-scripts"], Runs: true), new(["init"], ["--npm", "--jsr"], Runs: true)], Fetched: Address, Packages: PackageManager.Deno), ["bun"] = new([Npm("x")], Only: ["install", "i", "add", "a", "remove", "rm", "update", "outdated", "pm", "build", "test", "init", "audit", "why", "info"], Files: true, Packages: PackageManager.Unproven, Fetched: Address),
 
         // Programs that are nothing but a start of another, which the table of programs holds no row of.
         ["arch"] = Always, ["conhost"] = Always, ["toybox"] = Always, ["hyperfine"] = Always, ["socat"] = Always, ["ncat"] = Always, ["nc"] = Always, ["netcat"] = Always,
@@ -302,6 +308,38 @@ internal static class AgentProgramStarts
     /// <summary>What keeps bundler from installing what is missing as it runs a program or reads, by its environment; a project's own setting goes before it (<c>AgentProgramRule</c> reads that).</summary>
     public static IReadOnlyDictionary<string, string> BundleOff { get; } = new Dictionary<string, string>(StringComparer.Ordinal) { ["BUNDLE_AUTO_INSTALL"] = "false" };
 
+    /// <summary>What has bun fetch no package a script imports, right after its name: its source asks this one before every other word and setting on it. Its <c>build</c>, which runs nothing, fetches none.</summary>
+    public const string BunOff = "--no-install";
+
+    /// <summary>What has deno fetch nothing a script imports, after the verb: its source takes this one before <c>--reload</c>, and asks it before the network for a module, a package's listing and its tarball.</summary>
+    public const string DenoOff = "--cached-only";
+
+    /// <summary>What has deno set no package up as it runs a script, given where its settings name packages whose scripts it runs as it does.</summary>
+    private const string DenoAsItStands = "--node-modules-dir=manual";
+
+    /// <summary>deno's verbs that run a script, a test or a line, each of which takes <see cref="DenoOff"/>.</summary>
+    private static readonly HashSet<string> DenoRuns = new(["run", "serve", "test", "bench", "repl", "eval"], StringComparer.Ordinal);
+
+    /// <summary>deno's options whose value, the next word, is a source file that is not the script.</summary>
+    private static readonly HashSet<string> DenoLoads = new(["--preload", "--import", "--require"], StringComparer.Ordinal);
+
+    /// <summary>deno's options of no value, behind which the word that has it fetch nothing is still deno's own.</summary>
+    private static readonly HashSet<string> DenoFlags = new(["-A", "--allow-all", "-q", "--quiet", "--no-prompt", "--no-check", "--no-lock", "--no-config", "--no-remote", "--no-npm"], StringComparer.Ordinal);
+
+    /// <summary>
+    /// deno's verbs that set packages up, or read a script's imports, for which deno sets them up first where its settings say so: each runs the scripts of those its
+    /// settings name. Any verb that is in none of these lists - <c>bundle</c>, which fetches the program that does it, <c>approve-scripts</c> - may run code it fetches.
+    /// </summary>
+    private static readonly HashSet<string> DenoInstalls = new(
+        [
+            "install", "i", "add", "cache", "ci", "update", "outdated", "remove", "rm", "uninstall", "init", "check", "compile", "doc", "info", "lint", "transpile", "why", "list", "audit", "bump-version",
+            "pack", "publish", "link", "unlink",
+        ],
+        StringComparer.Ordinal);
+
+    /// <summary>deno's verbs that read no import and set no package up.</summary>
+    private static readonly HashSet<string> DenoReads = new(["fmt", "types", "completions", "clean", "coverage", "help", "upgrade", "--version", "-V", "--help", "-h"], StringComparer.Ordinal);
+
     /// <summary>What an answer says of a package manager kept from its packages' scripts.</summary>
     private const string NoScript =
         "; no script of a package was run, for this machine has no isolation to hold one: a package that builds or fetches a part of itself as it is installed lacks it";
@@ -349,7 +387,8 @@ internal static class AgentProgramStarts
     /// <param name="words">Its name and its words, up to a program they have it start.</param>
     /// <param name="called">Whether it is the call's own program, which alone may be given words.</param>
     /// <param name="version">Reads the version of the npm or the composer that is started; null where it cannot be told.</param>
-    public static PackageHooks? HooksOf(string name, IReadOnlyList<string> words, bool called, Func<string?> version)
+    /// <param name="settings">Finds the file of deno's settings, above where it starts or what its words name, that holds a text; null where none does.</param>
+    public static PackageHooks? HooksOf(string name, IReadOnlyList<string> words, bool called, Func<string?> version, Func<string, string?>? settings = null)
     {
         if (Interpreted(name, words, called, version) is { } given)
         {
@@ -396,6 +435,11 @@ internal static class AgentProgramStarts
                 : new($"{(verb is null ? string.Empty : $"by '{verb}' ")}it may run code of packages as it builds or installs them, and nothing it can be told is proven to keep it from that");
         }
 
+        if (starts.Packages == PackageManager.Deno)
+        {
+            return HooksOfDeno(words, called, settings);
+        }
+
         if (starts.Packages == PackageManager.Composer)
         {
             const string Older = "a composer before 2.2.0 runs scripts of the project, which a shell reads, whatever it is told";
@@ -406,9 +450,14 @@ internal static class AgentProgramStarts
                 : new($"it may run scripts of the project and load code of its packages, and is given {string.Join(' ', ComposerOff)} only as the call's own program with its verb as the first word");
         }
 
-        if (verb is not null && (ReadsPackages.Contains(verb) || (words.Count == 2 && verb is "--version" or "-v") || (starts.Files && (IsSourceFile(verb) || verb is "build" or "test"))))
+        if (verb is not null && (ReadsPackages.Contains(verb) || (words.Count == 2 && verb is "--version" or "-v") || (starts.Files && verb == "build")))
         {
             return null;
+        }
+
+        if (starts.Files && verb is not null && (verb == "test" || IsSourceFile(verb)))
+        {
+            return called ? FetchesNothing("bun", [BunOff], first: true) : new($"{ScriptsImports}{BunOff} only as the call's own program: name bun itself, with the script among its words");
         }
 
         if (starts.Launches?.Any(launch => launch.KeptIn == Modules && (launch.Verb.Length == 0 || launch.Verb == verb)) == true)
@@ -499,7 +548,7 @@ internal static class AgentProgramStarts
                 : null;
         }
 
-        if (VerbsAt(words).Select(at => words[at]).FirstOrDefault(word => Managers.ContainsKey(ProgramTable.LastSegment(word))) is { } script)
+        if (VerbsAt(words).Where(at => kind != "deno" || at > 1).Select(at => words[at]).FirstOrDefault(word => Managers.ContainsKey(ProgramTable.LastSegment(word))) is { } script)
         {
             return new($"'{script}' is the package manager {Managers[ProgramTable.LastSegment(script)]}'s own program: name {Managers[ProgramTable.LastSegment(script)]} itself");
         }
@@ -510,6 +559,68 @@ internal static class AgentProgramStarts
         }
 
         return null;
+    }
+
+    private const string ScriptsImports = "it fetches what a script imports and has not, and runs it, and is given ";
+
+    /// <summary>What keeps <paramref name="runtime"/> from fetching what a script imports: <paramref name="given"/>.</summary>
+    private static PackageHooks FetchesNothing(string runtime, IReadOnlyList<string> given, bool first)
+        => new(null, given, Said: $"; {runtime} fetched nothing a script imports, for this machine has no isolation to hold it: what is not there yet is missing ({string.Join(' ', given)}, which this tool gave it)") { First = first };
+
+    /// <summary>
+    /// What keeps deno, given <paramref name="words"/>, from code no agent wrote: it runs no script of a package but one its settings or an option name, and what a script
+    /// imports it is told not to fetch. Null where nothing need: a verb that runs nothing, or a call that says so itself.
+    /// </summary>
+    private static PackageHooks? HooksOfDeno(IReadOnlyList<string> words, bool called, Func<string, string?>? settings)
+    {
+        if (words.Count < 2 || DenoReads.Contains(words[1]))
+        {
+            return null;
+        }
+
+        var verb = words[1];
+
+        var option = verb.StartsWith('-');
+        var script = !option && IsSourceFile(verb);
+
+        if (!script && !option && !DenoRuns.Contains(verb) && !DenoInstalls.Contains(verb))
+        {
+            return new($"by '{verb}' it may run code it fetches");
+        }
+
+        // What stands behind the script run and serve start is the script's; any other verb takes its options behind its files too.
+        var starting = verb is "run" or "serve";
+        var own = script ? [] : words.Skip(2).TakeWhile(word => word != "--");
+
+        if (own.TakeWhile((word, at) => !starting || !IsSourceFile(word) || DenoLoads.Contains(words[at + 1])).FirstOrDefault(NamesSettings) is { } named)
+        {
+            return new($"by '{named}' it reads its settings from a file the call names, which may have it run scripts of packages: let it find deno.json itself");
+        }
+
+        if (verb == "lint" && settings?.Invoke("\"plugins\"") is { } linting)
+        {
+            return new($"'{linting}' names plugins, which lint may fetch, and runs");
+        }
+
+        var allowing = settings?.Invoke("allowScripts");
+
+        if (DenoInstalls.Contains(verb))
+        {
+            return allowing is null ? null : new($"'{allowing}' names packages whose scripts it runs, which a shell reads");
+        }
+
+        if (!called || option)
+        {
+            return new($"{ScriptsImports}{DenoOff} only as the call's own program with its verb as the first word: deno run <options> <script>");
+        }
+
+        // Behind any other word it may be an option's value, or the script's: given again, deno refuses the second where it is not.
+        IReadOnlyList<string> given = [.. own.SkipWhile(DenoFlags.Contains).FirstOrDefault() == DenoOff ? Array.Empty<string>() : [DenoOff], .. allowing is null ? Array.Empty<string>() : [DenoAsItStands]];
+
+        return given.Count == 0 ? null : FetchesNothing("deno", given, first: script);
+
+        static bool NamesSettings(string word)
+            => word == "--config" || word.StartsWith("--config=", StringComparison.Ordinal) || (word is ['-', not '-', ..] && word.Split('=')[0].Contains('c', StringComparison.Ordinal));
     }
 
     /// <summary>Whether <paramref name="version"/>, as a package says it, is <paramref name="first"/> or a later one: a release before <paramref name="first"/> itself, a mark after a dash, is not.</summary>
@@ -657,6 +768,15 @@ internal static class AgentProgramStarts
 
         return null;
     }
+
+    /// <summary>
+    /// The first word of bun's, the program <paramref name="name"/>, that is a script of package.json, which a shell reads, unless it is a file that stands: a source file's name that begins
+    /// neither as a path from a directory nor from a root, where bun looks for no script. Null where there is none.
+    /// </summary>
+    /// <param name="name">The program, by its name or a path.</param>
+    /// <param name="words">Its name and its words.</param>
+    public static string? FileOrScript(string name, IReadOnlyList<string> words)
+        => ProgramTable.IsNamed(name, "bun") && words.Count > 1 && words[1] is [not ('.' or '/' or '-'), ..] word && IsSourceFile(word) && !Path.IsPathFullyQualified(word) ? word : null;
 
     /// <summary>What <paramref name="words"/> have the program <paramref name="name"/> start; null where they start nothing. Linear in the words up to the program started.</summary>
     /// <param name="name">The program, by its name or a path.</param>

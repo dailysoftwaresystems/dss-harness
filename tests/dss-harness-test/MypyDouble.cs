@@ -84,10 +84,10 @@ internal sealed class MypyDouble : IProcessRunner, IDisposable
     }
 
     /// <summary>A resolver that binds by it.</summary>
-    public PythonResolver Resolver(CodebaseGraphTree tree)
+    public PythonResolver Resolver(CodebaseGraphTree tree, IFileSystem? over = null)
     {
         ArgumentNullException.ThrowIfNull(tree);
-        return new(this, tree.Harness.FileSystem, tree.Store, () => new PythonInstalls(tree.Harness.FileSystem, windows: true, this));
+        return new(this, over ?? tree.Harness.FileSystem, over is null ? tree.Store : new(over, tree.Output), () => new PythonInstalls(tree.Harness.FileSystem, windows: true, this));
     }
 
     public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
@@ -223,9 +223,20 @@ internal sealed class MypyModule(string name, string path)
             ["version_id"] = "2.5.0",
         };
 
-        File.WriteAllText($"{stem}.meta.json", about.ToJsonString());
-        File.WriteAllText($"{stem}.data.json", new JsonObject { [".class"] = "MypyFile", ["_fullname"] = name, ["names"] = _names.DeepClone() }.ToJsonString());
-        File.WriteAllText($"{stem}.refs.json", new JsonArray([.. _references.Where(reference => reference.Platform is null || reference.Platform == platform).Select(reference => reference.Said.DeepClone())]).ToJsonString());
+        Put("meta", about.ToJsonString());
+        Put("data", new JsonObject { [".class"] = "MypyFile", ["_fullname"] = name, ["names"] = _names.DeepClone() }.ToJsonString());
+        Put("refs", new JsonArray([.. _references.Where(reference => reference.Platform is null || reference.Platform == platform).Select(reference => reference.Said.DeepClone())]).ToJsonString());
+
+        // As mypy does: a record that says what it said stays as it was written.
+        void Put(string kind, string text)
+        {
+            var file = $"{stem}.{kind}.json";
+
+            if (!File.Exists(file) || File.ReadAllText(file) != text)
+            {
+                File.WriteAllText(file, text);
+            }
+        }
     }
 
     private string Declares() => FileContentHash.OfText(_names.ToJsonString());

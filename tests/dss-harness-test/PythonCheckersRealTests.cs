@@ -275,6 +275,56 @@ public sealed class PythonCheckersRealTests
     }
 
     /// <summary>
+    /// A process begun again asks pyright of a changed file, and tells which member of a class answers a call by the classes the last one kept: no extract of a file that stayed is
+    /// read, and what the changed class stands in the place of is bound. Red where the order of the classes reads every file of the tree again.
+    /// </summary>
+    [Fact]
+    public async Task AProcessBegunAgain_TellsTheOrdersOfPyrightsClasses_ByWhatWasKept()
+    {
+        var machine = new PythonTools.Machine(null, PythonTools.Pyright());
+        using var tree = await TreeAsync(
+            machine,
+            [
+                ("pyrightconfig.json", "{}\n"), ("base.py", "class Base:\n    def pay(self) -> int:\n        return 1\n"), ("mid.py", "from base import Base\n\n\nclass Mid(Base):\n    pass\n"),
+                ("last.py", "from mid import Mid\n\n\nclass Last(Mid):\n    pass\n"), ("beside.py", "class Beside:\n    def pay(self) -> int:\n        return 2\n"),
+            ]);
+        await tree.SyncAsync();
+        var stayed = tree.Manifest().Files.Where(file => file.Key == "beside.py").ToDictionary(file => Path.GetFileName(tree.Run.GraphExtractFile(file.Value.Extract!)), file => file.Key, StringComparer.Ordinal);
+
+        var files = new CountedFiles(PythonTools.Files);
+        _ = tree.WithFiles(files).Resolving(new PythonResolver(machine, files, new(files, tree.Output), () => new PythonInstalls(files, OperatingSystem.IsWindows(), machine)));
+        tree.Write("last.py", "from mid import Mid\n\n\nclass Last(Mid):\n    def pay(self) -> int:\n        return 3\n");
+        await tree.SyncAsync();
+
+        Assert.DoesNotContain("beside.py", files.Reads.Keys.Select(stayed.GetValueOrDefault));
+        Assert.Contains(tree.Symbols().Edges, edge => edge.Kind == CodeEdgeKinds.Dispatches && edge.From == "python:base.Base.pay" && edge.To == "python:last.Last.pay");
+    }
+
+    /// <summary>
+    /// A module git ignores is in no older side of a change, so a value reached through it is of no type there: where the change takes away what a test calls on such a value, the test is
+    /// chosen all the same.
+    /// </summary>
+    [Fact]
+    public async Task AModuleGitIgnores_LeavesNoTestThatReachesThroughItUnsaid()
+    {
+        const string Card = "class Card:\n    def pay(self) -> int:\n        return 1\n\n    def stay(self) -> int:\n        return 2\n";
+        using var kept = new TempDirectory();
+        using var tree = await TreeAsync(
+            new PythonTools.Machine(await PythonTools.WithAsync("mypy"), null),
+            [
+                (".gitignore", "made.py\n"), ("mypy.ini", "[mypy]\n"), ("shop.py", Card), ("made.py", "from shop import Card\n\n\ndef make() -> Card:\n    return Card()\n"),
+                ("test_pay.py", "from made import make\n\n\ndef test_pay() -> None:\n    make().pay()\n"), ("test_stay.py", "from made import make\n\n\ndef test_stay() -> None:\n    make().stay()\n"),
+            ]);
+        await tree.SyncAsync();
+        Assert.Equal(["python:shop.Card.pay"], Reached(tree, "python:test_pay.test_pay"));
+
+        var after = Card.Replace("pay", "paid", StringComparison.Ordinal);
+        tree.Write("shop.py", after);
+        await tree.SyncAsync();
+        Assert.Contains("test_pay", Names(await AffectedByAsync(tree, kept, "shop.py", after)));
+    }
+
+    /// <summary>
     /// A run of the real pytest goes by nothing of the one before it, though an option of the project has it go by what last failed: a file it could
     /// not collect once, which it writes down as failed, leaves out no test of another file later. Where the project's own options leave tests
     /// out, a file whose tests are not told of is said and asked again, never kept as one that asks for nothing.
@@ -300,7 +350,7 @@ public sealed class PythonCheckersRealTests
         tree.Write("pytest.ini", "[pytest]\naddopts = --lf --lfnf=none\n");
         await tree.SyncAsync();
         Assert.Contains((await CodebaseGraphToolTests.QueriesAsync(tree)).ExtractOf("test_b.py")!.Dynamic, mark => mark.Why.Contains("it left 2 tests out of what it was asked", StringComparison.Ordinal));
-        Assert.Contains(tree.Symbols().Edges, edge => (edge.From, edge.To) == ("file:test_b.py", "python:conftest.card"));
+        Assert.Equal(["file:test_a.py", "file:test_b.py"], (await CodebaseGraphToolTests.QueriesAsync(tree)).Related("python:conftest.card", "users", 1).Select(user => user.Card.Id).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

@@ -1,10 +1,40 @@
 using DssHarness.Core.Codebase;
+using DssHarness.Core.FileSystem;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
 /// <summary>What an absolute path of the machine is, and which file of a tree one names, as the tree's root says (<see cref="CodeGraphTreeRoot"/>).</summary>
 public sealed class CodeGraphTreeRootTests
 {
+    /// <summary>
+    /// A file is the tree's by whichever path a tool names it: as the root is given, as its links lead, and as the system names what it opens there, a letter put over a folder undone. One of neither is none
+    /// of the tree's; a system that names nothing leaves the others, and it is asked of none where the root as given begins the path.
+    /// </summary>
+    [Fact]
+    public void AFile_IsTheTrees_ByEachPathThatLeadsToItsRoot()
+    {
+        var files = Substitute.For<IFileSystem>();
+        var root = Path.GetFullPath(OperatingSystem.IsWindows() ? "X:\\shop" : "/x/shop");
+        var (linked, named) = OperatingSystem.IsWindows() ? ("D:\\linked\\shop", "D:\\code\\a shop") : ("/linked/shop", "/code/a shop");
+        files.ResolveLinks(root).Returns(linked);
+        files.FinalPathAt(root).Returns(named);
+        var tree = CodeGraphTreeRoot.Of(files, root);
+
+        Assert.Equal("src/cart.ts", tree.PathOf(Path.Combine(root, "src", "cart.ts")));
+        files.DidNotReceive().FinalPathAt(Arg.Any<string>());
+        Assert.Equal("src/cart.ts", tree.PathOf(Path.Combine(linked, "src", "cart.ts")));
+        Assert.Equal("src/cart.ts", tree.PathOf(Path.Combine(named, "src", "cart.ts")));
+        Assert.Equal(string.Empty, tree.FolderOf(named));
+        Assert.Null(tree.PathOf(Path.Combine(Path.GetDirectoryName(named)!, "another", "cart.ts")));
+        files.Received(1).FinalPathAt(Arg.Any<string>());
+
+        files.FinalPathAt(root).Returns(_ => throw new IOException("The volume has no name."));
+        var unnamed = CodeGraphTreeRoot.Of(files, root);
+        Assert.Equal("src/cart.ts", unnamed.PathOf(Path.Combine(linked, "src", "cart.ts")));
+        Assert.Null(unnamed.PathOf(Path.Combine(named, "src", "cart.ts")));
+    }
+
     /// <summary>
     /// An absolute path of the machine is one a separator begins, or a disk's letter, a colon and a separator - either
     /// separator - and no other: a disk's path with no separator after its colon is relative to that disk's own directory.

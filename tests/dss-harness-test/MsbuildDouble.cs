@@ -175,6 +175,9 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// </summary>
     public List<string> Refused { get; } = [];
 
+    /// <summary>Each project a restore was asked of, in order, those one start names among them.</summary>
+    public List<string> RestoresOf { get; } = [];
+
     /// <summary>Each plain project of calls of the machine it evaluated, as written, in order; with the folder it was started from.</summary>
     public List<(string Text, string? From)> Machined { get; } = [];
 
@@ -426,6 +429,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         return Task.FromResult(request.Arguments.ToArray() switch
         {
+            ["restore", var naming, "--nologo", "-noAutoResponse", .. var rest] when naming.EndsWith(".proj", StringComparison.Ordinal) && Restoring(rest) is { } from => RestoreAll(naming, from),
             ["restore", var path, "--nologo", "-noAutoResponse", .. var rest] when Restoring(rest) is { } from => Step(MsbuildStep.Restore, path, () => Restore(path, from)),
             ["msbuild", var path, "-nologo", "-nodeReuse:false", "-noAutoResponse", .. var rest] => Evaluating(request, path, rest[..Own(rest)], rest[Own(rest)..]),
             ["exec", var compiler, "/noconfig", var response] when _others.Values.Select(targets => Path.Combine(CSharpCompilers.CompilerBelow(targets), "csc.dll")).Append(Compiler).Contains(compiler, Paths) && response.StartsWith('@') && request.WorkingDirectory is { } folder
@@ -535,6 +539,19 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             : rest.TakeWhile(Carried).Count();
 
     /// <summary>
+    /// The restore of every project the one at <paramref name="naming"/> names, as NuGet's targets restore them: each as its own restore is
+    /// answered, every other restored where one fails, and the run failed then, saying what each that failed said.
+    /// </summary>
+    private ProcessResult RestoreAll(string naming, Sources from)
+    {
+        var results = XDocument.Parse(File.ReadAllText(naming)).Descendants("RestoreGraphProjectInputItems")
+            .Select(item => Uri.UnescapeDataString(item.Attribute("Include")!.Value))
+            .Select(path => Step(MsbuildStep.Restore, path, () => Restore(path, from)))
+            .ToList();
+        return Result(results.Any(result => result.ExitCode != 0) ? 1 : 0, string.Concat(results.Select(result => result.StandardOutput)));
+    }
+
+    /// <summary>
     /// Where a restore given <paramref name="rest"/> after the project and the switches every restore of the resolver's is
     /// given takes its packages from: each a switch a response file's is carried as (<see cref="Carried"/>), the properties
     /// it is evaluated by its own (<c>-RestoreProperty</c>) where one is given, else the global properties (<c>-Property</c>),
@@ -561,7 +578,8 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         }
 
         var from = new Sources(values.GetValueOrDefault("RestoreConfigFile"), values.GetValueOrDefault("RestoreSources"));
-        return from == Sources.Build ? null : from;
+        // A restore of the graph's writes beside no project it was not asked for.
+        return from == Sources.Build || values.GetValueOrDefault("RestoreRecursive") != "false" ? null : from;
     }
 
     /// <summary>
@@ -665,11 +683,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     }
 
     /// <summary>
-    /// A restore of the project at <paramref name="path"/> and each it references, taking its packages from where
-    /// <paramref name="from"/> says: each one's assets written where its build names them, or the package no source holds.
+    /// A restore of the project at <paramref name="path"/> alone, which reads each it references, taking its packages from where
+    /// <paramref name="from"/> says: its assets written where its build names them, or the package no source holds.
     /// </summary>
     private ProcessResult Restore(string path, Sources from)
     {
+        RestoresOf.Add(path);
         var (project, failed) = Load(path);
 
         if (project is null)
@@ -700,12 +719,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             }
         }
 
-        foreach (var one in restored)
+        foreach (var one in restored.Take(1))
         {
             Write(one, from, ExpectedPackageFiles, Path.Combine(_sdk.Path, "packages"), package => _generators.ContainsKey(package) ? Analyzer(package) : null);
         }
 
-        return Result(0, string.Join(string.Empty, restored.Select(one => $"  Restored {one.Full}.\n")));
+        return Result(0, string.Join(string.Empty, restored.Take(1).Select(one => $"  Restored {one.Full}.\n")));
     }
 
     /// <summary>
@@ -812,8 +831,14 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         {
             writer.WriteNumber("format", 1);
             writer.WriteStartObject("restore");
-            writer.WriteStartObject(project.Full);
-            writer.WriteEndObject();
+
+            // The build gives every project of the closure as one to restore; a restore writes beside a project's assets that project alone.
+            foreach (var one in packagesOf is null ? [project] : closure)
+            {
+                writer.WriteStartObject(one.Full);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
             writer.WriteStartObject("projects");
 

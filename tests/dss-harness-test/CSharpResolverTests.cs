@@ -1269,7 +1269,7 @@ public sealed class CSharpResolverTests
 
         var bound = await CSharpTrees.BindAsync(build, temp, entries);
 
-        Assert.Equal(["restore", project, "--nologo", "-noAutoResponse", $"-Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)}", $"-RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)}"], build.Started[1].Arguments);
+        Assert.Equal(["restore", project, "--nologo", "-noAutoResponse", $"-Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)}", $"-RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)}", "-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], build.Started[1].Arguments);
         Assert.Equal(CSharpProjects.Dotnet, build.Started[1].FileName);
         Assert.Equal(["msbuild", "restore", "msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Select(request => request.Arguments[0]));
         Assert.Equal(["csharp:/App/Shop.Pages.A()"], Targets(bound["App/Shop.cs"].Extract, "csharp:/App/Shop.Use.Read()", "A"));
@@ -1438,7 +1438,7 @@ public sealed class CSharpResolverTests
 
         Assert.Equal(["msbuild", "restore"], build.Started.Select(request => request.Arguments[0]));
         Assert.Equal(
-            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: not restored: 'dotnet restore {project} --nologo -noAutoResponse -Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)}' in '{Path.GetDirectoryName(project)}' failed: {project} : error NU1101: Unable to find package Gone. No packages exist with this id in source(s): offline - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it", CodeGraphResolverMarks.Unbound),
+            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: not restored: 'dotnet restore {project} --nologo -noAutoResponse -Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false' in '{Path.GetDirectoryName(project)}' failed: {project} : error NU1101: Unable to find package Gone. No packages exist with this id in source(s): offline - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it", CodeGraphResolverMarks.Unbound),
             bound["App/Shop.cs"].Extract.Dynamic[0]);
         Assert.All(bound["App/Shop.cs"].Extract.References, reference => Assert.Equal([], reference.Targets!));
     }

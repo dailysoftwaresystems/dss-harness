@@ -32,13 +32,8 @@ public sealed class CodeGraphCheckouts
         _fileSystem = fileSystem;
         Others = others;
 
-        // The tree first, as a worktree stands inside the main checkout; each as it is written, then as its links lead, as a tool may write either.
-        _roots =
-        [
-            .. others.Select(other => (Folder: other, Here: false)).Prepend((Folder: root, Here: true))
-                .SelectMany(checkout => new[] { checkout.Folder, fileSystem.ResolveLinks(checkout.Folder) }.Distinct(StringComparer.Ordinal)
-                    .Select(folder => (new CodeGraphTreeRoot(folder, () => PathCase.Nearest(fileSystem, checkout.Folder)), checkout.Folder, checkout.Here))),
-        ];
+        // The tree first, as a worktree stands inside the main checkout; each by whichever path a tool names it.
+        _roots = [.. others.Select(other => (Folder: other, Here: false)).Prepend((Folder: root, Here: true)).Select(checkout => (CodeGraphTreeRoot.Of(fileSystem, checkout.Folder), checkout.Folder, checkout.Here))];
     }
 
     /// <summary>The root of each other checkout, the nearest that holds the tree first.</summary>

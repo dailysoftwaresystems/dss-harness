@@ -427,6 +427,31 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
         public async Task<ResolverCommand> PrepareAsync(string project, string root, CancellationToken cancellationToken = default)
             => await (await EntryAsync(project, cancellationToken).ConfigureAwait(false)).PrepareAsync(project, root, cancellationToken).ConfigureAwait(false);
 
+        /// <inheritdoc/>
+        public async Task<IReadOnlyList<IReadOnlyList<string>>> TogetherAsync(IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
+        {
+            var held = new List<(ICodeGraphResolver Resolver, string Project)>();
+
+            foreach (var project in projects)
+            {
+                Work.Step();
+                held.Add((await front.OfProjectAsync(project, cancellationToken).ConfigureAwait(false), project));
+            }
+
+            var parts = new List<IReadOnlyList<string>>();
+
+            foreach (var of in held.GroupBy(one => one.Resolver, one => one.Project))
+            {
+                parts.AddRange(await of.Key.Preparation!.TogetherAsync([.. of], root, cancellationToken).ConfigureAwait(false));
+            }
+
+            return parts;
+        }
+
+        /// <inheritdoc/>
+        public async Task<ResolverTogether> PrepareAllAsync(IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
+            => await (await EntryAsync(projects[0], cancellationToken).ConfigureAwait(false)).PrepareAllAsync(projects, root, cancellationToken).ConfigureAwait(false);
+
         /// <summary>The preparation of the resolver whose tree holds <paramref name="project"/>.</summary>
         private async Task<IResolverPreparationEntry> EntryAsync(string project, CancellationToken cancellationToken)
             => (await front.OfProjectAsync(project, cancellationToken).ConfigureAwait(false)).Preparation

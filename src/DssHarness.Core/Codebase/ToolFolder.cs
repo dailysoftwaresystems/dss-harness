@@ -1,3 +1,4 @@
+using System.Globalization;
 using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Codebase;
@@ -150,6 +151,36 @@ public sealed class ToolFolder(IFileSystem fileSystem, string anchor, string pat
             using var opened = held.OpenRead(name);
             fileSystem.CopyFile(opened, into, overwrite: true);
         }
+    }
+
+    /// <summary>
+    /// How each ordinary file of it stands whose name <paramref name="named"/> takes, by its path below it with forward separators: its length and when it was last written, as one
+    /// text. No file is opened: a step an entry.
+    /// </summary>
+    /// <param name="named">Whether a file of the name is asked of.</param>
+    /// <param name="cancellationToken">Stops it between two entries.</param>
+    public IReadOnlyDictionary<string, string> Standings(Func<string, bool> named, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+
+        var standings = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        if (Held(Path, clear: false) is not { } top)
+        {
+            return standings;
+        }
+
+        foreach (var step in HeldDirectory.Walk(top, static (entry, _) => entry is { Kind: PathKind.Directory, Told: true }, cancellationToken))
+        {
+            Work.Step();
+
+            if (step is { Kind: HeldWalkKind.Met, Entry.Told: true } && named(step.Entry.Name) && step.Directory.StandingOf(step.Entry.Name) is { Regular: true } standing)
+            {
+                standings[PathContainment.Forward(System.IO.Path.Join(step.Relative, step.Entry.Name))] = string.Create(CultureInfo.InvariantCulture, $"{standing.Length} {standing.Written.Ticks}");
+            }
+        }
+
+        return standings;
     }
 
     /// <summary>The names of the folders in it, in order; none where it is not there.</summary>

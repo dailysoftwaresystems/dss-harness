@@ -63,7 +63,7 @@ public sealed record AffectedAnswer(
     public IReadOnlyList<AffectedLack> Lacking { get; init; } = [];
 
     /// <summary>
-    /// What a language's resolver lacked where changed files of it are in no project the graph reads (<see cref="Codebase.CodebaseAffected.Unstated"/>):
+    /// What a language's resolver lacked where no project the graph reads builds changed files of it (<see cref="Codebase.CodebaseAffected.Unstated"/>):
     /// which legs run whole for it, the configuration says of each (<see cref="AffectedRunners.OnLeg"/>).
     /// </summary>
     public IReadOnlyList<AffectedUnstated> Unstated { get; init; } = [];

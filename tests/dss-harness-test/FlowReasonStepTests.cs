@@ -847,14 +847,14 @@ public sealed class FlowReasonStepTests
     }
 
     /// <summary>
-    /// The agent a step of the recovery made, which its next visit would go on with, is kept to the end of the session and named
-    /// by it, whichever way the run ended: the engine deletes it nowhere, for its caller to once the run's records say it is
-    /// done. An agent a create-agent step made, whose work a person may still want, is never named.
+    /// The agent a step of the recovery made, which its next visit would go on with, is kept to the end of the session, whichever
+    /// way the run ended: the engine deletes it nowhere, and an end that is done, alone, names it, for its caller to delete once
+    /// the run's records say so. An agent a create-agent step made, whose work a person may still want, is never named.
     /// </summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AnAgentARaisedStepMayGoOnWith_IsNamedByTheSessionsEnd_AndDeletedByNoSession(bool done)
+    public async Task AnAgentARaisedStepMayGoOnWith_IsNamedByADoneEndAlone_AndDeletedByNoSession(bool done)
     {
         var definition = Parse("""
             name: flow
@@ -892,7 +892,7 @@ public sealed class FlowReasonStepTests
         var diagnostician = Assert.Single(runner.Runs, run => run.Step.Name == "diagnose").Made!.Name;
 
         Assert.Empty(deletions.Agents);
-        Assert.Equal([diagnostician], end.ReadOnlyAgents);
+        Assert.Equal(done ? [diagnostician] : [], end.ReadOnlyAgents);
     }
 
     /// <summary>A step that fails keeps its agent live, for its work may yet be gone on with.</summary>

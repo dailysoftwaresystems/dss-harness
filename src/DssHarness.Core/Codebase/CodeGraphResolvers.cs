@@ -482,7 +482,7 @@ public sealed record CodeGraphBinding(IReadOnlyDictionary<string, CodeGraphBound
     /// </summary>
     public string? Whole { get; init; }
 
-    /// <summary>What the resolver's programs made from nothing, and why (<see cref="CodeGraphResolveRequest.MadeAnew"/>), in the order told.</summary>
+    /// <summary>What the resolver's programs made from nothing, or do not say, and why (<see cref="CodeGraphResolveRequest.MadeAnew"/>), in the order told.</summary>
     public IReadOnlyList<string> Anew { get; init; } = [];
 
     /// <summary>
@@ -559,7 +559,7 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
     /// The digest of the tree once it holds what the resolver of <paramref name="languages"/> answered of it (<paramref name="answer"/>),
     /// as the service puts that in its entries: each file it binds tagged by the answer's tag, each project's file by that beside
     /// what it was read with. What a resolver's record of its bind names the tree by: the graph's manifest or view then holds
-    /// a tree of that digest, or the sync stopped before it did and none does. A step each file answered.
+    /// a tree of that digest, or the sync stopped before it did and none does. Of languages whose files are read with no settings (<see cref="ICodeGraphExtractor.Takes"/>) alone. A step each file answered.
     /// </summary>
     /// <param name="languages">The languages the resolver binds.</param>
     /// <param name="answer">What it answers of the tree, by the files' paths.</param>
@@ -865,13 +865,14 @@ public sealed record CodeGraphResolveRequest(CodeGraphTree Tree, Func<string, Fi
     public IReadOnlySet<string>? Changed => Tree.Changed;
 
     /// <summary>
-    /// Prepares a project the bind comes to read again that its judgement did not name, by its path from the root, as each it
+    /// Prepares the projects the bind comes to read again that its judgement did not name, by their paths from the root, all at once, as each it
     /// named was prepared before the bind (<see cref="Prepared"/>) and again under its hold (<see cref="JudgedAsync"/>), and
-    /// answers what ran; null where nothing ran - the project
-    /// was ready, or the resolver prepares none. A bind that finds more to read than its judgement named reads it prepared
+    /// answers what ran of each; one nothing ran for - the project
+    /// was ready, or the resolver prepares none - is not among them. A bind that finds more to read than its judgement named reads it prepared
     /// as a judgement naming it would have it, never otherwise.
     /// </summary>
-    public Func<string, CancellationToken, Task<ResolverPrepared?>> PrepareAsync { get; init; } = (_, _) => Task.FromResult<ResolverPrepared?>(null);
+    public Func<IReadOnlyCollection<string>, CancellationToken, Task<IReadOnlyDictionary<string, ResolverPrepared>>> PrepareAsync { get; init; }
+        = (_, _) => Task.FromResult<IReadOnlyDictionary<string, ResolverPrepared>>(new Dictionary<string, ResolverPrepared>(StringComparer.Ordinal));
 
     /// <summary>
     /// The tree's judgement and what ran to prepare each project it reads again, for a bind that holds its place across the
@@ -898,7 +899,7 @@ public sealed record CodeGraphResolveRequest(CodeGraphTree Tree, Func<string, Fi
     /// <summary>
     /// Tells what a program of the resolver's made from nothing, of which projects and why, where what it kept of an earlier run would have
     /// spared it the most of that: a whole sentence but its end, which the sync says (<see cref="CodeGraphBinding.Anew"/>), whether the tree
-    /// follows a link or not, for it is time the person waits.
+    /// follows a link or not, for it is time the person waits. What a program it asked now does not say, of how much and why, is told so too.
     /// </summary>
     public Action<string> MadeAnew { get; init; } = _ => { };
 }
@@ -1023,46 +1024,33 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     public ResolverPreparation Preparation() => new(runner);
 
     /// <summary>
-    /// What ran to prepare each project <paramref name="judged"/> reads again (<see cref="CodeGraphJudgement.Projects"/>), by its
-    /// path from the root - the one way a judgement's projects are prepared, before a bind and under its hold alike
-    /// (<see cref="CodeGraphResolveRequest.JudgedAsync"/>): each through the sync's preparation (<see cref="PrepareAsync"/>), a
-    /// step each, and those prepared by one file (<see cref="IResolverPreparationEntry.UnitOf"/>) by the first of them alone, whose
-    /// answer is each other's.
+    /// What ran to prepare each of <paramref name="projects"/>, by its path from the root, by <paramref name="resolver"/>'s entry through the
+    /// sync's preparation (<see cref="ResolverPreparation.PrepareAllAsync"/>), those one command prepares by one: the one way a judgement's
+    /// projects (<see cref="CodeGraphJudgement.Projects"/>) are prepared, before a bind and under its hold alike
+    /// (<see cref="CodeGraphResolveRequest.JudgedAsync"/>), and those a bind comes to read. One nothing ran for is not among them, nor is any where the resolver prepares none.
     /// </summary>
-    private static async Task<IReadOnlyDictionary<string, ResolverPrepared>> PreparedAsync(ICodeGraphResolver resolver, CodeGraphTree tree, CodeGraphJudgement judged, ResolverPreparation preparation, CancellationToken cancellationToken)
+    private static async Task<IReadOnlyDictionary<string, ResolverPrepared>> PreparedAsync(ICodeGraphResolver resolver, CodeGraphTree tree, IReadOnlyCollection<string> projects, ResolverPreparation preparation, CancellationToken cancellationToken)
     {
         var prepared = new Dictionary<string, ResolverPrepared>(StringComparer.Ordinal);
-        var units = new Dictionary<string, ResolverPrepared?>(StringComparer.Ordinal);
 
-        foreach (var project in judged.Projects)
+        if (resolver.Preparation is not { } entry)
         {
-            Work.Step();
+            return prepared;
+        }
 
-            var unit = resolver.Preparation?.UnitOf(FullPath(tree, project), tree.Root) ?? project;
+        var full = Work.Each(projects).Select(project => (Project: project, Full: FullPath(tree, project))).ToList();
+        var ran = await preparation.PrepareAllAsync(entry, [.. full.Select(one => one.Full)], tree.Root, cancellationToken).ConfigureAwait(false);
 
-            if (!units.TryGetValue(unit, out var ran))
+        foreach (var (project, at) in full)
+        {
+            if (ran[at] is { } one)
             {
-                units[unit] = ran = await PrepareAsync(resolver, tree, project, preparation, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (ran is not null)
-            {
-                prepared[project] = ran;
+                prepared[project] = one;
             }
         }
 
         return prepared;
     }
-
-    /// <summary>
-    /// Prepares <paramref name="project"/>, by its path from the root, by <paramref name="resolver"/>'s entry through the sync's
-    /// preparation (<see cref="ResolverPreparation.PrepareAsync"/>), and answers what ran; null where nothing ran, or the
-    /// resolver prepares none.
-    /// </summary>
-    private static Task<ResolverPrepared?> PrepareAsync(ICodeGraphResolver resolver, CodeGraphTree tree, string project, ResolverPreparation preparation, CancellationToken cancellationToken)
-        => resolver.Preparation is { } entry
-            ? preparation.PrepareAsync(entry, FullPath(tree, project), tree.Root, cancellationToken)
-            : Task.FromResult<ResolverPrepared?>(null);
 
     /// <summary>The full path of the file at <paramref name="path"/> from the root of <paramref name="tree"/>.</summary>
     private static string FullPath(CodeGraphTree tree, string path) => Path.GetFullPath(Path.Combine(tree.Root, path.Replace('/', Path.DirectorySeparatorChar)));
@@ -1119,15 +1107,15 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
             // Judged once a sync: what the judgement whether it moved read, where the sync asked it of this tree, is taken here,
             // so the projects prepared are those it binds again, read once.
             var judged = await preparation.TakeAsync(resolver, tree, cancellationToken).ConfigureAwait(false);
-            var prepared = await PreparedAsync(resolver, tree, judged, preparation, cancellationToken).ConfigureAwait(false);
+            var prepared = await PreparedAsync(resolver, tree, judged.Projects, preparation, cancellationToken).ConfigureAwait(false);
 
             answer = await resolver.BindAsync(new CodeGraphResolveRequest(tree, held, prepared, judged)
             {
-                PrepareAsync = (project, token) => PrepareAsync(resolver, tree, project, preparation, token),
+                PrepareAsync = (projects, token) => PreparedAsync(resolver, tree, projects, preparation, token),
                 JudgedAsync = async (again, token) =>
                 {
                     var now = again ? await resolver.JudgeAsync(tree, token).ConfigureAwait(false) : judged;
-                    return (now, await PreparedAsync(resolver, tree, now, preparation, token).ConfigureAwait(false));
+                    return (now, await PreparedAsync(resolver, tree, now.Projects, preparation, token).ConfigureAwait(false));
                 },
                 BoundWhole = why => whole ??= why,
                 MadeAnew = anew.Add,
@@ -1492,7 +1480,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// </summary>
     /// <param name="entry">A file's entry.</param>
     internal static string? FailedBy(CodeGraphFileEntry entry)
-        => InFailedSpace(entry.Settings) ? CodeGraphTree.LinkedBy(entry)
+        => InFailedSpace(CodeGraphReadings.BoundBy(entry.Settings)) ? CodeGraphTree.LinkedBy(entry)
             : CodeGraphReadings.BuiltBy(entry.Settings) is { } tag ? FailedLanguage(tag)
             : null;
 

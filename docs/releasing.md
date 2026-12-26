@@ -343,6 +343,8 @@ directory every build writes to and git ignores.
   it is once no run read it for a week.
 - **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for some 35 minutes and 45
   at most, its setup among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
+  Windows on x86_64 has eight: dealt evenly over six, one run of December 2026 took 23 to 38 minutes a shard, and a sixth more
+  test time than the run before.
 - **macOS on Intel is macOS 15** (`macos-15-intel`); macOS 26 is tested on arm64, by `macos-latest`. In December 2026 GitHub lost
   contact with 14 of this repository's 248 `macos-26-intel` jobs, and with 14 of 1,118 jobs of other public repositories there,
   against none of 975 on `macos-15-intel` (see

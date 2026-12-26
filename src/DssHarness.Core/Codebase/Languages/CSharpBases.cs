@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using Microsoft.CodeAnalysis;
 
 namespace DssHarness.Core.Codebase.Languages;
@@ -205,6 +206,56 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
                 byDefinition: true);
         }
     }
+
+    /// <summary>
+    /// The parts a value of <paramref name="type"/> is compared and printed by, each by its own type: of a nullable, what it is one of; of a tuple, each of its elements; of an anonymous type, each of its properties. Null of any other type.
+    /// </summary>
+    /// <param name="type">A bound type.</param>
+    internal static IEnumerable<ITypeSymbol>? PartsOf(ITypeSymbol type) => type switch
+    {
+        INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments: [var one] } => [one],
+        INamedTypeSymbol { IsTupleType: true, TupleElements: var elements } => elements.Select(element => element.Type),
+        INamedTypeSymbol { IsAnonymousType: true } made => made.GetMembers().OfType<IPropertySymbol>().Select(value => value.Type),
+        _ => null,
+    };
+
+    /// <summary>The names of a library's calls that make a text of the values they are given: <c>string</c>'s and <c>StringBuilder</c>'s (<see cref="Prints"/>).</summary>
+    private static readonly FrozenSet<string> Printing = FrozenSet.ToFrozenSet(["Concat", "Join", "Format", "Append", "AppendFormat", "AppendJoin", "Insert"], StringComparer.Ordinal);
+
+    /// <summary>Whether <paramref name="name"/> is one a call that prints what it is given may have (<see cref="Prints"/>).</summary>
+    /// <param name="name">A method's name.</param>
+    internal static bool IsPrinting(string name) => Printing.Contains(name);
+
+    /// <summary>Whether <paramref name="method"/>, of a name that may, prints each value it is given: <c>string</c>'s or <c>StringBuilder</c>'s.</summary>
+    /// <param name="method">A method of a library's.</param>
+    /// <param name="formatted">Whether it asks a value that says how to be formatted, and not its <c>ToString</c> alone.</param>
+    internal static bool Prints(IMethodSymbol method, out bool formatted)
+    {
+        formatted = method.Name is "Format" or "AppendFormat";
+        return method.ContainingType is { SpecialType: SpecialType.System_String } or { Name: "StringBuilder", ContainingNamespace: { Name: "Text", ContainingNamespace: { Name: nameof(System), ContainingNamespace.IsGlobalNamespace: true } } };
+    }
+
+    /// <summary>What each value of <paramref name="type"/>, a sequence, is of: an array's, a span's, or what it is enumerated as. Null of none, and of a text.</summary>
+    /// <param name="type">A bound type; null for none.</param>
+    internal static ITypeSymbol? ElementOf(ITypeSymbol? type) => type switch
+    {
+        null or { SpecialType: SpecialType.System_String } => null,
+        IArrayTypeSymbol array => array.ElementType,
+        INamedTypeSymbol { Name: "Span" or "ReadOnlySpan", TypeArguments: [var one] } => one,
+        INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Collections_Generic_IEnumerable_T, TypeArguments: [var one] } => one,
+        _ => type.AllInterfaces.FirstOrDefault(face => face.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0],
+    };
+
+    /// <summary>Whether the runtime compares a value of <paramref name="type"/>, where no code says how, by the values it holds: a structure's <c>Equals</c> and <c>GetHashCode</c>; it prints a structure by its name alone.</summary>
+    /// <param name="type">A bound type.</param>
+    /// <param name="name">The member's name.</param>
+    internal static bool IsComparedByWhatItHolds(INamedTypeSymbol type, string name)
+        => type is { TypeKind: TypeKind.Struct, IsRecord: false, IsRefLikeType: false } && name is WellKnownMemberNames.ObjectEquals or WellKnownMemberNames.ObjectGetHashCode;
+
+    /// <summary>Each value one of <paramref name="type"/> holds: its fields of a value, an automatic property's as that property. A field its compiler makes for anything but a property or an event is no declaration.</summary>
+    /// <param name="type">A bound type.</param>
+    internal static IEnumerable<ISymbol> HeldBy(INamedTypeSymbol type)
+        => type.GetMembers().OfType<IFieldSymbol>().Where(field => !field.IsStatic && (!field.IsImplicitlyDeclared || field.AssociatedSymbol is not null)).Select(field => field.AssociatedSymbol ?? field);
 
     /// <summary>
     /// What compares two values of <paramref name="type"/> as <see cref="EqualityComparer{T}.Default"/> does: what answers

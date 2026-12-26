@@ -1,4 +1,5 @@
-using System.Text.Json.Serialization;
+using System.Collections.Concurrent;
+using System.Globalization;
 using DssHarness.Core.Codebase.ToolServers;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
@@ -55,7 +56,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
     }
 
     /// <inheritdoc/>
-    /// <remarks>A project is read again where its checker, or its pytest, is another than the one it was bound by, or the packages beside it are.</remarks>
+    /// <remarks>A project is read again where its checker, or its pytest, is another than the one it was bound by, or the packages beside it are; and where its pytest, which is there, did not answer.</remarks>
     public async Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tree);
@@ -64,7 +65,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         var projects = record.Projects.Count == 0 ? new Dictionary<string, PythonProject>(StringComparer.Ordinal) : ProjectsOf(tree.Root, tree.Entries.Keys, cancellationToken);
         var found = await installs().OverAsync(tree.Root, cancellationToken).ConfigureAwait(false);
 
-        return new CodeGraphJudgement([.. record.Projects.Where(project => !projects.TryGetValue(project.Key, out var held) || CheckerOf(found, tree.Root, held)?.Key != project.Value.Checker || (found.PytestOf(tree.Root, project.Key)?.Key ?? string.Empty) != project.Value.Pytest).Select(project => project.Key.Length == 0 ? "." : project.Key).Order(StringComparer.Ordinal)]);
+        return new CodeGraphJudgement([.. record.Projects.Where(project => project.Value.PytestIsOwed || !projects.TryGetValue(project.Key, out var held) || CheckerOf(found, tree.Root, held)?.Key != project.Value.Checker || (found.PytestOf(tree.Root, project.Key)?.Key ?? string.Empty) != project.Value.Pytest).Select(project => project.Key.Length == 0 ? "." : project.Key).Order(StringComparer.Ordinal)]);
     }
 
     /// <inheritdoc/>
@@ -140,6 +141,11 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 kept[held.Key.Folder] = made;
             }
 
+            if (bind.Unsaid is { } unsaid)
+            {
+                request.MadeAnew(unsaid);
+            }
+
             if (bind.Anew is { } why)
             {
                 anew.Add((tool.Mypy is null ? "pyright" : "mypy", last is null && before?.Broken.GetValueOrDefault(held.Key.Folder) is { } was ? $"what it kept was taken out, as {was}" : untaken ?? why, held.Key.Folder));
@@ -168,7 +174,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         }
 
         Forget(request.Place, files.Select(file => PythonCheckers.ProjectOf(projects, file).Folder));
-        store.WriteGraphResolved(RecordOf(request.Place), What, new PythonBindRecord { Projects = kept, Broken = broken });
+        Keep(request.Place, new PythonBindRecord { Projects = kept, Broken = broken });
         return bound;
     }
 
@@ -177,8 +183,8 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
     /// (<see cref="PythonBoundProject.Cached"/>). Null where neither kept any.
     /// </summary>
     private PythonBindRecord? Before(CodeGraphTree tree)
-        => store.ReadGraphResolved<PythonBindRecord>(RecordOf(tree.Place), What)
-            ?? (tree.MadeFrom is { } from && store.ReadGraphResolved<PythonBindRecord>(RecordOf(from.Place), What) is { } theirs
+        => KeptAt(tree.Place)
+            ?? (tree.MadeFrom is { } from && KeptAt(from.Place) is { } theirs
                 ? new() { Projects = theirs.Projects.ToDictionary(project => project.Key, project => project.Value with { Cached = false }, StringComparer.Ordinal) } : null);
 
     /// <summary>
@@ -192,7 +198,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
         into.Remove();
 
-        if (store.ReadGraphResolved<PythonBindRecord>(RecordOf(from.Place), What)?.Projects.GetValueOrDefault(folder) is not { Files: null, Cached: true } theirs)
+        if (KeptAt(from.Place)?.Projects.GetValueOrDefault(folder) is not { Files: null, Cached: true } theirs)
         {
             return null;
         }
@@ -216,6 +222,33 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         into.Remove();
         untaken($"what it kept for the tree this one's graph was made from could not be copied: {why}");
         return null;
+    }
+
+    /// <inheritdoc/>
+    public void Dropped(string place) => _kept.TryRemove(place, out _);
+
+    /// <summary>What was kept at each place, as this process wrote or read it last, with what tells whether that is still what is there.</summary>
+    private readonly ConcurrentDictionary<string, (PythonBindRecord? Record, OrchestrationStore.JournaledRead Read)> _kept = new(StringComparer.Ordinal);
+
+    /// <summary>What the last bind at <paramref name="place"/> kept, by whichever process: read where this one does not hold it. Null where none is there that reads.</summary>
+    private PythonBindRecord? KeptAt(string place)
+    {
+        if (_kept.TryGetValue(place, out var held) && store.GraphResolvedStill(RecordOf(place), JournalOf(place), What, held.Read))
+        {
+            return held.Record;
+        }
+
+        var record = store.ReadGraphResolvedJournaled<PythonBindRecord, PythonBindChange>(RecordOf(place), JournalOf(place), What, out var read);
+        _kept[place] = (record, read);
+        return record;
+    }
+
+    /// <summary>Keeps <paramref name="record"/> at <paramref name="place"/>, whose hold the bind has: what of it is otherwise than what is there, or the whole of it where nothing is.</summary>
+    private void Keep(string place, PythonBindRecord record)
+    {
+        var last = KeptAt(place);
+        var writing = store.WriteGraphResolvedJournaled<PythonBindRecord, PythonBindChange>(RecordOf(place), JournalOf(place), What, record.Size, last is null ? null : journal => record.Since(last, journal), journal => record with { Journal = journal });
+        _kept[place] = (record, new(writing, null));
     }
 
     /// <summary>What the file at <paramref name="path"/> holds, by its blob; empty where there is none.</summary>
@@ -365,6 +398,8 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
     private static string RecordOf(string place) => Path.Combine(place, "python.json");
 
+    private static string JournalOf(string place) => Path.Combine(place, "python.journal.jsonl");
+
     /// <inheritdoc/>
     /// <remarks>mypy's caches: what a checker or pytest is handed is written by this tool alone, beside them.</remarks>
     public IReadOnlyList<string> ChildrenWrite => [Made];
@@ -462,24 +497,68 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         /// configuration of it came, went or changed, and each file holds a binding of this resolver's. A step a file of it, one a file
         /// of another it read, and one for each path the change names.
         /// </summary>
-        public bool Stands(PythonBoundProject last)
+        public bool Stands(PythonBoundProject last) => last.Pytest == (pytest?.Key ?? string.Empty) && !last.PytestIsOwed && Answered(last);
+
+        /// <summary>
+        /// Whether what its checker answered of the project stands, whatever its pytest did: a file pytest did not answer of is bound all the same, but for its fixtures.
+        /// </summary>
+        private bool Answered(PythonBoundProject last)
             => request.Changed is { } changed
                 && last.Configuration == Configuration()
-                && last.Pytest == (pytest?.Key ?? string.Empty)
                 && !Work.Each(changed).Any(path => _files.Contains(path) || last.Others.ContainsKey(path) || (IsPython(path) && PythonCheckers.ProjectOf(projects, path) == project))
                 && !Work.Each(last.Blobs).Any(file => file.Value != Blob(file.Key))
-                && !Work.Each(files).Any(path => !Bound(path) || !last.Blobs.ContainsKey(path));
+                && !Work.Each(files).Any(path => !last.Blobs.ContainsKey(path) || !Bound(path));
+
+        /// <summary>What the last bind read of each file, and what this one goes over of it: that, but of a file that changed, read anew.</summary>
+        private IReadOnlyDictionary<string, PythonFileFacts> _last = new Dictionary<string, PythonFileFacts>(StringComparer.Ordinal);
+        private readonly Dictionary<string, PythonFileFacts?> _facts = new(StringComparer.Ordinal);
+
+        /// <summary>What a bind goes over of the file at <paramref name="path"/>, whose extract is read only where it is another than the one the last bind left; null of one the graph holds no extract of.</summary>
+        private PythonFileFacts? FactsOf(string path)
+        {
+            if (!_facts.TryGetValue(path, out var facts))
+            {
+                var of = request.Entries.GetValueOrDefault(path)?.Extract;
+                _facts[path] = facts = of is null ? null : _last.TryGetValue(path, out var known) && known.Of == of ? known
+                    : request.Held(path) is { } extract ? PythonFileFacts.Read(extract, of, NameOf(path) is "__init__.py" or "__init__.pyi") : null;
+            }
+
+            return facts;
+        }
+
+        /// <summary>What this bind went over, to be kept: each as of the extract the file has once <paramref name="bound"/> is put in, which holds the same of it.</summary>
+        private Dictionary<string, PythonFileFacts> Facts(Dictionary<string, CodeGraphBoundFile> bound)
+        {
+            return Work.Each(_facts).Where(file => file.Value is not null).ToDictionary(file => file.Key, file => Now(file.Key, file.Value!), StringComparer.Ordinal);
+
+            PythonFileFacts Now(string path, PythonFileFacts facts)
+            {
+                if (bound.GetValueOrDefault(path) is not { } given)
+                {
+                    return facts;
+                }
+
+                var of = CodeGraphIds.ExtractName(Blob(path), path, "python", PythonExtractor.Reading, CodeGraphReadings.WithBound(request.Entries[path].Settings, given.Tag, takes: true));
+                return of == facts.Of ? facts : facts with { Of = of, Classes = given.Tag.StartsWith(PyrightTag, StringComparison.Ordinal) ? PythonClass.Of(given.Extract) : null };
+            }
+        }
 
         /// <summary>Why the checker read the project from nothing; null where it went by what it kept, or was not asked.</summary>
         public string? Anew { get; private set; }
+
+        /// <summary>What pytest, asked by this bind, says no fixtures of, as a person is told it; null where it says them of every file it was asked of.</summary>
+        public string? Unsaid { get; private set; }
 
         /// <summary>Whether what is bound is the project as it was before a change, whose files are a copy.</summary>
         private bool Older => keeps.Installed != request.Root;
 
         private string Blob(string path) => BlobOf(request.Entries, path);
 
+        /// <summary>The tag of the binding the file at <paramref name="path"/> holds; another text of one never bound.</summary>
+        private string? TagAt(string path) => CodeGraphReadings.BoundBy(request.Entries[path].Settings);
+
         /// <summary>Whether the file at <paramref name="path"/> holds a binding of this resolver's.</summary>
-        private bool Bound(string path) => request.Entries[path].Settings is { } tag && (tag.StartsWith(Tag, StringComparison.Ordinal) || tag.StartsWith(PyrightTag, StringComparison.Ordinal));
+        private bool Bound(string path) => TagAt(path) is { } tag && (tag.StartsWith(Tag, StringComparison.Ordinal) || tag.StartsWith(PyrightTag, StringComparison.Ordinal));
 
         /// <summary>Gives each file of the project bound to nothing for <paramref name="lack"/>, bound again at every sync until it is there.</summary>
         public void Lacking(ExtractLack lack, Dictionary<string, CodeGraphBoundFile> bound)
@@ -521,7 +600,10 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         /// <param name="bound">Where each file bound is put.</param>
         /// <param name="cancellationToken">Stops it.</param>
         public Task<PythonBoundProject?> BindAsync((MypyTool? Mypy, PyrightTool? Pyright, string Key) tool, PythonBoundProject? last, Dictionary<string, CodeGraphBoundFile> bound, CancellationToken cancellationToken)
-            => tool.Mypy is { } mypy ? BindAsync(mypy, last is { Files: null } ? last : null, bound, cancellationToken) : BindAsync(tool.Pyright!, last?.Checker == tool.Key ? last : null, bound, cancellationToken);
+        {
+            _last = last?.Facts ?? _last;
+            return tool.Mypy is { } mypy ? BindAsync(mypy, last is { Files: null } ? last : null, bound, cancellationToken) : BindAsync(tool.Pyright!, last?.Checker == tool.Key ? last : null, bound, cancellationToken);
+        }
 
         /// <summary>Asks <paramref name="tool"/> of the project's files, and puts in <paramref name="bound"/> each whose binding is another than the graph holds; what is kept of it, null where the checker answered of no file.</summary>
         public async Task<PythonBoundProject?> BindAsync(MypyTool tool, PythonBoundProject? last, Dictionary<string, CodeGraphBoundFile> bound, CancellationToken cancellationToken)
@@ -534,11 +616,32 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             var asked = new Queue<int>(Enumerable.Range(0, runs.Runs.Count));
             var answers = new Dictionary<int, IReadOnlyList<MypyRunAnswer>>();
             var others = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
+            // Its pytest alone is asked where mypy has answered of all there is.
+            if (last?.Checker == tool.Key && Answered(last))
+            {
+                var given = await FixturesAsync(last, runs, place, cancellationToken).ConfigureAwait(false);
+
+                foreach (var path in Work.Each(files))
+                {
+                    if (last.Checked.GetValueOrDefault(path) is { Said: { Length: > 0 } said } && TagOf(said, path, given) is var tag && TagAt(path) != tag && request.Held(path) is { Bound: true } extract)
+                    {
+                        bound[path] = new(given.Bind(path, Unfixtured(extract) with { Edges = extract.Edges?.Where(edge => edge.Kind != CodeEdgeKinds.Uses).ToList() is { Count: > 0 } edges ? edges : null }), tag);
+                    }
+                }
+
+                return last with { Pytest = pytest?.Key ?? string.Empty, Facts = Facts(bound), Tests = given.Tests, Untold = given.Lack?.Why, Blobs = BlobsOf(last.Others.Keys) };
+            }
+
             var read = new SortedDictionary<string, PythonCheckedFile>(StringComparer.Ordinal);
+            var told = new Dictionary<string, MypyAnswers?>(StringComparer.Ordinal);
             var moved = last is null ? null : new MypyMoved(
                 Work.Each(files).Where(file => last.Blobs.GetValueOrDefault(file) != Blob(file)).Select(OfProject).ToHashSet(StringComparer.Ordinal),
                 [.. Work.Each(last.Others).Where(other => last.Blobs.GetValueOrDefault(other.Key) != Blob(other.Key)).Select(other => other.Value)],
-                Packages: last.Checker != tool.Key);
+                Packages: last.Checker != tool.Key)
+            {
+                Unparsed = last.Checker == tool.Key ? last.Unparsed.Where(file => last.Blobs.GetValueOrDefault(file.Key) == Blob(file.Key)).ToDictionary(file => OfProject(file.Key), file => file.Value, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
+            };
 
             // Each run once, and one once more where files of another were moved to it.
             while (asked.TryDequeue(out var at))
@@ -564,9 +667,9 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 }
 
                 answers[at] = each;
-                var modules = each.Select(one => one.Modules.ToDictionary(module => module.Path, module => module.Module, StringComparer.Ordinal)).ToList();
+                var named = each.Select(one => one.Modules.ToDictionary(module => module.Path, module => module.Module, StringComparer.Ordinal)).ToList();
 
-                foreach (var again in runs.Move(at, file => each.Index().SelectMany(one => modules[one.Index].TryGetValue(file, out var module)
+                foreach (var again in runs.Move(at, file => each.Index().SelectMany(one => named[one.Index].TryGetValue(file, out var module)
                     ? one.Item.Answers!.ImportsOf(module).Select(one.Item.Answers.PathOf).OfType<string>().Select(one.Item.PathOf)
                     : [])))
                 {
@@ -580,7 +683,8 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             async Task<MypyRunAnswer> AskAsync(PythonRun run, string? platform)
             {
                 var its = NameOfPlace($"{run.Beside}\n{platform}\n{string.Join('\n', run.Folders)}");
-                var answer = await new MypyRunner(owner.Runner, owner.FileSystem, tool).AskAsync(folder, configuration, Path.Combine(place, its), keeps.Made.Below(NameOfPlace(project.Folder)).Below(its), run, platform, moved, cancellationToken).ConfigureAwait(false);
+                var answer = await new MypyRunner(owner.Runner, owner.FileSystem, tool).AskAsync(folder, configuration, Path.Combine(place, its), keeps.Made.Below(NameOfPlace(project.Folder)).Below(its), run, platform, moved, module => last?.Modules.GetValueOrDefault(PythonBoundProject.ModuleOf(its, module)), cancellationToken).ConfigureAwait(false);
+                told[its] = answer.Answers;
                 Anew ??= answer.Anew is null || last is not null ? answer.Anew : "it kept nothing of it yet";
 
                 return answer.Failed is null && answer.Answers is not null ? answer
@@ -588,14 +692,14 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             }
 
             // What the project's own platform's run says of a file, read again where its record moved.
-            PythonCheckedFile ReadOf(MypyAnswers told, PythonRunModule module)
+            PythonCheckedFile ReadOf(MypyAnswers says, PythonRunModule module)
             {
                 var path = OfTree(module.Path);
-                var key = told.KeyOf(module.Module) ?? throw new MypyAnswerException(module.Module, "mypy checked no such module");
+                var key = says.KeyOf(module.Module) ?? throw new MypyAnswerException(module.Module, "mypy checked no such module");
 
                 return read[path] = read.GetValueOrDefault(path) is { } held && held.Key == key ? held
                     : last?.Checked.GetValueOrDefault(path) is { } before && before.Key == key && last.Blobs.GetValueOrDefault(path) == Blob(path) ? before
-                    : new() { Key = key, Platforms = (told.ReferencesOf(module.Module) ?? []).Any(MypyBinder.AsksPlatform), Based = told.BasedOn(module.Module) };
+                    : new() { Key = key, Platforms = (says.ReferencesOf(module.Module) ?? []).Any(MypyBinder.AsksPlatform) };
             }
 
             var fixtures = await FixturesAsync(last, runs, place, cancellationToken).ConfigureAwait(false);
@@ -610,7 +714,8 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 Unbound(OfTree(file), why, bound);
             }
 
-            return new() { Checker = tool.Key, Pytest = pytest?.Key ?? string.Empty, Configuration = Configuration(), Others = others, Checked = read, Tests = fixtures.Tests, Blobs = BlobsOf(others.Keys) };
+            var modules = Work.Each(told).SelectMany(run => Work.Each(run.Value?.Modules ?? []).Select(module => KeyValuePair.Create(PythonBoundProject.ModuleOf(run.Key, module.Key), module.Value))).ToDictionary(StringComparer.Ordinal);
+            return new() { Checker = tool.Key, Pytest = pytest?.Key ?? string.Empty, Configuration = Configuration(), Facts = Facts(bound), Others = others, Checked = read, Modules = modules, Tests = fixtures.Tests, Untold = fixtures.Lack?.Why, Unparsed = answers.Values.SelectMany(each => each[0].Unparsed).DistinctBy(file => file.Key).ToDictionary(file => OfTree(file.Key), file => file.Value, StringComparer.Ordinal), Blobs = BlobsOf(others.Keys) };
         }
 
         /// <summary>Each file pytest loads for the project's tests that is none of the project's, a <c>conftest.py</c> it would, were it there, among them.</summary>
@@ -634,7 +739,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             var configuration = Configuration();
             Anew = last is null ? "nothing is kept of what it said of them" : last.Configuration != configuration ? "what configures them is otherwise" : request.Changed is null ? "nothing says what changed since it was asked" : null;
             IReadOnlyList<string> asked = Anew is null && last is { Files: { } before } ? [.. Reaching(before, kept).Union(files.Where(file => !Bound(file)), StringComparer.Ordinal)] : [.. files];
-            var root = new CodeGraphTreeRoot(request.Root, () => PathCase.Nearest(owner.FileSystem, request.Root));
+            var root = CodeGraphTreeRoot.Of(owner.FileSystem, request.Root);
             var made = new Dictionary<string, FileExtract>(StringComparer.Ordinal);
             var binder = new PyrightBinder(root, linked, Held);
             PyrightTestCases? cases = null;
@@ -668,7 +773,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 throw new CodeGraphLackingException($"pyright failed: {ex.Message}");
             }
 
-            var orders = Orders(Held);
+            var orders = Orders(made);
             orders.Tell(made.Values.SelectMany(PyrightBinder.Members));
             var fixtures = await FixturesAsync(last, runs, PlaceOf(keeps.Handed, project.Folder), cancellationToken).ConfigureAwait(false);
 
@@ -677,7 +782,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             {
                 if (request.Held(path) is { Bound: true } extract)
                 {
-                    made[path] = extract with { Dynamic = [.. extract.Dynamic.Where(mark => mark.Kind != PythonFixtures.Unbound && !(extract.Lack is { } lack && mark.Kind == CodeGraphResolverMarks.Unbound && mark.Why == lack.Why))], Lack = null };
+                    made[path] = Unfixtured(extract);
                 }
             }
 
@@ -685,11 +790,11 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             {
                 var ordered = fixtures.Bind(path, PyrightBinder.Ordered(extract, orders));
                 var said = string.Join('\n', ordered.References.Select(reference => string.Join(' ', reference.Targets ?? [])).Concat((ordered.Edges ?? []).Select(edge => $"{edge.From} {edge.To} {edge.Line}")).Concat(ordered.Dynamic.Select(mark => $"{mark.Line} {mark.Why}")).Concat(ordered.Nodes.Where(node => node is { TestByType: true, TestBase: true }).Select(node => node.Id.Whole())));
-                bound[path] = Tagged(ordered, PyrightTag + FileContentHash.HalfOf(FileContentHash.OfText(said)), fixtures);
+                bound[path] = new(ordered, PyrightTag + FileContentHash.HalfOf(FileContentHash.OfText(said)));
             }
 
             var others = kept.Values.SelectMany(file => file.Imports).Where(path => !_files.Contains(path)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToDictionary(path => path, _ => string.Empty, StringComparer.Ordinal);
-            return new() { Checker = tool.Key, Pytest = pytest?.Key ?? string.Empty, Configuration = configuration, Others = others, Blobs = BlobsOf(others.Keys), Files = kept, Tests = fixtures.Tests, Given = files.ToDictionary(file => file, file => Given(file, fixtures), StringComparer.Ordinal) };
+            return new() { Checker = tool.Key, Pytest = pytest?.Key ?? string.Empty, Configuration = configuration, Facts = Facts(bound), Others = others, Blobs = BlobsOf(others.Keys), Files = kept, Tests = fixtures.Tests, Untold = fixtures.Lack?.Why, Given = files.ToDictionary(file => file, file => Given(file, fixtures), StringComparer.Ordinal) };
 
             FileExtract? Held(string path) => made.GetValueOrDefault(path) ?? request.Held(path);
 
@@ -733,10 +838,10 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
         /// <summary>What pytest said of the project's tests, as its files are bound by it.</summary>
         /// <param name="Fixtures">What each name asked for is.</param>
-        /// <param name="Tests">What is kept of it: each file it answered of, and none of one it did not, so that is asked of again.</param>
-        /// <param name="Uncollected">Each file of tests it could not collect, by its path, with why, and every fixture that file may be given.</param>
+        /// <param name="Tests">What is kept of it: each file it answered of - that it could not collect it is its answer too -, and none of one it did not, so that is asked of again.</param>
+        /// <param name="Uncollected">Each file of tests it could not collect, by its path, with why, and what leads that file to every fixture it may be given.</param>
         /// <param name="Lack">What the project lacks to have its fixtures named; null where pytest answered.</param>
-        private sealed record FixturesSaid(PythonFixtures Fixtures, IReadOnlyDictionary<string, PythonTestFile> Tests, IReadOnlyDictionary<string, (string Why, IReadOnlyList<string> Fixtures)> Uncollected, ExtractLack? Lack)
+        private sealed record FixturesSaid(PythonFixtures Fixtures, IReadOnlyDictionary<string, PythonTestFile> Tests, IReadOnlyDictionary<string, (string Why, IReadOnlyList<ExtractEdge> Leads)> Uncollected, ExtractLack? Lack)
         {
             /// <summary>
             /// The file at <paramref name="path"/>, bound but for its fixtures, bound to those too. One pytest cannot collect, of whose tests
@@ -744,27 +849,30 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             /// </summary>
             public FileExtract Bind(string path, FileExtract extract)
                 => !Uncollected.TryGetValue(path, out var untold) ? Fixtures.Bind(extract, PythonFixtures.NotNamed, Lack)
-                    : Fixtures.Bind(extract, $"pytest does not say which the tests of the file are given, so all of them run where any they may be given changes: {untold.Why}", Lack) is var bound && untold.Fixtures.Count > 0
-                        ? bound with { Edges = [.. bound.Edges ?? [], .. untold.Fixtures.Select(fixture => new ExtractEdge(CodeGraphIds.FileId(path), fixture, CodeEdgeKinds.Uses, 1))] }
+                    : Fixtures.Bind(extract, $"pytest does not say which the tests of the file are given, so all of them run where any they may be given changes: {untold.Why}", Lack) is var bound && untold.Leads.Count > 0
+                        ? bound with { Edges = [.. bound.Edges ?? [], .. untold.Leads] }
                     : bound;
         }
 
-        /// <summary>The file <paramref name="extract"/> with its tag; one whose fixtures a pytest that is there did not answer of is tagged as every failure is, so it is bound again at the next sync.</summary>
-        private CodeGraphBoundFile Tagged(FileExtract extract, string tag, FixturesSaid fixtures)
-            => new(extract, pytest is not null && fixtures.Lack is { } lack && extract.Lack == lack ? CodeGraphResolvers.Lacking(extract, lack).Tag : tag);
+        /// <summary>The file <paramref name="extract"/>, bound, without what its last fixtures left it marked with.</summary>
+        private static FileExtract Unfixtured(FileExtract extract)
+            => extract with { Dynamic = [.. extract.Dynamic.Where(mark => mark.Kind != PythonFixtures.Unbound && !(extract.Lack is { } lack && mark.Kind == CodeGraphResolverMarks.Unbound && mark.Why == lack.Why))], Lack = null };
+
+        /// <summary>The tag of the file at <paramref name="path"/>, of which mypy says <paramref name="said"/> (<see cref="PythonCheckedFile.Said"/>).</summary>
+        private string TagOf(string said, string path, FixturesSaid fixtures) => Tag + FileContentHash.HalfOf(FileContentHash.OfText($"{said}\n{Given(path, fixtures)}"));
 
         /// <summary>What the fixtures the file at <paramref name="path"/> asks for are, as one text: what its binding is made of besides its checker's answer.</summary>
         private string Given(string path, FixturesSaid fixtures)
-            => request.Held(path) is not { } extract ? string.Empty
-                : string.Join('\n', Work.Each(extract.References).Where(PythonFixtures.Asks).Select(reference => string.Join(' ', fixtures.Fixtures.Of(reference.From.Whole(), reference.Name)))
-                    .Concat(Work.Each(extract.Nodes).SelectMany(node => fixtures.Fixtures.UsedFor(node.Id.Whole())))
-                    .Append(fixtures.Lack?.Why).Append(fixtures.Uncollected.TryGetValue(path, out var untold) ? $"{untold.Why} {string.Join(' ', untold.Fixtures)}" : null));
+            => FactsOf(path) is not { } facts ? string.Empty
+                : string.Join('\n', Work.Each(facts.Asks).SelectMany(asker => asker.Names.Select(name => $"{asker.Id} {name} {string.Join(' ', fixtures.Fixtures.Of(asker.Id, name))}"))
+                    .Concat(Work.Each(fixtures.Tests.GetValueOrDefault(path)?.Uses ?? []).SelectMany(use => fixtures.Fixtures.UsedFor(use.Test).Select(fixture => $"{use.Test} {fixture}")))
+                    .Append(fixtures.Lack?.Why).Append(fixtures.Uncollected.TryGetValue(path, out var untold) ? $"{untold.Why} {string.Join(' ', untold.Leads.Select(edge => $"{edge.From} {edge.To}"))}" : null));
 
         /// <summary>
         /// Asks the project's pytest what it gives each test, of each file whose tests ask for a fixture and what its last answer was
         /// made of moved, and puts it with what it said of every other; nothing where the project has no pytest, or none of its tests
         /// asks. pytest loads the test files and the <c>conftest.py</c> above each to answer, and runs no test. An answer it did not give,
-        /// of the project or of a file, is not kept. Of a project as it was before a change, whose copy may lack what a <c>conftest.py</c> reads
+        /// of the project, is not kept; that it cannot collect a file is one of it. Of a project as it was before a change, whose copy may lack what a <c>conftest.py</c> reads
         /// as it is loaded, a pytest that did not answer leaves each file it was asked of led to every fixture it may be given, and the checker's
         /// links stand: what a file asked for there is not lost with it.
         /// </summary>
@@ -774,7 +882,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             var tests = new SortedDictionary<string, PythonTestFile>(StringComparer.Ordinal);
 
             var by = $"{pytest?.Key}\n{Configuration()}";
-            var testing = files.Where(path => request.Held(path) is { } extract && Work.Each(extract.Nodes).Any(node => node is { Kind: CodeNodeKinds.Member } && (node.Test || node.TestByType))).ToList();
+            var testing = Work.Each(files).Where(path => FactsOf(path)?.Tests == true).ToList();
 
             if (pytest is not { } installed)
             {
@@ -784,14 +892,15 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
             // A file of no project, or of another's, that pytest loads for these: a change of one is a change of what the project was told.
             _loaded = [.. PythonFixtures.Loaded(testing, file => request.Entries.GetValueOrDefault(file)?.Blob, file => Reached(file, runs, linked)).Where(file => !_files.Contains(file))];
-            var keys = PythonFixtures.KeysOf(testing, file => request.Entries.GetValueOrDefault(file)?.Blob, file => Reached(file, runs, linked), request.Held, by);
+            var keys = PythonFixtures.KeysOf(testing, file => request.Entries.GetValueOrDefault(file)?.Blob, file => Reached(file, runs, linked), FactsOf, by);
             var asked = new List<string>();
+            var imported = new Dictionary<(string File, bool Text), string>();
 
             foreach (var path in testing)
             {
                 Work.Step();
 
-                if (last?.Tests.GetValueOrDefault(path) is { } said && said.Key == keys[path])
+                if (last?.Tests.GetValueOrDefault(path) is { } said && said.Key == KeyOf(path, said.Uncollected, said.Through))
                 {
                     tests[path] = said;
                 }
@@ -803,66 +912,84 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
             if (asked.Count == 0)
             {
-                return new(new(tests.Values.SelectMany(file => file.Uses), Asks), tests, AllCollected, null);
+                return new(new(tests.Values.SelectMany(file => file.Uses), Asks), tests, Untold(Uncollected()), null);
             }
 
             var (uses, uncollected, failed) = await UsesAsync(installed, runs.OnEveryPath, asked, place, cancellationToken).ConfigureAwait(false);
+
+            if (failed is null && uncollected.Count > 0)
+            {
+                // The reason of the most is said, the first by its text of as many: each file is marked with its own.
+                var reasons = uncollected.Values.GroupBy(file => file.Why, StringComparer.Ordinal).OrderByDescending(reason => reason.Count()).ThenBy(reason => reason.Key, StringComparer.Ordinal).ToList();
+                var others = uncollected.Count - reasons[0].Count();
+                Unsaid = string.Create(CultureInfo.InvariantCulture, $"pytest does not say the fixtures of {uncollected.Count} of the {asked.Count} files of tests it was asked of in {(project.Folder.Length == 0 ? "the root" : $"'{project.Folder}'")}, ")
+                    + $"so all the tests of such a file run where one it may be given changes: {reasons[0].Key}{(others == 0 ? string.Empty : string.Create(CultureInfo.InvariantCulture, $", and otherwise of {others} of them, each marked with why"))}";
+            }
 
             if (failed is null)
             {
                 var used = uses.ToLookup(use => use.File, use => use.Use, StringComparer.Ordinal);
 
-                foreach (var path in asked.Where(path => !uncollected.ContainsKey(path)))
+                // One it could not collect it answered of; one whose words name no file its error came through may be mended by any, so nothing is kept of it.
+                foreach (var path in asked)
                 {
-                    tests[path] = new() { Key = keys[path], Uses = [.. used[path]] };
+                    if (!uncollected.TryGetValue(path, out var error))
+                    {
+                        tests[path] = new() { Key = keys[path], Uses = [.. used[path]] };
+                    }
+                    else if (error.Through is null or { Count: > 0 })
+                    {
+                        tests[path] = new() { Key = KeyOf(path, error.Why, error.Through), Uncollected = error.Why, Through = error.Through };
+                    }
                 }
             }
 
             return failed is not null && Older
                 ? new(new(tests.Values.SelectMany(file => file.Uses), Asks), tests, Untold(asked.ToDictionary(path => path, _ => failed, StringComparer.Ordinal)), null)
-                : new(new(tests.Values.SelectMany(file => file.Uses), Asks), tests, Untold(uncollected), failed is null ? null : LackOf(failed));
+                : new(new(tests.Values.SelectMany(file => file.Uses), Asks), tests, Untold(Uncollected().Concat(uncollected.Where(file => !tests.ContainsKey(file.Key)).Select(file => KeyValuePair.Create(file.Key, file.Value.Why)))), failed is null ? null : LackOf(failed));
+
+            // Each kept as one it could not collect, with why.
+            IEnumerable<KeyValuePair<string, string>> Uncollected()
+                => Work.Each(tests).Where(file => file.Value.Uncollected is not null).Select(file => KeyValuePair.Create(file.Key, file.Value.Uncollected!));
+
+            // What the answer of a file was made of; of one it could not collect, what each file the error came through holds and finds by its imports too, with what those hold but where
+            // a module is nowhere.
+            string KeyOf(string path, string? why, IReadOnlyList<string>? through)
+                => through is null ? keys[path] : FileContentHash.HalfOf(FileContentHash.OfText($"{keys[path]}\n{string.Join('\n', Work.Each(through).Select(file => ImportedBy(file, text: why is null || !PytestError.IsOfNoModule(why))))}"));
+
+            string ImportedBy(string file, bool text)
+                => imported.TryGetValue((file, text), out var held) ? held
+                    : imported[(file, text)] = FileContentHash.HalfOf(FileContentHash.OfText(string.Join('\n', Reached(file, runs, linked).Prepend(file).Select(one => text || one == file ? $"{one} {request.Entries.GetValueOrDefault(one)?.Blob}" : one))));
 
             // Each file nothing says the fixtures of, with why, and every one it may be given.
-            Dictionary<string, (string, IReadOnlyList<string>)> Untold(IReadOnlyDictionary<string, string> of)
-                => Work.Each(of).ToDictionary(file => file.Key, file => (file.Value, PythonFixtures.Reaching(file.Key, path => request.Entries.GetValueOrDefault(path)?.Blob, path => Reached(path, runs, linked), request.Held)), StringComparer.Ordinal);
+            IReadOnlyDictionary<string, (string, IReadOnlyList<ExtractEdge>)> Untold(IEnumerable<KeyValuePair<string, string>> of)
+                => of.ToList() is not { Count: > 0 } files ? AllCollected
+                    : PythonFixtures.Reaching([.. files.Select(file => file.Key)], path => request.Entries.GetValueOrDefault(path)?.Blob, path => Reached(path, runs, linked), FactsOf) is var leads
+                        ? files.ToDictionary(file => file.Key, file => (file.Value, leads[file.Key]), StringComparer.Ordinal) : AllCollected;
 
             // What a node asks for, and what holds it.
             (IReadOnlyList<string> Names, string? Holder)? Asks(string id)
-                => _asking.Value.Nodes.TryGetValue(id, out var holder) ? ([.. _asking.Value.Names[id]], holder) : null;
+                => Asking.TryGetValue(id, out var asker) ? (asker.Names, asker.Holder) : null;
         }
 
-        /// <summary>What each node of the project asks pytest for by name, and what holds each, by its id.</summary>
-        private readonly Lazy<(IReadOnlyDictionary<string, string?> Nodes, ILookup<string, string> Names)> _asking = new(() =>
-        {
-            var nodes = new Dictionary<string, string?>(StringComparer.Ordinal);
-            var names = new List<(string From, string Name)>();
+        /// <summary>Each node of the project that may ask pytest for a fixture, by its id (<see cref="PythonFileFacts.Asks"/>): once every file's facts are at hand.</summary>
+        private Dictionary<string, PythonAsker>? _asking;
 
-            foreach (var extract in files.Select(request.Held).OfType<FileExtract>())
-            {
-                foreach (var node in Work.Each(extract.Nodes))
-                {
-                    nodes[node.Id.Whole()] = node.Parent?.Whole();
-                }
+        private Dictionary<string, PythonAsker> Asking => _asking ??= Work.Each(files).SelectMany(file => FactsOf(file)?.Asks ?? []).DistinctBy(asker => asker.Id).ToDictionary(asker => asker.Id, StringComparer.Ordinal);
 
-                names.AddRange(Work.Each(extract.References).Where(PythonFixtures.Asks).Select(reference => (reference.From.Whole(), reference.Name)));
-            }
+        private static readonly IReadOnlyDictionary<string, (string, IReadOnlyList<ExtractEdge>)> AllCollected = new Dictionary<string, (string, IReadOnlyList<ExtractEdge>)>(StringComparer.Ordinal);
 
-            return (nodes, names.Distinct().ToLookup(one => one.From, one => one.Name, StringComparer.Ordinal));
-        });
-
-        private static readonly IReadOnlyDictionary<string, (string, IReadOnlyList<string>)> AllCollected = new Dictionary<string, (string, IReadOnlyList<string>)>(StringComparer.Ordinal);
-
-        private static readonly IReadOnlyDictionary<string, string> None = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly IReadOnlyDictionary<string, (string Why, IReadOnlyList<string>? Through)> None = new Dictionary<string, (string, IReadOnlyList<string>?)>(StringComparer.Ordinal);
 
         /// <summary>
         /// What pytest gives each test of <paramref name="asked"/>, by the file and the node of the test, each of those files it could not
-        /// collect, with why, and why it answered of none, where it did not. The project's own folders are first on Python's path, before
+        /// collect, with why and the files of the tree its error came through - null of one it collected and left tests of out -, and why it answered of none, where it did not. The project's own folders are first on Python's path, before
         /// any its environment names.
         /// </summary>
-        private async Task<(IReadOnlyList<(string File, PythonTestUse Use)> Uses, IReadOnlyDictionary<string, string> Uncollected, string? Failed)> UsesAsync(PytestTool tool, IReadOnlyList<string> common, IReadOnlyList<string> asked, string place, CancellationToken cancellationToken)
+        private async Task<(IReadOnlyList<(string File, PythonTestUse Use)> Uses, IReadOnlyDictionary<string, (string Why, IReadOnlyList<string>? Through)> Uncollected, string? Failed)> UsesAsync(PytestTool tool, IReadOnlyList<string> common, IReadOnlyList<string> asked, string place, CancellationToken cancellationToken)
         {
             var folder = FullPath(request.Root, project.Folder);
-            var root = new CodeGraphTreeRoot(request.Root, () => PathCase.Nearest(owner.FileSystem, request.Root));
+            var root = CodeGraphTreeRoot.Of(owner.FileSystem, request.Root);
             var standing = new Dictionary<string, ILookup<int, ExtractNode>>(StringComparer.Ordinal);
             var list = Path.Combine(place, "tests");
             owner.FileSystem.CreateDirectory(place);
@@ -908,18 +1035,18 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                             HoldTheTreesOwn(Path.GetFullPath(at.Path, folder));
                         }
 
-                        if ((FileOf(at.Path) is { } made ? NodeAt(made, at.Line) : PyrightBinder.OutsideOf(Path.GetFullPath(at.Path, folder), name)) is { } id)
+                        if ((FileOf(at.Path) is { } made ? NodeAt(made, at.Line)?.Id.Whole() : PyrightBinder.OutsideOf(Path.GetFullPath(at.Path, folder), name)) is { } id)
                         {
                             given[name] = id;
                         }
                     }
 
-                    uses.Add((file, new() { Test = test, Fixtures = given }));
+                    uses.Add((file, new() { Test = test.Id.Whole(), Holder = test.Parent?.Whole(), Fixtures = given }));
                 }
             }
 
             // One it could not collect is a file, or a package, whose files it collected none of.
-            var broken = new Dictionary<string, string>(StringComparer.Ordinal);
+            var broken = new Dictionary<string, PytestError>(StringComparer.Ordinal);
 
             foreach (var (named, why) in answer.Uncollected)
             {
@@ -929,7 +1056,8 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 }
             }
 
-            var uncollected = new Dictionary<string, string>(StringComparer.Ordinal);
+            var uncollected = new Dictionary<string, (string Why, IReadOnlyList<string>? Through)>(StringComparer.Ordinal);
+            var came = new Dictionary<PytestError, IReadOnlyList<string>>(ReferenceEqualityComparer.Instance);
 
             foreach (var file in broken.Count == 0 ? [] : asked)
             {
@@ -939,7 +1067,8 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
 
                     if (broken.TryGetValue(at, out var why))
                     {
-                        uncollected[file] = why;
+                        uncollected[file] = (why.Why, came.TryGetValue(why, out var held) ? held
+                            : came[why] = [.. why.Through.Select(through => root.PathOf(Path.GetFullPath(through, folder))).OfType<string>().Where(request.Tree.Linked("python").Contains).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]);
                         break;
                     }
                 }
@@ -950,9 +1079,9 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             {
                 var told = uses.Select(use => use.Item2.Test).ToHashSet(StringComparer.Ordinal);
 
-                foreach (var file in asked.Where(file => Work.Each(request.Held(file)?.Nodes ?? []).Any(node => node.Kind == CodeNodeKinds.Member && (node.Test || node.TestByType) && _asking.Value.Names.Contains(node.Id.Whole()) && !told.Contains(node.Id.Whole()))))
+                foreach (var file in asked.Where(file => Work.Each(request.Held(file)?.Nodes ?? []).Any(node => node.Kind == CodeNodeKinds.Member && (node.Test || node.TestByType) && Asking.GetValueOrDefault(node.Id.Whole())?.Names.Count > 0 && !told.Contains(node.Id.Whole()))))
                 {
-                    uncollected.TryAdd(file, $"it left {answer.LeftOut.ToString(System.Globalization.CultureInfo.InvariantCulture)} tests out of what it was asked, as an option or the code of the project has it, and not which");
+                    uncollected.TryAdd(file, ($"it left {answer.LeftOut.ToString(CultureInfo.InvariantCulture)} tests out of what it was asked, as an option or the code of the project has it, and not which", null));
                 }
             }
 
@@ -980,14 +1109,14 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             string? FileOf(string named) => root.PathOf(Path.GetFullPath(named, folder)) is { } path && request.Tree.Linked("python").Contains(path) ? path : null;
 
             // The function whose code begins on the line: at its first decorator, as its node does.
-            string? NodeAt(string file, int line)
+            ExtractNode? NodeAt(string file, int line)
             {
                 if (!standing.TryGetValue(file, out var nodes))
                 {
                     standing[file] = nodes = Work.Each(request.Held(file)?.Nodes ?? []).Where(node => node is { Kind: CodeNodeKinds.Member, SubKind: CodeSubKinds.Fixture or "function" or "method" }).ToLookup(node => node.Start);
                 }
 
-                return nodes[line].FirstOrDefault()?.Id.Whole();
+                return nodes[line].FirstOrDefault();
             }
         }
 
@@ -1005,34 +1134,58 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             return positions;
         }
 
-        /// <summary>The order of the classes of the tree's files as they are bound now, each file's put by its classes once, when one of it is asked.</summary>
-        private PythonOrders Orders(Func<string, FileExtract?> held)
+        /// <summary>
+        /// The order of the classes of the tree's files as they are bound now, each file's put by its classes once, when one of it is asked: of a file in <paramref name="made"/>, bound anew,
+        /// by that; of any other by what was kept of it, its extract read where nothing was.
+        /// </summary>
+        private PythonOrders Orders(IReadOnlyDictionary<string, FileExtract> made)
         {
-            var bases = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-            var functions = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
+            var classes = new Dictionary<string, PythonClass>(StringComparer.Ordinal);
 
-            foreach (var extract in Work.Each(request.Tree.Linked("python")).Select(held).OfType<FileExtract>())
+            foreach (var type in Work.Each(request.Tree.Linked("python")).SelectMany(ClassesOf))
             {
-                foreach (var based in Work.Each(extract.References).Where(reference => reference.Kind is CodeEdgeKinds.Inherits or CodeEdgeKinds.MixesIn).GroupBy(reference => reference.From))
-                {
-                    bases[based.Key.Whole()] = [.. based.SelectMany(reference => reference.Targets ?? []).Where(target => !CodeGraphOutside.Is(target)).Distinct(StringComparer.Ordinal)];
-                }
-
-                foreach (var member in Work.Each(extract.Nodes).Where(node => node is { Kind: CodeNodeKinds.Member, SubKind: "method" or "constructor", Parent: not null }).GroupBy(node => node.Parent!))
-                {
-                    functions[member.Key.Whole()] = member.DistinctBy(node => node.Name).ToDictionary(node => node.Name, node => node.Id.Whole(), StringComparer.Ordinal);
-                }
+                classes[type.Id] = type;
             }
 
-            return new(type => bases.GetValueOrDefault(type) ?? [], type => functions.GetValueOrDefault(type) ?? new Dictionary<string, string>(StringComparer.Ordinal));
+            return new(type => classes.GetValueOrDefault(type)?.Bases ?? [], type => classes.GetValueOrDefault(type)?.Functions ?? NoFunctions);
+
+            IReadOnlyList<PythonClass> ClassesOf(string path)
+            {
+                if (made.TryGetValue(path, out var bound))
+                {
+                    return PythonClass.Of(bound);
+                }
+
+                if (FactsOf(path) is not { } facts)
+                {
+                    return [];
+                }
+
+                if (facts.Classes is null)
+                {
+                    _facts[path] = facts = facts with { Classes = request.Held(path) is { } extract ? PythonClass.Of(extract) : [] };
+                }
+
+                return facts.Classes!;
+            }
         }
+
+        private static readonly IReadOnlyDictionary<string, string> NoFunctions = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        /// <summary>What was told of each file (<see cref="Reached"/>), once a bind.</summary>
+        private readonly Dictionary<string, SortedSet<string>> _reached = new(StringComparer.Ordinal);
 
         /// <summary>The files of the tree the imports of <paramref name="file"/> may name: beside it and above it as it writes them, and as Python finds a module of the project.</summary>
         private SortedSet<string> Reached(string file, PythonRuns runs, IReadOnlySet<string> linked)
         {
-            var reached = new SortedSet<string>(StringComparer.Ordinal);
+            if (_reached.TryGetValue(file, out var told))
+            {
+                return told;
+            }
 
-            foreach (var import in Work.Each(request.Held(file)?.Imports ?? []))
+            var reached = _reached[file] = new SortedSet<string>(StringComparer.Ordinal);
+
+            foreach (var import in Work.Each(FactsOf(file)?.Imports ?? []))
             {
                 if (import.Form == CodeImportForms.Relative)
                 {
@@ -1103,16 +1256,16 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         /// <param name="runs">The project's runs.</param>
         /// <param name="run">The run.</param>
         /// <param name="each">Its answers: the whole run's first, then that of each other platform, of the files that ask which they run on.</param>
-        /// <param name="read">What the first says of each file of the project.</param>
+        /// <param name="read">What the first says of each file of the project, which is told here what all of them came to.</param>
         /// <param name="fixtures">What pytest said.</param>
         /// <param name="others">Each file of another project it read, with the module mypy knows it by.</param>
         /// <param name="bound">Where each file bound is put.</param>
         /// <param name="cancellationToken">Stops it.</param>
-        private async Task AnswerAsync(PythonRuns runs, PythonRun run, IReadOnlyList<MypyRunAnswer> each, IReadOnlyDictionary<string, PythonCheckedFile> read, FixturesSaid fixtures, SortedDictionary<string, string> others, Dictionary<string, CodeGraphBoundFile> bound, CancellationToken cancellationToken)
+        private async Task AnswerAsync(PythonRuns runs, PythonRun run, IReadOnlyList<MypyRunAnswer> each, SortedDictionary<string, PythonCheckedFile> read, FixturesSaid fixtures, SortedDictionary<string, string> others, Dictionary<string, CodeGraphBoundFile> bound, CancellationToken cancellationToken)
         {
             var answer = each[0];
             var asked = run.Files.ToHashSet(StringComparer.Ordinal);
-            var root = new CodeGraphTreeRoot(request.Root, () => PathCase.Nearest(owner.FileSystem, request.Root));
+            var root = CodeGraphTreeRoot.Of(owner.FileSystem, request.Root);
             var linked = request.Tree.Linked("python");
             var platforms = each.Select(one => (
                 Answer: one,
@@ -1152,9 +1305,11 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                     }
                 }
 
-                var tag = Tag + FileContentHash.HalfOf(FileContentHash.OfText($"{string.Join('\n', looking.Select(one => $"{one.Answers.KeyOf(one.Modules[module.Path])} {one.Lines[one.Modules[module.Path]]} {one.Answer.Bytes}"))}\n{string.Join('\n', run.Folders)}\n{Given(path, fixtures)}"));
+                var said = FileContentHash.OfText($"{string.Join('\n', looking.Select(one => $"{one.Answers.KeyOf(one.Modules[module.Path])} {one.Lines[one.Modules[module.Path]]} {one.Answer.Bytes}"))}\n{string.Join('\n', run.Folders)}");
+                read[path] = read[path].Said == said ? read[path] : read[path] with { Said = said };
+                var tag = TagOf(said, path, fixtures);
 
-                if (request.Changed?.Contains(path) == false && request.Entries[path].Settings == tag)
+                if (request.Changed?.Contains(path) == false && TagAt(path) == tag)
                 {
                     continue;
                 }
@@ -1167,7 +1322,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                 var full = FullPath(request.Root, path);
                 seen.Add((full, owner.FileSystem.StandingOf(full)));
                 var text = await CodeText.OpenAsync(() => owner.FileSystem.OpenRead(full), path, cancellationToken).ConfigureAwait(false);
-                bound[path] = Tagged(fixtures.Bind(path, MypyBinder.Together([.. looking.Select(one => one.Binder.Bind(path, one.Modules[module.Path], extract, text.Slice(0, text.Length)))])), tag, fixtures);
+                bound[path] = new(fixtures.Bind(path, MypyBinder.Together([.. looking.Select(one => one.Binder.Bind(path, one.Modules[module.Path], extract, text.Slice(0, text.Length)))])), tag);
             }
 
             // A file mypy names, by its path from the tree's root, where the graph links it.
@@ -1190,11 +1345,9 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             // What every class the classes of each module are built on, however far, is declared by, as the run says it.
             IReadOnlyDictionary<string, string> LinesOf(MypyRunAnswer one)
             {
-                var known = one == answer ? one.Modules.Where(module => read.ContainsKey(OfTree(module.Path))).ToDictionary(module => module.Module, module => read[OfTree(module.Path)].Based, StringComparer.Ordinal) : [];
-
                 return ReachedDigests.Of(
                     one.Modules.Select(module => module.Module),
-                    module => known.TryGetValue(module, out var based) ? based : one.Answers!.PathOf(module) is { } named && PathOf(one, named) is not null ? one.Answers.BasedOn(module) : [],
+                    module => one.Answers!.PathOf(module) is { } named && PathOf(one, named) is not null ? one.Answers.BasedOn(module) : [],
                     one.Answers!.DeclaredBy);
             }
         }
@@ -1203,7 +1356,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
         {
             var tag = Tag + FileContentHash.HalfOf(FileContentHash.OfText(why));
 
-            if (request.Held(path) is { } extract && !(request.Changed?.Contains(path) == false && request.Entries[path].Settings == tag))
+            if (request.Held(path) is { } extract && !(request.Changed?.Contains(path) == false && TagAt(path) == tag))
             {
                 bound[path] = new(extract.UnboundBy(why), tag);
             }
@@ -1238,7 +1391,7 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
             var names = new SortedSet<string>(StringComparer.Ordinal);
             var beside = false;
 
-            foreach (var import in Work.Each(request.Held(file)?.Imports ?? []))
+            foreach (var import in Work.Each(FactsOf(file)?.Imports ?? []))
             {
                 if (import.Form == CodeImportForms.Rooted && import.Target.EndsWith(".py", StringComparison.Ordinal))
                 {
@@ -1277,77 +1430,4 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
     private IProcessRunner Runner => runner;
 
     private IFileSystem FileSystem => fileSystem;
-}
-
-/// <summary>What a bind keeps of a tree's Python: each project it bound.</summary>
-internal sealed record PythonBindRecord : ICodeGraphResolvedRecord
-{
-    /// <summary>Each project a checker answered of, by its folder from the tree's root.</summary>
-    public IReadOnlyDictionary<string, PythonBoundProject> Projects { get; init; } = new Dictionary<string, PythonBoundProject>(StringComparer.Ordinal);
-
-    /// <summary>Why what mypy kept of a project was taken out at this bind, by the project's folder: what the next one, which finds none, says.</summary>
-    public IReadOnlyDictionary<string, string> Broken { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
-
-    /// <inheritdoc/>
-    public string? Problem()
-        => Projects is null || Broken is null || Projects.Any(project => project.Key is null || project.Value is not { Checker.Length: > 0, Pytest: not null, Configuration.Length: > 0, Others: not null, Checked: not null, Blobs: not null } || project.Value.Others.Any(other => other.Key.Length == 0 || other.Value is null) || project.Value.Checked.Values.Any(file => file is not { Key.Length: > 0, Based: not null }) || project.Value.Files?.Values.Any(file => file is not { Blob: not null, Imports: not null }) == true
-            || project.Value.Given is null || project.Value.Tests?.Values.All(file => file is { Key.Length: > 0, Uses: not null } && file.Uses.All(use => use is { Test.Length: > 0, Fixtures: not null })) != true) ? "a project it holds is not whole" : null;
-}
-
-/// <summary>What a bind by pyright keeps of a file.</summary>
-internal sealed record PythonReadFile
-{
-    /// <summary>What it held.</summary>
-    public string Blob { get; init; } = string.Empty;
-
-    /// <summary>The files of the tree its imports may name, by their paths from the root.</summary>
-    public IReadOnlyList<string> Imports { get; init; } = [];
-}
-
-/// <summary>What a bind keeps of a project.</summary>
-internal sealed record PythonBoundProject
-{
-    /// <summary>What tells its checker from another (<see cref="MypyTool.Key"/>).</summary>
-    public string Checker { get; init; } = string.Empty;
-
-    /// <summary>Of one pyright bound, each file with what it held and imported; null of one mypy bound, whose own records say it.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyDictionary<string, PythonReadFile>? Files { get; init; }
-
-    /// <summary>What pytest said of each file of tests.</summary>
-    public IReadOnlyDictionary<string, PythonTestFile> Tests { get; init; } = new Dictionary<string, PythonTestFile>(StringComparer.Ordinal);
-
-    /// <summary>Of one pyright bound, what each file's fixtures were; none of one mypy bound, whose files' tags hold it.</summary>
-    public IReadOnlyDictionary<string, string> Given { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
-
-    /// <summary>What the files that configure it held.</summary>
-    public string Configuration { get; init; } = string.Empty;
-
-    /// <summary>What tells its pytest from another (<see cref="PytestTool.Key"/>); empty where it had none.</summary>
-    public string Pytest { get; init; } = string.Empty;
-
-    /// <summary>Each file of the tree, of another project, its checker read, by its path from the root, with the module mypy knew it by; empty where pyright read it.</summary>
-    public IReadOnlyDictionary<string, string> Others { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
-
-    /// <summary>What each file of the project held, each of <see cref="Others"/> and each its pytest loaded, by its path from the root: the text its checker and pytest answered of, empty of one not there; and empty where a run that failed may have read another since.</summary>
-    public IReadOnlyDictionary<string, string> Blobs { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
-
-    /// <summary>Whether what mypy kept as it answered this is in the place the record is in; not where the record alone was taken from another tree's, whose cache is copied when mypy is first asked here.</summary>
-    public bool Cached { get; init; } = true;
-
-    /// <summary>What mypy's records said of each file, by its path from the root; none of a project pyright bound.</summary>
-    public IReadOnlyDictionary<string, PythonCheckedFile> Checked { get; init; } = new Dictionary<string, PythonCheckedFile>(StringComparer.Ordinal);
-}
-
-/// <summary>What mypy's records say of a file, told while they are as they were (<see cref="MypyAnswers.KeyOf"/>) with no name of them read.</summary>
-internal sealed record PythonCheckedFile
-{
-    /// <summary>What tells its records from others.</summary>
-    public string Key { get; init; } = string.Empty;
-
-    /// <summary>Whether it asks which platform it runs on.</summary>
-    public bool Platforms { get; init; }
-
-    /// <summary>The modules its classes are built on (<see cref="MypyAnswers.BasedOn"/>).</summary>
-    public IReadOnlyList<string> Based { get; init; } = [];
 }

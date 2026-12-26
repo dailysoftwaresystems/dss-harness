@@ -214,10 +214,14 @@ public sealed class CSharpBoundClosureTests
     /// <summary>Whether a name stands in a <c>nameof</c> is told in work linear in a chain of names, each of which is asked of: a link passed is told with the one that asked.</summary>
     [Fact]
     public void AChainOfNames_IsBoundInWorkLinearInItsLinks()
-        => LinearWork.Holds(
-            size => () => AffectedTree.Bound(("src/Link.cs", $"public class Link {{ public Link Next => this; public Link Last() => Next{string.Concat(Enumerable.Repeat(".Next", size))}; }}\n")),
-            50,
-            "a chain of names bound");
+    {
+        // What the libraries answer is read once a process, by the first that binds with them.
+        Bind(1);
+        LinearWork.Holds(size => () => Bind(size), 50, "a chain of names bound");
+
+        static void Bind(int size)
+            => AffectedTree.Bound(("src/Link.cs", $"public class Link {{ public Link Next => this; public Link Last() => Next{string.Concat(Enumerable.Repeat(".Next", size))}; }}\n"));
+    }
 
     /// <summary>A static member an interface declares is answered by the type a type argument gives, of which no value is made: a change of the answer reaches the test that gives the type.</summary>
     [Fact]
@@ -311,10 +315,58 @@ public sealed class CSharpBoundClosureTests
     }
 
     /// <summary>
+    /// What the runtime compares a value by, where no code says so: a structure and a nullable call <c>Equals(object)</c> of what they hold; a record, a tuple and an anonymous type what
+    /// <see cref="EqualityComparer{T}.Default"/> finds, the type's own of itself first. By this the graph leads to the one that runs.
+    /// </summary>
+    [Fact]
+    public void TheRuntime_ComparesWhatAStructureHoldsByObject_AndWhatTheOthersHoldByTheComparer()
+    {
+        Assert.Equal("object", Asked(() => new Holds { Of = new Told() }.Equals(new Holds { Of = new Told() })));
+        Assert.Equal("object", Asked(() => ((ToldValue?)new ToldValue()).Equals(new ToldValue())));
+        Assert.Equal("itself", Asked(() => new HoldsOne(new Told()).Equals(new HoldsOne(new Told()))));
+        Assert.Equal("itself", Asked(() => (1, new Told()).Equals((1, new Told()))));
+        Assert.Equal("itself", Asked(() => new { Of = new Told() }.Equals(new { Of = new Told() })));
+
+        static string Asked(Func<bool> compared)
+        {
+            Told.By.Value = null;
+            Assert.True(compared());
+            return Told.By.Value!;
+        }
+    }
+
+    private sealed class Told : IEquatable<Told>
+    {
+        public static readonly AsyncLocal<string?> By = new();
+
+        public bool Equals(Told? other) => (By.Value = "itself") is not null;
+
+        public override bool Equals(object? obj) => (By.Value = "object") is not null;
+
+        public override int GetHashCode() => 0;
+    }
+
+    private struct ToldValue : IEquatable<ToldValue>
+    {
+        public readonly bool Equals(ToldValue other) => (Told.By.Value = "itself") is not null;
+
+        public override readonly bool Equals(object? obj) => (Told.By.Value = "object") is not null;
+
+        public override readonly int GetHashCode() => 0;
+    }
+
+    private struct Holds
+    {
+        public Told Of;
+    }
+
+    private sealed record HoldsOne(Told Of);
+
+    /// <summary>
     /// What a member the compiler makes of a type runs or reads, and what it binds with no word of the code, reaches each test
     /// that runs it and no other: a record's <c>ToString</c> each public value it and its base print and the <c>ToString</c> of
     /// what one holds, on a value typed as its base too; its <c>==</c>, and a record struct's, each field, as its type
-    /// compares; a <c>with</c> the setters it names; a <c>Deconstruct</c> the property of each part; a tuple's <c>==</c> the
+    /// compares; a structure that says nothing of it, by each value it holds; a tuple and an anonymous type, by each of its parts; a <c>with</c> the setters it names; a <c>Deconstruct</c> the property of each part; a tuple's <c>==</c> the
     /// operator of each pair of its parts, at any depth. A struct made by the constructor its compiler makes or as its
     /// default, an enum's member and a delegate's call lead to the type.
     /// </summary>
@@ -327,6 +379,17 @@ public sealed class CSharpBoundClosureTests
     [InlineData("Paint.Equals(object)", "Compares ComparesAsBase")]
     [InlineData("Spot.Y", "ComparesSpots TakesApart")]
     [InlineData("Money.Equals(Money)", "ComparesSpots")]
+    [InlineData("Weight.GetHashCode()", "HashesStruct")]
+    [InlineData("Weight.ToString()", "Appends Formats Joins JoinsMany PrintsAnonymous PrintsInAText PrintsParts PrintsWithAText Puts")]
+    [InlineData("Weight.Equals(Weight)", "ComparesAnonymous ComparesHeldStruct ComparesParts ComparesStruct")]
+    [InlineData("Box.Equals(object)", "ComparesBoxes ComparesMaybe")]
+    [InlineData("Box.Equals(Box)", "ComparesRecordOfABox")]
+    [InlineData("Box.ToString()", "PutsABox")]
+    [InlineData("Coin.ToString()", "")]
+    [InlineData("Said.ToString()", "FormatsWhatALibraryFormats")]
+    [InlineData("By.ToString()", "")]
+    [InlineData("Box.ToString(string,System.IFormatProvider)", "FormatsABox FormatsInACall")]
+    [InlineData("Load.Of", "ComparesHeldStruct ComparesStruct HashesStruct")]
     [InlineData("Money.operator ==(Money,Money)", "ComparesTuples")]
     [InlineData("Money.operator !=(Money,Money)", "ComparesNested")]
     [InlineData("Tag.EqualityContract", "TagsCompare TagsHash")]
@@ -376,6 +439,54 @@ public sealed class CSharpBoundClosureTests
 
                 public struct Plain { public int Size; }
 
+                public struct Box : System.IEquatable<Box>, System.IFormattable
+                {
+                    public bool Equals(Box other) => true;
+                    public override bool Equals(object other) => true;
+                    public override int GetHashCode() => 0;
+                    public string ToString(string format, System.IFormatProvider by) => "";
+                    public override string ToString() => "";
+                }
+
+                public struct Boxes { public Box Of; }
+
+                public class Coin
+                {
+                    public static string operator +(Coin one, string two) => two;
+                    public static implicit operator string(Coin one) => "";
+                    public override string ToString() => "";
+                }
+
+                public class Said : System.FormattableString
+                {
+                    public override int ArgumentCount => 0;
+                    public override string Format => "";
+                    public override object GetArgument(int index) => null;
+                    public override object[] GetArguments() => null;
+                    public override string ToString(System.IFormatProvider by) => "";
+                    public override string ToString() => "";
+                }
+
+                public class By : System.IFormatProvider
+                {
+                    public object GetFormat(System.Type of) => null;
+                    public override string ToString() => "";
+                }
+
+                public record Crate(Box Of);
+
+                public class Weight : System.IEquatable<Weight>
+                {
+                    public bool Equals(Weight other) => true;
+                    public override string ToString() => "";
+                    public override bool Equals(object other) => true;
+                    public override int GetHashCode() => 0;
+                }
+
+                public struct Load { public (int, Weight) Of; }
+
+                public record Carried(Load? Load);
+
                 public enum Kind { A, B }
 
                 public delegate void Run();
@@ -389,6 +500,17 @@ public sealed class CSharpBoundClosureTests
                     public static (int, (Money, int)) Nested() => default;
                     public static Run Runs() => null!;
                     public static Tag Tag() => null!;
+                    public static Weight Weight() => null!;
+                    public static Load Load() => default;
+                    public static Carried Carried() => null!;
+                    public static Box Box() => default;
+                    public static Coin Coin() => null!;
+                    public static By By() => null!;
+                    public static Said Said() => null!;
+                    public static System.Collections.Generic.List<Weight> Weights() => null!;
+                    public static Boxes Boxes() => default;
+                    public static Crate Crate() => null!;
+                    public static Box? Maybe() => null;
                     public static Dog Dog() => null!;
                 }
 
@@ -405,6 +527,30 @@ public sealed class CSharpBoundClosureTests
                     [Fact] public void Copies() { _ = Some.Ring() with { Inner = 2 }; }
                     [Fact] public void ComparesSpots() { _ = Some.Spot() == Some.Spot(); }
                     [Fact] public void TakesApart() { var (x, y) = Some.Spot(); }
+                    [Fact] public void ComparesBoxes() { _ = Some.Boxes().Equals(null); }
+                    [Fact] public void ComparesMaybe() { _ = Some.Maybe().Equals(null); }
+                    [Fact] public void ComparesRecordOfABox() { _ = Some.Crate() == Some.Crate(); }
+                    [Fact] public void PutsABox() { _ = "" + Some.Box(); }
+                    [Fact] public void AddsACoin() { _ = Some.Coin() + "x"; }
+                    [Fact] public void TakesACoin() { new System.Text.StringBuilder().Append(Some.Coin()); }
+                    [Fact] public void FormatsBySome() { _ = string.Format(Some.By(), "{0}", 1); }
+                    [Fact] public void FormatsWhatALibraryFormats() { _ = $"{Some.Said()}"; }
+                    [Fact] public void FormatsABox() { _ = $"{Some.Box()}"; }
+                    [Fact] public void Puts() { object some = Some.Weight() is { } one ? string.Concat("", one) : null; }
+                    [Fact] public void Formats() { _ = string.Format("{0} {1}", 1, Some.Weight()); }
+                    [Fact] public void FormatsInACall() { _ = string.Format("{0}", Some.Box()); }
+                    [Fact] public void Joins() { _ = string.Join(", ", 1, Some.Weight()); }
+                    [Fact] public void JoinsMany() { _ = string.Join(", ", Some.Weights()); }
+                    [Fact] public void Appends() { new System.Text.StringBuilder().Append(Some.Weight()); }
+                    [Fact] public void PrintsInAText() { _ = $"{Some.Weight()}"; }
+                    [Fact] public void PrintsWithAText() { _ = "" + Some.Weight(); }
+                    [Fact] public void ComparesStruct() { _ = Some.Load().Equals(null); }
+                    [Fact] public void HashesStruct() { _ = Some.Load().GetHashCode(); }
+                    [Fact] public void ComparesHeldStruct() { _ = Some.Carried() == Some.Carried(); }
+                    [Fact] public void ComparesParts() { _ = (1, Some.Weight()).Equals((2, null)); }
+                    [Fact] public void PrintsParts() { _ = (1, Some.Weight()).ToString(); }
+                    [Fact] public void ComparesAnonymous() { _ = new { Of = Some.Weight() }.Equals(null); }
+                    [Fact] public void PrintsAnonymous() { _ = new { Of = Some.Weight() }.ToString(); }
                     [Fact] public void ComparesTuples() { _ = Some.Pair() == (1, null); }
                     [Fact] public void ComparesNested() { _ = Some.Nested() != Some.Nested(); }
                     [Fact] public void TagsCompare() { _ = Some.Tag() == Some.Tag(); }
@@ -420,7 +566,7 @@ public sealed class CSharpBoundClosureTests
                 """));
 
         Assert.Equal(
-            tests.Split(' ').Select(test => $"csharp:/Tree/MadeTests.{test}()"),
+            tests.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(test => $"csharp:/Tree/MadeTests.{test}()"),
             AffectedTree.Named(tree.Affected("src/Made.cs", $"csharp:/Tree/{changed}").Tests).Order(StringComparer.Ordinal));
     }
 

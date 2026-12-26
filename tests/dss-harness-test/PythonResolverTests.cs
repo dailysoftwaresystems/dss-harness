@@ -325,8 +325,8 @@ public sealed class PythonResolverTests : IDisposable
 
     /// <summary>
     /// Where pytest does not answer - it is not there, it ends otherwise, its answer is written otherwise - the project is said lacking it in
-    /// its own words, each file bound but for its fixtures, and nothing is kept: it is asked at the next sync, and binds then. A file it
-    /// cannot collect is said so, and asked of again with the next change of the project.
+    /// its own words, each file bound but for its fixtures, and nothing is kept: it is asked at the next sync, mypy, whose answer stands, not, and binds then. A file it
+    /// cannot collect, whose words name no file its error came through, is said so, and asked of again with the next change of the project.
     /// </summary>
     [Fact]
     public async Task AnAnswerPytestDidNotGive_IsKeptOfNoFile()
@@ -345,6 +345,9 @@ public sealed class PythonResolverTests : IDisposable
         await SaidAsync(new(0, Used, string.Empty, TimeSpan.Zero, TimedOut: false), null);
         Assert.Equal(3, asked.Count);
 
+        // mypy answered of all of it at the first, and nothing it read moved since: pytest alone is asked again.
+        Assert.Single(_mypy.Runs);
+
         await tree.SyncAsync();
         tree.Write("use.py", "x = 2\n");
         await tree.SyncAsync();
@@ -357,7 +360,7 @@ public sealed class PythonResolverTests : IDisposable
         var test = await ExtractAsync(tree, "test_a.py");
         Assert.Null(test.Lack);
         Assert.Equal(["the fixture card, bound to nothing: pytest does not say which the tests of the file are given, so all of them run where any they may be given changes: No module named 'gone'"], test.Dynamic.Where(mark => mark.Kind == PythonFixtures.Unbound).Select(mark => mark.Why));
-        Assert.Equal(["file:test_a.py uses python:conftest.card"], Leaving(tree, "file:test_a.py").Where(edge => edge.Contains(" uses ", StringComparison.Ordinal)));
+        Assert.Equal(["file:test_a.py uses generated:fixtures:conftest.py.#given"], Leaving(tree, "file:test_a.py").Where(edge => edge.Contains(" uses ", StringComparison.Ordinal)));
         tree.Write("use.py", "x = 3\n");
         await tree.SyncAsync();
         Assert.Equal(5, asked.Count);
@@ -389,6 +392,111 @@ public sealed class PythonResolverTests : IDisposable
                 Assert.Equal(tree.Tree, request.Environment["PYTHONPATH"]);
                 return ends;
             };
+    }
+
+    /// <summary>
+    /// That pytest cannot collect a file is its answer of it, kept: it is asked of that file again where the file, one its error came through or what such a one
+    /// imports changed, or the packages did, and for no other change. Until then the file leads to every fixture it may be given, near and far, which an answer
+    /// shows as its own and never what stands between. A module that is nowhere is mended by no text of another file those import. Red where each change has pytest load every broken file again.
+    /// </summary>
+    /// <param name="error">What pytest says of the files.</param>
+    /// <param name="byText">Whether what an imported file holds may mend it.</param>
+    [Theory]
+    [InlineData("ModuleNotFoundError: No module named 'gone'", false)]
+    [InlineData("NameError: name 'x' is not defined", true)]
+    public async Task AFilePytestCannotCollect_IsAskedOfAgain_WhereWhatItsErrorCameThroughChanged(string error, bool byText)
+    {
+        using var tree = await TreeAsync(
+            ("tests/conftest.py", "import pytest\nfrom far import *\n\n@pytest.fixture\ndef card():\n    return 1\n"), ("far.py", "import pytest\n\n@pytest.fixture\ndef deep():\n    return 1\n"),
+            ("tests/in/test_a.py", "import shop\n\ndef test_a(card): ...\n"), ("tests/in/test_b.py", "import shop\n\ndef test_b(card): ...\n"), ("shop.py", "import base\nimport gone\n"), ("base.py", "x = 1\n"), ("use.py", "x = 1\n"));
+
+        foreach (var (name, path) in new[] { ("tests.conftest", "tests/conftest.py"), ("far", "far.py"), ("tests.in.test_a", "tests/in/test_a.py"), ("tests.in.test_b", "tests/in/test_b.py"), ("shop", "shop.py"), ("base", "base.py"), ("use", "use.py") })
+        {
+            _ = _mypy.Of(name, path);
+        }
+
+        _ = _mypy.Of("tests.conftest", "tests/conftest.py").Function("card");
+        _ = _mypy.Of("far", "far.py").Function("deep");
+        _ = _mypy.Of("tests.in.test_a", "tests/in/test_a.py").Function("test_a");
+        _ = _mypy.Of("tests.in.test_b", "tests/in/test_b.py").Function("test_b");
+        var asked = 0;
+        string Broken(string test) => $"____ ERROR collecting tests/in/{test}.py ____\ntests/in/{test}.py:1: in <module>\n    import shop\nshop.py:2: in <module>\n    import gone\nE   {error}\n";
+        _mypy.WithPytest = true;
+        _mypy.Pytest = _ =>
+        {
+            asked++;
+            return new(0, $"collected 0 items / 2 errors\n==== ERRORS ====\n{Broken("test_a")}{Broken("test_b")}==== end ====\n", string.Empty, TimeSpan.Zero, TimedOut: false);
+        };
+        var notes = (await tree.SyncAsync()).Notes;
+        Assert.Equal(1, asked);
+        Assert.Equal(
+            CodebaseGraphService.ResolvedAnew(tree.Run, CodebaseGraphService.BaseView, $"pytest does not say the fixtures of 2 of the 2 files of tests it was asked of in the root, so all the tests of such a file run where one it may be given changes: {error}"),
+            notes[0]);
+
+        var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+        Assert.All(["python:tests.conftest.card", "python:far.deep"], fixture =>
+        {
+            Assert.Equal(["file:tests/in/test_a.py", "file:tests/in/test_b.py"], queries.Related(fixture, "users", 1).Select(user => user.Card.Id).Order(StringComparer.Ordinal));
+            Assert.Equal(2, queries.Steps(fixture, [(GraphSide.In, CodeEdgeKinds.Uses)]).Count);
+        });
+
+        // One said the way on for both, from the folder of the two up, though no conftest.py stands in it.
+        var (near, above, far) = (CodeGraphGeneratedMember.Given("tests/in/conftest.py"), CodeGraphGeneratedMember.Given("tests/conftest.py"), CodeGraphGeneratedMember.Given("far.py"));
+        Assert.Equal(
+            new[] { (near, above), (above, "python:tests.conftest.card"), (above, far), (far, "python:far.deep") }.Order(),
+            tree.Symbols().Edges.Where(edge => edge.From.StartsWith("generated:", StringComparison.Ordinal)).Select(edge => (edge.From, edge.To)).Order());
+
+        await AfterAsync("use.py", "x = 2\n", 1);
+        var more = byText ? 1 : 0;
+        await AfterAsync("base.py", "x = 2\n", 1 + more);
+        await AfterAsync("shop.py", "import base\nimport gone\n# more\n", 2 + more);
+        await AfterAsync("use.py", "x = 3\n", 2 + more);
+        await AfterAsync("tests/in/test_a.py", "import shop\n\ndef test_a(card): ...\n# more\n", 3 + more);
+
+        // The module is there now.
+        _ = _mypy.Of("gone", "gone.py");
+        await AfterAsync("gone.py", "x = 1\n", 4 + more);
+
+        async Task AfterAsync(string path, string text, int times)
+        {
+            tree.Write(path, text);
+            await tree.SyncAsync();
+            Assert.Equal(times, asked);
+        }
+    }
+
+    /// <summary>
+    /// A process begun again binds one changed file by what the last one kept: no file that did not change is read again, nor its extract, though what each imports and asks pytest for says how the
+    /// project is run; and what is kept is written as the change is, never whole. Red where a sync's work or what it writes grows with the files that stayed as they were.
+    /// </summary>
+    [Fact]
+    public async Task AProcessBegunAgain_ReadsAndWritesWhatChangedAlone()
+    {
+        string[] others = [.. Enumerable.Range(0, 12).Select(at => $"other{at}")];
+        using var tree = await TreeAsync([("conftest.py", "import pytest\n\n@pytest.fixture\ndef card():\n    return 1\n"), ("use.py", "def use(): ...\n"), ("test_a.py", "def test_a(card): ...\n"), .. others.Select(name => ($"{name}.py", $"import use\n\ndef {name}(): ...\n"))]);
+        _ = _mypy.Of("conftest", "conftest.py").Function("card");
+        _ = _mypy.Of("use", "use.py").Function("use");
+        _ = _mypy.Of("test_a", "test_a.py").Function("test_a");
+
+        foreach (var name in others)
+        {
+            _ = _mypy.Of(name, $"{name}.py").Function(name);
+        }
+
+        _mypy.WithPytest = true;
+        _mypy.Pytest = _ => new(0, "collected 1 item\n--- fixtures used by test_a ---\n--- (test_a.py:2) ---\ncard -- conftest.py:4\n", string.Empty, TimeSpan.Zero, TimedOut: false);
+        await tree.SyncAsync();
+        var stayed = tree.Manifest().Files.Where(file => file.Key.EndsWith(".py", StringComparison.Ordinal) && file.Key != "use.py").ToDictionary(file => Path.GetFileName(tree.Run.GraphExtractFile(file.Value.Extract!)), file => file.Key, StringComparer.Ordinal);
+
+        var files = new CountedFiles(PythonTools.Files);
+        _ = tree.WithFiles(files).Resolving(_mypy.Resolver(tree, files));
+        tree.Write("use.py", "def use(): ...\n# more\n");
+
+        Assert.Equal(1, (await tree.SyncAsync()).Extracted);
+        Assert.Equal([], files.Reads.Keys.Select(stayed.GetValueOrDefault).OfType<string>());
+        Assert.Equal(0, files.WrittenTo("python.json"));
+        Assert.InRange(files.WrittenTo("python.journal.jsonl"), 1, 4000);
+        Assert.Equal(["python:test_a.test_a references python:conftest.card"], Leaving(tree, "python:test_a.test_a"));
     }
 
     /// <summary>A pytest that reads no file of arguments is asked of the whole folder.</summary>

@@ -14,7 +14,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="texts">What a version of the tree holds of its files, by their paths, null of one it holds none of; null where the tree is bound as it stands.</param>
 internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree, IReadOnlySet<string> linked, CodeGraphCheckouts checkouts, IReadOnlyDictionary<string, string?>? texts = null) : IDisposable
 {
-    private readonly CodeGraphTreeRoot _root = new(tree.Root, () => PathCase.Nearest(fileSystem, tree.Root));
+    private readonly CodeGraphTreeRoot _root = CodeGraphTreeRoot.Of(fileSystem, tree.Root);
 
     private readonly Dictionary<string, TypeScriptFile?> _read = new(StringComparer.Ordinal);
 

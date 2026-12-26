@@ -602,6 +602,10 @@ public sealed class CSharpReachSearchTests
     [InlineData("the compiler's", "public record Moved(int A);", "public record Moved(int A) { public virtual bool Equals(Moved other) => true; }", "class Uses { bool Go(Moved one, Moved two) => one.Equals(two); }")]
     [InlineData("a base's constructor", "public class Moved { }", "public class Moved { public void Off() { } }", "partial class Sub { public Sub() : base(one => one.Off()) { } }")]
     [InlineData("a library's type", "public class Moved : System.Environment.Held { }", "public class Moved : System.Environment.Held { }", "class Uses { }", false)]
+    [InlineData("a record's of what it holds", "public class Moved { }", "public class Moved { public override string ToString() => null; }", "record Uses((int, Moved)? One);")]
+    [InlineData("a structure's of what it holds", "public class Moved { }", "public class Moved { public override bool Equals(object one) => true; }", "struct Uses { Moved One; }")]
+    [InlineData("a text's of a value put in it", "public class Moved { }", "public class Moved { public override string ToString() => null; }", "class Uses { string Go(Moved one) => \"\" + one; string To(Moved one) => $\"{one}\"; }")]
+    [InlineData("a call's that makes a text of many", "public class Moved { }", "public class Moved { public override string ToString() => null; }", "class Uses { string Go(System.Collections.Generic.List<Moved> all) => string.Join(\", \", all); }")]
     [InlineData("an object's", "public interface Moved { }", "public interface Moved { bool Equals(object one, int more = 0); bool Equals(string one); }", "class Uses { bool Go(Moved one) => one.Equals(\"\"); }")]
     public void ABindingToWhatNoFileDeclares_IsAsked(string what, string before, string after, string uses, bool moves = true)
     {
@@ -902,6 +906,37 @@ public sealed class CSharpReachSearchTests
             Reaches(from, meant);
         }
 
+        // What the compiler makes of a record, and the runtime of a structure, of each value it holds: read of the symbols, for no place of the code names it.
+        foreach (var type in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>().Select(one => model.GetDeclaredSymbol(one)).OfType<INamedTypeSymbol>().Where(one => one.IsRecord || one.TypeKind == TypeKind.Struct))
+        {
+            foreach (var field in type.GetMembers().OfType<IFieldSymbol>().Where(one => !one.IsStatic))
+            {
+                foreach (var name in new[] { "Equals", "GetHashCode", "ToString" })
+                {
+                    said.Add($"{type.ToDisplayString()}.{name} runs of {field.Name} {string.Join(", ", RunBy(field.Type, name))}");
+                }
+            }
+        }
+
+        // What prints a value put in a text.
+        foreach (var value in tree.GetRoot().DescendantNodes().SelectMany(node => node switch
+        {
+            InterpolationSyntax written => [written.Expression],
+            BinaryExpressionSyntax put when put.IsKind(SyntaxKind.AddExpression) && model.GetTypeInfo(put).Type?.SpecialType == SpecialType.System_String => [put.Left, put.Right],
+            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Join" or "Concat" } } call => call.ArgumentList.Arguments.Select(argument => argument.Expression),
+            _ => Array.Empty<ExpressionSyntax>(),
+        }))
+        {
+            if (model.GetTypeInfo(value).Type is INamedTypeSymbol { Name: "List", TypeArguments: [var element] })
+            {
+                said.Add($"{value.SpanStart} prints each {string.Join(", ", RunBy(element, "ToString"))}");
+            }
+            else if (model.GetTypeInfo(value).Type is { } printed)
+            {
+                said.Add($"{value.SpanStart} prints {string.Join(", ", RunBy(printed, "ToString"))}");
+            }
+        }
+
         // What a Razor file's C# sets on a component by a name's text, as its binding holds it (CSharpBinder).
         foreach (var given in CSharpRazor.Is(tree.FilePath) ? new CSharpRazorTree(tree, new CSharpRazorSource(tree.FilePath, () => null)).Set : [])
         {
@@ -950,6 +985,30 @@ public sealed class CSharpReachSearchTests
             References = [.. targets.Select(target => new ExtractReference(target.From, CodeEdgeKinds.Uses, target.Name, 1) { Targets = [target.To] })],
             Dynamic = unbound ? [new ExtractDynamic(1, "bound to nothing", CodeGraphResolverMarks.Unbound)] : [],
         });
+
+        // The nearest override of the type and of those it is built on, of each part of one made of parts.
+        static IEnumerable<string> RunBy(ITypeSymbol held, string name)
+        {
+            if (held is INamedTypeSymbol { IsTupleType: true } tuple)
+            {
+                return tuple.TupleElements.SelectMany(part => RunBy(part.Type, name));
+            }
+
+            if (held is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+            {
+                return RunBy(nullable.TypeArguments[0], name);
+            }
+
+            for (var at = held; at is not null; at = at.BaseType)
+            {
+                if (at.GetMembers(name).FirstOrDefault(member => member is IMethodSymbol { IsOverride: true }) is { } ran)
+                {
+                    return ran.Locations.Any(location => location.IsInSource) ? [ran.ToDisplayString()] : [];
+                }
+            }
+
+            return [];
+        }
 
         // Each declaration of the sources the symbol is, what the compiler makes by its type's, and one of none by its outside id.
         void Reaches(SyntaxNode from, ISymbol meant)
@@ -1311,7 +1370,7 @@ public sealed class CSharpReachSearchTests
         }
 
         /// <summary>What a member may be of.</summary>
-        private string Any() => _random.Next(3) == 0 ? Of("int", "string", "object", "long") : _random.Next(5) == 0 ? $"{Of("System.Collections.Generic.List<", "System.Func<", "System.Func<int, ")}{Type()}>" : Type();
+        private string Any() => _random.Next(3) == 0 ? Of("int", "string", "object", "long") : _random.Next(12) == 0 ? $"(int, {Type()})" : _random.Next(5) == 0 ? $"{Of("System.Collections.Generic.List<", "System.Func<", "System.Func<int, ")}{Type()}>" : Type();
 
         private string Head(string type, string[] before)
         {
@@ -1354,7 +1413,7 @@ public sealed class CSharpReachSearchTests
             28 => $"private {type}({Of("int", "string", "")}{Of(" one", " two")}) {{ }}".Replace("( one)", "()", StringComparison.Ordinal).Replace("( two)", "()", StringComparison.Ordinal),
             29 => $"public {type}(in {Any()} one, int two = 0) {{ }}",
             30 => $"public event System.Action<{Type()}> Heard;",
-            31 => Of($"public class Inner {{ public {Any()} P {{ get; set; }} }}", $"public class Inner {{ public {Any()} P {{ get; set; }} }}", $"public bool Equals({type} one) => true;", $"public bool Equals({Of("string", "int", "object")} one, int more = 0) => true;", "public override int GetHashCode() => 1;", "public override string ToString() => null;"),
+            31 => Of($"public class Inner {{ public {Any()} P {{ get; set; }} }}", $"public class Inner {{ public {Any()} P {{ get; set; }} }}", $"public bool Equals({type} one) => true;", $"public bool Equals({Of("string", "int", "object")} one, int more = 0) => true;", "public override int GetHashCode() => 1;", "public override string ToString() => null;", "public override bool Equals(object one) => true;"),
             _ => _random.Next(4) == 0 ? $"public static implicit operator int({type} one) => 0;" : $"public {Any()} Held;",
         };
 
@@ -1443,6 +1502,7 @@ public sealed class CSharpReachSearchTests
             18 => $"Makes.Value{_random.Next(3).ToString(CultureInfo.InvariantCulture)} = {Given(0)};",
             17 => $"{{ static object Near<T>(T one) {Constraint()} => null; Takes.Run(Near({Value()})); }}",
             7 => $"{{ var held = {Value()}; {Of("held.Go()", "Takes.Take(held)", "held.Run(1)")}; }}",
+            19 when _random.Next(3) == 0 => Of($"_ = \"\" + {Value()};", $"_ = $\"{{{Value()}}}\";", $"_ = $\"{{({Value()}, 1)}}\";", $"_ = string.Concat({Value()}, 1);", $"_ = string.Join(\"\", 1, {Value()});"),
             19 when _random.Next(2) == 0 => $"_ = {Value()}.{Of("Equals(" + Value() + ")", "Equals(\"\")", "GetHashCode()", "ToString()", "K", "S", "Take(1)", "Take(\"\")", "Go(\"\")")};",
             _ => $"Takes.{Of("Take", "Run")}({Of("1, 2", "1", "\"\", 1")});",
         };

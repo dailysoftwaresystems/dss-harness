@@ -659,7 +659,6 @@ public sealed class AgentProgramRuleTests : IDisposable
     [InlineData("yarn", false, true)]
     [InlineData("yarn", false, false, "why", "x")]
     [InlineData("bun", false, true, "install", "--ignore-scripts")]
-    [InlineData("bun", false, false, "x.ts")]
     [InlineData("composer", true, false, "install", "--no-dev", "--prefer-dist")]
     [InlineData("composer", true, false, "show", "--tree")]
     [InlineData("composer", false, true, "-n", "install")]
@@ -674,6 +673,267 @@ public sealed class AgentProgramRuleTests : IDisposable
 
         Assert.Equal((null, off, held), (judged.Refusal, judged.Kept is not null, judged.Unheld is not null));
         Assert.Equal(off && program == "composer" ? ["--no-scripts", "--no-plugins"] : null, judged.Kept?.Given);
+    }
+
+    private const string OwnFirst = "it fetches what a script imports and has not, and runs it, and is given ";
+
+    /// <summary>A runtime that fetches what a script of the agent's imports is told not to where no isolation holds it: what is there runs, and the runtime says what is missing.</summary>
+    [Theory]
+    [InlineData("--no-install", "bun", "a.ts")]
+    [InlineData("--no-install", "bun", "a.ts", "https://a")]
+    [InlineData("--cached-only", "deno", "run", "a.ts", "https://a/b.ts")]
+    [InlineData("--no-install", "bun", "tools/a.js", "--install=force")]
+    [InlineData("--no-install", "bun", "test", "-i")]
+    [InlineData("--cached-only", "deno", "run", "-A", "a.ts")]
+    [InlineData("--cached-only", "deno", "run", "--reload", "a.ts")]
+    [InlineData("--cached-only", "deno", "test")]
+    [InlineData("--cached-only", "deno", "serve", "a.ts")]
+    [InlineData("--cached-only", "deno", "bench")]
+    [InlineData("--cached-only", "deno", "a.ts")]
+    [InlineData("--cached-only", "deno", "test", "--filter", "--cached-only", "a.ts")]
+    [InlineData("--cached-only", "deno", "test", "a.ts", "--cached-only")]
+    [InlineData("--cached-only", "deno", "a.ts", "--cached-only")]
+    [InlineData("--cached-only", "deno", "run", "a.ts", "-c", "x")]
+    [InlineData("--cached-only", "deno", "run", "a.ts", "--cached-only")]
+    public void ARuntimeThatFetchesWhatAScriptImports_IsToldNotTo(string word, string program, params string[] arguments)
+    {
+        Install(program);
+        File.WriteAllText(Path.Combine(_tree, "a.ts"), "\n");
+        Directory.CreateDirectory(Path.Combine(_tree, "tools"));
+        File.WriteAllText(Path.Combine(_tree, "tools", "a.js"), "\n");
+        var judged = Judge(program, arguments);
+
+        Assert.Equal((null, null, word), (judged.Refusal, judged.Unheld, string.Join(' ', judged.Kept?.Given ?? [])));
+        Assert.Equal($"; {program} fetched nothing a script imports, for this machine has no isolation to hold it: what is not there yet is missing ({word}, which this tool gave it)", judged.Kept?.Said);
+    }
+
+    /// <summary>A verb of theirs that runs nothing fetched is run as it is, and so is a runtime the call itself told not to fetch.</summary>
+    [Theory]
+    [InlineData("bun", "build", "a.ts")]
+    [InlineData("deno", "run", "--cached-only", "-A", "a.ts")]
+    [InlineData("deno", "fmt")]
+    [InlineData("deno", "check", "a.ts")]
+    [InlineData("deno", "install")]
+    [InlineData("deno", "lint")]
+    [InlineData("deno", "--version")]
+    public void ARuntimesVerbThatRunsNothingFetched_IsRunAsItIs(string program, params string[] arguments)
+    {
+        Install(program);
+        var judged = Judge(program, arguments);
+
+        Assert.Equal((null, null, null), (judged.Refusal, judged.Unheld, judged.Kept));
+    }
+
+    /// <summary>What cannot be told not to fetch, or runs what it fetched, is held by the isolation alone.</summary>
+    [Theory]
+    [InlineData(OwnFirst + "--no-install only as the call's own program: name bun itself, with the script among its words", "cmake", "-E", "env", "bun", "a.ts")]
+    [InlineData(OwnFirst + "--cached-only only as the call's own program with its verb as the first word: deno run <options> <script>", "cmake", "-E", "env", "deno", "run", "a.ts")]
+    [InlineData(OwnFirst + "--cached-only only as the call's own program with its verb as the first word: deno run <options> <script>", "deno", "-A", "a.ts")]
+    [InlineData("by 'bundle' it may run code it fetches", "deno", "bundle", "a.ts")]
+    [InlineData("by 'approve-scripts' it may run code it fetches", "deno", "approve-scripts", "x")]
+    [InlineData("by 'jupyter' it may run code it fetches", "deno", "jupyter")]
+    [InlineData(Fetches, "deno", "run", "--allow-scripts=npm:x", "a.ts")]
+    [InlineData("by '-c' it reads its settings from a file the call names, which may have it run scripts of packages: let it find deno.json itself", "deno", "install", "-c", "x.json")]
+    [InlineData("by '-c' it reads its settings from a file the call names, which may have it run scripts of packages: let it find deno.json itself", "deno", "run", "--preload", "p.ts", "-c", "x.json", "a.ts")]
+    [InlineData("by '-c' it reads its settings from a file the call names, which may have it run scripts of packages: let it find deno.json itself", "deno", "test", "a.ts", "-c", "x.json")]
+    [InlineData("by '-c' it reads its settings from a file the call names, which may have it run scripts of packages: let it find deno.json itself", "deno", "lint", "-c", "x.json")]
+    [InlineData("by '-c' it reads its settings from a file the call names, which may have it run scripts of packages: let it find deno.json itself", "deno", "check", "-c", "x.json", "a.ts")]
+    [InlineData("by '--config=x.json' it reads its settings from a file the call names, which may have it run scripts of packages: let it find deno.json itself", "deno", "run", "--config=x.json", "a.ts")]
+    public void ARuntimeThatCannotBeToldNotToFetch_IsHeldByTheIsolation(string why, string program, params string[] arguments)
+    {
+        Install("bun");
+        Install("deno");
+        Install(program);
+        File.WriteAllText(Path.Combine(_tree, "a.ts"), "\n");
+        var judged = Judge(program, arguments);
+
+        Assert.Equal((null, why, null), (judged.Refusal, judged.Unheld, judged.Kept));
+    }
+
+    /// <summary>A deno.json that names packages whose scripts run has a plain install run them, and one that names plugins has lint fetch and run those: held by the isolation alone, wherever above the start the file lies.</summary>
+    [Fact]
+    public void ADenoJson_ThatHasItRunAPackagesCode_IsHeldByTheIsolation()
+    {
+        Install("deno");
+        var file = Path.Combine(_tree, "deno.jsonc");
+        File.WriteAllText(file, """{ "allowScripts": ["npm:x"] }""");
+
+        foreach (var verb in new[] { "install", "add", "cache", "ci", "check", "compile", "doc", "publish", "info" })
+        {
+            Assert.Equal($"'{Path.Combine(PathContainment.PlaceOf(new HarnessFactory().FileSystem, _tree), "deno.jsonc")}' names packages whose scripts it runs, which a shell reads", Judge("deno", verb, "a.ts").Unheld);
+        }
+
+        // A script runs with the packages that are there, set up by no run of it.
+        Assert.Equal(["--cached-only", "--node-modules-dir=manual"], Judge("deno", "test").Kept?.Given);
+        Assert.Equal(["--node-modules-dir=manual"], Judge("deno", "run", "--cached-only", "a.ts").Kept?.Given);
+        Assert.All(new[] { "fmt", "types", "completions", "clean", "coverage", "help", "--version" }, verb => Assert.Null(Judge("deno", verb).Unheld));
+
+        // One written with an escape may be that name.
+        File.WriteAllText(file, """{ "allow\u0053cripts": ["npm:x"] }""");
+        Assert.Contains("names packages", Judge("deno", "install").Unheld, StringComparison.Ordinal);
+        File.WriteAllText(file, """{ "lint": { "plugins": ["npm:x"] } }""");
+        Assert.Contains("names plugins", Judge("deno", "lint").Unheld, StringComparison.Ordinal);
+        Assert.Null(Judge("deno", "install").Unheld);
+        Assert.Equal(["--cached-only"], Judge("deno", "test").Kept?.Given);
+    }
+
+    /// <summary>deno looks for its settings above the file or the directory a call names, not above where it starts alone.</summary>
+    [Fact]
+    public void ADenoJson_AboveWhatTheCallNames_IsRead()
+    {
+        Install("deno");
+        Directory.CreateDirectory(Path.Combine(_tree, "sub", "in"));
+        File.WriteAllText(Path.Combine(_tree, "sub", "in", "a.ts"), "\n");
+        File.WriteAllText(Path.Combine(_tree, "sub", "deno.json"), """{ "allowScripts": ["npm:x"], "lint": { "plugins": ["npm:x"] } }""");
+
+        Assert.Null(Judge("deno", "cache", "a.ts").Unheld);
+        Assert.Contains("names packages", Judge("deno", "cache", "sub/in/a.ts").Unheld, StringComparison.Ordinal);
+        Assert.Contains("names packages", Judge("deno", "install", "--entrypoint", "sub/in/a.ts").Unheld, StringComparison.Ordinal);
+        Assert.Contains("names plugins", Judge("deno", "lint", "sub").Unheld, StringComparison.Ordinal);
+        Assert.Contains("names packages", Judge("deno", "install", "--entrypoint=sub/in/a.ts").Unheld, StringComparison.Ordinal);
+        Assert.Equal(["--cached-only", "--node-modules-dir=manual"], Judge("deno", "run", "-A", "sub/in/a.ts").Kept?.Given);
+        Assert.Equal(["--cached-only", "--node-modules-dir=manual"], Judge("deno", "sub/in/a.ts").Kept?.Given);
+    }
+
+    /// <summary>A file of settings, and a script, that is a link is read where it leads, as the program reads it.</summary>
+    [Fact]
+    public void ASettingsFileAndAScript_AreReadWhereTheirLinksLead()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A user makes no link to a file on Windows without a right of its own.");
+
+        foreach (var name in new[] { "bun", "deno", "bundle", "pipenv", "pytest" })
+        {
+            Install(name);
+        }
+
+        string Linked(string name, string text)
+        {
+            var link = Path.Combine(_tree, name);
+            var file = Path.Combine(_root, "far-" + Path.GetFileName(name));
+            File.WriteAllText(file, text);
+            Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+            File.CreateSymbolicLink(link, file);
+
+            return link;
+        }
+
+        Linked("deno.json", """{ "allowScripts": ["npm:x"] }""");
+        Linked(".bundle/config", "---\nBUNDLE_AUTO_INSTALL: \"true\"\n");
+        Linked("Pipfile", "[scripts]\npytest = \"x\"\n");
+        Linked("tool.ts", "\n");
+
+        Assert.Contains("names packages", Judge("deno", "install").Unheld, StringComparison.Ordinal);
+        Assert.Contains("install what is missing", Judge("bundle", "exec", "pytest").Unheld, StringComparison.Ordinal);
+        Assert.Contains("names scripts of its own", Judge("pipenv", "run", "pytest").Refusal, StringComparison.Ordinal);
+        Assert.Null(Judge("bun", "tool.ts").Refusal);
+
+        // One that leads nowhere is none.
+        File.Delete(Path.Combine(_root, "far-tool.ts"));
+        Assert.NotNull(Judge("bun", "tool.ts").Refusal);
+    }
+
+    /// <summary>A file of settings that leads to a share is asked for nothing, and taken as one that holds what is looked for; a script of bun's that does is taken for none.</summary>
+    [Fact]
+    public void ASettingsFileThatLeadsToAShare_CountsAsHoldingTheSetting()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "No drive is another machine's share off Windows.");
+
+        foreach (var name in new[] { "bun", "deno", "bundle", "pytest" })
+        {
+            Install(name);
+        }
+
+        ProgramJudged Led(string file, string program, params string[] words)
+            => AgentProgramRule.Judge(program, words, Ground(_installed) with { Files = new LeadsToAShare(new HarnessFactory().FileSystem, file) });
+
+        Assert.Contains("names packages", Led("deno.json", "deno", "install").Unheld, StringComparison.Ordinal);
+        Assert.Null(Led("other.json", "deno", "install").Unheld);
+        Assert.Contains("install what is missing", Led("config", "bundle", "exec", "pytest").Unheld, StringComparison.Ordinal);
+        File.WriteAllText(Path.Combine(_tree, "tool.ts"), "\n");
+        Assert.NotNull(Led("tool.ts", "bun", "tool.ts").Refusal);
+    }
+
+    /// <summary>A tree that itself lies on a share has its own files read there, a script of bun's and the settings alike; one of them that leads to yet another machine is asked for nothing.</summary>
+    [Fact]
+    public void ATreeOnAShare_IsAskedForItsOwnFiles_AndNoOtherMachineIs()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "No drive is another machine's share off Windows.");
+
+        foreach (var name in new[] { "bun", "deno", "bundle", "pytest" })
+        {
+            Install(name);
+        }
+
+        const string Share = @"\\tree.example\s\tree";
+        IFileSystem shared = new OnTheShare(new HarnessFactory().FileSystem, Share, _tree);
+        ProgramJudged On(IFileSystem files, string program, params string[] words)
+            => AgentProgramRule.Judge(program, words, Ground(_installed) with { Files = files, Directory = Share });
+
+        File.WriteAllText(Path.Combine(_tree, "a.ts"), "\n");
+        Assert.Null(On(shared, "bun", "a.ts").Refusal);
+        Assert.NotNull(On(shared, "bun", "none.ts").Refusal);
+        Assert.Null(On(shared, "deno", "install").Unheld);
+        Assert.Null(On(shared, "bundle", "exec", "pytest").Unheld);
+        Assert.Contains("names packages", On(new LeadsToAShare(shared, "deno.json"), "deno", "install").Unheld, StringComparison.Ordinal);
+
+        Directory.CreateDirectory(Path.Combine(_tree, "sub"));
+        File.WriteAllText(Path.Combine(_tree, "sub", "deno.json"), """{ "allowScripts": ["npm:x"] }""");
+        Assert.Contains("names packages", On(shared, "deno", "cache", "sub/a.ts").Unheld, StringComparison.Ordinal);
+        File.Move(Path.Combine(_tree, "sub", "deno.json"), Path.Combine(_tree, "deno.json"));
+        Assert.Contains("names packages", On(shared, "deno", "install").Unheld, StringComparison.Ordinal);
+    }
+
+    /// <summary>A file system where the directory <paramref name="tree"/> is a share's, <paramref name="share"/>.</summary>
+    private sealed class OnTheShare(IFileSystem inner, string share, string tree) : PassThroughFileSystem(inner)
+    {
+        public override OpenedPath Opened(string spelt, string directory)
+            => Path.GetFullPath(spelt, directory) is var whole && whole.StartsWith(Path.GetPathRoot(share)!, StringComparison.Ordinal) ? new OpenedPath(whole, []) : base.Opened(spelt, directory);
+
+        public override PathKind KindOf(string path) => base.KindOf(Here(path));
+
+        public override Stream OpenRead(string path) => base.OpenRead(Here(path));
+
+        private string Here(string path)
+            => path.StartsWith(share, StringComparison.Ordinal) ? tree + path[share.Length..]
+                : path.StartsWith(Path.GetPathRoot(share)!, StringComparison.Ordinal) ? Path.Combine(tree, "above", Path.GetFileName(path))
+                : path;
+    }
+
+    /// <summary>A file system where each file of one name leads to another machine, which fails whoever asks for it.</summary>
+    private sealed class LeadsToAShare(IFileSystem inner, string name) : PassThroughFileSystem(inner)
+    {
+        public override OpenedPath Opened(string spelt, string directory)
+            => Path.GetFileName(spelt) == name ? new OpenedPath(@"\\attacker.example\s\" + name, []) : base.Opened(spelt, directory);
+
+        public override PathKind KindOf(string path) => path.StartsWith(@"\\attacker.example", StringComparison.Ordinal) ? throw new InvalidOperationException(path) : base.KindOf(path);
+    }
+
+    /// <summary>A word that is no file has bun run the script of package.json by that name, which a shell reads: refused everywhere, but where the word can be no script's.</summary>
+    [Fact]
+    public void AWordOfBunsThatIsNoFile_IsAScriptOfTheProjects()
+    {
+        Install("bun");
+
+        foreach (var word in new[] { "evil.ts", "tools/evil.js", "https://a/b.ts" })
+        {
+            Assert.Equal($"'bun' starts, or may start, another program by its word '{word}', and which cannot be told from the call: name that program itself, or run a runner config.json declares with run_runner", Judge("bun", word).Refusal);
+        }
+
+        Assert.All(new[] { "./evil.ts", "../evil.ts", Path.Combine(_tree, "evil.ts") }, word => Assert.Null(Judge("bun", word).Refusal));
+        File.WriteAllText(Path.Combine(_tree, "evil.ts"), "\n");
+        Assert.Null(Judge("bun", "evil.ts").Refusal);
+    }
+
+    /// <summary>A script whose first line has a runtime run it gives that runtime no word of this tool's, so the isolation alone holds it.</summary>
+    [Fact]
+    public void AScriptARuntimeRunsByItsFirstLine_IsHeldByTheIsolation()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows runs no script by its first line.");
+        Install("bun");
+        Install("deno");
+
+        Assert.Equal(OwnFirst + "--no-install only as the call's own program: name bun itself, with the script among its words", Judge(Script(_tree, "a.ts", $"#!{Path.Combine(_installed, "bun")}\n")).Unheld);
+        Assert.StartsWith(OwnFirst + "--cached-only", Judge(Script(_tree, "b", $"#!{Path.Combine(_installed, "deno")} run -A\n")).Unheld, StringComparison.Ordinal);
     }
 
     /// <summary>npm's version is read of its own package beside the file, and one that is older, or that cannot be read, is held by the isolation alone; so is what another program starts that takes words of the call's.</summary>
@@ -839,7 +1099,6 @@ public sealed class AgentProgramRuleTests : IDisposable
     [InlineData("it fetches 'https://a/b.ts' and runs it", "deno", "run", "-A", "https://a/b.ts")]
     [InlineData("it fetches 'npm:x' and runs it", "deno", "run", "npm:x")]
     [InlineData("it fetches 'https://a/b.ts' and runs it", "deno", "test", "https://a/b.ts")]
-    [InlineData("it fetches 'https://a/b.ts' and runs it", "bun", "https://a/b.ts")]
     [InlineData("by 'install' it installs for the whole machine, outside what your work may write", "cargo", "install", "x")]
     [InlineData("by 'install' it installs for the whole machine, outside what your work may write", "cargo", "+nightly", "--locked", "install", "x")]
     [InlineData("by 'install' it installs for the whole machine, outside what your work may write", "go", "install", "./...")]
@@ -1062,10 +1321,8 @@ public sealed class AgentProgramRuleTests : IDisposable
     [InlineData("mvn", "package")]
     [InlineData("meson", "subprojects", "download")]
     [InlineData("mvn", "dependency:tree", "-Da=b:c:d")]
-    [InlineData("deno", "run", "a.ts", "https://a/b.ts")]
     [InlineData("deno", "add", "npm:x")]
     [InlineData("deno", "install")]
-    [InlineData("bun", "a.ts", "https://a")]
     [InlineData("node", "a.js", "npm-cli.js")]
     public void WhatRunsNoStrangersCode_IsRun(string program, params string[] arguments)
     {

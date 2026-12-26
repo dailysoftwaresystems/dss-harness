@@ -90,7 +90,7 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
               - name: map
                 type: graphify-codebase
             """);
-        const string Said = "markdown is bound to nothing here: its tool is not installed here: install it; a change that comes to it runs every test of it, and of each project built on it";
+        const string Said = "markdown is bound to nothing here: its tool is not installed here: install it; a change of a file of it that no project builds runs whole each leg whose project builds the language, or, where the project's type names none, whose project's folder holds the file";
 
         var result = await Runner(harness, new CodeGraphResolvers([new Toolless()], harness.ProcessRunner)).RunAsync(Run(Step(definition, "map"), repository.Path, definition), Token);
 

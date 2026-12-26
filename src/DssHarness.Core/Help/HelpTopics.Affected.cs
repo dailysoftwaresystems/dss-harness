@@ -52,8 +52,8 @@ public static partial class HelpTopics
             + "project changed, or one of a project it is built on, at any remove, every test of it runs, and every test of each project built on "
             + "it, as the project files say; so does a project whose files do not tell the whole of what it is built on, as where a file it imports "
             + "holds a reference, unless its build told it. The leg says so once, naming what is missing, what to do about it and which projects it "
-            + "took whole. A changed file that is in no project runs whole each leg whose project builds its language, or whose project's folder holds "
-            + "it where the project's type names no language, and every leg only where there is none such; any other leg says so and runs nothing for it. A project no change comes to runs none "
+            + "took whole. A changed file that no project builds, though one may take it in as data, runs whole each leg whose project builds its language, or whose project's folder holds "
+            + "it where the project's type names no language; any other leg says so and runs nothing for it. A project no change comes to runs none "
             + "of its tests for it, nor does a project that is bound and not built on one: a file or a reference that is not known there chooses no test.");
         builder.AppendLine();
         AppendWrapped(

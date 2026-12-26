@@ -87,6 +87,107 @@ public sealed class PackageManagersRealTests
     }
 
     /// <summary>
+    /// This machine's bun, given the word the tool gives it, asks no registry for a package a script imports, though the project's settings and the
+    /// call have it do so, and runs one that needs none; without the word it asks.
+    /// </summary>
+    [Fact]
+    public async Task Bun_FetchesNothingAScriptImports()
+    {
+        var bun = OnPath("bun");
+        Assert.SkipWhen(bun is null || BatchFiles.Is(bun), "This machine has no bun the tool starts.");
+        using var temp = new TempDirectory();
+        temp.WriteFile("p/bunfig.toml", "[install]\nauto = \"force\"\n");
+        temp.WriteFile("p/needs.ts", "import far from 'far';\nconsole.log('ran', far);\n");
+        temp.WriteFile("p/plain.ts", "console.log('ran');\n");
+        IReadOnlyList<string> given = AgentProgramStarts.HooksOf("bun", ["bun", "needs.ts"], called: true, () => null)!.Given!;
+
+        Task<(int Exit, string Said, int Asked)> Run(params string[] words)
+            => AskedAsync(bun!, words, temp.Combine("p"), address => new() { ["BUN_CONFIG_REGISTRY"] = address, ["NPM_CONFIG_REGISTRY"] = address, ["BUN_INSTALL_CACHE_DIR"] = temp.Combine("cache") });
+
+        var kept = await Run([.. given, "--install=force", "needs.ts"]);
+        Assert.True(kept.Exit != 0 && kept.Asked == 0, kept.Said);
+        var plain = await Run([.. given, "plain.ts"]);
+        Assert.True(plain is { Exit: 0, Asked: 0 } && plain.Said.StartsWith("ran", StringComparison.Ordinal), plain.Said);
+        Assert.NotEqual(0, (await Run("needs.ts")).Asked);
+    }
+
+    /// <summary>
+    /// This machine's deno, given the word the tool gives it, asks no registry for a package a script imports and no address for a module, though the call has it
+    /// load them anew, and runs one that needs none; without the word it asks.
+    /// </summary>
+    [Theory]
+    [InlineData("npm:far")]
+    [InlineData("jsr:@far/far")]
+    [InlineData("REGISTRYfar.ts")]
+    public async Task Deno_FetchesNothingAScriptImports(string source)
+    {
+        var deno = OnPath("deno");
+        Assert.SkipWhen(deno is null || BatchFiles.Is(deno), "This machine has no deno the tool starts.");
+        using var temp = new TempDirectory();
+        temp.WriteFile("p/plain.ts", "console.log('ran');\n");
+        IReadOnlyList<string> given = AgentProgramStarts.HooksOf("deno", ["deno", "run", "needs.ts"], called: true, () => null)!.Given!;
+
+        Task<(int Exit, string Said, int Asked)> Run(params string[] words)
+            => AskedAsync(
+                deno!,
+                ["run", .. words],
+                temp.Combine("p"),
+                address =>
+                {
+                    temp.WriteFile("p/needs.ts", $"import '{source.Replace("REGISTRY", address, StringComparison.Ordinal)}';\nconsole.log('ran');\n");
+
+                    return new() { ["NPM_CONFIG_REGISTRY"] = address, ["JSR_URL"] = address, ["DENO_DIR"] = temp.Combine("cache"), ["DENO_NO_UPDATE_CHECK"] = "1" };
+                });
+
+        var kept = await Run([.. given, "--allow-import", "--reload", "needs.ts"]);
+        Assert.True(kept.Exit != 0 && kept.Asked == 0, kept.Said);
+        var plain = await Run([.. given, "plain.ts"]);
+        Assert.True(plain is { Exit: 0, Asked: 0 } && plain.Said.StartsWith("ran", StringComparison.Ordinal), plain.Said);
+        Assert.NotEqual(0, (await Run("--allow-import", "needs.ts")).Asked);
+    }
+
+    /// <summary>What <paramref name="program"/> came to, and how often it asked the test's own registry, which holds nothing.</summary>
+    private static async Task<(int Exit, string Said, int Asked)> AskedAsync(string program, IReadOnlyList<string> words, string directory, Func<string, Dictionary<string, string?>> environment)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var asked = 0;
+
+        async Task Refuse()
+        {
+            try
+            {
+                while (true)
+                {
+                    using var client = await listener.AcceptTcpClientAsync(stop.Token);
+                    asked++;
+                    await using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.Latin1, leaveOpen: true);
+
+                    while (await reader.ReadLineAsync(stop.Token) is { Length: > 0 })
+                    {
+                    }
+
+                    await stream.WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), stop.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The program is over.
+            }
+        }
+
+        var refusing = Refuse();
+        var result = await RealIsolation.Runner().RunAsync(
+            new ProcessRequest { FileName = program, Arguments = [.. words], WorkingDirectory = directory, Environment = environment($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/") }, Token);
+        await stop.CancelAsync();
+        await refusing;
+
+        return (result.ExitCode, result.StandardOutput + result.StandardError, asked);
+    }
+
+    /// <summary>
     /// This machine's composer, given the words the tool gives it, runs no script of the project's or of a package's and loads
     /// no package as a plugin, as it installs it and once it is there; without them it does both.
     /// </summary>

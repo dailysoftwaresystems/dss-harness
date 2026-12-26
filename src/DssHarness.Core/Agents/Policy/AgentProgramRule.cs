@@ -200,6 +200,12 @@ internal static class AgentProgramRule
             }
 
             var (name, own) = Read(called, judged.File, ground);
+
+            if (AgentProgramStarts.FileOrScript(name, words) is { } script && !IsFile(ground, script))
+            {
+                return new(null, $"{said}'{called}' {Starts(AgentProgramStarts.Untold(script))}");
+            }
+
             var fetched = AgentProgramData.Of(name, own, next is null ? words : [.. words.Take(next.At)], next is not null, ground);
 
             if (fetched.Refusal is { } given)
@@ -207,8 +213,8 @@ internal static class AgentProgramRule
                 return new(null, $"{said}'{called}' {given}");
             }
 
-            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files));
-            unheld ??= fetched.Unheld ?? hooks?.Unheld
+            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files), setting => DenoSettings(ground, words, setting));
+            unheld ??= fetched.Unheld ?? judged.Unheld ?? hooks?.Unheld
                 ?? (hooks?.Set == AgentProgramStarts.BundleOff && Configured(ground, Path.Combine(".bundle", "config"), "BUNDLE_AUTO_INSTALL", nearest: false) is { } installing ? $"'{installing}' has it install what is missing, which may run code of packages" : null);
             kept = kept?.With(hooks) ?? hooks;
 
@@ -311,6 +317,27 @@ internal static class AgentProgramRule
         return (real, ground.InTree(real) && !AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real) && !IsNamedInATable(real));
     }
 
+    /// <summary>Whether <paramref name="place"/> may be asked for: it lies on this machine's own drives, or on the share the program itself starts on, whose files the tree's are.</summary>
+    private static bool IsAsked(ProgramGround ground, string place)
+        => !ground.OnAShare(place) || string.Equals(Path.GetPathRoot(place), Path.GetPathRoot(ground.Directory), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Where the system opens <paramref name="path"/>, named where the program starts, its links followed; null where it is no path, or lies on another machine or leads to one, which is asked for nothing.</summary>
+    private static string? Place(ProgramGround ground, string path)
+        => path.Length > 0 && IsAsked(ground, path) && AgentProgramPlaces.Opened(ground.Files, ground.Directory, path) is { } place && IsAsked(ground, place) ? place : null;
+
+    /// <summary>Whether a file stands where <paramref name="path"/> leads, as a program that opens it finds one.</summary>
+    private static bool IsFile(ProgramGround ground, string path) => Place(ground, path) is { } place && ground.Files.KindOf(place) == PathKind.File;
+
+    /// <summary>
+    /// Whether the file of settings at <paramref name="file"/> is one whose text <paramref name="holding"/> takes; null where there is none. One that leads to another machine is asked for nothing
+    /// and taken as one, for the program reads it.
+    /// </summary>
+    private static bool? Holds(ProgramGround ground, string file, Func<string, bool> holding)
+        => AgentProgramPlaces.Opened(ground.Files, ground.Directory, file) is not { } place ? null
+            : !IsAsked(ground, place) ? true
+            : ground.Files.KindOf(place) == PathKind.File ? holding(ground.Files.ReadAllText(file))
+            : null;
+
     /// <summary>
     /// The file <paramref name="name"/> above where the program starts that holds <paramref name="setting"/>: the nearest one alone (<paramref name="nearest"/>), as pipenv finds its
     /// Pipfile, or any, for bundler reads the one beside its Gemfile, wherever that is; null where none does.
@@ -321,9 +348,36 @@ internal static class AgentProgramRule
         {
             var file = Path.Combine(directory, name);
 
-            if (ground.Files.KindOf(file) == PathKind.File && (ground.Files.ReadAllText(file).Contains(setting, StringComparison.Ordinal) is var held && (held || nearest)))
+            if (Holds(ground, file, text => text.Contains(setting, StringComparison.Ordinal)) is { } held && (held || nearest))
             {
                 return held ? file : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The file of deno's settings that holds <paramref name="setting"/>, above where the program starts or above a file or a directory <paramref name="words"/> name, where deno looks for
+    /// it; null where none does. One that writes a letter by its number may hold any. Each directory is looked in once.
+    /// </summary>
+    private static string? DenoSettings(ProgramGround ground, IReadOnlyList<string> words, string setting)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var named = words.Skip(1).Select(word => word.StartsWith('-') ? word[(word.IndexOf('=', StringComparison.Ordinal) is var equals and > 0 ? equals + 1 : word.Length)..] : word)
+            .Where(word => Place(ground, word) is not null).Select(word => Path.GetFullPath(word, ground.Directory));
+
+        foreach (var start in named.Prepend(ground.Directory))
+        {
+            for (var directory = start; directory is not null && seen.Add(directory); directory = Path.GetDirectoryName(directory))
+            {
+                foreach (var file in new[] { "deno.json", "deno.jsonc" }.Select(name => Path.Combine(directory, name)))
+                {
+                    if (Holds(ground, file, text => text.Contains(setting, StringComparison.Ordinal) || text.Contains("\\u", StringComparison.Ordinal)) == true)
+                    {
+                        return file;
+                    }
+                }
             }
         }
 
@@ -377,7 +431,7 @@ internal static class AgentProgramRule
                 : new(null, $"there is no program '{program}' on the PATH, whose directories an agent's work can write are passed over: name one there by its path", Missing: true);
         }
 
-        if (ByFile(file, words, ground, out var runner) is { } refused)
+        if (ByFile(file, words, ground, out var runner, out var unheld) is { } refused)
         {
             return new(null, $"'{program}' {refused}");
         }
@@ -389,7 +443,7 @@ internal static class AgentProgramRule
             ? IsKnownFile(file, ground) || (!ground.Agents(file) && IsKnown(program))
             : IsKnownFile(runner, ground) && (IsKnown(real) || (ground.InTree(real) && (!AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real) || IsKnown(file))));
 
-        return new(file, null) { Known = known };
+        return new(file, null) { Known = known, Unheld = unheld };
     }
 
     /// <summary>Whether the file at <paramref name="path"/> is a program that does its own work, by its name, or one the agent's work built in its tree, in this system's own form.</summary>
@@ -436,11 +490,13 @@ internal static class AgentProgramRule
     /// Why the file <paramref name="file"/>, whose own name was judged already, is not run: by the name of the file its links
     /// - or a Windows short name - lead to, then, off Windows, by what its first line has run it - and that file by its own,
     /// each file looked at once. <paramref name="runner"/> is the program that runs it in the end, where it is a script an
-    /// agent's work can write; null where it is not.
+    /// agent's work can write; null where it is not. <paramref name="unheld"/> is why that one, given the line's words alone,
+    /// is run under isolation only; null where it is run without.
     /// </summary>
-    private static string? ByFile(string file, IReadOnlyList<string> words, ProgramGround ground, out string? runner)
+    private static string? ByFile(string file, IReadOnlyList<string> words, ProgramGround ground, out string? runner, out string? unheld)
     {
         runner = null;
+        unheld = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var said = string.Empty;
 
@@ -522,6 +578,9 @@ internal static class AgentProgramRule
             {
                 return said + runs;
             }
+
+            // It is started by the system with the line's words alone, so what is given a program the call names is not given this one.
+            unheld ??= AgentProgramStarts.HooksOf(line[0], words, called: false, () => null, setting => DenoSettings(ground, words, setting))?.Unheld;
 
             if (FileOf(line[0], ground) is not { } found)
             {

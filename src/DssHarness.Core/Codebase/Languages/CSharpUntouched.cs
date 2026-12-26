@@ -20,6 +20,7 @@ namespace DssHarness.Core.Codebase.Languages;
 internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<string> worded, IReadOnlySet<string> below, IReadOnlySet<string> kin, IReadOnlySet<string> outside)
 {
     private readonly bool _apart = names.Contains(WellKnownMemberNames.DeconstructMethodName);
+    private readonly bool _prints = names.Contains(WellKnownMemberNames.ObjectToString);
     private readonly bool _queries = names.Any(CSharpSurface.IsQueried);
 
     /// <summary>Whether <paramref name="tree"/>, of <paramref name="compilation"/>, is so proven.</summary>
@@ -42,6 +43,10 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
                 AttributeArgumentSyntax { Expression: not LiteralExpressionSyntax } argument => Texted(argument.Expression),
                 AssignmentExpressionSyntax { Left: TupleExpressionSyntax or DeclarationExpressionSyntax { Designation: ParenthesizedVariableDesignationSyntax } } taken when _apart => TakenApart(model.GetDeconstructionInfo(taken), taken.Right),
                 ForEachVariableStatementSyntax each when _apart => TakenApart(model.GetDeconstructionInfo(each), each.Expression),
+                InvocationExpressionSyntax { ArgumentList.Arguments: var arguments } call when _prints && NameOf(call) is { } called && CSharpBases.IsPrinting(called) => arguments.All(argument => Listed(argument.Expression)),
+                InterpolationSyntax written when _prints => Printed(written.Expression),
+                BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } put when _prints => !IsText(put) || (Printed(put.Left) && Printed(put.Right)),
+                AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.AddAssignmentExpression } put when _prints => !IsText(put) || Printed(put.Right),
                 RecursivePatternSyntax { PositionalPatternClause: not null } => !_apart,
                 _ => true,
             };
@@ -53,6 +58,62 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
         }
 
         return true;
+
+        bool IsText(ExpressionSyntax put) => model.GetTypeInfo(put, cancellationToken).Type is not { SpecialType: not SpecialType.System_String, TypeKind: not (TypeKind.Error or TypeKind.Dynamic) };
+
+        // Whether a value put in a text is of no type one of the members is looked up on; one of no type is a null, or a text itself.
+        bool Printed(ExpressionSyntax value)
+            => (model.GetTypeInfo(value, cancellationToken).Type is { } type ? IsApart(type) : value.IsKind(SyntaxKind.NullLiteralExpression)) && Settled(value);
+
+        // Whether what a call may print is of none, nor made of one: a sequence's elements are printed each.
+        bool Listed(ExpressionSyntax value)
+        {
+            if (value is CollectionExpressionSyntax listed)
+            {
+                return listed.Elements.All(element => Printed((element as ExpressionElementSyntax)?.Expression ?? ((SpreadElementSyntax)element).Expression)) && listed.Elements.All(element => element is ExpressionElementSyntax);
+            }
+
+            var open = new Stack<ITypeSymbol>(model.GetTypeInfo(value, cancellationToken).Type is { } type ? [type] : []);
+
+            var met = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+
+            while (open.TryPop(out var at))
+            {
+                Work.Step();
+
+                // A sequence may be one of itself.
+                if (!met.Add(at))
+                {
+                    continue;
+                }
+
+                if (!IsApart(at))
+                {
+                    return false;
+                }
+
+                foreach (var one in at is IArrayTypeSymbol array ? [array.ElementType] : (at as INamedTypeSymbol)?.TypeArguments ?? [])
+                {
+                    open.Push(one);
+                }
+
+                // A sequence of the repository's own says what it is one of by what it is built on.
+                if (!CSharpBinder.Outside(at) && CSharpBases.ElementOf(at) is { } element)
+                {
+                    open.Push(element);
+                }
+            }
+
+            return Printed(value);
+        }
+
+        static string? NameOf(InvocationExpressionSyntax call) => call.Expression switch
+        {
+            MemberAccessExpressionSyntax access => access.Name.Identifier.ValueText,
+            MemberBindingExpressionSyntax bound => bound.Name.Identifier.ValueText,
+            SimpleNameSyntax name => name.Identifier.ValueText,
+            _ => null,
+        };
 
         // Whether no text the argument is, or is made of, names one of them.
         bool Texted(ExpressionSyntax argument)
@@ -201,16 +262,19 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
                 case IArrayTypeSymbol or IPointerTypeSymbol or IFunctionPointerTypeSymbol:
                     break;
 
+                // One is looked up on as what it is made of, and compared and printed by it.
+                case var made when CSharpBases.PartsOf(made) is { } parts:
+                    foreach (var part in parts)
+                    {
+                        open.Push(part);
+                    }
+
+                    break;
+
                 case INamedTypeSymbol { TypeKind: not TypeKind.Error, IsExtension: false } named:
                     if (below.Contains(CSharpSurface.WholeOf(named)))
                     {
                         return false;
-                    }
-
-                    // One that may be missing is looked up on as what it is where it is there.
-                    if (named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
-                    {
-                        open.Push(named.TypeArguments[0]);
                     }
 
                     break;

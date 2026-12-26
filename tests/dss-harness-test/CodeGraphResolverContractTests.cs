@@ -2537,7 +2537,7 @@ public sealed class CodeGraphResolverContractTests
         public async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
         {
             Prepared = request.Prepared;
-            More = await request.PrepareAsync("src/more.toyproj", cancellationToken);
+            More = (await request.PrepareAsync(["src/more.toyproj"], cancellationToken)).GetValueOrDefault("src/more.toyproj");
             return await new ToyResolver([]).BindAsync(request, cancellationToken);
         }
     }

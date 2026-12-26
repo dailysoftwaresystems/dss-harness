@@ -146,7 +146,7 @@ public sealed record AffectedDoubt([property: JsonRequired] string Kind, [proper
 }
 
 /// <summary>
-/// What a language's resolver lacked where changed files of the language are in no project the graph reads, in the selection's
+/// What a language's resolver lacked where no project the graph reads builds changed files of the language, in the selection's
 /// words (<see cref="AffectedAnswer.Unstated"/>): the doubt that says it, which leaves a leg whole that may run what is built on them (<see cref="AffectedRunners.OnLeg"/>).
 /// </summary>
 /// <param name="Doubt">Which of the answer's doubts says it, by its place among them.</param>

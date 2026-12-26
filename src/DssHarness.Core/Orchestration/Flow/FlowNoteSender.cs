@@ -251,8 +251,11 @@ public sealed class FlowNoteSender(OrchestrationStore store, ItemChanges changes
             doubts.Add(FlowNoteDoubts.UsesUnsure);
         }
 
-        // A use it cannot see: a file of that slice the graph could not bind, or does not hold.
-        if (view.Unheld.Count > 0 || Work.Each(read.Files.Keys).Any(path => view.Dynamic(path) && theirs(path)))
+        // A use it cannot see: a file the answer lost, or one of that slice the graph could not bind, of a language whose code
+        // names what the place's declares. One of another language never does, bound or not.
+        var naming = read.Files[held].Language is { } language ? CodeGraphExtractors.OfThisBuild.Naming(language) : [];
+
+        if (view.Unheld.Count > 0 || Work.Each(read.Files).Any(file => file.Value.Language is { } its && naming.Contains(its, StringComparer.Ordinal) && view.Dynamic(file.Key) && theirs(file.Key)))
         {
             doubts.Add(FlowNoteDoubts.FilesUnbound);
         }

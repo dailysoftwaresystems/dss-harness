@@ -731,7 +731,7 @@ public sealed class InitService(
         foreach (var resolver in resolvers.All)
         {
             said.AddRange((await resolver.LackingAsync(root, await files.Value.ConfigureAwait(false), cancellationToken).ConfigureAwait(false))
-                .Select(lack => $"{lack.Said}; the codebase graph follows none of its code, and where a change comes to it, a run's test step runs every test of it and of each project built on it"));
+                .Select(lack => $"{lack.Said}; the codebase graph follows none of its code: in a run's test step {CodebaseAffectedLacks.OfProjects}, and {CodebaseAffectedLacks.OfNoProject}"));
         }
 
         return said;

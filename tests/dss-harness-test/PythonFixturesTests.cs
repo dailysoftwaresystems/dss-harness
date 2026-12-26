@@ -75,8 +75,8 @@ public sealed class PythonFixturesTests
         var blobs = new[] { "test_x.py", "conftest.py", "fixtures/__init__.py", "fixtures/db.py", "app.py" }.ToDictionary(path => path, _ => "1", StringComparer.Ordinal);
         var show = "db";
         string[] Imports(string path) => path switch { "conftest.py" => ["fixtures/__init__.py"], "fixtures/__init__.py" => ["fixtures/db.py"], "fixtures/db.py" => ["fixtures/__init__.py"], "test_x.py" => ["app.py"], _ => [] };
-        FileExtract Extract(string path) => new([]) { Imports = path switch { "fixtures/db.py" => [new(CodeImportForms.Rooted, "pytest.py", 1)], "fixtures/__init__.py" => [new(CodeImportForms.Relative, "db.py", 1) { Show = [show] }], _ => [] } };
-        string Key() => PythonFixtures.KeysOf(["test_x.py"], blobs.GetValueOrDefault, Imports, Extract, "pytest")["test_x.py"];
+        PythonFileFacts Facts(string path) => new() { Imports = path switch { "fixtures/db.py" => [new(CodeImportForms.Rooted, "pytest.py", 1)], "fixtures/__init__.py" => [new(CodeImportForms.Relative, "db.py", 1) { Show = [show] }], _ => [] } };
+        string Key() => PythonFixtures.KeysOf(["test_x.py"], blobs.GetValueOrDefault, Imports, Facts, "pytest")["test_x.py"];
         var key = Key();
 
         blobs["app.py"] = "2";
@@ -96,6 +96,24 @@ public sealed class PythonFixturesTests
             return () => Assert.Equal(size, PythonFixtures.KeysOf(tests, path => path, Next, _ => null, "pytest").Values.Distinct().Count());
         });
     }
+
+    /// <summary>
+    /// What leads many files pytest cannot collect to every fixture each may be given takes a step a file, an import and a fixture, however many of them load the
+    /// same: twice the files and twice the fixtures, twice the steps. Red where each file is led to each fixture, or walks what it loads by itself.
+    /// </summary>
+    [Fact]
+    public void ManyFilesNotCollected_AreLedToTheFixturesOfWhatTheyLoad_InStepsLinearInBoth()
+        => LinearWork.HoldsAtAnySize(size =>
+        {
+            var tests = Enumerable.Range(0, size).Select(at => $"tests/in/test_{at}.py").ToList();
+            string[] Next(string path) => path.StartsWith('m') ? int.Parse(path[1..^3], System.Globalization.CultureInfo.InvariantCulture) is var at && at + 1 < size ? [$"m{at + 1}.py"] : [] : path == "tests/conftest.py" ? ["m0.py"] : [];
+            PythonFileFacts Of(string path) => new() { Asks = [new() { Id = $"python:{path[..^3]}.made", Fixture = path.StartsWith('m') }] };
+            return () =>
+            {
+                var leads = PythonFixtures.Reaching(tests, path => path is "conftest.py" or "tests/in/conftest.py" ? null : path, Next, Of);
+                Assert.Equal((size, (3 * size) + 1), (leads.Count, leads.Values.Sum(edges => edges.Count)));
+            };
+        });
 
     /// <summary>The fixtures of many tests, each given one of its own and one all are, are told in steps as many as the names given.</summary>
     [Fact]

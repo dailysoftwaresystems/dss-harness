@@ -17,10 +17,23 @@ internal sealed record PytestUse(PytestPlace Test, IReadOnlyList<(string Name, P
 
 /// <summary>What pytest answered of the files it was given.</summary>
 /// <param name="Uses">What each test it collected runs with, in its order.</param>
-/// <param name="Uncollected">Each file, or folder, it could not collect, by its path from <paramref name="Root"/> with forward separators, with what it says is wrong.</param>
+/// <param name="Uncollected">Each file, or folder, it could not collect, by its path from <paramref name="Root"/> with forward separators, with what it says of it.</param>
 /// <param name="Root">The folder it names those from; null where it says none.</param>
 /// <param name="LeftOut">How many tests it collected and left out, as an option or code of the project has it: which, it says not.</param>
-internal sealed record PytestAnswer(IReadOnlyList<PytestUse> Uses, IReadOnlyDictionary<string, string> Uncollected, string? Root, int LeftOut);
+internal sealed record PytestAnswer(IReadOnlyList<PytestUse> Uses, IReadOnlyDictionary<string, PytestError> Uncollected, string? Root, int LeftOut);
+
+/// <summary>What pytest says of a file it could not collect.</summary>
+/// <param name="Why">What is wrong, the last line of its error.</param>
+/// <param name="Through">Each file its words say the error came through, as they name it: from the folder it ran in, or whole.</param>
+internal sealed record PytestError(string Why, IReadOnlyList<string> Through)
+{
+    /// <summary>
+    /// Whether <paramref name="why"/> says a module is nowhere, as one of a package not installed is: what the files the error came through import, and whether that is there, mends it, and
+    /// not what another file they import holds.
+    /// </summary>
+    /// <param name="why">What pytest says is wrong (<see cref="Why"/>).</param>
+    public static bool IsOfNoModule(string why) => why.StartsWith("ModuleNotFoundError: ", StringComparison.Ordinal);
+}
 
 /// <summary>
 /// What binds a fixture to the test that names it: pytest itself, asked for each test's fixtures (<c>--fixtures-per-test</c>),
@@ -85,6 +98,9 @@ internal static class PytestFixtures
     /// <summary>How many files it could not collect, and how many tests it left out, on the line that counts what it did.</summary>
     private static readonly Lazy<Regex> Collected = new(() => LinearRegex.Compile(@"^(?:collecting .*)?collected \d+ items?(?: / (?<errors>\d+) errors?)?(?: / (?<out>\d+) deselected)?"));
 
+    /// <summary>A line of an error that names a file it came through: a call's, or that of text Python cannot parse.</summary>
+    private static readonly Lazy<Regex> Came = new(() => LinearRegex.Compile(@"^(?:(?<path>[^\s'""].*?):\d+: |E +File ""(?<path>[^""]+)"", line \d+)"));
+
     private const string NotCollected = "ERROR collecting ";
 
     /// <summary>
@@ -102,7 +118,7 @@ internal static class PytestFixtures
         unread = null;
         var uses = new List<PytestUse>();
         List<(string, PytestPlace)>? fixtures = null;
-        var uncollected = new Dictionary<string, string>(StringComparer.Ordinal);
+        var uncollected = new Dictionary<string, (string Why, SortedSet<string> Through)>(StringComparer.Ordinal);
         string? failing = null;
         string? root = null;
         int? errors = null;
@@ -117,14 +133,19 @@ internal static class PytestFixtures
             if (line is ['_', ..] && line.Trim('_', ' ') is var headed && headed.StartsWith(NotCollected, StringComparison.Ordinal))
             {
                 failing = PathContainment.Forward(headed[NotCollected.Length..]);
-                uncollected[failing] = "it says not why";
+                uncollected[failing] = ("it says not why", new(StringComparer.Ordinal));
                 fixtures = null;
             }
             else if (failing is not null)
             {
+                if (Came.Value.Match(line) is { Success: true } came)
+                {
+                    uncollected[failing].Through.Add(PathContainment.Forward(came.Groups["path"].Value));
+                }
+
                 if (line.StartsWith("E  ", StringComparison.Ordinal))
                 {
-                    uncollected[failing] = Error(line);
+                    uncollected[failing] = uncollected[failing] with { Why = Error(line) };
                 }
                 else if (line is ['=', ..])
                 {
@@ -177,7 +198,7 @@ internal static class PytestFixtures
             : not > uncollected.Count ? "which files it could not collect"
             : null;
 
-        return unread is null ? new(uses, uncollected, root, leftOut) : null;
+        return unread is null ? new(uses, uncollected.ToDictionary(file => file.Key, file => new PytestError(file.Value.Why, [.. file.Value.Through]), StringComparer.Ordinal), root, leftOut) : null;
     }
 
     /// <summary>The place <paramref name="written"/> says: a path, a colon and the line after the one the code begins on, as pytest counts it.</summary>

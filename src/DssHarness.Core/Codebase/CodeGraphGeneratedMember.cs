@@ -15,6 +15,9 @@ public static class CodeGraphGeneratedMember
     /// <summary>What the id of a type's initialization ends with, past the type's (<see cref="Initialization"/>): no toolchain ends a declaration's so.</summary>
     private const string Initializing = ".#init";
 
+    /// <summary>What the id of all a file may give a test ends with, past the file's (<see cref="Given"/>).</summary>
+    private const string Giving = ".#given";
+
     /// <summary>What every such id begins with.</summary>
     public const string Prefix = CodeNodeKinds.Generated + ":";
 
@@ -40,6 +43,35 @@ public static class CodeGraphGeneratedMember
         ArgumentException.ThrowIfNullOrEmpty(type);
         return type + Initializing;
     }
+
+    /// <summary>
+    /// The id of what stands in for the member <paramref name="name"/> of the type <paramref name="type"/>, which declares none: a C# structure's <c>Equals</c> and <c>GetHashCode</c>, by which the runtime compares each value it holds.
+    /// No symbol of any toolchain is one.
+    /// </summary>
+    /// <param name="type">The type's id, as <see cref="Of"/> makes one.</param>
+    /// <param name="name">The member's name.</param>
+    public static string Standing(string type, string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(type);
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        return $"{type}.#{name}";
+    }
+
+    /// <summary>
+    /// The id of all a test may be given by loading the file at <paramref name="path"/>, as one: it leads to each fixture that file declares, and to
+    /// the id of each file it loads in turn. What stands between many tests of which nothing says what each is given and what they may be, so each leads to
+    /// the files it loads and never to every fixture of them.
+    /// </summary>
+    /// <param name="path">The file's path from the tree's root.</param>
+    public static string Given(string path) => Of("fixtures", path + Giving);
+
+    /// <summary>Whether <paramref name="id"/> is of all a file may give (<see cref="Given"/>).</summary>
+    /// <param name="id">A node's id.</param>
+    public static bool IsGiven(string id) => Is(id) && id.EndsWith(Giving, StringComparison.Ordinal);
+
+    /// <summary>Whether <paramref name="id"/> is of no declaration, but of what stands for others as one: a type's initialization (<see cref="Initialization"/>), or all a file may give (<see cref="Given"/>). What names it names each it names.</summary>
+    /// <param name="id">A node's id.</param>
+    public static bool StandsForOthers(string id) => IsInitialization(id) || IsGiven(id);
 
     /// <summary>The name of the member of a C# record its compiler prints each value it declares by, in the order they are declared in.</summary>
     internal const string Printing = "PrintMembers";

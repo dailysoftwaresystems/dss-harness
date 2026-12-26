@@ -256,7 +256,7 @@ public sealed partial class AgentToolRuntime
                         Leg = ChildLeg,
                         Phase = tool,
                         FileName = file,
-                        Arguments = kept?.Given is { } by ? [call.Arguments[0], .. by, .. call.Arguments.Skip(1)] : call.Arguments,
+                        Arguments = kept is { Given: { } by } ? kept.First ? [.. by, .. call.Arguments] : [call.Arguments[0], .. by, .. call.Arguments.Skip(1)] : call.Arguments,
                         LogFile = log,
                         WorkingDirectory = directory,
                         Environment = environment,

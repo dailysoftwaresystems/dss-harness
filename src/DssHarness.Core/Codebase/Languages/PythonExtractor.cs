@@ -17,7 +17,10 @@ public sealed class PythonExtractor : ICodeGraphExtractor, IPythonModuleTops
     public string Language => "python";
 
     /// <inheritdoc/>
-    public int Version => 9;
+    public int Version => Reading;
+
+    /// <summary>What it reads a file as, told from every other reading of one text (<see cref="Version"/>).</summary>
+    internal const int Reading = 9;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".py", ".pyi", ".pyw");

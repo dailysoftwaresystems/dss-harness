@@ -314,6 +314,28 @@ public sealed class CSharpReachTests
                 public static int Runs(Lib.Middle middle) { middle.Run(); return new Lib.Parts().One(); }
             }
             """),
+        ("Base/Weight.cs", """
+            namespace Base;
+            public class Weight
+            {
+            ?     public override string ToString() => "";
+            ?     public override bool Equals(object of) => true;
+            ?     public override int GetHashCode() => 1;
+            }
+            """),
+        ("Lib/Load.cs", """
+            namespace Lib;
+            public record Load(Base.Weight Of);
+            public struct Pallet { public (int, Base.Weight) Held; }
+            """),
+        ("App/Weighs.cs", """
+            namespace App;
+            public static class Weighs
+            {
+                public static bool Same(Lib.Pallet one) => one.Equals(null) && (1, one.Held.Item2).Equals(null);
+                public static string Says(Lib.Load one) => one.ToString() + new { one.Of }.ToString();
+            }
+            """),
         ("App/Marked.cs", """
             using Base;
             namespace App;

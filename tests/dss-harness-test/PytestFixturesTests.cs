@@ -72,6 +72,11 @@ public sealed class PytestFixturesTests
             ____ ERROR collecting tests/test_gone.py ____
             tests/test_gone.py:1: in <module>
                 import gone
+            <frozen importlib._bootstrap>:1387: in _gcd_import
+                ???
+            src/shop/odd name.py:12: in <module>
+                import gone
+            E     File "/shop/src/shop/broken.py", line 3
             E   ModuleNotFoundError: No module named 'gone'
             ____ ERROR collecting tests/deep ____
             ==== short test summary info ====
@@ -82,7 +87,9 @@ public sealed class PytestFixturesTests
         Assert.Null(unread);
         Assert.Equal("/shop", answer.Root);
         Assert.Equal([("card", new PytestPlace("tests/conftest.py", 3))], Assert.Single(answer.Uses).Fixtures);
-        Assert.Equal([("tests/deep", "it says not why"), ("tests/test_gone.py", "ModuleNotFoundError: No module named 'gone'")], answer.Uncollected.Select(file => (file.Key, file.Value)).Order());
+        Assert.Equal([("tests/deep", "it says not why"), ("tests/test_gone.py", "ModuleNotFoundError: No module named 'gone'")], answer.Uncollected.Select(file => (file.Key, file.Value.Why)).Order());
+        Assert.Equal(["/shop/src/shop/broken.py", "<frozen importlib._bootstrap>", "src/shop/odd name.py", "tests/test_gone.py"], answer.Uncollected["tests/test_gone.py"].Through);
+        Assert.Empty(answer.Uncollected["tests/deep"].Through);
 
         Assert.Equal(0, answer.LeftOut);
         Assert.Equal(3, PytestFixtures.Read(Said.Replace("2 errors", "2 errors / 3 deselected / 1 selected", StringComparison.Ordinal), out _)!.LeftOut);

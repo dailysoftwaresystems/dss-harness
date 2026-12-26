@@ -2171,13 +2171,15 @@ public sealed partial class CSharpResolverKeysTests
         Assert.Contains(runs, Passes);
         Assert.Contains(runs, Preprocesses);
         Assert.Contains(runs, Compiles);
-        Assert.Equal(projects, restores.Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Single(restores);
+        Assert.Equal(projects, tree.Build.RestoresOf.Order(StringComparer.Ordinal));
         Assert.All(restores, request => Assert.Equal(["--nologo", "-noAutoResponse", .. restored], request.Arguments.Skip(2).Take(restored.Length + 2)));
         Assert.All(restores, request => Assert.Equal(["-RestoreProperty:_Row=1"], request.Arguments.Skip(restored.Length + 4).Take(1)));
         Assert.All(restores, request =>
         {
-            var (global, own) = (request.Arguments[^2], request.Arguments[^1]);
-            Assert.Equal(restored.Length + 7, request.Arguments.Count);
+            var (global, own) = (request.Arguments[^4], request.Arguments[^3]);
+            Assert.Equal(["-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], request.Arguments.TakeLast(2));
+            Assert.Equal(restored.Length + 9, request.Arguments.Count);
             Assert.StartsWith("-Property:RestoreSources=", global, StringComparison.Ordinal);
             Assert.Equal($"-RestoreProperty:{global["-Property:".Length..]}", own);
         });
@@ -2208,12 +2210,14 @@ public sealed partial class CSharpResolverKeysTests
         await tree.BindAsync();
 
         var restores = tree.Build.Started.Where(Restores).ToList();
-        Assert.Equal(projects, restores.Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Single(restores);
+        Assert.Equal(projects, tree.Build.RestoresOf.Order(StringComparer.Ordinal));
         Assert.All(restores, request => Assert.Equal(["--nologo", "-noAutoResponse", .. restored], request.Arguments.Skip(2).Take(restored.Length + 2)));
         Assert.All(restores, request =>
         {
-            var (global, own) = (request.Arguments[^2], request.Arguments[^1]);
-            Assert.Equal(restored.Length + 6, request.Arguments.Count);
+            var (global, own) = (request.Arguments[^4], request.Arguments[^3]);
+            Assert.Equal(["-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], request.Arguments.TakeLast(2));
+            Assert.Equal(restored.Length + 8, request.Arguments.Count);
             Assert.StartsWith("-Property:RestoreSources=", global, StringComparison.Ordinal);
             Assert.NotEqual("-Property:RestoreSources=elsewhere", global);
             Assert.Equal($"-RestoreProperty:{global["-Property:".Length..]}", own);
@@ -4197,7 +4201,7 @@ public sealed partial class CSharpResolverKeysTests
         var arguments = Assert.IsType<ResolverCommand.Told>(await new CSharpPreparation(files, new CSharpProjects(build, files, TestHost.System, []), "offline").PrepareAsync(temp.Combine("TREE", "App", "App.csproj"), root, TestContext.Current.CancellationToken)).Arguments;
         var given = folded ? "RestoreSources=offline" : $"RestoreConfigFile={MSBuildArguments.Switched(temp.Combine("nuget.config"))}";
 
-        Assert.Equal(["restore", temp.Combine("TREE", "App", "App.csproj"), "--nologo", "-noAutoResponse", $"-Property:{given}", $"-RestoreProperty:{given}"], arguments);
+        Assert.Equal(["restore", temp.Combine("TREE", "App", "App.csproj"), "--nologo", "-noAutoResponse", $"-Property:{given}", $"-RestoreProperty:{given}", "-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], arguments);
     }
 
     /// <summary>
@@ -4236,7 +4240,7 @@ public sealed partial class CSharpResolverKeysTests
         var unprepared = await new ResolverPreparation(build).PrepareAsync(entry, project, temp.Path, TestContext.Current.CancellationToken);
 
         // Nothing ran, so nothing failed: the doubt says the restore as far as it is told, where it would run, and why it was not.
-        Assert.StartsWith($"'dotnet restore {project} --nologo -noAutoResponse' in '{temp.Combine("App")}' was not run: the folder its restore keeps its packages in, which it would restore from alone, cannot be told: its build tool did not write the dependency graph its restore restores from: ", Assert.IsType<ResolverPrepared.Unrun>(unprepared).Doubt, StringComparison.Ordinal);
+        Assert.StartsWith($"'dotnet restore {project} --nologo -noAutoResponse -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false' in '{temp.Combine("App")}' was not run: the folder its restore keeps its packages in, which it would restore from alone, cannot be told: its build tool did not write the dependency graph its restore restores from: ", Assert.IsType<ResolverPrepared.Unrun>(unprepared).Doubt, StringComparison.Ordinal);
         Assert.DoesNotContain(build.Started, request => request.Arguments[0] == "restore");
 
         // The source a restore of the folder is given, as the graph's restore gives it.

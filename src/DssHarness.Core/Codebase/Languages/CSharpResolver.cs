@@ -84,7 +84,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     private readonly Dictionary<string, Seen> _seen = new(StringComparer.Ordinal);
 
     /// <summary>The revision of how a project's record and key are made: one made by another is made again.</summary>
-    public const int Revision = 15;
+    public const int Revision = 16;
 
     /// <summary>What begins the settings a bound extract is named with (<see cref="CodeGraphIds.ExtractName"/>): its projects' key follows.</summary>
     public const string Tag = "bound:";
@@ -955,13 +955,14 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         async Task AskAsync(IReadOnlyList<string> projects, bool named)
         {
             var preparedOf = new Dictionary<string, ResolverPrepared?>(StringComparer.Ordinal);
+            var readied = named || projects.Count == 0 ? prepared : await request.PrepareAsync(projects, cancellationToken).ConfigureAwait(false);
 
             foreach (var project in projects)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var full = Full(root, project);
-                var ready = preparedOf[project] = named ? prepared.GetValueOrDefault(project) : await request.PrepareAsync(project, cancellationToken).ConfigureAwait(false);
+                var ready = preparedOf[project] = readied.GetValueOrDefault(project);
                 var held = ReadBeforeAsked(project, full, _asker.AssetsOf(full) ?? judged.AssetsRead(project));
                 answers[project] = await AskedAsync(project, full, ready).ConfigureAwait(false);
 

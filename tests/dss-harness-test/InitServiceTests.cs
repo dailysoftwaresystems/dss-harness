@@ -691,7 +691,7 @@ public sealed class InitServiceTests
 
         Assert.True(outcome.Succeeded, outcome.Message);
         Assert.Equal(
-            ["note    toy is bound to nothing here: the toy SDK is not installed here: install it; the codebase graph follows none of its code, and where a change comes to it, a run's test step runs every test of it and of each project built on it"],
+            ["note    toy is bound to nothing here: the toy SDK is not installed here: install it; the codebase graph follows none of its code: in a run's test step a change that comes to a project of it runs every test of that project, and of each built on it, and a change of a file of it that no project builds runs whole each leg whose project builds the language, or, where the project's type names none, whose project's folder holds the file"],
             outcome.Details!.Where(line => line.Contains("is bound to nothing here", StringComparison.Ordinal)));
     }
 

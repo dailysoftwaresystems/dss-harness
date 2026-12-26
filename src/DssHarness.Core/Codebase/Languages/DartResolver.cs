@@ -188,7 +188,7 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
     {
         private readonly IFileSystem _fileSystem = resolver.FileSystem;
         private readonly IReadOnlySet<string> _linked = tree.Linked(DartExtractor.Name);
-        private readonly CodeGraphTreeRoot _root = new(tree.Root, () => PathCase.Nearest(resolver.FileSystem, tree.Root));
+        private readonly CodeGraphTreeRoot _root = CodeGraphTreeRoot.Of(resolver.FileSystem, tree.Root);
         private readonly Dictionary<string, FileExtract?> _extracts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, DartFileFacts> _facts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, DartUnlistedFile> _unlisted = new(StringComparer.Ordinal);

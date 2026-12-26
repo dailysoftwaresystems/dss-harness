@@ -38,6 +38,15 @@ public sealed class CodebaseAffectedLacks
     /// <param name="id">A project's id, the view's.</param>
     public bool IsLacked(string id) => _projects.Contains(id);
 
+    /// <summary>What a change that comes to a project a lack left so runs.</summary>
+    internal const string OfProjects = "a change that comes to a project of it runs every test of that project, and of each built on it";
+
+    /// <summary>What a change of a file runs that is of a language a lack is of, and that no project builds.</summary>
+    internal const string OfNoProject = "a change of a file of it that no project builds runs whole each leg whose project builds the language, or, where the project's type names none, whose project's folder holds the file";
+
+    /// <summary>What a change runs for each lack, by its order, as it left projects so, files no project builds, or both (<see cref="Projects"/>).</summary>
+    public IReadOnlyList<string> Runs => [.. Projects.Select(lack => string.Join(", and ", ((string[])[lack.Projects.Count > 0 ? OfProjects : string.Empty, lack.Unstated.Count > 0 ? OfNoProject : string.Empty]).Where(said => said.Length > 0)))];
+
     /// <summary>
     /// Each lack as one of a side of the changes a view with them is compared by (<see cref="ExtractLack.OfASide"/>), with the first of its files in each project it left so, and in
     /// none by each language: what tells those projects and those languages of a later view (<see cref="Projects"/>), however many files each holds.

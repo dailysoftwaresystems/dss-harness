@@ -657,7 +657,13 @@ and every member of its input.
     version manager's), npm's `-g`, an option not known to leave the scripts off, and every other package manager - `pnpm`,
     `yarn`, `bun`, `pip`, `uv`, `poetry`, `pipenv`, `pdm`, `hatch`, `conda`, `pixi`, `gem`, `bundle` - are refused by name, but
     for their verbs that only read. What is installed already runs: `python`, `pytest`, `bundle exec`, and `uv run`, which
-    runs what is installed and installs nothing;
+    runs what is installed and installs nothing. `bun <script>`, `bun test`, `deno run` and `deno test` fetch nothing a
+    script imports there: the tool gives `bun` `--no-install` and `deno` `--cached-only`, what is there runs, the runtime
+    says what is missing, and the answer names the word given. One started by a script's first line or by another
+    program, which is given no word, is refused, as are `deno`'s verbs that may run code they fetch (`bundle`,
+    `approve-scripts`), what sets packages up or reads imports (`deno install`, `check`) where a
+    `deno.json` above the start or the file named holds `allowScripts`, and a `--config` that names another file. A word
+    of `bun`'s that is no file is a script of `package.json`, and is refused with isolation too: `bun ./a.ts`;
   - there too, what fetches a package or an address and runs it (`npx`, `npm exec`, `pnpm dlx`, `uvx`, `pipx run`,
     `uv run --with`, `go run x@version`, `dnx`, `deno run` of an address, a goal of `mvn` by its coordinates): name the program
     itself, `node_modules/.bin/<program>`, once it is installed; what installs for the whole machine (`cargo install`,

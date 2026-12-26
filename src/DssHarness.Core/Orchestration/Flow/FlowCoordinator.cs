@@ -148,8 +148,10 @@ public sealed record FlowSessionEnd(
 
     /// <summary>
     /// The read-only agents the run's reason steps made as their own that this session deleted none of, in the order they were
-    /// made: those a step may still go on with, and any an earlier session deleted. What becomes of them once the run's records
-    /// say it is done is its caller's (<see cref="FlowService"/>).
+    /// made, where the session ended the run done: those a step could still have gone on with, and any an earlier session
+    /// deleted. What becomes of them once the run's records say it is done is its caller's (<see cref="FlowService"/>). None
+    /// where the session ended it otherwise: each is kept then, and a run of many sessions looks through them once, at its
+    /// done end, never at every session's.
     /// </summary>
     public IReadOnlyList<string> ReadOnlyAgents { get; init; } = [];
 }
@@ -3297,7 +3299,10 @@ public sealed partial class FlowCoordinator
                 ExceptionDispatchInfo.Throw(KnownCauses.Together(KnownCauses.EachUnsaid([], [.. failures, .. met])));
             }
 
-            end = end with { ReadOnlyAgents = [.. _kept.OwnAgents.SelectMany(own => own.Agents).OrderBy(made => made.MadeAt).Select(made => made.Made!).Distinct(StringComparer.Ordinal)] };
+            if (end.Status == FlowRunStatus.Done)
+            {
+                end = end with { ReadOnlyAgents = [.. _kept.OwnAgents.SelectMany(own => own.Agents).OrderBy(made => made.MadeAt).Select(made => made.Made!).Distinct(StringComparer.Ordinal)] };
+            }
 
             return met is [] ? end : end with { MetOnTheWayOut = KnownCauses.Together(met) };
         }

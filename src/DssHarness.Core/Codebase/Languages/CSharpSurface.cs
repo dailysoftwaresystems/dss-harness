@@ -40,7 +40,8 @@ internal sealed class CSharpSurface
     private static readonly string[] Looped = ["GetEnumerator", "GetAsyncEnumerator", "MoveNext", "MoveNextAsync", "Current", .. Disposed];
     private static readonly string[] Indexed = [Indexer, "Length", "Count", "Slice"];
     private static readonly string[] Queried = ["Select", "SelectMany", "Where", "Join", "GroupJoin", "GroupBy", "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending", "Cast"];
-    private static readonly string[] Interpolated = ["AppendLiteral", "AppendFormatted", "ToStringAndClear", "ToString"];
+    private static readonly string[] Interpolated = ["AppendLiteral", "AppendFormatted", "ToStringAndClear", WellKnownMemberNames.ObjectToString];
+    private static readonly string[] Printed = [WellKnownMemberNames.ObjectToString];
     private static readonly string[] Collected = ["Add", "AddRange", "ToArray", "CopyTo", Builder, "Length", "Count", .. Looped];
 
     /// <summary>
@@ -72,6 +73,8 @@ internal sealed class CSharpSurface
         [SyntaxKind.PositionalPatternClause] = [Deconstruct],
         [SyntaxKind.ParenthesizedVariableDesignation] = [Deconstruct],
         [SyntaxKind.InterpolatedStringExpression] = Interpolated,
+        [SyntaxKind.AddExpression] = Printed,
+        [SyntaxKind.AddAssignmentExpression] = Printed,
         [SyntaxKind.ImplicitObjectCreationExpression] = [Constructor],
         [SyntaxKind.BaseConstructorInitializer] = [Constructor],
         [SyntaxKind.ThisConstructorInitializer] = [Constructor],
@@ -289,10 +292,10 @@ internal sealed class CSharpSurface
     internal static bool IsLookedUp(string name) => LookedUp.Contains(name);
 
     /// <summary>
-    /// Whether each place that has C# look a member of the name <paramref name="name"/> up writes the name, takes a value apart or is a query's clause: the compiler says of each what it is bound to
+    /// Whether each place that has C# look a member of the name <paramref name="name"/> up writes the name, takes a value apart, puts one in a text or is a query's clause: the compiler says of each what it is bound to
     /// (<see cref="CSharpUntouched"/>).
     /// </summary>
-    internal static bool IsToldByPlaces(string name) => name is not (Constructor or StaticConstructor or Indexer or Operator) && (name == Deconstruct || IsQueried(name) || (!IsLookedUp(name) && !IsCollecting(name)));
+    internal static bool IsToldByPlaces(string name) => name is not (Constructor or StaticConstructor or Indexer or Operator) && (name is Deconstruct or WellKnownMemberNames.ObjectToString || IsQueried(name) || (!IsLookedUp(name) && !IsCollecting(name)));
 
     /// <summary>Whether a query's clause has C# look a member of the name <paramref name="name"/> up.</summary>
     internal static bool IsQueried(string name) => Queried.Contains(name, StringComparer.Ordinal);
@@ -731,6 +734,11 @@ internal sealed class CSharpSurface
                 if (child.IsKind(SyntaxKind.IdentifierToken))
                 {
                     names.Add(child.AsToken().ValueText);
+
+                    if (CSharpBases.IsPrinting(child.AsToken().ValueText))
+                    {
+                        names.Add(WellKnownMemberNames.ObjectToString);
+                    }
 
                     if (child.SpanStart < tried)
                     {

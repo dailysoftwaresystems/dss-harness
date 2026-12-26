@@ -91,7 +91,7 @@ internal sealed class DartPackages
         _tree = tree;
         _checkouts = checkouts;
         _fileSystem = fileSystem;
-        _root = new CodeGraphTreeRoot(tree.Root, () => PathCase.Nearest(fileSystem, tree.Root));
+        _root = CodeGraphTreeRoot.Of(fileSystem, tree.Root);
         _sdks = new DartSdks(runner, fileSystem, system);
         _cache = CacheOf(runner.Sees(new Dictionary<string, string?>(StringComparer.Ordinal)), system);
 
@@ -225,7 +225,7 @@ internal sealed class DartPackages
 
         var paths = PathCase.Nearest(_fileSystem, _tree.Root);
 
-        if (!config.Packages.Values.Any(package => paths.Equals(Path.TrimEndingDirectorySeparator(package.Folder), Path.TrimEndingDirectorySeparator(place))))
+        if (!config.Packages.Values.Any(package => _root.FolderOf(package.Folder) is { } listed && paths.Equals(listed, folder)))
         {
             return $"its package in '{place}' is not prepared: '{config.File}' does not list it - {remedy}";
         }

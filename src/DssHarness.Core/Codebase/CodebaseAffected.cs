@@ -142,7 +142,7 @@ public sealed class CodebaseAffected
     public IReadOnlyList<GraphLackingReached> Lacking { get; }
 
     /// <summary>
-    /// What a language's resolver lacked where a changed file of the language is in no project the graph reads: nothing says what is
+    /// What a language's resolver lacked where no project the graph reads builds a changed file of the language: nothing says what is
     /// built on it, so the legs that may run what is run whole, which the configuration says
     /// (<see cref="Testing.Affected.AffectedRunners.OnLeg"/>).
     /// </summary>
@@ -242,11 +242,11 @@ public sealed class CodebaseAffected
         var (then, now) = (new CodebaseAffectedPlaces(before, []), new CodebaseAffectedPlaces(after, []));
         var steps = new Dictionary<string, IReadOnlyList<GraphStep>>(StringComparer.Ordinal);
 
-        // What reads a set of files is told by the set, which none of them may be in any more, nor any file at all.
+        // What reads a set of files is told by the set, which none of them may be in any more, nor any file at all; and who may be given a fixture, by what stands between.
         var places = Walk.Visit(
             before.Affecting.ChangedBy(changes).SelectMany(then.Of),
             place => place,
-            place => then.Steps(place).Select(step => step.To).Where(to => before.IsSet(OfPlace(to))),
+            place => then.Steps(place).Select(step => step.To).Where(to => before.IsSet(OfPlace(to)) || CodeGraphGeneratedMember.IsGiven(OfPlace(to))),
             comparer: StringComparer.Ordinal);
 
         foreach (var place in places)
@@ -587,7 +587,7 @@ public sealed class CodebaseAffected
     }
 
     /// <summary>
-    /// Each lack a changed file of whose language is in no project the graph reads, so nothing says what is built on it
+    /// Each lack a changed file of whose language no project the graph reads builds, so nothing says what is built on it
     /// (<see cref="CodebaseAffectedLacks.UnstatedOf"/>), with those files.
     /// </summary>
     private List<GraphUnstated> UnstatedOf()
@@ -803,13 +803,13 @@ public sealed class CodebaseAffected
         return said;
     }
 
-    /// <summary>The node <paramref name="step"/> leads to, as it stands to the one before it; null where it leads to none, to that one, or to a type's initialization, which is no declaration (<see cref="CodeGraphGeneratedMember.IsInitialization"/>): what runs it runs what it does. One reached by a name several files define, from a file that defines none (<see cref="CodebaseAffectedPlaces.Either"/>), says so: which of them it is bound to is its program's to say.</summary>
+    /// <summary>The node <paramref name="step"/> leads to, as it stands to the one before it; null where it leads to none, to that one, or to one that stands for others, which is no declaration (<see cref="CodeGraphGeneratedMember.StandsForOthers"/>): what names it names each of those. One reached by a name several files define, from a file that defines none (<see cref="CodebaseAffectedPlaces.Either"/>), says so: which of them it is bound to is its program's to say.</summary>
     /// <param name="before">The node before it.</param>
     /// <param name="from">The place the step is from; null of the change's own.</param>
     /// <param name="step">The step.</param>
     private GraphAffectedStep? Onward(GraphAffectedStep before, string? from, GraphStep step)
     {
-        if (_places.NodeOf(step.To) is not { } id || id == before.Id || CodeGraphGeneratedMember.IsInitialization(id))
+        if (_places.NodeOf(step.To) is not { } id || id == before.Id || CodeGraphGeneratedMember.StandsForOthers(id))
         {
             return null;
         }
@@ -957,7 +957,7 @@ public sealed record GraphLackingReached(ExtractLack Lack, IReadOnlyList<string>
     public IReadOnlyList<string> Unseen { get; init; } = [];
 }
 
-/// <summary>What a language's resolver lacked, of whose language changed files are in no project the graph reads (<see cref="CodebaseAffected.Unstated"/>).</summary>
+/// <summary>What a language's resolver lacked, of whose language changed files no project the graph reads builds (<see cref="CodebaseAffected.Unstated"/>).</summary>
 /// <param name="Lack">What was lacking.</param>
 /// <param name="Files">Those files, relative to the tree with forward separators; one at least.</param>
 /// <param name="Languages">The languages of the files so left bound to nothing, by their implementations' names.</param>

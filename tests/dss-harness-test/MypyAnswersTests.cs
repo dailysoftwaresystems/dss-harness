@@ -99,7 +99,7 @@ public sealed class MypyAnswersTests
         {
             read.Add(file);
             return files.TryGetValue(file, out var text) ? Encoding.UTF8.GetBytes(text) : null;
-        });
+        }, files.GetValueOrDefault, _ => null);
 
         foreach (var name in new[] { "shop.cart.Sub.add", "shop.cart.Sub.lonely", "shop.cart.make", "shop.cart.Cart.add", "shop.cart.Sub.add" })
         {
@@ -107,6 +107,78 @@ public sealed class MypyAnswersTests
         }
 
         Assert.Single(read, "shop/cart.data.json");
+    }
+
+    /// <summary>What a module declares, the most of its records, is read for a name of it alone: not for what it imports, where it is or what it was checked by, which are asked of every module of a project.</summary>
+    [Fact]
+    public void WhatAModuleDeclares_IsNotReadForWhatItsRecordSays()
+    {
+        var read = new List<string>();
+        var files = Files();
+        files["shop/cart.meta.json"] = """{"id": "shop.cart", "path": "src/shop/cart.py", "hash": "1", "interface_hash": "2", "dependencies": ["builtins"], "dep_hashes": [], "suppressed": [], "options": {}, "version_id": "2.5.0"}""";
+        var answers = new MypyAnswers(file =>
+        {
+            read.Add(file);
+            return files.TryGetValue(file, out var text) ? Encoding.UTF8.GetBytes(text) : null;
+        }, files.GetValueOrDefault, _ => null);
+
+        Assert.NotNull(answers.PathOf("shop.cart"));
+        Assert.Equal(["builtins"], answers.ImportsOf("shop.cart"));
+        Assert.Equal("2", answers.DeclaredBy("shop.cart"));
+        Assert.NotNull(answers.KeyOf("shop.cart"));
+
+        Assert.DoesNotContain(read, file => file.EndsWith(".data.json", StringComparison.Ordinal));
+        Assert.Single(read, "shop/cart.meta.json");
+    }
+
+    /// <summary>
+    /// What a module's record said once is told again with nothing of it read, while its files of the cache stand as they did: of a project of many modules, a run that checked one again
+    /// has that one's read alone. Red where each run's answers are read whole.
+    /// </summary>
+    [Fact]
+    public void WhatARecordSaid_IsNotReadAgain_WhileItsFilesStand()
+    {
+        var files = Files();
+        files["shop/cart.meta.json"] = """{"id": "shop.cart", "path": "src/shop/cart.py", "hash": "1", "interface_hash": "2", "dependencies": ["builtins"], "dep_hashes": [], "suppressed": [], "options": {}, "version_id": "2.5.0"}""";
+        files["shop/cart.meta_ex.json"] = "{}";
+        var (first, read) = Reading(_ => null);
+        var said = Said(first);
+        Assert.NotEmpty(read);
+
+        var kept = first.Modules.ToDictionary(StringComparer.Ordinal);
+        var (again, none) = Reading(kept.GetValueOrDefault);
+        Assert.Equal(said, Said(again));
+        Assert.Empty(none);
+        Assert.Equal(["shop.cart"], again.Modules.Select(module => module.Key));
+
+        foreach (var file in new[] { "shop/cart.meta.json", "shop/cart.meta_ex.json" })
+        {
+            files[file] += " ";
+            Assert.Contains("shop/cart.meta.json", ReadBy(kept));
+        }
+
+        IReadOnlyList<string> ReadBy(Dictionary<string, MypyCheckedModule> kept)
+        {
+            var (moved, read) = Reading(kept.GetValueOrDefault);
+            _ = Said(moved);
+            kept["shop.cart"] = moved.Modules.Single(module => module.Key == "shop.cart").Value;
+            return read;
+        }
+
+        (MypyAnswers Answers, List<string> Read) Reading(Func<string, MypyCheckedModule?> of)
+        {
+            var read = new List<string>();
+            return (new(
+                file =>
+                {
+                    read.Add(file);
+                    return files.TryGetValue(file, out var text) ? Encoding.UTF8.GetBytes(text) : null;
+                },
+                files.GetValueOrDefault,
+                of), read);
+        }
+
+        static string Said(MypyAnswers answers) => string.Join(' ', [answers.PathOf("shop.cart"), answers.KeyOf("shop.cart"), answers.DeclaredBy("shop.cart"), .. answers.ImportsOf("shop.cart"), .. answers.BasedOn("shop.cart")]);
     }
 
     private const string Cart = """
@@ -152,6 +224,6 @@ public sealed class MypyAnswersTests
             }
         }
 
-        return new(file => files.TryGetValue(file, out var text) ? Encoding.UTF8.GetBytes(text) : null);
+        return new(file => files.TryGetValue(file, out var text) ? Encoding.UTF8.GetBytes(text) : null, files.GetValueOrDefault, _ => null);
     }
 }

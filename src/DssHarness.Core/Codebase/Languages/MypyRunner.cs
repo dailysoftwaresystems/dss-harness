@@ -22,7 +22,11 @@ internal sealed record MypyRunAnswer(IReadOnlyList<PythonRunModule> Modules, Myp
 /// <param name="Files">The project's files that hold another text, by their paths from its folder.</param>
 /// <param name="Modules">The modules of other files that do, by the names mypy knows them by.</param>
 /// <param name="Packages">Whether the packages beside mypy may be others: what it keeps of each is taken out, but of its own library.</param>
-internal sealed record MypyMoved(IReadOnlySet<string> Files, IReadOnlyList<string> Modules, bool Packages);
+internal sealed record MypyMoved(IReadOnlySet<string> Files, IReadOnlyList<string> Modules, bool Packages)
+{
+    /// <summary>Each file the same mypy could not parse that holds the same text, by its path from the project's folder, with its words: read as an empty file from the first run on, so no run is made to find it again.</summary>
+    public IReadOnlyDictionary<string, string> Unparsed { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+}
 
 /// <summary>
 /// Makes one run of mypy over some of a project's files, and again where it stopped at a file it can go on without: one it cannot
@@ -45,8 +49,9 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
     /// <param name="run">The run.</param>
     /// <param name="platform">The platform whose code it looks at; null for the one the project's configuration says, else the machine's.</param>
     /// <param name="moved">What may be otherwise than when mypy last read the project. Null where nothing says what its cache is of, and all of that is taken out.</param>
+    /// <param name="kept">What this run's records said of a module when they were last read, by its name; null of one not read.</param>
     /// <param name="cancellationToken">Stops it.</param>
-    public async Task<MypyRunAnswer> AskAsync(string project, string? configuration, string place, ToolFolder made, PythonRun run, string? platform, MypyMoved? moved, CancellationToken cancellationToken)
+    public async Task<MypyRunAnswer> AskAsync(string project, string? configuration, string place, ToolFolder made, PythonRun run, string? platform, MypyMoved? moved, Func<string, MypyCheckedModule?> kept, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(project);
         ArgumentException.ThrowIfNullOrEmpty(place);
@@ -56,7 +61,8 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
         var (cache, copies, empty, words) = (made.Below("cache"), Path.Combine(place, "copies"), Path.Combine(place, "empty.py"), Path.Combine(place, "arguments"));
         var modules = PythonModules.Of(run).ToList();
         var listed = modules.Select(module => module.Path).ToHashSet(StringComparer.Ordinal);
-        var unparsed = new Dictionary<string, string>(StringComparer.Ordinal);
+        var unparsed = Work.Each(moved?.Unparsed ?? new Dictionary<string, string>(StringComparer.Ordinal)).Where(file => listed.Contains(file.Key)).ToDictionary(StringComparer.Ordinal);
+        var compiled = false;
         var forms = MypyCommand.Forms.ToList();
         var settings = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
@@ -121,24 +127,25 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
                         break;
                     }
 
-                    var answers = new MypyAnswers(Reads(cache));
+                    var answers = Answers(cache, kept, cancellationToken);
                     var (bytes, looked) = MypyProbe.Read(answers);
                     return new(modules, answers, unparsed, bytes, looked, null, Named) { Anew = from };
 
                 case MypyOutcome.Unparsed({ } file):
                     var broken = Named(file.Path);
-                    var first = unparsed.Count == 0;
 
                     if (broken.Any(char.IsControl) || !unparsed.TryAdd(broken, Said(file)))
                     {
                         return Failed($"mypy stopped at '{broken}', which it cannot go on without: {file.Said}");
                     }
 
-                    // The first found, every other one is looked for at once.
-                    foreach (var other in first ? await BrokenAsync().ConfigureAwait(false) : [])
+                    // The first found by this run, every other one is looked for at once.
+                    foreach (var other in compiled ? [] : await BrokenAsync().ConfigureAwait(false))
                     {
                         unparsed.TryAdd(other, "Python cannot compile it");
                     }
+
+                    compiled = true;
 
                     break;
 
@@ -263,8 +270,8 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
         }
     }
 
-    /// <summary>The files of the cache <paramref name="cache"/> of the one Python version it holds the answers of.</summary>
-    private static Func<string, byte[]?> Reads(ToolFolder cache)
+    /// <summary>What the cache <paramref name="cache"/> says for the one Python version it holds the answers of. A look at each of its files, none opened.</summary>
+    private static MypyAnswers Answers(ToolFolder cache, Func<string, MypyCheckedModule?> kept, CancellationToken cancellationToken)
     {
         var versions = Versions(cache);
 
@@ -275,13 +282,18 @@ internal sealed class MypyRunner(IProcessRunner runner, IFileSystem fileSystem, 
 
         var held = cache.Below(version);
 
-        return file =>
-        {
-            var names = file.Split('/');
+        var standing = held.Standings(name => name.EndsWith(".meta.json", StringComparison.Ordinal) || name.EndsWith(".meta_ex.json", StringComparison.Ordinal), cancellationToken);
 
-            // mypy makes names of its own - of a class met by two, "<subclass of ...>" - that no file is of.
-            return !Array.TrueForAll(names, HeldDirectory.IsOneName) ? null : names[..^1].Aggregate(held, (folder, name) => folder.Below(name)).Read(names[^1]);
-        };
+        return new(
+            file =>
+            {
+                var names = file.Split('/');
+
+                // mypy makes names of its own - of a class met by two, "<subclass of ...>" - that no file is of.
+                return !Array.TrueForAll(names, HeldDirectory.IsOneName) ? null : names[..^1].Aggregate(held, (folder, name) => folder.Below(name)).Read(names[^1]);
+            },
+            standing.GetValueOrDefault,
+            kept);
     }
 }
 

@@ -177,7 +177,7 @@ public sealed class TypeScriptCompilerTests : IDisposable
 
         Assert.Equal(
             ["checks/unit.ts", "src/shape.ts"],
-            (await server.FilesOfAsync(Full("tsconfig.checks.json"), Token)).Select(file => Path.GetRelativePath(_tree.Path, file).Replace('\\', '/')).Where(file => !file.Contains("node_modules", StringComparison.Ordinal) && !file.StartsWith("..", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+            (await server.FilesOfAsync(Full("tsconfig.checks.json"), Token)).Select(file => Path.GetRelativePath(_tree.Path, file).Replace('\\', '/')).Where(file => !file.Contains("node_modules", StringComparison.Ordinal) && !file.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(file)).Order(StringComparer.Ordinal));
 
         await server.OpenByAsync(Full("tsconfig.checks.json"), [unit], Token);
         await server.OpenByAsync(Full("tsconfig.speed.json"), [run], Token);

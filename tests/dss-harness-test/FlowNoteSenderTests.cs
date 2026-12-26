@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
@@ -56,12 +57,14 @@ public sealed class FlowNoteSenderTests
     /// <summary>
     /// A place the other slice does not own is sent where the graph finds a use of it in that slice's files, refused where it
     /// finds none, and refused where no such place is there. Where no graph is, the note is sent, and it and its answer say so.
+    /// A file of that slice the graph cannot bind, of a language that never names the place's, is no doubt of it.
     /// </summary>
     [Fact]
     public async Task APlaceTheOtherDoesNotOwn_IsJudgedByTheGraph_AndADoubtIsSaid()
     {
         using var temp = new TempDirectory();
-        var (kit, notes) = await ReadyAsync(temp);
+        using var mypy = Checked();
+        var (kit, notes) = await ReadyAsync(temp, mypy);
         var used = new AgentNote("parser", "changed", "src/tokens.py", "read_token", "It answers None at the end now.");
 
         var doubted = await notes.SendAsync(used, Token);
@@ -70,8 +73,15 @@ public sealed class FlowNoteSenderTests
         Assert.Equal([FlowNoteDoubts.NoGraph], kit.Harness.OrchestrationStore.ReadNotes(kit.Layout)!.Notes[0].Doubts);
 
         var sync = new CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, CodebaseGraphShape.Default, OrchestrationKit.Settings.Root, Rebuild: false, "test");
-        _ = await kit.Harness.CodebaseGraph.SyncAsync(sync, Token);
-        _ = await kit.Harness.CodebaseGraph.SyncAsync(sync with { Worktree = new CodebaseGraphWorktree("a2", kit.Worktree("a2")) }, Token);
+        var graph = GraphOf(kit, mypy);
+        _ = await graph.SyncAsync(sync, Token);
+        _ = await graph.SyncAsync(sync with { Worktree = new CodebaseGraphWorktree("a2", kit.Worktree("a2")) }, Token);
+
+        // The slice's script holds a place no graph binds, which would be a doubt of a place in its own language.
+        using (var read = (await CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, kit.Layout, "a2", agentsWork: null, Token)).Read!)
+        {
+            Assert.True(new CodebaseGraphQueries(read).Dynamic("web/app.js"));
+        }
 
         var sent = await notes.SendAsync(used with { Text = "It raises at the end now." }, Token);
         Assert.Equal((true, null), (sent.Ok, kit.Harness.OrchestrationStore.ReadNotes(kit.Layout)!.Notes[^1].Doubts));
@@ -94,6 +104,26 @@ public sealed class FlowNoteSenderTests
         // What the sender took away is in the other's tree still, and is what it has to know of.
         File.Delete(Path.Combine(kit.Worktree("a1"), "src", "tokens.py"));
         Assert.True((await notes.SendAsync(used with { Kind = "removed", Text = "It is gone." }, Token)).Ok);
+    }
+
+    /// <summary>
+    /// Where the type checker of the project is not there, no use of the place is sure and none is ruled out: the note is sent,
+    /// with each doubt that is of the place.
+    /// </summary>
+    [Fact]
+    public async Task WhereTheProjectsCheckerIsNotThere_TheNoteIsSentWithTheDoubt()
+    {
+        using var temp = new TempDirectory();
+        using var mypy = Checked();
+        mypy.Installed = false;
+        var (kit, notes) = await ReadyAsync(temp, mypy);
+        var sync = new CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, CodebaseGraphShape.Default, OrchestrationKit.Settings.Root, Rebuild: false, "test");
+        var graph = GraphOf(kit, mypy);
+        _ = await graph.SyncAsync(sync, Token);
+        _ = await graph.SyncAsync(sync with { Worktree = new CodebaseGraphWorktree("a2", kit.Worktree("a2")) }, Token);
+
+        Assert.True((await notes.SendAsync(new AgentNote("parser", "changed", "src/tokens.py", "read_token", "It answers None at the end now."), Token)).Ok);
+        Assert.Equal([FlowNoteDoubts.FileUnsure, FlowNoteDoubts.UsesUnsure, FlowNoteDoubts.FilesUnbound], Assert.Single(kit.Harness.OrchestrationStore.ReadNotes(kit.Layout)!.Notes).Doubts);
     }
 
     /// <summary>A slice whose review alone runs has no agent a note is given to now, and its sender is told so: another step that writes may never begin.</summary>
@@ -119,13 +149,35 @@ public sealed class FlowNoteSenderTests
             await notes.SendAsync(new AgentNote("parser", "needs", "src/parser.py", null, "Take the token by value."), Token));
     }
 
+    /// <summary>What a type checker says of the code of <see cref="ReadyAsync"/>, whatever this machine has.</summary>
+    private static MypyDouble Checked()
+    {
+        var mypy = new MypyDouble();
+        _ = mypy.Of("src", "src/__init__.py");
+        _ = mypy.Of("src.tokens", "src/tokens.py").Function("read_token").Function("write_token");
+        _ = mypy.Of("src.parser", "src/parser.py").Import("read_token", "src.tokens.read_token", "src.tokens").Function("parse").At(5, 11, "src.tokens.read_token");
+        return mypy;
+    }
+
+    /// <summary>The graph's service, Python bound by <paramref name="mypy"/>.</summary>
+    private static CodebaseGraphService GraphOf(OrchestrationKit kit, MypyDouble mypy)
+    {
+        var harness = kit.Harness;
+        var python = new PythonResolver(mypy, harness.FileSystem, harness.OrchestrationStore, () => new PythonInstalls(harness.FileSystem, windows: true, mypy));
+
+        return new CodebaseGraphService(
+            harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System,
+            new CodeGraphResolvers([python], mypy), harness.GraphToolchains(harness.FileSystem));
+    }
+
     /// <summary>A run at work on two slices, one over and one only planned, and the note tool of the first slice's agent.</summary>
-    private static async Task<(OrchestrationKit Kit, IAgentNotes Notes)> ReadyAsync(TempDirectory temp)
+    private static async Task<(OrchestrationKit Kit, IAgentNotes Notes)> ReadyAsync(TempDirectory temp, MypyDouble? mypy = null)
     {
         var kit = await OrchestrationKit.PrepareAsync(temp);
         OrchestrationKit.Write(kit.Main, "src/__init__.py", "");
         OrchestrationKit.Write(kit.Main, "src/tokens.py", "def read_token():\n    return 1\n\n\ndef write_token():\n    return 2\n");
         OrchestrationKit.Write(kit.Main, "src/parser.py", "from src.tokens import read_token\n\n\ndef parse():\n    return read_token()\n");
+        OrchestrationKit.Write(kit.Main, "web/app.js", "export async function load(name) {\n  return import(name);\n}\n");
         await kit.Harness.CommitAllAsync(kit.Main, "code", Token);
         var mine = await kit.CreateAgentAsync("a1");
         _ = await kit.CreateAgentAsync("a2");
@@ -145,7 +197,7 @@ public sealed class FlowNoteSenderTests
                 Group(ItemSteps.One, "lexer", "src/tokens.py"),
                 ItemSteps.Making($"{ItemSteps.One}.agent", "a1"),
                 Working(Sender, "a1"),
-                Group(ItemSteps.Two, "parser", "src/parser.py"),
+                Group(ItemSteps.Two, "parser", "src/parser.py", "web/app.js"),
                 ItemSteps.Making($"{ItemSteps.Two}.agent", "a2"),
                 Working($"{ItemSteps.Two}.implement", "a2"),
                 Group(Ended, "reader", "src/reader.py") with { State = nameof(FlowInstanceState.Done) },
@@ -155,13 +207,13 @@ public sealed class FlowNoteSenderTests
 
         var harness = kit.Harness;
         var context = await harness.ContextLoader.LoadAsync(kit.Main, Token);
-        var sender = new FlowNoteSender(harness.OrchestrationStore, harness.ItemChanges, harness.FileSystem, harness.Platform, new ManualClock(At), harness.CodebaseGraph);
+        var sender = new FlowNoteSender(harness.OrchestrationStore, harness.ItemChanges, harness.FileSystem, harness.Platform, new ManualClock(At), mypy is null ? harness.CodebaseGraph : GraphOf(kit, mypy));
 
         return (kit, sender.Of(new ItemSteps(kit).Place(), context, Sender, mine));
     }
 
-    private static FlowStepRecord Group(string item, string name, string owned)
-        => ItemSteps.Group(item, name, carriesOn: item) with { Item = JsonNode.Parse($$"""{"name":"{{name}}","ownedPaths":["{{owned}}"]}""") };
+    private static FlowStepRecord Group(string item, string name, params string[] owned)
+        => ItemSteps.Group(item, name, carriesOn: item) with { Item = JsonNode.Parse($$"""{"name":"{{name}}","ownedPaths":[{{string.Join(",", owned.Select(path => $"\"{path}\""))}}]}""") };
 
     private static FlowStepRecord Working(string instance, string agent)
         => ItemSteps.Working(instance, agent) with { State = nameof(FlowInstanceState.Running), StartedAt = At };

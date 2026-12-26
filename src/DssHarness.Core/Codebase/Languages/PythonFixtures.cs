@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Walks;
 
@@ -9,6 +10,10 @@ internal sealed record PythonTestUse
     /// <summary>The test's node, by its id.</summary>
     public string Test { get; init; } = string.Empty;
 
+    /// <summary>The node that holds the test; null where the file's top does.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Holder { get; init; }
+
     /// <summary>The node of each fixture it is given, or its outside id, by the name it is asked for by.</summary>
     public IReadOnlyDictionary<string, string> Fixtures { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
 }
@@ -16,11 +21,22 @@ internal sealed record PythonTestUse
 /// <summary>What pytest said of one file's tests.</summary>
 internal sealed record PythonTestFile
 {
-    /// <summary>What pytest's answer was made of (<see cref="PythonFixtures.KeysOf"/>).</summary>
+    /// <summary>What pytest's answer was made of (<see cref="PythonFixtures.KeysOf"/>), and of one it could not collect what its error was of too (<see cref="Through"/>).</summary>
     public string Key { get; init; } = string.Empty;
 
     /// <summary>Each test of it that is given a fixture.</summary>
     public IReadOnlyList<PythonTestUse> Uses { get; init; } = [];
+
+    /// <summary>Why pytest cannot say what its tests are given - it could not collect the file, or left tests of it out; null where it says it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Uncollected { get; init; }
+
+    /// <summary>
+    /// Of one it could not collect, each file of the tree its words say the error came through, by its path from the root. It is asked of again where the text of one, or what one imports,
+    /// is otherwise - of a module that is nowhere (<see cref="PytestError.IsOfNoModule"/>), which files one's imports find, and not what those hold -; should anything else have mended it, all its tests still run where any fixture they may be given changes.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Through { get; init; }
 }
 
 /// <summary>
@@ -52,9 +68,11 @@ internal sealed class PythonFixtures
             var named = new HashSet<string>(StringComparer.Ordinal);
             _told.Add(use.Test);
 
-            for (var from = use.Test; from is not null && asks(from) is var (names, holder); from = holder)
+            for (var (from, held) = ((string?)use.Test, use.Holder); from is not null;)
             {
+                var (names, holder) = asks(from) ?? ([], held);
                 Give(from, names);
+                (from, held) = (holder, null);
             }
 
             foreach (var fixture in use.Fixtures.Values.Distinct(StringComparer.Ordinal))
@@ -168,14 +186,14 @@ internal sealed class PythonFixtures
     /// <param name="paths">The files' paths from the tree's root.</param>
     /// <param name="blobOf">What a file of the tree holds, by its path; null where there is none.</param>
     /// <param name="importsOf">The files of the tree a file imports.</param>
-    /// <param name="extractOf">What the graph holds of a file, by its path.</param>
+    /// <param name="factsOf">What was read of a file, by its path; null where the graph holds none.</param>
     /// <param name="by">What pytest runs by: its installation and its configuration.</param>
-    public static IReadOnlyDictionary<string, string> KeysOf(IReadOnlyCollection<string> paths, Func<string, string?> blobOf, Func<string, IEnumerable<string>> importsOf, Func<string, FileExtract?> extractOf, string by)
+    public static IReadOnlyDictionary<string, string> KeysOf(IReadOnlyCollection<string> paths, Func<string, string?> blobOf, Func<string, IEnumerable<string>> importsOf, Func<string, PythonFileFacts?> factsOf, string by)
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(blobOf);
         ArgumentNullException.ThrowIfNull(importsOf);
-        ArgumentNullException.ThrowIfNull(extractOf);
+        ArgumentNullException.ThrowIfNull(factsOf);
 
         var asked = paths.ToHashSet(StringComparer.Ordinal);
         var digests = ReachedDigests.Of(asked, file => Loads(file, asked.Contains(file), blobOf, importsOf), Holds);
@@ -183,28 +201,67 @@ internal sealed class PythonFixtures
 
         string Holds(string file)
             => blobOf(file) is not { } blob ? string.Empty
-                : IsConftest(file) || extractOf(file) is not { } extract || Work.Each(extract.Nodes).Any(node => node.SubKind == CodeSubKinds.Fixture) || extract.Imports.Any(import => import.Form == CodeImportForms.Rooted && import.Target.Split('/')[0].Contains("pytest", StringComparison.Ordinal)) ? blob
-                : string.Join('\n', Work.Each(extract.Imports).Select(import => $"{import.Form} {import.Target} {import.Prefix} {string.Join(',', import.Show ?? [])} {string.Join(',', import.Hide ?? [])}"));
+                : IsConftest(file) || factsOf(file) is not { } facts || Work.Each(facts.Asks).Any(asker => asker.Fixture) || facts.Imports.Any(import => import.Form == CodeImportForms.Rooted && import.Target.Split('/')[0].Contains("pytest", StringComparison.Ordinal)) ? blob
+                : string.Join('\n', Work.Each(facts.Imports).Select(import => $"{import.Form} {import.Target} {import.Prefix} {string.Join(',', import.Show ?? [])} {string.Join(',', import.Hide ?? [])}"));
     }
 
     /// <summary>
-    /// Every fixture the file of tests at <paramref name="path"/> may be given: each one a file it loads, however far, declares - by what it
+    /// What leads each file of tests of <paramref name="paths"/> to every fixture it may be given: each one a file it loads, however far, declares - by what it
     /// imports, and by the <c>conftest.py</c> of its folder and of each above it. What stands for what pytest gives its tests where pytest
-    /// cannot collect it. A step a file it loads, and one for each declaration of those.
+    /// does not say it. A file leads to those it declares and to all each file it loads may give (<see cref="CodeGraphGeneratedMember.Given"/>), which the first of
+    /// the paths that comes to it says: a step a file, an import of it and a declaration of it, however many of the paths load it.
     /// </summary>
-    /// <param name="path">The file's path from the tree's root.</param>
+    /// <param name="paths">The files' paths from the tree's root.</param>
     /// <param name="blobOf">What a file of the tree holds, by its path; null where there is none.</param>
     /// <param name="importsOf">The files of the tree a file imports.</param>
-    /// <param name="extractOf">What the graph holds of a file, by its path.</param>
-    public static IReadOnlyList<string> Reaching(string path, Func<string, string?> blobOf, Func<string, IEnumerable<string>> importsOf, Func<string, FileExtract?> extractOf)
+    /// <param name="factsOf">What was read of a file, by its path; null where the graph holds none.</param>
+    /// <returns>The edges each of the paths says; none of one that may be given nothing.</returns>
+    public static IReadOnlyDictionary<string, IReadOnlyList<ExtractEdge>> Reaching(IReadOnlyCollection<string> paths, Func<string, string?> blobOf, Func<string, IEnumerable<string>> importsOf, Func<string, PythonFileFacts?> factsOf)
     {
-        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(blobOf);
         ArgumentNullException.ThrowIfNull(importsOf);
-        ArgumentNullException.ThrowIfNull(extractOf);
+        ArgumentNullException.ThrowIfNull(factsOf);
 
-        return [.. Walk.Visit([path], file => file, file => Loads(file, file == path, blobOf, importsOf), comparer: StringComparer.Ordinal)
-            .SelectMany(file => Work.Each(extractOf(file)?.Nodes ?? [])).Where(node => node.SubKind == CodeSubKinds.Fixture).Select(node => node.Id.Whole()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        var ordered = paths.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        var first = ordered.ToDictionary(path => path, path => Loads(path, tests: true, blobOf, importsOf).Distinct(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
+        var loads = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        foreach (var file in Walk.Visit(first.Values.SelectMany(files => files), file => file, LoadsOf, comparer: StringComparer.Ordinal))
+        {
+            _ = LoadsOf(file);
+        }
+
+        // Those that give any: each that declares one, and each that loads such a one.
+        var loaders = loads.SelectMany(file => file.Value.Select(loaded => (Loaded: loaded, By: file.Key))).ToLookup(file => file.Loaded, file => file.By, StringComparer.Ordinal);
+        var declares = loads.Keys.Concat(ordered).Distinct(StringComparer.Ordinal).ToDictionary(file => file, FixturesOf, StringComparer.Ordinal);
+        var gives = Walk.Visit(loads.Keys.Where(file => declares[file].Count > 0), file => file, file => Work.Each(loaders[file]), comparer: StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        var said = new HashSet<string>(StringComparer.Ordinal);
+        var edges = new Dictionary<string, IReadOnlyList<ExtractEdge>>(StringComparer.Ordinal);
+
+        foreach (var path in ordered)
+        {
+            var its = new List<ExtractEdge>();
+            To(CodeGraphIds.FileId(path), declares[path], first[path], its);
+
+            foreach (var file in Walk.Visit(first[path].Where(file => gives.Contains(file) && said.Add(file)), file => file, file => loads[file].Where(loaded => gives.Contains(loaded) && said.Add(loaded)), comparer: StringComparer.Ordinal))
+            {
+                To(CodeGraphGeneratedMember.Given(file), declares[file], loads[file], its);
+            }
+
+            edges[path] = its;
+        }
+
+        return edges;
+
+        void To(string from, IReadOnlyList<string> fixtures, IReadOnlyList<string> loaded, List<ExtractEdge> its)
+            => its.AddRange(Work.Each(fixtures.Concat(loaded.Where(gives.Contains).Select(CodeGraphGeneratedMember.Given))).Select(to => new ExtractEdge(from, to, CodeEdgeKinds.Uses, 1)));
+
+        List<string> LoadsOf(string file)
+            => loads.TryGetValue(file, out var held) ? held : loads[file] = [.. Loads(file, tests: false, blobOf, importsOf).Distinct(StringComparer.Ordinal)];
+
+        IReadOnlyList<string> FixturesOf(string file)
+            => [.. Work.Each(factsOf(file)?.Asks ?? []).Where(asker => asker.Fixture).Select(asker => asker.Id).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>Every file pytest loads for the files of tests <paramref name="paths"/>, however far, and each <c>conftest.py</c> it would, were it there. A step a file and an import of it.</summary>
