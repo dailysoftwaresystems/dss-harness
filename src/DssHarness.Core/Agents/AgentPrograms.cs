@@ -15,7 +15,8 @@ namespace DssHarness.Core.Agents;
 /// <param name="WritesTree">
 /// Whether a program writes the tree: where the agent writes it, narrowed to no paths, for a program's writes cannot be
 /// held to them. Where it does not, the isolation gives the program the tree to read alone, and with no isolation on this
-/// machine nothing holds it to that, so no program is run, whatever <c>agentPolicy.isolation</c> says.
+/// machine nothing holds it to that, so no program is run, whatever <c>agentPolicy.isolation</c> says - but where
+/// <see cref="WritesNamed"/>.
 /// </param>
 /// <param name="AgentPlaces">Every place an agent's work can write on this machine, but what one program's own isolation gives it: no program is found there by its name, and no script there that a shell runs is run.</param>
 /// <param name="Isolate">Decides the isolation one program runs inside, as every build and test of agents' work is decided one.</param>
@@ -31,6 +32,13 @@ public sealed record AgentPrograms(
     public Func<string, bool> StandsIn { get; init; } = _ => false;
 
     /// <summary>
+    /// Whether the agent writes named paths alone of a tree of its own, which no other step works in meanwhile and whose fold
+    /// takes nothing outside them. Where the machine has no isolation a program is run there all the same, as the step's builds
+    /// are, and what it changed outside them is put right and said once it ended.
+    /// </summary>
+    public bool WritesNamed { get; init; }
+
+    /// <summary>
     /// Takes one of this machine's process slots for a program that builds or runs tests, for exactly its run, given where it
     /// starts, why it is heavy where its words do not say, and what says where a wait stands; null where the machine's load
     /// is held by nothing here.
@@ -42,7 +50,8 @@ public sealed record AgentPrograms(
 /// <param name="Program">The program, by its name on the PATH or by a path.</param>
 /// <param name="Arguments">Its arguments, each one word.</param>
 /// <param name="Out">The file its output is written to; null where the answer holds it.</param>
-public sealed record AgentProgramCall(string Program, IReadOnlyList<string> Arguments, string? Out);
+/// <param name="Directory">The folder of the agent's own tree it starts in; null for the agent's working directory.</param>
+public sealed record AgentProgramCall(string Program, IReadOnlyList<string> Arguments, string? Out, string? Directory = null);
 
 /// <summary>What <c>run_program</c> and <c>run_programs</c> are named, told they do and take.</summary>
 public static class AgentProgramCalls
@@ -66,8 +75,8 @@ public static class AgentProgramCalls
     private const string Bounds =
         "Never a shell: no pipe, no variable, no wildcard, and a shell, a shell script of the repository or of yours, a batch file, and a program that only starts another (env, xargs, sudo) "
         + "are refused, as are git and dssharness, which have tools of their own. The program is found on the PATH, or by a path; it starts in your working "
-        + "directory, given no input. What web_download kept is data: a program that only reads takes it (cat, grep, jq), and so does a script or a program of your own, named by its path, as its arguments. "
-        + "It is never run, built, loaded, installed, copied or unpacked by one: web_download itself unpacks an archive, with unpack: true. An argument that is a path must lead inside your roots, so keep scripts and outputs under .temp/, and write options "
+        + "directory, or in the folder directory names, given no input. What web_download kept is data: a program that only reads takes it (cat, grep, jq), and so does a script or a program of your own, named by its path, as its arguments. "
+        + "It is never run, built, loaded, installed, copied or unpacked by one: web_download itself unpacks an archive, with unpack: true. An argument that is a path must lead inside your roots, so keep scripts and outputs under " + Policy.AgentScratch.DirectoryName + "/, and write options "
         + "with -, for a word beginning with / is a path. It runs inside the isolation every build of agents' work runs in, and all it started ends with it.";
 
     /// <summary>What <c>run_program</c> is told it does.</summary>
@@ -105,7 +114,8 @@ public static class AgentProgramCalls
         {
             ["program"] = new JsonObject { ["type"] = "string", ["description"] = "The program: a name found on the PATH (python), or a path." },
             ["args"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Its arguments, each one word; none where it is left out." },
-            ["out"] = new JsonObject { ["type"] = "string", ["description"] = "A file you may write that its output is written to, such as .temp/found.txt; never one git tracks." },
+            ["out"] = new JsonObject { ["type"] = "string", ["description"] = "A file you may write that its output is written to, such as " + Policy.AgentScratch.DirectoryName + "/found.txt; never one git tracks." },
+            ["directory"] = new JsonObject { ["type"] = "string", ["description"] = "The folder of your own tree it starts in, such as tools/web, which relative paths in program and args are then read from; your working directory where it is left out. npm and composer are told their project's folder by this alone." },
         },
     };
 
@@ -118,6 +128,7 @@ public static class AgentProgramCalls
         return new AgentProgramCall(
             input["program"]!.GetValue<string>(),
             input["args"] is JsonArray given ? [.. given.Select(argument => argument!.GetValue<string>())] : [],
-            input["out"]?.GetValue<string>());
+            input["out"]?.GetValue<string>(),
+            input["directory"]?.GetValue<string>());
     }
 }

@@ -482,6 +482,9 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     public string? SymbolicLinkTarget(string path) => LinkPaths.StoredTargetOf(path);
 
     /// <inheritdoc/>
+    public void CreateDirectoryLink(string path, string target) => Directory.CreateSymbolicLink(path, target);
+
+    /// <inheritdoc/>
     /// <remarks>
     /// Looked at by the one rule of every reader that lists a directory it was told of (<see cref="LookedFiles.IsDirectoryOrUnlooked"/>),
     /// and listed as any listing is where the look failed, so the listing raises what kept it - neither failure measured as

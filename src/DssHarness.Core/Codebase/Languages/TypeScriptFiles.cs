@@ -47,21 +47,7 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
     {
         _components[path] = made;
         _read[path] = _read[path]!.As(made.Made);
-
-        if (made.Made.Types is { } types)
-        {
-            _types.TryAdd(types.Path, types.Text);
-        }
     }
-
-    /// <summary>Each file of types Vue's tools declare to every file that they wrote into what they made (<see cref="VueMade.Types"/>), by its path from the root, where none stands.</summary>
-    public IReadOnlyDictionary<string, string> ToolsTypes => _types;
-
-    private readonly SortedDictionary<string, string> _types = new(StringComparer.Ordinal);
-
-    /// <summary>Whether <paramref name="file"/>, as the compiler writes it, is one of those: what it declares is no one's of the project.</summary>
-    /// <param name="file">A file it names.</param>
-    public bool IsToolsOwn(string file) => _types.Count > 0 && PathOf(file) is { } path && _types.ContainsKey(path);
 
     /// <summary>Each component made, by its path from the root, in ordinal order.</summary>
     public IEnumerable<string> Components => _components.Keys.Order(StringComparer.Ordinal);
@@ -373,10 +359,6 @@ internal sealed class TypeScriptFile
 
     /// <summary>The line and the character, each from 0, of the name that says what the component is (<see cref="VueMade.GivesOn"/>); null of one whose own script says it, and of any other file.</summary>
     public (int Line, int Character)? GivesOn => Made?.GivesOn is { } at ? LineOf(Made.Lines, at) : null;
-
-    /// <summary>The line and the character of what the compiler is shown where the name stands that the member there is the value of (<see cref="VueMade.ValueOf"/>); null of any other place.</summary>
-    public (int Line, int Character)? ValueAt(int line, int character)
-        => Made is not null && line >= 0 && line < Made.Lines.Count && character >= 0 && Made.Lines.StartOf(line + 1) + character is var at && at < Made.Text.Length && Made.ValueOf((int)at) is { } value ? LineOf(Made.Lines, value) : null;
 
     /// <summary>The line and the character of it, each from 0, where <paramref name="at"/> stands.</summary>
     public (int Line, int Character) LineOf(long at)

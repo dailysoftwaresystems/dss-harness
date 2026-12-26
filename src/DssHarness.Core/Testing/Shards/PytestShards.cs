@@ -26,7 +26,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// the configuration's and every override before it; one that names none still is refused. A node id given as an argument selects exactly
 /// that test, in every form its id takes, read from where pytest starts. A shard's are given after a lone <c>--</c>, which
 /// pytest's parser takes nothing after for an option, and one that begins with <c>-</c> or <c>@</c> from <c>./</c>, which
-/// names the same file: pytest from 8.2 reads the file of arguments a word that begins with <c>@</c> names after it too, and
+/// names the same file: pytest reads the file of arguments a word that begins with <c>@</c> names after it too, and
 /// its plugin manager looks for <c>-p</c> among every word (read in its source). One whose file is not below where pytest
 /// starts - a root directory above it - would be found by no shard, and the listing is refused; one pytest does not know is a usage error (4), and a
 /// run or a listing that collects nothing ends 5 (<see cref="NoTests"/>). <c>-k</c>, <c>-m</c>, <c>--ignore</c> and
@@ -186,7 +186,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// <remarks>
     /// <para>
     /// pytest's own exit codes (its <c>ExitCode</c>): 1 alone says tests it ran failed; 5 was measured (<see cref="NoTests"/>).
-    /// Read only of a version whose rules are read (<see cref="PytestRules"/>), started as pytest itself (<see cref="Started"/>),
+    /// Read only of a version whose rules are read (<see cref="PytestRules.Unknown"/>), started as pytest itself (<see cref="Started"/>),
     /// whose reports account for each test it was to run and that nothing stopped early (<see cref="Ending"/>,
     /// <see cref="StopsEarly"/>). A plugin may end a run beside its tests, so a run is its red tests' alone only where it loads
     /// none beyond pytest's own, by any way pytest loads one, each read where pytest reads it (<see cref="BeyondAsync"/>): the plugins installed that
@@ -201,8 +201,8 @@ public sealed class PytestShards : ITestShardStrategy
     public string? Tells
         => "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run "
             + "was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its header names a final "
-            + $"release from {PytestRules.Oldest.ToString(3)} through {PytestRules.Newest.ToString(2)}, each rule that differs between them read "
-            + "as that version holds it; it was started as pytest found on its search path, as the script an installer writes for pytest's "
+            + $"release from {PytestRules.Oldest.ToString(3)} through {PytestRules.Newest.ToString(2)}; "
+            + "it was started as pytest found on its search path, as the script an installer writes for pytest's "
             + "command, or as Python given -m pytest where it starts holds no module or package of pytest's name; its reports hold an outcome "
             + "of each test it was to run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output "
             + "says nothing between rows of ! and ends with its summary, what it wrote to stderr, kept apart from its stdout, holds no line "
@@ -211,14 +211,14 @@ public sealed class PytestShards : ITestShardStrategy
             + "test's own such report goes there too and leaves the run untold - and no -x, --maxfail or --stepwise stops it early; and it "
             + "loads no "
             + "plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in "
-            + "PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of arguments (@) read in place as its "
-            + "version reads them, PYTEST_PLUGINS is not set, no test module or package's __init__.py it may import binds pytest_plugins at "
+            + "PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of arguments (@) read in place, "
+            + "PYTEST_PLUGINS is not set, no test module or package's __init__.py it may import binds pytest_plugins at "
             + "its top, and no conftest.py pytest may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, "
             + "at its top - none of them binding a name there by code no statement of it says, globals(), exec or its own module through "
             + "sys.modules - one in each directory from each path it is given - its testpaths, or where it starts, where it is given none - up "
-            + "to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, a pytest before 8.0 "
-            + "that reads neither not read, and each below a directory it is given, ignored or not, as its tree's listing lists them, but in "
-            + "a directory pytest passes by - its norecursedirs, a virtual environment as its version knows one, __pycache__";
+            + "to its root directory, or past it up to where --confcutdir or its configuration file's directory stops it, "
+            + "and each below a directory it is given, ignored or not, as its tree's listing lists them, but in "
+            + "a directory pytest passes by - its norecursedirs, a virtual environment, __pycache__";
 
     /// <inheritdoc/>
     /// <remarks>
@@ -252,7 +252,7 @@ public sealed class PytestShards : ITestShardStrategy
         }
 
         List<string>? header = null;
-        PytestRules? rules = null;
+        var known = false;
 
         try
         {
@@ -265,9 +265,10 @@ public sealed class PytestShards : ITestShardStrategy
             else
             {
                 // The version its header names, whose rules it is read by: one whose rules are not read leaves it untold.
-                (rules, var unknown) = PytestRules.Of(PlatformLine.Match(header[0]).Groups[ReleaseGroup].Value, ended.Tests.Platform);
+                var unknown = PytestRules.Unknown(PlatformLine.Match(header[0]).Groups[ReleaseGroup].Value);
+                known = unknown is null;
 
-                if (unknown is not null)
+                if (!known)
                 {
                     why.Add($"its header names {unknown}");
                 }
@@ -306,7 +307,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         // Each plugin -p loads, in each place pytest reads its options, but one it unloads; and each option that stops it before
         // its last test.
-        var (places, configured) = Places(ended, header, root, rules, why);
+        var (places, configured) = Places(ended, header, root, known, why);
 
         foreach (var (place, words) in places)
         {
@@ -324,9 +325,9 @@ public sealed class PytestShards : ITestShardStrategy
         // The plugins its environment names, which pytest loads as it starts.
         why.AddRange(Set(ended, PluginsVariable).Select(variable => $"{variable.Name} is set in its environment, and pytest loads each plugin it names"));
 
-        if (root is not null && rules is not null)
+        if (root is not null && known)
         {
-            await ConftestsAsync(ended, root, places, configured, rules, why, cancellationToken).ConfigureAwait(false);
+            await ConftestsAsync(ended, root, places, configured, why, cancellationToken).ConfigureAwait(false);
         }
 
         return why.Count == 0 ? null : $"pytest ends 1 where a test failed, whatever else its run came to, and {ReportText.Apart(why)}";
@@ -521,15 +522,15 @@ public sealed class PytestShards : ITestShardStrategy
     /// those gives with <see cref="Overrides"/>, which pytest reads in place of its configuration file's; and its
     /// configuration file's - the file its header names from its root directory (<paramref name="root"/>), read by the one
     /// owner of pytest's configuration (<see cref="Codebase.Pytest.PytestConfiguration.PytestArgs"/>) - with what else of
-    /// that file is read; each with the words of each file of arguments it names in their place, as the version its header
-    /// names reads them (<see cref="PytestRules.Expanded"/>). Why one cannot be read is added to <paramref name="why"/>.
+    /// that file is read; each with the words of each file of arguments it names in their place
+    /// (<see cref="PytestRules.Expanded"/>). Why one cannot be read is added to <paramref name="why"/>.
     /// </summary>
     /// <param name="ended">How the run ended.</param>
     /// <param name="header">The lines of the header it printed; none where it printed none, or it cannot be read.</param>
     /// <param name="root">Its root directory, whole, as its header names it; none where it names none.</param>
-    /// <param name="rules">The rules of the version its header names; none where they are not known.</param>
+    /// <param name="known">Whether the rules of the version its header names are read (<see cref="PytestRules.Unknown"/>).</param>
     /// <param name="why">Why its failure may be beyond its red tests.</param>
-    private static (List<(string Place, RunnerWords Words)> Places, Configured? Config) Places(RedRunEnded ended, List<string>? header, string? root, PytestRules? rules, List<string> why)
+    private static (List<(string Place, RunnerWords Words)> Places, Configured? Config) Places(RedRunEnded ended, List<string>? header, string? root, bool known, List<string> why)
     {
         var tests = ended.Tests;
         var places = new List<(string Place, RunnerWords Words)>();
@@ -581,7 +582,7 @@ public sealed class PytestShards : ITestShardStrategy
         // The words of a place, each file of arguments they name read in place, as the version reads them.
         void Add(string place, List<string>? words)
         {
-            var (expanded, unread) = words is null ? (null, null) : PytestRules.Expanded(tests.Files, tests.Start, words, rules?.ArgsFiles, "which version ran is not read");
+            var (expanded, unread) = words is null ? (null, null) : PytestRules.Expanded(tests.Files, tests.Start, words, known ? null : "which version ran is not read");
 
             if (words is null)
             {
@@ -607,11 +608,9 @@ public sealed class PytestShards : ITestShardStrategy
     /// reads its options (<paramref name="places"/>), a node id by its file - or, where it is given none, from each of its
     /// <see cref="TestPaths"/> where it starts in its root directory, and from where it starts where it does not, or none of
     /// them may be there; up to the first directory above its root directory, its configuration file's and each that
-    /// <see cref="ConftestCut"/> names - where pytest stops at one of them, and a pytest before 8.0 that reads no configuration
-    /// file and is given no <see cref="ConftestCut"/> at none, up to its file system's root, which is not read
-    /// (<see cref="PytestRules.CutAtRoot"/>); and each below a directory it is given, ignored or not, as the tree's own listing
+    /// <see cref="ConftestCut"/> names - where pytest stops at one of them; and each below a directory it is given, ignored or not, as the tree's own listing
     /// lists them (<see cref="SplitTests.Listed"/>), but in a directory pytest passes by as it collects - <see cref="Caches"/>,
-    /// a virtual environment as its version knows one (<see cref="PytestRules.Environments"/>) unless
+    /// a virtual environment (<see cref="PytestRules.Environments"/>) unless
     /// <see cref="InEnvironments"/> is given, and one each <see cref="NoRecursion"/> it may read names by a pattern of its name,
     /// as fnmatch matches it on every system (<see cref="Codebase.Pytest.PytestNaming.FnmatchEverywhere"/>), pytest's own
     /// (<see cref="Unrecursed"/>) where its configuration file sets none - never one it is given or above one it is given, in
@@ -628,7 +627,6 @@ public sealed class PytestShards : ITestShardStrategy
     /// <param name="root">Its root directory, whole, as its header names it.</param>
     /// <param name="places">Its options, in each place pytest reads them (<see cref="Places"/>).</param>
     /// <param name="configured">The configuration file it read; none where it read none.</param>
-    /// <param name="rules">The rules of the version its header names.</param>
     /// <param name="why">Why its failure may be beyond its red tests.</param>
     /// <param name="cancellationToken">Cancels the listing of its tree.</param>
     private static async Task ConftestsAsync(
@@ -636,7 +634,6 @@ public sealed class PytestShards : ITestShardStrategy
         string root,
         List<(string Place, RunnerWords Words)> places,
         Configured? configured,
-        PytestRules rules,
         List<string> why,
         CancellationToken cancellationToken)
     {
@@ -695,14 +692,6 @@ public sealed class PytestShards : ITestShardStrategy
 
                 cuts.Add(stops);
             }
-        }
-
-        // A pytest before 8.0 that reads no configuration file and is given no --confcutdir loads each conftest.py up to its
-        // file system's root, above its tree too.
-        if (!rules.CutAtRoot && configured is null && cuts.Count == 1)
-        {
-            why.Add($"pytest {rules.Release}, before 8.0, loads each {Conftest} up to its file system's root where it reads no configuration file and is given no {ConftestCut}, and those above its tree are not read");
-            return;
         }
 
         // What it is given, a node id by its file; and where it is given none, what it collects then: each whole, but the plain
@@ -957,7 +946,7 @@ public sealed class PytestShards : ITestShardStrategy
             var name = Codebase.CodeGraphIds.FileName(directory);
 
             return name == Caches
-                || (!inEnvironments && rules.Environments.Any(marker => files.Contains(Codebase.CodeGraphIds.In(directory, marker))))
+                || (!inEnvironments && PytestRules.Environments.Any(marker => files.Contains(Codebase.CodeGraphIds.In(directory, marker))))
                 || passing.All(patterns => patterns.Any(pattern => pattern.IndexOfAny(Separators) < 0 && Codebase.Pytest.PytestNaming.FnmatchEverywhere(name, pattern)));
         }
     }
@@ -1097,12 +1086,6 @@ public sealed class PytestShards : ITestShardStrategy
     private const string RootLine = "rootdir:";
 
     /// <summary>
-    /// What stands in the line of its root directory, in the header of a pytest before 8, before what its own line says in a
-    /// later one's: its configuration file, and its testpaths.
-    /// </summary>
-    private static readonly string[] OnTheRootLine = [", " + ConfigLine + " ", ", testpaths: "];
-
-    /// <summary>
     /// What the line of its header that names the configuration file it read begins with, the file named from its root
     /// directory; no such line where it read none.
     /// </summary>
@@ -1120,9 +1103,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>
     /// The lines of the header pytest printed of its session in <paramref name="output"/>, the first its platform's: those
     /// after the line that begins it, up to the first that says what it collects or is empty; <see langword="null"/> where
-    /// the output holds none, or one without its platform's line. A pytest before 8 says its configuration file and its
-    /// testpaths in the line of its root directory, after it (<see cref="OnTheRootLine"/>): each is read as its own line,
-    /// as a later one prints it.
+    /// the output holds none, or one without its platform's line.
     /// </summary>
     /// <exception cref="Execution.PhaseOutputUnreadException">The output could not be read.</exception>
     private static List<string>? Header(Execution.PhaseOutput output)
@@ -1132,9 +1113,6 @@ public sealed class PytestShards : ITestShardStrategy
             .SkipWhile(line => !SessionStarts.IsMatch(line))
             .Skip(1)
             .TakeWhile(line => line.Length > 0 && !line.StartsWith("collect", StringComparison.Ordinal))
-            .SelectMany(line => line.StartsWith(RootLine, StringComparison.Ordinal)
-                ? OnTheRootLine.Aggregate(line, (whole, said) => whole.Replace(said, "\n" + said[2..], StringComparison.Ordinal)).Split('\n')
-                : [line])
             .ToList();
 
         return header is [var first, ..] && PlatformLine.IsMatch(first) ? header : null;
@@ -1453,7 +1431,7 @@ public sealed class PytestShards : ITestShardStrategy
 
     /// <summary>
     /// The words pytest is given of its own by <paramref name="start"/>, read as its command line is (<see cref="Options"/>),
-    /// each file of arguments they name read in its place where the pytest that runs reads one, as its version says
+    /// each file of arguments they name read in its place
     /// (<see cref="PytestRules.Expanded"/>): the one reading of them for what refuses a split, the listing and each shard's
     /// command - which reads them where they are, so that each shard is given them, read - as a run's are read where it is told
     /// by (<see cref="Places"/>). A version whose rules are not read leaves such a word unread, naming the version; and so does
@@ -1468,23 +1446,22 @@ public sealed class PytestShards : ITestShardStrategy
     /// </param>
     private static (RunnerWords Words, string? Unread) Own(SplitTests tests, RunnerStart start, string? version)
     {
-        var (rules, unknown) = version is null ? (null, null) : PytestRules.Of(version, tests.Platform);
         var (expanded, unread) = PytestRules.Expanded(
             tests.Files,
             tests.Start,
             start.Own,
-            rules?.ArgsFiles,
-            unknown is null ? "which pytest runs is not known before it is asked" : $"the pytest that runs says it is {unknown}");
+            version is null ? "which pytest runs is not known before it is asked"
+                : PytestRules.Unknown(version) is { } unknown ? $"the pytest that runs says it is {unknown}: install one of those, or give the words that file holds in its place" : null);
 
         return (Options.Read(expanded ?? start.Own), unread);
     }
 
-    /// <summary>What pytest says on stdout asked with <c>--version</c> - from 7.0, the oldest whose rules are read: its version.</summary>
+    /// <summary>What pytest says on stdout asked with <c>--version</c>: its version.</summary>
     private static readonly Regex VersionSaid = LinearRegex.Compile(@"^pytest (?<version>\S+)$");
 
     /// <summary>
     /// Which pytest the leg's command starts, as it says it asked with <c>--version</c> through the same start and in the
-    /// same environment as its listing: what decides whether it reads a file of arguments its words name (<see cref="Own"/>).
+    /// same environment as its listing: what decides whether a file of arguments its words name is read (<see cref="Own"/>).
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="start">How the command starts pytest.</param>
@@ -1500,7 +1477,7 @@ public sealed class PytestShards : ITestShardStrategy
             ? said.Groups["version"].Value
             : throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"pytest did not say which version it is - {answer.Said} - so whether it reads the file of arguments its command names is not known. No test was run.");
+                $"pytest did not say which version it is - {answer.Said} - so the file of arguments its command names is not read. No test was run.");
     }
 
     /// <summary>

@@ -1998,6 +1998,43 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
+    /// Where a resolver's reading of C# cannot be had, a sync says of each <c>Using</c> item - a project's and a <c>.props</c>'s - that its names are not told, with why, each file held by that reading's key; one whose
+    /// implementation reads no name by it holds neither. Once the reading is had, each is read again and says it no more.
+    /// </summary>
+    [Fact]
+    public async Task ATreesUsingItems_AreUntoldWithWhy_WhereAResolversReadingCannotBeHad_UntilItIs()
+    {
+        var reading = new ReadingResolver(new CSharpExtractor()) { Language = "csharp", Reads = ["csharp"], Untold = "no compiler" };
+        using var graph = (await Graph.CreateAsync()).Over([.. CodeGraphExtractors.OfThisBuild.All]).Resolving(reading);
+        const string Using = "<Project>\n  <ItemGroup>\n    <Using Include=\"A.B\" />\n  </ItemGroup>\n</Project>\n";
+        graph.Write("App.csproj", Using);
+        graph.Write("Directory.Build.props", Using);
+        graph.Write("App.slnx", "<Solution>\n</Solution>\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        string[] read = ["App.csproj", "Directory.Build.props"];
+        const string Untold = "a Using item whose names the tree's csharp reading reads, which cannot be had: no compiler - a namespace, a type or an alias every C# file of its project imports, not told";
+
+        var untold = await SaidAsync();
+        Assert.Equal([Untold, Untold], read.Select(path => Assert.Single(untold[path].Usings)));
+        Assert.All(read, path => Assert.Equal(CodeGraphReadings.Digest(null, [], "untold: no compiler"), untold[path].Settings));
+        Assert.Equal((null, 0), (untold["App.slnx"].Settings, untold["App.slnx"].Usings.Count));
+
+        reading.Untold = null;
+        await graph.SyncAsync();
+
+        var had = await SaidAsync();
+        Assert.All(read, path => Assert.Empty(had[path].Usings));
+        Assert.All(read, path => Assert.NotEqual(untold[path].Settings, had[path].Settings));
+
+        async Task<Dictionary<string, (string? Settings, IReadOnlyList<string> Usings)>> SaidAsync()
+        {
+            var held = (await graph.ReadOnlyAsync())!;
+            return read.Append("App.slnx").ToDictionary(path => path, path => (graph.Manifest().Files[path].Settings, (IReadOnlyList<string>)[.. held.Extract(path)!.Dynamic.Where(mark => mark.Kind == MsbuildItems.UnseenUsing).Select(mark => mark.Why)]), StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// A solution writes no name C# reads - only a project holds items -, so a tree that holds one and no project or C# file
     /// asks no <c>dotnet</c>, though its implementation reads a project's names by C#'s reading.
     /// </summary>
@@ -2126,7 +2163,7 @@ public sealed class CodebaseGraphServiceTests
         /// <summary>How many links bound a tree by it.</summary>
         public int Bound => _bound;
 
-        public string Language => _toy.Language;
+        public string Language { get; init; } = "toy";
 
         public IResolverPreparationEntry? Preparation => null;
 

@@ -88,7 +88,7 @@ public sealed class VueExtractor : ICodeGraphExtractor
             new CodeGraphLimit("named-components", "a component named by a string (<component is=\"BaseButton\">), which Vue looks for as the template runs: linked to nothing, and marked") { Signs = [VueTemplates.Named] },
             new CodeGraphLimit("handed-props", "the props a component is handed whole (v-bind=\"held\"): linked to none of them, and marked, the value and the component being linked") { Signs = [VueTemplates.Handed] },
             new CodeGraphLimit("generated-places", "what Vue's tools write of a component and no place of its file says - its $slots, its $event: linked to nothing, and marked where another file names it") { Signs = [CodeGraphResolverMarks.Unplaced] },
-            ("component-types", "a component's name where another file writes it as a type (cart: Cart), of a class with parameters of its own, and with version 3 of Vue's tools of one whose script gives out another's name, which they write as a value alone: a member called through it is linked to nothing"),
+            ("component-types", "a component's name where another file writes it as a type (cart: Cart), of a class with parameters of its own, and of one whose script gives out another's name, which Vue's tools write as a value alone: a member called through it is linked to nothing"),
             new CodeGraphLimit("huge-files", "a file of more than 2,147,483,647 characters, past the Int32 the HTML tokenizer (AngleSharp) counts a position in: nothing in it read, the line its count ends on marked dynamic, with why") { Signs = [MarkupText.HugeFile] },
             .. JsHelp.Unbound,
             .. TypeScriptExtractor.Transformed,

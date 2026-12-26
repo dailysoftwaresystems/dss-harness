@@ -3,8 +3,8 @@ using DssHarness.Core.Codebase;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// What could not be told of what a change affects: each doubt with why, once, and none of them choosing a test - a file
-/// no compiler could bind, or the graph could not read, is named, and what its code names chooses nothing.
+/// What could not be told of what a change affects: each doubt with why, once, and none of them choosing a test but one of a changed file that could not be read - a file
+/// no compiler could bind is named, and what its code names chooses nothing.
 /// </summary>
 public sealed class CodebaseAffectedDoubtTests
 {
@@ -65,20 +65,68 @@ public sealed class CodebaseAffectedDoubtTests
     }
 
     /// <summary>
-    /// A changed file whose text the graph does not hold is a doubt, in what words its state says, and a binary one, which only what reads it says
-    /// anything of, is none.
+    /// A changed file of code whose text the graph does not hold - a compiler or a reader failed, a program holds it, a link stands there - is a doubt in what words its state says, and every test of the project that builds
+    /// it and of each built on it runs, and no other: nothing says what of it changed. A binary one, which only what reads it says anything of, is none.
     /// </summary>
     [Theory]
     [InlineData(CodeFileStates.Unreadable, "it is in no encoding", "the graph could not read it: it is in no encoding")]
     [InlineData(CodeFileStates.Ambiguous, null, "the graph holds it ambiguous")]
     [InlineData(CodeFileStates.Link, null, "it is a link, which the graph does not follow")]
-    [InlineData(CodeFileStates.Submodule, null, "it is a submodule, which the graph does not follow")]
+    [InlineData(CodeFileStates.Generated, null, "it is generated code, which the graph does not link")]
     [InlineData(CodeFileStates.Binary, null, null)]
-    public void AFileTheGraphDoesNotRead_IsADoubt(string state, string? why, string? doubt)
+    public void AChangedFileTheGraphDoesNotRead_RunsEveryTestOfItsProjects_SayingWhy(string state, string? why, string? doubt)
     {
-        var tree = AffectedTree.Of(Projects).Held(Cart, state, why);
+        var affected = AffectedTree.Of(Projects).Held(Cart, state, why).Affected(Cart);
 
-        Assert.Equal(doubt is null ? [] : new[] { $"notRead {Cart}: {doubt}" }, Doubts(tree.Affected(Cart)));
+        Assert.Equal(
+            doubt is null ? [] : new[]
+            {
+                "lacking src/Shop/Shop.csproj: changed csharp that could not be read is bound to nothing here, so nothing says which tests the changes reach through it, and every test of 'src/Shop/Shop.csproj' and 'tests/Shop/Shop.Tests.csproj' runs: what stopped it is said of each file",
+                $"notRead {Cart}: {doubt}",
+            },
+            Doubts(affected));
+        Assert.Equal(doubt is null ? [] : new[] { "csharp:ShopTests.Shops()" }, AffectedTree.Named(affected.Tests));
+        Assert.Empty(affected.Unbounded);
+        Assert.Equal(doubt is null ? [] : new[] { "src/Shop/Shop.csproj" }, affected.Lacking.SelectMany(lack => lack.Unread));
+    }
+
+    /// <summary>
+    /// The rule is of any language: a TypeScript file no reader read runs every test of its package alone; a project's file that was not read, and code no project the graph reads builds, leave a leg whole that may build
+    /// their languages; a changed document chooses nothing, nor does a file that was not read and did not change.
+    /// </summary>
+    [Fact]
+    public void AChangedFileOfAnyLanguageThatWasNotRead_RunsWhatItsProjectsMayHold()
+    {
+        var tree = AffectedTree.Of(
+            [
+                .. Projects,
+                ("web/package.json", "{ \"name\": \"web\", \"devDependencies\": { \"vitest\": \"3.0.0\" } }\n"),
+                ("web/cart.test.ts", "import { test } from 'vitest';\ntest('carts', () => { });\n"),
+                ("web/other.test.ts", "import { test } from 'vitest';\ntest('others', () => { });\n"),
+            ])
+            .Held("web/cart.ts", CodeFileStates.Unreadable, "its reader failed");
+
+        Assert.Equal(["typescript:web/cart.test.ts.'carts'", "typescript:web/other.test.ts.'others'"], AffectedTree.Named(tree.Affected("web/cart.ts").Tests).Order(StringComparer.Ordinal));
+        Assert.Empty(tree.Affected("src/Shop/Shop.csproj").Lacking);
+
+        Assert.Equal(["csharp", "razor"], Assert.Single(tree.Held("src/Shop/Shop.csproj", CodeFileStates.Unreadable, "held").Affected("src/Shop/Shop.csproj").Unstated).Languages.Order(StringComparer.Ordinal));
+        Assert.Equal(["cpp"], Assert.Single(tree.Held("native/a.cpp", CodeFileStates.Unreadable, "held").Affected("native/a.cpp").Unstated).Languages);
+
+        var document = tree.Held("web/notes.md", CodeFileStates.Unreadable, "held").Affected("web/notes.md");
+        Assert.Equal(["notRead web/notes.md: the graph could not read it: held"], Doubts(document).Where(doubt => doubt.Contains("notes", StringComparison.Ordinal)));
+        Assert.Empty(document.Tests);
+    }
+
+    /// <summary>A link of a document in a project taken whole says nothing of code that was not read, so no unit of another project is taken for one of its own.</summary>
+    [Fact]
+    public void ALinkOfADocument_IsNoCodeThatWasNotRead()
+    {
+        var lacking = AffectedTree.Of([.. Projects, (Cart, "public class Cart { }\n")])
+            .Lacking(Cart, new ExtractLack("csharp", "its tool is not installed here") { Project = "src/Shop/Shop.csproj" })
+            .Held("src/Shop/NOTES.md", CodeFileStates.Link)
+            .Affected(Cart);
+
+        Assert.Empty(Assert.Single(lacking.Lacking).Unread);
     }
 
     /// <summary>
@@ -192,7 +240,9 @@ public sealed class CodebaseAffectedDoubtTests
             Assert.Empty(none.Doubts);
         }
 
-        Assert.Equal([$"notRead src/Shop/Made.g.cs: it is generated code, which the graph does not link"], Doubts(tree.Affected("src/Shop/Made.g.cs")));
+        var itself = tree.Affected("src/Shop/Made.g.cs");
+        Assert.Equal("notRead src/Shop/Made.g.cs: it is generated code, which the graph does not link", Doubts(itself)[^1]);
+        Assert.Equal(["csharp:/Shop.Tests/ShopTests.None()", .. shops], AffectedTree.Named(itself.Tests));
     }
 
     /// <summary>
@@ -791,7 +841,7 @@ public sealed class CodebaseAffectedDoubtTests
     }
 
     /// <summary>
-    /// A doubt given of what could not be told is said beside the changes, once for each file: it adds no test and takes none
+    /// A doubt given of what could not be told is said beside the changes, once for each file: one of a file of code runs every test of what builds it and of what is built on that, and takes none
     /// away. Only one of no file leaves every test to run, and then no change is one with no test.
     /// </summary>
     [Fact]
@@ -810,10 +860,11 @@ public sealed class CodebaseAffectedDoubtTests
         var cart = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, Cart, "a side of it could not be read");
         var affected = CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [cart, cart with { Why = "it could not be kept" }]);
 
-        Assert.Equal($"untold {Cart}: a side of it could not be read", Assert.Single(Doubts(affected)));
-        Assert.Equal(["csharp:BoxTests.Fills()"], AffectedTree.Named(affected.Tests));
+        Assert.Equal([GraphAffectedDoubts.Lacking, GraphAffectedDoubts.Untold], affected.Doubts.Select(doubt => doubt.Kind));
+        Assert.Equal($"untold {Cart}: a side of it could not be read", Doubts(affected)[1]);
+        Assert.Equal(["csharp:BoxTests.Fills()", "csharp:ShopTests.Shops()"], AffectedTree.Named(affected.Tests));
         Assert.Empty(affected.Unbounded);
-        Assert.Equal([add], affected.Untested);
+        Assert.Empty(affected.Untested);
 
         var anywhere = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, string.Empty, "the agent could not be weighed");
         var whole = CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [anywhere]);

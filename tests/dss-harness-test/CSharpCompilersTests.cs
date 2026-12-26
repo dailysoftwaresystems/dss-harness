@@ -1524,48 +1524,6 @@ public sealed class CSharpCompilersTests
     }
 
     /// <summary>
-    /// A judgement of a tree whose build has come to run an SDK whose compiler binds nothing lets the tree's place go before it
-    /// raises: no later question of the tree is answered by the compiler of the SDK it ran before, each refused with the new
-    /// SDK's why.
-    /// </summary>
-    [Fact]
-    public async Task AJudgementThatCannotChooseACompiler_LetsThePlaceGo_SoTheOldCompilerAnswersNothingOfIt()
-    {
-        using var temp = new TempDirectory();
-        var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var fit = temp.Combine("fit", "19.9.9");
-        var bincore = Path.Combine(fit, "Roslyn", "bincore");
-        var unfit = temp.Combine("unfit", "19.9.8");
-        Directory.CreateDirectory(bincore);
-        Directory.CreateDirectory(unfit);
-
-        foreach (var name in CSharpCompilers.CompilerAssemblies)
-        {
-            File.Copy(Path.Combine(shipped, name + ".dll"), Path.Combine(bincore, name + ".dll"));
-        }
-
-        using var trees = new TempDirectory();
-        var entries = CSharpTrees.Write(trees, ("P.csproj", new MsbuildProject().Text), ("A.cs", "public static class A { public static int B() => 1; }\n"));
-        var tree = new CodeGraphTree(trees.Path, temp.Combine("resolved"), entries);
-        var answers = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {fit}\n" };
-        var front = new CSharpSdkResolver(new AskedDotnet(answers), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
-
-        _ = await front.JudgeAsync(tree, TestContext.Current.CancellationToken);
-
-        // The tree's build comes to run another SDK: a global.json is a choice asked anew.
-        File.WriteAllText(Path.Combine(trees.Path, "global.json"), "{ \"sdk\": { \"version\": \"19.9.8\" } }\n");
-        answers["--version"] = "19.9.8\n";
-        answers["--info"] = $" {CSharpCompilers.BasePath}   {unfit}\n";
-        var compiler = await new CSharpCompilers(new AskedDotnet(answers), CSharpTrees.Files, TestHost.System).OfAsync(trees.Path, TestContext.Current.CancellationToken);
-        var why = compiler.Unbound!;
-
-        var refused = await Assert.ThrowsAnyAsync<Exception>(() => front.JudgeAsync(tree, TestContext.Current.CancellationToken));
-        var units = await front.UnitsOfAsync(tree, _ => null, new HashSet<string>(StringComparer.Ordinal), TestContext.Current.CancellationToken);
-
-        Assert.Equal((why, why), (refused.Message, units("A.cs").Untold));
-    }
-
-    /// <summary>
     /// A judgement its caller stopped found nothing of the SDK the tree's build runs, so the place stays held by the resolver
     /// that holds it, which forgets nothing. Red where whatever ends a judgement lets the place go.
     /// </summary>
@@ -1656,12 +1614,12 @@ public sealed class CSharpCompilersTests
     }
 
     /// <summary>
-    /// Where no compiler is to be had for a root - its SDK holds none - a judgement of one of its trees and a reading of it
+    /// Where a root's SDK comes to hold no compiler, so the tool's own reads its trees, a judgement of one of its trees and a reading of it
     /// alike let go of every place of the root, each forgotten by the resolver that held it; and a place judged at another
-    /// root is let go by the resolver that held it at the first, by whichever of the two found none or another.
+    /// root is let go by the resolver that held it at the first, by whichever of the two chose another.
     /// </summary>
     [Fact]
-    public async Task EveryPlaceOfARoot_IsLetGo_WhereNoCompilerIsToBeHad_AndAPlaceHeldAtAnotherRoot()
+    public async Task EveryPlaceOfARoot_IsLetGo_WhereItsSdkComesToHoldNoCompiler_AndAPlaceHeldAtAnotherRoot()
     {
         using var temp = new TempDirectory();
         using var trees = new TempDirectory();
@@ -1671,7 +1629,7 @@ public sealed class CSharpCompilersTests
         var (one, two) = (new CodeGraphTree(trees.Path, temp.Combine("one"), entries), new CodeGraphTree(trees.Path, temp.Combine("two"), entries));
         var answers = new Dictionary<string, string>(StringComparer.Ordinal);
         var told = new ToldResolver();
-        var front = new CSharpSdkResolver(new AskedDotnet(answers), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System, _ => told);
+        var front = new CSharpSdkResolver(new AskedDotnet(answers), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System, compiler => compiler.Sdk.Version == CSharpCompilers.NoSdk ? new ToldResolver() : told);
 
         foreach (var judged in new[] { true, false })
         {
@@ -1686,11 +1644,11 @@ public sealed class CSharpCompilersTests
 
             if (judged)
             {
-                await Assert.ThrowsAsync<CSharpCompilerException>(() => front.JudgeAsync(one, TestContext.Current.CancellationToken));
+                _ = await front.JudgeAsync(one, TestContext.Current.CancellationToken);
             }
             else
             {
-                Assert.NotNull((await front.ReadingAsync(trees.Path, TestContext.Current.CancellationToken))!.Untold);
+                _ = await front.ReadingAsync(trees.Path, TestContext.Current.CancellationToken);
             }
 
             Assert.Equal([one.Place, two.Place], told.Forgotten);
@@ -1709,7 +1667,7 @@ public sealed class CSharpCompilersTests
         told.Forgotten.Clear();
         answers["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("none", "19.9.9")}\n";
         File.WriteAllText(Path.Combine(trees.Path, "global.json"), "{ \"sdk\": { \"version\": \"3.0.0\" } }\n");
-        await Assert.ThrowsAsync<CSharpCompilerException>(() => front.JudgeAsync(one, TestContext.Current.CancellationToken));
+        _ = await front.JudgeAsync(one, TestContext.Current.CancellationToken);
 
         Assert.Equal([one.Place], told.Forgotten);
     }
@@ -1879,12 +1837,11 @@ public sealed class CSharpCompilersTests
     }
 
     /// <summary>
-    /// The front asked to bind a tree whose SDK holds no compiler, or whose SDK's compiler lacks what
-    /// the binding calls of it - as a sync of such a tree that holds a project asks it too, with no C# file it read left to
-    /// bind - fails, and each C# file it was to bind is bound to nothing with that why, the one the compilers give - never bound by the compiler the tool ships with.
+    /// A tree whose SDK holds no compiler, or one that lacks what the binding calls of it, has its files read, and each project refused with that why before anything but the question of its SDK is started: every
+    /// C# file is bound to nothing with it, never bound by the compiler the tool ships with.
     /// </summary>
     [Fact]
-    public async Task ATreeTheFrontCannotBind_HasEachFileBoundToNothing_WithTheCompilersWhy()
+    public async Task ATreeWhoseSdksCompilerBindsNothing_IsRead_AndItsProjectsAreRefused_WithTheCompilersWhy()
     {
         using var temp = new TempDirectory();
         var empty = temp.Combine("empty", "19.9.9");
@@ -1902,15 +1859,17 @@ public sealed class CSharpCompilersTests
         {
             var answers = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = info };
             var compilers = new CSharpCompilers(new AskedDotnet(answers), CSharpTrees.Files, TestHost.System);
-            var compiler = await compilers.OfAsync(tree, TestContext.Current.CancellationToken);
-            var why = compiler.Unbound!;
-            var resolvers = new CodeGraphResolvers([new CSharpSdkResolver(new AskedDotnet(answers), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System)], new AskedDotnet(answers));
+            var why = (await compilers.SdkFolderAsync(tree, TestContext.Current.CancellationToken)).Why;
+            var asked = new AskedDotnet(answers);
+            var front = new CSharpSdkResolver(asked, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
+            var resolvers = new CodeGraphResolvers([front], asked);
 
-            var binding = await resolvers.BindAsync(resolvers.All[0], new CodeGraphTree(tree, temp.Combine("resolved"), entries), _ => null, resolvers.Preparation(), TestContext.Current.CancellationToken);
+            var binding = await resolvers.BindAsync(front, new CodeGraphTree(tree, temp.Combine("resolved"), entries), _ => null, resolvers.Preparation(), TestContext.Current.CancellationToken);
 
-            Assert.Null(compiler.Make);
-            Assert.Equal($"its resolver failed: {why}", binding.Failed);
-            Assert.Equal([$"its resolver failed: {why}"], binding.Files["A.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.Unbound).Select(mark => mark.Why));
+            Assert.NotNull(why);
+            Assert.Null((await front.ReadingAsync(tree, TestContext.Current.CancellationToken))!.Untold);
+            Assert.Null(binding.Failed);
+            Assert.Equal([$"its project 'P.csproj' is not compiled: {why}"], binding.Files["A.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.Unbound).Select(mark => mark.Why));
         }
     }
 

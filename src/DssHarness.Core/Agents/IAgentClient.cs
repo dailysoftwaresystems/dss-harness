@@ -1699,7 +1699,7 @@ public static class AgentMeasureSupport
         + "could not list its tests to find them, which fails it, its answer holding red - a leg refused, "
         + "skipped or stopped - for nothing of the cell was measured. A failed leg's answer holds red: the phase that did not pass, the "
         + "digest of what it printed with the lines it does not hold, and its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read; a leg that neither passed nor "
-        + "failed holds the same as unpassed. " + AgentLegCalls.WaitedTold + " The answer names where the run's records are. One run "
+        + "failed holds the same as unpassed. " + AgentLegCalls.BuiltTold + " " + AgentLegCalls.WaitedTold + " The answer names where the run's records are. One run "
         + "shows every cell whose tests its reports name as run, until the tree is edited: your record names the cell, the leg and the tests, and the harness finds the run.";
 
     /// <summary>
@@ -1810,6 +1810,11 @@ public static class AgentMeasureSupport
             ["cell"] = call.Cell,
             ["result"] = answer.Result,
         };
+
+        if (answer.Built is { } built)
+        {
+            said["built"] = built.Copy();
+        }
 
         return WithRun(said, answer, call.Records);
     }
@@ -1999,6 +2004,9 @@ public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdi
     /// leg ran.
     /// </summary>
     public System.Text.Json.Nodes.JsonObject? Unpassed { get; init; }
+
+    /// <summary>Where the leg builds, as the agent is told it (<see cref="AgentLegCalls.BuiltIn"/>); null where no leg ran, or it builds nothing.</summary>
+    public System.Text.Json.Nodes.JsonArray? Built { get; init; }
 
     /// <summary>The call's result, as its answer and its record spell it: <c>unmeasured</c>, <c>passed</c> or <c>failed</c>.</summary>
     public string Result => !Measured ? Results[2] : Passed ? Results[0] : Results[1];

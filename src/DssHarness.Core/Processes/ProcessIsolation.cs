@@ -101,6 +101,12 @@ public sealed record IsolationProfile(IReadOnlyList<IsolatedPath> Hidden, IReadO
     /// </summary>
     public Func<Func<IsolatedPath, HiddenNow>>? Standing { get; init; }
 
+    /// <summary>
+    /// Asked for each command line: why no child is started with this profile now, a link having come to stand where a root it
+    /// writes is spelt, beneath a tree the child's kind writes; null where each stands as it was given.
+    /// </summary>
+    public Func<string?>? LedAway { get; init; }
+
     /// <summary>Where hidden places have come to be, as the last command line of this profile was made with them.</summary>
     public HiddenSince Since { get; init; } = new();
 
@@ -409,9 +415,14 @@ public sealed record ProcessIsolation(IIsolationMechanism Mechanism, IsolationPr
     /// </summary>
     /// <param name="program">The program, by its resolved path.</param>
     /// <param name="arguments">The program's own arguments.</param>
-    /// <exception cref="ProgramStartException">It does not fit with none left that may be given up, or a place that must be held is not: nothing is started.</exception>
+    /// <exception cref="ProgramStartException">It does not fit with none left that may be given up, a place that must be held is not, or a link leads a root it writes away: nothing is started.</exception>
     public (string Program, IReadOnlyList<string> Arguments) Command(string program, IReadOnlyList<string> arguments)
     {
+        if (Profile.LedAway?.Invoke() is { } led)
+        {
+            throw new ProgramStartException(program, led);
+        }
+
         // Each place looked at once; what holds it told again wherever a mount is given up, whose places have rules of their own then.
         var now = new Dictionary<string, HiddenNow>(StringComparer.Ordinal);
         var said = new List<string>();

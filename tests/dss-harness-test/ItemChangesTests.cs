@@ -2668,7 +2668,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
     /// <summary>
     /// An item's ask over a view that owes a sync - an agent's write the sync after it could not take, as the run's sync log
     /// says - holds each place the view owes in doubt beside the item's own changes, naming why - a file it owes a change of
-    /// the file, as every doubt of a file is, whose before no part told, so held unheld too - and the whole tree after a
+    /// the file, as every doubt of a file is, whose before no part told, so held unheld too, and, where no project builds it, a leg of its language whole - and the whole tree after a
     /// runner that writes it as a doubt no project bounds; another view's debts are not its own. Once a whole sync of the
     /// view goes through it owes nothing, and the ask is what it was before.
     /// </summary>
@@ -2695,6 +2695,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
 
         Assert.Equal(
             [
+                $"{GraphAffectedDoubts.Lacking}|src/Shop.cs|changed csharp that could not be read is bound to nothing here, it changed, and no project file the graph reads says what is built on it, and nothing here tells what uses it: every test runs of a leg that builds csharp, or whose project's folder holds it, and of no other: what stopped it is said of each file",
                 $"{GraphAffectedDoubts.Unheld}|src/Shop.cs|what reached it before is not known",
                 $"{GraphAffectedDoubts.Untold}|src/Shop.cs|the view its tests are chosen over may not hold it as the tree does: {Wrote}",
                 $"{GraphAffectedDoubts.Untold}||the view its tests are chosen over may hold none of the tree as it is: {Ran}",

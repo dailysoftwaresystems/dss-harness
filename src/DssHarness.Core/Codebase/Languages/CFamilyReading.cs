@@ -160,8 +160,20 @@ internal sealed class CFamilyReading
         "unique_lock", "unordered_map", "unordered_multimap", "unordered_multiset", "unordered_set", "variant", "vector",
     };
 
-    /// <summary>The extensions of a header, whose macros and names of internal linkage are each includer's.</summary>
-    private static readonly string[] Headers = [".h", ".hpp", ".hh", ".hxx", ".inl", ".ipp"];
+    /// <summary>The extension of a list of macro uses, and of a linker's module definition (<see cref="IsModuleDefinition"/>).</summary>
+    internal const string ListEnding = ".def";
+
+    /// <summary>The extensions of C++'s sources, which a build compiles by themselves.</summary>
+    internal static readonly IReadOnlyList<string> CppSources = [".cc", ".cpp", ".cxx", ".c++"];
+
+    /// <summary>The extensions of what C++ alone includes: headers, the bodies of templates, and lists of macro uses.</summary>
+    internal static readonly IReadOnlyList<string> CppHeaders = [".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl", ".tpp", ".tcc", ".txx", ListEnding];
+
+    /// <summary>The words a statement of a linker's module definition begins with.</summary>
+    private static readonly HashSet<string> ModuleWords = new(StringComparer.Ordinal)
+    {
+        "DESCRIPTION", "EXPORTS", "HEAPSIZE", "IMPORTS", "LIBRARY", "NAME", "SECTIONS", "SEGMENTS", "STACKSIZE", "STUB", "VERSION",
+    };
 
     /// <summary>How C writes its calls: no type arguments.</summary>
     private static readonly ScanCallRules CCalls = new(CKeywords, null);
@@ -255,6 +267,12 @@ internal sealed class CFamilyReading
     /// <summary>The scopes of the types it defines that are enumerations.</summary>
     private readonly HashSet<QualifiedName> _enums = [];
 
+    /// <summary>The lines of the braces of each enumeration with no name, which is no node.</summary>
+    private readonly List<(int First, int Last)> _unnamed = [];
+
+    /// <summary>The first of them that ends no earlier than the include asked of last.</summary>
+    private int _nextUnnamed;
+
     /// <summary>The names the file takes from the standard library with a <c>using</c> of each.</summary>
     private readonly HashSet<string> _standard = new(StringComparer.Ordinal);
 
@@ -305,13 +323,47 @@ internal sealed class CFamilyReading
         _ownPrefix = $"{_prefix}{path}:";
         _paths = new CFamilyPaths(_extract, path, cpp);
         _cpp = cpp;
-        _header = Headers.Any(ending => path.EndsWith(ending, StringComparison.OrdinalIgnoreCase));
+        _header = CppHeaders.Prepend(".h").Any(ending => path.EndsWith(ending, StringComparison.OrdinalIgnoreCase));
         _keywords = cpp ? CppKeywords : CKeywords;
         _calls = cpp ? CppCalls : CCalls;
         _types = cpp ? CppTypes : null;
         _closed = QualifiedName.Of(CodeGraphIds.FileId(path));
         _guard = Guard();
         _conditional = Conditional();
+    }
+
+    /// <summary>
+    /// Whether the <c>.def</c> file of <paramref name="text"/> is a linker's module definition and no code: the first word past its
+    /// comments, a line from a semicolon on, begins a statement of one, and no parenthesis follows it, as one does a macro's use.
+    /// </summary>
+    /// <param name="text">The file's text.</param>
+    public static bool IsModuleDefinition(CodeText text)
+    {
+        var at = 0L;
+
+        while (at < text.Length && (char.IsWhiteSpace(text[at]) || text[at] == ';'))
+        {
+            at = text[at] != ';' ? at + 1 : text.FindAny("\r\n", at, text.Length) is >= 0 and var end ? end : text.Length;
+        }
+
+        var start = at;
+
+        while (at < text.Length && char.IsAsciiLetterUpper(text[at]))
+        {
+            at++;
+        }
+
+        if (!ModuleWords.Contains(text.Slice(start, Math.Min(at, start + 16))))
+        {
+            return false;
+        }
+
+        while (at < text.Length && char.IsWhiteSpace(text[at]))
+        {
+            at++;
+        }
+
+        return at >= text.Length || text[at] != '(';
     }
 
     /// <summary>
@@ -389,7 +441,22 @@ internal sealed class CFamilyReading
         _extract.Generated = ScanComments.Generated(_scan);
         // Told by the reader, whatever a resolver binds of the file or fails to: its resolver knows them by this from what it bound itself.
         var read = _extract.Build();
-        return read with { References = [.. read.References.Select(reference => reference with { Probe = true })] };
+        return read with
+        {
+            References = [.. read.References.Select(reference => reference with { Probe = true })],
+            Imports = _unnamed.Count == 0 ? read.Imports : [.. read.Imports.Select(import => IsUnheld(import.Line) ? import with { Unheld = true } : import)],
+        };
+
+        // The includes come first among the imports, in the file's order, as the bodies were read, none of them within another.
+        bool IsUnheld(int line)
+        {
+            while (_nextUnnamed < _unnamed.Count && _unnamed[_nextUnnamed].Last < line)
+            {
+                _nextUnnamed++;
+            }
+
+            return _nextUnnamed < _unnamed.Count && _unnamed[_nextUnnamed].First < line;
+        }
     }
 
     // ---- Directives: includes, macros, and what lies under a conditional ----
@@ -1255,6 +1322,11 @@ internal sealed class CFamilyReading
     {
         if (head.IsEnum)
         {
+            if (typeKey is null)
+            {
+                _unnamed.Add((_scan[head.Open].Line, _scan[Math.Min(inner, _scan.Count - 1)].Line));
+            }
+
             // An unscoped enumeration's names are its holder's, as C and C++ read them; its node still holds them.
             foreach (var (from, to) in _scan.Inside(head.Open, inner))
             {

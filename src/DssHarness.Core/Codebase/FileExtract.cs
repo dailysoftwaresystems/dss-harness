@@ -2286,6 +2286,12 @@ public sealed record ExtractImport(string Form, string Target, int Line)
     public bool Fallback { get; init; }
 
     /// <summary>
+    /// Whether it stands within braces that are no declaration's of the extract - an enumeration's with no name -, where the file it names holds text of theirs, whatever its lines are read as.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unheld { get; init; }
+
+    /// <summary>
     /// Whether it is an export: what the file it names makes visible - its filters applied - is made visible to every file
     /// that imports this one, and not to this file itself, as Dart's <c>export</c> and JavaScript's <c>export ... from</c>.
     /// </summary>

@@ -33,9 +33,9 @@ public sealed class TypeScriptCompilerTests : IDisposable
     public void TheNearestInstalledUpToTheRoot_IsTheProjects()
     {
         Install("", "6.0.3");
-        Install("packages/old/", "5.4.2");
+        Install("packages/old/", "6.0.1");
 
-        Assert.Equal(new TypeScriptCompiler("5.4.2", _files.ResolveLinks(_tree.Combine("packages", "old", "node_modules", "typescript")), null), Find("packages/old").Compiler);
+        Assert.Equal(new TypeScriptCompiler("6.0.1", _files.ResolveLinks(_tree.Combine("packages", "old", "node_modules", "typescript")), null), Find("packages/old").Compiler);
         Assert.Equal(new TypeScriptCompiler("6.0.3", _files.ResolveLinks(_tree.Combine("node_modules", "typescript")), null), Find("packages/new/src").Compiler);
     }
 
@@ -61,15 +61,16 @@ public sealed class TypeScriptCompilerTests : IDisposable
 
         Assert.StartsWith($"no TypeScript is installed for it: no node_modules from 'web' up to '{_tree.Combine("main")}', the checkout the tree stands in, holds one - ", finder.Find(_tree.Combine("main", "trees", "a1"), "web").Missing, StringComparison.Ordinal);
 
-        Install("main/", "5.4.2");
+        Install("main/", "6.0.1");
 
-        Assert.Equal("5.4.2", finder.Find(_tree.Combine("main", "trees", "a1"), "web").Compiler?.Version);
+        Assert.Equal("6.0.1", finder.Find(_tree.Combine("main", "trees", "a1"), "web").Compiler?.Version);
     }
 
     /// <summary>The nearest that cannot be asked is the project's all the same: no higher one stands in for it.</summary>
     [Theory]
     [InlineData("{ \"version\": 6 }", "the TypeScript at 'web/node_modules/typescript' says no version of its own - ")]
     [InlineData("{ \"version\": \"6.0.3\" }", "the TypeScript 6.0.3 at 'web/node_modules/typescript' holds no 'lib/tsserver.js', the server that is asked - ")]
+    [InlineData("{ \"version\": \"5.9.3\" }", "the TypeScript 5.9.3 at 'web/node_modules/typescript' is older than 6, the least that is asked - ")]
     public void TheNearestThatCannotBeAsked_IsSaid_AndNoneAboveTaken(string manifest, string why)
     {
         Install("", "6.0.3");

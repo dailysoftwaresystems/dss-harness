@@ -1567,7 +1567,7 @@ public sealed class CheckStepRunnerTests : IDisposable
 
     /// <summary>
     /// Where the graph does not answer what a deleted site's file declares, no silence of its text is taken for a deletion
-    /// the text cannot tell: of a C# file whose tree's SDK cannot be told, held unreadable, and of a file of a language no
+    /// the text cannot tell: of a C# file another program held as the graph was synced, held unreadable, and of a file of a language no
     /// implementation reads, the text is asked for what a source writes of the symbol - its last name, for a member is
     /// written with no scope beside it - and one that holds it is a problem of its own, saying why it cannot be told; one
     /// that holds it nowhere passes. A file whose extract no longer reads, and whose view could not be synced again, is such
@@ -1586,8 +1586,9 @@ public sealed class CheckStepRunnerTests : IDisposable
     {
         var temp = new TempDirectory();
         _made.Add(temp);
-        using var msbuild = new MsbuildDouble { Sdk = false };
-        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => new BuildToolDoubled(inner, msbuild));
+        var used = new HeldFromTheGraph("Old.cs", "Money.cs");
+        using var msbuild = new MsbuildDouble();
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => new BuildToolDoubled(inner, msbuild), files: used.Over);
         OrchestrationKit.Write(kit.Main, "src/Old.cs", "namespace Rates;\n\npublic class Old\n{\n    public int Rate() => 1;\n}\n");
         OrchestrationKit.Write(kit.Main, "src/rates.sql", "CREATE TABLE OldRates (Rate int);\n");
         OrchestrationKit.Write(kit.Main, "docs/rates.md", "# Old rates\n\nEach as it was.\n");
@@ -1599,7 +1600,11 @@ public sealed class CheckStepRunnerTests : IDisposable
         // A file the worktree holds otherwise than the base: the view is linked from its extract, where one it holds as the base
         // does is answered from the base's lookups, its extract asked of nothing.
         OrchestrationKit.Write(changed, "docs/rates.md", "# Old rates\n\nEach as it was, said again.\n");
-        await kit.Harness.CodebaseGraph.SyncAsync(FlowGraphSyncs.RequestOf(await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Flow), "test"), Token);
+
+        using (used.Hold())
+        {
+            await kit.Harness.CodebaseGraph.SyncAsync(FlowGraphSyncs.RequestOf(await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Flow), "test"), Token);
+        }
 
         // The real graph, but for the sync the check itself asks, which fails: the one at the step's start is the kit's own.
         var unsynced = Substitute.For<DssHarness.Core.Codebase.ICodebaseGraphService>();
@@ -1619,7 +1624,10 @@ public sealed class CheckStepRunnerTests : IDisposable
             entry["home"]!["symbol"] = home;
             var run = ClosureRun(kit, Class("c-rate", home: "src/Home.cs", symbol: home), entry);
 
-            await kit.Harness.GraphSyncs.AtStartAsync(run, Token);
+            using (used.Hold())
+            {
+                await kit.Harness.GraphSyncs.AtStartAsync(run, Token);
+            }
 
             if (damaged)
             {
@@ -1640,7 +1648,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         var entry = EntryOf("src/Old.cs");
 
         Assert.Equal(DssHarness.Core.Codebase.CodeFileStates.Unreadable, entry.State);
-        Assert.Contains("--version' failed", entry.Why!, StringComparison.Ordinal);
+        Assert.Contains(HeldFromTheGraph.Why, entry.Why!, StringComparison.Ordinal);
         Assert.Equal([Untold("src/Old.cs", "Old.Rate", $"the codebase graph holds the file unreadable ({entry.Why!.TrimEnd().TrimEnd('.')}), and its text holds 'Rate'")], unread);
         Assert.Empty(await ProblemsOf(graph, "src/Old.cs", "Old.Turnover"));
         Assert.Equal([Untold("src/rates.sql", "dbo.OldRates", "the codebase graph lists the file only, and its text holds 'OldRates'")], await ProblemsOf(graph, "src/rates.sql", "dbo.OldRates"));
@@ -1765,8 +1773,10 @@ public sealed class CheckStepRunnerTests : IDisposable
     {
         var temp = new TempDirectory();
         _made.Add(temp);
-        using var msbuild = new MsbuildDouble { Sdk = false };
-        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => new BuildToolDoubled(inner, msbuild));
+        var used = new HeldFromTheGraph("Old.cs", "Money.cs");
+        using var msbuild = new MsbuildDouble();
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => new BuildToolDoubled(inner, msbuild), files: used.Over);
+        using var held = used.Hold();
         OrchestrationKit.Write(kit.Main, "src/vec.h", "struct Vec\n{\n    double x;\n};\n");
         OrchestrationKit.Write(kit.Main, "src/Money.cs", "namespace Rates;\n\npublic class Money\n{\n    public const int RATE__LIMIT = 3;\n\n    public static Money operator+(Money a, Money b) => a;\n\n    public int this[int at] => at;\n\n    public int Rate(int days) => days;\n}\n");
         OrchestrationKit.Write(kit.Main, "src/Plain.cs", "namespace Rates;\n\npublic class Plain\n{\n}\n");
@@ -1775,6 +1785,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         OrchestrationKit.Write(kit.Main, "db/orders.sql", "CREATE TABLE stg_stripe__payments (id int);\n");
         await kit.Harness.CommitAllAsync(kit.Main, "the sites", Token);
         var worktree = await HomedAgentAsync(kit);
+
         await kit.Harness.CodebaseGraph.SyncAsync(FlowGraphSyncs.RequestOf(await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token), new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, Flow), "test"), Token);
 
         // Each site, with what of it the text holds where the text is asked, as the text writes it; null where it is gone.
@@ -1804,7 +1815,7 @@ public sealed class CheckStepRunnerTests : IDisposable
             Entry("c-rate", home: "src/Home.cs", sites: [.. sites.Select(site => (site.Path, site.Symbol, "deleted"))], searches: [], neighbours: [], tests: [], axes: ["formats"], claim: "The rate holds over all formats"));
 
         async Task<IReadOnlyList<string>> ProblemsOf(DssHarness.Core.Codebase.ICodebaseGraphService? graphs, DssHarness.Core.FileSystem.IFileSystem? fileSystem = null)
-            => [.. (await new FlowStepRunners([Closure(kit, agents, graphs, fileSystem)], kit.Harness.GraphSyncs).RunAsync(run, Token)).Output!["problems"]!.AsArray().Select(problem => problem!.GetValue<string>())];
+            => [.. (await new FlowStepRunners([Closure(kit, agents, graphs, fileSystem ?? used.Read)], kit.Harness.GraphSyncs).RunAsync(run, Token)).Output!["problems"]!.AsArray().Select(problem => problem!.GetValue<string>())];
 
         string Untold(string path, string symbol, string why, string held) => $"class 'c-rate': the site '{path}' is deleted, but whether it still declares '{symbol}' cannot be told: {why}, and its text holds '{held}'";
 
@@ -1829,7 +1840,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         // What the graph says of a file, and whether it stands, is asked once a path, however many sites the record names in it -
         // two of them gone from a file that stands, which only that look tells from a file gone whole. On a machine with no Dart SDK the
         // graph is not sure of what the file does not declare, so its text is asked too, looked at once more before it is read.
-        var box = new SiteReads(kit.Harness.FileSystem, Path.Combine(worktree, "lib/box.dart"));
+        var box = new SiteReads(used.Read, Path.Combine(worktree, "lib/box.dart"));
 
         Assert.Equal(
             [
@@ -2492,7 +2503,7 @@ public sealed class CheckStepRunnerTests : IDisposable
             Entry("c-rate", home: "docs/home", sites: [("docs/kept", "Kept", "reads-home"), ("docs/old", "Old", "deleted"), ("docs/whole", "", "deleted")], searches: [], neighbours: [], tests: ["RatesTest"], axes: ["formats"], claim: "The rate holds over all formats"));
         IReadOnlyList<string> expected =
         [
-            "class 'c-rate': the planned home 'Home' in 'docs/home' is not there: name the home and why it moved (homeMoved)",
+            "class 'c-rate': the planned home 'Home' in 'docs/home' is not there: name the home as the tree declares it (home) and why it moved (homeMoved)",
             "class 'c-rate': the test 'RatesTest' of the pin is told by no run of the tree as it is, and neither the codebase graph nor a file read holds its name: write it whole, as the leg's reports or list_tests give it, and run it once with measure on the tree as it is",
         ];
 
@@ -3864,13 +3875,88 @@ public sealed class CheckStepRunnerTests : IDisposable
         moved["home"]!["symbol"] = "Rates";
         moved["homeMoved"] = new JsonObject { ["why"] = "it reads better there" };
 
-        Assert.Equal(["class 'c-rate': the planned home 'Home' in 'src/Home.cs' is not there: name the home and why it moved (homeMoved)"], Judged(entry, ClassClosureDeclares.No));
+        Assert.Equal(["class 'c-rate': the planned home 'Home' in 'src/Home.cs' is not there: name the home as the tree declares it (home) and why it moved (homeMoved), and under sites what became of 'Home' in 'src/Home.cs' - deleted, where nothing of that name is left there"], Judged(entry, ClassClosureDeclares.No));
         Assert.Equal(["class 'c-rate': the home 'Rates' in 'src/Home.cs' is not there: name the home as the tree declares it"], Judged(moved, ClassClosureDeclares.No));
         Assert.Empty(Judged(entry, ClassClosureDeclares.Still));
         Assert.Empty(Judged(entry, ClassClosureDeclares.NotTold("the text holds it")));
 
         IReadOnlyList<string> Judged(JsonObject record, ClassClosureDeclares home)
             => ClassClosureRules.Judge([planned], [Recorded(record)], RunProof(changed: ["src/Home.cs"], calls: [], declares: (_, _) => home)).Problems;
+    }
+
+    /// <summary>
+    /// A home the work renamed, of a record that leaves it to the plan, is told whole at once: the home, why it moved and what became of
+    /// the planned one; the answer that does what that one problem says closes the class. Red where the site is asked only once the
+    /// home is named, for the agent then answers twice.
+    /// </summary>
+    [Fact]
+    public void AHomeTheWorkRenamed_IsAskedForWhole_AtOnce()
+    {
+        var planned = Class("c-rate", home: "src/Home.cs", symbol: "Home");
+        planned["sites"] = new JsonArray(new JsonObject { ["path"] = "src/Home.cs", ["symbol"] = "Home", ["decides"] = "the rate", ["then"] = "home" });
+        var first = Entry("c-rate", home: "src/Home.cs", sites: [], searches: [], neighbours: [], tests: [], axes: ["formats"], claim: "The rate holds over all formats");
+        first.Remove("home");
+        first.Remove("sites");
+
+        var told = Assert.Single(Judged(first));
+
+        Assert.All(["(home)", "(homeMoved)", "under sites", "deleted"], word => Assert.Contains(word, told, StringComparison.Ordinal));
+
+        var second = (JsonObject)first.DeepClone();
+        second["home"] = new JsonObject { ["path"] = "src/Home.cs", ["symbol"] = "Rates" };
+        second["homeMoved"] = new JsonObject { ["why"] = "the item renames it" };
+        second["sites"] = new JsonArray(new JsonObject { ["path"] = "src/Home.cs", ["symbol"] = "Home", ["before"] = "the rate", ["after"] = "deleted" });
+
+        Assert.Empty(Judged(second));
+
+        // Its arm is held to no home that is gone, for it may mutate the new one; and to one that is there.
+        var armed = (JsonObject)first.DeepClone();
+        armed["arm"] = new JsonObject { ["id"] = "A7" };
+        Assert.Equal([told], Judged(armed));
+
+        armed["home"] = second["home"]!.DeepClone();
+        armed["homeMoved"] = second["homeMoved"]!.DeepClone();
+        armed["sites"] = second["sites"]!.DeepClone();
+        Assert.Equal(["class 'c-rate': the arm 'A7' mutates 'src/New.cs', not the home 'src/Home.cs'"], Judged(armed));
+
+        // One whose sites say it already is asked for the home alone.
+        second.Remove("home");
+        Assert.DoesNotContain("under sites", Assert.Single(Judged(second)), StringComparison.Ordinal);
+
+        IReadOnlyList<string> Judged(JsonObject answered)
+            => ClassClosureRules.Judge(
+                [PlannedClass.In(planned)!],
+                [Recorded(ClassClosureRules.Completed(new JsonArray(planned.DeepClone()), new JsonArray(answered.DeepClone()), StringComparison.Ordinal)[0]!)],
+                RunProof(changed: ["src/Home.cs"], calls: [], declares: (_, symbol) => symbol == "Rates" ? ClassClosureDeclares.Still : ClassClosureDeclares.No) with { Arms = [("A7", "src/New.cs")] }).Problems;
+    }
+
+    /// <summary>
+    /// A cell of several tests says at once every one of them that does not show it - one that failed, one that was skipped, one whose
+    /// run is too old, one nothing ran - and one on a leg that is none says that alone, for no test of it runs. Red where the first alone is
+    /// said, for each next one then costs an answer of its own.
+    /// </summary>
+    [Fact]
+    public void ACell_SaysEveryTestThatDoesNotShowIt_AtOnce()
+    {
+        var at = new DateTime(2026, 12, 22, 1, 0, 0, DateTimeKind.Utc);
+        var ran = new ClassClosureMeasured("windows", ["red", "skipped"], "every cell", "failed", at.AddMinutes(1)) { Reported = Named("failed", "red") with { Came = new Dictionary<string, string> { ["red"] = AgainOutcomes.Red, ["skipped"] = AgainOutcomes.Skipped }, Units = ["red", "skipped"] } };
+        var before = new ClassClosureMeasured("windows", ["old", "older"], "every cell", "passed", at) { Reported = Named("passed", "old", "older"), Old = "it ran before 'src/Home.cs' was changed" };
+        var proof = RunProof(changed: [], calls: [], measures: new Dictionary<string, ClassClosureMeasure> { ["ran"] = new("m.json", ran), ["before"] = new("m.json", before) }) with { Legs = ["windows"] };
+        var entry = Entry("c-rate", home: "src/Home.cs", sites: [], searches: [], neighbours: [], tests: [], axes: ["formats"], claim: "The rate holds over all formats");
+
+        entry["neighbours"] = new JsonArray(Cell("windows", "red", "skipped", "old", "older", "none"), Cell("windows"), Cell("solaris"));
+
+        Assert.Collection(
+            ClassClosureRules.Judge([], [Recorded(entry)], proof).Problems,
+            problem => Assert.EndsWith("the newest to run 'red' on the leg 'windows', answered 'failed'", problem, StringComparison.Ordinal),
+            problem => Assert.Contains("skipped 'skipped' on the leg 'windows'", problem, StringComparison.Ordinal),
+            problem => Assert.Contains("the newest to run 'old' and 'older' on the leg 'windows', is too old", problem, StringComparison.Ordinal),
+            problem => Assert.Contains("nothing ran 'none', by that whole name, on the leg 'windows'", problem, StringComparison.Ordinal),
+            problem => Assert.EndsWith("names no tests that show it, and its class pins none", problem, StringComparison.Ordinal),
+            problem => Assert.Contains("names 'solaris', no leg this run's configuration declares", problem, StringComparison.Ordinal));
+
+        static JsonObject Cell(string leg, params string[] tests)
+            => new() { ["cell"] = "every cell", ["leg"] = leg, ["tests"] = new JsonArray([.. tests.Select(test => (JsonNode)test)]), ["direction"] = "the same", ["form"] = "the same source" };
     }
 
     /// <summary>
@@ -4999,6 +5085,45 @@ public sealed class CheckStepRunnerTests : IDisposable
         public void HandoffTaken() => throw new InvalidOperationException("a check takes no handoff");
 
         public void PlanToldTaken() => throw new InvalidOperationException("a check is told no plan update in a prompt");
+    }
+
+    /// <summary>Has each file of <paramref name="names"/> read by nobody while it is held, as one another program holds: a graph synced then holds it unreadable, whatever reads its language.</summary>
+    private sealed class HeldFromTheGraph(params string[] names)
+    {
+        /// <summary>What a read of one of them fails with.</summary>
+        public const string Why = "it is used by another process";
+
+        private bool _held;
+
+        /// <summary>The files as whoever is not the graph reads them, held or not.</summary>
+        public DssHarness.Core.FileSystem.IFileSystem Read { get; private set; } = null!;
+
+        /// <summary>The files as they are read through it.</summary>
+        public DssHarness.Core.FileSystem.IFileSystem Over(DssHarness.Core.FileSystem.IFileSystem inner)
+        {
+            Read = inner;
+            var (files, watch) = CodebaseGraphServiceTests.Watched.Over(inner);
+            watch.Before = (method, arguments) =>
+            {
+                if (_held && method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead) && arguments?[0] is string path && names.Contains(Path.GetFileName(path), StringComparer.Ordinal))
+                {
+                    throw new IOException(Why);
+                }
+            };
+            return files;
+        }
+
+        /// <summary>Holds them until the answer is disposed.</summary>
+        public IDisposable Hold()
+        {
+            _held = true;
+            return new Letting(this);
+        }
+
+        private sealed class Letting(HeldFromTheGraph held) : IDisposable
+        {
+            public void Dispose() => held._held = false;
+        }
     }
 
     /// <summary>The factory's runner with the C# build tool answered by <paramref name="dotnet"/>: every other program is the real one's.</summary>

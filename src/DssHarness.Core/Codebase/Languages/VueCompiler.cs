@@ -27,14 +27,13 @@ internal sealed class VueCompiler : IAsyncDisposable
 {
     /// <summary>
     /// What Node runs, given the folder of Vue's tools and that of TypeScript: it answers a question a line, in the shape of TypeScript's
-    /// own server's (<see cref="TypeScriptServerProtocol"/>). They are given no way to write: version 2 would lay a file of types in the project's packages, and with none it writes them into the first component a plugin of its makes. So
-    /// each component is given one of its own: what is made of it hangs on no other. A configuration's plugins are the project's code, and may write what they
+    /// own server's (<see cref="TypeScriptServerProtocol"/>). The host they are given refuses to write. Each component is given a plugin of its own: what is made of it hangs on no other. A configuration's plugins are the project's code, and may write what they
     /// please to the console, which is not where the answers go.
     /// </summary>
     internal const string Program = """
         const [tools, compiler] = process.argv.slice(-2);
         console.log = console.info = console.debug = console.error;
-        const vue = require(tools), ts = require(compiler), { dirname } = require('node:path'), held = new Map(), host = { ...ts.sys, writeFile: undefined };
+        const vue = require(tools), ts = require(compiler), { dirname } = require('node:path'), held = new Map(), host = { ...ts.sys, writeFile() { throw new Error('Vue\'s tools write no file here'); } };
         const project = file => {
           if (!held.has(file)) {
             const { options, vueOptions } = file ? vue.createParsedCommandLine(ts, host, file) : { options: {}, vueOptions: vue.getDefaultCompilerOptions() };
@@ -109,13 +108,11 @@ internal sealed class VueCompiler : IAsyncDisposable
 
     /// <summary>The TypeScript the tools make of the component <paramref name="text"/> is, by its project's configuration.</summary>
     /// <param name="configuration">The configuration's full path; null of a component none compiles, made as Vue does by default.</param>
-    /// <param name="path">The component's path from the root.</param>
-    /// <param name="holding">The folder, by its path from the root, a file beside the component finds the package of that name from (<see cref="VueShown.Of"/>).</param>
     /// <param name="file">Its full path.</param>
     /// <param name="text">What it holds, each line ended by one line feed.</param>
     /// <param name="cancellationToken">Stops the wait.</param>
     /// <exception cref="ToolServerException">They make none of it, or answer nothing more, with why.</exception>
-    public async Task<VueMade> MakeAsync(string? configuration, string path, Func<string, string> holding, string file, string text, CancellationToken cancellationToken = default)
+    public async Task<VueMade> MakeAsync(string? configuration, string file, string text, CancellationToken cancellationToken = default)
     {
         var said = Object(await _server.AskAsync(
             "component",
@@ -123,8 +120,6 @@ internal sealed class VueCompiler : IAsyncDisposable
             cancellationToken).ConfigureAwait(false));
 
         return VueShown.Of(
-            path,
-            holding,
             said.GetProperty("extension").GetString()!,
             said.GetProperty("text").GetString()!,
             [.. said.GetProperty("places").EnumerateArray().Select(place => place.EnumerateArray().Select(number => number.GetInt32()).ToArray()).Select(place => new VuePlace(place[0], place[1], place[2], place[3]))]);

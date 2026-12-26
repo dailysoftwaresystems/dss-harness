@@ -494,7 +494,7 @@ jobs:
           echo "$runners/flutter/bin" >> "$GITHUB_PATH"
 
       - name: Packages of npm
-        # pyright and Vue with its tools of 3 and of 2.2 on Linux, and TypeScript's two compilers on Linux and on Windows, where they name a file
+        # pyright and Vue with its tools on Linux, and TypeScript's two compilers on Linux and on Windows, where they name a file
         # otherwise and the one of 7 is another program: each named by .github/test-runners/npm.txt, held to the registry's checksum
         # and laid out as npm would, no script of it run. The suite reads where
         # they are from the variables set here, for the steps after this one, and the tests of a compiler whose variable names
@@ -522,7 +522,6 @@ jobs:
               echo "DSSHARNESS_TESTS_PYRIGHT=$at/pyright"
               echo "DSSHARNESS_VUE=$at/vue/node_modules"
               echo "DSSHARNESS_VUE_TEST_UTILS=$at/vue-test-utils/node_modules"
-              echo "DSSHARNESS_VUE_TSC_2=$at/vue-tsc-2/node_modules"
             } >> "$GITHUB_ENV"
           fi
           echo "DSSHARNESS_TYPESCRIPT_6=$at/typescript-6/node_modules" >> "$GITHUB_ENV"

@@ -1,4 +1,6 @@
 using System.Net.Sockets;
+using DssHarness.Core.Agents.Isolation;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -107,6 +109,33 @@ public sealed class BubblewrapTests
         Assert.Equal((0, "made"), (worked.ExitCode, await File.ReadAllTextAsync(made, Token)));
         Assert.Equal(0, staged.ExitCode);
         Assert.Equal(["made.txt"], (await launch.Kit.Harness.GitClient.RunAsync(launch.Worktree, ["diff", "--cached", "--name-only"], cancellationToken: Token)).OutputLines);
+    }
+
+    /// <summary>
+    /// A leg's program that makes a directory named reftable in its tree's git directory leaves the next execution isolated all
+    /// the same, under preferred too: git's own answer says where refs are kept, and what the program made is its own. Red where
+    /// the directory is taken for the answer, whose commondir bubblewrap then could not hold (AgentIsolation.GitPlacesAsync).
+    /// </summary>
+    [Theory]
+    [InlineData("required")]
+    [InlineData("preferred")]
+    public async Task AReftableDirectoryALegMakes_LeavesTheNextOneIsolated(string mode)
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+        var made = Path.Combine(launch.Worktree, ".git", "reftable");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+        var isolation = RealIsolation.Isolation(platform, launch.Kit.Harness.GitClient, launch.Kit.Harness.FileSystem, home.Path);
+
+        Assert.Equal(0, (await RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", "mkdir \"$1\"", "sh", made)).ExitCode);
+        Assert.True(Directory.Exists(made));
+
+        using var next = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, launch.Kit.Main, launch.Worktree), launch.Kit.Main, Token);
+        Assert.True(next.ForProcess is not null, next.Without);
+        Assert.NotEqual(0, (await RealIsolation.InsideAsync(next.ForProcess!, launch.Worktree, "/bin/sh", "-c", ": > \"$1\"", "sh", Path.Combine(launch.Kit.Main, "planted"))).ExitCode);
     }
 
     /// <summary>

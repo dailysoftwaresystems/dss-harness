@@ -61,9 +61,6 @@ internal sealed class TypeScriptTrees : IDisposable
     /// <summary>Installs Vue, its tools and the TypeScript 6 they run in, in <paramref name="directory"/>, a project's own; the row is skipped where the machine names none.</summary>
     public static void InstallVueIn(string directory) => InstallNamed("DSSHARNESS_VUE", "@vue/language-core", directory);
 
-    /// <summary>Installs Vue's tools of version 2.2 with the TypeScript 5 they run in, before Vue itself (<see cref="InstallVueIn"/>), in <paramref name="directory"/>; the row is skipped where the machine names none.</summary>
-    public static void InstallVue2ToolsIn(string directory) => InstallNamed("DSSHARNESS_VUE_TSC_2", "@vue/language-core", directory);
-
     /// <summary>Installs what mounts a component in a test, beside Vue (<see cref="InstallVueIn"/>), in <paramref name="directory"/>; the row is skipped where the machine names none.</summary>
     public static void InstallVueTestUtilsIn(string directory) => InstallNamed("DSSHARNESS_VUE_TEST_UTILS", "@vue/test-utils", directory);
 

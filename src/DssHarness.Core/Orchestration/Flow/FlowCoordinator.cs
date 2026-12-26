@@ -25935,6 +25935,7 @@ public sealed partial class FlowCoordinator
                 ? Lines(FlowClosureRecords.UntoldOf(Closing(), _ids.Said(item)))
                 : "this is read in no work item, so no work item's classes are said",
             WorkflowExpressions.RunToReview => ToReviewText(scope, reader),
+            WorkflowExpressions.RunEarlierItems => EarlierItemsText(scope),
             WorkflowExpressions.LaterFilterFrom => LaterFilterFromIn(scope),
             _ => null,
         };
@@ -25953,6 +25954,40 @@ public sealed partial class FlowCoordinator
         // Each item's counts, then a note of each class's cells pinned that they leave out, uncounted, whoever wrote the check's output.
         static string CountsSaid((IReadOnlyList<FlowClosureItem> Items, IReadOnlyList<string> Uncounted) counted)
             => Lines([.. counted.Items.Select(item => item.Said()), .. counted.Uncounted]);
+    }
+
+    /// <summary>
+    /// The work items the iterations before the one <paramref name="scope"/> stands in were given
+    /// (<see cref="WorkflowExpressions.RunEarlierItems"/>): those the checks of a plan declared in the nearest loop passed, each
+    /// iteration's newest check read, one to a line - its name and its definition of done, as JSON. None in a first iteration
+    /// and outside every loop.
+    /// </summary>
+    /// <param name="scope">The scope the read is made in; null where it is made of the run as a whole.</param>
+    private string EarlierItemsText(Scope? scope)
+    {
+        var round = scope;
+
+        while (round is { Iteration: null })
+        {
+            round = round.Parent;
+        }
+
+        if (round is not { Iteration: { } now })
+        {
+            return FlowChecks.None;
+        }
+
+        var given = _tree.MembersOf(round.Place)
+            .Where(member => member.Step.Type == "validate-plan")
+            .SelectMany(member => Core.Work.Each(_kept.DoneMade(member.Step))
+                .Where(check => check.LeftBy is null && check.DeclaredScope is { Iteration: { } earlier } at && earlier < now && ReferenceEquals(at.Place, round.Place) && ReferenceEquals(at.Parent, round.Parent))
+                .GroupBy(check => check.DeclaredScope!.Iteration!.Value)
+                .Select(checks => checks.Last()))
+            .SelectMany(check => check.Output is JsonObject { } passed && passed["items"] is JsonArray items ? items.OfType<JsonObject>() : [])
+            .Select(item => $"- {(item["name"] is JsonValue named && named.TryGetValue<string>(out var name) ? name : string.Empty)}: {(item["done"] ?? new JsonArray()).ToText(DssHarness.Core.Agents.AgentEnvelope.Written)}")
+            .ToList();
+
+        return given.Count > 0 ? string.Join('\n', given) : FlowChecks.None;
     }
 
     /// <summary>

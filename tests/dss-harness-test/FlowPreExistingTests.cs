@@ -19223,6 +19223,66 @@ public sealed class FlowPreExistingTests
     }
 
     /// <summary>
+    /// A round is told what the items of the rounds before it had to hold, each by its name and its definition of done alone,
+    /// as the newest check of its round passed them: none in the first, and every earlier round's in the third. Red where a
+    /// promise only an earlier item's done states can be dropped with nothing to say it.
+    /// </summary>
+    [Fact]
+    public async Task EachRound_IsToldWhatTheItemsBeforeItHadToHold()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: rounds
+                repeat:
+                  until: 'iteration == 3'
+                  maxIterations: 3
+                steps:
+                  - name: audit
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+                  - name: item-check
+                    type: validate-plan
+                    items: 'audit.items'
+                    dependsOn: [audit]
+                  - name: tell
+                    type: pause
+                    dependsOn: [item-check]
+                    question: |-
+                      before:
+                      {run.earlierItems}
+                    options: [ok]
+            """);
+        JsonObject Item(string name, string done) => new() { ["name"] = name, ["instructions"] = "work", ["done"] = new JsonArray(done) };
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            new FakeRunner()
+                .On("audit", (FlowStepRun _) => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["items"] = new JsonArray() }))
+                .On("item-check", (FlowStepRun run) => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject
+                {
+                    ["ok"] = true,
+                    ["problems"] = new JsonArray(),
+                    ["items"] = run.Iteration == 1 ? new JsonArray(Item("reader", "the old spelling warns"), Item("notes", "it is said")) : new JsonArray(Item("again", "the \"new\" one reads")),
+                })),
+            new RunnerFacts(),
+            new JumpingClock());
+        var told = new List<string?>();
+
+        for (var round = 1; round <= 3; round++)
+        {
+            _ = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+            var asked = coordinator.OpenQuestions.Single(question => question.Kind == "pause");
+            told.Add(asked.Problem);
+            Assert.True(coordinator.TryAnswer(asked.Id, "ok", null, out _));
+        }
+
+        const string First = "- reader: [\"the old spelling warns\"]\n- notes: [\"it is said\"]";
+
+        Assert.Equal(["before:\nnone", $"before:\n{First}", $"before:\n{First}\n- again: [\"the \\\"new\\\" one reads\"]"], told);
+    }
+
+    /// <summary>
     /// The run's words of the classes its items closed are gathered by their one owner from the steps that judge and
     /// count them, known by their type: each item's record as its newest class-closure check that ended done judged it
     /// - a check run again after a rework is the one that stands - whole, and each class's claim alone; the hotspots

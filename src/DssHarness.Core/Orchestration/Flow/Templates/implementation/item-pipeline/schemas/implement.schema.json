@@ -79,7 +79,7 @@
                 "description": "The declaration that is the home."
               }
             },
-            "description": "The one home that decides, where the work moved it or the plan lacked the class."
+            "description": "The one home that decides, as the source declares it now, where the work moved or renamed it or the plan lacked the class. A home the work renamed or moved takes three members at once: this one, homeMoved, and under sites what became of the planned home."
           },
           "homeMoved": {
             "type": "object",
@@ -90,14 +90,14 @@
             "properties": {
               "why": {
                 "type": "string",
-                "description": "Why the home moved, where the work moved it."
+                "description": "Why the home moved, where the work moved or renamed it."
               }
             },
-            "description": "Given where the work moved the home: where the record's home is not the one the item's class names, the record without it is refused."
+            "description": "Given where the work moved or renamed the home: where the record's home is not the one the item's class names, the record without it is refused."
           },
           "sites": {
             "type": "array",
-            "description": "Each site of the class that is not as the item's class says it: one the plan missed, and one the work left otherwise than its then. Every other site of the plan's is as planned, and the check holds it to that. For a class the plan lacked, every site, the home among them.",
+            "description": "Each site of the class that is not as the item's class says it: one the plan missed, and one the work left otherwise than its then - the planned home itself among them where the work moved or renamed it: deleted, where nothing of its old name is left there. Every other site of the plan's is as planned, and the check holds it to that. For a class the plan lacked, every site, the home among them.",
             "items": {
               "type": "object",
               "additionalProperties": false,

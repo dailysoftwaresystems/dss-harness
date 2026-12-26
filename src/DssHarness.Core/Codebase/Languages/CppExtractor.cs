@@ -14,7 +14,7 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public string Language => "cpp";
 
     /// <inheritdoc/>
-    public int Version => 8;
+    public int Version => 9;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["c"];
@@ -23,7 +23,7 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public CodeGraphClaims Claims { get; } = new(
         [],
         [
-            new(".cc"), new(".cpp"), new(".cxx"), new(".hpp"), new(".hh"), new(".hxx"), new(".ipp"), new(".inl"),
+            .. CFamilyReading.CppSources.Concat(CFamilyReading.CppHeaders).Select(ending => new CodeGraphClaim(ending)),
             new(".h", CFamilyReading.HasCppMark),
         ]);
 
@@ -37,6 +37,16 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public bool DefinesByProgram => true;
 
     /// <inheritdoc/>
+    public bool IncludesText => true;
+
+    /// <inheritdoc/>
+    public bool IsListOfText(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return path.EndsWith(CFamilyReading.ListEnding, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <inheritdoc/>
     public bool DefinesForItsProgram(ExtractNode node) => CFamilyReading.IsDefinition(node);
 
     /// <inheritdoc/>
@@ -44,7 +54,7 @@ public sealed class CppExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "C++ (.cc, .cpp, .cxx, .hpp, .hh, .hxx, .ipp, .inl, and .h with a mark of C++), through the structural scanner C is read by: every namespace, class, member, function, prototype, alias, variable and macro with its signature, summary and body; #includes and usings; each string literal the file holds - a prefixed one's and a raw one's too, a user-defined literal's suffix no name it reads, a character constant none - by its value as the compiler reads its escapes, its line and the node it is written in; the paths its code makes - texts side by side, a macro's name among them, or joined by +, the paths of std::filesystem and Boost joined by / and /= with what their members and calls give of them, __FILE__ and the folders above it, the folder a directory iterator, opendir, scandir, ftw or nftw lists, and the pattern glob, FindFirstFile or _findfirst looks for; what an #embed takes in; each test a macro of GoogleTest, Catch2, doctest or Boost.Test declares or registers, by the suites and the name its runner lists it by, with its body, its fixture and its suites, and what INSTANTIATE_TEST_SUITE_P and its like give it, by the suite clang says both are of; a class with a pure virtual member of its own, of which no value is made; what runs as a value is made or ends - a constructor, a destructor, what GoogleTest runs around a fixture's tests, and a field its type makes a value of, as a pointer's, a reference's, a smart pointer's, a std::function's and that of a container, an optional or a thread given nothing do not, or whose initializer calls or makes something; the main a program begins at; and what runs as it starts - a function an attribute says is run so, a fixture of the whole program, and a variable of its file's alone, made as such a field is, that nothing else in the file names, a macro's text among it",
+        "C++ (.cc, .cpp, .cxx, .c++, .hpp, .hh, .hxx, .h++, .ipp, .inl, .tpp, .tcc, .txx, .def but a linker's module definition, and .h with a mark of C++), through the structural scanner C is read by: every namespace, class, member, function, prototype, alias, variable and macro with its signature, summary and body; #includes and usings; each string literal the file holds - a prefixed one's and a raw one's too, a user-defined literal's suffix no name it reads, a character constant none - by its value as the compiler reads its escapes, its line and the node it is written in; the paths its code makes - texts side by side, a macro's name among them, or joined by +, the paths of std::filesystem and Boost joined by / and /= with what their members and calls give of them, __FILE__ and the folders above it, the folder a directory iterator, opendir, scandir, ftw or nftw lists, and the pattern glob, FindFirstFile or _findfirst looks for; what an #embed takes in; each test a macro of GoogleTest, Catch2, doctest or Boost.Test declares or registers, by the suites and the name its runner lists it by, with its body, its fixture and its suites, and what INSTANTIATE_TEST_SUITE_P and its like give it, by the suite clang says both are of; a class with a pure virtual member of its own, of which no value is made; what runs as a value is made or ends - a constructor, a destructor, what GoogleTest runs around a fixture's tests, and a field its type makes a value of, as a pointer's, a reference's, a smart pointer's, a std::function's and that of a container, an optional or a thread given nothing do not, or whose initializer calls or makes something; the main a program begins at; and what runs as it starts - a function an attribute says is run so, a fixture of the whole program, and a variable of its file's alone, made as such a field is, that nothing else in the file names, a macro's text among it",
         [
             new CodeGraphLimit("macros", "the declarations a macro writes: none is a node, and a macro standing in the place of a declaration or between its specifiers and the rest of it is marked dynamic; what a macro writes calls and names is linked where the macro is used, as clang expands it there, and a macro's own text to the macros it names alone") { Signs = [CFamilyReading.UnexpandedMacro] },
             new CodeGraphLimit("unbound-files", "a file no build under the tree compiles, and one clang finds an error in: bound to nothing, marked with why, and where a change comes to one clang refused, every test of each file that includes it runs. One this machine could not have read - an option this tool does not know to be safe to hand clang, headers made for another clang, a clang older than " + ClangLibrary.OldestText + ", a child that gave no answer - is what its project lacks, and every test of it runs") { Signs = [CodeGraphResolverMarks.Unbound] },
@@ -84,6 +94,12 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+
+        if (input.Path.EndsWith(CFamilyReading.ListEnding, StringComparison.OrdinalIgnoreCase) && CFamilyReading.IsModuleDefinition(input.Text))
+        {
+            return new FileExtract([]) { Unread = "a module definition" };
+        }
+
         return new CFamilyReading(Language, input.Path, input.Text, cpp: true).Read();
     }
 }

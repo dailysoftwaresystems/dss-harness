@@ -132,6 +132,39 @@ public sealed partial class AgentToolRuntimeTests
     }
 
     /// <summary>
+    /// A program starts in the folder of the agent's own tree the call's directory names, its relative words judged from there; one outside, by a link or a <c>..</c>, one that is not there and one that was fetched start nothing. Red
+    /// where every program starts in the working directory (AgentToolRuntime.OneProgramAsync).
+    /// </summary>
+    [Fact]
+    public async Task RunProgram_Directory_IsWhereItStarts_AndOfTheAgentsTreeAlone()
+    {
+        var runner = new AsAChild(_harness.ProcessRunner, "echo-args");
+        var program = AProgram("show");
+        var runtime = Open(legs: Programs(), processes: runner);
+        var web = Directory.CreateDirectory(Path.Combine(_worktree, "tools", "web")).FullName;
+        TestLinks.DirectoryLink(Path.Combine(_worktree, "out"), Directory.CreateDirectory(Path.Combine(_main, "elsewhere")).FullName);
+        Write("a.txt", "a\n");
+        Task<AgentToolCallResult> In(string directory, string word) => Call(runtime, AgentProgramCalls.ToolName, ("program", program), ("args", new[] { word }), ("directory", directory));
+
+        foreach (var folder in new[] { "tools/web", "tools/../tools/web", web })
+        {
+            Assert.Equal((true, "exit 0:\n[../../a.txt]"), Said(await In(folder, "../../a.txt")));
+            Assert.Equal(PathContainment.PlaceOf(_harness.FileSystem, web), runner.Started[^1].WorkingDirectory);
+        }
+
+        var before = runner.Started.Count;
+        Assert.False((await In("tools/web", "../../../../outside.txt")).Ok);
+
+        foreach (var folder in new[] { "..", "out", "~", "${HOME}", "tools/web\u200B", ".downloads" })
+        {
+            Assert.False((await In(folder, "x")).Ok, folder);
+        }
+
+        Assert.Equal((false, "directory 'tools/new' is no directory: make it first"), Said(await In("tools/new", "x")));
+        Assert.Equal(before, runner.Started.Count);
+    }
+
+    /// <summary>
     /// run_programs runs each in turn until one exits other than 0: the answer says each one's code and that each after it
     /// was not run, then what each that ran printed; a refused one stops the list as well.
     /// </summary>
@@ -180,7 +213,7 @@ public sealed partial class AgentToolRuntimeTests
         Assert.EndsWith("Nothing was run", required.Text, StringComparison.Ordinal);
 
         Assert.Equal(
-            (false, $"'{program}' is refused: this step does not write '{_worktree}', or writes named paths of it alone, and this machine has no isolation to hold a program to that (this machine has none). Nothing was run"),
+            (false, $"'{program}' is refused: this step does not write '{_worktree}', or writes named paths alone of a tree that is not its own, and this machine has no isolation to hold a program to that (this machine has none). Nothing was run"),
             await Run("preferred", writes: false));
         Assert.Empty(runner.Started);
         Assert.Equal((true, "exit 0; it printed nothing"), await Run("preferred", writes: true));
@@ -198,6 +231,243 @@ public sealed partial class AgentToolRuntimeTests
                 + "A program your tree holds, a language's own (python, node), a compiler, a build or test tool (dotnet, cargo, go, pytest) and a linter run here, and any other where a runner of config.json starts it (run_runner). Nothing was run"),
             await Run("preferred", writes: true, unknown));
         Assert.Equal(2, runner.Started.Count);
+    }
+
+    /// <summary>
+    /// With no isolation on the machine a step that writes named paths of its own worktree runs its programs all the same, and
+    /// what one changed outside them is put back and said: a file git tracks, one a catch-up brought, whose bytes the commit
+    /// does not have, and one it had taken away; an untracked one that was there as the step began. What was made stays, one the
+    /// program staged among it, a directory by its name, and the step takes it back. A program that changes only what the step
+    /// writes is answered as ever, one run again over its own making too. Red where the program is refused, where what it left
+    /// is not looked at, and where the bytes of a file that differed before are not kept (WritesOutside).
+    /// </summary>
+    [Fact]
+    public async Task RunProgram_WithNoIsolation_InAStepOfNamedPaths_Runs_AndWhatItChangedOutsideThemIsPutBack()
+    {
+        var (run, runtime) = await NamedAsync();
+
+        Assert.Equal((true, "exit 0; it printed nothing"), await run(() => Write("src/a.txt", "b\n")));
+
+        const string Made = "outside the paths your step writes it made 'lib/new.o', 'lib/staged.o', 'out/', which no fold takes: take back with delete_file or delete_directory what you need no more, all of it before your step ends";
+        Assert.Equal(
+            (true, "exit 0; it printed nothing; outside the paths your step writes it changed 'gone.txt', 'lib/away.txt', 'lib/dirty.txt', 'lib/old.o', 'notes.txt', which are put back as before and no part of your work; " + Made),
+            await run(() =>
+            {
+                Write("notes.txt", "otherwise\n");
+                File.Delete(Path.Combine(_worktree, "gone.txt"));
+                Write("lib/dirty.txt", "otherwise\n");
+                Write("lib/away.txt", "back again\n");
+                File.Delete(Path.Combine(_worktree, "lib", "old.o"));
+                Write("out/deep/x.o", "x");
+                Write("out/y.o", "y");
+                Write("lib/new.o", "n");
+                Write("lib/staged.o", "s");
+                Assert.True(_harness.GitClient.RunAsync(_worktree, ["add", "lib/staged.o"], cancellationToken: Token).GetAwaiter().GetResult().Succeeded);
+            }));
+        Assert.Equal(("kept", "kept too", "b", "caught up", "there before"), (Read("notes.txt").TrimEnd(), Read("gone.txt").TrimEnd(), Read("src/a.txt").TrimEnd(), Read("lib/dirty.txt").TrimEnd(), Read("lib/old.o").TrimEnd()));
+        Assert.Equal((false, "s"), (File.Exists(Path.Combine(_worktree, "lib", "away.txt")), Read("lib/staged.o")));
+
+        Assert.Equal((true, "exit 0; it printed nothing"), await run(() => Write("out/y.o", "again")));
+        Assert.Equal("deleted 'out' and the 3 entry(ies) it held", (await Call(runtime, AgentTools.DeleteDirectory, ("path", "out"), ("recursive", true))).Text);
+    }
+
+    /// <summary>
+    /// A file another program holds as an agent's program changed it is left as it is and named with why, the others put back and
+    /// what was made named all the same; it is put back once it is let go: before the next program, and as the step ends or starts
+    /// again. A look a kill cut off from its putting back is put back as the step starts again. Red where a checkout that fails
+    /// ends the whole, and where the look is held in memory alone (WritesOutside.AgainAsync).
+    /// </summary>
+    [Fact]
+    public async Task WhatAProgramChangedOutside_IsPutBackOnceItCanBe_AndAsTheStepStartsAgain()
+    {
+        var git = new InterceptingGitClient(_harness.GitClient);
+        var (run, _) = await NamedAsync(git);
+        var start = await StartAsync();
+        var beyond = new WritesOutside(_harness.FileSystem, git, new JumpingClock(), _step, start, new AgentPolicy(_harness.FileSystem, _harness.Platform, NamedGround() with { StepStart = start }));
+
+        git.CheckOutStopsAt = "notes.txt";
+        const string Stays = "outside the paths your step writes 'notes.txt' stays as it left it, for ";
+        const string Why = "unable to unlink old 'notes.txt': Invalid argument: it is put back before your next program or as your step ends, once it can be";
+        var (ok, told) = await run(() =>
+        {
+            Write("notes.txt", "otherwise\n");
+            Write("gone.txt", "otherwise\n");
+            Write("lib/dirty.txt", "otherwise\n");
+            Write("one.o", "1");
+        });
+        Assert.True(ok);
+        Assert.StartsWith(
+            "exit 0; it printed nothing; outside the paths your step writes it changed 'gone.txt', 'lib/dirty.txt', which are put back as before and no part of your work; outside the paths your step writes it made 'one.o', which no fold takes: "
+                + $"take back with delete_file or delete_directory what you need no more, all of it before your step ends; {Stays}",
+            told,
+            StringComparison.Ordinal);
+        Assert.EndsWith(Why, told, StringComparison.Ordinal);
+        Assert.Equal("otherwise", Read("notes.txt").TrimEnd());
+        Assert.EndsWith(Why, await beyond.AgainAsync(null), StringComparison.Ordinal);
+
+        // Let go: the next program's look puts it back first, and what the agent is told is that program's alone.
+        git.CheckOutStopsAt = null;
+        Assert.Equal((true, "exit 0; it printed nothing"), await run(() => Assert.Equal("kept", Read("notes.txt").TrimEnd())));
+
+        // The engine killed while a program ran: the look stands, and the step that starts again puts back, keeping what stood
+        // there and saying where, for a person may have changed it since. What the agent shares with the main tree is left.
+        await beyond.LookAsync(Token);
+        Write("notes.txt", "a person's correction\n");
+        Write("lib/dirty.txt", "cut off\n");
+        Write("gone.txt", "refreshed\n");
+        var replaced = Path.Combine(_step, DssHarness.Core.Orchestration.OrchestratorLayout.StepReplacedDirectoryName);
+        var starts = Directory.GetDirectories(replaced).Length + 1;
+        var kept = Path.Combine(replaced, starts.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var all = string.Join(", ", Enumerable.Range(1, starts).Select(at => $"'{Path.Combine(replaced, at.ToString(System.Globalization.CultureInfo.InvariantCulture))}'"));
+        var seed = new DssHarness.Core.Orchestration.SeedRecord
+        {
+            SeededAt = DateTimeOffset.UnixEpoch,
+            Empty = false,
+            Paths = new() { ["gone.txt"] = DssHarness.Core.FileSystem.FileContentHash.Of(File.ReadAllBytes(Path.Combine(_worktree, "gone.txt"))) },
+        };
+        Assert.Equal(
+            $"'lib/dirty.txt', 'notes.txt', outside the paths it writes, are put back as before a program the engine's end cut off, whoever changed them since: what stood there is kept in {all}",
+            await beyond.AgainAsync(seed));
+        Assert.Equal(("kept", "caught up", "refreshed"), (Read("notes.txt").TrimEnd(), Read("lib/dirty.txt").TrimEnd(), Read("gone.txt").TrimEnd()));
+        Assert.Equal(("a person's correction\n", "cut off\n", 2), (File.ReadAllText(Path.Combine(kept, "notes.txt")), File.ReadAllText(Path.Combine(kept, "lib", "dirty.txt")), Directory.GetFiles(kept, "*", SearchOption.AllDirectories).Length));
+        Write("gone.txt", "kept too\n");
+
+        // A start a kill cut off before it said where: the next names what stands, though nothing is left to put back.
+        Assert.Equal($"what stood where a start of it put files back outside the paths it writes is kept in {all}", await beyond.AgainAsync(null));
+
+        // A folder a person put where a file stood, and a file where a folder did: putting back would delete them, so they stay and are said.
+        await beyond.LookAsync(Token);
+        File.Delete(Path.Combine(_worktree, "notes.txt"));
+        Write("notes.txt/mine.txt", "a person's\n");
+        Directory.Delete(Path.Combine(_worktree, "lib"), recursive: true);
+        Write("lib", "a person's too\n");
+        var stays = (await beyond.AgainAsync(null))!;
+        Assert.Contains("'notes.txt' stays as it left it, for a folder stands there now, which putting it back would delete with all it holds", stays, StringComparison.Ordinal);
+        Assert.Contains($"'lib/dirty.txt' stays as it left it, for a file stands now where its folder was, '{Path.Combine(_worktree, "lib")}', which putting it back would delete", stays, StringComparison.Ordinal);
+        Assert.Equal(("a person's", "a person's too"), (Read("notes.txt/mine.txt").TrimEnd(), Read("lib").TrimEnd()));
+        File.Delete(Path.Combine(_worktree, "lib"));
+        Directory.Delete(Path.Combine(_worktree, "notes.txt"), recursive: true);
+        await _harness.RunGitAsync(_worktree, ["checkout", "HEAD", "--", "."], Token);
+
+        // Held to the step's very end: said, and the look goes.
+        await beyond.LookAsync(Token);
+        Write("notes.txt", "at the end\n");
+        git.CheckOutStopsAt = "notes.txt";
+        Assert.StartsWith(Stays, await beyond.EndAsync(), StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(_step, DssHarness.Core.Orchestration.OrchestratorLayout.StepOutsideDirectoryName)));
+    }
+
+    /// <summary>
+    /// A scratch the repository keeps files of its own in is the agent's all the same, and those files stay the repository's: git
+    /// ignores what the agent writes there though the .gitignore tracked there does not say so, named in the worktree's own
+    /// info/exclude once; what git tracks there is refused to the agent's tools, and put back where a program changes it. One
+    /// whose .gitignore a kill kept from being made has it made. Red where only the directory's making writes it (AgentScratch).
+    /// </summary>
+    [Fact]
+    public async Task AScratchTheRepositoryKeepsFilesIn_IsIgnoredAllTheSame_AndItsFilesStayTheRepositorys()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        Write("src/a.txt", "a\n");
+        Write(".temp/.gitignore", "*.log\n");
+        Write(".temp/notes.md", "the repository's\n");
+        await _harness.CommitAllAsync(_worktree, "a scratch of its own", Token);
+        var exclude = await _harness.GitClient.GetGitFileAsync(_worktree, "info/exclude", Token);
+        Directory.CreateDirectory(Path.GetDirectoryName(exclude)!);
+        await File.WriteAllTextAsync(exclude, "mine", Token);
+
+        var (run, runtime) = await NamedAsync(initialized: true);
+        await StartAsync();
+        Assert.Equal("mine\n/.temp/\n", await File.ReadAllTextAsync(exclude, Token));
+
+        Assert.True((await Call(runtime, AgentTools.CreateFile, ("path", ".temp/read.py"), ("content", "1"))).Ok);
+        Assert.DoesNotContain(await _harness.GitClient.ListWorkingFilesAsync(_worktree, Token), file => file.Name.Text.StartsWith(".temp/", StringComparison.Ordinal));
+        Assert.Contains("is outside the paths this step may write", (await Call(runtime, AgentTools.CreateFile, ("path", ".temp/notes.md"), ("content", "mine"), ("overwrite", true))).Text, StringComparison.Ordinal);
+        Assert.Contains("is outside the paths this step may write", (await Call(runtime, AgentTools.CreateFile, ("path", ".temp/NOTES.md"), ("content", "mine"), ("overwrite", true))).Text, StringComparison.Ordinal);
+        Assert.Equal(
+            (true, "exit 0; it printed nothing; outside the paths your step writes it changed '.temp/notes.md', which is put back as before and no part of your work"),
+            await run(() => Write(".temp/notes.md", "changed\n")));
+        Assert.Equal("the repository's", Read(".temp/notes.md").TrimEnd());
+
+        // The directory there and its .gitignore not: a kill between the two, or a repository that tracks a file there alone.
+        Directory.Delete(AgentScratch.Of(_worktree), recursive: true);
+        Directory.CreateDirectory(AgentScratch.Of(_worktree));
+        AgentScratch.Ready(_harness.FileSystem, _worktree);
+        Assert.Equal("*\n", Read(".temp/.gitignore"));
+    }
+
+    /// <summary>The ground of a step that writes src/a.txt of its worktree alone.</summary>
+    private AgentPolicyGround NamedGround() => PolicyGrounds.Of(_worktree, [_main], [_worktree], [], [], [], writes: ["src/a.txt"]);
+
+    private async Task<AgentStepStart> StartAsync()
+        => (await AgentStepStart.OfAsync(_harness.FileSystem, _harness.GitClient, NamedGround(), _worktree, _step, _harness.Platform.PathComparison, Token))!;
+
+    /// <summary>
+    /// A worktree a catch-up was brought to, a step that writes src/a.txt of it alone, and a program of its that does what a call
+    /// is given, on a machine with no isolation.
+    /// </summary>
+    private async Task<(Func<Action, Task<(bool Ok, string Text)>> Run, AgentToolRuntime Runtime)> NamedAsync(DssHarness.Core.Git.IGitClient? git = null, bool initialized = false)
+    {
+        if (!initialized)
+        {
+            await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        }
+
+        var program = AProgram("python");
+        Write("src/a.txt", "a\n");
+        Write("notes.txt", "kept\n");
+        Write("gone.txt", "kept too\n");
+        Write("lib/dirty.txt", "clean\n");
+        Write("lib/away.txt", "to go\n");
+        await _harness.CommitAllAsync(_worktree, "the tracked files", Token);
+        Write("lib/dirty.txt", "caught up\n");
+        File.Delete(Path.Combine(_worktree, "lib", "away.txt"));
+        Write("lib/old.o", "there before\n");
+
+        var start = await StartAsync();
+        var legs = Programs(writes: false, TestIsolation.UnavailableToExecutions("this machine has none", "install one"), new() { AgentPolicy = new AgentPolicyConfig { Isolation = "preferred" } });
+        AgentToolRuntime Doing(Action? does) => Open(
+            writes: ["src/a.txt"], stepStart: start, legs: legs with { Programs = legs.Programs! with { WritesNamed = true } }, processes: new AsAChild(_harness.ProcessRunner, "echo-args") { Starting = does }, git: git, clock: new JumpingClock());
+
+        return (async does => Said(await Call(Doing(does), AgentProgramCalls.ToolName, ("program", program))), Doing(null));
+    }
+
+    /// <summary>
+    /// The place the prompts and the tools' own texts tell an agent to keep its scripts and outputs in is one it may write: in a
+    /// step whose writes name other paths a script is written there and run, its output kept there, and git lists nothing of it,
+    /// so no fold takes any - after the agent took the whole place away too. A write beside it is refused as ever. Red where the
+    /// policy does not take the scratch in (AgentPolicy), where it is not made ignored (AgentScratch.Ready), and where a text
+    /// names another place.
+    /// </summary>
+    [Fact]
+    public async Task TheScratchThePromptsName_IsWrittenByAStepOfNamedPaths_AndGitListsNoneOfIt()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        var program = AProgram("python");
+        await _harness.CommitAllAsync(_worktree, "the tracked files", Token);
+
+        // The one place each text names after "under".
+        var named = DssHarness.Core.Orchestration.Flow.WorkflowTemplates.Files.Where(file => file.EndsWith("/implement.md", StringComparison.Ordinal) || file.EndsWith("/remedy.md", StringComparison.Ordinal)).Select(file => DssHarness.Core.Orchestration.Flow.WorkflowTemplates.TextOf(file)!).Append(AgentProgramCalls.Told).Append(AgentProgramCalls.Asked)
+            .Select(text => System.Text.RegularExpressions.Regex.Match(text, @"(a script you wrote under `|outputs under |such as )(?<place>\.[^`/]+)/").Groups["place"].Value).ToList();
+        Assert.Equal(Enumerable.Repeat(AgentScratch.DirectoryName, 4), named);
+
+        string[] writes = ["src/a.txt"];
+        var start = await AgentStepStart.OfAsync(
+            _harness.FileSystem, _harness.GitClient, PolicyGrounds.Of(_worktree, [_main], [_worktree], [], [], [], writes: writes), _worktree, _step, _harness.Platform.PathComparison, Token);
+        var legs = Programs(writes: false, TestIsolation.UnavailableToExecutions("this machine has none", "install one"), new() { AgentPolicy = new AgentPolicyConfig { Isolation = "preferred" } });
+        var runtime = Open(writes: writes, stepStart: start, legs: legs with { Programs = legs.Programs! with { WritesNamed = true } }, processes: new AsAChild(_harness.ProcessRunner, "echo-args"));
+
+        for (var round = 0; round < 2; round++)
+        {
+            Assert.True((await Call(runtime, AgentTools.CreateFile, ("path", $"{named[0]}/read.py"), ("content", "x"))).Ok);
+            Assert.Equal(
+                (true, "exit 0; its output is in '.temp/found.txt'"),
+                Said(await Call(runtime, AgentProgramCalls.ToolName, ("program", program), ("args", new[] { ".temp/read.py" }), ("out", ".temp/found.txt"))));
+            Assert.Equal("[.temp/read.py]", Read(".temp/found.txt").TrimEnd());
+            Assert.Empty(await _harness.GitClient.ListWorkingFilesAsync(_worktree, Token));
+            Assert.True((await Call(runtime, AgentTools.DeleteDirectory, ("path", ".temp"), ("recursive", true))).Ok);
+        }
+
+        Assert.EndsWith("is outside the paths this step may write: src/a.txt, .temp/**", (await Call(runtime, AgentTools.CreateFile, ("path", ".temporary/read.py"), ("content", "x"))).Text, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -409,6 +679,92 @@ public sealed partial class AgentToolRuntimeTests
 
         Assert.Equal((true, "exit 0; it printed nothing"), await Run(writes: true, "written"));
         Assert.Equal("made", File.ReadAllText(Path.Combine(launch.Worktree, "written", "made.txt")));
+    }
+
+    /// <summary>
+    /// Inside this machine's own isolation, for real, what a step that writes src/** of its tree is given stays its tree's: a
+    /// program of its writes its scratch, and never through a link put in the scratch's place by a build of the agent's between
+    /// two calls, or tracked there by the repository, which is refused by name with nothing started; nor by a folder of the
+    /// step's own paths made a link, which no program of a narrowed step writes and no file tool writes through. Red where the
+    /// isolation takes a root where a link leads it (AgentIsolation.LedAway), under preferred too, whose isolation the link
+    /// would take away.
+    /// </summary>
+    [Theory]
+    [InlineData("required")]
+    [InlineData("preferred")]
+    public async Task RunProgram_InsideThisMachinesIsolation_WritesNothingALinkInTheTreeLeadsTo(string mode)
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        _ = await RealIsolation.ProvedAsync(platform, temp.Path, system: true, "every system has one", "isolation");
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+        var isolation = RealIsolation.Isolation(platform, launch.Kit.Harness.GitClient, launch.Kit.Harness.FileSystem, home.Path);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+        var permissions = DssHarness.Core.Platform.FilePermissionsFactory.Create();
+        var outside = Directory.CreateDirectory(temp.Combine("outside")).FullName;
+        var scratch = AgentScratch.Of(launch.Worktree);
+        Directory.CreateDirectory(Path.Combine(launch.Worktree, "src"));
+        var start = (await AgentStepStart.OfAsync(
+            launch.Kit.Harness.FileSystem, launch.Kit.Harness.GitClient, PolicyGrounds.Of(launch.Worktree, [launch.Kit.Main], [launch.Worktree], [], [], [], writes: ["src/**"]), launch.Worktree, _step, launch.Kit.Harness.Platform.PathComparison, Token))!;
+        var runtime = Open(
+            working: launch.Worktree,
+            writes: ["src/**"],
+            stepStart: start,
+            processes: new AsAChild(RealIsolation.Runner(), "write-file"),
+            legs: new AgentLegs
+            {
+                Programs = new AgentPrograms(
+                    launch.Worktree,
+                    WritesTree: false,
+                    [launch.Kit.Main, launch.Worktree],
+                    token => isolation.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, launch.Kit.Main, launch.Worktree, [scratch]), launch.Kit.Main, token),
+                    permissions.IsExecutable)
+                {
+                    WritesNamed = true,
+                },
+            });
+        async Task<(bool Ok, string Text)> Run(string made) => Said(await Call(runtime, AgentProgramCalls.ToolName, ("program", TestHost.DotnetExecutable), ("args", new[] { made, "made" })));
+
+        Assert.Equal((true, "exit 0; it printed nothing"), await Run(".temp/a.txt"));
+        Assert.Equal("made", File.ReadAllText(Path.Combine(scratch, "a.txt")));
+
+        // A folder of the step's own paths made a link: read-only to its programs as all its tree is, and refused by its file tools.
+        Directory.Delete(Path.Combine(launch.Worktree, "src"));
+        TestLinks.DirectoryLink(Path.Combine(launch.Worktree, "src"), outside);
+        Assert.False((await Run("src/b.txt")).Ok);
+        Assert.False((await Call(runtime, AgentTools.CreateFile, ("path", "src/b.txt"), ("content", "b"))).Ok);
+
+        // The scratch made one, as a leg's work, which writes the whole tree, may between two calls.
+        Directory.Delete(scratch, recursive: true);
+        TestLinks.DirectoryLink(scratch, outside);
+        var (ran, why) = await Run(".temp/c.txt");
+        Assert.False(ran);
+        Assert.Contains($"'{scratch}'", why, StringComparison.Ordinal);
+        Assert.Contains("link", why, StringComparison.Ordinal);
+        Assert.False((await Call(runtime, AgentTools.CreateFile, ("path", ".temp/c.txt"), ("content", "c"))).Ok);
+
+        // The isolation refuses it itself, whoever asks and under either mode, and starts nothing by a profile made before the link was.
+        using var refused = await isolation.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, launch.Kit.Main, launch.Worktree, [scratch]), launch.Kit.Main, Token);
+        Assert.True(refused.Refused);
+        Assert.StartsWith(
+            $"'x' is refused: '{scratch}' is a link where the agents' work writes inside '{launch.Worktree}', and what a link there leads to is not theirs to write, and under either mode of agentPolicy.isolation ",
+            refused.Refusal("'x'"),
+            StringComparison.Ordinal);
+
+        // So is a leg's, whose copy of the tree, or what it writes besides, a link beneath the tree leads to.
+        var copy = Path.Combine(scratch, "leg");
+        using var led = await isolation.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfLeg(config, launch.Kit.Main, launch.Worktree, copy, []), launch.Kit.Main, Token);
+        Assert.True(led.Refused);
+        Assert.StartsWith($"'{scratch}' is a link on the way to '{copy}', which the agents' work writes inside '{launch.Worktree}', and what", led.Without, StringComparison.Ordinal);
+
+        TestLinks.RemoveDirectoryLink(scratch);
+        Directory.CreateDirectory(scratch);
+        using var before = await isolation.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, launch.Kit.Main, launch.Worktree, [scratch]), launch.Kit.Main, Token);
+        Directory.Delete(scratch);
+        TestLinks.DirectoryLink(scratch, outside);
+        Assert.Contains($"'{scratch}' is a link", Assert.Throws<DssHarness.Core.Processes.ProgramStartException>(() => before.ForProcess!.Command("program", [])).Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(outside));
     }
 
     /// <summary>A program whose words hold a secret of the run's is refused, the secret in neither its answer nor its record.</summary>

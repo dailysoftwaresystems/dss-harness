@@ -133,7 +133,7 @@ public sealed partial class AgentToolRuntime
     private async Task<ProgramRan> OneProgramAsync(string tool, AgentProgramCall call, string log, ResultLines lines, string? head, CancellationToken cancellationToken)
     {
         var programs = _run.Legs!.Programs!;
-        var line = string.Join(' ', [call.Program, .. call.Arguments, .. call.Out is { } named ? [named] : Array.Empty<string>()]);
+        var line = string.Join(' ', [call.Program, .. call.Arguments, .. new[] { call.Out, call.Directory }.OfType<string>()]);
 
         // The command line reaches the machine's process list and the program's log, and nothing secret does.
         if (_run.Mask.Holds(line))
@@ -153,6 +153,13 @@ public sealed partial class AgentToolRuntime
 
         var directory = _run.Ground!.WorkingDirectory;
         var windows = _host.Platform.Current == PlatformId.Windows;
+
+        // What a program keeps in the agent's scratch is ignored by git from the first of it; a side-task's tree, which is the
+        // person's, is given one only where a call names it.
+        if (!_run.Ground.SideTask && (programs.WritesTree || programs.WritesNamed))
+        {
+            AgentScratch.Ready(_host.FileSystem, directory);
+        }
 
         // Decided before the program is judged, for what it writes is among the places an agent's work can write.
         using var held = await programs.Isolate(cancellationToken).ConfigureAwait(false);
@@ -185,6 +192,28 @@ public sealed partial class AgentToolRuntime
                 Out = output?.Full,
             };
 
+            if (call.Directory is { } folder)
+            {
+                if (ReadPlace(folder).Denied is { } unread)
+                {
+                    return ProgramRan.Refused(folder, unread);
+                }
+
+                if (!AgentProgramRule.IsOwnFolder(ground, folder))
+                {
+                    return ProgramRan.Refused(line, Program($"directory '{ReportText.Printable(folder)}' is no folder of your own tree, or holds what was fetched: name one of your tree by its path"));
+                }
+
+                directory = PathContainment.PlaceOf(_host.FileSystem, Path.GetFullPath(folder, directory));
+
+                if (_host.FileSystem.KindOf(directory) != PathKind.Directory)
+                {
+                    return ProgramRan.Not($"directory '{ReportText.Printable(folder)}' is no directory: make it first");
+                }
+
+                ground = ground.In(directory);
+            }
+
             if (windows && !ProcessRunner.IsPath(call.Program) && ProgramTable.IsNamed(call.Program, "npm"))
             {
                 ground = ground with { Npm = await NpmAsync(AgentProgramRule.PathOutside(ground), programs.IsExecutable, cancellationToken).ConfigureAwait(false) };
@@ -195,7 +224,7 @@ public sealed partial class AgentToolRuntime
             for (var at = 0; judged.File is not null && outside is null && at < call.Arguments.Count; at++)
             {
                 outside = AgentProgramPaths.Refusal(call.Arguments[at], directory, _host.FileSystem, windows, _reach) is { } denied
-                    ? denied with { Reason = $"the argument '{ReportText.Printable(call.Arguments[at])}' names a path your call may not reach: {denied.Reason}; keep scripts and outputs under .temp/" }
+                    ? denied with { Reason = $"the argument '{ReportText.Printable(call.Arguments[at])}' names a path your call may not reach: {denied.Reason}; keep scripts and outputs under {AgentScratch.DirectoryName}/" }
                     : null;
             }
 
@@ -235,10 +264,10 @@ public sealed partial class AgentToolRuntime
             return ProgramRan.Not($"{unisolated}. Nothing was run");
         }
 
-        if (!programs.WritesTree && held.ForProcess is null)
+        if (!programs.WritesTree && !programs.WritesNamed && held.ForProcess is null)
         {
             return ProgramRan.Not(
-                $"'{call.Program}' is refused: this step does not write '{programs.Tree}', or writes named paths of it alone, and this machine has no isolation to hold a program to that"
+                $"'{call.Program}' is refused: this step does not write '{programs.Tree}', or writes named paths alone of a tree that is not its own, and this machine has no isolation to hold a program to that"
                 + $"{(held.Without is { } without ? $" ({without})" : string.Empty)}. Nothing was run");
         }
 
@@ -279,6 +308,9 @@ public sealed partial class AgentToolRuntime
         await IsolationSaidAsync(held).ConfigureAwait(false);
 
         IDisposable? tree = null;
+        var beyond = !programs.WritesTree && _run.Ground.StepStart is { } start && (held.ForProcess is null || start.ScratchTracked.Count > 0)
+            ? new WritesOutside(_host.FileSystem, _host.Git, _host.Clock, _run.StepDirectory, start, _policy)
+            : null;
         var began = false;
         PhaseResult result;
 
@@ -308,6 +340,9 @@ public sealed partial class AgentToolRuntime
                         Starting = async (_, token) =>
                         {
                             tree = LegTreeHold is { } hold ? await hold(token).ConfigureAwait(false) : null;
+
+                            // Held to the step's named paths by nothing: what stands outside them is read, to be put right after it.
+                            await (beyond?.LookAsync(token) ?? Task.CompletedTask).ConfigureAwait(false);
                             began = true;
                         },
                     },
@@ -335,6 +370,11 @@ public sealed partial class AgentToolRuntime
                 // Stopped, or failed beside its run: what it left is still looked at, and said, before the end goes on.
                 if (began)
                 {
+                    if (beyond is not null && await beyond.PutBackAsync().ConfigureAwait(false) is { } outsideLeft)
+                    {
+                        await _events.EmitAsync(new Notice(_run.Mask.Redact($"'{call.Program}': {outsideLeft}")) { SaysLeft = true }).ConfigureAwait(false);
+                    }
+
                     if (await held.AfterwardAsync(CancellationToken.None).ConfigureAwait(false) is { } leaving)
                     {
                         await _events.EmitAsync(new Notice(_run.Mask.Redact(leaving)) { SaysLeft = true }).ConfigureAwait(false);
@@ -353,6 +393,7 @@ public sealed partial class AgentToolRuntime
 
             // Asked before anything else of the tool's goes on over the tree the program wrote.
             var made = await held.AfterwardAsync(CancellationToken.None).ConfigureAwait(false);
+            var righted = beyond is null ? null : await beyond.PutBackAsync().ConfigureAwait(false);
             var ok = made is null && result.Stopped == PhaseStop.None && result.ExitCode == 0;
             var ended = result.Stopped == PhaseStop.Silence
                 ? $"stopped, for it printed nothing for {result.StallSeconds.ToString(CultureInfo.InvariantCulture)} s"
@@ -362,7 +403,7 @@ public sealed partial class AgentToolRuntime
 
             await FollowedAsync(AgentGraphWrite.Command(tool)).ConfigureAwait(false);
 
-            return new ProgramRan(ok && printed.Kept, true, $"{ended}{printed.Said}{(made is null ? string.Empty : $"; {made.TrimEnd('.')}")}{kept?.Said}");
+            return new ProgramRan(ok && printed.Kept, true, $"{ended}{printed.Said}{(made is null ? string.Empty : $"; {made.TrimEnd('.')}")}{(righted is null ? string.Empty : $"; {righted}")}{kept?.Said}");
         }
         finally
         {
@@ -458,7 +499,7 @@ public sealed partial class AgentToolRuntime
 
         if (kind != PathKind.None && await TrackedAsync(full, cancellationToken).ConfigureAwait(false) is { } tracked)
         {
-            return (null, ProgramRan.Not($"out '{Said(full)}' {tracked}: name another, such as one under .temp/"));
+            return (null, ProgramRan.Not($"out '{Said(full)}' {tracked}: name another, such as one under {AgentScratch.DirectoryName}/"));
         }
 
         return ((asked, full, kind == PathKind.None ? HeldBaseline.Of(digest: null) : HeldBaseline.AsFound), null);

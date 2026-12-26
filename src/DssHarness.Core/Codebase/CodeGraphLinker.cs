@@ -10068,7 +10068,7 @@ public static partial class CodeGraphLinker
         /// (<see cref="MappedOver"/>, <see cref="PackageExports.TargetsOf"/>) names, for which of its conditions a run takes no file
         /// says. A file of the package is the one from the manifest's directory, tried as the importing file's language tries a path;
         /// a package's name is what an import of it names: by what maps names over the importing file, whose project TypeScript asks
-        /// wherever the name is written (TypeScript 5.9.3, <c>src/compiler/moduleNameResolver.ts</c>,
+        /// wherever the name is written (TypeScript 6.0.3, <c>src/compiler/moduleNameResolver.ts</c>,
         /// <c>getLoadModuleFromTargetExportOrImport</c>, which asks the lookup again with the importer's own options), then by each place
         /// it is looked for at from the manifest's directory (the places the reading of JavaScript tries for a package). Where a tool's
         /// lookup takes the name (<paramref name="lookup"/>, a configuration's <c>extends</c>), each target is tried as that lookup tries

@@ -226,12 +226,14 @@ public sealed class FlowNotesTests
 
     /// <summary>
     /// A note reads given only once it is written to its agent: one its client holds - a launch that has not said what it runs as is
-    /// written nothing - waits, though one after it was written, and is given again after a crash there, or after a stop.
+    /// written nothing - waits, though one after it was written, and is given again after a crash there, or after a stop. One the
+    /// stream of the attempt a crash cut off shows read, which the run had not recorded yet, is given to that attempt, never again.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ANoteItsClientOnlyHolds_Waits_ThroughACrashAndAStop(bool crash)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ANoteItsClientOnlyHolds_Waits_ThroughACrashAndAStop(bool crash, bool read)
     {
         using var temp = new TempDirectory();
         var definition = Definition();
@@ -268,8 +270,8 @@ public sealed class FlowNotesTests
             }
         }
 
-        var cut = new FlowCutAttempt(new FlowStepAttempt(1), [], At) { MessagesRead = new HashSet<string>(["n2"], StringComparer.Ordinal) };
-        await ResumedAsync(harness, temp.Path, layout, definition, notes, crash ? new Account(cut) : null, given: ["n1"], before: ["n2"]);
+        var cut = new FlowCutAttempt(new FlowStepAttempt(1), [], At) { MessagesRead = new HashSet<string>(read ? ["n1", "n2"] : ["n2"], StringComparer.Ordinal) };
+        await ResumedAsync(harness, temp.Path, layout, definition, notes, crash ? new Account(cut) : null, given: read ? [] : ["n1"], before: read ? ["n1", "n2"] : ["n2"]);
         Assert.All(Fates(harness, layout, notes), fate => Assert.Equal("given", fate.State));
     }
 

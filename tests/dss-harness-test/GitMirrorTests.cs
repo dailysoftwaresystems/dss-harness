@@ -6254,7 +6254,7 @@ public sealed class GitMirrorTests
     private static void Replaced(string path, byte[] bytes)
     {
         File.WriteAllBytes(path + ".new", bytes);
-        File.Move(path + ".new", path, overwrite: true);
+        new HarnessFactory().FileSystem.ReplaceFileAsync(path + ".new", path, TestContext.Current.CancellationToken).GetAwaiter().GetResult();
     }
 
     /// <summary>The names git gives its local variables, handed to the client so that it asks no git for them.</summary>

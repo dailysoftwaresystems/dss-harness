@@ -83,28 +83,21 @@ public sealed class VueResolverTests : IDisposable
 
     /// <summary>
     /// A template's components, their props, its slots' values, its handlers, its interpolations and what a type says a ref is; a name nothing declares is said. With
-    /// TypeScript 7 the same, where the tools have one up to 6 beside them to read a script with; and with the tools of version 2.2.
+    /// TypeScript 7 the same, where the tools have version 6 beside them to read a script with.
     /// </summary>
     [Theory]
     [InlineData("6")]
     [InlineData("7")]
-    [InlineData("6", true)]
-    public async Task ATemplate_IsBoundToItsScript_AndToTheComponentsItNames(string major, bool second = false)
+    public async Task ATemplate_IsBoundToItsScript_AndToTheComponentsItNames(string major)
     {
         if (major == "7")
         {
             _trees.Install("7").Install("6", "node_modules/@vue/language-core");
         }
 
-        if (second)
-        {
-            TypeScriptTrees.InstallVue2ToolsIn(_trees.Tree.Path);
-        }
-
         Project().Write("src/LineItem.vue", Item).Write("src/Cart.vue", Cart);
 
         await _trees.BindAsync();
-        Assert.Contains(second ? "\"version\": \"2.2." : "\"version\": \"3.", File.ReadAllText(_trees.Tree.Combine("node_modules", "@vue", "language-core", "package.json")), StringComparison.Ordinal);
 
         Assert.Equal([
             "src/Cart.vue calls src/Cart.vue.add",
@@ -461,7 +454,7 @@ public sealed class VueResolverTests : IDisposable
 
         await _trees.BindAsync();
 
-        Assert.Equal("the Vue tools 3.4.4 read a component's script with a TypeScript that Node loads, which 7.0.2 is not - install version 6 as the project's 'typescript', as with 'npm install --save-dev typescript@6'", _trees.Held["src/LineItem.vue"].Lack!.Why);
+        Assert.Equal("the Vue tools 3.4.4 read a component's script with TypeScript 6, which 7.0.2 is not - install it as the project's 'typescript', as with 'npm install --save-dev typescript@6'", _trees.Held["src/LineItem.vue"].Lack!.Why);
     }
 
     /// <summary>

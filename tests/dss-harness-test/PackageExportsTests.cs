@@ -5,7 +5,7 @@ using DssHarness.Core.Codebase.NodeLookup;
 
 namespace DssHarness.Tests;
 
-/// <summary>Which key of a package's <c>exports</c> a name under the package picks, and what that key gives it, as TypeScript 5.9.3 reads them (<c>src/compiler/moduleNameResolver.ts</c>).</summary>
+/// <summary>Which key of a package's <c>exports</c> a name under the package picks, and what that key gives it, as TypeScript 6.0.3 reads them (<c>src/compiler/moduleNameResolver.ts</c>).</summary>
 public sealed class PackageExportsTests
 {
     /// <summary>

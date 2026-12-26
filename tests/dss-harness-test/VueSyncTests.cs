@@ -41,18 +41,15 @@ public sealed class VueSyncTests
     /// <param name="registered">Whether it takes a component by the tag a declaration registers it by for every template, and imports none.</param>
     /// <param name="ignored">Whether that declaration is a generated one git ignores.</param>
     /// <param name="again">Whether each sync is of a process begun again, as each command's is.</param>
-    /// <param name="second">Whether Vue's tools are of version 2.2, which write their own types into each component they make.</param>
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]
     [InlineData(true, true, false)]
     [InlineData(true, false, true)]
     [InlineData(true, true, true)]
-    [InlineData(false, false, false, true)]
-    [InlineData(true, true, true, true)]
-    public async Task EachSync_LinksAnUnchangedComponentToWhatItUsesNow(bool registered, bool ignored, bool again, bool second = false)
+    public async Task EachSync_LinksAnUnchangedComponentToWhatItUsesNow(bool registered, bool ignored, bool again)
     {
-        using var graph = await RepositoryAsync([.. second ? [TypeScriptTrees.InstallVue2ToolsIn] : Array.Empty<Action<string>>(), TypeScriptTrees.InstallVueIn]);
+        using var graph = await RepositoryAsync([TypeScriptTrees.InstallVueIn]);
 
         if (ignored)
         {
@@ -310,16 +307,13 @@ public sealed class VueSyncTests
     /// it all the same, as one of its script does, and no other.
     /// </summary>
     [Theory]
-    [InlineData("<script lang=\"ts\" src=\"./cart.ts\"></script>", false)]
-    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default cart;\n</script>", false)]
-    [InlineData("<script lang=\"ts\" src=\"./cart.ts\"></script>", true)]
-    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default cart;\n</script>", true)]
-    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default class Cart extends cart { }\n</script>", false)]
-    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default class Cart extends cart { }\n</script>", true)]
-    public async Task AComponentWhoseScriptGivesAnothersName_IsStillWhatTheTestMounts(string script, bool second)
+    [InlineData("<script lang=\"ts\" src=\"./cart.ts\"></script>")]
+    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default cart;\n</script>")]
+    [InlineData("<script lang=\"ts\">\nimport cart from './cart';\nexport default class Cart extends cart { }\n</script>")]
+    public async Task AComponentWhoseScriptGivesAnothersName_IsStillWhatTheTestMounts(string script)
     {
         const string Script = "import { defineComponent } from 'vue';\nexport default defineComponent({ data() { return { total: 1 }; }, methods: { again() { return 1; } } });\n";
-        using var graph = await RepositoryAsync([.. second ? [TypeScriptTrees.InstallVue2ToolsIn] : Array.Empty<Action<string>>(), TypeScriptTrees.InstallVueIn, TypeScriptTrees.InstallVueTestUtilsIn]);
+        using var graph = await RepositoryAsync([TypeScriptTrees.InstallVueIn, TypeScriptTrees.InstallVueTestUtilsIn]);
         graph.Write("src/cart.ts", Script);
         graph.Write("src/Cart.vue", $"{script}\n<template><b>cart</b></template>\n");
         graph.Write("src/Other.vue", "<template><b>other</b></template>\n");
@@ -343,12 +337,10 @@ public sealed class VueSyncTests
     }
 
     /// <summary>A file of data a component takes in, and its template alone names, chooses the test that mounts the component as it changes, and no other.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AFileOfDataTheTemplateAloneNames_ChoosesTheTestThatMountsTheComponent(bool second)
+    [Fact]
+    public async Task AFileOfDataTheTemplateAloneNames_ChoosesTheTestThatMountsTheComponent()
     {
-        using var graph = await RepositoryAsync([.. second ? [TypeScriptTrees.InstallVue2ToolsIn] : Array.Empty<Action<string>>(), TypeScriptTrees.InstallVueIn, TypeScriptTrees.InstallVueTestUtilsIn]);
+        using var graph = await RepositoryAsync([TypeScriptTrees.InstallVueIn, TypeScriptTrees.InstallVueTestUtilsIn]);
         graph.Write("data/words.json", "{ \"title\": \"cart\" }\n");
         graph.Write("src/Cart.vue", "<script setup lang=\"ts\">\nimport words from '../data/words.json';\ndefineExpose({ again() {} });\n</script>\n<template><b>{{ words.title }}</b></template>\n");
         graph.Write("src/Other.vue", "<template><b>other</b></template>\n");
@@ -366,17 +358,14 @@ public sealed class VueSyncTests
     }
 
     /// <summary>
-    /// A class component's name is a type where another file writes it so, and a member called through it is linked: of a class the component declares, decorated or not, and of one it gives out by name, as
-    /// version 2.2 of the tools leaves it.
+    /// A class component's name is a type where another file writes it so, and a member called through it is linked: of a class the component declares, decorated or not.
     /// </summary>
     [Theory]
-    [InlineData("export default class Cart extends Base { total() { return 1; } }", "vue:src/Cart.vue.Cart.total", false)]
-    [InlineData("export default class Cart extends Base { total() { return 1; } }", "vue:src/Cart.vue.Cart.total", true)]
-    [InlineData("const Named = (made: unknown, _: unknown) => {};\nexport default @Named class Cart extends Base { total() { return 1; } }", "vue:src/Cart.vue.Cart.total", true)]
-    [InlineData("export default Base;", "typescript:src/base.ts.Base.total", true)]
-    public async Task AMemberCalledOnAClassComponentsType_IsLinked(string code, string called, bool second)
+    [InlineData("export default class Cart extends Base { total() { return 1; } }", "vue:src/Cart.vue.Cart.total")]
+    [InlineData("const Named = (made: unknown, _: unknown) => {};\nexport default @Named class Cart extends Base { total() { return 1; } }", "vue:src/Cart.vue.Cart.total")]
+    public async Task AMemberCalledOnAClassComponentsType_IsLinked(string code, string called)
     {
-        using var graph = await RepositoryAsync([.. second ? [TypeScriptTrees.InstallVue2ToolsIn] : Array.Empty<Action<string>>(), TypeScriptTrees.InstallVueIn]);
+        using var graph = await RepositoryAsync([TypeScriptTrees.InstallVueIn]);
         graph.Write("src/base.ts", "export class Base { total() { return 0; } }\n");
         graph.Write("src/Cart.vue", $"<script lang=\"ts\">\nimport {{ Base }} from './base';\n{code}\n</script>\n<template><b>cart</b></template>\n");
         graph.Write("src/sum.ts", "import Cart from './Cart.vue';\nexport function sum(cart: Cart) { return cart.total(); }\n");
@@ -390,12 +379,10 @@ public sealed class VueSyncTests
     /// An application of a repository with Vue in its own folder alone has its templates bound: an imported component, a registered one and their props, whichever version of the tools it holds. What
     /// those declare to every file names Vue, which is found from the application and not from the repository's root.
     /// </summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ATemplate_IsBound_WhereVueStandsInTheApplicationsFolderAlone(bool second)
+    [Fact]
+    public async Task ATemplate_IsBound_WhereVueStandsInTheApplicationsFolderAlone()
     {
-        using var graph = await RepositoryAsync([.. second ? [root => TypeScriptTrees.InstallVue2ToolsIn(Path.Combine(root, "packages", "web"))] : Array.Empty<Action<string>>(), root => TypeScriptTrees.InstallVueIn(Path.Combine(root, "packages", "web")), root => TypeScriptTrees.InstallIn(root, "6")]);
+        using var graph = await RepositoryAsync([root => TypeScriptTrees.InstallVueIn(Path.Combine(root, "packages", "web")), root => TypeScriptTrees.InstallIn(root, "6")]);
         File.Delete(Path.Combine(graph.Tree, "tsconfig.json"));
         graph.Write("packages/web/package.json", "{ \"name\": \"web\", \"type\": \"module\" }");
         graph.Write("packages/web/tsconfig.json", VueResolverTests.Configuration);

@@ -363,6 +363,208 @@ public sealed class OlderSideTests
         }
     }
 
+    /// <summary>
+    /// A C# file taken out that no project of the tree holds now chooses by the change, and leaves no leg whole: a loose file no project ever compiled comes to nothing; one of a project whose folder moved to what is built on
+    /// the project; one two projects took in from beside them to those two - by its path, or by a pattern none of whose files is left -, whose unchanged
+    /// code calls another method without it, and to no other project's tests. So too where the graph is made only after the file is
+    /// gone, as a fresh checkout's is, and nothing kept says who compiled it: the projects' own files do, or, naming code by a value
+    /// no text tells, are none, which is said of the file. Nor is one that stood in a project's own folder told to that project alone.
+    /// </summary>
+    [Theory]
+    [InlineData("loose")]
+    [InlineData("moved")]
+    [InlineData("shared by path")]
+    [InlineData("shared by pattern")]
+    [InlineData("shared by pattern, fresh")]
+    [InlineData("shared by pattern from a project, fresh")]
+    [InlineData("shared by an import, fresh")]
+    [InlineData("shared by a value, fresh")]
+    public async Task AFileTakenOutThatNoProjectHolds_ChoosesByTheChange_AndLeavesNoLegWhole(string how)
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        MsbuildProject Of(params string[] references) => new() { BuildWrites = false, Packages = ["xunit.v3"], References = references };
+        var shared = how == "shared by path" ? "../shared/Clock.cs" : "../shared/*.cs";
+        var takes = how.StartsWith("shared", StringComparison.Ordinal);
+        string[] apps = ["AppOne", "AppTwo"];
+
+        foreach (var app in apps)
+        {
+            tree.Project($"{app}/{app}.csproj", how == "shared by an import, fresh" ? Of() with { Imports = ["../common/shared.props"] } : Of() with { Included = takes ? [shared] : [] });
+            tree.Write($"{app}/Tests.cs", $"namespace {app};\npublic class Tests {{ [Xunit.Fact] public void Tells() {{ {(takes ? "_ = 1.Tell();" : string.Empty)} }} }}\n");
+            tree.Write($"{app}/Own.cs", "internal static class Own { public static int Tell(this object at) => 2; }\n");
+        }
+
+        tree.Project("Other/Other.csproj", Of());
+        tree.Write("Other/OtherTests.cs", "namespace Other;\npublic class OtherTests { [Xunit.Fact] public void Others() { } }\n");
+        tree.Project("Shop/Shop.csproj", Of());
+        tree.Write("Shop/Till.cs", "namespace Shop;\npublic static class Till { public static int Of() => 1; }\n");
+        tree.Project("ShopTests/ShopTests.csproj", Of("../Shop/Shop.csproj"));
+        tree.Write("ShopTests/TillTests.cs", "namespace ShopTests;\npublic class TillTests { [Xunit.Fact] public void Tills() { _ = Shop.Till.Of(); } }\n");
+        tree.Write("tools/pack.cs", "System.Console.WriteLine(1);\n");
+        tree.Write("shared/Clock.cs", "internal static class Clock { public static int Tell(this int at) => 1; }\n");
+
+        if (how == "shared by pattern from a project, fresh")
+        {
+            tree.Project("shared/Core.csproj", Of());
+        }
+
+        if (how == "shared by an import, fresh")
+        {
+            tree.Write("common/shared.props", "<Project>\n  <ItemGroup>\n    <Compile Include=\"$(MSBuildThisFileDirectory)../shared/*.cs\" />\n  </ItemGroup>\n</Project>\n");
+        }
+
+        if (how == "shared by pattern")
+        {
+            tree.Write("shared/README.md", "# Shared\n");
+        }
+
+        if (how == "shared by a value, fresh")
+        {
+            foreach (var app in apps)
+            {
+                tree.Write($"{app}/{app}.csproj", (Of() with { Included = [shared] }).Text.Replace("../shared/*.cs", "$([System.IO.Path]::Combine('..', 'shared', '*.cs'))", StringComparison.Ordinal));
+            }
+        }
+
+        await tree.CommitAsync();
+
+        if (!how.EndsWith("fresh", StringComparison.Ordinal))
+        {
+            await tree.SyncAsync();
+        }
+
+        List<string> changed = [];
+
+        switch (how)
+        {
+            case "loose":
+                TakeOut("tools/pack.cs");
+                break;
+
+            case "moved":
+                Directory.Move(Path.Combine(tree.Tree, "Shop"), Path.Combine(tree.Tree, "Store"));
+                changed.AddRange(["Shop/Shop.csproj", "Shop/Till.cs", "Store/Shop.csproj", "Store/Till.cs", "ShopTests/ShopTests.csproj"]);
+                tree.Project("ShopTests/ShopTests.csproj", Of("../Store/Shop.csproj"));
+                break;
+
+            default:
+                TakeOut("shared/Clock.cs");
+
+                foreach (var app in how == "shared by path" ? apps : [])
+                {
+                    tree.Project($"{app}/{app}.csproj", Of());
+                    changed.Add($"{app}/{app}.csproj");
+                }
+
+                break;
+        }
+
+        var answer = (await AskAsync(tree, [.. changed])).Answer;
+
+        Assert.Empty(answer.Unstated);
+        Assert.DoesNotContain(answer.Doubts, doubt => doubt.Kind is GraphAffectedDoubts.Lacking or GraphAffectedDoubts.Untold);
+        var said = answer.Doubts.Where(doubt => doubt.Why.Contains("no project file says it took it in", StringComparison.Ordinal)).ToList();
+        Assert.Equal(how is "loose" or "shared by path" or "shared by a value, fresh", said.Count > 0);
+        Assert.All(said, doubt => Assert.EndsWith(" - `dssharness test` without --affected runs every one", doubt.Why, StringComparison.Ordinal));
+        Assert.Equal(how switch { "loose" or "shared by a value, fresh" => [], "moved" => ["TillTests"], _ => new[] { "Tests", "Tests" } }, answer.Tests.Select(reach => reach.Test.Types[^1]).Order(StringComparer.Ordinal));
+
+        void TakeOut(string path)
+        {
+            File.Delete(Path.Combine(tree.Tree, path));
+            changed.Add(path);
+        }
+    }
+
+    /// <summary>
+    /// A C# file taken out that a project no sync could read says it takes in is untold, naming the project, and its legs run whole: what that project compiles is not known, and none of its tests is passed over in silence. So too where a file it may import says so.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileTakenOutThatAnUnreadProjectTookIn_IsUntold_AndItsLegsRunWhole(bool import)
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("App/App.csproj", new MsbuildProject { BuildWrites = false, Packages = ["xunit.v3"], Included = import ? [] : ["../shared/*.cs"], Imports = import ? ["../common/shared.props"] : [] });
+        tree.Write("common/shared.props", "<Project>\n  <ItemGroup>\n    <Compile Include=\"$(MSBuildThisFileDirectory)../shared/*.cs\" />\n  </ItemGroup>\n</Project>\n");
+        tree.Write("App/Tests.cs", "public class Tests { [Xunit.Fact] public void Tells() { } }\n");
+        tree.Write("shared/Clock.cs", "internal static class Clock { }\n");
+        await tree.CommitAsync();
+        tree.Msbuild.Fail(Path.Combine(tree.Tree, "App", "App.csproj"), MsbuildStep.Properties, "error MSB4236: The SDK could not be found.");
+        File.Delete(Path.Combine(tree.Tree, "shared/Clock.cs"));
+
+        var answer = (await AskAsync(tree, "shared/Clock.cs")).Answer;
+
+        Assert.Contains(answer.Doubts, doubt => doubt.Path == "shared/Clock.cs" && doubt.Kind == GraphAffectedDoubts.Untold && doubt.Why.Contains("the project 'App/App.csproj' says it takes it in", StringComparison.Ordinal));
+        Assert.Equal(["shared/Clock.cs"], Assert.Single(answer.Unstated).Files);
+    }
+
+    /// <summary>
+    /// A change of a file is one of every path of the tree that leads to it: a link that did not change, at a folder of a project, brings each test of the project that builds the file through it, whatever the language, the
+    /// doubt naming the link and the file; another project's tests are not chosen, nor any where the file has no such path.
+    /// </summary>
+    [Theory]
+    [InlineData("csharp")]
+    [InlineData("python")]
+    public async Task AChangeOfAFileALinkLeadsTo_RunsTheTestsOfWhatBuildsItThroughTheLink(string language)
+    {
+        var csharp = language == "csharp";
+        using var tree = csharp ? await CodebaseGraphTree.CreateAsync() : (await CodebaseGraphTree.CreateAsync()).ByNames(language);
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        var (code, was, now) = csharp ? ("Clock.cs", "public static class Clock { public static int Now() => 1; }\n", "public static class Clock { public static int Now() => 2; }\n") : ("clock.py", "def now():\n    return 1\n", "def now():\n    return 2\n");
+
+        foreach (var app in new[] { "App", "Other" })
+        {
+            if (csharp)
+            {
+                tree.Project($"{app}/{app}.csproj", new MsbuildProject { BuildWrites = false, Packages = ["xunit.v3"] });
+                tree.Write($"{app}/{app}Tests.cs", $"public class {app}Tests {{ [Xunit.Fact] public void Tells() {{ }} }}\n");
+            }
+            else
+            {
+                tree.Write($"{app}/pyproject.toml", $"[project]\nname = \"{app}\"\n");
+                tree.Write($"{app}/test_{app}.py", "def test_tells():\n    assert True\n");
+            }
+        }
+
+        tree.Write($"shared/{code}", was);
+        tree.Write($"shared/plain/{code}", was);
+        await tree.CommitAsync();
+        TestLinks.DirectoryLink(Path.Combine(tree.Tree, "App", "Linked"), Path.Combine(tree.Tree, "shared"));
+        await tree.SyncAsync();
+        tree.Write($"shared/{code}", now);
+
+        var answer = (await AskAsync(tree, $"shared/{code}")).Answer;
+
+        Assert.Equal([csharp ? "App/AppTests.cs" : "App/test_App.py"], answer.Tests.Select(reach => reach.Test.Path));
+        Assert.Equal([$"shared/{code}"], answer.Changes.Select(change => change.Path).Distinct());
+        Assert.Contains(answer.Doubts, doubt => doubt.Path == $"App/Linked/{code}" && doubt.Why == $"it leads to 'shared/{code}', which changed, by a link the graph does not follow");
+        TestLinks.RemoveDirectoryLink(Path.Combine(tree.Tree, "App", "Linked"));
+
+        Assert.Empty((await AskAsync(tree, $"shared/{code}")).Answer.Tests);
+    }
+
+    /// <summary>Generated code the graph is told to keep out is compiled by its project's build all the same: a change of it runs every test of the project, and says why.</summary>
+    [Fact]
+    public async Task AChangeOfGeneratedCodeKeptOut_RunsEveryTestOfItsProject_SayingWhy()
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync(CodebaseGraphShape.Default with { ExcludeGenerated = true });
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("App/App.csproj", new MsbuildProject { BuildWrites = false, Packages = ["xunit.v3"] });
+        tree.Write("App/Tests.cs", "public class Tests { [Xunit.Fact] public void Tells() { } }\n");
+        tree.Write("App/Shop.Designer.cs", "// <auto-generated/>\npublic static class Shop { public static int Of() => 1; }\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        Assert.Equal(CodeFileStates.Generated, tree.Manifest().Files["App/Shop.Designer.cs"].State);
+        tree.Write("App/Shop.Designer.cs", "// <auto-generated/>\npublic static class Shop { public static int Of() => 2; }\n");
+
+        var answer = (await AskAsync(tree, "App/Shop.Designer.cs")).Answer;
+
+        Assert.Equal(["App/Tests.cs"], answer.Tests.Select(reach => reach.Test.Path));
+        Assert.Contains(answer.Doubts, doubt => doubt.Path == "App/Shop.Designer.cs" && doubt.Why.Contains("generated code", StringComparison.Ordinal));
+    }
+
     private static CodeGraphResolvers Registered() => CodeGraphResolvers.OfThisBuild(Substitute.For<IProcessRunner>(), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
 
     /// <summary>What the change of <paramref name="paths"/> since the last commit asks for, by the tree's own graph.</summary>
@@ -373,7 +575,8 @@ public sealed class OlderSideTests
         foreach (var path in paths)
         {
             var file = Path.Combine(tree.Tree, path.Replace('/', Path.DirectorySeparatorChar));
-            changed.Add(new CodeFileSides(path, new CodeFileSide.Blob((await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim()), File.Exists(file) ? new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))) : CodeFileSide.Nothing));
+            var before = (await tree.RunGitAsync("ls-tree", "--format=%(objectname)", "HEAD", path)).Trim();
+            changed.Add(new CodeFileSides(path, before.Length > 0 ? new CodeFileSide.Blob(before) : CodeFileSide.Nothing, File.Exists(file) ? new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))) : CodeFileSide.Nothing));
         }
 
         return await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", changed, [], programs: false, Token);

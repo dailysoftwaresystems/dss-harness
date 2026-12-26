@@ -127,7 +127,7 @@ public sealed class CodebaseAffectedFixtureTests
 
     /// <summary>
     /// Holds each of <paramref name="changes"/> to the test it selects - the one bound to it (<see cref="AffectedChange.Bound"/>) -
-    /// and to no doubt, where its file's text is changed, where the file is added, and where it is taken out; and what
+    /// and to no doubt but of a C# file no project took in, where its file's text is changed, where the file is added, and where it is taken out; and what
     /// names a file by a text to being shown as its reader.
     /// </summary>
     private static void Selects(IReadOnlyList<(string Path, string Text)> files, IReadOnlyList<AffectedChange> changes)
@@ -155,7 +155,10 @@ public sealed class CodebaseAffectedFixtureTests
                 ("taken out", without.AffectedSince(tree, file)),
             })
             {
-                expected.Add($"{change.By}: {change.Path} {made}: {(change.Bound ? change.Test : null) ?? "reaches no test"}");
+                // A C# file taken out that no project took in, nor embeds, is said: a value no project file tells may have named it.
+                var said = made == "taken out" && change.By != AffectedBy.Embedded && change.Path.StartsWith("samples/", StringComparison.Ordinal) && change.Path.EndsWith(".cs", StringComparison.Ordinal)
+                    ? $", {GraphAffectedDoubts.Unheld} {change.Path}: {CodebaseAffected.TakenInByNone}" : string.Empty;
+                expected.Add($"{change.By}: {change.Path} {made}: {(change.Bound ? change.Test : null) ?? "reaches no test"}{said}");
                 told.Add($"{change.By}: {change.Path} {made}: {Told(affected)}");
             }
         }

@@ -56,7 +56,11 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
     /// <param name="written">Every place agents write: a <c>dotnet</c> that stands in one is not run.</param>
     /// <param name="empty">The folder to run from: made where one is needed, and left to the caller to take away.</param>
     /// <param name="cancellationToken">Stops it.</param>
-    public async Task<IReadOnlyList<string>> ReadyAsync(IReadOnlyList<string> trees, IReadOnlyList<string> written, string empty, CancellationToken cancellationToken)
+    /// <param name="nuGetAlone">
+    /// Whether the work writes no mark and needs NuGet's configuration alone, as the graph's does (<see cref="DotnetFirstRun"/>): nothing is run where that is there, nor where a home of the
+    /// harness's own gives the work one (<see cref="DotnetHome.StandIn"/>), which on Windows none does.
+    /// </param>
+    public async Task<IReadOnlyList<string>> ReadyAsync(IReadOnlyList<string> trees, IReadOnlyList<string> written, string empty, CancellationToken cancellationToken, bool nuGetAlone = false)
     {
         ArgumentNullException.ThrowIfNull(trees);
         ArgumentNullException.ThrowIfNull(written);
@@ -71,6 +75,11 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
 
         try
         {
+            if (nuGetAlone && (host.RoamingApplicationData is null || fileSystem.IsFileOrUnlooked(NuGetConfiguration)))
+            {
+                return [];
+            }
+
             await ReadyAsync(path, [.. trees.Select(AskedIn)], written, empty, said, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -83,7 +92,7 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
         return said;
     }
 
-    /// <summary>What <see cref="ReadyAsync(IReadOnlyList{string}, IReadOnlyList{string}, string, CancellationToken)"/> does with the <c>dotnet</c> at <paramref name="path"/>, each thing said added to <paramref name="said"/> as it is met.</summary>
+    /// <summary>What <see cref="ReadyAsync(IReadOnlyList{string}, IReadOnlyList{string}, string, CancellationToken, bool)"/> does with the <c>dotnet</c> at <paramref name="path"/>, each thing said added to <paramref name="said"/> as it is met.</summary>
     private async Task ReadyAsync(string path, IReadOnlyList<(string Asked, IReadOnlyList<string> Folders)> trees, IReadOnlyList<string> written, string empty, List<string> said, CancellationToken cancellationToken)
     {
         var stands = fileSystem.ResolveLinks(path);
@@ -153,14 +162,10 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
     }
 
     /// <summary>The folder of the account <c>dotnet</c> leaves its marks in.</summary>
-    private string Marks => Path.Combine(CliHome, ".dotnet");
-
-    private string CliHome => _variables("DOTNET_CLI_HOME") is { Length: > 0 } named ? named : host.HomeDirectory;
+    private string Marks => Path.Combine(DotnetHome.Of(host, _variables), ".dotnet");
 
     /// <summary>NuGet's configuration of the account, which it makes where it is not there.</summary>
-    private string NuGetConfiguration => host.RoamingApplicationData is { } roaming
-        ? Path.Combine(roaming, "NuGet", "NuGet.Config")
-        : Path.Combine(CliHome, ".nuget", "NuGet", "NuGet.Config");
+    private string NuGetConfiguration => DotnetHome.NuGetConfiguration(host, _variables);
 
     /// <summary>Whether the account holds the mark of <paramref name="sdk"/>'s first command and NuGet's configuration, each looked for as <c>dotnet</c> itself does before it writes it.</summary>
     private bool Ran(string sdk) => fileSystem.FileExists(Path.Combine(Marks, $"{sdk}.dotnetFirstUseSentinel")) && fileSystem.FileExists(NuGetConfiguration);

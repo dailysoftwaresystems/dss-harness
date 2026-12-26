@@ -406,6 +406,32 @@ public sealed class ReasonStepRunner(
             return FlowStepResult.Refused(Unanswered.Ending(untold) ?? untold, $"'{run.Spelling}' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: {ReportText.Sentence(untold.Message)}");
         }
 
+        // What a program of an attempt a kill cut off changed outside the step's paths is put back before anything goes on there.
+        var beyond = ground.StepStart is { } stood
+            ? new WritesOutside(fileSystem, gitClient, clock, layout.InstanceDirectory(fileSystem, run.Instance, agent), stood, new AgentPolicy(fileSystem, platform, ground))
+            : null;
+        await PutBackAsync(ends: false).ConfigureAwait(false);
+
+        async Task PutBackAsync(bool ends)
+        {
+            if (beyond is null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (await (ends ? beyond.EndAsync() : beyond.AgainAsync(agent is null ? null : store.ReadSeed(layout, agent))).ConfigureAwait(false) is { } left)
+                {
+                    harnessOutput.Warn(Type, $"'{run.Spelling}': {left}.");
+                }
+            }
+            catch (Exception untold) when (KnownCauses.Unplaced(untold))
+            {
+                harnessOutput.Warn(Type, $"'{run.Spelling}': what a program of its agent's changed outside the paths it writes could not be put back now: {ReportText.Sentence(untold.Message)}");
+            }
+        }
+
         // The operating system's isolation the launch runs under, decided before anything of the step is handed over: a
         // launch that starts Claude Code's process starts it inside the mechanism, or with none where this machine has
         // none - said as the launch starts, under either mode, for nothing it writes is built, tested or run without one
@@ -767,6 +793,7 @@ public sealed class ReasonStepRunner(
             raised = counter.Began ? ex : Unanswered.Ending(ex) ?? ex;
         }
 
+        await PutBackAsync(ends: true).ConfigureAwait(false);
         launched.Began = counter.Began;
 
         if (run.Handoff is not null && counter.Began)

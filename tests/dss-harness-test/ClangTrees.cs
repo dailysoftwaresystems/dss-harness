@@ -18,7 +18,7 @@ internal static class ClangTrees
     public const string Build = "build/tree";
 
     /// <summary>Whether <paramref name="path"/> is a file of C or C++, by its name.</summary>
-    public static bool Is(string path) => Path.GetExtension(path) is ".c" or ".cc" or ".cpp" or ".cxx" or ".h" or ".hh" or ".hpp" or ".hxx" or ".ipp" or ".inl";
+    public static bool Is(string path) => Path.GetExtension(path) is var ending && (ending is ".c" or ".h" || CFamilyReading.CppSources.Contains(ending) || CFamilyReading.CppHeaders.Contains(ending));
 
     /// <summary>Whether a build compiles <paramref name="path"/> itself, and no file that includes it alone.</summary>
     public static bool IsCompiled(string path) => Path.GetExtension(path) is ".c" or ".cc" or ".cpp" or ".cxx";

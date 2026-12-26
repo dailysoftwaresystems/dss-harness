@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
 
@@ -17,7 +18,8 @@ namespace DssHarness.Core.Codebase;
 /// </summary>
 /// <param name="queries">The view walked.</param>
 /// <param name="before">What the changes changed was before them.</param>
-internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IReadOnlyList<GraphBefore> before)
+/// <param name="unread">What of the changes could not be read (<see cref="CodebaseAffectedLacks.Unread"/>).</param>
+internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IReadOnlyList<GraphBefore> before, IReadOnlyList<GraphLacking> unread)
 {
     // ---- What of a node a place is ----
 
@@ -239,6 +241,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Readers = GraphRelations.Edges(GraphRelations.Readers);
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Compiling = [(GraphSide.In, CodeEdgeKinds.Uses), (GraphSide.In, CodeEdgeKinds.References), (GraphSide.In, CodeEdgeKinds.Inherits)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Importing = [(GraphSide.In, CodeEdgeKinds.Imports)];
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Including = [(GraphSide.Out, CodeEdgeKinds.Imports)];
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Called = [(GraphSide.Out, CodeEdgeKinds.Calls)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Taking = [(GraphSide.In, CodeEdgeKinds.Includes)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Takes = [(GraphSide.Out, CodeEdgeKinds.Includes)];
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Building = [(GraphSide.In, CodeEdgeKinds.ProjectReference)];
@@ -246,16 +250,16 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     private readonly CodebaseAffectedIndex _index = queries.Affecting;
 
-    private readonly Lazy<CodebaseAffectedLacks> _lacks = new(() => LacksOf(queries, before));
+    private readonly Lazy<CodebaseAffectedLacks> _lacks = new(() => LacksOf(queries, before, unread));
 
-    /// <summary>What languages' resolvers lacked of the view, and of the sides the changes were compared by (<see cref="GraphBefore.Lacking"/>).</summary>
+    /// <summary>What languages' resolvers lacked of the view, of the sides the changes were compared by (<see cref="GraphBefore.Lacking"/>), and of the changed files that could not be read (<see cref="CodebaseAffectedLacks.Unread"/>).</summary>
     public CodebaseAffectedLacks Lacked => _lacks.Value;
 
-    private static CodebaseAffectedLacks LacksOf(CodebaseGraphQueries queries, IReadOnlyList<GraphBefore> before)
+    private static CodebaseAffectedLacks LacksOf(CodebaseGraphQueries queries, IReadOnlyList<GraphBefore> before, IReadOnlyList<GraphLacking> unread)
     {
         var sides = GraphLacking.Together(before.SelectMany(one => one.Lacking ?? []));
 
-        return sides.Count == 0 ? queries.Affecting.Lacks : new CodebaseAffectedLacks(queries, queries.Affecting, [.. queries.Affecting.Lacking, .. sides]);
+        return sides.Count + unread.Count == 0 ? queries.Affecting.Lacks : new CodebaseAffectedLacks(queries, queries.Affecting, [.. queries.Affecting.Lacking, .. sides, .. unread]);
     }
 
     private readonly ILookup<GraphAffecting, GraphWas> _was = before.SelectMany(was => was.Changes).ToLookup(was => was.Change);
@@ -270,6 +274,15 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>What names each function or variable whose definitions were asked of, by the name (<see cref="NamersOf"/>).</summary>
     private readonly Dictionary<string, NamedBy> _namers = new(StringComparer.Ordinal);
     private readonly List<(string Test, string? Type)> _runs = [];
+
+    /// <summary>What includes each file asked of within a declaration (<see cref="TakenIn"/>).</summary>
+    private readonly Dictionary<string, (IReadOnlyList<(GraphStep Step, bool IsMember)> Within, bool Elsewhere, bool IsList)> _takenIn = new(StringComparer.Ordinal);
+
+    /// <summary>What each include of a file asked of stands within (<see cref="HoldersIn"/>).</summary>
+    private readonly Dictionary<string, (Dictionary<int, ExtractNode> Held, HashSet<int> Unheld)> _holders = new(StringComparer.Ordinal);
+
+    /// <summary>What each file asked of includes, at any remove, itself among it, by id (<see cref="IsOfItsOwnMacro"/>).</summary>
+    private readonly Dictionary<string, HashSet<string>> _includes = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Test, string? Type), int> _runOrders = [];
 
     /// <summary>Whether a part of each member asked of is declared in a type (<see cref="IsOfAType"/>).</summary>
@@ -520,6 +533,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             }
         }
 
+        if (change.Id is { } id && queries.PartIn(id, change.Path) is { } part)
+        {
+            foreach (var step in OfText(change.Path, part.Node, changed: true))
+            {
+                yield return step;
+            }
+        }
+
         if (!change.Rebound)
         {
             yield return Step(Key(Content, file), Holds);
@@ -529,6 +550,159 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         {
             yield return step;
         }
+    }
+
+    /// <summary>
+    /// What <paramref name="node"/>, of a file whose text others include, leads to besides as a part of that text. A file included within a declaration - an enumeration, a
+    /// function's body, a table - is that declaration's text, whatever its lines are read as: what changed of it changed each such declaration, and what a line of it does,
+    /// the function or the variable that holds it does. Included at a file's top, a use of a macro is what each includer makes of it, which the names of one say nothing of for another:
+    /// it is code its file is loaded with, but where the macro is that file's own or of what it includes, one thing for all, and something names what it makes. So is
+    /// all that changed of a file that is a list by its name (<see cref="ICodeGraphExtractor.IsListOfText"/>), or that braces of no node include (<see cref="ExtractImport.Unheld"/>).
+    /// </summary>
+    /// <param name="path">The file that holds it.</param>
+    /// <param name="node">The node.</param>
+    /// <param name="changed">Whether it changed itself; what it names did, otherwise.</param>
+    private IEnumerable<GraphStep> OfText(string path, ExtractNode node, bool changed)
+    {
+        if (queries.Files.GetValueOrDefault(path)?.Language is not { } language || CodeGraphExtractors.OfThisBuild.Find(language) is not { IncludesText: true } reader)
+        {
+            yield break;
+        }
+
+        var (within, elsewhere, list) = TakenIn(path);
+
+        foreach (var (step, isMember) in within)
+        {
+            if (changed || isMember)
+            {
+                yield return step;
+            }
+        }
+
+        // A test a macro writes is run by its framework and named by nothing, so of one the macro alone is asked.
+        if (elsewhere && (changed || !node.Test) && (node.TestByMacro
+            ? !IsOfItsOwnMacro(path, node.Id.Whole()) || (!node.Test && !_index.Sure(node.Id.Whole(), Naming).Any(step => step.To != node.Id.Whole()))
+            : changed && (list || reader.IsListOfText(path))))
+        {
+            yield return Step(Key(Loaded, CodeGraphIds.FileId(path)), Holds);
+        }
+    }
+
+    /// <summary>Whether each macro the use <paramref name="id"/> in the file at <paramref name="path"/> is of is defined there or in what that includes, at any remove, or by no file of the tree: then it is one thing to all that include the file.</summary>
+    private bool IsOfItsOwnMacro(string path, string id)
+    {
+        var macros = _index.Sure(id, Called).SelectMany(step => queries.PartsOf(step.To)).Where(part => part.Node.Textual).ToList();
+
+        if (macros.All(macro => macro.Path == path))
+        {
+            return true;
+        }
+
+        if (!_includes.TryGetValue(path, out var included))
+        {
+            included = _includes[path] = Walk.Visit([CodeGraphIds.FileId(path)], file => file, file => _index.Sure(file, Including).Select(step => step.To), comparer: StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        }
+
+        return macros.All(macro => included.Contains(CodeGraphIds.FileId(macro.Path)));
+    }
+
+    /// <summary>
+    /// The declarations that include the file at <paramref name="path"/> within themselves, itself or through what else includes it, each as it changed, with whether it is a member and no type; and whether
+    /// anything includes it outside of any, or nothing does; and whether it is, there, the text of braces that are no node's.
+    /// </summary>
+    private (IReadOnlyList<(GraphStep Step, bool IsMember)> Within, bool Elsewhere, bool IsList) TakenIn(string path)
+    {
+        if (_takenIn.TryGetValue(path, out var known))
+        {
+            return known;
+        }
+
+        var within = new List<(GraphStep Step, bool IsMember)>();
+        var (elsewhere, list) = (false, false);
+        var seen = new HashSet<string>(StringComparer.Ordinal) { path };
+        var left = new Queue<string>(seen);
+
+        while (left.TryDequeue(out var taken))
+        {
+            foreach (var step in _index.SureAt(CodeGraphIds.FileId(taken), Importing))
+            {
+                if (CodeGraphIds.PathOf(step.To) is not { } importer || queries.ExtractOf(importer) is not { } extract)
+                {
+                    continue;
+                }
+
+                list |= step.Lines.Any(HoldersIn(importer, extract).Unheld.Contains);
+
+                foreach (var line in step.Lines)
+                {
+                    if (HoldersIn(importer, extract).Held.TryGetValue(line, out var holder))
+                    {
+                        var (held, isMember) = (holder.Id.Whole(), holder.Kind == CodeNodeKinds.Member);
+
+                        if ((isMember ? DoesIn(importer, held) : Key(Type, held)) is { } place)
+                        {
+                            within.Add((Step(place, Holds), isMember));
+                        }
+
+                        // A line more or less gives each constant of an enumeration after it another value, and one with no name is no node of the type that holds it.
+                        if (!isMember)
+                        {
+                            within.Add((Step(Key(Whole, CodeGraphIds.FileId(path)), Holds), false));
+                        }
+                    }
+                    else
+                    {
+                        elsewhere = true;
+
+                        if (seen.Add(importer))
+                        {
+                            left.Enqueue(importer);
+                        }
+                    }
+                }
+            }
+        }
+
+        return _takenIn[path] = ([.. within.Distinct()], elsewhere || within.Count == 0, list);
+    }
+
+    /// <summary>The innermost type or member each include of the file at <paramref name="path"/> stands within, by its line, and the lines of those within braces of no node; neither for one at the file's top. Told once a file, in one pass of its declarations.</summary>
+    private (Dictionary<int, ExtractNode> Held, HashSet<int> Unheld) HoldersIn(string path, FileExtract extract)
+    {
+        if (_holders.TryGetValue(path, out var known))
+        {
+            return known;
+        }
+
+        var nodes = Work.Each(extract.Nodes).Where(node => node is { Kind: CodeNodeKinds.Type or CodeNodeKinds.Member, Textual: false } && node.Start < node.End).OrderBy(node => node.Start).ThenByDescending(node => node.End).ToList();
+        var open = new Stack<ExtractNode>();
+        var holders = new Dictionary<int, ExtractNode>();
+        var next = 0;
+
+        foreach (var line in extract.Imports.Select(import => import.Line).Distinct().Order())
+        {
+            for (; next < nodes.Count && nodes[next].Start < line; next++)
+            {
+                while (open.TryPeek(out var before) && before.End < nodes[next].Start)
+                {
+                    _ = open.Pop();
+                }
+
+                open.Push(nodes[next]);
+            }
+
+            while (open.TryPeek(out var ended) && ended.End < line)
+            {
+                _ = open.Pop();
+            }
+
+            if (open.TryPeek(out var holder))
+            {
+                holders[line] = holder;
+            }
+        }
+
+        return _holders[path] = (holders, [.. extract.Imports.Where(import => import.Unheld).Select(import => import.Line)]);
     }
 
     /// <summary>What prints a value of the record <paramref name="id"/> in the order it declares its own in: the member its compiler makes that reads each (<see cref="CodeGraphGeneratedMember.IsPrinting"/>); none where code writes that.</summary>
@@ -801,6 +975,11 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         if ((node.Top && !node.WithHolder) || node.Textual)
         {
             yield return Step(Key(Loaded, file), Holds);
+        }
+
+        foreach (var step in OfText(path, node, changed: false))
+        {
+            yield return step;
         }
 
         if (node.WithProject)

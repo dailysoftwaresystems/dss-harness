@@ -1,0 +1,1 @@
+{"nodes":[{"id":"cpp:none(T)","kind":"member","name":"none","qualified":"none","start":1,"end":1,"signature":"template <class T> T none(T)","subKind":"function","bodyStart":1,"modifiers":["template"],"minArity":1,"maxArity":1}],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[]}

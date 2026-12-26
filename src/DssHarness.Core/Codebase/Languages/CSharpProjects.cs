@@ -202,7 +202,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
     /// <summary>
     /// Why the build tool is asked nothing of the project at <paramref name="project"/>, and nothing is started for it: the SDK its build runs is none C# is bound with
-    /// (<see cref="CSharpCompilers.TooOld"/>), or cannot be told. Null where it is asked.
+    /// (<see cref="CSharpCompilers.TooOld"/>), cannot be told, or holds a compiler that binds nothing. Null where it is asked.
     /// </summary>
     private async Task<string?> RefusedAsync(string project, CancellationToken cancellationToken)
         => _through is { } through ? (await through.SdkOf(Path.GetDirectoryName(project)!, cancellationToken).ConfigureAwait(false)).Why : null;

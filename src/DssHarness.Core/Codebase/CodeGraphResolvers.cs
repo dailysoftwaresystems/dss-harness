@@ -505,6 +505,12 @@ public sealed record CodeGraphMadeFrom(string Place, bool Stays);
 public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionary<string, CodeGraphFileEntry> Entries)
 {
     /// <summary>
+    /// The files the change its build units are asked for takes out (<see cref="ICodeGraphResolver.UnitsOfAsync"/>), by their paths from the root, as the change says: never told of the disk, for a side the change adds may be kept
+    /// elsewhere. Empty of any other question.
+    /// </summary>
+    internal IReadOnlySet<string> TakenOut { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
     /// Which files of <see cref="Entries"/> each resolver binds, where the tree's maker keeps it beside them
     /// (<see cref="CodeGraphLinkedFiles"/>) - changed by the paths a sync changed alone - so no question of them looks at every
     /// entry; null where it keeps none, and each question looks at every entry.

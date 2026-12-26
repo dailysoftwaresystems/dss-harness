@@ -127,7 +127,8 @@ public sealed partial class FlowCoordinator
     /// <summary>
     /// Takes out of <paramref name="instance"/>'s tellings each note the attempt a crash cut off was posted and its stream does
     /// not show its agent read (<see cref="FlowCutAttempt.MessagesRead"/>), so it is given again; where the stream does not say,
-    /// each of the attempt's, for one given twice is told by its id and one given never is lost.
+    /// each of the attempt's, for one given twice is told by its id and one given never is lost. One the stream shows read and no
+    /// telling says, for the crash came before the loop recorded it, is recorded as given to that attempt.
     /// </summary>
     /// <param name="instance">The step.</param>
     /// <param name="attempt">The attempt cut off.</param>
@@ -138,6 +139,12 @@ public sealed partial class FlowCoordinator
         {
             _ = instance.TellingTakenOut(told.Update, FlowStepTold.ByMessage, _clock.GetUtcNow());
             NotesTakenBack(instance, [told.Update]);
+        }
+
+        foreach (var id in cut?.MessagesRead.Where(id => FlowNote.IsId(id) && !instance.Tellings.Stands(id, FlowStepTold.ByMessage)).OrderBy(id => id.Length).ThenBy(id => id, StringComparer.Ordinal).ToList() ?? [])
+        {
+            instance.ToldAlso(new FlowStepTold(id, _clock.GetUtcNow(), FlowStepTold.ByMessage) { Attempt = attempt });
+            _notesGiven?.Give(id, instance.Id, attempt);
         }
     }
 
@@ -215,6 +222,15 @@ public sealed partial class FlowCoordinator
         /// <summary>The note <paramref name="id"/> names, where it was given to that attempt of that step; null where it waits, or was given elsewhere since.</summary>
         public FlowNote? NoteGivenTo(string id, string step, int attempt)
             => Given.TryGetValue(id, out var to) && to == (step, attempt) && _byId.TryGetValue(id, out var held) ? held.Note : null;
+
+        /// <summary>Keeps that the note <paramref name="id"/> names was given, where it is one of those held.</summary>
+        public void Give(string id, string step, int attempt)
+        {
+            if (_byId.TryGetValue(id, out var held))
+            {
+                Give(held.Note, step, attempt);
+            }
+        }
 
         /// <summary>Lets the note <paramref name="id"/> names wait again.</summary>
         public void TakeBack(string id)

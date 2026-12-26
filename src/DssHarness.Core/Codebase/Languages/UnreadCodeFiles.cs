@@ -35,7 +35,7 @@ internal static class UnreadCodeFiles
         new("assembly") { Extensions = [".asm", ".masm", ".nasm", ".s"] },
         new("AutoHotkey or AutoIt") { Extensions = [".ahk", ".au3"], NameCase = NameCase.Caseless },
         new("Ballerina") { Extensions = [".bal"] },
-        new("C or C++") { Extensions = [".c++", ".c++m", ".ccm", ".cppm", ".cxxm", ".def", ".h++", ".i", ".ii", ".ino", ".ixx", ".mxx", ".tcc", ".tpp", ".txx"], Patterns = ["*.c.in", "*.cpp.in", "*.h.in", "*.hpp.in"] },
+        new("C or C++") { Extensions = [".c++m", ".ccm", ".cppm", ".cxxm", ".i", ".ii", ".ino", ".ixx", ".mxx"], Patterns = ["*.c.in", "*.cpp.in", "*.h.in", "*.hpp.in"] },
         new("C#") { Extensions = [".cake", ".csx", ".dib", ".il"], Programs = ["csi", "dotnet", "dotnet-script"] },
         new("Clojure") { Names = ["bb.edn", "deps.edn", "shadow-cljs.edn"], Extensions = [".clj", ".cljc", ".cljr", ".cljs"], Programs = ["bb", "clj", "clojure"] },
         new("COBOL") { Extensions = [".cbl", ".cob", ".cobol", ".cpy"], NameCase = NameCase.Caseless },

@@ -24,7 +24,7 @@ public sealed class AffectedTestsTests
 
     /// <summary>
     /// The graph's answer is told whole in the selection's words: each test a change reaches with its changes and its path,
-    /// each doubt, which adds none, each change that reaches no test, and every change asked of.
+    /// each doubt, one of a document adding none, each change that reaches no test, and every change asked of.
     /// </summary>
     [Fact]
     public void TheGraphsAnswer_IsToldInTheSelectionsWords()
@@ -39,7 +39,7 @@ public sealed class AffectedTestsTests
         ]);
         var fill = new GraphAffecting("src/Shop/Box.cs") { Id = "csharp:Box.Fill()" };
         var run = new GraphAffecting("src/Shop/Hosted.cs") { Id = "csharp:Hosted.Run()" };
-        var untold = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, Cart, "a side of it could not be read");
+        var untold = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, "docs/notes.md", "a side of it could not be read");
         var graph = CodebaseAffected.Of(tree.Queries, [fill, run], [tree.Before(tree, fill, run)], [untold]);
         var answer = AffectedTests.Of(graph);
 
@@ -49,7 +49,7 @@ public sealed class AffectedTestsTests
         Assert.Equal(["Box.Fill changed", "BoxTests.Fills tests Box.Fill"], Said(fills.Path));
 
         var doubt = Assert.Single(answer.Doubts);
-        Assert.Equal((GraphAffectedDoubts.Untold, Cart, "a side of it could not be read", false), (doubt.Kind, doubt.Path, doubt.Why, doubt.Unbounded));
+        Assert.Equal((GraphAffectedDoubts.Untold, "docs/notes.md", "a side of it could not be read", false), (doubt.Kind, doubt.Path, doubt.Why, doubt.Unbounded));
 
         Assert.Equal([new ChangeAsked("src/Shop/Box.cs") { Id = "csharp:Box.Fill()" }, new ChangeAsked("src/Shop/Hosted.cs") { Id = "csharp:Hosted.Run()" }], answer.Changes);
         Assert.Equal(new ChangeAsked("src/Shop/Hosted.cs") { Id = "csharp:Hosted.Run()" }, Assert.Single(answer.Untested).Change);
@@ -85,11 +85,11 @@ public sealed class AffectedTestsTests
     }
 
     /// <summary>
-    /// A doubt given of what could not be told of a file adds no test and takes none away; one of no file leaves what changed
+    /// A doubt given of what could not be told of a file runs every test of its projects and takes none away; one of no file leaves what changed
     /// untold, and every leg runs whole, saying why.
     /// </summary>
     [Fact]
-    public void ADoubtGivenOfAFile_AddsNoTest_AndOneOfNoFile_LeavesEveryLegWhole()
+    public void ADoubtGivenOfAFile_RunsItsProjectsTests_AndOneOfNoFile_LeavesEveryLegWhole()
     {
         var tree = AffectedTree.Of(
         [
@@ -104,10 +104,8 @@ public sealed class AffectedTestsTests
         var anywhere = new GraphAffectedDoubt(GraphAffectedDoubts.Untold, string.Empty, "the agent could not be weighed");
 
         var bounded = AffectedTests.Of(CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [cart]));
-        var told = Assert.Single(bounded.Doubts);
-
-        Assert.Equal((GraphAffectedDoubts.Untold, Cart, false), (told.Kind, told.Path, told.Unbounded));
-        Assert.Equal(["csharp:BoxTests.Fills()"], bounded.Tests.Select(reach => reach.Test.Id));
+        Assert.Equal([(GraphAffectedDoubts.Lacking, "src/Shop/Shop.csproj", false), (GraphAffectedDoubts.Untold, Cart, false)], bounded.Doubts.Select(told => (told.Kind, told.Path, told.Unbounded)));
+        Assert.Equal(["csharp:BoxTests.Fills()", "csharp:ShopTests.Shops()"], bounded.Tests.Select(reach => reach.Test.Id));
         Assert.Empty(bounded.Unbounded);
 
         var whole = AffectedTests.Of(CodebaseAffected.Of(tree.Queries, [add, fill], [tree.Before(tree, add, fill)], [anywhere]));

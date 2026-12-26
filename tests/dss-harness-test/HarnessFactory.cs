@@ -39,7 +39,8 @@ public sealed class HarnessFactory
     /// What every program the services start passes through, over the real runner - a test's counting of what git is
     /// started for; the real runner alone where this is left out.
     /// </param>
-    public HarnessFactory(bool verbose = false, HomeShorthand? home = null, Func<IProcessRunner, IProcessRunner>? processes = null)
+    /// <param name="files">What every file the services read passes through, over the real file system; the real one alone where this is left out.</param>
+    public HarnessFactory(bool verbose = false, HomeShorthand? home = null, Func<IProcessRunner, IProcessRunner>? processes = null, Func<IFileSystem, IFileSystem>? files = null)
     {
         // This machine as a user's process on it, whatever account runs the suite - an administrator's on a hosted Windows
         // runner, where every agent the real answer reaches would be refused as elevated; a test of that refusal asks for
@@ -51,7 +52,8 @@ public sealed class HarnessFactory
         // that the recorder behaves, not that the output does.
         Output = new ConsoleHarnessOutput(StandardOutput, StandardError, verbose, home);
 
-        FileSystem = new IsolatedFiles(new PhysicalFileSystem(FilePermissions));
+        var physical = new IsolatedFiles(new PhysicalFileSystem(FilePermissions));
+        FileSystem = files is null ? physical : files(physical);
         var runner = new ProcessRunner(Platform, FilePermissions, CliRunner.CliProgram);
         ProcessRunner = processes is null ? runner : processes(runner);
         _heard = processes is not null;

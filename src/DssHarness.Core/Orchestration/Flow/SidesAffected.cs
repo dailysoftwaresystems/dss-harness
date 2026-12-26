@@ -71,6 +71,9 @@ internal static class SidesAffected
         var view = new CodebaseGraphQueries(read);
         var (affecting, before, unseen) = ItemAffected.Affecting(own, view);
 
+        // What a link led to that the change took away, no view holds.
+        unseen = [.. unseen, .. sides.Where(file => file is { WasLink: true, After: CodeFileSide.None }).Select(file => new GraphAffectedDoubt(GraphAffectedDoubts.Untold, file.Path, "it was a link, which the graph does not follow") { Link = true })];
+
         return new AffectedAsk(item, name, [], AffectedTests.Of(CodebaseAffected.Of(view, affecting, before, unseen), programs))
         {
             Unheld = compared.Unheld is { } unheld ? [new AffectedUnheld(unheld)] : [],

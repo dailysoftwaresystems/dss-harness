@@ -1,6 +1,10 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
+using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
@@ -68,8 +72,19 @@ public sealed class CodebaseAffected
     /// <summary>Each file a language's resolver lacked what binds it for, with its whole project (<see cref="CodebaseAffectedIndex.Lacking"/>).</summary>
     private readonly HashSet<string> _lacking;
 
+    /// <summary>The projects that build a changed file of code that could not be read (<see cref="CodebaseAffectedLacks.Unread"/>), by id.</summary>
+    private readonly HashSet<string> _notReadIn;
+
+    /// <summary>Each other path of the tree that leads to a changed file, by that file's (<see cref="CodebaseAffectedIndex.PathsTo"/>): no change of its own, what comes to it is the file's.</summary>
+    private readonly Dictionary<string, List<string>> _ledTo;
+
     private CodebaseAffected(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before, IReadOnlyList<GraphAffectedDoubt> untold)
     {
+        // A change of a file comes to what each path of the tree that leads to it does too: a build that reads it through a link reads what changed.
+        var paths = changes.Select(change => change.Path).ToHashSet(StringComparer.Ordinal);
+        _ledTo = Work.Each(changes).Where(change => !change.Rebound).Select(change => change.Path).Distinct(StringComparer.Ordinal)
+            .Select(path => (Path: path, Led: queries.Affecting.PathsTo(path).Where(paths.Add).ToList())).Where(of => of.Led.Count > 0).ToDictionary(of => of.Path, of => of.Led, StringComparer.Ordinal);
+
         _queries = queries;
         Changes = changes;
 
@@ -77,8 +92,10 @@ public sealed class CodebaseAffected
 
         // A record of another build is kept as none: its places may name what this build never made.
         _theirs = [.. before.Where(one => !one.OfThisBuild())];
-        _places = new CodebaseAffectedPlaces(queries, [.. before.Where(one => one.OfThisBuild())]);
-        var began = new CodebaseAffectedWalk(_places, [.. changes.Select(change => (IReadOnlyList<GraphStep>)[.. _places.Began(change), .. _places.BeganLacked(change), .. _places.BeganFailed(change)])]);
+        var unread = changes.Count == 0 ? [] : CodebaseAffectedLacks.Unread(queries.Affecting, changes, [.. _ledTo.Values.SelectMany(led => led)], untold);
+        _notReadIn = unread.SelectMany(lack => lack.Files).SelectMany(queries.Affecting.BuildersOf).ToHashSet(StringComparer.Ordinal);
+        _places = new CodebaseAffectedPlaces(queries, [.. before.Where(one => one.OfThisBuild())], unread);
+        var began = new CodebaseAffectedWalk(_places, [.. changes.Select(change => (IReadOnlyList<GraphStep>)[.. AlongLinks(change).SelectMany(at => _places.Began(at).Concat(_places.BeganLacked(at)).Concat(_places.BeganFailed(at)))])]);
         _walk = began.Gated(IsListed);
         _files = new(() => Unbounded!.Count > 0 ? ([], []) : FilesOf(began.Gated(place => IsListed(place) || EndOf(place) is not null)));
 
@@ -92,7 +109,7 @@ public sealed class CodebaseAffected
         var lacked = changes.Count > 0 && _places.Lacked.Lacking.Count > 0;
         Lacking = lacked ? LackingOf(began) : [];
         Unstated = lacked ? UnstatedOf() : [];
-        Doubts = [.. Unstated.Select(UnstatedDoubt).Concat(Lacking.Select(LackingDoubt)).Concat(changes.SelectMany(change => Unheld(change).Concat(MetBy(queries, change, _lacking.Contains(change.Path))))).Concat(untold).Concat(changes.Count == 0 ? [] : Unreferenced().Concat(UnboundNames())).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id))];
+        Doubts = [.. Unstated.Select(UnstatedDoubt).Concat(Lacking.Select(LackingDoubt)).Concat(changes.SelectMany(change => Unheld(change).Concat(MetBy(queries, change, _lacking.Contains(change.Path))))).Concat(_ledTo.SelectMany(of => of.Value.Select(led => LedDoubt(led, of.Key)))).Concat(TakenOut(changes)).Concat(untold).Concat(changes.Count == 0 ? [] : Unreferenced().Concat(UnboundNames())).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id))];
         Unbounded = [.. Doubts.Where(doubt => doubt.Path.Length == 0)];
 
         var reached = _walk.Reached.Where(IsListed).ToList();
@@ -106,7 +123,7 @@ public sealed class CodebaseAffected
         // What of a file bound to nothing with its whole project names otherwise what it names, its own text unmoved, is no change to test.
         // Nor is one said to reach no test for which a leg runs whole.
         var whole = Unstated.SelectMany(unstated => unstated.Files).ToHashSet(StringComparer.Ordinal);
-        Untested = Unbounded.Count > 0 ? [] : [.. changes.Where((change, order) => !reaching.Contains(order) && !whole.Contains(change.Path) && !(change.Rebound && _lacking.Contains(change.Path)))];
+        Untested = Unbounded.Count > 0 ? [] : [.. changes.Where((change, order) => !reaching.Contains(order) && !AlongLinks(change).Any(at => whole.Contains(at.Path)) && !(change.Rebound && _lacking.Contains(change.Path)))];
         _changesOf = new(() => _walk.SourcesOf(tests, Changes));
 
         // Every test the tree holds is below its root: one walk from there, each place once, so it is linear in the tests,
@@ -136,6 +153,7 @@ public sealed class CodebaseAffected
     /// What a language's resolver lacked to bind a project the changes come to - a file of it changed, or one of a project it is
     /// built on, at any remove, as the project files say - each once with every project taken whole for it: which of its tests a
     /// change reaches is not known, so every one is in <see cref="Tests"/>, with every test of each project built on it, or that may be.
+    /// So too of a changed file of code that could not be read, whatever stopped it (<see cref="CodebaseAffectedLacks.Unread"/>).
     /// None of a project no change comes to, whose tests none runs for. So too of one bound to nothing as it was before the
     /// changes and bound now (<see cref="GraphBefore.Lacking"/>): what they came to then, nothing says.
     /// </summary>
@@ -240,7 +258,7 @@ public sealed class CodebaseAffected
         ArgumentNullException.ThrowIfNull(after);
         ArgumentNullException.ThrowIfNull(changes);
 
-        var (then, now) = (new CodebaseAffectedPlaces(before, []), new CodebaseAffectedPlaces(after, []));
+        var (then, now) = (new CodebaseAffectedPlaces(before, [], []), new CodebaseAffectedPlaces(after, [], []));
         var steps = new Dictionary<string, IReadOnlyList<GraphStep>>(StringComparer.Ordinal);
 
         // What reads a set of files is told by the set, which none of them may be in any more, nor any file at all; and what comes to a declaration only a
@@ -456,7 +474,7 @@ public sealed class CodebaseAffected
 
         for (var change = 0; change < Changes.Count; change++)
         {
-            foreach (var step in _places.Began(Changes[change]))
+            foreach (var step in AlongLinks(Changes[change]).SelectMany(_places.Began))
             {
                 Work.Step();
                 Into(began, step.To).Add((change, step));
@@ -626,6 +644,7 @@ public sealed class CodebaseAffected
     private List<GraphUnstated> UnstatedOf()
         => [.. Work.Each(Changes)
             .Where(change => !change.Rebound)
+            .SelectMany(AlongLinks)
             .Select(change => (change.Path, Lack: _places.Lacked.UnstatedOf(change.Path)))
             .Where(change => change.Lack is not null)
             .GroupBy(change => change.Lack!.Value, change => change.Path)
@@ -668,7 +687,8 @@ public sealed class CodebaseAffected
                 .ToList();
             var files = taken.SelectMany(index.FilesOfProject).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
 
-            var unread = FilesDeclaring(taken).Where(file => index.UnreadLanguageOf(file) is not null).ToList();
+            var unread = FilesDeclaring(taken.Where(project => _queries.PartsOf(project).Any(part => index.UnreadLanguageOf(part.Path) is not null) || _notReadIn.Contains(project)
+                || index.FilesOfProject(project).Any(file => _queries.Files[file].State != CodeFileStates.Generated && index.IsUnread(file) && index.LanguagesOf(file).Count > 0)));
 
             lacks.Add(new GraphLackingReached(
                 _places.Lacked.Lacking[order].Lack,
@@ -693,15 +713,74 @@ public sealed class CodebaseAffected
         static string Every(string project) => CodebaseAffectedPlaces.Key(CodebaseAffectedPlaces.Every, project);
     }
 
-    /// <summary>The frameworks a test in <paramref name="files"/>, or of the project files <paramref name="unread"/>, whose code nothing reads, may be of (<see cref="CodeTestFrameworks.Of"/>); none where it may be of any.</summary>
+    /// <summary>The frameworks a test in <paramref name="files"/>, or of the project files <paramref name="unread"/>, whose code was not read or nothing reads, may be of (<see cref="CodeTestFrameworks.Of"/>); none where it may be of any.</summary>
     private IReadOnlyList<string> FrameworksOf(IEnumerable<string> files, IEnumerable<string> unread)
     {
-        var each = files.Select(file => _queries.Files[file].Language).OfType<string>().Distinct(StringComparer.Ordinal)
-            .Where(language => CodeGraphExtractors.OfThisBuild.Find(language)?.BuiltBy is not null)
-            .Concat(unread.Select(file => _queries.Affecting.UnreadLanguageOf(file)!).Distinct(StringComparer.Ordinal))
+        var each = files.SelectMany(_queries.Affecting.ReadersOf).Where(reader => reader.BuiltBy is not null).Select(reader => reader.Language).Distinct(StringComparer.Ordinal)
+            .Concat(unread.Select(_queries.Affecting.UnreadLanguageOf).OfType<string>().Distinct(StringComparer.Ordinal))
             .Select(CodeTestFrameworks.Of).ToList();
 
         return each.Exists(frameworks => frameworks.Count == 0) ? [] : [.. each.SelectMany(frameworks => frameworks).Distinct(StringComparer.Ordinal)];
+    }
+
+    /// <summary><paramref name="change"/>, then the change of each other path that leads to its file, which is that one.</summary>
+    private IEnumerable<GraphAffecting> AlongLinks(GraphAffecting change)
+        => change.Rebound || !_ledTo.TryGetValue(change.Path, out var led) ? [change] : [change, .. led.Select(path => new GraphAffecting(path))];
+
+    /// <summary>The doubt of <paramref name="path"/>, which leads to the changed file <paramref name="file"/>.</summary>
+    private static GraphAffectedDoubt LedDoubt(string path, string file)
+        => new(GraphAffectedDoubts.NotRead, path, $"it leads to '{file}', which changed, by a link the graph does not follow");
+
+    /// <summary>What is said of a C# file taken out that no project file names, to follow it.</summary>
+    internal const string TakenInByNone = "it was taken out, and no project file says it took it in: a project that compiled it all the same, by a value its file does not tell or an item taken out too, is not known, "
+        + $"so a test of it may be missed - `{ToolPackage.Command} {TestService.CommandName}` without {AffectedSince.Option} runs every one";
+
+    /// <summary>
+    /// The doubt of each C# file the change took out that no project file of the tree says it takes in, though one may have compiled it, by a value no text tells or by an item the change took out: nothing keeps which.
+    /// None of a file whose project went with it, nor where no project stands.
+    /// </summary>
+    private IEnumerable<GraphAffectedDoubt> TakenOut(IReadOnlyList<GraphAffecting> changes)
+    {
+        var gone = changes.Where(change => !change.Rebound && !_queries.Files.ContainsKey(change.Path)).Select(change => change.Path).Distinct(StringComparer.Ordinal).ToList();
+        var sources = gone.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (sources.Count == 0 || !Work.Each(_queries.Files.Keys).Any(IsProject))
+        {
+            yield break;
+        }
+
+        var projects = gone.Where(IsProject).Select(CodeGraphIds.DirectoryOf).ToHashSet(StringComparer.Ordinal);
+
+        sources = [.. sources.Where(path => !Below(path) && _queries.Affecting.BuildersOf(path).Count == 0)];
+
+        if (sources.Count == 0)
+        {
+            yield break;
+        }
+
+        // Asked of the project files themselves: the graph holds no set of a folder the file was the last of.
+        var sets = new CodeFileSets(Work.Each(_queries.Files).Where(file => (file.Value.Language == MsbuildExtractor.Name || XmlExtractor.IsBuild(file.Key)) && CodeFileStates.Declares(file.Value.State)).Select(file => (file.Key, Extract: _queries.ExtractOf(file.Key)))
+            .Where(file => file.Extract is not null).SelectMany(file => CodeFileSet.Named(file.Key, file.Extract!)).DistinctBy(set => set.Id, StringComparer.Ordinal));
+
+        foreach (var path in sources.Where(path => sets.Holding(path, null).Count == 0))
+        {
+            yield return new(GraphAffectedDoubts.Unheld, path, TakenInByNone);
+        }
+
+        static bool IsProject(string path) => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+
+        bool Below(string path)
+        {
+            for (var folder = CodeGraphIds.DirectoryOf(path); ; folder = CodeGraphIds.DirectoryOf(folder))
+            {
+                Work.Step();
+
+                if (projects.Contains(folder) || folder.Length == 0)
+                {
+                    return projects.Contains(folder);
+                }
+            }
+        }
     }
 
     /// <summary>The doubt of the file at <paramref name="path"/> its resolver's mark <paramref name="mark"/> says it did not bind whole, in its resolver's words.</summary>
@@ -993,7 +1072,7 @@ public sealed record GraphLackingReached(ExtractLack Lack, IReadOnlyList<string>
     /// <summary>Those of <see cref="Projects"/> that are bound, and taken whole as what they are built on is not all told by their project files (<see cref="CodebaseAffectedIndex.Unseen"/>).</summary>
     public IReadOnlyList<string> Unseen { get; init; } = [];
 
-    /// <summary>Those of <see cref="Projects"/> whose code no implementation reads (<see cref="CodebaseAffectedIndex.UnreadLanguageOf"/>): what types they declare, and which of them are tests, is not told.</summary>
+    /// <summary>Those of <see cref="Projects"/> whose code no implementation reads (<see cref="CodebaseAffectedIndex.UnreadLanguageOf"/>), or built of a file that was not read (<see cref="CodebaseAffectedIndex.IsUnread"/>): what types they declare, and which of them are tests, is not told.</summary>
     public IReadOnlyList<string> Unread { get; init; } = [];
 }
 
@@ -1008,6 +1087,10 @@ public sealed record GraphUnstated(ExtractLack Lack, IReadOnlyList<string> Files
 /// <param name="Files">The files, relative to the tree with forward separators, in order.</param>
 public sealed record GraphLacking(ExtractLack Lack, IReadOnlyList<string> Files)
 {
+    /// <summary>Whether it is of <see cref="Files"/> alone, which were not read, and not of every file of the language: never kept.</summary>
+    [JsonIgnore]
+    public bool FilesAlone { get; init; }
+
     /// <summary>Each lack of <paramref name="lacks"/> once, with every file of it, in order.</summary>
     /// <param name="lacks">Lacks, one of them as often as it was met.</param>
     public static IReadOnlyList<GraphLacking> Together(IEnumerable<GraphLacking> lacks)
@@ -1096,7 +1179,7 @@ public static class GraphAffectedDoubts
 
     /// <summary>
     /// A language's resolver lacked what binds a project the changes come to - its tool is not installed here, or failed, or could
-    /// not be isolated - or no implementation reads the language its project file builds, so nothing says which tests they reach through it: every test of it and of each project built on it is
+    /// not be isolated - or no implementation reads the language its project file builds, or a changed file of it could not be read, so nothing says which tests they reach through it: every test of it and of each project built on it is
     /// reached (<see cref="CodebaseAffected.Lacking"/>), and a leg runs whole, where no project says what is built on it (<see cref="CodebaseAffected.Unstated"/>). The one
     /// kind that chooses tests, for it is of all of a project's at once.
     /// </summary>
@@ -1115,6 +1198,10 @@ public static class GraphAffectedDoubts
 /// <param name="Why">Why, as a clause that follows the name of what it is of.</param>
 public sealed record GraphAffectedDoubt(string Kind, string Path, string Why)
 {
+    /// <summary>Whether it is of a link the change took away, which no view holds any more: what the projects it stood in build may have read through it. Never kept.</summary>
+    [JsonIgnore]
+    public bool Link { get; init; }
+
     /// <summary>The declaration it is of, by id; <see langword="null"/> where it is of the file.</summary>
     public string? Id { get; init; }
 }

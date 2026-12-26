@@ -20,6 +20,9 @@ public sealed class CodeGraphTreeRoot
     /// <summary>The root by each other path that leads to it (<see cref="Of"/>): asked once, where a path the given one does not begin is read.</summary>
     private readonly Lazy<IReadOnlyList<(string Start, List<string> Names)>> _others;
 
+    /// <summary>Where a path of the machine leads, its links undone; null of a root on no disk (<see cref="LeadsTo"/>).</summary>
+    private readonly Func<string, string>? _leads;
+
     /// <summary>The same paths, as each is written (<see cref="AsGiven"/>).</summary>
     private readonly Lazy<IReadOnlyList<string>> _written;
 
@@ -32,8 +35,9 @@ public sealed class CodeGraphTreeRoot
     {
     }
 
-    private CodeGraphTreeRoot(string directory, Func<StringComparer> paths, Func<IEnumerable<string>> others)
+    private CodeGraphTreeRoot(string directory, Func<StringComparer> paths, Func<IEnumerable<string>> others, Func<string, string>? leads = null)
     {
+        _leads = leads;
         ArgumentNullException.ThrowIfNull(directory);
         ArgumentNullException.ThrowIfNull(paths);
 
@@ -54,7 +58,7 @@ public sealed class CodeGraphTreeRoot
     public static CodeGraphTreeRoot Of(IFileSystem fileSystem, string directory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
-        return new CodeGraphTreeRoot(directory, () => PathCase.Nearest(fileSystem, directory), Others);
+        return new CodeGraphTreeRoot(directory, () => PathCase.Nearest(fileSystem, directory), Others, fileSystem.ResolveLinks);
 
         IEnumerable<string> Others()
         {
@@ -147,6 +151,26 @@ public sealed class CodeGraphTreeRoot
 
         return Within(machine) is { Length: > 0 } path ? path : null;
     }
+
+    /// <summary>
+    /// The path from the tree's root of the file or the folder the link at <paramref name="path"/> leads to - empty where that is the root itself -, or null where it leads out of the tree, or to a place that cannot be told, which no
+    /// build reads through it either.
+    /// </summary>
+    /// <param name="path">The link's path from the tree's root, or that of a file one lies along.</param>
+    internal string? LeadsTo(string path)
+    {
+        try
+        {
+            return _leads?.Invoke(Path.Combine(Directory, path)) is { } place ? FolderOf(place) : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>How the tree's paths compare where it stands.</summary>
+    internal StringComparer Paths => _paths.Value;
 
     /// <summary>
     /// Every path the machine may name the tree's file <paramref name="path"/> by, whole, the one by the root as it was given first: what a file that stands no more is told to a tool by, which would find one that

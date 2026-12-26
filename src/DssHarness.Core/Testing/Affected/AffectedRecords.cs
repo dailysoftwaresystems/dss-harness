@@ -172,7 +172,7 @@ public sealed record AffectedLack(
     IReadOnlyList<AffectedChange> Changes)
 {
     /// <summary>
-    /// Those of <see cref="Projects"/> whose code no implementation reads - an F# or a Visual Basic project: what they declare is in neither <see cref="Files"/> nor
+    /// Those of <see cref="Projects"/> whose code no implementation reads - an F# or a Visual Basic project - or built of a file the graph could not read: what they declare is, or may be, in neither <see cref="Files"/> nor
     /// <see cref="Types"/>, so of a listing the units that hold no test the graph knows are theirs.
     /// </summary>
     public IReadOnlyList<string> Unread { get; init; } = [];

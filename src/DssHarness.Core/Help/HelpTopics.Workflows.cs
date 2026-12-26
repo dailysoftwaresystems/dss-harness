@@ -558,7 +558,7 @@ public static partial class HelpTopics
             $"A test step's filterFrom says where its units come from - {ReportText.Listed([.. WorkflowStep.FilterFromWords, "a template that fills to one"], "or")}: named, the default, its filter; changes, what its work item's own changes affect, "
             + "found from the run's codebase graph and chosen by each leg's runner after its own build: each test whose code comes, by references its language binds, to what "
             + "changed - a change being one of the code itself, told declaration by declaration by its own tokens and by what its references bind to, "
-            + "so a comment, layout, a using nothing binds by and code moved as it was change nothing -; what the graph could not read or bind is said and chooses none, and a test that comes to the change another way - it starts the program, reads a file by its path, finds it by reflection - is to be named; both, those and its filter together - a list as written given each leg's runner in a listing of its own, "
+            + "so a comment, layout, a using nothing binds by and code moved as it was change nothing -; what the graph could not read or bind is said and chooses none, but where the file changed or its project is bound to nothing, when every test of its projects runs, and a test that comes to the change another way - it starts the program, reads a file by its path, finds it by reflection - is to be named; both, those and its filter together - a list as written given each leg's runner in a listing of its own, "
             + "whose units run beside what the changes chose, and an expression's names named for the item; items, what the "
             + "run's work items kept, "
             + "leg by leg. changes and both work in an agent some step of the flow writes the tree of, in a flow that graphs "
@@ -741,7 +741,7 @@ public static partial class HelpTopics
             + "the branch tracks, else origin, else the only one), null where there is none - startCommit, the commit the run "
             + "started from; hasRemote; onForge, whether that remote's address names a repository on a forge - where a pull "
             + "request is opened and CI is read - and not a path on this machine, a file:// address or a path on an ssh server; "
-            + "hasLegs and legCount, every declared leg; anchors, a citation root that names something once read, as "
+            + "hasLegs and legCount, every declared leg; legs, each of them with its system, processor, config, sanitizer, project and toolchain; anchors, a citation root that names something once read, as "
             + "check-anchor-citations reads them; issueTools, in words a prompt gives, how the run's agents change the issues kept for "
             + "later: the steps that say filesIssues, and each of their tools with what it takes; "
             + "ciConfigured, ci.legJobPattern, ci.buildStep and ci.testStep each set and a base branch on a forge to read CI on; hasMutations, "
@@ -1397,6 +1397,8 @@ public static partial class HelpTopics
             + "of what could not be told, each change the graph read in full that reaches no test with what it reached, the units named "
             + "for the item by whom, and those that ran nowhere - or says it is read in no work item. {run.itemUntold} says each class "
             + "of that item whose searches its newest class-closure check could not tell had looked for it, 'none' where there is none. "
+            + "{run.earlierItems} says each work item the rounds before this one were given, its name with its definition of done alone, one to a "
+            + "line, 'none' in a first round. "
             + "{run.toReview} says what the step it fills the prompt of reads of the change it reviews, as the review-delta step beside its review told it.");
         builder.AppendLine();
         AppendWrapped(

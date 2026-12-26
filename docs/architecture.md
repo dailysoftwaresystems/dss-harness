@@ -6595,7 +6595,9 @@ record lies at or beneath it, each path it holds decided on its own. So what a s
 anywhere in its worktree - a build's outputs among it, which a fold under `foldOutside: fail` would
 otherwise stop on - the step may take back on every client, by the one runtime both reach; a path git tracks
 or ignores, one the record holds, and a write over the step's own making stay narrowed, and the
-refusal says what may be taken back (`AgentPolicy.OwnMakingSaid`). The reporter's reads
+refusal says what may be taken back (`AgentPolicy.OwnMakingSaid`). A step with `writes` writes its scratch besides, `.temp/` of its worktree (`AgentScratch`): made by the runtime
+as a call first writes there, or a program is run, with a `.gitignore` of `*` in it, so git ignores all it holds, no fold takes any and no file of the repository's says so. Each start of the step (`AgentScratch.IgnoredAsync`) asks what git tracks there, which stays narrowed
+(`AgentStepStart.ScratchTracked`) and is looked at round a program under an isolation too, and names the directory in the worktree's own `info/exclude` where a `.gitignore` the repository keeps there does not ignore the rest. The reporter's reads
 are narrowed to the run's directory alone (`AgentPolicyGround.ReporterRoot`: no leg tool, no write,
 no web). For Claude Code the policy is rendered, never re-decided, into the launch's settings
 (`Agents\Policy\ClaudeSettings`): an ask rule for every tool the launch has, a read of each
@@ -7415,7 +7417,8 @@ where read from the document), never matched as nothing (RFC 9535; RFC 9485 sect
 (`Web\Index`): `WebIndex`, BM25 over `pages.jsonl` - each page whole, its title, every heading and
 all its text, every term however long, a hit's snippet cut from the text when it is asked for
 (`WebIndex.SnippetLength`), its hits a page at a time with how many answer in all
-(`WebIndexFound`) - under `.orchestrators/.web-index/<source>/`
+(`WebIndexFound`), one that holds no page yet while its first are read answered `WebSearchOutcome.BeingRead`, never no
+results - under `.orchestrators/.web-index/<source>/`
 (`OrchestratorLayout.WebIndexDirectory`) - lines that only grow, a page that could not be read among them, each searcher
 reading what was added since it last looked and a hit's snippet its page's own line alone, by the one reader of a log's
 lines (`LogLines.Read`: a torn last line left for the next look, a file written anew with no generation to say so read
@@ -8279,7 +8282,7 @@ class, by the record's one class reader (`FlowClosureRecords.Gathered`, the one 
 each entry as written, with its place in the check's output - that the records whole, the claims and the items' counts
 alike read, `RecordsOf`, `ClaimsOf` and `ItemsOf`, so one rule leaves such an item out of all three). `{run.closure}` gives each record as written, every entry whole - one naming no class and one that is no object among
 them, in their places, the readers that judge taking the object entries by their places - and `{run.hotspots}` the
-hotspots, and, for a review of one item, `{run.itemUntold}` what that item's newest check could not tell of its searches (`FlowClosureRecords.UntoldOf`), the first two read by the self-audit's instance-closure lens (`self-audit.md`, `auditor.md`: the tells - one site and a case
+hotspots, and, for a review of one item, `{run.itemUntold}` what that item's newest check could not tell of its searches (`FlowClosureRecords.UntoldOf`), and, past the first round, `{run.earlierItems}` the name and the definition of done of each item the rounds before were given (`FlowCoordinator.EarlierItemsText`), the first two and this read by the self-audit's instance-closure lens (`self-audit.md`, `auditor.md`: the tells - one site and a case
 named, a theme in the run's commit subjects, a hotspot's path, a pin listing the case by hand - and the disproof,
 searching the data and measuring unnamed cells and the optimised form); the pull request's body (`pr-body.md`) carries
 the counts - each class's claim alone (`{run.claims}`, and so the report's `classesClosed`, both by their one owner,
@@ -8653,7 +8656,10 @@ first - empty, but a `commondir`, made naming its own directory, and one in a re
 reftable never, its path held absent instead (`IIsolationMechanism.HoldsAnAbsentFile`) - so no command makes it inside
 and has it read or
 run outside later; a state file never is (`HarnessLayout.StateFileNames`), for the tool reads one as meaning
-something, and the agent policy alone guards it, refusing an agent's write of it. A launch has no isolation, said, where its places cannot be held: a
+something, and the agent policy alone guards it, refusing an agent's write of it. Each cause that leaves work without the isolation stands on one side
+(`IsolationLack`, given where it is found and read by one owner, `Held.None`): the machine's, for which `preferred` lets the work run, or a tree's, which the work may have made to be let out
+and for which no mode does (`IsolationDecision.EveryMode`). Whether refs are in a reftable is asked of git (`--show-ref-format`), whose configuration is sealed, never of a directory's name; and a place
+stands on a file system that folds case only where the other case of its name is no entry of its own (`AgentIsolation.FoldsCase`). A launch has no isolation, said, where its places cannot be held: a
 git that cannot say where a tree keeps its files (an answer that is no whole path, which git before 2.31 gives, by the
 one reading, `PlatformPaths.TryMadeWhole`) or list its repository's replacements, a
 main checkout's `.git` holding a `commondir` that leads anywhere but to itself (`AgentIsolation.LeadsToItself`, read
@@ -8667,7 +8673,10 @@ and the mechanism holds no absent path, in a repository that keeps its refs in a
 every commit on a branch and the remedy names its removal or the migration to the files format, a file git's
 configuration includes that is
 not there inside a written place, which a command could make, a link inside a written place on the way to a guarded
-one (`AgentIsolation.LinkOnTheWay`), which a command could replace with one leading elsewhere, or, under a mechanism
+one (`AgentIsolation.LinkOnTheWay`), which a command could replace with one leading elsewhere - while a root the work writes
+beneath a tree of the agents', its step's scratch, a leg's copy or an action's build directory, is held as it is spelt: a link at it or on its way from the tree refuses the work under
+either mode, `preferred` too, for a link the work made would else take its isolation away, and is looked for again as each command line is made (`AgentIsolation.LedAway`,
+`IsolationProfile.LedAway`); one beneath the main checkout alone is the person's, and is followed - or, under a mechanism
 whose rules hold the one spelling
 (`HoldsEveryCase` false: bubblewrap), a guarded place on a file system that ignores letter case
 (`AgentIsolation.FoldsCase`) - but, under `required`, a hidden place a link leads onto a drive of the Windows machine in a
@@ -9563,8 +9572,15 @@ refusing what the cache does not hold saying what made the command an agent's an
 `run_program` and `run_programs` run one program with its words, or a list of them in turn until the first that fails
 (`AgentToolRuntime.Programs.cs`), each as a contained phase whose log is the call's. What they run inside comes with
 the run's leg tools (`AgentLegs.Programs`, an `AgentPrograms` that `FlowLegTools` builds from the agent's own ground,
-`ExecutionGrounds.OfProgram`): the tree is written only where the agent writes it, narrowed to no paths, and where it
-is not and the machine has no isolation the program is refused in either mode. `AgentProgramRule` judges the program,
+`ExecutionGrounds.OfProgram`): the tree is written only where the agent writes it, narrowed to no paths, and of one narrowed the agent's scratch. Where the machine has no isolation an agent that only reads and has no tree of its own is
+not given the tools (`FlowLegTools.ProgramsOfAsync`), for each call would be refused; one that writes named paths of a worktree of its own
+(`AgentPrograms.WritesNamed`, told by the record of the step's start) runs its programs, as its builds run: it holds that worktree alone (`FlowClaims`) and its fold takes nothing outside
+those paths. What git says of the tree outside them is read before the program and after it (`WritesOutside`), and what the program changed is put back, since the agent may not write there
+and its fold would stop on it for good: a file that stood as the commit has it by git's checkout, one that differed from it before - what a catch-up brought - from its bytes, kept
+by the look before. That look is in the step's directory (`OrchestratorLayout.StepOutsideDirectoryName`: `look.json`, and each such file's bytes by its object and mode) before the program starts, so a kill of the engine between the two leaves it for the
+step's next start to put back by (`WritesOutside.AgainAsync`, `ReasonStepRunner`) - what stands at each file then, a person's edit it may be, is first kept in the step's directory (`OrchestratorLayout.StepReplacedDirectoryName`, one numbered directory a start) and said, each that stands named at every start, so one a second kill kept from saying it is told by the next; a link or a folder there now, or a file where its folder was, is left and said, for putting back would delete it; and one that holds what the agent's seed shares with the main tree is left - and it goes as the attempt ends (`EndAsync`). A file another program holds is tried again a moment later, then before the step's next program and as the attempt ends, and is named with why
+until then. What the program made stays - one it staged is taken out of the index - is named and is the agent's to take back; a submodule, and a name that is no UTF-8, are named as what they are. Where the worktree's commit
+moved since, nothing of the look is put back. Only the step's own worktree is looked at, and in it only what git does not ignore: no isolation holds such a program from the main tree or another worktree, as none holds the step's builds there. `AgentProgramRule` judges the program,
 and the file it judged is the file started: a shell by its name, by the file its links lead to and by a script's `#!`;
 a program of the table (`ProgramTable`) that only starts another or hands its words to a shell; `git` and this tool,
 which have tools of their own. Before anything there is opened, a path is told by its text and its links' to lie on
@@ -9590,9 +9606,10 @@ same), read from the `package.json` of its own package with nothing started (`Ag
 environment (`HooksOff`), which goes before an `.npmrc` of the project's or a package's and names git, the pager and no
 browser too, for npm starts what those settings name; composer by two options every verb takes, put right after the verb
 (`ComposerOff`), from the version that heeds them before any script (`ComposerSince`), read in the text of its own file
-(`AgentProgramRule.ComposerVersion`). The folder either is told to install in, npm's `--prefix` and composer's `--working-dir`, is one of the agent's own tree or the
-isolation alone holds it (`AgentProgramRule.IsOwnFolder`): where the system opens it and where its text leads, for npm takes a `..` off the text, puts a `${NAME}` of its environment in and reads `~` as the home; a value whose ends a program may take
-off is none (`ConfinedPaths.IsReadAsGiven`). Told none, npm works above where it starts (`AgentProgramRule.NpmsFolder`), so it is given the tree's where that would leave it; the directories a `composer.json` names are
+(`AgentProgramRule.ComposerVersion`). The folder any program starts in is the call's `directory` (`AgentProgramCall.Directory`), one of the agent's own tree
+(`AgentProgramRule.IsOwnFolder`): where the system opens it and where its text leads; a value whose ends a program may take
+off is none (`ConfinedPaths.IsReadAsGiven`). Everything a call is judged by is read from there (`ProgramGround.In`). npm's `--prefix` and composer's `--working-dir` are refused with isolation too (`PackageHooks.Everywhere`): npm on Windows keeps its
+global packages right in its prefix, so with the option the folder is its global one too, and its install with no word takes the directory it was started in for the package. npm by itself works above a folder with no `package.json` (`AgentProgramRule.NpmsPlace`), and is refused there but for a verb that only asks (`AsksNpm`); where a folder above the tree may have it among its `workspaces`, and none of the tree surely has (`NpmWorkspaces.MayLeave`, by the one reading of npm's root), it is given `--no-workspaces` (`NpmApart`), which npm heeds as a word alone, and in a workspace of the tree's own root nothing, for the word would have npm ask the registry for its siblings; the directories a `composer.json` names are
 looked at (`AgentProgramRule.ComposersPlace`), and its environment names that file. Where npm writes is set in its environment, before a project's `.npmrc`; what that cannot overrule there is looked for (`AgentProgramRule.NpmrcOutside`). What runs a program of a package it may fetch (npx, `npm exec`, `pnpm dlx`) is held
 by the isolation alone: npm reads a package's place after its name's `@`, and takes the package and a shell's line from an
 `.npmrc`, which no environment empties. pnpm and yarn are held whatever the verb (`Another`): pnpm from 10 on and corepack's shims first fetch the version `packageManager` names,
@@ -10474,8 +10491,10 @@ would keep, where its runner did not end within the drain's bound of a stop or o
 (classes closed, each item's counts, classes reopened, hotspots, the issues carried to a later round, fixed there or
 left, what loops left), the affected tests (each entry of the run's record of affected tests as it reads,
 `FlowAffectedTests.Told`, each of its legs' choice counted by what chose each unit, the units named for an item that
-no leg's runner listed - named, and run nowhere - and what the graph missed, `FlowAffectedTests.Missed`: each unit a
-check named of which a leg's runner lists a unit no change chose - the name held to the units its runner
+no leg's runner listed - named, and run nowhere - what the graph missed, `FlowAffectedTests.Missed`: each unit a
+check named of which a leg's runner lists a unit no change chose and a run of the item's named red, then or before,
+but not where the proof found each of its red tests red without the change or changing (`FlowAffectedRan.WasRed`) - and what ran besides its choice, `FlowAffectedTests.Besides`, each such unit none did, for a
+check's word is no proof that a test comes to the change - the name held to the units its runner
 lists for it (`AffectedLeg.NamedUnits`), never to a unit's name, another language for most runners, each leg read once -
 said only where every leg of the entry chose now and none ran whole; and the run's
 totals of each - a record that does not read, or could not be read at all, is a note, `OrchestrationStore.ReadAffectedTestsOrWhy`), who broke it
@@ -12494,7 +12513,7 @@ a side-task's among them - reaches the steps that start after it and never one u
 keeps the policy it started under - the ground as resolved, the web search it asks, what it runs on
 with the key's name alone; and, where its `writes` narrow its worktree, its `untracked-at-start.jsonl`,
 written once, as it first starts, and read by every later start: its head, then each path the worktree
-held untracked, one to a line), then the line of `steps.jsonl` that says what changed of the run's steps, on the disk before
+held untracked, one to a line; and, while a program of its agent's may have changed that worktree outside them, its `outside/`), then the line of `steps.jsonl` that says what changed of the run's steps, on the disk before
 `flow.json` names the log's new end, then `flow.json` (the run's facts, whose write makes the change the run's: the two are
 the truth a resume reads), `pre-existing-issues.jsonl` where the change listed one, and last the event
 in `events.jsonl` - each naming the run's session it belongs to (`session`, from 1, one more for each session the run's
@@ -13563,7 +13582,7 @@ the item's code (`WritesItsItem`), as it comes, or as the next such step's attem
 writes it (`IFlowRunEvents.MessageWritten`, `FlowCoordinator.NoteWritten`), for a launch that starts is written nothing till its init. No step that only reads is given one, so a
 review stays its reviewer's own. That it was given is a line of the step's `told.jsonl` (`FlowStepTold.ByMessage`, with its `attempt`) and is kept
 nowhere else: what a run hands back untaken is taken out of it and waits again (`UntakenBy`), and so is, at a resume, what the stream of the attempt a crash cut off
-does not say reached its agent (`MessageTaken`: Claude Code's echo of the line, or the model's answer to the request that carried it; `FlowCutAttempt.MessagesRead`). A launch that begins a new conversation of the same item's work reads those given before in the
+does not say reached its agent (`MessageTaken`: Claude Code's echo of the line, or the model's answer to the request that carried it; `FlowCutAttempt.MessagesRead`); one it says did, that the crash left unrecorded, is recorded then. A launch that begins a new conversation of the same item's work reads those given before in the
 `<notes>` part of its first message; where there is none, nothing is added. Who sent a note and what it is about are the harness's own words
 (`FlowNote.Block`), and its text is written with no tag of its own (`WebBlocks.Untagged`); what kept the graph from telling is one of a few fixed kinds
 (`FlowNoteDoubts`), so no name an agent gave is said in the harness's voice. What became of each (`FlowNoteFate`) is read of those two logs, for the status and the report.
@@ -14585,7 +14604,7 @@ directory's - the `main` of its `package.json`, tried so too, then its `index.js
 a package's with no prefix - each of those names one import-meta-resolve finds by itself, so one under a package that has
 `exports` is asked of them in its turn, where ESLint's and Babel's `require.resolve` ask once, for the name as written - `.` and
 `..` their directory's index, an absolute one from the machine's root; where none of those is a file, what `resolveFrom.silent`
-adds to them, the `main` of the directory's `package.json`, last, but for an absolute one; and TypeScript (`tsconfig.json`, `jsconfig.json`, `tsconfig.base.json` and the like; 5.9.3,
+adds to them, the `main` of the directory's `package.json`, last, but for an absolute one; and TypeScript (`tsconfig.json`, `jsconfig.json`, `tsconfig.base.json` and the like; 6.0.3,
 `getExtendsConfigPath`, `nodeNextJsonConfigResolver`) a path beginning `./` or `../`, or absolute (`isRootedDiskPath`), as written, then with `.json`, `.` and
 `..` that directory's - the file the `tsconfig` field of its `package.json` names, then its `tsconfig.json`, each first as
 that package's `typesVersions` map it (`ConfigExtends.TypeScriptOwn`; `normalizePathForCJSResolution`,
@@ -14595,9 +14614,9 @@ import of code writes - and a name under a package, where its `exports` are trut
 (`PackageExports`, the one root `tsconfig:<name>/`); each target a string beginning `./` with no `.`, `..` or `node_modules`
 segment after that, taken
 where it ends `.json` or TypeScript changes its ending to `.json`, a list's items in turn, an object's `require`, `types`,
-`node` and `default` conditions and a `types@` one whose range holds 5.9.3 (`TypeScriptVersionRange`, `semver.ts`) in the
-order written; where they are not, as what the package's `typesVersions` map the name to under the first range that holds
-5.9.3, read as a project's `paths` are (`ExtractAddressRoot.Mappings`, `PathMappings`, the one owner; a root under
+`node` and `default` conditions and a `types@` one whose range holds the newest TypeScript served, 7.0.2 (`TypeScriptCompilers.Newest`, `TypeScriptVersionRange`, `semver.ts`), whatever version the project that asks has, for the package's file names none, in the
+order written, a `null` ending it, as TypeScript 6 and 7 do and 5 did not; where they are not, as what the package's `typesVersions` map the name to under the first range that holds
+that version, read as a project's `paths` are (`ExtractAddressRoot.Mappings`, `PathMappings`, the one owner; a root under
 `tsconfig:<name>/` too), each place they give tried as a directory by what they map `tsconfig` to from it, before its
 `tsconfig.json`, as TypeScript tries each with the package's own `package.json` (`ExtractAddressRoot.MappedIndex`,
 `PathMappings.FilesOf`'s `index`; `loadModuleFromSpecificNodeModulesDirectory`'s loader) - but a place that is the package's
@@ -14803,7 +14822,7 @@ from many threads, a sound model, tolerance of any cut of a fixture, pure conten
 another's, the same answer read over a file in blocks of three characters as from its string, each test that holds no other to
 saying what a runner lists it by, the extracts stored with the tests for its version (`fixtures/codebase-graph/<language>/v<version>/`,
 written where missing with `DSSHARNESS_STORE_EXTRACTS=1`; an implementation raises its `Version` for each change of what it
-extracts, so a graph kept by an older one is extracted again and its stored extracts are written anew - one that reads code
+extracts, so a graph kept by an older one is extracted again and its stored extracts are written anew, in place of the older version's - one that reads code
 by another's reading and carries what that reading makes holds that one's version in its own, its own reading's and each
 such reading's summed by one owner (`ReadingVersions.Holding`): Razor's C#'s (`CSharpExtractor.Current`), HTML's
 JavaScript's and CSS's, Vue's JavaScript's, TypeScript's and CSS's (`JavaScriptExtractor.Current`,
@@ -14881,7 +14900,7 @@ else does. A project stands at the nearest folder above a file that holds a `pac
 `jsconfig.json` (`TypeScriptProjects`); its compiler is the nearest `node_modules/typescript` from there up to the
 tree's root, and on to the root of a checkout the tree stands in, as a worktree in the main one
 (`TypeScriptCompilers`), none above that, asked through the server it ships (`TypeScriptServer`, over the
-shared `ToolServer`): a version up to 6 by its `tsserver`, run by `node` from a copy of the package made outside the
+shared `ToolServer`): version 6 by its `tsserver`, run by `node` from a copy of the package made outside the
 tree
 (`GraphToolchain.OutsideTreesIn`) and taken away after - with no `node_modules` above it, so that no plugin a `tsconfig` names is loaded, a start
 with one above it refused -, told every file asked in one message, so that it makes its program once, and to leave the
@@ -14934,27 +14953,26 @@ these (`TypeScriptProjects.IsScript`): nothing is made of it, so what imports it
 from (`CodeGraphTree.MadeFrom`), each such file told by the view's own at its path, but where a package's name leads to that checkout from the view too: so its first sync asks what differs from the main checkout and no more; and a sync in another process
 follows the tree's own last bind, a view its own and not the main checkout's, by the entries that bind left (`CodeGraphTree.Before`). A side of a comparison is bound with its texts shown to the compiler in
 place of the tree's, by the tree's configurations as they stand. A project with no compiler, or one that cannot be
-asked, is lacking whole (`ExtractLack`), so every test of it runs; one question the compiler refuses leaves so the project of that file. One its server does not know at
-all, as a `tsserver` before 4.7 the one that leads from a declaration written beside JavaScript to the code, leaves the file bound to the declaration, marked (`TypeScriptServer.KnowsSources`). A
+asked, is lacking whole (`ExtractLack`), so every test of it runs; one question the compiler refuses leaves so the project of that file. One older than
+6 is said so and not asked (`TypeScriptCompilers.Oldest`): its project is lacking. A
 project built on a lacking one is bound as any: that a change which comes to the lacking one runs its tests too is for the affected walk to say.
 A Vue component is bound by that compiler too, over the TypeScript the project's own Vue tools make of it - `@vue/language-core`,
-which `vue-tsc` and the editor's plugin bring (`VueToolsFinder`), from version 2.2 on -, the text `vue-tsc` has TypeScript check. The
+the copy the project's `vue-tsc` loads itself, or, with none, the nearest installed or the one the editor's plugin brings (`VueToolsFinder`), from version 3.2 on -, the text `vue-tsc` has TypeScript check. The
 compiler is shown it as a file beside the component's, on no disk (`Cart.vue.ts`), where an import of `./Cart.vue` finds it; each name is asked at the
 place that text holds it, and each answer led back to where the component's file writes it, by the tools' own map (`VueMade`). What is in that text
 and in no place of the file is the component itself, where it is its module or default export, and is else marked and linked to nothing. A component whose script is a file of its own (`<script src>`), or gives a name another declares or a class,
-would be that one to the compiler wherever it is taken: it is given out as itself, a value of that one's type and the type of what one made of it is (`VueShown`), so what takes it is linked to the component, whose template and styles run with it, and the component to that one. As a type it is none for a class with parameters of its own, nor, with version 3 of the tools, for a name given out, which they write as a value alone. The file a script's `src` names is found by the compiler, as an import's module is, by an alias of the configuration's too.
+would be that one to the compiler wherever it is taken: it is given out as itself, a value of that one's type and the type of what one made of it is (`VueShown`), so what takes it is linked to the component, whose template and styles run with it, and the component to that one. As a type it is none for a class with parameters of its own, nor for a name given out, which the tools write as a value alone. The file a script's `src` names is found by the compiler, as an import's module is, by an alias of the configuration's too.
 A file that stands where a component is shown, or that is found before it (`Cart.vue.ts`), is itself, and the component lacking.
 A component registered for every template (`GlobalComponents`) is what the compiler says of the last name of each `typeof` its declaration writes (`VueRegistering`), in a file of the tree or in one a
-plugin generated and git ignores. Each component is made by a plugin of its own, for version 2.2 writes its own types into the first component a plugin makes
-and into no other: what is made hangs on the component alone, never on which came before it, and those types stand in one file, on no disk, that every component of its options names, in the folder whose packages hold the Vue it takes (`VueTypes`): declared by each, every function of them would be weighed once a component at each element. What they say is no declaration of the project's. The tools make a
+plugin generated and git ignores. Each component is made by a plugin of its own: what is made hangs on the component alone, never on which came before it. The tools make a
 component once for what it holds: what they made is kept in the graph's place (`VueComponents`), and read from that of the graph a view's was made from, all of it made again only where a
 configuration, the packages or the tools moved, or a plugin of the project's own that a configuration names for them - any file of the tree they loaded with `require`
 (`TypeScriptIndex.Loaded`) -, and none are started where no component changed. What was made of one that is gone
 is taken out when all of it is made again: until then the older side of the change it went in is bound by the configuration that compiled it, which no tool tells of a file that is not there. A component is compiled by the configuration
-those tools say includes it, for no compiler reads a `.vue` of itself. With no such tools, or with no TypeScript up to 6 they can load, the project's
+those tools say includes it, for no compiler reads a `.vue` of itself. With no such tools, or with no TypeScript 6 they can load, the project's
 components are lacking, with how to mend it, and its other files are bound. **The one program in another language than C# this tool holds** is
 `VueCompiler.Program`: those tools are a library with no command that writes what they make, so some twenty lines of JavaScript call them and hand out the
-text and the map, a question a line. They give those tools no way to write a file: version 2.2 would lay one of types in the project's packages, and so puts them into what it makes. They stand in that one constant, are given to Node as an argument, are written into no file, run held as every tool
+text and the map, a question a line. They stand in that one constant, are given to Node as an argument, are written into no file, run held as every tool
 of the graph that loads the project's code (`GraphToolchain.Held`), and hold no rule: what is asked, and what an answer means, is C#'s.
 No compiler is asked of an HTML page's own scripts or an Angular template's code: each line that names something
 is marked, and linked to nothing (`EmbeddedCode.Unlinked`).
@@ -15258,7 +15276,7 @@ asked. A directory a project's path mapping gives a name is the linker's to plac
 
 The root of a package's `exports` (`ExtractAddressRoot.Exports`) holds every key as the package writes it, with its
 targets as they are written, each `*` among them, and the link reads them (`PackageExports`, the one owner) as TypeScript
-5.9.3 does (`moduleNameResolver.ts`, `loadModuleFromExportsOrImports`, `comparePatternKeys`,
+6.0.3 does (`moduleNameResolver.ts`, `loadModuleFromExportsOrImports`, `comparePatternKeys`,
 `getLoadModuleFromTargetExportOrImport`). A name picks one key: the one that writes it, else the first that takes it of
 those that hold one `*` or end with `/` - the longest up to its first `*` first, then one with a `*`, then the longest, then
 the first written - a `*` standing anywhere in the key (`./*.json`, `./pre*`) and for what the name holds in its place. Every
@@ -15301,7 +15319,7 @@ declared until one names a file the tree holds. The prefixes an address begins w
 address, in a tree of the prefix roots' characters the link keeps as roots come and go (`LinkTables.PrefixRoots`), never
 among every root the tree holds. `tsconfig` (comments and trailing commas allowed) refers to each project
 its `references` name - the file named where it ends `.json`, its case as written, else its directory's `tsconfig.json`
-(TypeScript 5.9.3, `tsbuild.ts`, `resolveConfigFileProjectName`) - an absolute path kept as the machine's, which the link
+(TypeScript 6.0.3, `tsbuild.ts`, `resolveConfigFileProjectName`) - an absolute path kept as the machine's, which the link
 reads where the tree stands as it reads an import by one (`CodeGraphTreeRoot.PathOf`, `Read.TreeRoot`) - and holds its `compilerOptions.paths` with its `baseUrl`, as it writes them
 (`FileExtract.PathMappings`).
 
@@ -15311,7 +15329,7 @@ A name a script, a TypeScript file or a component's template writes that is no p
 package's name, a URL, an absolute path alike. To JavaScript's code the import map of a page in whose folder, or below, the file is
 comes first (`ExtractAddressRoot.Local`), for the browser loads the name by it whatever a project says, then the projects' path
 mappings; to TypeScript's (`ExtractImport.TypeScript`, which its reader says of each import another file's word decides) the
-mappings first and the map after them, for TypeScript 5.9.3 asks `paths` before all else and knows no import map (`moduleNameResolver.ts`,
+mappings first and the map after them, for TypeScript 6.0.3 asks `paths` before all else and knows no import map (`moduleNameResolver.ts`,
 `tryLoadModuleUsingOptionalResolutionSettings`) - and an answer kept is of the order it was asked in. A page's own code
 asks its own page's map, which alone the browser loads it by; any other script may be loaded by each page of the nearest folder
 over it that maps the name, so what each of them names it is a candidate (`Linking.NamedLocally`). A local root is kept by its
@@ -15319,7 +15337,7 @@ page's folder and its name (`LinkTables.LocalWholeRoots`, `LocalPrefixRoots`), s
 file that imports it and of no other, however many map it, and is told by that folder's key alone (`Read.Mappings`).
 A page's own code - an inline script, a handler - is no project's, so it imports nothing by a mapping
 (`JsReading.Mapped`): the page's import map is asked as its addresses are. `PathMappings` is the one owner of what a project's mappings give a name, as
-TypeScript 5.9.3 reads them (`moduleNameResolver.ts`, `tryLoadModuleUsingPaths`, `matchPatternOrExact`; `core.ts`,
+TypeScript 6.0.3 reads them (`moduleNameResolver.ts`, `tryLoadModuleUsingPaths`, `matchPatternOrExact`; `core.ts`,
 `findBestPatternMatch`): the pattern with no `*` that is the name, else, of those with one `*`, the one with the most before
 it that takes the name - beginning with what stands before the `*`, ending with what stands after it, as long as both - and
 of two with as much the first written; one of two `*` takes none. The pattern picked decides for its project, its files
@@ -15337,7 +15355,7 @@ read (`Read.Path`), so a file come there is found by the link made again.
 
 A name that begins with a `#` is, after what maps it, a name of the importing file's own package and no other's
 (`CodeImportForms.Own`): what the `imports` of the nearest `package.json` over the file give it (`FileExtract.OwnNames`), and
-nothing where that one gives it none, whatever one above gives, as TypeScript 5.9.3 (`moduleNameResolver.ts`,
+nothing where that one gives it none, whatever one above gives, as TypeScript 6.0.3 (`moduleNameResolver.ts`,
 `loadModuleFromImports`) and Node (`lib/internal/modules/esm/resolve.js`, `packageImportsResolve`) read it. `PackageExports` is the one owner of
 which key the name picks, what its `*` stands for and what each target is (`PackageTarget`), as for `exports`; a target that begins
 `./` is a file of the package, tried as the importing file's language tries a path, and any other a package's name
@@ -16519,7 +16537,7 @@ paths taking each path whose extract its tree names is marked though no path giv
 whole sync takes it, and taken out as each is made again, or by the sweep - whole or by change - with an extract no
 record names), and for the next read that meets it to try again; where even the mark could not be written, that is said with
 why, and the reads alone try again. Until then what the file holds is untold to every read, never taken for nothing - nor is
-a file whose extract is not there: it is named, once an ask, and chooses no test (`CodebaseAffected.Unreferenced`), the files a configuration that may give settings governs - at its directory or below - are read as of settings
+a file whose extract is not there: it is named, once an ask, and chooses no test where it did not change (`CodebaseAffected.Unreferenced`), the files a configuration that may give settings governs - at its directory or below - are read as of settings
 not known and not compared (`CodeGraphSettings.Untold`, `UntoldFor`), and the check of the files an answer names refuses (13) one it names, naming it and why.
 Extraction runs on one of every `CodebaseGraphService.ReadShare` (2) of the processors, rounded up (`ReadTogether`).
 
@@ -17286,7 +17304,12 @@ by it - a document, a data
 file or a project by its own text in turn, code by all it declares, and code that imports code not at all, since what
 that declares reaches it; one whole, with everything it declares; and one as it is loaded, where a line outside every
 declaration, a file's top (`Top`) or a macro's text (`Textual`) changed, which every file of code that imports it meets
-in turn - and, where it makes an import for others (C#'s `global using`), those. A Razor file names each `_Imports.razor` whose
+in turn - and, where it makes an import for others (C#'s `global using`), those. A file that C or C++ includes within a
+declaration - an enumeration, a function's body, a table - is that declaration's text, whatever its lines are read as: a change of any of
+it is one of that declaration, and what a line of it names leads to the function or the table (`CodebaseAffectedPlaces.TakenIn`). Included at
+a file's top, a use of a macro (`COLOR(red)`) is what each includer makes of it, so it is a change of the file as it is loaded, unless the macro is
+that file's own or of what it includes and something names what it makes, or it makes a test, which its framework runs; and so is any change of a `.def`, a list by its name
+(`ICodeGraphExtractor.IsListOfText`), or of a file the braces of an enumeration with no name include, which is no node (`ExtractImport.Unheld`). A Razor file names each `_Imports.razor` whose
 directives reach it, so a change of one leads to those. A part of a
 data file, a document or a style sheet is its file's text, and, in a file of code - a Vue component's rule - of its load
 too. A change of a `<script setup>` is its component's, which is made each time, and no load's. Where a project takes a
@@ -17348,14 +17371,25 @@ graph's records, nor any git directory (`ExecutionGround.WritesGit`), and what t
 cannot write (`GraphToolchain.AskedIn`), and what one wrote is copied out of its folder, each ordinary file opened as itself, before it is read or kept
 (`ToolFolder`, `ToolOutput`) - by handles from a folder no child writes, no link on the way followed (`IFileSystem.Hold`), as its folder is made anew and removed. So a run of
 a project's generators writes `generating/`, and `generated/` is the tool's alone. A restore keeps its packages in the isolation's cache and reads the user's in place (`NUGET_FALLBACK_PACKAGES`), so none an agent's
-project brings comes to theirs. What would be loaded into this process, which no isolation holds, is asked of one owner (`GraphToolchain.KeptOut`), of the
+project brings comes to theirs. NuGet makes its configuration of the user at its first use where there is none, which fails inside, so an account that has none has a home of the
+tool's own given it there (`DotnetHome.StandIn`, `DOTNET_CLI_HOME`), below the isolation's folder no child writes: the configuration NuGet would make, and links to what else is read of
+theirs - the SDK's folder, NuGet's credential providers and further configurations. Nothing is made in the user's home, and a configuration of theirs is read as it is. On Windows
+the variable that moves that configuration, `APPDATA`, moves every program's folder, so none is given, and there the first command below makes it once, before the tree's isolation is given (`DotnetFirstCommand.ReadyAsync`, `nuGetAlone`), and only where it is missing. What would be loaded into this process, which no isolation holds, is asked of one owner (`GraphToolchain.KeptOut`), of the
 open file whose bytes are loaded: the name the system gives it, and whether any folder above it is one agents write - their trees, the main checkout and the isolation's own
 directory, which holds every scope's caches and temporary folders, a run's before among them - told by what tells a folder from every other, never by a spelling. One on no drive of this
 machine, or that cannot be told, is not loaded. Where the isolation is required and there is none, or it cannot be held, no child is started and the language is lacking, saying so.
 
+A changed file of code that could not be read, by the graph or as what changed of it was told (`GraphAffectedDoubts.Untold`), whatever stopped it - its compiler not loaded, a reader that failed, a program that holds it -, that the graph does not follow, as a link, or that it keeps out as generated, which a build compiles all the same, is
+such a lack too, of the files alone that changed (`CodebaseAffectedLacks.Unread`, `CodebaseAffectedIndex.IsUnread`), one rule for every language: every test of each project that builds it, and of each built on it, runs, and
+each unit that holds no test the graph knows with them, for what the file declares is not told either (`AffectedLack.Unread`). A project's own file that was not read declares no project here, so it is as a file none builds: the legs that build a
+language such a project may hold run whole. A document or a data file is no code: its change comes to what reads it alone.
+A change of a file is a change of every path of the tree that leads to it (`CodebaseAffectedIndex.PathsTo`), though never one the answer lists among what changed: a link that did not change, at the file or at a folder it stands in, is one the graph does not follow, so what
+builds the file through it is taken as above, the doubt naming the link and the file.
+A link the change made, led elsewhere or took away runs the tests of the projects it stands in, whatever its name; one that leads to a file is taken as that file's language says. Where each leads is asked of the disk as the ask is made (`CodeGraphTreeRoot.LeadsTo`), and kept nowhere.
+
 What else could not be told chooses no test, and is said, each once with why (the other kinds of `GraphAffectedDoubts`): a change nothing says
 the before of, or of a file or a declaration neither view holds (`unheld`); a changed file the graph does not hold the
-content of, or keeps out of its links - a link, a submodule, generated code - (`notRead`), but not a binary file, for
+content of, or keeps out of its links - a link, a submodule, generated code - (`notRead`, which says of each file of code taken as above what stopped it), but not a binary file, for
 only what takes it in depends on it; code in a language nothing reads, or that `codebaseGraph.languages` leaves out,
 changed itself (`unreadLanguage`); a part of a changed file or declaration that was not read (`unreadCode`, the marks
 with `Unread`); a changed file its resolver bound in part, by its first mark of a whole file
@@ -18080,9 +18114,8 @@ its last judgement chose, one resolver a load of a compiler - a compiler loaded 
 resolver of its own, which the next reading or judgement of a root chooses, letting each place of it the resolver of the
 load before held go (`CSharpSdkResolver.ChosenAsync`), so the tree is bound through the load each project's key sees -, and
 a place whose SDK changed is forgotten by the one that held it once a
-judgement or a reading of its root chooses another compiler, or none - every place of a root held by the one last chosen
-for it (`CSharpSdkResolver.Rechosen`) -; a judgement that cannot choose a compiler lets each place
-of its root go, and its own where that is held at another root, before it raises, so no compiler of an SDK the tree's build no longer runs answers it (`CSharpSdkResolver.JudgeAsync`); a project is prepared by the compiler a judgement
+judgement or a reading of its root chooses another compiler - every place of a root held by the one last chosen
+for it (`CSharpSdkResolver.Rechosen`) -; a project is prepared by the compiler a judgement
 chose for the nearest root above it while a place of a tree at that root is held - the last such place let go takes the
 root with it (`CSharpSdkResolver.Dropped`) -, else by the SDK a build run in its own folder runs. The
 part is built against the compiler package it ships with as a contract and run through the SDK's: before a load is used,
@@ -18090,12 +18123,11 @@ every type and member of the compiler the part names is resolved through that SD
 a step each reference of the part's metadata), and an SDK whose compiler lacks any - or was built for a newer .NET runtime than the process runs on, as a system's own
 packages build one, which is said as that, naming both and the ways out of it (`CSharpCompilers.NewerRuntime`), or cannot be loaded, for any cause but a stop (which goes on as it came, no answer kept: `CSharpCompilers.Load`) -, kept so,
 loaded once a run, and again as the assemblies a load reads move - whatever made it unfit, each read as a project's key reads them, `CSharpAssemblyIds.Told`), or holds none
-(`CSharpCompilers.Of`) - binds nothing: the tree's C# reading is untold, so each C# and Razor file of it is unreadable with why, the
-SDK and each member it lacks named - (and where the front is asked to bind all the same, it fails with that why, by the one rule of a resolver that fails); never a crash and never another compiler,
+(`CSharpCompilers.Of`) - binds nothing: each project whose build runs it is refused as one of an older SDK is, below, naming the SDK and each member it lacks; never a crash and never another compiler,
 nor a language version guessed. **.NET SDK 10 is the least** (`CSharpCompilers.OldestSdk`, `TooOld`: one rule, of the version `dotnet --version` says; no setting moves it). It is the SDK a build runs, never the framework a project targets: a project
-of `net8.0` or .NET Framework that SDK 10 builds is bound as any other. A project whose SDK is older, or cannot be told, is refused before its build tool is asked anything and before a restore
+of `net8.0` or .NET Framework that SDK 10 builds is bound as any other. A project whose SDK is older, cannot be told, or holds a compiler that binds nothing, is refused before its build tool is asked anything and before a restore
 (`CSharpProjects.RefusedAsync`): each file of it is bound to nothing with its SDK's version and what to install, and the project lacks what binds it (`ExtractLack`), so a change that comes to it runs every test of it and of what is
-built on it. Where the tree's root itself runs an older SDK, or one that cannot be told, as a global.json that names one this machine has not, its files are read by the compiler the tool ships with (`CSharpCompilers.Reader`), which binds nothing: read by none, no test of the refused projects would be known, and none
+built on it. Where the tree's root itself runs such an SDK, as where a global.json names one this machine has not, its files are read by the compiler the tool ships with (`CSharpCompilers.Reader`), which binds nothing: read by none, no test of the refused projects would be known, and none
 would run. A project below that root whose own global.json names SDK 10 or later is bound by that SDK's compiler, as below. The suite runs the binder's rows through the oldest SDK 10 a machine holds (`OldestCompilerTests`).
 A project whose build runs another compiler than the tree's - a global.json nearer it
 than the tree's root, an SDK changed since it was asked - is compiled and bound by that compiler
@@ -18294,8 +18326,13 @@ another project builds that name, told in this order: by the units the ids of wh
 declares are named under - the last bind's, a file the change took out included; for a file the last bind never saw, by
 the builds of each project's record whose command line - the project's own evaluation - compiles it; else by each
 project whose folder holds it where its build's default globs take it (not below a folder its builds write to, nor
-below one whose name begins with a dot); where the tree holds no project, and the change adds none, alone. Where none of
-those tells them - a project the change adds, which no sync has read, holds the file, or no project holds it - its units
+below one whose name begins with a dot); where the tree holds no project, and the change adds none, alone. A file the
+change took out - as the change says, never the disk (`CodeGraphTree.TakenOut`) - is told beside those by each project that says
+it takes it in from beside itself, by its own file or a `.props` or `.targets` of the tree its evaluation read, whether or not a
+graph was there before, and is untold where such a project could not be read, which may import any such file of the tree. Where no project holds it or says so it is read alone, and the answer says so by the file's name, for an item
+named by a value no text tells, or one that went too, may have been some project's: a loose file no
+project compiled, or one of a project that went with it, whose dependents named it by its path and changed too. Where none of
+those tells them - a project the change adds, which no sync has read, holds the file, or no project holds one that stands - its units
 are untold: the side is not read, so the file is not compared and says why (`CodeComparedFile.Uncompared`), a doubt the
 step's changes carry - never a guess. What each record says of them C# reads from the tree's index, kept by the bind
 that kept the record (`CSharpIndexedUnits`: each build's assembly where it tells a unit, the files its command line
@@ -19116,7 +19153,7 @@ five lines that includes `<vector>` and `<string>` is 166 MB of JSON, and the li
   writes, for it takes options of a file beside the program it is named as.
 - **Whose headers.** Clang is told the toolset or the gcc the build's compiler is of, and reads that one's headers. A toolset's
   headers may refuse a clang older than they ask for: Visual Studio's 14.52 refuses one before 22, and such a file is what its project lacks. On macOS a compiler is told the SDK by what starts it, and a library by nobody: a compile that names none is read with the one beside the clang (`ClangInstall.Sdk`).
-- **Which clang.** The newest installed (`ClangInstalls`), of LLVM's 20 or a later one. An older one's library tells nothing of what an instance of a library's template
+- **Which clang.** The newest installed (`ClangInstalls`), of LLVM's 21 or a later one. An older one's library tells nothing of what an instance of a library's template
   holds, so what a test runs through one would have no link and no mark - Ubuntu 24.04's own clang 18, Visual Studio 2022's 19, and Apple's 17 of Xcode 16.4: a library without `clang_visitCXXMethods` is not asked, whatever number it says of itself, for Apple's
   are not LLVM's, and that is what the project lacks, said with what installs a newer one (`ClangLibrary.TooOld`).
 - **Every body.** Clang is asked to read the body of a template no code uses, which it leaves unread by itself for Visual
@@ -23691,7 +23728,8 @@ dealt has begun (`dealt`) - one that waits for its slot, was refused it, or was 
 where the run's dispatcher stands on this machine, whose monotonic clock its stamps are of. Whatever is
 not told is said with why, in text and in `--json`, each reason once. How long each leg was held back by its machine before it was
 let start is told by what it waited on (`waited`), from the `Admitting` lines of `run.jsonl`, by the one digest of them
-(`LegWaits`), which every leg tool's answer and an agent step's state say too: while something of the leg waits and nothing of
+(`LegWaits`), which every leg tool's answer and an agent step's state say too - and `measure`'s and `build_leg`'s name where
+each leg builds and what its project declares the build to make (`AgentLegCalls.BuiltIn`), so no agent looks for it: while something of the leg waits and nothing of
 it that runs holds a slot, as the engine reads a leg step's wait, a wait still going on told as `waiting` alone; a file of one phase's that has gone
 leaves that phase untold and the rest told. `--raw run` and `--raw log --phase <leg>/<phase>` answer a
 record as written, whole lines alone (`LogReadOn`), with a cursor to read on from that names the last
@@ -26135,8 +26173,8 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`). Where a .NET 
   the leg's cores, the machine that dispatched it is asked to let one run, and its line says why. Four at once were
   measured to fail: `dart test` runs exited 255 as they ended, unable to copy over that file, and a `flutter test` run
   could not load its file for the same reason and never ended.
-- **PHPUnit** (`PhpUnitShards`) lists its tests by `--list-tests-xml`, which from 11.5 on is of what its command
-  chooses; 10 says what it passes over, and is refused. A shard is given the whole names of its classes in one anchored
+- **PHPUnit** (`PhpUnitShards`) lists its tests by `--list-tests-xml`, which is of what its command
+  chooses; 10, whose listing passes over that, is told by the form of it and refused. A shard is given the whole names of its classes in one anchored
   `--filter`, with the command's own held in front of them as it would be read alone. A test that depends on one of
   another class is skipped, and its run passes, where another shard runs that one. No listing says what depends on what
   and no report says why a test was skipped, so each run also keeps PHPUnit's own log, and is red where that says it
@@ -26189,17 +26227,17 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`). Where a .NET 
   22.12.0's and 23.5.0's sources): a name with a wildcard in Node's pattern whatever the case of its ASCII letters on a
   Windows or a macOS leg, `test.js` and the directory `test` as written, and never a file or a directory whose name begins
   with `.`, nor `node_modules`. Each file is a unit, and a shard's files are given in as many runs as one command line
-  holds (`GivenText`); its console keeps the reporter Node's whole run prints with beside this tool's - `tap` below
-  23.0.0, `spec` from it, a semver-major change read as `tap` in 22.12.0 and `spec` in 23.5.0, so in no 22 and from
-  23.0.0 - by the version `node --version` says, asked once as the files are found and kept with the listing beside the
-  reporter. From 21.0.0 Node hands each file it is given to its glob, whose matchers minimatch 10.0.1 makes
+  holds (`GivenText`); its console keeps the reporter Node's whole run prints with beside this tool's - `tap` of
+  22, `spec` from 24 on, a semver-major change read as `tap` in 22.12.0 and `spec` in 23.5.0 - by the version
+  `node --version` says, asked once as the files are found; one below 22.18.0, or of 23, is refused then
+  (`NodeTestShards.Oldest`). Node hands each file it is given to its glob, whose matchers minimatch 10.0.1 makes
   (`lib/internal/fs/glob.js`, 22.12.0): each `*`, `?`, `[` and `(` of a shard's file is given as the class of it alone,
   `[*]`, which minimatch reads as that character and no magic (`NodeTestShards.GivenAs`); a file whose braces it would
   expand before it reads a class, or that holds a `\`, which `windowsPathsNoEscape` reads as `/`, is refused as the files
-  are listed (`NodeTestShards.UnnamedBecause`); below 21.0.0 a file is given as it is. Whether Node strips
+  are listed (`NodeTestShards.UnnamedBecause`). Whether Node strips
   types is what its runner's source reads (`--experimental-strip-types`): the last of that flag, the flag that implies
-  it and its `no-` form, in `NODE_OPTIONS` before the command line; where none is given, that version: from 22.18.0 of 22
-  and from 23.6.0 on (`NodeTestShards.Typed`). **Cypress** (`CypressShards`) lists nothing either: its spec files are
+  it and its `no-` form, in `NODE_OPTIONS` before the command line; where none is given, it does
+  (`NodeTestShards.Typed`). **Cypress** (`CypressShards`) lists nothing either: its spec files are
   found by the `specPattern` its configuration's `e2e` block writes plainly - read by JavaScript's rules, never from a
   comment or the component block - or Cypress's default where it writes none, each a run of its own, whose JUnit report
   is read as of the spec it was given (`ShardRun.Source`), given it by a `--spec` that Cypress finds that file alone by
@@ -26304,7 +26342,7 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`). Where a .NET 
   whose file is found by Pest's own rule from the files below its test directory; a shard is given its classes in one
   `--filter`, as Pest reads a test's name. It was measured with its plugins registered and without, alike.
 - **pytest** (`PytestShards`) lists by `--collect-only` at `--verbosity=-1`, read as UTF-8, each node id a unit, and is
-  given a shard's ids as its arguments, after a lone `--` and each that begins with `-` or `@` from `./`: from 8.2 it
+  given a shard's ids as its arguments, after a lone `--` and each that begins with `-` or `@` from `./`: it
   reads a file of arguments after `--` too, and its plugin manager looks for `-p` among every word, read in its source
   (`_pytest/config`); a test its JUnit report names is read by the name pytest makes of its node id
   (`PytestShards.Reported`). An id of a file not below where its tests start, which a shard could not be given, refuses
@@ -26312,10 +26350,10 @@ runner's project - does its restore fetch (`BuildTools.MayFetch`). Where a .NET 
   results, last on its line, which pytest reads over any the command, its configuration's `addopts` or `PYTEST_ADDOPTS`
   gives. A configuration's `verbosity_test_cases`, which pytest reads over `--verbosity` as it prints its collection, has
   a listing that ended well and named no node id asked again with `--override-ini=verbosity_test_cases=-1` last.
-  A file of arguments its command names (`@`) is read in its place where the pytest that runs reads one, as its version
-  says (`PytestRules.Expanded`): from 8.2, the version asked of pytest with `--version` once as its tests are listed,
-  before which nothing is read of it - no split is refused for what it gives, and it is what pytest collects by. A pytest
-  before 8.2 is given the word itself, a path, and a version whose rules are not read refuses the split, naming both.
+  A file of arguments its command names (`@`) is read in its place
+  (`PytestRules.Expanded`), the version asked of pytest with `--version` once as its tests are listed,
+  before which nothing is read of it - no split is refused for what it gives, and it is what pytest collects by. A version
+  that is no final release from 9.0.0 through 9.2 (`PytestRules.Unknown`) refuses the split, naming both.
   **unittest** (`UnittestShards`) is listed by its own loader through its `main`, given a runner of this tool's that
   writes their ids to a file and runs none, and is given a shard's ids after a lone `--`, which its parser honours and
   which keeps an id first from being read as `discover` (it reads no file of arguments), with the top level of
@@ -28629,12 +28667,8 @@ start with, and each application it started with what its build said of it befor
 which MSBuild said the same of as it was about to start it), read of that run where the
 runner reads it, anything unread leaving it untold, naming what. pytest says it by its exit code 1,
 which it ends with only where tests it ran failed - 2 where its run was interrupted, 3 at an internal
-error, 4 at a usage error, 5 where it collected no test - read by the rules of the version its header
-names: one table keyed by version, each rule that differs between its final releases 7.0.0 through
-9.2 cited from pytest's changelog (`PytestRules`: `conftest.py` files loaded up to its file system's
-root before 8.0 where no configuration file or `--confcutdir` stops it, files of arguments from 8.2,
-a virtual environment known by an activate script before 8.3, by its `pyvenv.cfg` from 8.3 and by a
-conda environment's history from 8.3.2), any other - a pre-release, a development build, an older or
+error, 4 at a usage error, 5 where it collected no test - read by the rules of its final releases
+from 9.0.0 through 9.2 (`PytestRules`), where the version its header names is one: any other - a pre-release, a development build, an older or
 a newer one - leaving it untold; where what started it was pytest (`PytestShards.Started`): its own
 program, bare, the console script an installer writes for its command, named by a path and read from
 its text, or Python - by the one rule of its names (`PythonStart.Reads`), Windows' launcher `py` among them, bare or by a
@@ -28658,8 +28692,8 @@ its output does not show, as `-q` and `--no-header` leave it, is not read; no `-
 no:` unloads one - on its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts`
 either of those sets with `-o`, or in the `addopts` of the configuration file its header names from
 its root directory, read by the owner that reads its `python_files` and the rest
-(`PytestConfiguration.PytestArgs`), each file of arguments (`@`) read in its place as its version reads
-them (`PytestRules.Expanded`, the one reader of them for what tells a run and for each shard's command
+(`PytestConfiguration.PytestArgs`), each file of arguments (`@`) read in its place
+(`PytestRules.Expanded`, the one reader of them for what tells a run and for each shard's command
 alike); `PYTEST_PLUGINS` is not set; no test module or package's `__init__.py` pytest may import for
 its tests binds `pytest_plugins` at its top; and no `conftest.py` pytest may load for its tests binds
 a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or

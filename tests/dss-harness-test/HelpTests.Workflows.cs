@@ -108,7 +108,7 @@ public sealed partial class HelpTests
                 + "named, the default, its filter; changes, what its work item's own changes affect, found from the run's codebase graph "
                 + "and chosen by each leg's runner after its own build: each test whose code comes, by references its language "
                 + "binds, to what changed - a change being one of the code itself, told declaration by declaration by its own tokens and by "
-                + "what its references bind to, so a comment, layout, a using nothing binds by and code moved as it was change nothing -; what the graph could not read or bind is said and chooses none, and a test that comes to the change another way - it starts the program, reads a file by its path, finds it by reflection - is to be named; both, those and its filter together - a list as written given each "
+                + "what its references bind to, so a comment, layout, a using nothing binds by and code moved as it was change nothing -; what the graph could not read or bind is said and chooses none, but where the file changed or its project is bound to nothing, when every test of its projects runs, and a test that comes to the change another way - it starts the program, reads a file by its path, finds it by reflection - is to be named; both, those and its filter together - a list as written given each "
                 + "leg's runner in a listing of its own, whose units run beside what the changes chose, and an expression's names "
                 + "named for the item; items, what the run's work items kept, leg by leg.",
             prose,
@@ -595,7 +595,7 @@ public sealed partial class HelpTests
                 + "whole number written with a point or an exponent (7.0) is the count it writes.",
             workflows,
             StringComparison.Ordinal);
-        Assert.Equal(WorkflowExpressions.RunTexts.Order(StringComparer.Ordinal), ["affected", "assumptions", "claims", "closure", "commits", "counts", "hotspots", "itemAffected", "itemUntold", "leftover", "notRun", "preExisting", "ran", "red", "reopened", "toReview"]);
+        Assert.Equal(WorkflowExpressions.RunTexts.Order(StringComparer.Ordinal), ["affected", "assumptions", "claims", "closure", "commits", "counts", "earlierItems", "hotspots", "itemAffected", "itemUntold", "leftover", "notRun", "preExisting", "ran", "red", "reopened", "toReview"]);
         Assert.Contains(
             "push pushes the newest commit the run made, by its own records - a commit step's, or one of config.json alone - else the one the run started on - never what the branch "
                 + "names by then, which a hook or a build working in the main checkout could have moved - to the branch of the name "

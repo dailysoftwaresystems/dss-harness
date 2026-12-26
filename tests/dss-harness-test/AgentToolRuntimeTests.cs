@@ -1394,7 +1394,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         // A write over what the step made would leave it standing outside the step's writes: refused in a write's words.
         var overwritten = await Call(runtime, AgentTools.CreateFile, ("path", "calc.o"), ("content", "x"), ("overwrite", true));
-        Assert.Equal($"'{Path.Combine(_worktree, "calc.o")}' is outside the paths this step may write: Makefile", overwritten.Text);
+        Assert.Equal($"'{Path.Combine(_worktree, "calc.o")}' is outside the paths this step may write: Makefile, .temp/**", overwritten.Text);
 
         Assert.Equal("deleted 'calc.o'", (await Call(runtime, AgentTools.DeleteFile, ("path", "calc.o"))).Text);
         Assert.Equal("deleted 'obj' and the 1 entry(ies) it held", (await runtime.ServeAsync(Request("call_2", AgentTools.DeleteDirectory, ("path", "obj"), ("recursive", true)), Token)).Text);
@@ -1404,12 +1404,12 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         var before = await Call(runtime, AgentTools.DeleteFile, ("path", "old.o"));
         Assert.Equal(
-            $"'{Path.Combine(_worktree, "old.o")}' is outside the paths this step may write: Makefile; {AgentPolicy.OwnMakingSaid} - and this one, or a path in it, was there untracked when the step's run began",
+            $"'{Path.Combine(_worktree, "old.o")}' is outside the paths this step may write: Makefile, .temp/**; {AgentPolicy.OwnMakingSaid} - and this one, or a path in it, was there untracked when the step's run began",
             before.Text);
 
         var tracked = await Call(runtime, AgentTools.DeleteFile, ("path", "notes.txt"));
         Assert.Equal(
-            $"'{Path.Combine(_worktree, "notes.txt")}' is outside the paths this step may write: Makefile; {AgentPolicy.OwnMakingSaid} - and git tracks this one, or ignores it",
+            $"'{Path.Combine(_worktree, "notes.txt")}' is outside the paths this step may write: Makefile, .temp/**; {AgentPolicy.OwnMakingSaid} - and git tracks this one, or ignores it",
             tracked.Text);
 
         Assert.Equal("there before the step", Read("old.o"));
@@ -2619,7 +2619,9 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         _indexes!.Dispose();
 
-        Assert.True(result.Ok);
+        // It holds no page yet, whether the fill still runs or has ended by then: no source answered, never told as no results.
+        Assert.False(result.Ok);
+        Assert.Contains("docs: its index holds no page", result.Text, StringComparison.Ordinal);
         Assert.Equal(["https://docs.example.test/robots.txt", "https://cdn.example.test/sitemap.xml"], endpoint.Asked.Select(sent => sent.Address.AbsoluteUri));
 
         // The site itself is the step's to decide: an agent's rule that refuses it refuses the source, nothing asked.

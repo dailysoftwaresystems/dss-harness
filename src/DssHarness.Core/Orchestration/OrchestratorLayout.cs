@@ -276,6 +276,16 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     public const string StepUntrackedFileName = "untracked-at-start.jsonl";
 
+    /// <summary>
+    /// The name of the directory a reason step whose <c>writes</c> narrow what it writes in its worktree keeps, in its own,
+    /// what that worktree held outside those paths before a program of its agent's ran with no isolation, until all of it is put
+    /// back (<see cref="Agents.Runtime.WritesOutside"/>); gone once the step ends.
+    /// </summary>
+    public const string StepOutsideDirectoryName = "outside";
+
+    /// <summary>The directory of a reason step that keeps what stood where a start again of it put a file back outside its paths (<see cref="Agents.Runtime.WritesOutside"/>), one numbered directory a start.</summary>
+    public const string StepReplacedDirectoryName = "replaced";
+
     /// <summary>The name of the file a step's output is kept in, validated, in its directory.</summary>
     public const string StepOutputFileName = "output.json";
 

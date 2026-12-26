@@ -99,18 +99,18 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
 
     /// <summary>
     /// The compiler of the SDK a build run in <paramref name="folder"/> runs, loaded once while its assemblies stand (<see cref="Of"/>); the one that reads and binds nothing (<see cref="Reader"/>) where that SDK is
-    /// older than C# is bound with, or none is told: each project is then refused by its own folder's answer, which says why (<see cref="SdkFolderAsync"/>).
+    /// older than C# is bound with, none is told, or its compiler binds nothing (<see cref="CSharpCompiler.Unbound"/>): each project is then refused by its own folder's answer, which says why (<see cref="SdkFolderAsync"/>).
     /// </summary>
     /// <param name="folder">Where the build is run.</param>
     /// <param name="cancellationToken">Stops the questions.</param>
     public async Task<CSharpCompiler> OfAsync(string folder, CancellationToken cancellationToken)
-        => (await SdkAsync(folder, cancellationToken).ConfigureAwait(false)).Sdk is { } sdk ? Of(sdk) : Reader();
+        => (await SdkAsync(folder, cancellationToken).ConfigureAwait(false)).Sdk is { } sdk && Of(sdk) is { Make: not null } binds ? binds : Reader();
 
     /// <summary>What the compiler that reads a tree whose root's SDK binds nothing is said to be of (<see cref="Reader"/>).</summary>
     internal const string NoSdk = "none";
 
     /// <summary>
-    /// What reads a tree whose root's build runs an SDK older than C# is bound with (<see cref="TooOld"/>), or one <c>dotnet</c> does not tell: the compiler the tool ships with, whose resolver reads what each file declares - so every test of a
+    /// What reads a tree whose root's build runs an SDK older than C# is bound with (<see cref="TooOld"/>), one <c>dotnet</c> does not tell or one whose compiler binds nothing: the compiler the tool ships with, whose resolver reads what each file declares - so every test of a
     /// project that is refused is known, and runs - and binds nothing itself: a project is refused by its own SDK (<see cref="SdkFolderAsync"/>), and one below that root whose own is new enough is bound by that
     /// SDK's compiler, as another SDK's project of any tree is (<see cref="At"/>).
     /// </summary>
@@ -389,7 +389,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     public async Task<(string? Folder, string? Why)> SdkFolderAsync(string folder, CancellationToken cancellationToken)
     {
         var (sdk, why) = await SdkAsync(folder, cancellationToken).ConfigureAwait(false);
-        return (sdk?.Folder, why);
+        return sdk is null ? (null, why) : Of(sdk).Unbound is { } unbound ? (null, unbound) : (sdk.Folder, null);
     }
 
     /// <inheritdoc/>

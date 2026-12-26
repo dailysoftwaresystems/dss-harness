@@ -109,6 +109,8 @@ internal sealed class CodebaseAffectedIndex
         _tested = new(() => new Folders(_withTests.Value));
         _codeSaid = new(CodeSaid);
         _making = new(Making);
+        _links = new(() => Work.Each(_queries.Files).Where(file => file.Value.State == CodeFileStates.Link).Select(file => (Link: file.Key, To: _queries.Root.LeadsTo(file.Key)))
+            .Where(link => link.To is not null && !_queries.Root.Paths.Equals(link.To, link.Link)).ToLookup(link => link.To!, link => link.Link, _queries.Root.Paths));
         _unbound = new(UnboundFiles);
         _unboundNames = new(() => Work.Each(_queries.Answering(GraphFileAnswers.Unbound))
             .SelectMany(path => (_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark.Unbound is not null).GroupBy(mark => mark.Unbound!, StringComparer.Ordinal).Select(name => (Name: name.Key, File: (path, name.Count()))))
@@ -388,11 +390,11 @@ internal sealed class CodebaseAffectedIndex
 
     /// <summary>
     /// Those of <see cref="ProjectsOf(string)"/> that build a file of its language (<see cref="ICodeGraphExtractor.BuiltBy"/>): none that only takes the file in as data, as a C# project
-    /// that embeds a script does, whose own code is bound whether or not the script's is.
+    /// that embeds a script does, whose own code is bound whether or not the script's is. None of a project's file that was not read: which project it declares is not known, and one that stands above it is another.
     /// </summary>
     /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
     public IReadOnlyList<string> BuildersOf(string path)
-        => ReadersOf(path) is var readers ? [.. ProjectsOf(path).Where(project => Builds(readers, LanguageOf(project)))] : [];
+        => ReadersOf(path) is var readers && !(readers.Count > 0 && readers.All(reader => reader.BuiltBy is null) && IsUnread(path)) ? [.. ProjectsOf(path).Where(project => Builds(readers, LanguageOf(project)))] : [];
 
     /// <summary>
     /// Of each kind of project that builds files of the language of the file at <paramref name="path"/>, read by
@@ -599,6 +601,86 @@ internal sealed class CodebaseAffectedIndex
         => _queries.Files.GetValueOrDefault(path)?.Language is { } language
             ? [.. CodeGraphExtractors.OfThisBuild.All.Where(extractor => extractor.Language == language)]
             : [.. CodeGraphExtractors.OfThisBuild.ClaimantsOf(path).Select(claimed => claimed.Extractor)];
+
+    /// <summary>
+    /// Whether the view holds the file at <paramref name="path"/> and nothing of what is in it, though code may be: one it could not read, whatever stopped it, a link it does not follow, or one whose kept extract does
+    /// not read back, and generated code it is told to keep out, which a build compiles all the same. Not a binary file.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    internal bool IsUnread(string path)
+        => _queries.Files.TryGetValue(path, out var entry)
+            && (CodeFileStates.Declares(entry.State) ? _queries.IsUnheld(path) || _queries.ExtractOf(path) is null : entry.State != CodeFileStates.Binary);
+
+    /// <summary>
+    /// The languages the file at <paramref name="path"/> may be code of, by their implementations' names: of a project's file, each whose code such a project builds (<see cref="ICodeGraphExtractor.BuiltBy"/>); none of a
+    /// file of no code.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    internal IReadOnlyList<string> LanguagesOf(string path)
+        => ReadersOf(path) is var readers && readers.Where(reader => reader.BuiltBy is not null).Select(reader => reader.Language).ToList() is { Count: > 0 } code ? code
+            : [.. CodeGraphExtractors.OfThisBuild.All.Where(of => readers.Any(reader => of.BuiltBy?.Contains(reader.Language, StringComparer.Ordinal) == true)).Select(of => of.Language)];
+
+    /// <summary>
+    /// The languages of what a change of <paramref name="path"/>, which could not be read, may be a change of: its own (<see cref="LanguagesOf(string)"/>); of a link whose name says none those of the file it leads to, else those of the projects it stands in, which build what is below it.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    /// <param name="gone">Whether it was a link the view holds no more.</param>
+    internal IReadOnlyList<string> LanguagesOf(string path, bool gone)
+    {
+        var own = LanguagesOf(path);
+        var entry = _queries.Files.GetValueOrDefault(path);
+
+        if (own.Count > 0 || ReadersOf(path).Count > 0 || !(gone || entry is { State: CodeFileStates.Link }))
+        {
+            return own;
+        }
+
+        if (entry is not null && _queries.Root.LeadsTo(path) is { } file && _queries.Files.ContainsKey(file))
+        {
+            return LanguagesOf(file);
+        }
+
+        var kinds = BuildersOf(path).Select(LanguageOf).ToHashSet(StringComparer.Ordinal);
+        return [.. CodeGraphExtractors.OfThisBuild.All.Where(of => of.BuiltBy?.Any(kinds.Contains) == true).Select(of => of.Language)];
+    }
+
+    private readonly Lazy<ILookup<string, string>> _links;
+
+    /// <summary>
+    /// Every other path of the tree that leads to the file at <paramref name="path"/>, through a link the view holds at the file or at a folder it stands in, and through a link that leads to that link in turn: each link is gone
+    /// through once, so two that lead round to each other end.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    internal IReadOnlyList<string> PathsTo(string path)
+    {
+        if (_links.Value.Count == 0)
+        {
+            return [];
+        }
+
+        var through = new HashSet<string>(StringComparer.Ordinal);
+        var paths = new List<string> { path };
+
+        for (var next = 0; next < paths.Count; next++)
+        {
+            var at = paths[next];
+
+            for (var place = at; ; place = CodeGraphIds.DirectoryOf(place))
+            {
+                foreach (var link in Work.Each(_links.Value[place]).Where(through.Add))
+                {
+                    paths.Add(place.Length == 0 ? $"{link}/{at}" : link + at[place.Length..]);
+                }
+
+                if (place.Length == 0)
+                {
+                    break;
+                }
+            }
+        }
+
+        return [.. paths.Skip(1)];
+    }
 
     private IEnumerable<string> Takes(string path)
         => _queries.Steps(CodeGraphIds.FileId(path), Takers).Select(step => step.To).Where(id => _queries.KindOfNode(id) == CodeNodeKinds.Project);

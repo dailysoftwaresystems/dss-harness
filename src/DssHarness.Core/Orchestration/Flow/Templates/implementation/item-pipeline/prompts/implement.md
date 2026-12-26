@@ -70,6 +70,7 @@ give again.
 ## How you measure
 
 You run no command line: `run_program` runs one program with its arguments, such as a script you wrote under `.temp/`,
+which is yours to write whatever paths you own, ignored by git and taken by no fold,
 and you build and test through the engine's tools, each run as the engine runs a leg, in the
 tree you work in. `build_leg` builds the legs it names and tests nothing - a proof that what you wrote builds, naming
 each unit that does not. `list_tests` lists a leg's tests on its build, running none. `measure` takes the leg, the

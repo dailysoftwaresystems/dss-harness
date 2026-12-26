@@ -716,11 +716,11 @@ public sealed class AgentIsolationTests
     /// <summary>
     /// A main checkout's git directory, written whole, holds its commondir and its worktrees/ from the work: the commondir
     /// made naming that directory itself, which git takes as no pointer - its common directory is its git directory still -
-    /// and a later launch takes it as it stands; one that leads elsewhere keeps a launch from any isolation, with its own
+    /// and a later launch takes it as it stands; one that leads elsewhere starts no launch under either mode, with its own
     /// remedy, and a gitdir there, which git never follows from a main checkout, keeps nothing from it.
     /// </summary>
     [Fact]
-    public async Task AMainCheckoutsCommondir_IsMadeNamingItselfAndHeld_AndOneLeadingElsewhere_LeavesNoIsolation()
+    public async Task AMainCheckoutsCommondir_IsMadeNamingItselfAndHeld_AndOneLeadingElsewhere_StartsNothing()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
@@ -752,8 +752,8 @@ public sealed class AgentIsolationTests
         using var planted = await Isolation().ForLaunchAsync(config, ground, kit.Main, records, Token);
 
         Assert.Equal(
-            (true, (string?)null, $"agentPolicy.isolation is \"required\" and '{pointer}' leads git to another repository's own files, where a main checkout's git directory holds none but one naming itself - something made it, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; look at where '{pointer}' leads, and remove it"),
-            (planted.Mechanism is null, planted.Mechanism?.Name, planted.Notice));
+            (true, true, $"'{pointer}' leads git to another repository's own files, where a main checkout's git directory holds none but one naming itself - something made it", $"look at where '{pointer}' leads, and remove it"),
+            (planted.Mechanism is null, planted.EveryMode, planted.Without, planted.Remedy));
 
         File.Delete(pointer);
         await File.WriteAllTextAsync(Path.Combine(git, "gitdir"), "/elsewhere/.git", Token);
@@ -871,11 +871,11 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// A main checkout of a reftable repository that holds a commondir already - one an earlier version of this tool made -
-    /// leaves the launch with no isolation, saying what any file there breaks - every commit git makes on a branch, whatever
+    /// is launched over under neither mode, saying what any file there breaks - every commit git makes on a branch, whatever
     /// it holds - and naming its removal.
     /// </summary>
     [Fact]
-    public async Task AMainCheckoutOfAReftableRepositoryHoldingACommondir_LeavesTheLaunchWithNoIsolation()
+    public async Task AMainCheckoutOfAReftableRepositoryHoldingACommondir_StartsNoLaunchUnderEitherMode()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
@@ -897,8 +897,10 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             (true,
-                $"agentPolicy.isolation is \"required\" and '{pointer}' is there, and the repository keeps its refs in a reftable, where any commondir file in a git directory the work writes breaks every commit git makes on a branch, whatever it holds - something made it, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; remove '{pointer}', which nothing makes in a repository that keeps its refs in a reftable"),
-            (isolated.Mechanism is null, isolated.Notice));
+                true,
+                $"'{pointer}' is there, and the repository keeps its refs in a reftable, where any commondir file in a git directory the work writes breaks every commit git makes on a branch, whatever it holds - something made it",
+                $"remove '{pointer}', which nothing makes in a repository that keeps its refs in a reftable"),
+            (isolated.Mechanism is null, isolated.EveryMode, isolated.Without, isolated.Remedy));
     }
 
     /// <summary>
@@ -1483,12 +1485,12 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
-    /// A file git's configuration includes that is not there, inside a place the agent writes, keeps the launch from any
-    /// isolation - a command could make it and every git started outside would read it - saying which and the remedy; one
+    /// A file git's configuration includes that is not there, inside a place the agent writes, has the launch started
+    /// under neither mode - a command could make it and every git started outside would read it - saying which and the remedy; one
     /// outside every written place is none of its concern.
     /// </summary>
     [Fact]
-    public async Task AnIncludedFileNotThere_WhereTheAgentWrites_LeavesTheLaunchWithNoIsolation()
+    public async Task AnIncludedFileNotThere_WhereTheAgentWrites_StartsNoLaunchUnderEitherMode()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
@@ -1504,8 +1506,8 @@ public sealed class AgentIsolationTests
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         Assert.Equal(
-            $"agentPolicy.isolation is \"required\" and git's configuration includes '{target}', which is not there, inside a place the agent writes: a command could make it, and every git started outside would read it, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; make '{target}' - an empty file includes nothing - or take its include out of git's configuration",
-            isolated.Notice);
+            (true, $"git's configuration includes '{target}', which is not there, inside a place the agent writes: a command could make it, and every git started outside would read it", $"make '{target}' - an empty file includes nothing - or take its include out of git's configuration"),
+            (isolated.EveryMode, isolated.Without, isolated.Remedy));
         Assert.False(File.Exists(target));
     }
 
@@ -1735,11 +1737,12 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
-    /// A link inside a place the agent writes, on the way to a guarded place, keeps the launch from any isolation - a
-    /// command could put another in its place, leading the tool elsewhere - saying which and the remedy.
+    /// A link inside a place the agent writes, on the way to a guarded place, is no reason to run without the isolation: the
+    /// launch is started under neither mode - a command could put another in its place, leading the tool elsewhere - saying
+    /// which, where it leads and the remedy.
     /// </summary>
     [Fact]
-    public async Task ALinkWhereTheAgentWritesOnTheWayToAGuardedPlace_LeavesTheLaunchWithNoIsolation()
+    public async Task ALinkWhereTheAgentWritesOnTheWayToAGuardedPlace_StartsNoLaunchUnderEitherMode()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
@@ -1755,9 +1758,193 @@ public sealed class AgentIsolationTests
         using var isolated = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
 
         Assert.Equal(
-            (true, $"'{linked}' is a link inside a place the agent writes, on the way to '{linked}', which a command could replace with one leading elsewhere", $"replace the link '{linked}' with the directory or file it leads to"),
-            (isolated.Mechanism is null, isolated.Record.None, isolated.Remedy));
+            (true, true, $"'{linked}' is a link inside a place the agent writes, on the way to '{linked}', and leads to '{kit.Harness.FileSystem.ResolveLinks(linked)}': a command could replace it with one leading elsewhere", $"take the link '{linked}' away, putting what it leads to in its place, or move it out of what the step writes"),
+            (isolated.Mechanism is null, isolated.EveryMode, isolated.Record.None, isolated.Remedy));
         Assert.False(Directory.Exists(Path.Combine(IsolationRoot(home.Path), IsolationCaches.TempDirectory)), "a launch keeps no temporary directory under the isolation's own");
+    }
+
+    /// <summary>
+    /// A root the work writes beneath a tree of the agents' is held as it is spelt: a link there, or on its way, refuses the
+    /// execution under either mode, naming it and what to do, and one put there once the profile was made starts nothing. One
+    /// beneath the main checkout alone, whose links are the person's, is written where it leads. Red where a root is taken where
+    /// a link leads it (AgentIsolation.LedAway).
+    /// </summary>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required)]
+    [InlineData(AgentIsolationMode.Preferred)]
+    public async Task ARootBeneathTheAgentsTreeThatALinkLeadsAway_IsRefusedByName_UnderEitherMode(string mode)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = await kit.CreateAgentAsync("a1");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+        var elsewhere = Directory.CreateDirectory(Path.Combine(temp.Path, "elsewhere", "deep")).Parent!.FullName;
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        Task<ExecutionIsolation> Of(params string[] roots) => isolation.ForExecutionAsync(config, ExecutionGrounds.OfProgram(config, kit.Main, tree, roots), kit.Main, Token);
+
+        var root = Path.Combine(tree, "made");
+        Directory.CreateDirectory(root);
+        using var before = await Of(root);
+        Assert.Equal(("program", 0), (before.ForProcess!.Command("program", []).Program, before.ForProcess.Command("program", []).Arguments.Count));
+
+        Directory.Delete(root);
+        TestLinks.DirectoryLink(root, elsewhere);
+        var why = $"'{root}' is a link where the agents' work writes inside '{tree}', and what a link there leads to is not theirs to write";
+        var remedy = $"take the link '{root}' away, or put a directory in its place";
+        Assert.Contains($"{why}; {remedy}", Assert.Throws<ProgramStartException>(() => before.ForProcess.Command("program", [])).Message, StringComparison.Ordinal);
+
+        using var led = await Of(root);
+        Assert.Equal((true, why, remedy), (led.Refused, led.Without, led.Remedy));
+
+        using var below = await Of(Path.Combine(root, "deep"));
+        Assert.Equal((true, $"'{root}' is a link on the way to '{Path.Combine(root, "deep")}', which the agents' work writes inside '{tree}', and what a link there leads to is not theirs to write"), (below.Refused, below.Without));
+
+        var persons = Path.Combine(kit.Main, "persons");
+        TestLinks.DirectoryLink(persons, elsewhere);
+        using var main = await Of(persons);
+        Assert.False(main.Refused);
+        Assert.True(main.Profile!.Writable(kit.Harness.FileSystem.ResolveLinks(elsewhere)));
+    }
+
+    /// <summary>
+    /// What an agent's program can leave in its tree never takes the isolation away from what runs there next, under preferred
+    /// as under required: a directory named reftable in its git directory is none git keeps its refs in, and one named as a
+    /// guarded place in another case is another entry, so both run isolated; a link on the way to a guarded place, which a
+    /// person's repository may track, and a git directory git does not read refuse it, naming them. Red where any of them is
+    /// taken for a lack of the machine's (IsolationLack).
+    /// </summary>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required)]
+    [InlineData(AgentIsolationMode.Preferred)]
+    public async Task WhatAnAgentLeavesInItsTree_NeverTakesTheIsolationAway(string mode)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = await kit.CreateAgentAsync("a1");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+        var isolation = IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0", holdsEveryCase: !OperatingSystem.IsLinux()) { HoldsAnAbsentFile = false })), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        Task<ExecutionIsolation> Next() => isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token);
+
+        using (var first = await Next())
+        {
+            Assert.NotNull(first.ForProcess);
+        }
+
+        Directory.CreateDirectory(Path.Combine(tree, ".git", "reftable"));
+
+        if (OperatingSystem.IsLinux())
+        {
+            Directory.CreateDirectory(Path.Combine(tree, HarnessLayout.DirectoryName.ToUpperInvariant()));
+        }
+
+        using (var second = await Next())
+        {
+            Assert.True(second.ForProcess is not null, second.Without);
+        }
+
+        // One the repository tracks, or a person made: the work itself cannot put it there, for what is guarded is held.
+        var guarded = Path.Combine(tree, HarnessLayout.DirectoryName);
+        var elsewhere = Path.Combine(temp.Path, "elsewhere");
+        Directory.Move(guarded, elsewhere);
+        TestLinks.DirectoryLink(guarded, elsewhere);
+
+        using (var linked = await Next())
+        {
+            Assert.Equal((true, true), (linked.Refused, linked.EveryMode));
+            Assert.StartsWith($"'{guarded}' is a link inside a place the agent writes, on the way to '", linked.Without, StringComparison.Ordinal);
+            Assert.Contains($"and leads to '{kit.Harness.FileSystem.ResolveLinks(elsewhere)}'", linked.Without, StringComparison.Ordinal);
+        }
+
+        TestLinks.RemoveDirectoryLink(guarded);
+        Directory.Move(elsewhere, guarded);
+
+        // Hooks kept in a folder of the repository by a link: git's own setting does the same with none.
+        var hooks = Path.Combine(tree, ".git", "hooks");
+        Directory.Delete(hooks, recursive: true);
+        TestLinks.DirectoryLink(hooks, Directory.CreateDirectory(Path.Combine(tree, "tools")).FullName);
+
+        using (var hooked = await Next())
+        {
+            Assert.True(hooked.Refused);
+            Assert.EndsWith($"; git config core.hooksPath '{kit.Harness.FileSystem.ResolveLinks(hooks)}' runs the same hooks with no link", hooked.Remedy, StringComparison.Ordinal);
+        }
+
+        TestLinks.RemoveDirectoryLink(hooks);
+        File.Delete(Path.Combine(tree, ".git", "HEAD"));
+
+        using var broken = await Next();
+        Assert.Equal((true, true), (broken.Refused, broken.EveryMode));
+        Assert.Contains($"'{tree}'", broken.Without, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Every cause that leaves work with no isolation, on its side: the machine's, for which preferred lets it run without, or a
+    /// tree's, for which no mode does. Read from the source, in the order each is found, so a new one is put here on purpose.
+    /// </summary>
+    [Fact]
+    public void EveryCauseThatLeavesNoIsolation_IsTheMachinesOrATrees()
+    {
+        var causes = System.Text.RegularExpressions.Regex.Matches(Prose.Document("src", "DssHarness.Core", "Agents", "Isolation", "AgentIsolation.cs"), @"IsolationLack\.(Machine|Tree), (?!null)([^;]{0,46})")
+            .Select(cause => $"{cause.Groups[1].Value}: {cause.Groups[2].Value.Trim()}");
+
+        Assert.Equal(
+            [
+                "Machine: availability.Unavailable, availability.Remedy)",
+                "Machine: $\"the isolation's caches have nowhere to be ke",
+                "Machine: AccountUnnamed, AccountUnnamedRemedy)",
+                "Tree: unreadBefore, \"look at what keeps git from lis",
+                "Tree: $\"'{pointer}' leads git to another repository'",
+                "Tree: $\"git could not say where '{tree}' keeps its o",
+                "Tree: PlatformPaths.Untold($\"git answered '{line}' f",
+                "Tree: $\"git answered '{line}' for where '{tree}' kee",
+                "Tree: $\"git could not list the worktrees of '{tree}'",
+                "Tree: untold.Untold(tree, \"its .git file, which says",
+                "Tree: $\"the git directories of the submodules and wo",
+                "Tree: $\"git could not say which configuration files",
+                "Tree: PlatformPaths.Untold($\"git answered '{origin}'",
+                "Tree: $\"'{target}', a configuration git reads or one",
+                "Tree: $\"'{pointer}' is there, and the repository kee",
+                "Machine: $\"'{pointer}' cannot be held, for the reposito",
+                "Machine: $\"'{credential.Path}' is hidden as a place the",
+                "Tree: $\"git's configuration includes '{target}', whi",
+                "Tree: $\"'{link}' is a link inside a place the agent",
+                "Machine: $\"{(link is null ? $\"'{path}'\" : $\"'{link}' le",
+                "Machine: gitRefused, $\"set {GitCount} and the pairs it",
+                "Machine: said, $\"this is a fault of this tool's: report",
+            ],
+            causes);
+    }
+
+    /// <summary>
+    /// The place a root beneath a tree is written at is its own path below that tree, whatever a look that followed it met: a
+    /// link that stood there at that look alone gives the work nothing it leads to. Red where the root is given as following it
+    /// led; and the git directory of the main checkout that look met is written by no root either (AgentIsolation.DecidedAsync).
+    /// </summary>
+    [Fact]
+    public async Task ARootBeneathTheAgentsTree_IsGivenByItsOwnPath_NeverByWhereALookFollowedIt()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = await kit.CreateAgentAsync("a1");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var root = Directory.CreateDirectory(Path.Combine(tree, "made")).FullName;
+        var files = new LinkOnceFollowed(kit.Harness.FileSystem, root, kit.Main);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, files, new HomedPlatform(home.Path), _ => null);
+
+        using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfProgram(config, kit.Main, tree, [root]), kit.Main, Token);
+
+        var main = kit.Harness.FileSystem.ResolveLinks(kit.Main);
+        Assert.Equal((false, false, true), (held.Profile!.Writable(Path.Combine(main, "x")), held.Profile.Writable(Path.Combine(main, ".git", "x")), held.Profile.Writable(Path.Combine(kit.Harness.FileSystem.ResolveLinks(tree), "made", "x"))));
+    }
+
+    /// <summary>The real file system, on which <paramref name="place"/> leads to <paramref name="to"/> wherever it is followed, and is a directory wherever it is looked at as itself.</summary>
+    private sealed class LinkOnceFollowed(IFileSystem inner, string place, string to) : PassThroughFileSystem(inner)
+    {
+        public override string ResolveLinks(string path) => base.ResolveLinks(path == place ? to : path);
     }
 
     /// <summary>
@@ -2778,8 +2965,8 @@ public sealed class AgentIsolationTests
         var tree = temp.Path;
         var whole = Path.Combine(tree, ".git");
         string[] answered = older
-            ? ["--path-format=absolute", ".git", ".git", ".git/hooks", ".git/reftable", tree]
-            : [whole, $" {whole}", Path.Combine(whole, "hooks"), Path.Combine(whole, "reftable"), tree];
+            ? ["--path-format=absolute", ".git", ".git", ".git/hooks", tree]
+            : [whole, $" {whole}", Path.Combine(whole, "hooks"), tree];
         var git = Substitute.For<IGitClient>();
         git.RunAsync(tree, Arg.Any<IReadOnlyList<string>>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
             .Returns(new GitCommandResult(0, string.Join('\n', answered) + "\n", string.Empty));
@@ -2790,6 +2977,26 @@ public sealed class AgentIsolationTests
         Assert.Equal(
             ($"git answered '{(older ? "--path-format=absolute" : $" {whole}")}' for where '{tree}' keeps its own files, which is no whole path", (string?)null),
             (places.Unread, places.Remedy));
+        Assert.Equal(older ? IsolationLack.Machine : IsolationLack.Tree, places.Lack);
+    }
+
+    /// <summary>
+    /// A hooks path a configuration breaks over two lines is what stands in a tree, never a git too old to answer: the work is
+    /// refused under preferred as under required. Red where any line that is no whole path is the machine's lack.
+    /// </summary>
+    [Fact]
+    public async Task AHooksPathWithALineBreak_IsNoLackOfTheMachines()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.Harness.RunGitAsync(kit.Main, ["config", "core.hooksPath", "a\nb"], Token);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+
+        var places = await isolation.GitPlacesAsync([kit.Main], Token);
+
+        Assert.True(places.Unread is not null);
+        Assert.Equal(IsolationLack.Tree, places.Lack);
     }
 
     /// <summary>
@@ -2808,7 +3015,6 @@ public sealed class AgentIsolationTests
                 ("--git-dir", "its git directory", "the gitdir its .git file names, or GIT_DIR"),
                 ("--git-common-dir", "its common directory", "the commondir its git directory holds, or GIT_COMMON_DIR"),
                 ("--git-path hooks", "the hooks git runs", "core.hooksPath"),
-                ("--git-path reftable", "its reftable", "the gitdir its .git file names, or GIT_DIR"),
                 ("--show-toplevel", "its work tree", "core.worktree, or GIT_WORK_TREE"),
             ],
             GitAnswer.All.Select(answer => (string.Join(' ', answer.Asked), answer.What, answer.Moves)));

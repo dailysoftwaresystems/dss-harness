@@ -4481,7 +4481,7 @@ public sealed class GitClientProtocolTests
 
         var (older, _) = Scripted(Exited(1), Exited(0, "--is-shallow-repository\n"));
         var unasked = await Assert.ThrowsAsync<HarnessException>(() => older.MergeBaseAsync("/repo", "main", ["HEAD"], cancellationToken));
-        Assert.Contains("could not say whether this clone holds their whole history: '--is-shallow-repository'", unasked.Message, StringComparison.Ordinal);
+        Assert.Contains("could not say whether this clone holds their whole history: '--is-shallow-repository', the question given back, as a git older than 2.31 does: install 2.31 or a later one.", unasked.Message, StringComparison.Ordinal);
 
         var (timedOut, requests) = Scripted(Exited(1, timedOut: true));
         await Assert.ThrowsAsync<HarnessException>(() => timedOut.MergeBaseAsync("/repo", "main", ["HEAD"], cancellationToken));
@@ -4604,6 +4604,18 @@ public sealed class GitClientProtocolTests
         Assert.False(await Scripted(Exited(0, "false\n")).Client.IsShallowAsync("/repo", cancellationToken));
         Assert.Null(await Scripted(Exited(0, "--is-shallow-repository\n")).Client.IsShallowAsync("/repo", cancellationToken));
         Assert.Null(await Scripted(Exited(128, stderr: "fatal: not a git repository")).Client.IsShallowAsync("/repo", cancellationToken));
+    }
+
+    /// <summary>A git that gives back the question how a repository names its objects, as one older than the least does, is refused naming the least, and never read as one of the default.</summary>
+    [Fact]
+    public async Task AGitThatGivesTheQuestionBack_IsRefusedNamingTheLeast()
+    {
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => Scripted(Exited(0, "--show-object-format\n")).Client.EmptyTreeAsync("/repo", TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            "Could not read how the repository at '/repo' names its objects: git answered '--show-object-format', the question given back, as a git older than 2.31 does: install 2.31 or a later one.",
+            refused.Message);
     }
 
     /// <summary>

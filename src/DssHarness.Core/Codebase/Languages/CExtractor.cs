@@ -12,7 +12,7 @@ public sealed class CExtractor : ICodeGraphExtractor
     public string Language => "c";
 
     /// <inheritdoc/>
-    public int Version => 6;
+    public int Version => 7;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["cpp"];
@@ -28,6 +28,9 @@ public sealed class CExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public bool DefinesByProgram => true;
+
+    /// <inheritdoc/>
+    public bool IncludesText => true;
 
     /// <inheritdoc/>
     public bool DefinesForItsProgram(ExtractNode node) => CFamilyReading.IsDefinition(node);

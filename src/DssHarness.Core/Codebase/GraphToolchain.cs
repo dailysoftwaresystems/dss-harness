@@ -39,10 +39,11 @@ public sealed class GraphToolchain
     private readonly IReadOnlyList<string> _agentsWrite;
     private readonly string _resolved;
     private readonly string? _outside;
+    private readonly string? _dotnetHome;
 
-    internal GraphToolchain(IWindowsPlaces windows, ProcessIsolation? isolation, string? refused, IReadOnlyList<string> agentsWrite, string resolved, string? outside, (string Isolated, string Own)? packages)
+    internal GraphToolchain(IWindowsPlaces windows, ProcessIsolation? isolation, string? refused, IReadOnlyList<string> agentsWrite, string resolved, string? outside, (string Isolated, string Own)? packages, string? dotnetHome)
     {
-        (_windows, _isolation, Refused, _agentsWrite, _resolved, _outside, Packages) = (windows, isolation, refused, agentsWrite, resolved, outside, packages);
+        (_windows, _isolation, Refused, _agentsWrite, _resolved, _outside, Packages, _dotnetHome) = (windows, isolation, refused, agentsWrite, resolved, outside, packages, dotnetHome);
     }
 
     /// <summary>What is held of the toolchain of the tree a sync under way in this flow is of; null where its tree is a person's own.</summary>
@@ -99,7 +100,8 @@ public sealed class GraphToolchain
 
     /// <summary>
     /// <paramref name="request"/>, a child of a tree's toolchain, as it is started: inside the isolation held, reading the user's
-    /// packages in place; as it is where none is held.
+    /// packages in place, and with a home of the harness's own where the user has no configuration of NuGet's, which it would make in theirs
+    /// (<see cref="DotnetHome.StandIn"/>); as it is where none is held.
     /// </summary>
     /// <param name="request">The child.</param>
     /// <exception cref="CodeGraphLackingException">The isolation is required, and there is none: nothing is started.</exception>
@@ -127,6 +129,11 @@ public sealed class GraphToolchain
         if (held.Packages is { } packages)
         {
             environment[PackagesReadInPlace] = packages.Own;
+        }
+
+        if (held._dotnetHome is { } home)
+        {
+            environment[DotnetHome.Variable] = home;
         }
 
         return request with { Isolation = request.Isolation ?? held._isolation, Environment = environment };
@@ -368,6 +375,11 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
                     _held[resolved] = decided;
                 }
 
+                foreach (var said in decided.UnreadiedSdks)
+                {
+                    output.Info("graph", said);
+                }
+
                 if (decided.Notice is { } notice && _said.TryAdd(resolved, true))
                 {
                     output.Info("graph", notice);
@@ -401,7 +413,8 @@ public sealed class GraphToolchains(IAgentIsolation isolation, IFileSystem fileS
                 [.. agentsWrite.Select(Path.GetFullPath).Distinct(PathCase.Comparer)],
                 resolved,
                 outside,
-                cache is not null && OwnPackages() is { } own ? (cache, own) : null);
+                cache is not null && OwnPackages() is { } own ? (cache, own) : null,
+                decided.Mechanism is null || outside is null ? null : DotnetHome.StandIn(fileSystem, platform, isolation.GroundReader.Variables, outside, cancellationToken));
         }
         finally
         {

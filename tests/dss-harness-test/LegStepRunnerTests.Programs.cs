@@ -21,7 +21,7 @@ public sealed partial class LegStepRunnerTests
     {
         var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
         var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
-        var isolation = new TestIsolation();
+        var isolation = TestIsolation.Under(new PassThroughMechanism());
         var ground = Ground(repository.Path, write ? null : [AgentCapability.Read, AgentCapability.Run], narrowed ? ["src/**"] : null);
         var at = new FlowLegToolsGround(context, repository.Path, localCopy, ground, repository.Combine("step"), repository.Combine(CommittedHarness.DirectoryName), "'implement'", "reason", RedLogs: false) { Scratch = scratch };
 
@@ -30,7 +30,9 @@ public sealed partial class LegStepRunnerTests
 
         Assert.Equal((repository.Path, writes), (programs.Tree, programs.WritesTree));
 
-        var asked = Assert.Single(isolation.Executions);
+        // Where the agent does not write, asked as the tools are offered too: with nothing to hold a program they are not.
+        Assert.Equal(writes ? 1 : 2, isolation.Executions.Count);
+        var asked = isolation.Executions[^1];
         Assert.Equal(writes ? [repository.Path] : [], asked.WritableRoots);
 
         // All else is the ground of a leg's work in that tree.

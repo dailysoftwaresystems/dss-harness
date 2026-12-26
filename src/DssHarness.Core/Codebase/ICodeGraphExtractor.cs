@@ -172,6 +172,13 @@ public interface ICodeGraphExtractor
     /// </summary>
     bool DefinesByProgram => false;
 
+    /// <summary>Whether what a file of its language includes is text, put where the include stands: within a function's body, a table or an enumeration too.</summary>
+    bool IncludesText => false;
+
+    /// <summary>Whether the file at <paramref name="path"/> is, by its name, a list others include for its text, each to make what it will of it, and no code of its own.</summary>
+    /// <param name="path">The file, relative to the tree with forward separators.</param>
+    bool IsListOfText(string path) => false;
+
     /// <summary>
     /// Whether <paramref name="node"/> is a definition a program holds one of, of its name: what a reference of that name is
     /// bound to by the file it is in where that file holds one, and else by the program it is built into - never what only

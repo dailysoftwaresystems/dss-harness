@@ -16,13 +16,13 @@ public sealed class VueToolsTests : IDisposable
     [Fact]
     public void TheNearestInstalled_IsTheProjects()
     {
-        Install("node_modules/@vue/language-core", "3.1.0");
+        Install("node_modules/@vue/language-core", "3.2.0");
         Install("node_modules/typescript", "6.0.3");
         Install("web/node_modules/@vue/language-core", "3.4.4");
-        Install("web/node_modules/typescript", "5.9.2");
+        Install("web/node_modules/typescript", "6.0.1");
 
-        Assert.Equal(new VueTools("3.4.4", Real("web/node_modules/@vue/language-core"), Real("web/node_modules/typescript"), "5.9.2"), Find("web").Tools);
-        Assert.Equal(new VueTools("3.1.0", Real("node_modules/@vue/language-core"), Real("node_modules/typescript"), "6.0.3"), Find("other/src").Tools);
+        Assert.Equal(new VueTools("3.4.4", Real("web/node_modules/@vue/language-core"), Real("web/node_modules/typescript"), "6.0.1"), Find("web").Tools);
+        Assert.Equal(new VueTools("3.2.0", Real("node_modules/@vue/language-core"), Real("node_modules/typescript"), "6.0.3"), Find("other/src").Tools);
     }
 
     /// <summary>
@@ -42,11 +42,42 @@ public sealed class VueToolsTests : IDisposable
         Assert.Equal(new VueTools("3.4.4", Real($"{Store}/@vue/language-core"), Real($"{Store}/typescript"), "6.0.3"), Find(string.Empty).Tools);
     }
 
-    /// <summary>Tools before version 2.2, tools with no TypeScript, and with version 7 alone, are none to ask, each with what mends it.</summary>
+    /// <summary>The tools a project's <c>vue-tsc</c> loads are its own, whatever another package brought to the root: a copy below it, else what stands beside or above it. One that finds none is said.</summary>
+    [Fact]
+    public void ToolsTheProjectsVueTscLoads_AreItsOwn_WhateverStandsAtTheRoot()
+    {
+        Install("node_modules/@vue/language-core", "2.2.12");
+        Install("node_modules/typescript", "6.0.3");
+        Install("node_modules/vue-tsc", "3.4.4");
+        Install("node_modules/vue-tsc/node_modules/@vue/language-core", "3.4.4");
+        Install("web/node_modules/@vue/language-core", "3.2.0");
+
+        VueTools own = new("3.4.4", Real("node_modules/vue-tsc/node_modules/@vue/language-core"), Real("node_modules/typescript"), "6.0.3");
+        Assert.Equal(own, Find(string.Empty).Tools);
+        Assert.Equal(own, Find("web").Tools);
+
+        Install("other/node_modules/vue-tsc", "3.3.0");
+        Install("other/node_modules/@vue/language-core", "3.3.0");
+        Assert.Equal("3.3.0", Find("other").Tools?.Version);
+
+        // What the project's own loads is said where it is too old, though a newer one stands nearer.
+        Install("node_modules/vue-tsc/node_modules/@vue/language-core", "3.1.8");
+        Assert.Contains("are 3.1.8, and the graph asks version 3.2 or later", Find("web").Missing, StringComparison.Ordinal);
+
+        Directory.Delete(_tree.Combine("node_modules", "vue-tsc", "node_modules"), recursive: true);
+        Directory.Delete(_tree.Combine("node_modules", "@vue"), recursive: true);
+        Assert.Equal(
+            $"the 'vue-tsc' at '{_tree.Combine("node_modules", "vue-tsc")}' finds no '@vue/language-core', which it loads - {VueToolsFinder.Installing}",
+            Find(string.Empty).Missing);
+    }
+
+    /// <summary>Tools before version 3.2, tools with no TypeScript, and with another than version 6 alone, are none to ask, each with what mends it.</summary>
     [Theory]
-    [InlineData("2.1.10", "6.0.3", "are 2.1.10, and the graph asks version 2.2 or later - install them as the project does, as with 'npm install --save-dev vue-tsc'")]
+    [InlineData("2.2.12", "6.0.3", "are 2.2.12, and the graph asks version 3.2 or later - install them as the project does, as with 'npm install --save-dev vue-tsc'")]
+    [InlineData("3.1.8", "6.0.3", "are 3.1.8, and the graph asks version 3.2 or later - install them as the project does, as with 'npm install --save-dev vue-tsc'")]
     [InlineData("3.4.4", null, "find no TypeScript to read a component's script with - install it as the project does, as with 'npm install --save-dev typescript'")]
-    [InlineData("3.4.4", "7.0.2", "read a component's script with a TypeScript that Node loads, which 7.0.2 is not - install version 6 as the project's 'typescript', as with 'npm install --save-dev typescript@6'")]
+    [InlineData("3.4.4", "7.0.2", "read a component's script with TypeScript 6, which 7.0.2 is not - install it as the project's 'typescript', as with 'npm install --save-dev typescript@6'")]
+    [InlineData("3.4.4", "5.9.3", "read a component's script with TypeScript 6, which 5.9.3 is not - install it as the project's 'typescript', as with 'npm install --save-dev typescript@6'")]
     public void ToolsThatCannotBeAsked_AreNone_AndSayWhatMendsIt(string version, string? typescript, string said)
     {
         Install("node_modules/@vue/language-core", version);
@@ -85,10 +116,6 @@ public sealed class VueToolsTests : IDisposable
         Assert.Equal(0, made.WrittenOf(0));
         Assert.Equal(0, made.WrittenOf(Made.IndexOf("export", StringComparison.Ordinal)));
         Assert.Null(made.WrittenOf(1));
-
-        var second = new VueMade(".ts", "setup() {\nreturn {\ntotal: total as typeof total,\nother: more as typeof more,\n", []);
-        Assert.Equal(second.Text.IndexOf("total as", StringComparison.Ordinal), second.ValueOf(second.Text.IndexOf("total:", StringComparison.Ordinal)));
-        Assert.Null(second.ValueOf(second.Text.IndexOf("other", StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -111,7 +138,7 @@ public sealed class VueToolsTests : IDisposable
     [InlineData(".ts", "export default a\n  .b;\n", null)]
     public void AComponentGivenOutByAnothersName_IsGivenOutAsItself(string extension, string text, string? given)
     {
-        var made = VueShown.Of("src/A.vue", _ => string.Empty, extension, text, [new(100, text.Length, 0, text.Length), new(7, 0, text.LastIndexOf('b'), 0)]);
+        var made = VueShown.Of(extension, text, [new(100, text.Length, 0, text.Length), new(7, 0, text.LastIndexOf('b'), 0)]);
 
         Assert.Equal(given ?? text, made.Text);
         Assert.Equal(given is null ? null : given.IndexOf("typeof ", given.IndexOf("const __VLS_itself", StringComparison.Ordinal), StringComparison.Ordinal) + 7, made.GivesOn);
@@ -120,24 +147,7 @@ public sealed class VueToolsTests : IDisposable
         Assert.All(Enumerable.Range(0, made.Text.Length), at => Assert.True(made.WrittenOf(at) is not (>= 100 and var held) || text[held - 100] == made.Text[at]));
 
         // What was made so is left as it is.
-        Assert.Equal(made.Text, VueShown.Of("src/A.vue", _ => string.Empty, extension, made.Text, []).Text);
-    }
-
-    /// <summary>The types version 2.2 of the tools declares to every file are a file each component names, from its own folder, and in no component; one the component's own script declares so is the component's.</summary>
-    [Fact]
-    public void TheTypesTheToolsDeclareToEveryFile_StandInOneFile_EachComponentNames()
-    {
-        const string Own = "declare global { type A = 1; }\nconst a = 1;\n; ";
-        const string Theirs = "declare global { const __VLS_unref: typeof import('@acme/vue').unref; function __VLS_as<T>(t: T): { a: T }; }";
-        VueMade[] made = [.. ((string[])["web/src/A.vue", "web/B.vue"]).Select(path => VueShown.Of(path, package => package == "@acme/vue" ? "web" : string.Empty, ".ts", $"{Own}{Theirs}\nvoid one;\n", [new(3, 5, Own.IndexOf("const", StringComparison.Ordinal), 5)]))];
-        var types = new VueTypes($"export {{}};\n{Theirs}\n", "web");
-        var name = types.Path["web/".Length..];
-
-        Assert.StartsWith("web/vue-tools-types-", types.Path, StringComparison.Ordinal);
-        Assert.All(made, one => Assert.Equal(types, one.Types));
-        Assert.Equal([$"/// <reference path=\"./../{name}\" />\n{Own}\nvoid one;\n", $"/// <reference path=\"./{name}\" />\n{Own}\nvoid one;\n"], made.Select(one => one.Text));
-        Assert.Equal([made[0].Text.IndexOf("const", StringComparison.Ordinal)], made[0].MadeOf(3));
-        Assert.Null(VueShown.Of("B.vue", _ => string.Empty, ".ts", $"{Own}\n", []).Types);
+        Assert.Equal(made.Text, VueShown.Of(extension, made.Text, []).Text);
     }
 
     /// <summary>Each place is found in as many steps whatever stands beside it.</summary>

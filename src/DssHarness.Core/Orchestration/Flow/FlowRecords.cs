@@ -3478,15 +3478,16 @@ public sealed record FlowAffectedTests(
 
     /// <summary>
     /// The units a check named for the work item of which some leg's runner listed a unit that only the name chose - no
-    /// change did - each once in the order named: what the codebase graph missed, as the check that named it
-    /// judged. Held like with like: the name to the unit of the leg's listing it was found in
+    /// change did - each once in the order named, and whether such a unit came out red in any run of the item's: what failed is a
+    /// test the codebase graph missed (<see cref="Missed"/>), and any other ran besides what it chose (<see cref="Besides"/>), for that a
+    /// check named a test says nothing of whether it comes to the change. Held like with like: the name to the unit of the leg's listing it was found in
     /// (<see cref="Testing.Affected.AffectedLeg.NamedUnits"/>), and that to what chose it. A name no listing holds ran
     /// nowhere, and is no miss; one of which
     /// that is not known is said nowhere here. None where no leg chose yet, a leg ran whole, or the newest visit owes a
     /// leg a choice, for what the graph chose there is not known. Linear: each leg's units and names read once.
     /// </summary>
     [JsonIgnore]
-    public IReadOnlyList<string> Missed
+    private IReadOnlyList<(string Unit, bool Red)> NamedAlone
     {
         get
         {
@@ -3495,7 +3496,8 @@ public sealed record FlowAffectedTests(
                 return [];
             }
 
-            var missed = new HashSet<string>(StringComparer.Ordinal);
+            var alone = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var red = Ran.Where(ran => ran.Unit is not null && ran.WasRed).Select(ran => (ran.Leg, Unit: ran.Unit!)).ToHashSet();
 
             foreach (var leg in legs)
             {
@@ -3503,16 +3505,26 @@ public sealed record FlowAffectedTests(
 
                 foreach (var named in leg.NamedUnits)
                 {
-                    if (named.Chose.Any(byNameAlone.Contains))
+                    var chose = named.Chose.Where(byNameAlone.Contains).ToList();
+
+                    if (chose.Count > 0)
                     {
-                        missed.Add(named.Unit);
+                        alone[named.Unit] = alone.GetValueOrDefault(named.Unit) || chose.Any(unit => red.Contains((leg.Leg, unit)));
                     }
                 }
             }
 
-            return [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal).Where(missed.Contains)];
+            return [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal).Where(alone.ContainsKey).Select(unit => (unit, alone[unit]))];
         }
     }
+
+    /// <summary>The units a check named, no change chose, and a run of the item's named red: what the codebase graph missed (<see cref="NamedAlone"/>).</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Missed => [.. NamedAlone.Where(named => named.Red).Select(named => named.Unit)];
+
+    /// <summary>The units a check named, no change chose, and no run of the item's named red: run besides what the codebase graph chose (<see cref="NamedAlone"/>).</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Besides => [.. NamedAlone.Where(named => !named.Red).Select(named => named.Unit)];
 
     /// <summary>
     /// What it says, whole, for a reader of the run - a review of its work item, the self-audit: the units it gives every
@@ -3644,6 +3656,7 @@ public sealed record FlowAffectedTests(
         // Each result by its leg and its unit, the later visit's read once; and what an earlier run's reports said, and the red
         // tests it named that no unit of it holds, kept while a result of that run is.
         var ranLater = later.Ran.Select(ran => (ran.Leg, ran.Unit, ran.Filtered)).ToHashSet();
+        var wasRed = Ran.Where(earlier => earlier.WasRed).Select(earlier => (earlier.Leg, earlier.Unit, earlier.Filtered)).ToHashSet();
         var ranEarlier = Ran.Where(earlier => !ranLater.Contains((earlier.Leg, earlier.Unit, earlier.Filtered))).ToList();
         var runsKept = ranEarlier.Select(ran => (ran.Leg, ran.Order)).ToHashSet();
 
@@ -3657,7 +3670,7 @@ public sealed record FlowAffectedTests(
             Name = later.Name ?? Name,
             Named = NamedWith(later.Named),
             Legs = legs,
-            Ran = [.. ranEarlier, .. later.Ran],
+            Ran = [.. ranEarlier, .. later.Ran.Select(ran => wasRed.Contains((ran.Leg, ran.Unit, ran.Filtered)) ? ran with { RedBefore = true } : ran)],
             Reported = [.. Reported.Where(earlier => runsKept.Contains((earlier.Leg, earlier.Order))), .. later.Reported],
             Unplaced = [.. Unplaced.Where(earlier => runsKept.Contains((earlier.Leg, earlier.Order))), .. later.Unplaced],
             Unasked = Unasked && later.Unasked,
@@ -3844,6 +3857,18 @@ public sealed record FlowAffectedRan(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Filtered { get; init; }
+
+    /// <summary>Whether an earlier run of the item's, which this result took the place of, was red as <see cref="WasRed"/> counts it. Left out where false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RedBefore { get; init; }
+
+    /// <summary>
+    /// Whether this run or an earlier one of the item's named a test of it red that may be the item's to answer for: not where the
+    /// proof found every one of them red without its change, or coming out now one way and now another.
+    /// </summary>
+    [JsonIgnore]
+    public bool WasRed => RedBefore
+        || (Came == Testing.Affected.AgainOutcomes.Red && (Red.Count == 0 || Red.Any(red => red.Verdict is not (FlowProofVerdicts.Before or FlowProofVerdicts.Changing))));
 
     /// <summary>How it is said: of a unit, of the leg run whole, or of the leg run under a filter as a person wrote it.</summary>
     [JsonIgnore]

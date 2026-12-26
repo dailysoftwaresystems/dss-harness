@@ -826,11 +826,11 @@ public sealed class ClangReadersTests
     [Theory]
     [InlineData(PlatformId.Windows, "LLVM's own installer has it, and a Visual Studio whose component 'C++ Clang Compiler for Windows' is that new, as Visual Studio 2022's is not")]
     [InlineData(PlatformId.MacOs, "a newer Xcode or its Command Line Tools have it; Apple numbers its clang otherwise, so the one there is asked what it tells, and not judged by its number")]
-    [InlineData(PlatformId.Linux, "a distribution's libclang package of that version has it, as Ubuntu's libclang1-20 beside libclang-common-20-dev: clang 18, Ubuntu 24.04's own, is too old")]
+    [InlineData(PlatformId.Linux, "a distribution's libclang package of that version has it, as Ubuntu's libclang1-21 beside libclang-common-21-dev: clang 18, Ubuntu 24.04's own, is too old")]
     public void AClangTooOld_IsToldSo_WithWhatInstallsANewerOne(PlatformId system, string installs)
         => Assert.Equal(
             "it is too old: it says it is 'clang version 18.1.3', and does not tell what an instance of a template holds, without which a test would be missed in silence. "
-                + $"C and C++ are read with clang 20 or a later one: {installs}",
+                + $"C and C++ are read with clang 21 or a later one: {installs}",
             ClangLibrary.TooOld("clang version 18.1.3", system));
 
     /// <summary>

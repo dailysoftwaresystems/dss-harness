@@ -346,7 +346,13 @@ public sealed partial class HelpTests
         Assert.Contains(
             "No directory above a guarded place whose own directory is written, and no writable root itself, is renamed or removed - "
                 + "a place moved away would take its rule with it and leave its name free to be made again, and a root put back as a "
-                + "link would lead the next launch's rules elsewhere. A launch or an execution has no isolation - which a launch says "
+                + "link would lead the next launch's rules elsewhere. A place the work writes inside an agent's tree - a step's scratch, a leg's copy - "
+                + "is written where it is spelt: a link there, or on the way to it, refuses the work under either mode below, naming the link. "
+                + "Nothing that stands in a tree takes the isolation away, for the work may have made it to be let out: where the cause is a link, a commondir "
+                + "or an include in a place the agent writes, or a git directory git does not read, the work is refused under either mode, naming it and what to do. "
+                + "preferred lets it run without for what is the machine's own alone: no mechanism that proves itself, a setting of the user's, a file system that "
+                + "finds a name in any case, or a repository that keeps its refs in a reftable where the mechanism holds no path that is not there. "
+                + "A launch or an execution has no isolation - which a launch says "
                 + "as it starts and the mode below turns into an execution's refusal or notice - where its places cannot be held: "
                 + "git cannot say where a tree keeps its files (git 2.31 or "
                 + "newer answers) or list its repository's replacements, a main checkout's .git holds a "
@@ -960,6 +966,14 @@ public sealed partial class HelpTests
                 + "directory holds is that, and from a move's source, while a path git tracks or ignores, or one that was there, stays narrowed, and "
                 + "so does a write over the step's own making, which leaves a path standing outside them; a refusal of such a delete says so.",
             Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        Assert.Contains($"A step with writes writes its scratch besides, {AgentScratch.DirectoryName}/ of its worktree, made with a .gitignore of its own, so git ignores all it holds and no fold takes any.", prose, StringComparison.Ordinal);
+        Assert.Contains($"A step that has them writes `{AgentScratch.DirectoryName}/` of its worktree besides, its scratch: it is made with a `.gitignore` of its own", Prose.Document("README.md"), StringComparison.Ordinal);
+
+        Assert.Contains(
+            "A place the work writes inside an agent's tree - a step's scratch, a leg's copy - is written where it is spelt: a link there, or on the way to it, refuses the work under either mode below, naming the link.",
+            prose,
             StringComparison.Ordinal);
 
         var architecture = Prose.Document("docs", "architecture.md");

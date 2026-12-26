@@ -39,14 +39,14 @@ public sealed class GraphToolchainTests
 
     /// <summary>
     /// What a tree that may hold agents' work starts is held inside the isolation decided for it, which lets it write the tree and
-    /// the graph's one folder for its files, and never the graph's records; it is decided once for the tree, whatever syncs follow. Red where a
+    /// the graph's one folder for its files, and never the graph's records; it is decided once for the tree, whatever syncs follow, what could not be made ready before it said then. Red where a
     /// resolver's child is started plain.
     /// </summary>
     [Fact]
     public async Task TheToolchainOfATreeOfAgentsWork_RunsInsideTheIsolation_DecidedOnce()
     {
         var mechanism = new PassThroughMechanism();
-        var isolation = TestIsolation.Under(mechanism);
+        var isolation = TestIsolation.Under(mechanism, unreadied: "no first command ran");
         using var tree = await TreeAsync(isolation, new HarnessConfig());
 
         await tree.SyncAsync();
@@ -65,6 +65,7 @@ public sealed class GraphToolchainTests
         Assert.Equal(2, tree.ToyToolchain.Started.Count);
         Assert.Single(isolation.Executions);
         Assert.Null(GraphToolchain.Current);
+        tree.Output.Received(1).Info("graph", "no first command ran");
     }
 
     /// <summary>
@@ -531,6 +532,108 @@ public sealed class GraphToolchainTests
 
         Assert.Equal((temp.Combine("cache"), own), GraphToolchain.Current!.Packages);
         Assert.Equal(own, GraphToolchain.Held(new ProcessRequest { FileName = "dotnet" }).Environment["NUGET_FALLBACK_PACKAGES"]);
+    }
+
+    /// <summary>
+    /// A child of the toolchain of a tree of agents' work finds, where the user has no configuration of NuGet's, a home of the harness's own that holds the one NuGet would make -
+    /// which it cannot in theirs -, below the isolation's own folder no child writes, and nothing is made in the user's; where they have one, and on Windows, whose place for it no
+    /// variable moves, the child is given no other home. Red where a child is started with the user's own home and no configuration is in it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AChildInsideTheIsolation_IsGivenAHomeWithNuGetsConfiguration_OnlyWhereTheUserHasNone(bool theirs, bool windows)
+    {
+        const string Text = "<configuration><packageSources><add key=\"theirs\" value=\"https://feed.test/v3/index.json\" /></packageSources></configuration>";
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var configuration = home.Combine(".nuget", "NuGet", "NuGet.Config");
+
+        if (theirs)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(configuration)!);
+            File.WriteAllText(configuration, Text);
+        }
+
+        var harness = new HarnessFactory();
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var platform = new HomedPlatform(home.Path, roaming: windows ? home.Combine("AppData", "Roaming") : null, current: PlatformId.Linux);
+        var isolation = new TestIsolation(execution: (config, ground) => new ExecutionIsolation(
+            ground.Kind,
+            AgentIsolationMode.Of(config),
+            new PassThroughMechanism(),
+            new IsolationProfile([], [.. ground.WritableRoots.Select(root => new IsolatedWrite(root, Directory: true, Writable: true))]),
+            null,
+            null))
+        {
+            GroundReader = new HiddenGroundReader(harness.FileSystem, platform, new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, FilePermissionsFactory.Create(), platform), name => name == "XDG_STATE_HOME" ? temp.Combine("state") : null),
+        };
+        using var toolchains = new GraphToolchains(isolation, harness.FileSystem, WindowsDouble.Disks(), platform, harness.Output, new AgentsWork(harness.FileSystem, harness.GitClient, harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
+
+        for (var sync = 0; sync < 2; sync++)
+        {
+            using var held = (await toolchains.OfAsync(new GraphAgentsWork(new HarnessConfig(), layout), CodebaseGraphTree.RecordLess(layout, "run"), temp.Path, temp.Combine("resolved"), [], Token))!.Enter();
+            var given = GraphToolchain.Held(new ProcessRequest { FileName = "dotnet" }).Environment.GetValueOrDefault("DOTNET_CLI_HOME");
+
+            if (theirs || windows)
+            {
+                Assert.Null(given);
+                continue;
+            }
+
+            Assert.Equal(GraphToolchain.OutsideTreesIn(harness.FileSystem), Path.GetDirectoryName(given));
+            Assert.Equal(DotnetHome.DefaultConfiguration, File.ReadAllText(Path.Combine(given!, ".nuget", "NuGet", "NuGet.Config")));
+        }
+
+        Assert.Equal(theirs ? [configuration] : [], new[] { ".nuget", ".dotnet" }.Select(place => home.Combine(place)).Where(Directory.Exists).SelectMany(place => Directory.EnumerateFiles(place, "*", SearchOption.AllDirectories)));
+        Assert.Equal(theirs ? Text : null, theirs ? File.ReadAllText(configuration) : null);
+    }
+
+    /// <summary>
+    /// An agent's C# project is bound inside this machine's own isolation for a user whose home holds nothing of .NET's or NuGet's yet, and nothing is made there; and for one who has
+    /// a configuration of NuGet's, which its restore reads, and what is theirs beside it. Red where NuGet is left to make its configuration in a home it cannot write.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InsideTheSystemsOwnIsolation_ACSharpProject_IsBound_WhetherTheUserHasAConfigurationOfNuGets(bool theirs)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows no child is given a place of its own for NuGet's configuration: APPDATA, which moves it, moves every program's folder.");
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var configuration = home.Combine(".nuget", "NuGet", "NuGet.Config");
+        var feed = home.Combine("feed");
+
+        if (theirs)
+        {
+            Directory.CreateDirectory(feed);
+            Directory.CreateDirectory(Path.GetDirectoryName(configuration)!);
+            File.WriteAllText(configuration, $"<configuration><packageSources><add key=\"theirs\" value=\"{feed}\" /></packageSources></configuration>");
+        }
+
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var platform = RealIsolation.Platform();
+        await RealIsolation.ProvedAsync(platform, kit.Main, system: true, string.Empty, "isolation");
+        var files = new IsolatedFiles(kit.Harness.FileSystem);
+        var store = new OrchestrationStore(files, kit.Harness.Output);
+        var homed = new HomedPlatform(home.Path);
+        var runner = new ManagedIgnoreCheckTests.ProcessesWith(RealIsolation.Runner(), new Dictionary<string, string?> { ["HOME"] = home.Path });
+        using var toolchains = new GraphToolchains(RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path), files, WindowsDouble.Disks(), homed, kit.Harness.Output, new AgentsWork(kit.Harness.FileSystem, kit.Harness.GitClient, kit.Harness.OrchestrationStore, new ProcessIdentity(new HostPlatform())));
+        var graphs = new CodebaseGraphService(kit.Harness.GitClient, files, store, CodeGraphExtractors.OfThisBuild, new HostPlatform(), new RunningToolDouble(), kit.Harness.Output, TimeProvider.System, CodeGraphResolvers.OfThisBuild(runner, files, store, TestHost.System), toolchains);
+        var worktree = await kit.CreateAgentAsync("a1");
+        Directory.CreateDirectory(Path.Combine(worktree, "app"));
+        await File.WriteAllTextAsync(Path.Combine(worktree, "app", "App.csproj"), $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net{Environment.Version.Major}.0</TargetFramework></PropertyGroup></Project>", Token);
+        await File.WriteAllTextAsync(Path.Combine(worktree, "app", "Use.cs"), "public static class Use\n{\n    public static string Made() => string.Concat(\"a\", \"b\");\n}\n", Token);
+        var work = new GraphAgentsWork(new HarnessConfig { Worktrees = OrchestrationKit.Settings }, new HarnessLayout(kit.Main, kit.Main));
+        await graphs.SyncAsync(
+            new CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, CodebaseGraphShape.Default, OrchestrationKit.Settings.Root!, false, "test") { Worktree = new CodebaseGraphWorktree("a1", worktree), AgentsWork = work },
+            Token);
+
+        using var read = await graphs.ReadOnlyAsync(kit.Layout, "a1", work, Token);
+        BoundOf(read, "app/Use.cs", "inside the isolation");
+        Assert.Equal(theirs, (await File.ReadAllTextAsync(Path.Combine(worktree, "app", "obj", "project.assets.json"), Token)).Contains(configuration, StringComparison.Ordinal));
+        Assert.Equal(theirs ? [configuration] : [], new[] { ".nuget", ".dotnet", ".local/share/NuGet" }.Select(place => home.Combine(place)).Where(Directory.Exists).SelectMany(place => Directory.EnumerateFiles(place, "*", SearchOption.AllDirectories)));
     }
 
     /// <summary>

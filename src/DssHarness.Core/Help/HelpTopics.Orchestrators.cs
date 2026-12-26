@@ -154,6 +154,8 @@ public static partial class HelpTopics
                 ($"  <step>/{OrchestratorLayout.StepUserFileName}", "a reason step: its first user message as it was sent, masked"),
                 ($"  <step>/{OrchestratorLayout.PolicyFileName}", "a reason step: the policy it started under, the agents' configuration as each start read it"),
                 ($"  <step>/{OrchestratorLayout.StepUntrackedFileName}", "a reason step whose writes narrow its worktree: the paths the worktree held untracked as the step first started, which tell its own making apart"),
+                ($"  <step>/{OrchestratorLayout.StepOutsideDirectoryName}/", "a reason step whose writes narrow its worktree, on a machine with no isolation: what that worktree held outside them before a program of its agent's ran, until all it changed there is put back"),
+                ($"  <step>/{OrchestratorLayout.StepReplacedDirectoryName}/<n>/", "a reason step started again after the engine was killed while such a program ran: what stood where a file was put back, a person's edit among it"),
                 ($"  <step>/{OrchestratorLayout.StepLedgerFileName}", "a leg step: its legs' ledger, as --json gives it"),
                 ($"  <step>/{OrchestratorLayout.StepTreeFileName}", "a test step in an agent's worktree: what the tree held as its legs ran, which tells a green run of an edited tree apart"),
                 ($"  <step>/{OrchestratorLayout.AffectedAskFileName}", "a work item's test step: what it asked of its item's changes before any of its legs ran, even where it was then skipped"),
@@ -655,8 +657,9 @@ public static partial class HelpTopics
             + "not, and how often a review sent it back), the classes reopened, the hotspots, the issues carried to a later "
             + "round, fixed there or left, and what its loops left; the tests each work item affected, each entry of the run's "
             + "record of affected tests as it reads, each leg's choice counted by what chose each unit, the units named and run "
-            + "nowhere, what the graph missed - each unit a check named of which a leg's runner lists a unit no change "
-            + "chose, said where every leg chose now and none ran whole - and their totals; who broke each red test the "
+            + "nowhere, what the graph missed - each unit a check named that no change chose and that failed in a run of the "
+            + "item's - and what ran besides its choice, each such unit that did not, both said where every leg chose now "
+            + "and none ran whole - and their totals; who broke each red test the "
             + "run's test steps proved - its verdict, what the run's red results say of it, its owner or not known, and how it "
             + "came out in each run of its proof - with each proof's count of each verdict, its runs, the views of a copy it "
             + "made and whether it ended, and their totals; and the signals a reader starts from: the slowest and most "

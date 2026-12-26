@@ -441,14 +441,15 @@ public static partial class FlowRunReport
             foreach (var entry in affected["entries"]!.AsArray())
             {
                 told.Add(entry!["said"]!.GetValue<string>());
-                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, and a unit a leg's runner lists for it was chosen for no change"));
+                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, no change chose it, and it failed"));
+                told.AddRange(entry["besides"]!.AsArray().Select(unit => $"run besides '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, no change chose it, and no run of the item named it red"));
             }
 
             var all = affected["totals"]!;
             told.Add(
                 $"in all, {Said(all["entries"])} entr(ies): unit(s) chosen for the changes {Said(all["changes"])}, "
                 + $"named {Said(all["named"])}, listed under a filter as a person wrote it {Said(all["filter"])}; leg(s) run whole {Said(all["wholeLegs"])}; change(s) that reach no test {Said(all["untested"])}; "
-                + $"unit(s) named and run nowhere {Said(all["nowhere"])}; unit(s) the graph missed {Said(all["missed"])}");
+                + $"unit(s) named and run nowhere {Said(all["nowhere"])}; unit(s) the graph missed {Said(all["missed"])}; unit(s) run besides {Said(all["besides"])}");
             yield return new("affected tests", told);
         }
 
@@ -496,7 +497,7 @@ public static partial class FlowRunReport
     /// <summary>
     /// What the run's record of affected tests holds (<see cref="FlowAffectedTestsFile"/>): each entry as it reads
     /// (<see cref="FlowAffectedTests.Told"/>), each of its legs' choice counted by what chose each unit, the units named and
-    /// run nowhere and what the graph missed (<see cref="FlowAffectedTests.Missed"/>); and the run's totals of each. None
+    /// run nowhere, what the graph missed (<see cref="FlowAffectedTests.Missed"/>) and what ran besides what it chose (<see cref="FlowAffectedTests.Besides"/>); and the run's totals of each. None
     /// where the run keeps no record, or one of no entry.
     /// </summary>
     /// <param name="affected">The run's record of affected tests; null where it keeps none.</param>
@@ -529,6 +530,7 @@ public static partial class FlowRunReport
                 ["untested"] = entry.Untested.Count,
                 ["nowhere"] = new JsonArray([.. entry.Nowhere.Select(unit => JsonValue.Create(unit))]),
                 ["missed"] = new JsonArray([.. entry.Missed.Select(unit => JsonValue.Create(unit))]),
+                ["besides"] = new JsonArray([.. entry.Besides.Select(unit => JsonValue.Create(unit))]),
             })]),
             ["totals"] = new JsonObject
             {
@@ -540,6 +542,7 @@ public static partial class FlowRunReport
                 ["untested"] = entries.Sum(entry => entry.Untested.Count),
                 ["nowhere"] = entries.Sum(entry => entry.Nowhere.Count),
                 ["missed"] = entries.Sum(entry => entry.Missed.Count),
+                ["besides"] = entries.Sum(entry => entry.Besides.Count),
             },
         };
     }

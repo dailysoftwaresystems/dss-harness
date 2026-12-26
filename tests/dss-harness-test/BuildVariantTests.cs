@@ -3129,7 +3129,7 @@ public sealed class BuildVariantTests
     [Fact]
     public void WhatACompileIncludes_IsAnInput()
         => Assert.All(
-            new[] { "a.h", "a/b.HPP", "a.inc", "a.def", "a.cuh", "a.ipp", "a.tcc", "a.hxx" },
+            new[] { "a.h", "a/b.HPP", "a.inc", "a.def", "a.cuh", "a.ipp", "a.inl", "a.tcc", "a.tpp", "a.txx", "a.h++", "a.hxx" },
             file => Assert.True(BuildAdapters.For("cmake").InputKinds.Names(file), file));
 
     /// <summary>What a build makes beside a project while it runs, as WPF's does, is none of its tree's files: each build system's own.</summary>

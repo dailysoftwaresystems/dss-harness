@@ -709,8 +709,8 @@ public sealed partial class GitClient
 
         var said = result.StandardOutput.Trim();
 
-        // A git older than 2.25 knows one way and not the question, which it answers with the option itself.
-        return said.Length > 0 && said.All(char.IsAsciiLetterOrDigit) ? said : GitHistoryWanted.DefaultObjectFormat;
+        return said.Length > 0 && said.All(char.IsAsciiLetterOrDigit) ? said
+            : throw GitFailure.Of($"Could not read how the repository at '{directory}' names its objects: git answered '{said}'{Echoed(said)}.");
     }
 
     /// <inheritdoc/>

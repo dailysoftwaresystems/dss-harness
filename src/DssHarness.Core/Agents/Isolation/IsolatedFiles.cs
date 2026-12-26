@@ -152,6 +152,9 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
     public void DeleteDirectory(string path) => whole.DeleteDirectory(path);
 
     /// <inheritdoc/>
+    public void CreateDirectoryLink(string path, string target) => whole.CreateDirectoryLink(path, target);
+
+    /// <inheritdoc/>
     public void EmptyDirectory(string path, IReadOnlyCollection<string> keeping, CancellationToken cancellationToken = default)
         => whole.EmptyDirectory(path, keeping, cancellationToken);
 

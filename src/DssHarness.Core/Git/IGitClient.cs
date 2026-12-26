@@ -50,8 +50,7 @@ public interface IGitClient
     /// <summary>
     /// The top of the work tree git tells of at <paramref name="directory"/>, read as <see cref="GetRepositoryRootAsync"/>
     /// reads it, or <see langword="null"/> where it is inside no repository or git tells of no work tree there - a bare
-    /// repository, or a git directory itself, which git answers by refusing to run outside a work tree or, before 2.25, by
-    /// success and no line. Only those answers are no work tree: every other failure is refused in its own words.
+    /// repository, or a git directory itself, which git answers by refusing to run outside a work tree. Only those answers are no work tree: every other failure is refused in its own words.
     /// </summary>
     /// <exception cref="HarnessException">git could not inspect the directory, or answered a place no reader can tell - no whole path, or a form Windows reads
     /// as another place - which is never trimmed into another.</exception>

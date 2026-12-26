@@ -48,6 +48,9 @@ internal sealed record PackageHooks(string? Unheld, IReadOnlyList<string>? Given
     /// <summary>Whether <see cref="Given"/> stands before the call's first word, no verb: a script's.</summary>
     public bool First { get; init; }
 
+    /// <summary>Whether <see cref="Unheld"/> is no matter of what holds the program: it is refused with isolation too.</summary>
+    public bool Everywhere { get; init; }
+
     /// <summary>This one with <paramref name="next"/>, what keeps the program this one's starts.</summary>
     /// <param name="next">What keeps the next; null where nothing need.</param>
     public PackageHooks With(PackageHooks? next)
@@ -280,8 +283,17 @@ internal static class AgentProgramStarts
         ],
         StringComparer.Ordinal);
 
-    /// <summary>The options that name the folder of the project npm installs in, and composer's, each with its value after an <c>=</c> or as the next word.</summary>
+    /// <summary>
+    /// The options by which npm, and composer, work in another folder than the one they start in, which a call names in its <c>directory</c> alone: npm on Windows takes the folder of either option of its
+    /// for its global one too, and a plain install there installs where npm was started, into that folder.
+    /// </summary>
     private static readonly IReadOnlyList<string> NpmFolder = ["--prefix", "-C"], ComposerFolder = ["--working-dir", "-d"];
+
+    /// <summary>The verbs of npm's that only ask - a registry, the person's account, what stands there - and are let by wherever they start: none that writes a project or its settings.</summary>
+    private static readonly IReadOnlySet<string> AsksNpm = new HashSet<string>(["view", "v", "info", "show", "help", "help-search", "whoami", "doctor", "diff", "query", "sbom", "stars", "get"], StringComparer.Ordinal);
+
+    /// <summary>What has npm stay in the folder it starts in though it is a workspace of one above.</summary>
+    internal const string NpmApart = "--no-workspaces";
 
     /// <summary>
     /// The first npm that runs no script of a package where <see cref="HooksOff"/> says so, whatever the package comes from: read in its
@@ -407,20 +419,18 @@ internal static class AgentProgramStarts
     /// <param name="called">Whether it is the call's own program, which alone may be given words.</param>
     /// <param name="version">Reads the version of the npm or the composer that is started; null where it cannot be told.</param>
     /// <param name="settings">Finds the file of deno's settings, above where it starts or what its words name, that holds a text; null where none does.</param>
-    /// <param name="ours">Whether a folder its words name is one of the agent's own tree, wherever its links lead; none is where null.</param>
-    /// <param name="npms">The folder npm is to be told to install in where it is told none, for by itself it would install above the agent's tree; null where it stays there.</param>
-    /// <param name="npmrc">The setting by which an <c>.npmrc</c> of the folders given, or of where npm works by itself where none is, may have it write outside the agent's tree; null where none does.</param>
-    /// <param name="composers">Why composer, working in the folder given, or where it starts where null, may write outside the agent's tree by what its project's file names; null where it does not.</param>
+    /// <param name="npms">Where npm works by itself, started where the program is (<see cref="AgentProgramRule.NpmsPlace"/>).</param>
+    /// <param name="npmrc">The setting by which an <c>.npmrc</c> of where npm works may have it write outside the agent's tree; null where none does.</param>
+    /// <param name="composers">Why composer may write outside the agent's tree by what its project's file names; null where it does not.</param>
     public static PackageHooks? HooksOf(
         string name,
         IReadOnlyList<string> words,
         bool called,
         Func<string?> version,
         Func<string, string?>? settings = null,
-        Func<string, bool>? ours = null,
-        Func<string?>? npms = null,
-        Func<IReadOnlyList<string>, string?>? npmrc = null,
-        Func<string?, string?>? composers = null)
+        Func<(string? Above, bool Apart)>? npms = null,
+        Func<string?>? npmrc = null,
+        Func<string?>? composers = null)
     {
         if (Interpreted(name, words, called, version) is { } given)
         {
@@ -477,8 +487,7 @@ internal static class AgentProgramStarts
             const string Older = "a composer before 2.2.0 runs scripts of the project, which a shell reads, whatever it is told";
 
             // Another program's composer is given no words, and refused below whatever its folder.
-            if (called && Elsewhere(words, ComposerFolder, ours, out _, out var worked) is var elsewhere
-                && (elsewhere ?? (worked.DefaultIfEmpty(null).Select(each => composers?.Invoke(each)).FirstOrDefault(why => why is not null) is { } leads ? new PackageHooks(leads) : null)) is { } folder)
+            if (called && (Elsewhere(words, ComposerFolder) ?? (composers?.Invoke() is { } leads ? new PackageHooks(leads) : null)) is { } folder)
             {
                 return folder;
             }
@@ -512,77 +521,56 @@ internal static class AgentProgramStarts
             return new("it may run scripts of the packages it installs, which a shell reads, and nothing it can be told is proven to keep it from them");
         }
 
-        // Another program that starts npm may start it in another directory, which its folder would be read from.
-        if (Elsewhere(words, NpmFolder, called ? ours : null, out var rest, out var folders) is { } unheld)
+        if (Elsewhere(words, NpmFolder) is { } elsewhere)
         {
-            return unheld;
+            return elsewhere with { Everywhere = called };
         }
 
-        if (rest.Skip(1).FirstOrDefault(word => word.StartsWith('-') && !Harmless.Contains(word)) is { } unknown)
+        if (words.Skip(1).FirstOrDefault(word => word.StartsWith('-') && !Harmless.Contains(word)) is { } unknown)
         {
-            return new(Workspaces.Contains(unknown.Split('=')[0]) ? $"by '{unknown}' it may install in a workspace outside your tree: install in the workspace's own folder, named by its path as the word after {NpmFolder[0]}, with the verb first"
+            return new(Workspaces.Contains(unknown.Split('=')[0]) ? $"by '{unknown}' it may install in a workspace outside your tree: {InItsFolder}"
                 : unknown is "-g" or "--global" || unknown.StartsWith("--location", StringComparison.Ordinal)
                 ? $"by '{unknown}' it may install for the whole machine, outside what your work may write: install in the project"
                 : $"'{unknown}' is not known to leave the scripts of the packages it installs off, which a shell reads");
         }
 
-        if (npmrc?.Invoke(folders) is { } setting)
+        if (npmrc?.Invoke() is { } setting)
         {
-            return new($"{setting}, by which it may write outside what your work may write: take it out, and install in a workspace by its own folder, named by its path as the word after {NpmFolder[0]}");
+            return new($"{setting}, by which it may write outside what your work may write: take it out, and {InItsFolder}");
+        }
+
+        var place = verb is not null && AsksNpm.Contains(verb) ? default : npms?.Invoke() ?? default;
+
+        if (!called && place is not (null, false))
+        {
+            return new("where it starts has no package.json, or is a workspace of a folder above, so it may install above your tree: make a package.json in your tree, and name npm as the call's own program");
+        }
+
+        if (place.Above is { } above)
+        {
+            return new($"the folder it starts in has no package.json, so it would install in '{above}', the nearest above it that has one: make a package.json there first, holding {{}} at the least") { Everywhere = true };
         }
 
         // Before every other word, for one of them may take the next for its value.
-        var own = folders.Count == 0 ? npms?.Invoke() : null;
-
-        if (own is not null && !(called && ours?.Invoke(own) == true))
-        {
-            return new("the folder it runs in has no package.json, or is a workspace of one above, so it may install above your tree: make a package.json in your tree, and start npm as the call's own program with --prefix and that folder after its verb");
-        }
-
         return version() is not { } npm ? new($"its version could not be read beside its file, and an npm before {NpmSince.Major} runs scripts of packages, which a shell reads, whatever it is told")
-            : Since(npm, NpmSince) ? new(null, own is null ? null : [NpmFolder[0], own], HooksOff, own is null ? NoScript : $"{NoScript} ({NpmFolder[0]} {own}, which this tool gave it, for it would have installed above your tree)") { First = own is not null }
+            : Since(npm, NpmSince) ? new(null, place.Apart ? [NpmApart] : null, HooksOff, place.Apart ? $"{NoScript} ({NpmApart}, which this tool gave it, for as a workspace of a folder above your tree it would have installed there)" : NoScript) { First = place.Apart }
             : new($"it is npm {npm}, and an npm before {NpmSince.Major} runs scripts of packages, which a shell reads, whatever it is told");
     }
 
+    private const string InItsFolder = "install in the workspace's own folder, named in the call's directory";
+
     /// <summary>
-    /// Why a package manager given a folder to install in by one of <paramref name="options"/> among <paramref name="words"/> is held by the isolation alone: the folder is none of the agent's own tree, or is not told. Null
-    /// where each is, and where none is given: an install there is one in a project, as one where the program starts is.
+    /// Why a package manager is not given one of <paramref name="options"/> among <paramref name="words"/>, by which it works in another folder than the one it starts in: the call's <c>directory</c> names it.
+    /// Null where none is given. A long one is found by any beginning that may name it, a letter among others behind one dash; npm takes every dash off a name before it reads it.
     /// </summary>
     /// <param name="words">Its name and its words.</param>
-    /// <param name="options">The options that name the folder.</param>
-    /// <param name="ours">Whether a folder is one of the agent's own tree; none is where null.</param>
-    /// <param name="rest">The words but those options and their values.</param>
-    /// <param name="folders">The folders named.</param>
-    private static PackageHooks? Elsewhere(IReadOnlyList<string> words, IReadOnlyList<string> options, Func<string, bool>? ours, out IReadOnlyList<string> rest, out IReadOnlyList<string> folders)
-    {
-        var others = new List<string>();
-        var named = new List<string>();
-        rest = others;
-        folders = named;
-
-        for (var at = 0; at < words.Count; at++)
-        {
-            var word = words[at];
-
-            // A letter's value may be glued to it.
-            if (at == 0 || options.FirstOrDefault(option => word == option || word.StartsWith(option[1] == '-' ? option + "=" : option, StringComparison.Ordinal)) is not { } option)
-            {
-                others.Add(word);
-                continue;
-            }
-
-            var folder = word.Length == option.Length ? words.ElementAtOrDefault(++at) : option[1] == '-' ? word[(option.Length + 1)..] : null;
-
-            if (folder is null or ['-', ..] || ours?.Invoke(folder) != true)
-            {
-                return new($"by '{option}' it may install outside what your work may write: name a folder of your own tree by its path, as the word after {options[0]}, with the verb first");
-            }
-
-            named.Add(folder);
-        }
-
-        return null;
-    }
+    /// <param name="options">The options: the long one, and its letter.</param>
+    private static PackageHooks? Elsewhere(IReadOnlyList<string> words, IReadOnlyList<string> options)
+        => words.Skip(1).FirstOrDefault(word => word.StartsWith('-') && word.TrimStart('-').Split('=')[0] is var name
+            && (((options == NpmFolder || word.StartsWith("--", StringComparison.Ordinal)) && (name.Length > 1 ? options[0].AsSpan(2).StartsWith(name, StringComparison.Ordinal) : name == options[1][1..]))
+                || (word is [_, not '-', ..] && word.Contains(options[1][1], StringComparison.Ordinal)))) is { } by
+            ? new($"by '{by}' it works in another folder than the one it starts in{(options == NpmFolder ? ", and npm on Windows then installs there the folder it was started in" : string.Empty)}: leave the option out, and name the folder in the call's directory") { Everywhere = true }
+            : null;
 
     /// <summary>
     /// The module Python, <paramref name="name"/>, is given to run by <c>-m</c> - alone or in a bundle, its name glued or next - with its words, the module first,

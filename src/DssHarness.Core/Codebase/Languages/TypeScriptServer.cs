@@ -18,16 +18,16 @@ namespace DssHarness.Core.Codebase.Languages;
 internal readonly record struct TypeScriptPlace(string File, int Line, int Character);
 
 /// <summary>
-/// A project's own TypeScript, asked through the server it ships (<see cref="TypeScriptCompiler"/>): up to version 6 its
+/// A project's own TypeScript, asked through the server it ships (<see cref="TypeScriptCompiler"/>): version 6 by its
 /// <c>tsserver</c>, which Node runs, from 7 its language server. What it answers is what its compiler bound, by the
 /// configuration its own rules give a file; none of its questions that guess is asked.
 /// </summary>
 /// <remarks>
-/// A project's configuration may name plugins, code that changes what the server answers. Version 7 runs none. Up to 6 the
+/// A project's configuration may name plugins, code that changes what the server answers. Version 7 runs none. Version 6's
 /// server looks for them from where its own files stand, up through every folder above, so it is run from a copy of them
 /// that no <c>node_modules</c> stands above (<see cref="Copied"/>): it finds none, and answers all else as from its own place.
-/// It is told to fetch no types of its own accord, for the graph asks no network; and to leave the watching of files to who asked (from
-/// 5.4, an older one watching each itself), which watches none: a bind is over before a file it holds is written again.
+/// It is told to fetch no types of its own accord, for the graph asks no network; and to leave the watching of files to who asked,
+/// which watches none: a bind is over before a file it holds is written again.
 /// </remarks>
 internal sealed class TypeScriptServer : IAsyncDisposable
 {
@@ -454,35 +454,14 @@ internal sealed class TypeScriptServer : IAsyncDisposable
 
     /// <summary>
     /// Where the code of what the name at a place of <paramref name="file"/>, one opened, is bound to stands, where its declaration is one written for JavaScript: the compiler's own way from the one to the
-    /// other. None where it finds none, and none by a server older than the question (<see cref="KnowsSources"/>), whose other answers stand.
+    /// other. None where it finds none.
     /// </summary>
     /// <param name="file">The file's absolute path.</param>
     /// <param name="line">The line, from 0.</param>
     /// <param name="character">The character of it the name begins at, from 0.</param>
     /// <param name="cancellationToken">Stops the wait.</param>
-    public async Task<IReadOnlyList<TypeScriptPlace>> SourceAtAsync(string file, int line, int character, CancellationToken cancellationToken = default)
-    {
-        if (!KnowsSources)
-        {
-            return [];
-        }
-
-        try
-        {
-            return await AskPlacesAsync(SpeaksProtocol ? "custom/textDocument/sourceDefinition" : "findSourceDefinition", file, line, character, cancellationToken).ConfigureAwait(false);
-        }
-        catch (ToolServerException ex) when (!SpeaksProtocol && ex.Refused is { } refused && refused.StartsWith(Unknown, StringComparison.Ordinal))
-        {
-            KnowsSources = false;
-            return [];
-        }
-    }
-
-    /// <summary>Whether the server knows the question where the code of a declaration stands, as far as it was asked: a <c>tsserver</c> of before it was made says it does not.</summary>
-    public bool KnowsSources { get; private set; } = true;
-
-    /// <summary>What <c>tsserver</c> begins its answer with to a command it has none of.</summary>
-    private const string Unknown = "Unrecognized JSON command";
+    public Task<IReadOnlyList<TypeScriptPlace>> SourceAtAsync(string file, int line, int character, CancellationToken cancellationToken = default)
+        => AskPlacesAsync(SpeaksProtocol ? "custom/textDocument/sourceDefinition" : "findSourceDefinition", file, line, character, cancellationToken);
 
     /// <summary>What has the compiler write declarations alone, whatever the project has it write: each type worked out, each member an internal one or not, and no comment.</summary>
     private static Dictionary<string, JsonNode?> Declaring() => new(StringComparer.Ordinal)
@@ -730,9 +709,9 @@ internal sealed class TypeScriptServer : IAsyncDisposable
 
     /// <summary>
     /// Has the command line compile as one that writes nothing: one that would write is refused for where it would, over a source or into a folder it is not told the root of, though all it is asked is
-    /// which files it reads. A project whose code another tool builds has no need to say it. A compiler of version 5 may refuse the two settings together, so the second is taken back.
+    /// which files it reads. A project whose code another tool builds has no need to say it.
     /// </summary>
-    private static readonly string[] WritingNothing = ["--noEmit", "--emitDeclarationOnly", "false"];
+    private static readonly string[] WritingNothing = ["--noEmit"];
 
     /// <summary>What the project's own command line writes of <paramref name="configuration"/>, asked <paramref name="question"/>: it compiles nothing and writes no file.</summary>
     private async Task<string> RunAsync(string configuration, IReadOnlyList<string> question, CancellationToken cancellationToken)

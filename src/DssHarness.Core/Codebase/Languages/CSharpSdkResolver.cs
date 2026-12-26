@@ -14,15 +14,10 @@ namespace DssHarness.Core.Codebase.Languages;
 /// loaded once a run, and again as an assembly it reads moves (<see cref="CSharpCompilers.Of"/>), each load with a resolver of
 /// its own (<see cref="ChosenAsync"/>) - never by the compiler the tool ships with
 /// nor by a language version guessed. Every question of a tree goes to the resolver its last judgement chose, which holds
-/// what it keeps of that tree until a judgement or a reading of the tree's root chooses another compiler, or none, and lets
+/// what it keeps of that tree until a judgement or a reading of the tree's root chooses another compiler, and lets
 /// it go; a tree no judgement of this run chose one for - asked first by a question that is not one, or let go so -
-/// is asked of <c>dotnet</c> then. A tree whose SDK's compiler cannot be loaded, lacks what
-/// the binding calls of it or reads a collection expression's <c>with</c> otherwise than the binding does, has one outcome:
-/// its reading cannot be had (<see cref="CSharpResolver.ReadingAsync"/>), so every C# and Razor file of it - one bound
-/// before, one bound to nothing and generated code kept out alike - is unreadable with why (<see cref="CodeGraphReadings"/>);
-/// asked to bind one all the same, it fails by the one rule of a resolver that fails (<see cref="ICodeGraphResolver.JudgeAsync"/>),
-/// never bound by another compiler. A project of a tree whose own build runs another SDK is compiled and bound by that SDK's
-/// compiler, in a share of the tree's bind (<see cref="CSharpShare"/>). A tree whose root's build runs an SDK older than C# is bound with, or one that cannot be told, is read by the compiler the tool ships with, which binds none of it: each
+/// is asked of <c>dotnet</c> then. A project of a tree whose own build runs another SDK is compiled and bound by that SDK's
+/// compiler, in a share of the tree's bind (<see cref="CSharpShare"/>). A tree whose root's build runs an SDK older than C# is bound with, that cannot be told, or whose compiler binds nothing - it cannot be loaded, or lacks what the binding calls of it -, is read by the compiler the tool ships with, which binds none of it: each
 /// project is refused, or bound, by its own SDK (<see cref="CSharpCompilers.TooOld"/>).
 /// </summary>
 /// <param name="runner">Starts the build tool, the restore and the compiler, and asks <c>dotnet</c> which SDK a build runs.</param>
@@ -99,10 +94,8 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The reading of the resolver of the compiler of the SDK the tree's build runs, asked of <c>dotnet</c> from its root; a
-    /// reading untold where that SDK's compiler binds nothing, so its C# and Razor files are read by
-    /// nothing, with why, and its project files' <c>Using</c> names are not told - never read by the compiler the tool ships with.
-    /// A reading of another compiler than the one the places of that root are held by, or of none, lets each of them go
+    /// The reading of the resolver of the compiler of the SDK the tree's build runs, asked of <c>dotnet</c> from its root.
+    /// A reading of another compiler than the one the places of that root are held by lets each of them go
     /// (<see cref="Rechosen"/>): the resolver that held them forgets them, so no question of the tree is answered by the
     /// compiler of an SDK its build no longer runs while its files are read by another's.
     /// </remarks>
@@ -110,18 +103,7 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     {
         ArgumentNullException.ThrowIfNull(root);
 
-        ICodeGraphResolver resolver;
-
-        try
-        {
-            resolver = await ChosenAsync(root, cancellationToken).ConfigureAwait(false);
-        }
-        catch (CSharpCompilerException ex)
-        {
-            Rechosen(root, null);
-            return CodeGraphReading.UntoldFor(ex.Message, Language);
-        }
-
+        var resolver = await ChosenAsync(root, cancellationToken).ConfigureAwait(false);
         Rechosen(root, resolver);
         return await resolver.ReadingAsync(root, cancellationToken).ConfigureAwait(false);
     }
@@ -184,29 +166,14 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     /// <inheritdoc/>
     /// <remarks>
     /// The SDK its build runs is judged from the tree's root first, each judgement: asked of <c>dotnet</c> where this run has
-    /// not asked that choice (<see cref="CSharpCompilers.SdkAsync"/>). A judgement that finds none to choose lets go, before it
-    /// raises, of each place of the tree's root, as a reading that finds none does (<see cref="Rechosen"/>), and of its own
-    /// place where that is held at another root: the resolver an earlier judgement chose forgets each, so no compiler of an SDK
-    /// the tree's build no longer runs answers another question of one. One stopped, or that met a place it could not see past,
+    /// not asked that choice (<see cref="CSharpCompilers.SdkAsync"/>). One stopped, or that met a place it could not see past,
     /// found nothing of the tree's SDK: what is held stays.
     /// </remarks>
     public async Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tree);
 
-        ICodeGraphResolver resolver;
-
-        try
-        {
-            resolver = await ChosenAsync(tree.Root, cancellationToken).ConfigureAwait(false);
-        }
-        catch (CSharpCompilerException)
-        {
-            Rechosen(tree.Root, null);
-            Dropped(tree.Place);
-            throw;
-        }
-
+        var resolver = await ChosenAsync(tree.Root, cancellationToken).ConfigureAwait(false);
         Choose(tree.Place, tree.Root, resolver);
         return await resolver.JudgeAsync(tree, cancellationToken).ConfigureAwait(false);
     }
@@ -232,15 +199,8 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     {
         ArgumentNullException.ThrowIfNull(tree);
 
-        try
-        {
-            var by = await HeldAsync(tree, cancellationToken).ConfigureAwait(false);
-            return await by.Resolver.UnitsOfAsync(tree, held, changed, cancellationToken).ConfigureAwait(false);
-        }
-        catch (CSharpCompilerException ex)
-        {
-            return _ => CodeGraphUnits.UntoldFor(ex.Message);
-        }
+        var by = await HeldAsync(tree, cancellationToken).ConfigureAwait(false);
+        return await by.Resolver.UnitsOfAsync(tree, held, changed, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -278,10 +238,10 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
 
     /// <summary>
     /// Lets go of each place of <paramref name="root"/> where <paramref name="resolver"/> is not the one they are held by -
-    /// another compiler chosen for the tree at that root, or none to be had (null): each forgotten by the resolver that held
+    /// another compiler chosen for the tree at that root: each forgotten by the resolver that held
     /// it, and asked of the one chosen next. A step each place let go.
     /// </summary>
-    private void Rechosen(string root, ICodeGraphResolver? resolver)
+    private void Rechosen(string root, ICodeGraphResolver resolver)
     {
         lock (_places)
         {
@@ -359,23 +319,17 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     /// The resolver of the compiler of the SDK a build run in <paramref name="folder"/> runs (<see cref="CSharpCompilers.OfAsync"/>),
     /// made once a load of it: where the compilers answer another load of that folder's compiler - an assembly it reads moved -
     /// a new one is made of it, so the tree is bound through the load each project's key sees, and each place the resolver of
-    /// the load before held is let go as its root is chosen the new one (<see cref="Rechosen"/>). Refused with why where that
-    /// SDK's compiler binds nothing.
+    /// the load before held is let go as its root is chosen the new one (<see cref="Rechosen"/>).
     /// </summary>
     private async Task<ICodeGraphResolver> ChosenAsync(string folder, CancellationToken cancellationToken)
     {
         var compiler = await _compilers.OfAsync(folder, cancellationToken).ConfigureAwait(false);
 
-        if (compiler is not { Make: { } make })
-        {
-            throw new CSharpCompilerException(compiler.Unbound!);
-        }
-
         lock (_resolvers)
         {
             if (!_resolvers.TryGetValue(compiler.Folder, out var made) || !ReferenceEquals(made.Compiler, compiler))
             {
-                _resolvers[compiler.Folder] = made = (compiler, resolverOf?.Invoke(compiler) ?? make(runner, fileSystem, store));
+                _resolvers[compiler.Folder] = made = (compiler, resolverOf?.Invoke(compiler) ?? compiler.Make!(runner, fileSystem, store));
             }
 
             return made.Resolver;
@@ -474,13 +428,3 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
                 ?? throw new InvalidOperationException("a C# resolver always has a preparation");
     }
 }
-
-/// <summary>
-/// Why a tree's C# is bound by no compiler: that of the SDK its build runs cannot be loaded, lacks
-/// what the binding calls of it or reads a collection expression's <c>with</c> otherwise than the binding does
-/// (<see cref="CSharpCompilers"/>). Such a tree's reading cannot be had, so each of its C# and Razor files is unreadable with
-/// the same why before any is bound; raised by the front of C#'s binding where it is asked of such a tree all the same, so
-/// a file it is asked of is bound to nothing with this why, by the one rule of a resolver that fails.
-/// </summary>
-/// <param name="message">Why.</param>
-internal sealed class CSharpCompilerException(string message) : Exception(message);

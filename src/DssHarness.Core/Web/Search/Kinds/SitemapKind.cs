@@ -150,6 +150,12 @@ public sealed class SitemapKind : IWebSearchKind
             {
                 return WebSearchAnswer.Failed($"its index holds no page: {problem}") with { Held = index.Said };
             }
+
+            // Its first pages are being read: nothing was searched, so it is never told as a site that holds nothing of the query.
+            if (index.Filling)
+            {
+                return WebSearchAnswer.BeingRead($"its index holds no page yet ({index.Said}), so nothing was searched and nothing is known of what the site holds; reading its pages takes minutes: go on with other sources or web_fetch, and search it again later") with { Held = index.Said };
+            }
         }
 
         var results = index.Hits

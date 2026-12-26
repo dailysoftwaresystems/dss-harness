@@ -22,6 +22,9 @@ public enum WebSearchOutcome
 
     /// <summary>A rule refused it before it was asked.</summary>
     Refused,
+
+    /// <summary>The harness's own index of its site holds no page yet, the first being read: nothing was searched, and nothing of the site is known.</summary>
+    BeingRead,
 }
 
 /// <summary>One result a source gave: its title, its address and a snippet, each text.</summary>
@@ -70,7 +73,7 @@ public sealed record WebSearchAnswer
     /// <summary>The results, in the source's order; empty but for <see cref="WebSearchOutcome.Ok"/>.</summary>
     public IReadOnlyList<WebSearchResult> Results { get; }
 
-    /// <summary>Why it came to no results: a limit, a change, a failure, a refusal, a page past the one it answers; <see langword="null"/> for results and for none.</summary>
+    /// <summary>Why it came to no results: a limit, a change, a failure, a refusal, an index with no page yet, a page past the one it answers; <see langword="null"/> for results and for none.</summary>
     public string? Why { get; private init; }
 
     /// <summary>How many results the source says it holds for the query; <see langword="null"/> where it said not.</summary>
@@ -107,6 +110,9 @@ public sealed record WebSearchAnswer
 
     /// <summary>A rule refused the source before it was asked, as <paramref name="why"/> says.</summary>
     public static WebSearchAnswer Refused(string why) => new(WebSearchOutcome.Refused, [], Said(why));
+
+    /// <summary>The source's index holds no page yet and its first are being read, as <paramref name="why"/> says: never no results, for nothing was searched.</summary>
+    public static WebSearchAnswer BeingRead(string why) => new(WebSearchOutcome.BeingRead, [], Said(why));
 
     /// <summary>
     /// The same answer, each text it took from its source - why it came to none, and each result's title and snippet - as

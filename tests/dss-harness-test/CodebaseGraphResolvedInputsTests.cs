@@ -213,6 +213,47 @@ public sealed class CodebaseGraphResolvedInputsTests
     }
 
     /// <summary>
+    /// A changed file another program holds as the graph is synced runs every test of its project, said with what held it, whatever its language and with no resolver to say so; read by the next sync, it is no lack of its project.
+    /// </summary>
+    [Fact]
+    public async Task AChangeOfAFileAnotherProgramHolds_RunsAllItsTests_UntilItIsRead()
+    {
+        using var tree = await CodebaseGraphTree.ByNamesAsync(
+            "python",
+            ("app/pyproject.toml", "[project]\nname = \"app\"\n"),
+            ("app/box.py", "def fill():\n    return 1\n"),
+            ("app/test_box.py", "def test_fills():\n    assert True\n\n\ndef test_others():\n    assert True\n"));
+        tree.Write("app/box.py", "def fill():\n    return 22\n");
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(tree.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(DssHarness.Core.FileSystem.IFileSystem.OpenRead) && arguments?[0] is string path && Path.GetFileName(path) == "box.py")
+            {
+                throw new IOException("it is used by another process");
+            }
+        };
+        await tree.WithFiles(files).SyncAsync();
+
+        var held = await OfAsync();
+        Assert.Equal(["python:app.test_box.test_fills", "python:app.test_box.test_others"], AffectedTree.Named(held.Tests));
+        Assert.Equal([(GraphAffectedDoubts.Lacking, "app/pyproject.toml"), (GraphAffectedDoubts.NotRead, "app/box.py")], held.Doubts.Select(doubt => (doubt.Kind, doubt.Path)));
+        Assert.EndsWith("it could not be read: it is used by another process", held.Doubts[1].Why, StringComparison.Ordinal);
+
+        watch.Before = null;
+        await tree.SyncAsync();
+        var read = await OfAsync();
+        Assert.Empty(read.Lacking);
+        Assert.Empty(read.Tests);
+
+        async Task<CodebaseAffected> OfAsync()
+        {
+            var queries = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+            var change = new GraphAffecting("app/box.py");
+            return CodebaseAffected.Of(queries, [change], [CodebaseAffected.Before(queries, queries, [change])]);
+        }
+    }
+
+    /// <summary>
     /// Generated code the graph keeps out (<c>generated: exclude</c>) that its project compiles is never asked of its
     /// resolver: it keeps the extract its implementation read, and what it reaches is the project's, as the project's compiler
     /// binds it, kept on the project's file and linked from the project - never a doubt by the names it says; and a sync after

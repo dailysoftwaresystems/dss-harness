@@ -1054,7 +1054,7 @@ internal sealed class JsReading
 
     /// <summary>
     /// Whether a project's path mappings may name a file by <paramref name="specifier"/> (<see cref="CodeImportForms.Mapped"/>):
-    /// every one that is no path from the importing file, as TypeScript 5.9.3 reads one (<c>src/compiler/path.ts</c>,
+    /// every one that is no path from the importing file, as TypeScript 6.0.3 reads one (<c>src/compiler/path.ts</c>,
     /// <c>pathIsRelative</c>) - a package's name, an absolute path and a URL alike - save a blank one, which names nothing.
     /// </summary>
     internal static bool MayBeMapped(string specifier)
@@ -1073,7 +1073,7 @@ internal sealed class JsReading
     /// (<see cref="NodePaths.ManifestOf"/>), then the directory's <c>index</c> with each; a TypeScript file's
     /// <c>.js</c> its source's <c>.ts</c> first; and a name under a package last as it is written, as what the package exports
     /// is asked (<see cref="NodePaths.Exported"/>). One that begins with a <c>#</c> is a name of the file's own package's
-    /// (<see cref="CodeImportForms.Own"/>), and no other's (TypeScript 5.9.3, <c>src/compiler/moduleNameResolver.ts</c>,
+    /// (<see cref="CodeImportForms.Own"/>), and no other's (TypeScript 6.0.3, <c>src/compiler/moduleNameResolver.ts</c>,
     /// <c>loadModuleFromImports</c>; Node v24.0.0, <c>lib/internal/modules/esm/resolve.js</c>, <c>packageImportsResolve</c>, and,
     /// since v24.14.0, one that begins <c>#/</c> too). One that names nothing of the tree by its form - a URL - is what a mapping
     /// makes of it alone. One by an absolute

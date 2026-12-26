@@ -96,10 +96,11 @@ public sealed class PackageManagersRealTests
     }
 
     /// <summary>
-    /// This machine's npm works above a folder with no <c>package.json</c> where one above has one, and above one that is a workspace of a folder above, whatever its environment names; told the folder by the word this tool gives it, it stays.
+    /// This machine's npm works above a folder with no <c>package.json</c> where one above has one, and above one that is a workspace of a folder above, whatever its environment names. In the second it stays by the word this tool gives it; the first it leaves all the same,
+    /// so an npm started there is refused; and where it has a <c>package.json</c> of its own it works there, which on Windows is not its global folder, as the one <c>--prefix</c> names is.
     /// </summary>
     [Fact]
-    public async Task Npm_WorksAboveItsFolder_UnlessToldIt()
+    public async Task Npm_WorksInTheFolderItStartsIn_WhereItHasAPackage()
     {
         var (cli, node) = (NpmCli(), OnPath("node"));
         Assert.SkipWhen(cli is null || node is null, "This machine has no npm of npm's own package on its PATH.");
@@ -120,8 +121,12 @@ public sealed class PackageManagersRealTests
         foreach (var folder in new[] { "bare", "held" })
         {
             Assert.Equal(Files.ResolveLinks(temp.Path), await Worked(folder));
-            Assert.Equal(Files.ResolveLinks(temp.Combine(folder)), await Worked(folder, "--prefix", temp.Combine(folder)));
         }
+
+        Assert.Equal(Files.ResolveLinks(temp.Path), await Worked("bare", AgentProgramStarts.NpmApart));
+        Assert.Equal(Files.ResolveLinks(temp.Combine("held")), await Worked("held", AgentProgramStarts.NpmApart));
+        temp.WriteFile("bare/package.json", "{}");
+        Assert.Equal(Files.ResolveLinks(temp.Combine("bare")), await Worked("bare"));
     }
 
     /// <summary>

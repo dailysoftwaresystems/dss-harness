@@ -77,32 +77,34 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
 
     /// <summary>
     /// What a language's resolver lacked to bind the tree is said as the graph's step ends, naming what to install, and stands
-    /// among its notes: before an agent of the run spends anything, and the step passes.
+    /// among its notes: before an agent of the run spends anything, and the step passes. What a change of it runs is said after it where one runs something: of code no project builds, and not of a document.
     /// </summary>
-    [Fact]
-    public async Task WhatALanguagesResolverLacks_IsSaidAsTheStepEnds_AndStandsAmongItsNotes()
+    [Theory]
+    [InlineData("markdown", "docs/guide.md", "# Guide\n", "")]
+    [InlineData("python", "tools/pack.py", "def pack():\n    return 1\n", "; a change of a file of it that no project builds runs whole each leg whose project builds the language, or, where the project's type names none, whose project's folder holds the file")]
+    public async Task WhatALanguagesResolverLacks_IsSaidAsTheStepEnds_AndStandsAmongItsNotes(string language, string path, string text, string runs)
     {
         var (harness, repository) = await RepositoryAsync();
-        repository.WriteFile("docs/guide.md", "# Guide\n");
+        repository.WriteFile(path, text);
         var definition = Parse("""
             name: flow
             steps:
               - name: map
                 type: graphify-codebase
             """);
-        const string Said = "markdown is bound to nothing here: its tool is not installed here: install it; a change of a file of it that no project builds runs whole each leg whose project builds the language, or, where the project's type names none, whose project's folder holds the file";
+        var said = $"{language} is bound to nothing here: its tool is not installed here: install it{runs}";
 
-        var result = await Runner(harness, new CodeGraphResolvers([new Toolless()], harness.ProcessRunner)).RunAsync(Run(Step(definition, "map"), repository.Path, definition), Token);
+        var result = await Runner(harness, new CodeGraphResolvers([new Toolless(language)], harness.ProcessRunner)).RunAsync(Run(Step(definition, "map"), repository.Path, definition), Token);
 
         Assert.True(result.Passed, result.Error);
-        Assert.Equal([Said], result.Output!["notes"]!.AsArray().Select(note => (string?)note));
-        Assert.Contains($"graph: {Said}", harness.StandardError.ToString() + harness.StandardOutput, StringComparison.Ordinal);
+        Assert.Equal([said], result.Output!["notes"]!.AsArray().Select(note => (string?)note));
+        Assert.Contains($"graph: {said}", harness.StandardError.ToString() + harness.StandardOutput, StringComparison.Ordinal);
     }
 
     /// <summary>A resolver of a language whose tool is nowhere.</summary>
-    private sealed class Toolless : ICodeGraphResolver
+    private sealed class Toolless(string language) : ICodeGraphResolver
     {
-        public string Language => "markdown";
+        public string Language => language;
 
         public IResolverPreparationEntry? Preparation => null;
 

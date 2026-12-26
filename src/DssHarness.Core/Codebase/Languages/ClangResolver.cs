@@ -83,7 +83,8 @@ internal sealed class ClangResolver(
     /// <summary>Whether the name of <paramref name="file"/> is one a file of C or C++ has.</summary>
     private static bool IsSource(string file) => Sources.Contains(Path.GetExtension(file));
 
-    private static readonly HashSet<string> Sources = new([".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".ipp", ".inl"], StringComparer.OrdinalIgnoreCase);
+    // A .def alone may be a linker's, of a tree with no C.
+    private static readonly HashSet<string> Sources = CFamilyReading.CppSources.Concat(CFamilyReading.CppHeaders).Except([CFamilyReading.ListEnding]).Append(".c").Append(".h").ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
     public async Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)

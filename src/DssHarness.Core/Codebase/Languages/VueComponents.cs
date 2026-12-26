@@ -39,7 +39,6 @@ internal sealed class VueComponents(IProcessRunner runner, OrchestrationStore st
     {
         var refused = new Dictionary<string, string>(StringComparer.Ordinal);
         var making = new List<(string Path, string Text, string Digest, VueKept? Was)>();
-        var holding = new Dictionary<(string Folder, string Package), string>();
 
         foreach (var path in paths.Order(StringComparer.Ordinal))
         {
@@ -78,7 +77,7 @@ internal sealed class VueComponents(IProcessRunner runner, OrchestrationStore st
             // Which configuration compiles a file is told by its name, never by what it holds.
             var (configuration, why, scripts) = was is null ? await configurations.OfAsync(path, cancellationToken).ConfigureAwait(false) : (was.Configuration, was.Why, was.Scripts);
             var by = configuration ?? configurations.Nearest(path);
-            made.Add((path, digest, configuration, why, scripts, compiler.MakeAsync(by is null ? null : files.StandingOf(by), path, package => Holding(path, package), files.StandingOf(path), text, cancellationToken)));
+            made.Add((path, digest, configuration, why, scripts, compiler.MakeAsync(by is null ? null : files.StandingOf(by), files.StandingOf(path), text, cancellationToken)));
         }
 
         foreach (var (path, digest, configuration, why, scripts, one) in made)
@@ -100,18 +99,6 @@ internal sealed class VueComponents(IProcessRunner runner, OrchestrationStore st
         }
 
         return (refused, [.. (await compiler.LoadedAsync(cancellationToken).ConfigureAwait(false)).Select(files.PathOf).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]);
-
-        string Holding(string path, string package)
-        {
-            var folder = TypeScriptProjects.FolderOf(path);
-
-            if (!holding.TryGetValue((folder, package), out var held))
-            {
-                holding[(folder, package)] = held = TypeScriptProjects.UpFrom(folder).FirstOrDefault(from => files.IsThere(CodeGraphIds.In(from, $"node_modules/{package}/package.json"))) ?? string.Empty;
-            }
-
-            return held;
-        }
 
         void Hold(string path, VueKept one)
         {
@@ -254,22 +241,21 @@ internal sealed record VueKeeping(IReadOnlyList<string> Places, string? By, bool
 /// <param name="Extension">The ending of a file of what was made's kind.</param>
 /// <param name="Text">What was made.</param>
 /// <param name="Places">What of it stands where, four numbers a place, as <see cref="VuePlace"/> holds them.</param>
-/// <param name="Types">The types the tools declare to every file, where they wrote them into what was made (<see cref="VueMade.Types"/>); null where they stand in the tools' own files.</param>
-internal sealed record VueKept(int Schema, string Path, string Settings, string Digest, string? Configuration, string? Why, bool Scripts, string Extension, string Text, IReadOnlyList<int> Places, VueTypes? Types) : ICodeGraphResolvedRecord
+internal sealed record VueKept(int Schema, string Path, string Settings, string Digest, string? Configuration, string? Why, bool Scripts, string Extension, string Text, IReadOnlyList<int> Places) : ICodeGraphResolvedRecord
 {
     /// <summary>The shape written now; one of another is made again.</summary>
-    public const int CurrentSchema = 1;
+    public const int CurrentSchema = 2;
 
     /// <summary>What it is called where it is said.</summary>
     public const string What = "what Vue's tools made of a component";
 
     /// <summary>It of what was <paramref name="made"/>.</summary>
     public static VueKept Of(string path, string settings, string digest, string? configuration, string? why, bool scripts, VueMade made)
-        => new(CurrentSchema, path, settings, digest, configuration, why, scripts, made.Extension, made.Text, [.. made.Places.SelectMany(place => (int[])[place.At, place.Length, place.MadeAt, place.MadeLength])], made.Types);
+        => new(CurrentSchema, path, settings, digest, configuration, why, scripts, made.Extension, made.Text, [.. made.Places.SelectMany(place => (int[])[place.At, place.Length, place.MadeAt, place.MadeLength])]);
 
     /// <summary>The component it is of.</summary>
     public VueComponent Component()
-        => new(new VueMade(Extension, Text, [.. Places.Chunk(4).Select(place => new VuePlace(place[0], place[1], place[2], place[3]))]) { Types = Types }, Configuration, Why)
+        => new(new VueMade(Extension, Text, [.. Places.Chunk(4).Select(place => new VuePlace(place[0], place[1], place[2], place[3]))]), Configuration, Why)
         {
             Ending = (Scripts, Extension) switch { (false, ".js") => ".ts", (false, ".jsx") => ".tsx", _ => Extension },
         };
@@ -279,7 +265,6 @@ internal sealed record VueKept(int Schema, string Path, string Settings, string 
         => new SchemaAlone(Schema).Problem(CurrentSchema)
             ?? (string.IsNullOrEmpty(Path) || !FileContentHash.Spells(Settings) || !FileContentHash.Spells(Digest) ? "it names no component, or what it was made of by no digest"
             : Extension is not (".ts" or ".tsx" or ".js" or ".jsx") || Text is null ? "it holds nothing made"
-            : Types is { } types && (string.IsNullOrEmpty(types.Text) || types.Folder is null) ? "it holds none of the types it names"
             : Places is null || Places.Count % 4 != 0 || Places.Any(number => number < 0) || Places.Chunk(4).Any(place => place[2] + place[3] > Text.Length) ? "it says of a part of what was made no place in it"
             : null);
 }

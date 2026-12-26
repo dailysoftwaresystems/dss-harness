@@ -102,15 +102,19 @@ public sealed class AgentTreeRoomsTests
         var harness = new HarnessFactory();
         await harness.InitializeGitRepositoryAsync(temp.Path, Token);
 
-        // Set so in this repository alone, whatever the machine's own configuration has Git LFS do; and the pointer staged by no filter.
-        await harness.RunGitAsync(temp.Path, ["config", "filter.lfs.smudge", process ?? "--skip"], Token);
-        await harness.RunGitAsync(temp.Path, ["config", "filter.lfs.process", process ?? "--skip"], Token);
+        // Until the commits are made the pointer is staged as it stands, whatever the machine's own configuration has Git LFS do: git may stage a
+        // file written in the same moment as its index once more, by its filter then, and a machine whose git is set for Git LFS need not have it.
+        await harness.RunGitAsync(temp.Path, ["config", "filter.lfs.process", ""], Token);
+        await harness.RunGitAsync(temp.Path, ["config", "filter.lfs.clean", "cat"], Token);
+        await harness.RunGitAsync(temp.Path, ["config", "filter.lfs.required", "false"], Token);
         temp.WriteFile("other.txt", Pointer);
         temp.WriteFile("big.bin", Pointer.Replace("7000000", "8000000", StringComparison.Ordinal));
         await harness.CommitAllAsync(temp.Path, "files", Token);
         temp.WriteFile(".gitattributes", "*.bin filter=lfs -text\n");
         await harness.RunGitAsync(temp.Path, ["add", ".gitattributes"], Token);
         await harness.RunGitAsync(temp.Path, ["commit", "--quiet", "-m", "kept by Git LFS"], Token);
+        await harness.RunGitAsync(temp.Path, ["config", "filter.lfs.smudge", process ?? "--skip"], Token);
+        await harness.RunGitAsync(temp.Path, ["config", "filter.lfs.process", process ?? "--skip"], Token);
         var head = (await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token))!;
         var asPointers = (await harness.RunGitAsync(temp.Path, ["ls-tree", "-r", "-l", head], Token)).StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Sum(line => long.Parse(line.Split('\t')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries)[3], System.Globalization.CultureInfo.InvariantCulture));
 

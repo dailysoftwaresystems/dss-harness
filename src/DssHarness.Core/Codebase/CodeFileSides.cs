@@ -47,6 +47,9 @@ public sealed record CodeFileSides(string Path, CodeFileSide Before, CodeFileSid
     /// <summary>Whether what no side's bytes tell changed too: whether it can be run. The file itself is changed then, whatever its code says.</summary>
     public bool Runs { get; init; }
 
+    /// <summary>Whether it was a link before the change, whose <see cref="Before"/> is the target it named: once taken out, no view says it was one.</summary>
+    public bool WasLink { get; init; }
+
     /// <summary>What is said of a file whose <see cref="Before"/> could not be had, to follow the file.</summary>
     /// <param name="why">Why not, to follow the side.</param>
     public static string BeforeUnread(string why) => $"as it was before the change, {why}";

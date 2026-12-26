@@ -299,12 +299,6 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// <summary>The mark of a call read as a test's with no title told, as what it calls is a library's that nothing leads from to a framework.</summary>
     internal const string LibraryTest = "library-test";
 
-    /// <summary>The mark of a name bound to a declaration written for JavaScript beside it, whose code this TypeScript is too old to lead to.</summary>
-    internal const string Undescribed = "undescribed-code";
-
-    /// <summary>The declarations the names of the file being bound led to whose code the server is too old to tell (<see cref="TypeScriptServer.KnowsSources"/>), taken as they are marked.</summary>
-    private readonly SortedSet<string> _undescribed = new(StringComparer.Ordinal);
-
     /// <summary>What each type a file declares is built on, by the file's path: found once a file.</summary>
     private readonly Dictionary<string, ILookup<QualifiedName, Built>> _built = new(StringComparer.Ordinal);
 
@@ -330,14 +324,6 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         foreach (var path in files.Shown.Concat(Emptied()).Concat(files.Components))
         {
             await OpenAsync(path, cancellationToken).ConfigureAwait(false);
-        }
-
-        foreach (var (path, types) in files.ToolsTypes)
-        {
-            if (_open.Add(path))
-            {
-                server.Open(files.FullOf(path), types);
-            }
         }
 
         // Every file is opened before any is asked of: each opened after a question has the compiler work its program out anew.
@@ -856,14 +842,11 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         var told = file.Asked.Sites.Select(site => site.Site.Role == JsSiteRole.Mocked ? null : DeclaredAsync(file, site.Site.At, site.Site.Role == JsSiteRole.MemberCall, cancellationToken)).ToList();
         await Task.WhenAll(told.OfType<Task>()).ConfigureAwait(false);
         var answers = new List<IReadOnlyList<CodePlace>?>(told.Count);
-        var undescribed = new List<IReadOnlyList<string>>(told.Count);
-        _undescribed.Clear();
 
         for (var at = 0; at < told.Count; at++)
         {
             var site = file.Asked.Sites[at].Site;
             answers.Add(told[at] is { } one ? await PlacesAsync(file, site.At, site.Role == JsSiteRole.MemberCall, await one.ConfigureAwait(false), [], cancellationToken).ConfigureAwait(false) : null);
-            undescribed.Add(Taken());
         }
 
         var references = new List<ExtractReference>();
@@ -872,12 +855,6 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         var marks = file.Asked.Extract.Dynamic.Where(mark => mark.Kind is not (JsReading.FunctionValue or JsReading.AnyValue)).ToList();
 
         marks.AddRange((_libraryTests.GetValueOrDefault(file.Path) ?? []).Select(at => new ExtractDynamic(file.Text.LineIndex.LineAt(at), "what is called here with a title and a function is a library's, and nothing leads from it to a test framework: read as a test whose title is not told, so all of its group or its file is run", LibraryTest)));
-
-        for (var at = 0; at < answers.Count; at++)
-        {
-            Work.Step();
-            marks.AddRange(undescribed[at].Select(declared => UndescribedAt(file.Asked.Sites[at].Site.Line, declared)));
-        }
 
         // The rule an element is styled by is told by its name, which no compiler reads.
         references.AddRange(file.Asked.Extract.References.Where(reference => reference.Styles));
@@ -922,7 +899,6 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         foreach (var type in file.Asked.Extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Type))
         {
             await AnswerAsync(file, type, references, edges, cancellationToken).ConfigureAwait(false);
-            marks.AddRange(Taken().Select(declared => UndescribedAt(type.Start, declared)));
         }
 
         if (file.GivesOn is { } gives)
@@ -938,16 +914,6 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             Imports = [.. imports.Distinct()],
             Dynamic = [.. marks.Distinct().OrderBy(mark => mark.Line)],
         }).WithDigests(file.Whole);
-
-        IReadOnlyList<string> Taken()
-        {
-            IReadOnlyList<string> taken = _undescribed.Count == 0 ? [] : [.. _undescribed];
-            _undescribed.Clear();
-            return taken;
-        }
-
-        static ExtractDynamic UndescribedAt(int line, string declared)
-            => new(line, $"what is named here is declared in '{declared}', written for JavaScript beside it, and the project's TypeScript is too old to lead from there to the code: linked to the declaration alone - a newer TypeScript, 4.7 or later, leads on", Undescribed);
     }
 
     /// <summary>
@@ -1011,18 +977,10 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     private async Task<IReadOnlyList<CodePlace>?> PlacesAsync(TypeScriptFile file, long at, bool called, IReadOnlyList<TypeScriptPlace> answered, HashSet<(string Path, long At)> followed, CancellationToken cancellationToken)
     {
         var places = new List<CodePlace>();
-        var tools = 0;
 
         foreach (var place in answered)
         {
             Work.Step();
-
-            // What Vue's tools declare for a name nothing else does says of none.
-            if (files.IsToolsOwn(place.File))
-            {
-                tools++;
-                continue;
-            }
 
             if (!files.Stands(place.File))
             {
@@ -1065,14 +1023,6 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             var declaring = await files.ReadAsync(path, cancellationToken).ConfigureAwait(false);
             var stands = declaring is { EndsLinesApart: false } ? declaring.At(place.Line, place.Character) : null;
 
-            // What the tools write to hand a name of the script to the template is what that name is.
-            if (stands is null && declaring?.ValueAt(place.Line, place.Character) is { } given && followed.Add((place.File, declaring.Made!.Lines.StartOf(given.Line + 1) + given.Character)))
-            {
-                var on = await ToldAsync(file.Path, server.DeclaredAtAsync(place.File, given.Line, given.Character, called, cancellationToken)).ConfigureAwait(false);
-                places.AddRange(await PlacesAsync(file, at, called, on, followed, cancellationToken).ConfigureAwait(false) ?? []);
-                continue;
-            }
-
             var named = new CodePlace(files.FullOf(path), (int)(stands ?? -1));
 
             // Declarations written by hand for JavaScript beside them run nothing: what runs is there, where the compiler itself leads from the one to the other.
@@ -1104,7 +1054,7 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             }
         }
 
-        return answered.Count > tools ? places : null;
+        return answered.Count > 0 ? places : null;
     }
 
     /// <summary>
@@ -1128,11 +1078,6 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                     runs.Add(new CodePlace(files.FullOf(path), (int)(holds.At(place.Line, place.Character) ?? -1)));
                 }
             }
-        }
-
-        if (!server.KnowsSources)
-        {
-            _undescribed.Add(declared);
         }
 
         return [.. runs.Distinct()];

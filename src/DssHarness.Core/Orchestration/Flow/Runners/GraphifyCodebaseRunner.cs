@@ -102,8 +102,7 @@ public sealed class GraphifyCodebaseRunner(
 
         using var holding = read;
         var queries = new CodebaseGraphQueries(read);
-        var lacks = new CodebaseAffectedLacks(queries, queries.Affecting, queries.Affecting.Lacking);
-        return [.. lacks.Lacking.Zip(lacks.Runs, (lacking, runs) => $"{lacking.Lack.Said}; {runs}")];
+        return queries.Affecting.Lacks.Said;
     }
 
     /// <summary>The step's output: the sync's, as its type's built-in schema names it, with what it lacked among its notes.</summary>

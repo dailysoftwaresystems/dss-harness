@@ -1159,6 +1159,27 @@ public sealed class WorkflowTemplatesTests
         Assert.Contains("split it into items by sets of files, as many as it needs,", Read("prompts/plan.md"), StringComparison.Ordinal);
         Assert.Contains("A plan holds as many items as\n   the work needs", Read("agents/planner.md").ReplaceLineEndings("\n"), StringComparison.Ordinal);
         Assert.Contains("shaped as the plan's items are, as many as the findings need:", Read("prompts/self-audit.md"), StringComparison.Ordinal);
+
+        // One rule of when small parts stay apart, wherever items are sized or their size is judged.
+        foreach (var sizes in new[] { "prompts/plan.md", "agents/planner.md" })
+        {
+            Assert.Contains(
+                "An item too small to fill a builder is merged only with work it shares a file or a class with, or needs the result of: "
+                + "parts that share no file and no class, and need nothing of each other, are items of their own, however small. "
+                + "One change made alike at many places is one part, wherever it is made.",
+                Prose.Words(Read(sizes)),
+                StringComparison.Ordinal);
+        }
+
+        foreach (var judges in new[] { "prompts/plan-audit.md", "agents/plan-auditor.md" })
+        {
+            Assert.Contains("parts that do not are items of their own, however small, but one change made alike at many places is one part", Prose.Words(Read(judges)), StringComparison.Ordinal);
+        }
+
+        // The planner and its audit are given the legs; the last audit is given each work item once.
+        Assert.All(["prompts/plan.md", "prompts/plan-audit.md"], prompt => Assert.Contains("\n{orient.legs}\n", Read(prompt).ReplaceLineEndings("\n"), StringComparison.Ordinal));
+        Assert.DoesNotContain("{planning.plan.latest.items}", Read("prompts/self-audit.md"), StringComparison.Ordinal);
+        Assert.Contains("\n{run.earlierItems}\n", Read("prompts/self-audit.md").ReplaceLineEndings("\n"), StringComparison.Ordinal);
         Assert.StartsWith(
             "The work items, as many as the work needs. Each is sized to one builder's cycle",
             JsonDocument.Parse(Read("schemas/plan.schema.json")).RootElement.GetProperty("properties").GetProperty("items").GetProperty("description").GetString(),
@@ -2078,6 +2099,10 @@ public sealed class WorkflowTemplatesTests
             "For every class of your item, before you edit: read its invariant, its one home and its site list below, and check them in the code",
             Prose.Words(WorkflowTemplates.TextOf("item-pipeline/agents/implementer.md")!),
             StringComparison.Ordinal);
+
+        // What the review may find of the choice of tests: one that comes to the change, by what is named, never a wider choice.
+        Assert.Contains("The choice follows the rule above, and that it could have been wider is no finding", Prose.Words(WorkflowTemplates.TextOf("item-pipeline/prompts/review.md")!), StringComparison.Ordinal);
+        Assert.Contains("in its text what brings such a test to the change. That more tests could have been run is no finding.", Prose.Words(WorkflowTemplates.TextOf("item-pipeline/agents/reviewer-tests.md")!), StringComparison.Ordinal);
 
         // The builders, the goings-on and the review alone read the classes; no other shipped file does.
         Assert.Equal(

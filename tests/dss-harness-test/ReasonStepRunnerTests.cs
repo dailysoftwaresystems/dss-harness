@@ -3207,6 +3207,37 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// What a program of a step whose writes narrow its worktree changed outside them as the engine was killed is put back as the
+    /// step starts again, before its agent is asked, and the look it was told by goes as the attempt ends. Red where the start
+    /// reads no look (WritesOutside.AgainAsync).
+    /// </summary>
+    [Fact]
+    public async Task AStepThatStartsAgain_PutsBackWhatACutOffProgramChangedOutsideItsWrites()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        var run = Run(kit, agent: "ag");
+        run = run with { Step = run.Step with { Writes = new FlowList(["Makefile"], Expression: null) } };
+
+        Assert.True((await Runner(kit, agents).RunAsync(run, Token)).Passed);
+
+        var worktree = kit.Worktree("ag");
+        var name = (await kit.Harness.GitClient.ListIndexAsync(worktree, Token)).Select(entry => entry.Path).First(path => !path.Contains('/', StringComparison.Ordinal) && path != "Makefile");
+        var tracked = Path.Combine(worktree, name);
+        var held = File.ReadAllText(tracked);
+        var directory = kit.Layout.InstanceDirectory("think", "ag");
+        var ground = agents.Asked.Single().Ground!;
+        await new DssHarness.Core.Agents.Runtime.WritesOutside(
+            kit.Harness.FileSystem, kit.Harness.GitClient, TimeProvider.System, directory, ground.StepStart!, new DssHarness.Core.Agents.Policy.AgentPolicy(kit.Harness.FileSystem, kit.Harness.Platform, ground)).LookAsync(Token);
+        File.WriteAllText(tracked, "cut off\n");
+
+        Assert.True((await Runner(kit, agents).RunAsync(run with { Attempt = 2 }, Token)).Passed);
+        Assert.Equal(held, File.ReadAllText(tracked));
+        Assert.False(Directory.Exists(Path.Combine(directory, OrchestratorLayout.StepOutsideDirectoryName)));
+    }
+
+    /// <summary>
     /// A step whose writes narrow its worktree, whose start cannot tell what the worktree holds untracked - git refusing to
     /// list it, for a cause its words cannot say - does not start: it ends unmeasured, nothing of it begun, so it is run again, in the step's own words, the
     /// cause the refusal carries kept in the attempt's record, as every refusal a step hands on keeps its own

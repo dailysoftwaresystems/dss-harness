@@ -1095,8 +1095,21 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     /// </summary>
     private ConfinedPath SearchPlace(string path) => _reach.Read(path);
 
-    /// <summary>A place a write reaches, decided: held to the writable roots and through no link, then asked of the policy.</summary>
-    private ConfinedPath WritePlace(string path) => _reach.Write(path);
+    /// <summary>
+    /// A place a write reaches, decided: held to the writable roots and through no link, then asked of the policy. One in the
+    /// agent's scratch has the scratch made first, for git to ignore what is written there (<see cref="AgentScratch"/>).
+    /// </summary>
+    private ConfinedPath WritePlace(string path)
+    {
+        var place = _reach.Write(path);
+
+        if (place is { Denied: null, Full: { } full } && _run.Ground is { } ground && AgentPolicy.Beneath(AgentScratch.Of(ground.WorkingDirectory), full, _host.Platform.PathComparison) is not null)
+        {
+            AgentScratch.Ready(_host.FileSystem, ground.WorkingDirectory);
+        }
+
+        return place;
+    }
 
     /// <summary>
     /// A place a tool takes away - a file or a directory deleted, the source of a move - decided: held to the writable roots

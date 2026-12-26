@@ -276,6 +276,12 @@ public sealed record PlacedLeg(
         return product is null ? (null, problem) : (Path.Combine(buildDirectory, product), null);
     }
 
+    /// <summary>Where this leg builds, with each file its project declares the build to make; null where it builds nothing.</summary>
+    public WorkedBuild? WorkedBuild
+        => Project is null || !Variant.CanBuild(Name, Project, Os, out _)
+            ? null
+            : new WorkedBuild(BuildDirectory, [.. Project.DeclaredOutputs(Os).Select(output => VariantKey.Below(Host.Host, BuildDirectory, output))]);
+
     /// <summary>
     /// What this leg's build is given, where its tests must be given it to run on that build, and why there is none when
     /// there is not.

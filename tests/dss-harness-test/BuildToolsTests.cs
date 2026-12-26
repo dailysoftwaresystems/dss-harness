@@ -252,12 +252,10 @@ public sealed class BuildToolsTests
         // Vue, the tools that read its components and the TypeScript they run in; and what mounts one in a test, with its types.
         var vue = packages.Except(others).Select(line => line.Split(' ')).ToList();
         Assert.All(vue, said => Assert.Equal("Linux", said[0]));
-        Assert.Superset(new HashSet<string>(["vue vue", "@vue/language-core vue", "typescript vue", "@vue/test-utils vue-test-utils", "@vue/language-core vue-tsc-2", "typescript vue-tsc-2"]), vue.Select(said => $"{said[1]} {said[4]}").ToHashSet(StringComparer.Ordinal));
+        Assert.Superset(new HashSet<string>(["vue vue", "@vue/language-core vue", "typescript vue", "@vue/test-utils vue-test-utils"]), vue.Select(said => $"{said[1]} {said[4]}").ToHashSet(StringComparer.Ordinal));
         Assert.Equal(packages.Count, packages.Select(line => line.Split(' ')).Select(said => $"{said[0]} {said[1]} {said[4]}").Distinct(StringComparer.Ordinal).Count());
         Assert.Contains("echo \"DSSHARNESS_VUE=$at/vue/node_modules\"", step);
         Assert.Contains("echo \"DSSHARNESS_VUE_TEST_UTILS=$at/vue-test-utils/node_modules\"", step);
-        Assert.Contains("echo \"DSSHARNESS_VUE_TSC_2=$at/vue-tsc-2/node_modules\"", step);
-        Assert.StartsWith("2.2.", Assert.Single(vue, said => said[1] == "@vue/language-core" && said[4] == "vue-tsc-2")[2], StringComparison.Ordinal);
     }
 
     /// <summary>

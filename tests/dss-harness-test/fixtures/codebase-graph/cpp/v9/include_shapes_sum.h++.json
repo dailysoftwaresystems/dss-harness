@@ -1,0 +1,1 @@
+{"nodes":[{"id":"cpp:sum(int,int)","kind":"member","name":"sum","qualified":"sum","start":1,"end":1,"signature":"inline int sum(int a, int b)","subKind":"function","bodyStart":1,"modifiers":["inline"],"minArity":2,"maxArity":2}],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[]}

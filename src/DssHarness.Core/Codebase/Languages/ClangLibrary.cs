@@ -22,10 +22,10 @@ internal sealed class ClangLibrary
     /// The oldest clang of LLVM's that has every function used here: <see cref="Members"/> came with it. Before it nothing of the interface says what the methods of an
     /// instance of a library's template are, so what a test runs through one had no link, in silence.
     /// </summary>
-    internal const int Oldest = 20;
+    internal const int Oldest = 21;
 
     /// <summary><see cref="Oldest"/> as the help says it.</summary>
-    internal const string OldestText = "20 (Apple's own numbers are others)";
+    internal const string OldestText = "21 (Apple's own numbers are others)";
 
     /// <summary>The function a library is judged by, whatever number it says of itself, for Apple's are not LLVM's.</summary>
     internal const string Members = "clang_visitCXXMethods";

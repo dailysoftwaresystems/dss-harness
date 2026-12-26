@@ -972,6 +972,7 @@ public sealed class AgentProgramRuleTests : IDisposable
         const string Older = ", and an npm before 11 runs scripts of packages, which a shell reads, whatever it is told";
         Install("npm");
         Install("npx");
+        File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
 
         foreach (var (package, unheld) in new (string?, string?)[]
                  {
@@ -997,7 +998,6 @@ public sealed class AgentProgramRuleTests : IDisposable
 
         Assert.NotNull(Judge("npm", "link").Refusal);
         Install("cmake");
-        File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
         ComposerOf("2.9.5");
         Assert.NotNull(Judge("composer", "global", "require", "a/b").Refusal);
         Assert.Same(AgentProgramStarts.HooksOff, Judge("cmake", "-E", "env", "npm", "install").Kept?.Set);
@@ -1045,76 +1045,104 @@ public sealed class AgentProgramRuleTests : IDisposable
     }
 
     /// <summary>
-    /// npm, and composer, told by an option to install in a folder of the agent's own tree install there as at its root, no script of a package run; told a folder that is none of it - outside, by a link or a <c>..</c>, a home, a name
-    /// of the environment npm would put in its place, what was fetched - or none at all, each is held by the isolation alone, and so is an npm another program starts, whose directory is not told.
+    /// npm and composer are told the folder they work in by the call's directory alone: an option of theirs that names one is refused, isolation or none, by any beginning or bundle of it too - npm on Windows would install the
+    /// folder it was started in there -, and with an npm another program starts it is held as any other word is.
     /// </summary>
     [Fact]
-    public void AnInstallInAFolder_IsOneInAProject_WhereTheFolderIsOfTheTreesOwn()
+    public void AnOptionThatNamesTheFolder_IsRefused_ForTheCallsDirectoryDoes()
     {
-        const string Npms = "by '--prefix' it may install outside what your work may write: name a folder of your own tree by its path, as the word after --prefix, with the verb first";
+        const string Elsewhere = " it works in another folder than the one it starts in", Way = ": leave the option out, and name the folder in the call's directory";
         Install("npm");
         NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
         ComposerOf("2.9.5");
         Install("cmake");
-        Directory.CreateDirectory(Path.Combine(_tree, "tools", "web"));
-        TestLinks.DirectoryLink(Path.Combine(_tree, "out"), _installed);
-        TestLinks.DirectoryLink(Path.Combine(_tree, "near"), Path.Combine(_tree, "tools", "web"));
+        File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
 
-        foreach (var folder in new[] { "tools/web", "tools/new", ".", "near", "tools/../tools/web", Path.Combine(_tree, "tools", "web") })
+        foreach (var word in new[] { "--prefix", "--prefix=tools", "--pref", "-C", "-Ctools", "--C", "---C", "-prefix", "---prefix", "---prefix=tools" })
         {
-            Assert.Equal((null, AgentProgramStarts.HooksOff), (Judge("npm", "install", "--prefix", folder, "--no-audit").Unheld, Judge("npm", "ci", "--prefix=" + folder).Kept?.Set));
-            Assert.Null(Judge("npm", "install", "-C", folder, "x").Unheld);
-            Assert.Equal((null, AgentProgramStarts.ComposerOff), (Judge("composer", "install", "--working-dir=" + folder).Unheld, Judge("composer", "install", "-d", folder).Kept?.Given));
+            Assert.Equal($"'npm' is refused: by '{word}'{Elsewhere}, and npm on Windows then installs there the folder it was started in{Way}", Judge("npm", "install", word, "tools").Refusal);
         }
 
-        foreach (var folder in new[] { "..", "out", "near/../..", _installed, "~/web", "${HOME}", " tools/web", "", "-g", "\uFEFF../out", "tools/web\u200B", "tools\u0001/web" })
+        foreach (var word in new[] { "--working-dir", "--working-dir=tools", "--wor=tools", "-d", "-dtools", "-nd" })
         {
-            Assert.Equal((Npms, null), (Judge("npm", "install", "--prefix", folder).Unheld, Judge("npm", "install", "--prefix", folder).Kept));
-            Assert.Contains("by '--working-dir' it may install outside", Judge("composer", "install", "--working-dir", folder).Unheld, StringComparison.Ordinal);
+            Assert.Equal($"'composer' is refused: by '{word}'{Elsewhere}{Way}", Judge("composer", "install", word, "tools").Refusal);
         }
 
-        Assert.Equal(Npms, Judge("npm", "install", "--prefix").Unheld);
-        Assert.Equal(Npms, Judge("npm", "install", "--prefix", "tools/web", "--prefix=..").Unheld);
-        Assert.Equal(Npms, Judge("cmake", "-E", "env", "npm", "install", "--prefix", "tools/web").Unheld);
-        Assert.StartsWith("by '-C' it may install outside", Judge("npm", "install", "-Ctools/web").Unheld, StringComparison.Ordinal);
-        Assert.StartsWith("by '-g' it may install for the whole machine", Judge("npm", "install", "--prefix", "tools/web", "-g").Unheld, StringComparison.Ordinal);
-        Assert.Contains("'--ignore-scripts=false' is not known", Judge("npm", "install", "--prefix", "tools/web", "--ignore-scripts=false").Unheld, StringComparison.Ordinal);
-
-        // A format character inside a name is the name's own.
-        Assert.Null(Judge("npm", "install", "--prefix", "tools/a\u200Db").Unheld);
-
-        // What was fetched is data to a package manager, whatever word names it.
-        var downloads = Directory.CreateDirectory(Path.Combine(_tree, ".downloads", "run")).Parent!.FullName;
-        Assert.NotNull(AgentProgramRule.Judge("npm", ["install", "--prefix", ".downloads/run"], Ground(_installed) with { Downloads = downloads }).Refusal);
+        Assert.Null(Judge("npm", "install", "--prefer-offline", "--prod").Unheld);
+        Assert.Null(Judge("composer", "require", "a/b", "--with-dependencies", "--dev", "-W", "-wo").Unheld);
+        Assert.StartsWith("by '--prefix' it works in another folder", Judge("cmake", "-E", "env", "npm", "install", "--prefix", "tools").Unheld, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// An npm that would install above the agent's tree - its tree has no <c>package.json</c> and no <c>node_modules</c> and a directory above has one, or one above has workspaces, which may hold the tree - is told the tree's own folder before
-    /// every other word; told one by the call, or staying in the tree by itself, it is told nothing; and one another program starts, which cannot be told, is held by the isolation alone.
+    /// npm started in a folder with no <c>package.json</c> and no <c>node_modules</c> works in the nearest above that has one, in the tree or out of it, and is refused there, isolation or none, saying so; in one that is a workspace of a folder above
+    /// the tree it is told to look for none, before every other word, and one of the tree's own is let be. One another program starts, which cannot be told, is held by the isolation alone.
     /// </summary>
     [Fact]
-    public void AnNpmThatWouldInstallAboveTheTree_IsToldTheTreesFolder()
+    public void AnNpm_WorksInTheFolderItStartsIn()
     {
         Install("npm");
         Install("cmake");
         NpmOf(null);
+        var web = Directory.CreateDirectory(Path.Combine(_tree, "tools", "web")).FullName;
         var above = Path.Combine(Path.GetDirectoryName(_tree)!, "package.json");
-        Assert.NotEqual(above, Path.Combine(_tree, "package.json"));
-        PackageHooks? Kept(params string[] words) => AgentProgramStarts.HooksOf("npm", ["npm", .. words], called: true, () => "11.0.0", ours: _ => true, npms: () => AgentProgramRule.NpmsFolder(Ground(_installed)));
-        IReadOnlyList<string> told = ["--prefix", Ground(_installed).Tree!];
+        (string? Above, bool Apart) At(string directory) => AgentProgramRule.NpmsPlace(Ground(_installed).In(directory));
+        var stands = PathContainment.PlaceOf(Ground(_installed).Files, _tree);
 
         File.Delete(above);
-        Assert.Null(Kept("install", "x")!.Given);
+        Assert.Equal((null, false), At(web));
         File.WriteAllText(above, """{ "name": "npm", "version": "11.0.0" }""");
-        Assert.Equal((true, true, null), (told.SequenceEqual(Kept("install", "x")!.Given!), Kept("install", "x")!.First, Kept("install", "x")!.Unheld));
-        Assert.Null(Kept("install", "--prefix", "tools", "x")!.Given);
-        NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
-        Assert.Contains("it may install above your tree", Judge("cmake", "-E", "env", "npm", "install").Unheld, StringComparison.Ordinal);
+        Assert.Equal(Path.GetDirectoryName(stands), At(_tree).Above is { } met ? PathContainment.PlaceOf(Ground(_installed).Files, met) : null);
 
         File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
-        Assert.Null(Kept("install", "x")!.Given);
-        File.WriteAllText(above, """{ "workspaces": ["*"] }""");
-        Assert.Equal(told, Kept("install", "x")!.Given);
+        Assert.Equal((null, false), At(_tree));
+        Assert.Equal((OperatingSystem.IsWindows() ? _tree : stands, false), At(web));
+        NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
+        Assert.EndsWith(
+            "the nearest above it that has one: make a package.json there first, holding {} at the least",
+            AgentProgramRule.Judge("npm", ["install", "x"], Ground(_installed).In(web)).Refusal,
+            StringComparison.Ordinal);
+
+        // What only asks installs nowhere.
+        Assert.Equal((null, null), (AgentProgramRule.Judge("npm", ["view", "x", "version"], Ground(_installed).In(web)).Refusal, AgentProgramRule.Judge("npm", ["view", "x", "version"], Ground(_installed).In(web)).Unheld));
+
+        File.WriteAllText(Path.Combine(web, "package.json"), "{}");
+        Assert.Equal((null, null), (AgentProgramRule.Judge("npm", ["install", "x"], Ground(_installed).In(web)).Refusal, AgentProgramRule.Judge("npm", ["install", "x"], Ground(_installed).In(web)).Kept!.Given));
+        File.WriteAllText(Path.Combine(_tree, "package.json"), """{ "workspaces": ["tools/*"] }""");
+        Assert.Equal((null, false), At(web));
+
+        File.WriteAllText(above, """{ "name": "npm", "version": "11.0.0", "workspaces": ["*"] }""");
+        var kept = Judge("npm", "install", "x").Kept!;
+        Assert.Equal((true, true), (kept.First, kept.Given!.SequenceEqual([AgentProgramStarts.NpmApart])));
+        Assert.Contains("it may install above your tree", Judge("cmake", "-E", "env", "npm", "install").Unheld, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// npm in a workspace of a monorepo whose agent's tree stands in the main checkout's own folder, below the same <c>package.json</c>, stays by itself in the tree, whose root lists the workspace, and is told nothing; where a pattern above
+    /// the tree reaches the folder and none of the tree does, it is told to look for no workspaces. Red where any <c>workspaces</c> above the tree counts (NpmWorkspaces.MayLeave).
+    /// </summary>
+    [Theory]
+    [InlineData(false, "a1/.worktrees/t", "\"packages/*\"", "\"packages/*\"")]
+    [InlineData(false, ".worktrees/t", "\"packages/*\"", "\"packages/*\"")]
+    [InlineData(false, ".worktrees/t", "\"packages/**\"", "\"packages/**\"")]
+    [InlineData(false, ".worktrees/t", "\"**\", \"packages/[a-z]*\"", "\"./packages/**/\"")]
+    [InlineData(false, ".worktrees/t", "\"packages/[a-z]*\"", "\"packages/[a-z]*\"")]
+    [InlineData(false, "trees/t", "\"**\"", "\"packages/web\"")]
+    [InlineData(true, "trees/t", "\"**\"", "\"packages/other\"")]
+    [InlineData(true, "trees/t", "\"trees/*/packages/*\"", "\"other/*\"")]
+    [InlineData(true, ".worktrees/t", "\".worktrees/*/packages/web\"", "\"other/*\"")]
+    [InlineData(true, "trees/t", "\"trees/{t,u}/packages/web\"", "\"other/*\"")]
+    [InlineData(true, "trees/t", "\"**\"", "\"packages/**\", \"!packages/web\"")]
+    [InlineData(false, "trees/t", "\"**\", \"!trees/**\", \"x\"", "\"packages/*\"")]
+    public void AnNpmInAWorkspace_IsApart_OnlyWhereAPatternAboveTheTreeReachesIt(bool apart, string tree, string above, string own)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("package.json", $$"""{ "workspaces": [{{above}}] }""");
+        temp.WriteFile($"{tree}/package.json", $$"""{ "workspaces": [{{own}}] }""");
+        temp.WriteFile($"{tree}/packages/web/package.json", """{ "name": "web" }""");
+        temp.WriteFile($"{tree}/packages/core/package.json", """{ "name": "core" }""");
+        var ground = Ground(_installed) with { Tree = PathContainment.PlaceOf(Ground(_installed).Files, temp.Combine(tree)) };
+
+        Assert.Equal((null, apart), AgentProgramRule.NpmsPlace(ground.In(PathContainment.PlaceOf(ground.Files, temp.Combine($"{tree}/packages/web")))));
     }
 
     /// <summary>A word that has npm work in a workspace, which may lie outside the tree, is held by the isolation alone, and so is an <c>.npmrc</c> of the folder it works in by a setting npm's environment cannot overrule; what the environment does overrule is let be.</summary>
@@ -1125,18 +1153,19 @@ public sealed class AgentProgramRuleTests : IDisposable
         NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
         Directory.CreateDirectory(Path.Combine(_tree, "web"));
         File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
+        File.WriteAllText(Path.Combine(_tree, "web", "package.json"), "{}");
 
         foreach (var word in new[] { "-w", "-ws", "-iwr", "--workspace", "--workspace=other", "--workspaces", "--include-workspace-root" })
         {
-            Assert.Equal($"by '{word}' it may install in a workspace outside your tree: install in the workspace's own folder, named by its path as the word after --prefix, with the verb first", Judge("npm", "install", "x", word).Unheld);
+            Assert.Equal($"by '{word}' it may install in a workspace outside your tree: install in the workspace's own folder, named in the call's directory", Judge("npm", "install", "x", word).Unheld);
         }
 
         var root = Path.Combine(_tree, ".npmrc");
         var web = Path.Combine(_tree, "web", ".npmrc");
-        string? In(string file, string text, params string[] words)
+        string? In(string file, string text, string? directory = null)
         {
             File.WriteAllText(file, text);
-            var unheld = Judge("npm", ["install", .. words]).Unheld;
+            var unheld = AgentProgramRule.Judge("npm", ["install"], Ground(_installed).In(directory ?? _tree)).Unheld;
             File.Delete(file);
             return unheld;
         }
@@ -1144,7 +1173,7 @@ public sealed class AgentProgramRuleTests : IDisposable
         foreach (var name in new[] { "workspace", "workspace[]", "userconfig", "globalconfig", "\"work\\u0073pace\"", "${x}", "\uFEFFworkspace", "workspace;x", "workspace#", "workspace[] ;", "userconfig;", "a b" })
         {
             Assert.Contains("which it may write outside", In(root, $"save-exact=true\n {name} = ../other\n"), StringComparison.Ordinal);
-            Assert.Contains("which it may write outside", In(web, $"{name}=../other", "--prefix", "web"), StringComparison.Ordinal);
+            Assert.Contains("which it may write outside", In(web, $"{name}=../other", Path.Combine(_tree, "web")), StringComparison.Ordinal);
             Assert.Null(In(web, $"{name}=../other"));
         }
 
@@ -1161,13 +1190,13 @@ public sealed class AgentProgramRuleTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_tree, "web"));
         TestLinks.DirectoryLink(Path.Combine(_tree, "out"), _installed);
 
-        foreach (var (folder, words) in new[] { (_tree, new[] { "install" }), (Path.Combine(_tree, "web"), ["install", "--working-dir=web"]) })
+        foreach (var folder in new[] { _tree, Path.Combine(_tree, "web") })
         {
             var file = Path.Combine(folder, "composer.json");
             string? Of(string config)
             {
                 File.WriteAllText(file, $$"""{ "config": {{config}} }""");
-                return Judge("composer", words).Unheld;
+                return AgentProgramRule.Judge("composer", ["install"], Ground(_installed).In(folder)).Unheld;
             }
 
             Assert.Null(Of("{}"));

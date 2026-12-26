@@ -19,9 +19,9 @@ internal sealed record VueTools(string Version, string Package, string TypeScrip
 internal readonly record struct VueFound(VueTools? Tools, string? Missing);
 
 /// <summary>
-/// Finds the Vue tools a project has installed, as Node looks for them: the package itself in the nearest <c>node_modules</c> from the project's
-/// folder up, or, where a package manager lays there only what the project names, beside the one that brings it - <c>vue-tsc</c>, which checks
-/// a project's components, or the editor's plugin. No further up than the project's TypeScript is looked for (<see cref="TypeScriptCompilers.Above"/>).
+/// Finds the Vue tools a project has installed: those its <c>vue-tsc</c>, which checks its components, loads itself, as Node looks for them from where
+/// that one stands - another package may bring other ones to the root. A project with none has the package itself in the nearest <c>node_modules</c> from
+/// its folder up, or, where a package manager lays there only what the project names, beside the editor's plugin, which brings it. No further up than the project's TypeScript is looked for (<see cref="TypeScriptCompilers.Above"/>).
 /// </summary>
 /// <param name="fileSystem">Looks at the folders and reads the packages.</param>
 /// <param name="compilers">Tells how far up a tree's packages stand.</param>
@@ -30,17 +30,20 @@ internal sealed class VueToolsFinder(IFileSystem fileSystem, TypeScriptCompilers
     /// <summary>The package of the tools.</summary>
     internal const string Package = "@vue/language-core";
 
-    /// <summary>The first version whose tools are asked: what an earlier one is asked by differs.</summary>
-    internal const string First = "2.2";
+    /// <summary>The first version whose tools are asked: an earlier one names a file of its types in the project's packages, which only those who call it write.</summary>
+    internal static readonly Version Oldest = new(3, 2);
 
-    /// <summary>The first TypeScript that Node loads no compiler of.</summary>
-    private const int Native = 7;
+    /// <summary>The TypeScript the tools read a component's script with: the least served, the last whose compiler Node loads.</summary>
+    private const int Loaded = TypeScriptCompilers.Oldest;
 
     /// <summary>How a project gets the tools its components are bound by.</summary>
     internal const string Installing = "install them as the project does, as with 'npm install --save-dev vue-tsc'";
 
-    /// <summary>The packages that bring the tools with them.</summary>
-    private static readonly string[] Bringing = ["vue-tsc", "@vue/typescript-plugin"];
+    /// <summary>The command that checks a project's components, by the tools it brings with it.</summary>
+    private const string Checking = "vue-tsc";
+
+    /// <summary>The editor's plugin, which brings the tools too.</summary>
+    private const string Editing = "@vue/typescript-plugin";
 
     /// <summary>The Vue tools of the project in <paramref name="folder"/> of the tree at <paramref name="root"/>.</summary>
     /// <param name="root">The tree's root, full.</param>
@@ -51,19 +54,20 @@ internal sealed class VueToolsFinder(IFileSystem fileSystem, TypeScriptCompilers
         ArgumentNullException.ThrowIfNull(folder);
 
         List<string> folders = [.. TypeScriptProjects.UpFrom(folder).Select(from => Path.GetFullPath(Path.Combine(root, from.Replace('/', Path.DirectorySeparatorChar)))), .. compilers.Above(root)];
-        var package = Nearest(folders, Package);
+
+        // What brings them stands where the package manager keeps it, and they below it, beside it or above.
+        string? LoadedBy(string bringing) => Nearest(UpFrom(fileSystem.ResolveLinks(bringing)), Package);
+
+        var checking = Nearest(folders, Checking);
+        var package = checking;
 
         try
         {
-            // What brings them stands where the package manager keeps it, and they beside it or above.
-            foreach (var bringing in package is null ? Bringing : [])
-            {
-                package ??= Nearest(folders, bringing) is { } brought ? Nearest(UpFrom(fileSystem.ResolveLinks(brought)), Package) : null;
-            }
+            package = checking is null ? Nearest(folders, Package) ?? (Nearest(folders, Editing) is { } editing ? LoadedBy(editing) : null) : LoadedBy(checking);
 
             if (package is null)
             {
-                return new(null, $"no Vue tools are installed for it: no node_modules from '{(folder.Length == 0 ? "." : folder)}' up holds '{Package}', nor a package that brings it - {Installing}");
+                return new(null, checking is not null ? $"the '{Checking}' at '{checking}' finds no '{Package}', which it loads - {Installing}" : $"no Vue tools are installed for it: no node_modules from '{(folder.Length == 0 ? "." : folder)}' up holds '{Package}', nor a package that brings it - {Installing}");
             }
 
             var real = fileSystem.ResolveLinks(package);
@@ -73,9 +77,9 @@ internal sealed class VueToolsFinder(IFileSystem fileSystem, TypeScriptCompilers
                 return new(null, $"the Vue tools at '{package}' say no version of their own - {Installing}");
             }
 
-            if (major < 2 || (major == 2 && minor < 2))
+            if (major < Oldest.Major || (major == Oldest.Major && minor < Oldest.Minor))
             {
-                return new(null, $"the Vue tools at '{package}' are {version}, and the graph asks version {First} or later - {Installing}");
+                return new(null, $"the Vue tools at '{package}' are {version}, and the graph asks version {Oldest} or later - {Installing}");
             }
 
             // The project's own first, for its scripts are written for it; else the one the tools stand beside.
@@ -87,7 +91,7 @@ internal sealed class VueToolsFinder(IFileSystem fileSystem, TypeScriptCompilers
 
                 if (VersionOf(at) is { } held && MajorOf(held) is { } compiler)
                 {
-                    if (compiler < Native)
+                    if (compiler == Loaded)
                     {
                         return new(new VueTools(version, real, at, held), null);
                     }
@@ -98,7 +102,7 @@ internal sealed class VueToolsFinder(IFileSystem fileSystem, TypeScriptCompilers
 
             return new(null, standing is null
                 ? $"the Vue tools {version} at '{package}' find no TypeScript to read a component's script with - {TypeScriptCompilers.Installing}"
-                : $"the Vue tools {version} read a component's script with a TypeScript that Node loads, which {standing} is not - install version 6 as the project's 'typescript', as with 'npm install --save-dev typescript@6'");
+                : $"the Vue tools {version} read a component's script with TypeScript {Loaded}, which {standing} is not - install it as the project's 'typescript', as with 'npm install --save-dev typescript@6'");
         }
         catch (Exception ex) when (ex is JsonException || KnownCauses.FileFailure(ex))
         {
@@ -138,8 +142,8 @@ internal sealed class VueToolsFinder(IFileSystem fileSystem, TypeScriptCompilers
         return JsonDepth.ParseDocument(stream).RootElement is { ValueKind: JsonValueKind.Object } held && held.TryGetProperty("version", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
-    private static int? MinorOf(string version) => version.Split('.') is [_, var minor, ..] && int.TryParse(minor, NumberStyles.None, CultureInfo.InvariantCulture, out var told) ? told : null;
-
     private static int? MajorOf(string version)
         => int.TryParse(version.AsSpan(0, Math.Max(0, version.IndexOf('.'))), NumberStyles.None, CultureInfo.InvariantCulture, out var major) ? major : null;
+
+    private static int? MinorOf(string version) => version.Split('.') is [_, var minor, ..] && int.TryParse(minor, NumberStyles.None, CultureInfo.InvariantCulture, out var told) ? told : null;
 }

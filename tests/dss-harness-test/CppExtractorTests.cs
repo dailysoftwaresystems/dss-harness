@@ -927,5 +927,41 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         {
             Nodes = [new("cpp:legacy.answer()", CodeNodeKinds.Member, (1, 1))],
         },
+        new("src/older.c++", "int older() { return 1; }\n")
+        {
+            Nodes = [new("cpp:older()", CodeNodeKinds.Member, (1, 1))],
+        },
+        new("include/shapes/sum.h++", "inline int sum(int a, int b) { return a + b; }\n")
+        {
+            Nodes = [new("cpp:sum(int,int)", CodeNodeKinds.Member, (1, 1))],
+        },
+        new("include/shapes/half.tpp", "template <class T>\nT half(T of) { return of / 2; }\n")
+        {
+            Nodes = [new("cpp:half(T)", CodeNodeKinds.Member, (1, 2))],
+        },
+        new("include/shapes/same.tcc", "template <class T> T same(T of) { return of; }\n")
+        {
+            Nodes = [new("cpp:same(T)", CodeNodeKinds.Member, (1, 1))],
+        },
+        new("include/shapes/none.txx", "template <class T> T none(T) { return T(); }\n")
+        {
+            Nodes = [new("cpp:none(T)", CodeNodeKinds.Member, (1, 1))],
+        },
+        new("src/colors.def", "// Each color.\nCOLOR(red)\nCOLOR(green)\n")
+        {
+            Nodes = [new("cpp:src/colors.def:COLOR(green)", CodeNodeKinds.Member, (3, 3))],
+        },
     ];
+
+    /// <summary>A linker's module definition, whose ending a list of macro uses has too, is no code, and is said to be what it is.</summary>
+    [Theory]
+    [InlineData("LIBRARY shop\nEXPORTS\n  add @1\n", true)]
+    [InlineData("; what the library gives\r\n\r\nEXPORTS\r\n", true)]
+    [InlineData("EXPORTS", true)]
+    [InlineData("VERSION(1)\n", false)]
+    [InlineData("NAMES(red)\n", false)]
+    [InlineData("// colors\nCOLOR(red)\n", false)]
+    [InlineData("", false)]
+    public void ADefFile_IsCode_WhereItIsNoModuleDefinition(string text, bool module)
+        => Assert.Equal(module ? "a module definition" : null, new CppExtractor().Extract(new CodeFileInput("src/shop.def", text)).Unread);
 }

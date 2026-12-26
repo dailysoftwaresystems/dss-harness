@@ -37,8 +37,10 @@ purpose: you read it as the agents who must build it will.
 - A plan that goes against what a person decided when the run stopped to ask them.
 - A definition of done, the plan's or an item's, written as prose a check cannot answer, or that leaves part of
   what it covers unsaid.
-- An item larger than one builder's cycle, or a sliver of one. Say what shows it: a sliver has no behaviour of its own
-  that a test pins; one too large has parts that could each be built and reviewed alone.
+- An item larger than one builder's cycle, or a sliver of one. Say what shows it: a sliver shares a file
+  or a class with the work beside it, or needs its result - parts that do not are items of their own, however small, but one
+  change made alike at many places is one part;
+  one too large has parts that could each be built and reviewed alone.
 
 What the request itself asked to be refactored, rewritten or created again is not duplicated machinery: triage lists
 each such thing, a change under way may ask for more in its own words, and replacing it is the work. Hold the plan

@@ -162,6 +162,7 @@ public sealed class CheckoutAffected(
                     _ => CodeFileSide.Nothing,
                 })
             {
+                WasLink = before is { IsLink: true },
                 Runs = blob is not null && kind == PathKind.File
                     && (modes.TryGetValue(path, out var mode) ? mode : head.GetValueOrDefault(path)?.Mode) is { } now
                     && now == GitEntry.ExecutableMode != before!.IsExecutable,

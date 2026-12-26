@@ -50,7 +50,7 @@ internal interface ICompilerLoader
     /// <param name="folder">The folder a project's build names its compiler in, by its full path.</param>
     CompilerPart At(string folder);
 
-    /// <summary>The folder of the SDK a build run in <paramref name="folder"/> runs; or why nothing there is bound: it cannot be told, or is older than C# is bound with.</summary>
+    /// <summary>The folder of the SDK a build run in <paramref name="folder"/> runs; or why nothing there is bound: it cannot be told, is older than C# is bound with, or its compiler binds nothing.</summary>
     /// <param name="folder">Where the build is run.</param>
     /// <param name="cancellationToken">Stops what is asked for it.</param>
     Task<(string? Folder, string? Why)> SdkFolderAsync(string folder, CancellationToken cancellationToken);

@@ -175,7 +175,7 @@ public sealed partial class GitClient(
     /// <summary>
     /// The top of the work tree git tells of at <paramref name="directory"/> - null where it is inside no repository - or,
     /// where git tells of no work tree there, what says so: git refusing to run outside a work tree, or to take a bare
-    /// repository no command named, or a git before 2.25 answering a bare repository with success and no line. Every other failure is refused (<see cref="EnsureNotAnError"/>),
+    /// repository no command named, or git answering with success and no line. Every other failure is refused (<see cref="EnsureNotAnError"/>),
     /// and so is a place no reader can tell (<see cref="Placed"/>).
     /// </summary>
     /// <param name="directory">The directory git is asked in.</param>
@@ -206,7 +206,6 @@ public sealed partial class GitClient(
 
         if (lines is not [{ Length: > 0 } root, ..] || prefixed && lines.Count < 2)
         {
-            // Older git answers a bare repository with success and no output.
             return (null, string.Empty, $"git found a repository at '{directory}' but reported no working tree for it.");
         }
 
@@ -1908,8 +1907,8 @@ public sealed partial class GitClient(
 
     /// <summary>
     /// Whether the clone at <paramref name="directory"/> is shallow, or <see langword="null"/> where git could not say,
-    /// with git's answer in words ending a message's sentence: its failure, or output that is neither answer - the option
-    /// itself, which a git older than 2.15 echoes back.
+    /// with git's answer in words ending a message's sentence: its failure, or output that is neither answer
+    /// (<see cref="Echoed"/>).
     /// </summary>
     private async Task<(bool? Shallow, string Answer)> ShallowAnswerAsync(string directory, CancellationToken cancellationToken)
     {
@@ -1927,9 +1926,20 @@ public sealed partial class GitClient(
         {
             "true" => (true, "true"),
             "false" => (false, "false"),
-            var other => (null, $"'{other}'."),
+            var other => (null, $"'{other}'{Echoed(other)}."),
         };
     }
+
+    /// <summary>The least git this tool is read with, whose answers alone are read.</summary>
+    internal const string Oldest = "2.31";
+
+    /// <summary>
+    /// What says that <paramref name="answer"/> is the question's own option given back, as a git that does not know it does:
+    /// one older than <see cref="Oldest"/>. Nothing of any other answer.
+    /// </summary>
+    /// <param name="answer">What git answered a question of <c>rev-parse</c>.</param>
+    private static string Echoed(string answer)
+        => answer.StartsWith("--", StringComparison.Ordinal) ? $", the question given back, as a git older than {Oldest} does: install {Oldest} or a later one" : string.Empty;
 
     /// <summary>The commits a merge base is measured against, as a message names them: one, or the merge of several.</summary>
     private static string Merged(IReadOnlyList<string> commits)

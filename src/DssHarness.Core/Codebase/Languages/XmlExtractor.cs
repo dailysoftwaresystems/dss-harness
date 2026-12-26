@@ -55,6 +55,9 @@ public sealed class XmlExtractor : ICodeGraphExtractor
     /// </remarks>
     public NameCase NameCaseOf(string path, CodeText? text = null) => KindOf(path) == XmlKind.Build ? MsbuildItems.OfBuildFile : NameCase.Exact;
 
+    /// <summary>Whether the file at <paramref name="path"/> is one projects import, a <c>.props</c> or a <c>.targets</c>, whose items say what they take in.</summary>
+    internal static bool IsBuild(string path) => KindOf(path) == XmlKind.Build;
+
     /// <summary>The kind of XML file the file at <paramref name="path"/> is, by its extension.</summary>
     /// <param name="path">The file's path.</param>
     private static XmlKind KindOf(string path)

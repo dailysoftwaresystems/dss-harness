@@ -218,7 +218,7 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
     }
 
     /// <summary>
-    /// An import finds what the one pattern it picks gives, as TypeScript 5.9.3 reads a project's <c>paths</c>: a pattern with
+    /// An import finds what the one pattern it picks gives, as TypeScript 6.0.3 reads a project's <c>paths</c>: a pattern with
     /// text after its <c>*</c>, one whose place has text after its <c>*</c> or none, and the catch-all every other name - a
     /// package's own file after what the mapping gives it, and none where another pattern was picked, whose file is not
     /// there. An import of a URL is mapped as any other, and one by a path from its own file is mapped by none.
@@ -517,7 +517,7 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
         static string[] Reached(string project, string extends, params string[] held)
             => [.. NpmExtractorTests.Link(
                 [
-                    ("cfg/package.json", """{ "name": "@acme/cfg", "typesVersions": { "<5": { "*": ["v4/*"] }, "*": { "*": ["v5/*"], "by/*/name": ["v5/names/*.json"] } } }"""),
+                    ("cfg/package.json", """{ "name": "@acme/cfg", "typesVersions": { "<6": { "*": ["v4/*"] }, "*": { "*": ["v5/*"], "by/*/name": ["v5/names/*.json"] } } }"""),
                     (project, $$"""{ "extends": "{{extends}}" }"""),
                     .. held.Select(file => (file, "{}")),
                 ]).Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports && edge.From == $"file:{project}").Select(edge => edge.To)];
@@ -619,7 +619,7 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
 
     /// <summary>
     /// Linked, each place a package's <c>typesVersions</c> map a name under it to is tried as TypeScript's loader of that lookup
-    /// tries it (TypeScript 5.9.3, <c>moduleNameResolver.ts</c>, <c>loadModuleFromSpecificNodeModulesDirectory</c>): as a file
+    /// tries it (TypeScript 6.0.3, <c>moduleNameResolver.ts</c>, <c>loadModuleFromSpecificNodeModulesDirectory</c>): as a file
     /// first, then as a directory with the package's own <c>package.json</c> - by what the same <c>typesVersions</c> map
     /// <c>tsconfig</c> to from that place (<c>loadNodeModuleFromDirectoryWorker</c>), then by its <c>tsconfig.json</c>; a place of
     /// that second asking is tried as a file and by its own <c>tsconfig.json</c>, never asking them again. Red where a mapped place
@@ -652,7 +652,7 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
     /// <summary>
     /// Linked, a place a package's <c>typesVersions</c> map a name under it to that is the package's own directory - and the
     /// directory a name under it names, where that is the package's own - is tried with the package's <c>tsconfig</c> field, as
-    /// its directory is (TypeScript 5.9.3, <c>moduleNameResolver.ts</c>, <c>loadNodeModuleFromDirectoryWorker</c>: the field is
+    /// its directory is (TypeScript 6.0.3, <c>moduleNameResolver.ts</c>, <c>loadNodeModuleFromDirectoryWorker</c>: the field is
     /// read only where what it tries is the package's directory, and its <c>typesVersions</c> asked for the field's file): what
     /// they map that file to, then the file, then its <c>tsconfig.json</c>. A place under the package is never tried by a
     /// <c>package.json</c> of its own (the loader asks none again, <c>considerPackageJson</c> false). Red where the package's

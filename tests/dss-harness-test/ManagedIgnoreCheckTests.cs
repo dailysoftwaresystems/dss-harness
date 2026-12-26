@@ -994,7 +994,7 @@ public sealed class ManagedIgnoreCheckTests
     }
 
     /// <summary>Runs every program through <paramref name="inner"/>, with <paramref name="environment"/> set over its own.</summary>
-    private sealed class ProcessesWith(IProcessRunner inner, IReadOnlyDictionary<string, string?> environment) : IProcessRunner
+    internal sealed class ProcessesWith(IProcessRunner inner, IReadOnlyDictionary<string, string?> environment) : IProcessRunner
     {
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {

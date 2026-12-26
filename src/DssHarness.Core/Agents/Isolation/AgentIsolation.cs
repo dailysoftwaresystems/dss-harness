@@ -976,11 +976,11 @@ public sealed class AgentIsolation(
 
     /// <summary>
     /// Runs the first command of each .NET SDK the trees of <paramref name="ground"/> are built by, where the account holds no sign of one, outside the isolation and before its
-    /// work starts inside: what is said of each that could not be. None for a tree's toolchain, whose <c>dotnet</c> leaves no mark, nor where nothing isolates the work, which makes its own.
+    /// work starts inside: what is said of each that could not be. For a tree's toolchain, whose <c>dotnet</c> leaves no mark, only where NuGet's configuration is missing and no home given it holds one; none where nothing isolates the work, which makes its own.
     /// </summary>
     private async Task<IReadOnlyList<string>> UnreadiedAsync(ExecutionGround ground, Held held, string mainCheckout, CancellationToken cancellationToken)
     {
-        if (dotnet is null || held.Mechanism is null || ground.Kind == IsolatedExecution.Toolchain)
+        if (dotnet is null || held.Mechanism is null)
         {
             return [];
         }
@@ -989,7 +989,7 @@ public sealed class AgentIsolation(
 
         try
         {
-            return await dotnet.ReadyAsync(ground.Trees, [mainCheckout, .. ground.WritableRoots], empty, cancellationToken).ConfigureAwait(false);
+            return await dotnet.ReadyAsync(ground.Trees, [mainCheckout, .. ground.WritableRoots], empty, cancellationToken, nuGetAlone: ground.Kind == IsolatedExecution.Toolchain).ConfigureAwait(false);
         }
         finally
         {
@@ -1030,14 +1030,14 @@ public sealed class AgentIsolation(
         // either mode, before anything is probed.
         if (Judged(ground.SlotDirectories, ground.Hidden).Unplaced is { } unplaced)
         {
-            return Held.None(mode, unplaced.Why, unplaced.Remedy) with { Unplaced = unplaced };
+            return Held.None(mode, unplaced);
         }
 
         var availability = await platform.ProbeAsync(mainCheckout, cancellationToken).ConfigureAwait(false);
 
         if (availability.Mechanism is not { } mechanism)
         {
-            return Held.None(mode, availability.Unavailable, availability.Remedy);
+            return Held.None(mode, IsolationLack.Machine, availability.Unavailable, availability.Remedy);
         }
 
         string root;
@@ -1048,7 +1048,7 @@ public sealed class AgentIsolation(
         }
         catch (VariableNamesNoDirectoryException ex)
         {
-            return Held.None(mode, $"the isolation's caches have nowhere to be kept: {ex.Message.TrimEnd('.')}", VariableNamesNoDirectoryException.Remedy);
+            return Held.None(mode, IsolationLack.Machine, $"the isolation's caches have nowhere to be kept: {ex.Message.TrimEnd('.')}", VariableNamesNoDirectoryException.Remedy);
         }
 
         // The lock of every mirror's place is the account's, kept by its home as the system keeps it, never by a variable of
@@ -1056,26 +1056,39 @@ public sealed class AgentIsolation(
         // and every launch hides that one directory, whatever environment the process that launched it was given.
         if (UserState.AccountIsolationDirectory(host) is not { } account)
         {
-            return Held.None(mode, AccountUnnamed, AccountUnnamedRemedy);
+            return Held.None(mode, IsolationLack.Machine, AccountUnnamed, AccountUnnamedRemedy);
         }
 
         var locks = GitWorkRecords.LocksIn(account);
+
+        // Before git is asked in any of them; each command line of the profile looks again (IsolationProfile.LedAway).
+        var spelt = Beneath(ground, mainCheckout);
+
+        if (LedAway(spelt) is { } led)
+        {
+            return Held.None(mode, led);
+        }
+
+        // A root beneath a tree of the agents' is given by its own path below that tree, never by where following it led: a link
+        // put there at any moment then leads the work to nothing it may write.
+        var below = spelt.ToDictionary(each => each.Root, each => Path.Combine(Real(each.Tree), Path.GetRelativePath(each.Tree, each.Root)), PathCase.Comparer);
+        string PlaceOf(string path) => below.TryGetValue(path, out var own) ? own : Real(path);
 
         var gitPlaces = await GitPlacesAsync(ground.Trees, cancellationToken).ConfigureAwait(false);
 
         if (gitPlaces.Unread is { } unread)
         {
-            return Held.None(mode, unread, gitPlaces.Remedy ?? unreadRemedy);
+            return Held.None(mode, gitPlaces.Lack, unread, gitPlaces.Remedy ?? unreadRemedy);
         }
 
         // What the work may leave in the git directories it writes that no rule holds is looked at once it has run, against
         // what is there before it starts.
-        var writtenTrees = Written(ground, gitPlaces);
+        var writtenTrees = Written(ground, gitPlaces, PlaceOf);
         var before = await LeftAsync(writtenTrees, told: null, cancellationToken).ConfigureAwait(false);
 
         if (before.Unread is { } unreadBefore)
         {
-            return Held.None(mode, unreadBefore, "look at what keeps git from listing the repository's refs, and remove it");
+            return Held.None(mode, IsolationLack.Tree, unreadBefore, "look at what keeps git from listing the repository's refs, and remove it");
         }
 
         var cachesRoot = Path.Combine(root, IsolationCaches.Directory);
@@ -1085,7 +1098,7 @@ public sealed class AgentIsolation(
         // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
         // isolation, and the remedy names the verbs that give the agent a repository of its own.
         var legacy = gitPlaces.Directories
-            .Where(directory => ground.WritableRoots.Any(writable => comparer.Equals(Real(writable), Real(directory.Tree)))
+            .Where(directory => ground.WritableRoots.Any(writable => comparer.Equals(PlaceOf(writable), PlaceOf(directory.Tree)))
                 && !comparer.Equals(Real(directory.GitDirectory), Real(directory.CommonDirectory)))
             .Select(directory => $"'{directory.Tree}' is a linked worktree an earlier version made: git add and fetch fail there; delete-agent and a new agent give it a repository of its own")
             .ToList();
@@ -1093,10 +1106,11 @@ public sealed class AgentIsolation(
         // What is written: the ground's roots, and what git writes of a tree that is itself written - its own git directory,
         // whatever the tree's kind. Its caches are its write scope's own, those of every scope gone swept.
         var written = ground.WritableRoots
-            .Concat(writtenTrees.SelectMany(GitWritten))
-            .Select(Real)
+            .Select(PlaceOf)
+            .Concat(writtenTrees.SelectMany(GitWritten).Select(Real))
             .Distinct(comparer)
             .ToList();
+
         IsolationCaches.Sweep(fileSystem, cachesRoot);
 
         // So is the lock of every mirror's place whose git directory is gone - an agent's repository taken back with its
@@ -1127,7 +1141,7 @@ public sealed class AgentIsolation(
                 Removed(temp);
             }
 
-            return Held.None(mode, unheld.Why, unheld.Remedy);
+            return Held.None(mode, unheld.Lack, unheld.Why, unheld.Remedy);
         }
 
         // Each tree's git directories, as git named them now, for every later git of the tool's in it: a linked worktree's
@@ -1170,7 +1184,15 @@ public sealed class AgentIsolation(
             pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit);
         }
 
-        return new Held(mode, mechanism, built.Profile, built.ClaudeCode, null, null, legacy, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)))
+        string? LedSince()
+        {
+            // Asked outside the work's own view of the machine, as what stands at a hidden place is.
+            using var whole = PhaseIsolation.Leave();
+
+            return LedAway(spelt)?.Said();
+        }
+
+        return new Held(mode, mechanism, built.Profile with { LedAway = LedSince }, built.ClaudeCode is { } claude ? claude with { LedAway = LedSince } : null, null, null, legacy, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)))
         {
             HiddenOnADrive = built.HiddenOnADrive,
             Readable = built.Readable,
@@ -1192,7 +1214,14 @@ public sealed class AgentIsolation(
         /// <summary>Whether what has no mechanism by it may not run under either mode (<see cref="IsolationDecision.EveryMode"/>).</summary>
         public bool EveryMode => Unplaced is not null;
 
-        public static Held None(string mode, string? why, string? remedy) => new(mode, null, null, null, why, remedy, [], null);
+        /// <summary>No isolation for <paramref name="why"/>: the one place a cause's side decides whether the mode may let the work run without.</summary>
+        public static Held None(string mode, IsolationLack lack, string? why, string? remedy)
+            => lack == IsolationLack.Tree && why is not null && remedy is not null
+                ? None(mode, new UnplacedPlace(string.Empty, why, remedy))
+                : new(mode, null, null, null, why, remedy, [], null);
+
+        /// <summary>No isolation, and no work under either mode, for a place that cannot be held.</summary>
+        public static Held None(string mode, UnplacedPlace unplaced) => new(mode, null, null, null, unplaced.Why, unplaced.Remedy, [], null) { Unplaced = unplaced };
     }
 
     /// <summary>
@@ -1207,13 +1236,14 @@ public sealed class AgentIsolation(
     /// <summary>
     /// Each tree of <paramref name="gitPlaces"/> that is one of <paramref name="ground"/>'s writable roots, with its git
     /// directories: those whose git the work writes - a linked worktree's own git directory alone, a main checkout's and an
-    /// agent repository's whole (<see cref="GitWritten"/>).
+    /// agent repository's whole (<see cref="GitWritten"/>). Told by <paramref name="placeOf"/>, which follows no root beneath a
+    /// tree of the agents' to where a link leads it.
     /// </summary>
-    private IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> Written(IsolationGround ground, GitPlaces gitPlaces)
+    private IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> Written(IsolationGround ground, GitPlaces gitPlaces, Func<string, string> placeOf)
     {
         var comparer = PathCase.Comparer;
 
-        return !ground.WritesGit ? [] : [.. gitPlaces.Directories.Where(directory => ground.WritableRoots.Any(root => comparer.Equals(Real(root), Real(directory.Tree))))];
+        return !ground.WritesGit ? [] : [.. gitPlaces.Directories.Where(directory => ground.WritableRoots.Any(root => comparer.Equals(placeOf(root), placeOf(directory.Tree))))];
     }
 
     /// <summary>
@@ -1372,7 +1402,7 @@ public sealed class AgentIsolation(
     /// the files git reads in the tree, and of every configuration a git of a submodule or a worktree reads - each
     /// submodule's own, at any depth, and each linked worktree's <c>config.worktree</c> (<see cref="ConfigurationsBelow"/>)
     /// - read by the tool itself as git reads it, a file it cannot read so refusing the isolation naming it; and
-    /// whether the tree's own git directory holds a reftable, the repository keeping its refs there. Or why git could not
+    /// whether the repository keeps its refs in a reftable. Or why git could not
     /// say - an answer that is no whole path among it, which git before 2.31 gives - or why what it says cannot be
     /// trusted: a main checkout's <c>.git</c> holding a <c>commondir</c> that leads anywhere but to itself. Each directory
     /// git answers or lists is made whole as every program joining a name to it reads it, git among them
@@ -1407,53 +1437,53 @@ public sealed class AgentIsolation(
                 var pointer = Path.Combine(dotGit, CommonDirectoryFile);
 
                 return GitPlaces.Not(
+                    IsolationLack.Tree,
                     $"'{pointer}' leads git to another repository's own files, where a main checkout's git directory holds none but one naming itself - something made it",
                     $"look at where '{pointer}' leads, and remove it");
             }
 
             // Each place asked for, one line of git's answer each, in the order asked: the words that ask git for it and what
             // its line is read as come from one list (GitAnswer.All), so no reorder pairs a line with another's words.
-            var answer = await git.RunAsync(tree, ["rev-parse", "--path-format=absolute", .. GitAnswer.All.SelectMany(asked => asked.Asked)], cancellationToken: cancellationToken).ConfigureAwait(false);
+            var answer = await git.RunAsync(tree, ["rev-parse", AbsoluteAsked, .. GitAnswer.All.SelectMany(asked => asked.Asked), "--show-ref-format"], cancellationToken: cancellationToken).ConfigureAwait(false);
 
             if (!answer.Succeeded || answer.OutputLines.Count < GitAnswer.All.Count)
             {
-                return GitPlaces.Not($"git could not say where '{tree}' keeps its own files ({answer.FailureMessage})");
+                return GitPlaces.Not(IsolationLack.Tree, $"git could not say where '{tree}' keeps its own files ({answer.FailureMessage})");
             }
 
             var whole = new Dictionary<GitAnswer, string>();
 
             // One reading of each line, which says why it is none: git before 2.31 knows no --path-format=absolute and answers
             // it back as a line of its own, every place after it a line late and relative - no whole path, which says git's
-            // age; any other no reader can tell names the setting that moves it.
+            // age and is the machine's; any other is what a configuration says, and one no reader can tell names the setting that moves it.
             foreach (var (asked, line) in GitAnswer.All.Zip(answer.OutputLines))
             {
                 if (!PlatformPaths.TryMadeWhole(line, windows, directory: true, out var made, out var why))
                 {
                     return Path.IsPathFullyQualified(line)
                         ? GitPlaces.Not(
+                            IsolationLack.Tree,
                             PlatformPaths.Untold($"git answered '{line}' for {asked.What} of '{tree}'", why, "what git runs and reads there could not be held from the work"),
                             asked.SetTo(PlatformPaths.WholePlace(windows, directory: true)))
-                        : GitPlaces.Not($"git answered '{line}' for where '{tree}' keeps its own files, which is no whole path");
+                        : GitPlaces.Not(answer.OutputLines[0] == AbsoluteAsked ? IsolationLack.Machine : IsolationLack.Tree, $"git answered '{line}' for where '{tree}' keeps its own files, which is no whole path");
                 }
 
                 whole[asked] = made;
             }
 
-            var (gitDirectory, common, hooks, reftable, top) = (
+            var (gitDirectory, common, hooks, top) = (
                 whole[GitAnswer.GitDirectory],
                 whole[GitAnswer.CommonDirectory],
                 whole[GitAnswer.Hooks],
-                whole[GitAnswer.Reftable],
                 whole[GitAnswer.WorkTree]);
 
             // A tree's git directories are its own only where it is its repository's top: a directory inside another's work
             // tree - a leg's copy that is no repository of its own - is answered by that one, whose git it never writes.
-            // Whether its own git directory holds a reftable says where the repository keeps its refs only for a tree at
-            // its repository's top, for a linked worktree's own directory holds none: its repository's reftable lives in
-            // the common directory.
+            // Where the repository keeps its refs is git's to say, by the sealed configuration: a directory named reftable is
+            // one the work could make in any. A git that knows no such question knows no reftable, and answers the question.
             if (comparer.Equals(Real(top), Real(tree)))
             {
-                directories.Add((tree, gitDirectory, common, fileSystem.IsDirectoryOrUnlooked(reftable)));
+                directories.Add((tree, gitDirectory, common, answer.OutputLines.ElementAtOrDefault(GitAnswer.All.Count) == "reftable"));
             }
 
             places.Add(new IsolatedPath(hooks, Directory: true));
@@ -1501,14 +1531,14 @@ public sealed class AgentIsolation(
                 }
                 catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
-                    return GitPlaces.Not($"git could not list the worktrees of '{tree}' ({ex.Message})");
+                    return GitPlaces.Not(IsolationLack.Tree, $"git could not list the worktrees of '{tree}' ({ex.Message})");
                 }
 
                 // Each as git printed it, its place made whole by the one reading (GitClient): one no reader can tell is
                 // refused, never trimmed into another place.
                 if (linkedTrees.Unplaced is [var untold, ..])
                 {
-                    return GitPlaces.Not(untold.Untold(tree, "its .git file, which says where its git directory is, could not be held from the work"), untold.Remedy);
+                    return GitPlaces.Not(IsolationLack.Tree, untold.Untold(tree, "its .git file, which says where its git directory is, could not be held from the work"), untold.Remedy);
                 }
 
                 foreach (var linked in linkedTrees.Placed.Where(worktree => !worktree.IsMain && !worktree.IsBare))
@@ -1528,7 +1558,7 @@ public sealed class AgentIsolation(
                 }
                 catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
-                    return GitPlaces.Not($"the git directories of the submodules and worktrees of '{tree}' could not be listed ({ex.Message.TrimEnd('.')})");
+                    return GitPlaces.Not(IsolationLack.Tree, $"the git directories of the submodules and worktrees of '{tree}' could not be listed ({ex.Message.TrimEnd('.')})");
                 }
             }
 
@@ -1536,7 +1566,7 @@ public sealed class AgentIsolation(
 
             if (!configuration.Succeeded)
             {
-                return GitPlaces.Not($"git could not say which configuration files it reads in '{tree}' ({configuration.FailureMessage})");
+                return GitPlaces.Not(IsolationLack.Tree, $"git could not say which configuration files it reads in '{tree}' ({configuration.FailureMessage})");
             }
 
             // git moves to the top of the work tree before it reads, so a file it names relatively is named from there: each
@@ -1550,6 +1580,7 @@ public sealed class AgentIsolation(
                 if (!PlatformPaths.TryMadeWhole(spelled, windows, directory: false, out var file, out var why))
                 {
                     return GitPlaces.Not(
+                        IsolationLack.Tree,
                         PlatformPaths.Untold($"git answered '{origin}' for a configuration file it reads in '{tree}'", why, "what it says could not be held from the work"),
                         GitPlaceRemedy.Moving("that configuration file").For(spelled));
                 }
@@ -1580,6 +1611,7 @@ public sealed class AgentIsolation(
             if (unread is not null)
             {
                 return GitPlaces.Not(
+                    IsolationLack.Tree,
                     $"'{target}', a configuration git reads or one it includes, is none the tool reads as git does ({unread}): what it includes could not be held from the work",
                     $"make '{target}' a regular file git reads, in UTF-8, or take out what names it");
             }
@@ -1595,6 +1627,9 @@ public sealed class AgentIsolation(
 
         return new GitPlaces([.. places.DistinctBy(place => place.Path, comparer)], directories, null) { Includes = [.. named] };
     }
+
+    /// <summary>What asks git for whole paths; one before 2.31 knows it for no option, and answers it back as its first line.</summary>
+    private const string AbsoluteAsked = "--path-format=absolute";
 
     /// <summary>
     /// Whether the <see cref="CommonDirectoryFile"/> in a main checkout's <paramref name="gitDirectory"/> leads git nowhere
@@ -1932,6 +1967,7 @@ public sealed class AgentIsolation(
             if (fileSystem.IsFileOrRaise(pointer))
             {
                 return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
+                    IsolationLack.Tree,
                     $"'{pointer}' is there, and the repository keeps its refs in a reftable, where any commondir file in a git directory the work writes breaks every commit git makes on a branch, whatever it holds - something made it",
                     $"remove '{pointer}', which nothing makes in a repository that keeps its refs in a reftable"));
             }
@@ -1939,6 +1975,7 @@ public sealed class AgentIsolation(
             if (!mechanism.HoldsAnAbsentFile)
             {
                 return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
+                    IsolationLack.Machine,
                     $"'{pointer}' cannot be held, for the repository keeps its refs in a reftable, where no commondir file may stand in a git directory the work writes, and {mechanism.Name} holds no path that is not there - whatever it mounted over one would put a file of its own there",
                     "put the repository's refs in the files format (git refs migrate --ref-format=files), where a main checkout's commondir naming itself breaks nothing"));
             }
@@ -1954,6 +1991,7 @@ public sealed class AgentIsolation(
             if (ground.Trees.Select(Real).Concat(written).Concat(open.Temp is { } own ? [own] : []).FirstOrDefault(root => IsolationProfile.Covers(real, root)) is { } held)
             {
                 return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
+                    IsolationLack.Machine,
                     $"'{credential.Path}' is hidden as a place the user keeps credentials in, and holds '{held}', which the isolated work needs, so hiding it would hide that too",
                     "keep the trees and the isolation's own directory outside it - a place agentPolicy.hiddenPlaces adds may be taken out of it"));
             }
@@ -1987,6 +2025,7 @@ public sealed class AgentIsolation(
             else if (Path.GetDirectoryName(target) is { Length: > 0 } holder && open.Writable(Real(holder)))
             {
                 return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
+                    IsolationLack.Tree,
                     $"git's configuration includes '{target}', which is not there, inside a place the agent writes: a command could make it, and every git started outside would read it",
                     $"make '{target}' - an empty file includes nothing - or take its include out of git's configuration"));
             }
@@ -2064,8 +2103,10 @@ public sealed class AgentIsolation(
             if (LinkOnTheWay(guarded, open) is { } link)
             {
                 return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
-                    $"'{link}' is a link inside a place the agent writes, on the way to '{guarded}', which a command could replace with one leading elsewhere",
-                    $"replace the link '{link}' with the directory or file it leads to"));
+                    IsolationLack.Tree,
+                    $"'{link}' is a link inside a place the agent writes, on the way to '{guarded}', and leads to '{Real(link)}': a command could replace it with one leading elsewhere",
+                    $"take the link '{link}' away, putting what it leads to in its place, or move it out of what the step writes"
+                        + (Path.GetFileName(link) == "hooks" && Path.GetFileName(Path.GetDirectoryName(link)) == ".git" ? $"; git config core.hooksPath '{Real(link)}' runs the same hooks with no link" : string.Empty)));
             }
         }
 
@@ -2091,6 +2132,7 @@ public sealed class AgentIsolation(
             var link = hidden.Select(entry => entry.place).FirstOrDefault(place => !comparer.Equals(place, path) && comparer.Equals(RealOrRound(place), path));
 
             return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
+                IsolationLack.Machine,
                 $"{(link is null ? $"'{path}'" : $"'{link}' leads to '{path}', which")} stands on a file system that ignores letter case, where {mechanism.Name}'s rules hold the one spelling they are made at",
                 "keep the trees and every guarded place on a file system that tells letter case apart - WSL's own, not a Windows drive under /mnt"));
         }
@@ -2111,7 +2153,7 @@ public sealed class AgentIsolation(
 
         if (gitRefused is not null)
         {
-            return (IsolationProfile.Nothing, IsolationProfile.Nothing, (gitRefused, $"set {GitCount} and the pairs it counts as git reads them, or unset it, before the tool starts"));
+            return (IsolationProfile.Nothing, IsolationProfile.Nothing, (IsolationLack.Machine, gitRefused, $"set {GitCount} and the pairs it counts as git reads them, or unset it, before the tool starts"));
         }
 
         // The profile but for what is hidden on the Windows machine's files, whose names have what it leaves of a command line.
@@ -2294,7 +2336,7 @@ public sealed class AgentIsolation(
         {
             if (profile.Required && profile.Own.Contains(place))
             {
-                return (IsolationProfile.Nothing, IsolationProfile.Nothing, (said, $"this is a fault of this tool's: report it, or set agentPolicy.isolation to {AgentIsolationMode.Preferred} to run without"));
+                return (IsolationProfile.Nothing, IsolationProfile.Nothing, (IsolationLack.Machine, said, $"this is a fault of this tool's: report it, or set agentPolicy.isolation to {AgentIsolationMode.Preferred} to run without"));
             }
 
             readable = [said, .. readable];
@@ -2387,7 +2429,7 @@ public sealed class AgentIsolation(
     /// <param name="Profile">The profile.</param>
     /// <param name="ClaudeCode">A Claude Code launch's whole process's; null for an execution.</param>
     /// <param name="Unheld">Why it cannot be held, with the remedy; null where it is.</param>
-    private readonly record struct BuiltProfile(IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld)
+    private readonly record struct BuiltProfile(IsolationProfile Profile, IsolationProfile? ClaudeCode, (IsolationLack Lack, string Why, string Remedy)? Unheld)
     {
         /// <summary>What is said of each place hidden on a drive of the Windows machine (<see cref="ExecutionIsolation.HiddenOnADrive"/>).</summary>
         public IReadOnlyList<string> HiddenOnADrive { get; init; } = [];
@@ -2395,7 +2437,7 @@ public sealed class AgentIsolation(
         /// <summary>What of them can be read all the same (<see cref="IsolationDecision.Readable"/>).</summary>
         public IReadOnlyList<string> Readable { get; init; } = [];
 
-        public static implicit operator BuiltProfile((IsolationProfile Profile, IsolationProfile? ClaudeCode, (string Why, string Remedy)? Unheld) built)
+        public static implicit operator BuiltProfile((IsolationProfile Profile, IsolationProfile? ClaudeCode, (IsolationLack Lack, string Why, string Remedy)? Unheld) built)
             => new(built.Profile, built.ClaudeCode, built.Unheld);
     }
 
@@ -2721,6 +2763,61 @@ public sealed class AgentIsolation(
             && !written.Any(root => root != guarded.Path && IsolationProfile.Covers(guarded.Path, root) && IsolationProfile.Covers(root, place));
 
     /// <summary>
+    /// Each root <paramref name="ground"/> writes that stands beneath a tree the agents' work writes - at this launch or at
+    /// another of the same agent's - with the outermost such tree: the main checkout, which holds the worktrees and is the
+    /// person's, only where the work writes it whole.
+    /// </summary>
+    /// <param name="ground">The ground.</param>
+    /// <param name="mainCheckout">The main checkout.</param>
+    private static List<(string Tree, string Root)> Beneath(IsolationGround ground, string mainCheckout)
+    {
+        var trees = ground.Trees
+            .Where(tree => !PathContainment.AreSame(tree, mainCheckout, PathCase.Compared) || ground.WritableRoots.Any(root => PathContainment.AreSame(root, tree, PathCase.Compared)))
+            .OrderBy(IsolationProfile.Depth)
+            .ToList();
+
+        return [.. ground.WritableRoots
+            .Distinct(PathCase.Comparer)
+            .Select(root => (Tree: trees.FirstOrDefault(tree => PathContainment.IsStrictlyInside(tree, root, PathCase.Compared)), Root: root))
+            .Where(each => each.Tree is not null)
+            .Select(each => (each.Tree!, each.Root))];
+    }
+
+    /// <summary>
+    /// The refusal of the first of <paramref name="spelt"/> a link stands at, or on the way to from its tree; null where none
+    /// does. Such a root is written as it is spelt: a program of the agent's may put a link in the place of a directory of its
+    /// tree - or the repository may track one - and a root taken through it would give the work whatever the link names, the
+    /// home or another tree among it. It is refused under either mode, for a link the work made would else take its own
+    /// isolation away under <see cref="AgentIsolationMode.Preferred"/>.
+    /// </summary>
+    /// <param name="spelt">The roots, each with its tree (<see cref="Beneath"/>).</param>
+    private UnplacedPlace? LedAway(IReadOnlyList<(string Tree, string Root)> spelt)
+    {
+        foreach (var (tree, root) in spelt)
+        {
+            try
+            {
+                if (UnfollowedFiles.LinkOnTheWay(fileSystem, tree, root, itself: true) is { } link)
+                {
+                    return new UnplacedPlace(
+                        root,
+                        $"'{link}' is a link {(PathContainment.AreSame(link, root, PathCase.Compared) ? "where" : $"on the way to '{root}', which")} the agents' work writes inside '{tree}', and what a link there leads to is not theirs to write",
+                        $"take the link '{link}' away, or put a directory in its place");
+                }
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return new UnplacedPlace(
+                    root,
+                    $"whether a link leads '{root}', which the agents' work writes, out of '{tree}' cannot be told: {ex.Message.TrimEnd('.')}",
+                    "put right what keeps it from being looked at");
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// The first link on the way to <paramref name="guarded"/> that stands in a directory a command writes - the place
     /// itself, or a directory above it - which a command could remove and put another in the place of; null where none.
     /// </summary>
@@ -2757,7 +2854,15 @@ public sealed class AgentIsolation(
 
         var other = Path.Combine(parent, turned);
 
-        return fileSystem.DirectoryExists(other) || fileSystem.FileExists(other);
+        if (!fileSystem.DirectoryExists(other) && !fileSystem.FileExists(other))
+        {
+            return false;
+        }
+
+        // Both names listed are two entries, told apart: the second is one the work can make beside any place of its tree.
+        var names = fileSystem.EnumerateNames(parent).ToHashSet(StringComparer.Ordinal);
+
+        return !(names.Contains(name) && names.Contains(turned));
     }
 
     /// <summary>
@@ -2799,9 +2904,26 @@ public sealed class AgentIsolation(
     private static bool IsStateFile(string path) => HarnessLayout.StateFileNames.Contains(Path.GetFileName(path), StringComparer.Ordinal);
 }
 
+/// <summary>
+/// Where the cause stands that leaves work with no isolation. A mode may let work run without one for want of the machine's,
+/// <see cref="AgentIsolationMode.Preferred"/>; never for what stands in a tree, which the work itself may have made to be let
+/// out. Every cause is on one side, said where it is found.
+/// </summary>
+public enum IsolationLack
+{
+    /// <summary>
+    /// The machine, its user's settings or the mechanism: none proves itself here, a variable names no place, the file system
+    /// the trees were put on, or a repository's kind, which its sealed configuration holds, is one the mechanism holds no rule on.
+    /// </summary>
+    Machine,
+
+    /// <summary>A tree or its git directory: a link, a file or a state there the work, or another of the agent's, could have made.</summary>
+    Tree,
+}
+
 /// <summary>git's own places of the trees a launch works over (<see cref="AgentIsolation.GitPlacesAsync"/>), or why git could not say them.</summary>
 /// <param name="Places">The places no write reaches.</param>
-/// <param name="Directories">Each tree's own git directory and the common directory it shares, and whether that git directory holds a reftable.</param>
+/// <param name="Directories">Each tree's own git directory and the common directory it shares, and whether the repository keeps its refs in a reftable.</param>
 /// <param name="Unread">Why git could not say them; null where it did.</param>
 public sealed record GitPlaces(IReadOnlyList<IsolatedPath> Places, IReadOnlyList<(string Tree, string GitDirectory, string CommonDirectory, bool Reftable)> Directories, string? Unread)
 {
@@ -2811,10 +2933,14 @@ public sealed record GitPlaces(IReadOnlyList<IsolatedPath> Places, IReadOnlyList
     /// <summary>What would let git's places be read, where they could not be for a reason of their own; null for the asker's.</summary>
     public string? Remedy { get; init; }
 
+    /// <summary>Where what kept them from being read stands; said only where <see cref="Unread"/> is.</summary>
+    public IsolationLack Lack { get; init; }
+
     /// <summary>git could not say them, and why.</summary>
+    /// <param name="lack">Where what kept it from saying stands.</param>
     /// <param name="why">Why.</param>
     /// <param name="remedy">What would let them be read, where it is not the asker's own.</param>
-    public static GitPlaces Not(string why, string? remedy = null) => new([], [], why) { Remedy = remedy };
+    public static GitPlaces Not(IsolationLack lack, string why, string? remedy = null) => new([], [], why) { Remedy = remedy, Lack = lack };
 }
 
 /// <summary>
@@ -2839,9 +2965,6 @@ public sealed record GitAnswer(IReadOnlyList<string> Asked, string What, string 
     /// <summary>The directory git runs hooks from.</summary>
     public static GitAnswer Hooks { get; } = new(["--git-path", "hooks"], "the hooks git runs", "core.hooksPath");
 
-    /// <summary>Where the tree's own git directory keeps a reftable.</summary>
-    public static GitAnswer Reftable { get; } = new(["--git-path", "reftable"], "its reftable", "the gitdir its .git file names", "GIT_DIR");
-
     /// <summary>The top of the tree's work tree.</summary>
     public static GitAnswer WorkTree { get; } = new(["--show-toplevel"], "its work tree", "core.worktree", "GIT_WORK_TREE");
 
@@ -2856,7 +2979,7 @@ public sealed record GitAnswer(IReadOnlyList<string> Asked, string What, string 
     public string SetTo(string place) => Variable is null ? $"set {Setting} to {place}" : $"set {Moves}, to {place}";
 
     /// <summary>Every place asked for, in the order git is asked and answers - one line each: the one list of them.</summary>
-    public static IReadOnlyList<GitAnswer> All { get; } = [GitDirectory, CommonDirectory, Hooks, Reftable, WorkTree];
+    public static IReadOnlyList<GitAnswer> All { get; } = [GitDirectory, CommonDirectory, Hooks, WorkTree];
 }
 
 /// <summary>The order a profile's write rules are laid in, the one rule of it.</summary>

@@ -2275,7 +2275,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// A path a checkout of paths cannot write: asked for it among others, git writes the others, then fails naming it, as
     /// one that cannot remove a file another program holds open does.
     /// </summary>
-    public string? CheckOutStopsAt { get; init; }
+    public string? CheckOutStopsAt { get; set; }
 
     /// <summary>Runs before each listing of the names two commits hold differently, with the two commits.</summary>
     public Action<string, string>? BeforeListChangedBetween { get; init; }

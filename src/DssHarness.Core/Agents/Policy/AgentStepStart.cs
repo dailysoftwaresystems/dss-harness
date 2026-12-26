@@ -65,6 +65,13 @@ public sealed class AgentStepStart
     /// <summary>The worktree the record is of, absolute.</summary>
     public string Worktree { get; }
 
+    /// <summary>What git tracks in the worktree's scratch (<see cref="AgentScratch"/>), as each start of the step finds it, by its key (<see cref="PathCase.Refusing"/>): the repository's, and no scratch of the agent's.</summary>
+    public IReadOnlySet<string> ScratchTracked { get; private init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Whether <paramref name="relative"/> is a file git tracks in the scratch, by any spelling a file system finds it by.</summary>
+    /// <param name="relative">A path relative to the worktree, with forward separators.</param>
+    public bool TracksInScratch(string relative) => ScratchTracked.Count > 0 && ScratchTracked.Contains(PathCase.Refusing(relative).Text);
+
     /// <summary>The untracked files the worktree held, each relative to it with forward separators, in ordinal order.</summary>
     public IReadOnlyList<string> Untracked => [.. _untracked.Order(StringComparer.Ordinal)];
 
@@ -119,11 +126,12 @@ public sealed class AgentStepStart
             return null;
         }
 
+        var scratch = (await AgentScratch.IgnoredAsync(fileSystem, git, tree, cancellationToken).ConfigureAwait(false)).Select(path => PathCase.Refusing(path).Text).ToHashSet(StringComparer.Ordinal);
         var file = Path.Combine(stepDirectory, OrchestratorLayout.StepUntrackedFileName);
 
         if (Read(fileSystem, file) is { } kept)
         {
-            return new AgentStepStart(tree, kept);
+            return new AgentStepStart(tree, kept) { ScratchTracked = scratch };
         }
 
         var untracked = (await git.ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false))
@@ -143,7 +151,7 @@ public sealed class AgentStepStart
             }
         }, cancellationToken);
 
-        return new AgentStepStart(tree, untracked);
+        return new AgentStepStart(tree, untracked) { ScratchTracked = scratch };
     }
 
     /// <summary>The paths the step's directory keeps, where its first start wrote them; null where it wrote none.</summary>

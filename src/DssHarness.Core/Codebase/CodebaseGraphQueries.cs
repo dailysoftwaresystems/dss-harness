@@ -1302,6 +1302,9 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     internal bool IsUnheld(string path) => _held.Unheld.Contains(path);
 
+    /// <summary>The root of the tree the view is of.</summary>
+    internal CodeGraphTreeRoot Root => _read.Root;
+
     /// <summary>Whether the file at <paramref name="path"/> is generated code whose declarations are left out of the view's links.</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     internal bool IsKeptOut(string path) => _read.Files.TryGetValue(path, out var entry) && KeptOut(entry);

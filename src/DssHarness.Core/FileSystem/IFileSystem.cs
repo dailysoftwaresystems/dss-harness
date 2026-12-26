@@ -348,6 +348,13 @@ public interface IFileSystem
     /// <exception cref="UnauthorizedAccessException">This process may not ask.</exception>
     string? SymbolicLinkTarget(string path);
 
+    /// <summary>Makes a symbolic link to a directory at <paramref name="path"/>, whose own directory is there and where nothing is, naming <paramref name="target"/> as given, there or not.</summary>
+    /// <param name="path">Where the link is made, fully qualified.</param>
+    /// <param name="target">Where it leads.</param>
+    /// <exception cref="IOException">Something is there, or it could not be made.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not make it.</exception>
+    void CreateDirectoryLink(string path, string target);
+
     /// <summary>
     /// How many bytes the files under <paramref name="path"/> hold: each link counted as itself, and none walked, and a
     /// directory below it this user cannot read counted as nothing, so a leftover another user made never ends the count; nor

@@ -1524,23 +1524,36 @@ public sealed class HarnessWebSearchTests
         Assert.Equal(2, rig.Endpoint.Asked.Count);
     }
 
-    /// <summary>A sitemap source asks nothing of a step's own, so a step whose requests are spent still searches its index.</summary>
+    /// <summary>
+    /// A sitemap source asks nothing of a step's own, so a step whose requests are spent still searches its index: told being
+    /// read, never no results, while its fill has read no page - held here until the search has answered - and what stopped
+    /// the fill once it has ended.
+    /// </summary>
     [Fact]
     public async Task ASitemapSource_IsSearchedPastTheStepsBound()
     {
         const string Docs = """{ "kind": "sitemap", "site": "https://docs.example.test" }""";
         using var rig = new Rig(_ => Json(Found));
-        var step = rig.Step(
-            [Source("alpha", Alpha), Source("docs", Docs)],
-            maxPerStep: 1,
-            rules: new WebSearchRules(_ => AgentPolicyAnswer.Allow, _ => new AgentPolicyAnswer.Denied("Web(docs.example.test)", AgentPolicySource.Config, "denied by the configuration"), _ => AgentPolicyAnswer.Allow));
+        using var fill = new HeldFill();
+        var step = rig.Step([Source("alpha", Alpha), Source("docs", Docs)], maxPerStep: 1, rules: fill.Denied(_ => { }));
 
         await rig.SearchAsync(step, "one", ["alpha"]);
         var searched = await rig.SearchAsync(step, "flexbox");
 
+        fill.LetGo();
+        await rig.Indexes.FilledAsync(OrchestratorLayout.WebIndexDirectory(new HarnessLayout(rig.Root, rig.Root), "docs"));
+        var stopped = await rig.SearchAsync(step, "flexbox");
+
         rig.Indexes.Dispose();
 
-        Assert.Equal((WebSearchOutcome.Refused, WebSearchOutcome.NoResults), (searched.Parts[0].Answer.Outcome, searched.Parts[1].Answer.Outcome));
+        Assert.Equal((WebSearchOutcome.Refused, WebSearchOutcome.BeingRead), (searched.Parts[0].Answer.Outcome, searched.Parts[1].Answer.Outcome));
+        Assert.False(searched.Answered);
+        Assert.Contains(
+            "docs: its index holds no page yet (indexed 0 pages of docs.example.test; its sitemaps are being read), so nothing was searched and nothing is known of what the site holds; reading its pages takes minutes: go on with other sources or web_fetch, and search it again later",
+            searched.Text,
+            StringComparison.Ordinal);
+        Assert.Equal((WebSearchOutcome.Refused, WebSearchOutcome.Failed), (stopped.Parts[0].Answer.Outcome, stopped.Parts[1].Answer.Outcome));
+        Assert.False(stopped.Parts[1].Cached);
         Assert.Single(rig.Endpoint.Asked);
         Assert.Equal(1, step.Spent);
     }
@@ -1554,6 +1567,7 @@ public sealed class HarnessWebSearchTests
     {
         const string Docs = """{ "kind": "sitemap", "site": "https://docs.example.test" }""";
         using var rig = new Rig(_ => WebEndpoint.Page("x", "text/plain"));
+        using var fill = new HeldFill();
         var filled = new List<string>();
 
         var refused = await rig.SearchAsync(rig.Step([Source("docs", Docs)], rules: Rules(source: address => address.StartsWith("https://docs.", StringComparison.Ordinal))), "flexbox");
@@ -1563,27 +1577,18 @@ public sealed class HarnessWebSearchTests
 
         var step = rig.Step(
             [Source("docs", Docs)],
-            rules: new WebSearchRules(
-                _ => AgentPolicyAnswer.Allow,
-                address =>
-                {
-                    lock (filled)
-                    {
-                        filled.Add(address);
-                    }
-
-                    return new AgentPolicyAnswer.Denied("Web(docs.example.test)", AgentPolicySource.Config, "denied by the configuration");
-                },
-                _ => AgentPolicyAnswer.Allow));
+            rules: fill.Denied(filled.Add));
 
         var filling = await rig.SearchAsync(step, "flexbox");
 
-        // The fill runs in the background of the search that began it: waited for here, so what it asked is seen.
+        // The fill runs in the background of the search that began it: let go once that search has answered, and waited for
+        // here, so what it asked is seen.
+        fill.LetGo();
         await rig.Indexes.FilledAsync(OrchestratorLayout.WebIndexDirectory(new HarnessLayout(rig.Root, rig.Root), "docs"));
 
         rig.Indexes.Dispose();
 
-        Assert.Equal(WebSearchOutcome.NoResults, filling.Parts[0].Answer.Outcome);
+        Assert.Equal(WebSearchOutcome.BeingRead, filling.Parts[0].Answer.Outcome);
         Assert.False(filling.Parts[0].Cached);
         Assert.Equal(["https://docs.example.test/robots.txt"], filled);
         Assert.Empty(rig.Endpoint.Asked);
@@ -1623,6 +1628,34 @@ public sealed class HarnessWebSearchTests
             address => source?.Invoke(address) is true ? ByTheStep : AgentPolicyAnswer.Allow,
             _ => AgentPolicyAnswer.Allow,
             link => result?.Invoke(link) is true ? new AgentPolicyAnswer.Denied("agentPolicy.webDomains", AgentPolicySource.Config, "not a domain of the step's") : AgentPolicyAnswer.Allow);
+
+    /// <summary>
+    /// The run's rules over an index's fill, which deny every address it asks once the test lets it go: the fill runs beside
+    /// the search that begins it, so a row that says what that search answered holds it until then. Made after its rig, so it
+    /// is let go before the rig waits for its fills.
+    /// </summary>
+    private sealed class HeldFill : IDisposable
+    {
+        private readonly ManualResetEventSlim _gone = new();
+
+        /// <summary>Rules that allow the step everything and the fill nothing, each address it asks handed to <paramref name="asked"/>.</summary>
+        public WebSearchRules Denied(Action<string> asked)
+            => new(
+                _ => AgentPolicyAnswer.Allow,
+                address =>
+                {
+                    _gone.Wait(TestContext.Current.CancellationToken);
+                    asked(address);
+                    return new AgentPolicyAnswer.Denied("Web(docs.example.test)", AgentPolicySource.Config, "denied by the configuration");
+                },
+                _ => AgentPolicyAnswer.Allow);
+
+        /// <summary>Lets the fill go on.</summary>
+        public void LetGo() => _gone.Set();
+
+        /// <inheritdoc/>
+        public void Dispose() => LetGo();
+    }
 
     /// <summary>The text of <paramref name="path"/>, which its writer still holds open.</summary>
     private static string Shared(string path)

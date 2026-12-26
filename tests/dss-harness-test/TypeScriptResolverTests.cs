@@ -179,10 +179,18 @@ public sealed class TypeScriptResolverTests : IDisposable
         Assert.Equal(5, _tree.Answered.Count);
     }
 
-    /// <summary>A project with no TypeScript is lacking whole, by its folder and how it gets one, though its names could be matched by their spelling; one beside it that has one is bound.</summary>
-    [Fact]
-    public async Task AProjectWithNoTypeScript_IsLackingWhole()
+    /// <summary>A project with no TypeScript, or with one older than the least served, is lacking whole, which has every test of it run, by its folder and how it gets one, though its names could be matched by their spelling.</summary>
+    [Theory]
+    [InlineData(null, "no TypeScript is installed for it: no node_modules from 'web' up to the tree's root holds one - ")]
+    [InlineData("5.9.3", "the TypeScript 5.9.3 at 'web/node_modules/typescript' is older than 6, the least that is asked - ")]
+    public async Task AProjectWithNoTypeScriptServed_IsLackingWhole(string? version, string why)
     {
+        if (version is not null)
+        {
+            _tree.Tree.WriteFile("web/node_modules/typescript/package.json", $$"""{ "name": "typescript", "version": "{{version}}" }""");
+            _tree.Tree.WriteFile("web/node_modules/typescript/lib/tsserver.js");
+        }
+
         _tree.Write("web/package.json", "{}")
             .Write("web/one.js", "export function one() { return 1; }\n")
             .Write("web/two.js", "import { one } from './one.js';\none();\n");
@@ -191,7 +199,7 @@ public sealed class TypeScriptResolverTests : IDisposable
 
         Assert.Equal(["web/one.js", "web/two.js"], _tree.Answered.Keys.Order(StringComparer.Ordinal));
         Assert.All(_tree.Held.Values, file => Assert.Equal(
-            new ExtractLack("typescript", "no TypeScript is installed for it: no node_modules from 'web' up to the tree's root holds one - " + TypeScriptCompilers.Installing) { Project = "web/package.json" }, file.Lack));
+            new ExtractLack("typescript", why + TypeScriptCompilers.Installing) { Project = "web/package.json" }, file.Lack));
         Assert.All(_tree.Held.Values, file => Assert.All(file.References, reference => Assert.Empty(reference.Targets!)));
     }
 
@@ -393,34 +401,6 @@ public sealed class TypeScriptResolverTests : IDisposable
         Assert.Equal(["../kit/src/size.mts"], _tree.Held["src/use.ts"].Imports.Select(import => import.Target));
         Assert.Equal([true], _tree.Held["src/use.cts"].Imports.Select(import => import.TypeOnly));
         Assert.Empty(_tree.MarksOf("src/use.ts"));
-    }
-
-    /// <summary>
-    /// A TypeScript whose server has no question for the code behind a declaration written beside it, as one before 4.7, still binds the file: to the declaration, saying what it is not led to. The server here is
-    /// version 6's own with that one command taken out, so it answers it as it does any it does not know.
-    /// </summary>
-    [Fact]
-    public async Task ACompilerTooOldToLeadToTheCodeOfADeclaration_BindsTheFileToTheDeclaration_AndSaysSo()
-    {
-        Project("6").Write("src/area.js", "export function area() { return 1; }\n").Write("src/area.d.ts", "export declare function area(): number;\n")
-            .Write("src/size.ts", "export function size() { return 1; }\n")
-            .Write("src/shop.ts", "import { area } from './area.js';\nimport { size } from './size.js';\nexport const cost = () => area();\nexport const tall = () => size();\n");
-        await _tree.BindAsync();
-        Assert.Equal(["src/shop.ts.cost calls src/area.js.area | src/area.d.ts.area", "src/shop.ts.tall calls src/size.ts.size"], _tree.LinksOf("src/shop.ts"));
-        Assert.Empty(_tree.MarksOf("src/shop.ts"));
-
-        const string Command = "[\"findSourceDefinition\" /* FindSourceDefinition */]:";
-        var library = _tree.Tree.Combine("node_modules", "typescript", "lib", "typescript.js");
-        var text = await File.ReadAllTextAsync(library, TestContext.Current.CancellationToken);
-        Assert.Equal(2, text.Split(Command).Length);
-        await File.WriteAllTextAsync(library, text.Replace(Command, "[\"taken out\"]:", StringComparison.Ordinal), TestContext.Current.CancellationToken);
-
-        await _tree.BindAsync("src/shop.ts");
-
-        Assert.Null(_tree.Held["src/shop.ts"].Lack);
-        Assert.Equal(["src/shop.ts.cost calls src/area.d.ts.area", "src/shop.ts.tall calls src/size.ts.size"], _tree.LinksOf("src/shop.ts"));
-        Assert.All(_tree.Held["src/shop.ts"].Dynamic, mark => Assert.Equal(TypeScriptBinder.Undescribed, mark.Kind));
-        Assert.Contains(_tree.Held["src/shop.ts"].Dynamic, mark => mark.Line == 3 && mark.Why.Contains("'src/area.d.ts'", StringComparison.Ordinal));
     }
 
     /// <summary>

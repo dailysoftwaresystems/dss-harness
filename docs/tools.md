@@ -255,7 +255,9 @@ and every member of its input.
 - **For:** writing a new file, in UTF-8 with no byte order mark, the directories on the way made.
 - **Input:** `path`, `content` (both required); `overwrite`.
 - **Answers:** what was written.
-- **Touches:** writes one file inside the writable roots; a step with `writes` writes only the paths those name.
+- **Touches:** writes one file inside the writable roots; a step with `writes` writes only the paths those name, and
+  `.temp/`, the scratch of the tree it works in: made with a `.gitignore` of its own as it is first written, so git ignores all it
+  holds and no fold takes any.
 - **How:** written relative to its directory, held from the writable root it was decided in, so a link put in the way
   between the check and the write reaches nothing. The codebase graph is synced after it. A side-task's call holds the
   main tree's write lock.
@@ -612,15 +614,17 @@ and every member of its input.
 ### `run_program`
 
 - **Names:** `run_program`; Claude Code: `mcp__dssharness__run_program`. **Capability:** run. **Alone in its turn.** The
-  run's: offered to a reason step and a side-task, whatever the repository declares.
+  run's: offered to a reason step and a side-task, whatever the repository declares - but one that only reads and
+  has no tree of its own, where the machine has no isolation to hold a program to that.
 - **For:** running one program with its arguments - a script the agent wrote, one test, a refactor - and never a shell:
   no pipe, condition, variable or wildcard, each argument handed to the program as given.
 - **Input:** `program` (required; a name found on the PATH, or a path); `args` (a list, each one word); `out` (a file the
-  agent may write, such as `.temp/found.txt`).
+  agent may write, such as `.temp/found.txt`); `directory` (the folder of the agent's own tree the program starts in, such as `tools/web`,
+  which relative paths in `program` and `args` are read from, never `out`; the working directory where it is left out).
 - **Answers:** `exit <code>` and what the program printed, a page at a time; with `out`, the code and the file it was
   written to. A program that exits other than 0 fails the call.
 - **Touches:** what the program does, inside the isolation, environment and masking the builds of agents' work have, all
-  it started ended with it; the tree is read-only to it where the agent does not write it, or writes named paths of it
+  it started ended with it; the tree is read-only to it where the agent only reads and has no tree of its own, or writes named paths of it
   alone. A program that builds or runs tests takes one of the machine's process slots; a side-task's holds the main
   tree's lock from its start to its end. **The `web` capability and the `Web(...)` rules do not hold what a program does:**
   it has the network those builds have.
@@ -655,12 +659,12 @@ and every member of its input.
     there a package manager installs only where no script of a package runs, whether it comes from a registry, a git
     repository, a directory, a tarball or a workspace: `npm` from npm 11 on, told by its own `package.json` beside
     the file started, by its environment; and `composer` from 2.2.0 on, told by its own file, given `--no-scripts --no-plugins`, so it runs no script
-    of the project's and loads no plugin. The answer says so. Either installs in a folder below where the agent works too, `npm install --prefix tools/web` and
-    `composer install --working-dir=tools/web`, the verb first and the folder one of the agent's own tree.
-    An `npm` that would install above the tree - the tree has no `package.json` and a directory above has one, or one above has `workspaces` - is given `--prefix` and
-    the tree's folder, which the answer says; a `composer.json` whose `vendor-dir`, `bin-dir` or other directory lies outside the tree is refused, and
+    of the project's and loads no plugin. The answer says so. Either installs in the folder `directory` names;
+    an option of theirs that names one (`--prefix`, `-C`, `--working-dir`, `-d`) is refused with isolation too, for `npm` on Windows then installs there the folder it was started in.
+    An `npm` started in a folder with no `package.json` works in the nearest above that has one, and is refused, with isolation too, but for a verb that only asks, as `npm view`: make a `package.json` there first. One in a folder that a pattern of the `workspaces` of a
+    `package.json` above the tree reaches, and none of the tree's own does, is given `--no-workspaces`, which the answer says; a `composer.json` whose `vendor-dir`, `bin-dir` or other directory lies outside the tree is refused, and
     `composer` reads that file whatever `COMPOSER` names. `npm` keeps its cache, its logs and what it packs where it does by itself, whatever an `.npmrc` says; `-w`, `--workspaces` and an `.npmrc` that
-    names a `workspace` or another file of settings are refused: install in the workspace's own folder with `--prefix`. An older one, one whose version cannot be read there (a
+    names a `workspace` or another file of settings are refused: install in the workspace's own folder, named in `directory`. An older one, one whose version cannot be read there (a
     version manager's), npm's `-g`, an option not known to leave the scripts off, and every other package manager - `pnpm`,
     `yarn`, `bun`, `pip`, `uv`, `poetry`, `pipenv`, `pdm`, `hatch`, `conda`, `pixi`, `gem`, `bundle` - are refused by name, but
     for their verbs that only read - `pnpm`'s and `yarn`'s too, for either may first run another version of itself the project names, as an `npm`
@@ -685,8 +689,12 @@ and every member of its input.
     may not read - a whole `http` or `https` address is no path; a path inside code or a list is not told;
   - an `out` that is a directory, a place the agent may not write, or a file git tracks. One git does not track is
     written over;
-  - any program, where the agent does not write its tree, or writes named paths alone, and the machine has no isolation -
-    under `agentPolicy.isolation` `preferred` too.
+  - any program, where the machine has no isolation and `agentPolicy.isolation` is `required`, or the agent only reads and has
+    no tree of its own, which is not given the tool there. One that writes named paths alone of a worktree of its own runs its
+    programs under `preferred`, and the answer names what one changed outside those paths, each file put back as it was - one
+    another program holds as soon as it lets go, named until then; what the program made there stays, no fold takes it, and `delete_file` and
+    `delete_directory` take it back. Only that worktree is looked at, and what git ignores in it is not: with no isolation nothing holds a
+    program from writing elsewhere on the machine, as nothing holds a build.
 - No list of names is complete: a shell copied under another name, or one a program starts by itself, is not told, and
   what holds it is the isolation. The program is found once, and that file is started; the directories of the PATH that
   an agent's work can write are passed over, and the program is given the PATH without them.

@@ -7,6 +7,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Agents.Policy;
 
@@ -47,6 +48,10 @@ internal sealed record ProgramGround(IFileSystem Files, bool Windows, string? Pa
 
     /// <summary>Tells a word that names a place under <see cref="Downloads"/>; null where there is no such place.</summary>
     public AgentProgramPlaces? Places { get; private init; }
+
+    /// <summary>The same machine, the program starting in <paramref name="directory"/>.</summary>
+    /// <param name="directory">The directory, whole.</param>
+    public ProgramGround In(string directory) => this with { Directory = directory, Downloads = Downloads };
 
     /// <summary>The file the call has the program's output written to, whole; null where its answer holds it.</summary>
     public string? Out { get; init; }
@@ -229,7 +234,13 @@ internal static class AgentProgramRule
                 return new(null, $"{said}'{called}' {given}");
             }
 
-            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files), setting => DenoSettings(ground, words, setting), folder => IsOwnFolder(ground, folder), () => NpmsFolder(ground), folders => NpmrcOutside(ground, folders), folder => ComposersPlace(ground, folder));
+            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files), setting => DenoSettings(ground, words, setting), () => NpmsPlace(ground), () => NpmrcOutside(ground), () => ComposersPlace(ground));
+
+            if (hooks is { Everywhere: true, Unheld: { } everywhere })
+            {
+                return new(null, $"{said}'{called}' is refused: {everywhere}");
+            }
+
             unheld ??= fetched.Unheld ?? judged.Unheld ?? hooks?.Unheld
                 ?? (hooks?.Set == AgentProgramStarts.BundleOff && Configured(ground, Path.Combine(".bundle", "config"), "BUNDLE_AUTO_INSTALL", nearest: false) is { } installing ? $"'{installing}' has it install what is missing, which may run code of packages" : null);
             kept = kept?.With(hooks) ?? hooks;
@@ -342,55 +353,44 @@ internal static class AgentProgramRule
         => path.Length > 0 && IsAsked(ground, path) && AgentProgramPlaces.Opened(ground.Files, ground.Directory, path) is { } place && IsAsked(ground, place) ? place : null;
 
     /// <summary>
-    /// Whether <paramref name="path"/>, a folder a package manager is told to install in, is one of the agent's own tree, there or not yet, and none of what was fetched: where the system opens it, and where it leads with
-    /// each <c>..</c> taken off its text, for npm reads it so. One npm would read as another - a home's <c>~</c>, a <c>${NAME}</c> of its environment, what it takes off the ends (<see cref="Runtime.ConfinedPaths.IsReadAsGiven"/>) - is none.
+    /// Whether <paramref name="path"/>, a folder a call has its program start in or a project's file has composer write in, is one of the agent's own tree, there or not yet, and none of what was fetched: where the system
+    /// opens it, and where it leads with each <c>..</c> taken off its text, for a program may read it so. One a program would read as another - a <c>${NAME}</c> of its environment, what it takes off the ends
+    /// (<see cref="Runtime.ConfinedPaths.IsReadAsGiven"/>) - is none.
     /// </summary>
-    private static bool IsOwnFolder(ProgramGround ground, string path)
+    /// <param name="ground">The machine.</param>
+    /// <param name="path">The folder.</param>
+    internal static bool IsOwnFolder(ProgramGround ground, string path)
         => Runtime.ConfinedPaths.Misspelled(path, ground.Windows) is null && Runtime.ConfinedPaths.IsReadAsGiven(path) && !path.Contains("${", StringComparison.Ordinal)
             && new[] { path, Path.GetFullPath(path, Stands(ground)) }.All(spelt => Place(ground, spelt) is { } place && ground.InTree(place) && ground.Places?.Leads(place) != true);
 
     /// <summary>
-    /// The folder npm is to be told to install in, for it would install above the agent's tree by itself; null where it stays in the tree. Told no folder, npm takes the nearest above where it starts, itself among them, that has a
-    /// <c>package.json</c> or a <c>node_modules</c>, and in its place the folder above that one whose <c>package.json</c> has it among its <c>workspaces</c>. Only the word is asked before that, not npm's environment.
+    /// Where npm works by itself: the nearest folder at or above where it starts that has a <c>package.json</c> or a <c>node_modules</c>, and in its place the folder above that one whose <c>package.json</c> has it among its
+    /// <c>workspaces</c>. Above: that nearest one, where it is not the one npm starts in. Apart: whether that one may lie above the agent's tree (<see cref="NpmWorkspaces.MayLeave"/>), so npm is to be told to look for none
+    /// (<see cref="AgentProgramStarts.NpmApart"/>), which only a word does, not its environment; one of the tree is the project's own.
     /// </summary>
-    internal static string? NpmsFolder(ProgramGround ground)
+    internal static (string? Above, bool Apart) NpmsPlace(ProgramGround ground)
     {
         var stands = Stands(ground);
-        string? found = null;
 
         for (var directory = stands; directory is not null; directory = Path.GetDirectoryName(directory))
         {
-            var package = Path.Combine(directory, "package.json");
-            var inside = Place(ground, directory) is { } place && ground.InTree(place);
-
-            if (found is null)
+            if (IsFile(ground, Path.Combine(directory, "package.json")) || (Place(ground, Path.Combine(directory, "node_modules")) is { } modules && ground.Files.KindOf(modules) == PathKind.Directory))
             {
-                if (IsFile(ground, package) || (Place(ground, Path.Combine(directory, "node_modules")) is { } modules && ground.Files.KindOf(modules) == PathKind.Directory))
-                {
-                    if (!inside)
-                    {
-                        return stands;
-                    }
-
-                    found = directory;
-                }
-            }
-            else if (!inside && Holds(ground, package, static text => text.Contains("workspaces", StringComparison.Ordinal) || text.Contains("\\u", StringComparison.Ordinal)) == true)
-            {
-                return found;
+                return directory != stands ? (directory, false)
+                    : (null, NpmWorkspaces.MayLeave(new RunnerTree(ground.Files, stands, new ProjectScripts()), above => !(Place(ground, above) is { } place && ground.InTree(place))));
             }
         }
 
-        return null;
+        return default;
     }
 
     /// <summary>
-    /// The setting of an <c>.npmrc</c> in <paramref name="folders"/>, or, where none is given, in the directories of the tree at and above where npm starts, that npm's environment cannot overrule and that may have it write outside
+    /// The setting of an <c>.npmrc</c> in the directories of the tree at and above where npm starts, that npm's environment cannot overrule and that may have it write outside
     /// the tree, as a clause; null where none does: a <c>workspace</c>, which may be a folder outside, another file of settings, which may name one, and a name not made of the letters npm's own settings and a registry's are named by, which npm may read as another: by a quote, an escape, a <c>${NAME}</c>, or the <c>;</c> or <c>#</c> that ends it.
     /// </summary>
-    private static string? NpmrcOutside(ProgramGround ground, IReadOnlyList<string> folders)
+    private static string? NpmrcOutside(ProgramGround ground)
     {
-        var asked = folders.Count > 0 ? folders : Above(Stands(ground)).TakeWhile(directory => Place(ground, directory) is { } place && ground.InTree(place));
+        var asked = Above(Stands(ground)).TakeWhile(directory => Place(ground, directory) is { } place && ground.InTree(place));
         string? met = null;
 
         foreach (var file in asked.Select(folder => Path.Combine(folder, ".npmrc")))
@@ -420,15 +420,14 @@ internal static class AgentProgramRule
     }
 
     /// <summary>
-    /// Why composer may write outside the agent's tree by a directory the <c>composer.json</c> in <paramref name="folder"/> names - where its packages, their programs or what it keeps go; null where each is of the tree, or
+    /// Why composer may write outside the agent's tree by a directory the <c>composer.json</c> where it starts names - where its packages, their programs or what it keeps go; null where each is of the tree, or
     /// none is named. Composer would take the first two from its environment, but a value put there would move a project's own; so what the file says is looked at.
     /// </summary>
     /// <param name="ground">The machine.</param>
-    /// <param name="folder">The folder composer works in; null for the one it starts in.</param>
-    private static string? ComposersPlace(ProgramGround ground, string? folder)
+    private static string? ComposersPlace(ProgramGround ground)
     {
         const string Own = "{$vendor-dir}";
-        var file = Path.Combine(folder ?? ground.Directory, "composer.json");
+        var file = Path.Combine(ground.Directory, "composer.json");
 
         if (Place(ground, file) is not { } place)
         {
@@ -454,7 +453,7 @@ internal static class AgentProgramRule
             {
                 // A value composer reads a variable, a home or another setting in is told by none of its text.
                 if (given is not JsonValue single || !single.TryGetValue<string>(out var text) || text.Replace(Own, vendor, StringComparison.Ordinal) is not { } value
-                    || value.AsSpan().ContainsAny("${") || value is ['%' or '~', ..] || !Runtime.ConfinedPaths.IsReadAsGiven(value) || !IsOwnFolder(ground, Path.Combine(folder ?? ground.Directory, value)))
+                    || value.AsSpan().ContainsAny("${") || value is ['%' or '~', ..] || !Runtime.ConfinedPaths.IsReadAsGiven(value) || !IsOwnFolder(ground, Path.Combine(ground.Directory, value)))
                 {
                     return $"'{file}' has '{name}' name {ReportText.Printable(given?.ToText() ?? "null")}, which is not told to lie in what your work may write: name a directory of your own tree by its path";
                 }

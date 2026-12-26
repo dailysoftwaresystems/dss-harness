@@ -79,11 +79,11 @@ public sealed partial class HelpTests
             "Each pytest empties its --basetemp as it starts, so each shard is given one of its own, last, over any its command, addopts or "
                 + "PYTEST_ADDOPTS gives. A configuration's verbosity_test_cases, which pytest reads over --verbosity for its listing, is "
                 + "overridden where it is set.",
-            "A file of arguments its command names (@) is read in its place where the pytest that runs reads one - from 8.2, as it says asked "
-                + "--version once as its tests are listed - and a version whose rules are not read refuses the split.",
+            "A file of arguments its command names (@) is read in its place, by the version it says asked "
+                + "--version once as its tests are listed: one that is no final release from 9.0.0 through 9.2 refuses the split.",
             "unittest is given its shard's test ids, of discover too.",
             "Each of them is given its ids after a lone --, which its parser honours, and pytest an id that begins with '-' or '@' from ./ as "
-                + "well: from 8.2 it reads a file of arguments after -- too.",
+                + "well: it reads a file of arguments after -- too.",
             "Cypress is the one runner whose way rests on its documentation and its source alone: nothing of it was measured. Its spec files "
                 + "are found by the specPattern its configuration's e2e block writes plainly, or by Cypress's default where it writes none, as "
                 + "Cypress's own search finds them: no '*', '?' or '**' is the first '.' of a name the pattern does not write, '**' with anything "
@@ -121,8 +121,8 @@ public sealed partial class HelpTests
                 + "whatever the case of its letters, and never below a directory whose name begins with a dot; a pattern on its command line is "
                 + "refused, for it would be guessed at. TypeScript's files are among them where Node strips their "
                 + "types: as --experimental-strip-types and its 'no-' form say, in NODE_OPTIONS or on the command line, and where neither does, "
-                + "as the version of the node that runs says, which strips them from 22.18.0 of 22 and from 23.6.0 on. Each shard prints with the "
-                + "reporter that version's whole run prints with: tap below 23, spec from 23 on.",
+                + "they are. Node is 22.18.0 or a later one of 22, or 24 or later, as node --version says as the files are listed; any other is refused. "
+                + "Each shard prints with the reporter that version's whole run prints with: tap of 22, spec from 24 on.",
             "doctest, Boost.Test, mocha and jasmine print no summary of a shard's, for its report takes its place: a process of theirs whose "
                 + "report was read whole and names every test it was dealt is held to that and to its exit, and not to successPattern.",
             "Its file's class is found by Pest's own rule from the files below its test directory: one it lists that no file there is named "
@@ -151,16 +151,16 @@ public sealed partial class HelpTests
             "Each of those files, and each of node --test's and Cypress's, whose path begins with '-' or '@' is given from ./, which names the "
                 + "same file, so that none is read as an option or a file of arguments. vitest takes no word after a lone -- for a file to test, "
                 + "so a command that gives one is refused.",
-            "From Node 21.0.0 node --test reads each file it is given as a pattern of its glob, so each '*', '?', '[' and '(' of a shard's "
-                + "file is given as the class of it alone, as '[*]', by the version node --version says on the leg's machine as its files are "
-                + "listed; a file whose braces Node would expand, or that holds a '\\', is refused then, naming it.",
+            "node --test reads each file it is given as a pattern of its glob, so each '*', '?', '[' and '(' of a shard's "
+                + "file is given as the class of it alone, as '[*]'; a file whose braces Node would expand, or that holds a '\\', is "
+                + "refused as its files are listed, naming it.",
             "Playwright is 1.56 or later, which reads the tests it runs from a file.",
             "A test left marked only keeps the rest of its shard from running, and that shard is red.",
             $"They end with {new DartShards().NoTests} where they find no test",
             "that passes where another shard here ran a test, and fails where --shard runs it alone.",
             "Every run of one of them writes a file that the others' compilers start from, so the shards of one leg run one at a time,",
             "and why, where they ran one at a time (oneAtATime) -",
-            "PHPUnit 10 is refused where its command chooses tests by anything its listing passes over, as a filter or a group.",
+            "PHPUnit is 11.5 or later: 10 is refused, for its listing passes over what its command chooses.",
             "so the shard is red, naming the test it wanted: run those without shards.",
             "What else a command writes, as coverage, each shard writes where its args say.",
             "anywhere else, one shard's takes the place of another's. A least coverage is asked of each shard alone.",
@@ -378,10 +378,10 @@ public sealed partial class HelpTests
                 + "strategies claim one command by an option's name."),
             (architecture, "Each pytest empties its `--basetemp` as it starts, so each shard is given one of its own beside its results, last on "
                 + "its line, which pytest reads over any the command, its configuration's `addopts` or `PYTEST_ADDOPTS` gives."),
-            (architecture, "A file of arguments its command names (`@`) is read in its place where the pytest that runs reads one, as its version "
-                + "says (`PytestRules.Expanded`): from 8.2, the version asked of pytest with `--version` once as its tests are listed, "
-                + "before which nothing is read of it - no split is refused for what it gives, and it is what pytest collects by. A pytest "
-                + "before 8.2 is given the word itself, a path, and a version whose rules are not read refuses the split, naming both."),
+            (architecture, "A file of arguments its command names (`@`) is read in its place "
+                + "(`PytestRules.Expanded`), the version asked of pytest with `--version` once as its tests are listed, "
+                + "before which nothing is read of it - no split is refused for what it gives, and it is what pytest collects by. A version "
+                + "that is no final release from 9.0.0 through 9.2 (`PytestRules.Unknown`) refuses the split, naming both."),
             (architecture, "No report says what a test took, so its units are dealt by how many they are."),
             (readme, "A runner started by `npx`, `npm`, `pnpm`, `yarn` or Composer, or by a script of the project's, or `dart run test` or fvm, is known where what a shard is given is sure to reach it."),
             (readme, "a test for ctest, GoogleTest, Catch2 3, doctest, Boost.Test, mocha, jasmine, pytest and unittest; a test class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, for xUnit v3's own executable and for PHPUnit; a source file for jest, vitest, Playwright, Pest, `node --test`, Cypress, `dart test` and `flutter test` - is dealt to one shard"),

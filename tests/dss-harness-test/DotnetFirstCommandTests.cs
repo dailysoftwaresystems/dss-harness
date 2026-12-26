@@ -177,7 +177,7 @@ public sealed class DotnetFirstCommandTests : IDisposable
     }
 
     /// <summary>
-    /// A leg and a commit's hooks have it run before they start, their execution saying what could not be; the graph's own toolchain, whose commands leave no mark, does not,
+    /// A leg and a commit's hooks have it run before they start, their execution saying what could not be; the graph's own toolchain, whose commands leave no mark and which is given a configuration of NuGet's, does not,
     /// nor does work no mechanism isolates. The folder it ran from is taken away.
     /// </summary>
     [Fact]
@@ -209,15 +209,48 @@ public sealed class DotnetFirstCommandTests : IDisposable
         Assert.Equal(2, _dotnet.Started.Count(one => one.Arguments is ["nuget", ..]));
     }
 
-    private AgentIsolation Isolated(OrchestrationKit kit, IsolationAvailability availability)
+    /// <summary>
+    /// On Windows, where no child is given another place for it, the graph's toolchain has the command run once where NuGet's configuration is not there, whatever marks are, and never
+    /// where it stands, though no mark does. Red where the toolchain's ground is left out, or asks for the marks it does not write.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_TheGraphsToolchain_HasItRunOnce_WhereNuGetsConfigurationIsMissing_AndNeverWhereItStands()
+    {
+        using var repository = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(repository);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var isolation = Isolated(kit, IsolationAvailability.Of(new PassThroughMechanism()), new HomedPlatform(_temp.Combine("account"), roaming: _temp.Combine("account", ".nuget")));
+        _dotnet.Mark("10.0.100");
+        _dotnet.Mark("11.0.100");
+        File.Delete(_temp.Combine("account", ".nuget", "NuGet", "NuGet.Config"));
+
+        await DecidedAsync();
+        await DecidedAsync();
+
+        Assert.Single(_dotnet.Started, one => one.Arguments is ["nuget", "list", "source"]);
+
+        Directory.Delete(_temp.Combine("account", ".dotnet"), recursive: true);
+        await DecidedAsync();
+
+        Assert.Single(_dotnet.Started, one => one.Arguments is ["nuget", ..]);
+
+        async Task DecidedAsync()
+        {
+            using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfToolchain(config, kit.Main, kit.Main, [], []), kit.Main, Token);
+
+            Assert.Empty(held.UnreadiedSdks);
+        }
+    }
+
+    private AgentIsolation Isolated(OrchestrationKit kit, IsolationAvailability availability, HomedPlatform? account = null)
         => new(
             new FixedIsolationPlatform(availability),
             kit.Harness.GitClient,
             kit.Harness.FileSystem,
-            _account,
+            account ?? _account,
             WindowsDouble.Disks(),
-            new HiddenGroundReader(kit.Harness.FileSystem, _account, keys: null, _ => null),
-            dotnet: Command());
+            new HiddenGroundReader(kit.Harness.FileSystem, account ?? _account, keys: null, _ => null),
+            dotnet: Command(account));
 
     /// <summary>
     /// The machine's own <c>dotnet</c>, in an account of its own, leaves by that command the mark this looks for, no mark of the PATH's or the certificate's beside it, and NuGet's
@@ -238,7 +271,7 @@ public sealed class DotnetFirstCommandTests : IDisposable
         Assert.EndsWith(".dotnetFirstUseSentinel", mark, StringComparison.Ordinal);
     }
 
-    private DotnetFirstCommand Command() => new(_dotnet, new HarnessFactory().FileSystem, _account, _ => null);
+    private DotnetFirstCommand Command(HomedPlatform? account = null) => new(_dotnet, new HarnessFactory().FileSystem, account ?? _account, _ => null);
 
     /// <summary>The machine's runner, each child of which has <paramref name="account"/> for the .NET CLI's home.</summary>
     private sealed class InAccount(IProcessRunner machine, string account) : IProcessRunner

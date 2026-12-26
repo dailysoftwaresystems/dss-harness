@@ -5587,7 +5587,7 @@ public sealed class CodebaseGraphService(
             request.Shape,
             SettingsOf(request, cancellationToken),
             new CodeGraphReadings(_resolvers.All, tree),
-            await UnitsOfAsync(request.Run, read.View, tree, read.Files, read.Extract, paths.ToHashSet(StringComparer.Ordinal), request.Shape, cancellationToken, read.LinkedFiles?.Invoke()).ConfigureAwait(false),
+            await UnitsOfAsync(request.Run, read.View, tree, read.Files, read.Extract, paths.ToHashSet(StringComparer.Ordinal), paths.Where(path => !read.Files.ContainsKey(path)).ToHashSet(StringComparer.Ordinal), request.Shape, cancellationToken, read.LinkedFiles?.Invoke()).ConfigureAwait(false),
             cancellationToken).ConfigureAwait(false);
         var nodes = new List<CodeChangedNode>();
         var uncompared = new List<CodeUncomparedFile>();
@@ -5652,7 +5652,7 @@ public sealed class CodebaseGraphService(
         // tree's files were read with and under the build units its graph names each file's declarations under, so the views
         // made of them are the tree's own.
         var settings = SettingsOf(request, cancellationToken);
-        var units = await UnitsOfAsync(request, listed, cancellationToken).ConfigureAwait(false);
+        var units = await UnitsOfAsync(request, listed, files.Where(file => file.After is CodeFileSide.None).Select(file => file.Path).ToHashSet(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
         var readings = new CodeGraphReadings(_resolvers.All, request.Tree);
         var blobs = await BlobSidesAsync(
             request.Repository.MainCheckoutRoot,
@@ -6255,7 +6255,7 @@ public sealed class CodebaseGraphService(
     /// (<see cref="ViewRead"/>): the tree's own as this process last linked it; else its own as its records say - an agent's
     /// view the overlay of its record over the base's manifest it stands on; else the base's, as this process last linked it,
     /// else as its manifest says. None where the run has no graph. The one owner of which view the settings
-    /// (<see cref="SettingsOf"/>, <see cref="Sync.Settings"/>) and the build units (<see cref="UnitsOfAsync(CodebaseGraphSync, IReadOnlySet{string}, CancellationToken)"/>)
+    /// (<see cref="SettingsOf"/>, <see cref="Sync.Settings"/>) and the build units (<see cref="UnitsOfAsync(CodebaseGraphSync, IReadOnlySet{string}, IReadOnlySet{string}, CancellationToken)"/>)
     /// of a request's files are of, so a side is never read with one view's settings under another's units.
     /// </summary>
     private ViewRead? ViewOf(OrchestratorLayout run, string? agent, CancellationToken cancellationToken)
@@ -6294,9 +6294,9 @@ public sealed class CodebaseGraphService(
     /// <summary>
     /// What each side of a change of <paramref name="request"/>'s tree is read under (<see cref="SideUnits"/>): the build units each
     /// language's resolver tells of the view the request reads (<see cref="ViewOf"/>), with <paramref name="changed"/>, the
-    /// files the change compares, beside its own; none where the run has no graph, which names nothing under a unit.
+    /// files the change compares, beside its own, and those it takes out (<paramref name="takenOut"/>); none where the run has no graph, which names nothing under a unit.
     /// </summary>
-    private async Task<SideUnits> UnitsOfAsync(CodebaseGraphSync request, IReadOnlySet<string> changed, CancellationToken cancellationToken)
+    private async Task<SideUnits> UnitsOfAsync(CodebaseGraphSync request, IReadOnlySet<string> changed, IReadOnlySet<string> takenOut, CancellationToken cancellationToken)
     {
         var run = request.Run;
         var tree = request.Tree;
@@ -6306,7 +6306,7 @@ public sealed class CodebaseGraphService(
             return SideUnits.None;
         }
 
-        return await UnitsOfAsync(run, view.Name, tree, view.Entries, path => view.Held?.Files?.GetValueOrDefault(path)?.Extract ?? Stored(path), changed, request.Shape, cancellationToken, view.Held?.LinkedFiles).ConfigureAwait(false);
+        return await UnitsOfAsync(run, view.Name, tree, view.Entries, path => view.Held?.Files?.GetValueOrDefault(path)?.Extract ?? Stored(path), changed, takenOut, request.Shape, cancellationToken, view.Held?.LinkedFiles).ConfigureAwait(false);
 
         // The extract the records hold of the file at path, as any read of the graph outside a sync's link finds it (ReadExtract);
         // null where they hold none, or one that does not read - taken out and said, or said not taken out and marked for the
@@ -6321,18 +6321,18 @@ public sealed class CodebaseGraphService(
     /// What each side of a change of the tree at <paramref name="tree"/> is read under (<see cref="SideUnits"/>): the build units
     /// each language's resolver tells (<see cref="ICodeGraphResolver.UnitsOfAsync"/>) of the view <paramref name="view"/> of its
     /// files <paramref name="entries"/>, of which the graph holds <paramref name="held"/>, the records its last bind kept under
-    /// its place - with <paramref name="changed"/>, the files the change compares, beside its own, each of the languages
+    /// its place - with <paramref name="changed"/>, the files the change compares, beside its own, and <paramref name="takenOut"/>, those of them it takes out, each of the languages
     /// <paramref name="shape"/> gives its path to; <paramref name="linked"/>,
     /// which of the entries each resolver binds where the view holds it (<see cref="CodeGraphTree.LinkedFiles"/>), names the
     /// tree the records must stand for (<see cref="CodeGraphTree.DigestFor"/>) with no look at every entry.
     /// </summary>
-    private async Task<SideUnits> UnitsOfAsync(OrchestratorLayout run, string view, string tree, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, Func<string, FileExtract?> held, IReadOnlySet<string> changed, CodebaseGraphShape shape, CancellationToken cancellationToken, CodeGraphLinkedFiles? linked = null)
+    private async Task<SideUnits> UnitsOfAsync(OrchestratorLayout run, string view, string tree, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, Func<string, FileExtract?> held, IReadOnlySet<string> changed, IReadOnlySet<string> takenOut, CodebaseGraphShape shape, CancellationToken cancellationToken, CodeGraphLinkedFiles? linked = null)
     {
         var byLanguage = new Dictionary<string, Func<string, CodeGraphUnits>>(StringComparer.Ordinal);
 
         foreach (var resolver in _resolvers.All)
         {
-            var units = await CodeGraphResolvers.UnitsOfAsync(resolver, new CodeGraphTree(tree, ResolvedPlace(run, view, resolver), entries) { LinkedFiles = linked }, held, changed, path => _extractors.LanguagesOf(path, shape.Languages, shape.Claims), cancellationToken).ConfigureAwait(false);
+            var units = await CodeGraphResolvers.UnitsOfAsync(resolver, new CodeGraphTree(tree, ResolvedPlace(run, view, resolver), entries) { LinkedFiles = linked, TakenOut = takenOut }, held, changed, path => _extractors.LanguagesOf(path, shape.Languages, shape.Claims), cancellationToken).ConfigureAwait(false);
 
             foreach (var language in resolver.Languages)
             {

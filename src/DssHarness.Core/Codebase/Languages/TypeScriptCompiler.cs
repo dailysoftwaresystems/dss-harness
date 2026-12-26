@@ -14,7 +14,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="Version">Its version, as its package says it.</param>
 /// <param name="Package">Its package's folder, full, with no link in its path.</param>
 /// <param name="Program">
-/// The program its own language server is, from version 7, which its package for this system holds; null up to 6, whose server
+/// The program its own language server is, from version 7, which its package for this system holds; null of 6, whose server
 /// is JavaScript that Node runs (<see cref="TypeScriptServer"/>).
 /// </param>
 internal sealed record TypeScriptCompiler(string Version, string Package, string? Program);
@@ -40,6 +40,12 @@ internal sealed class TypeScriptCompilers(IFileSystem fileSystem, PlatformId sys
 
     /// <summary>The first version whose package holds its compiler as a program of each system's own.</summary>
     private const int Native = 7;
+
+    /// <summary>The least version served: a project on an older one is lacking, which says so, and every test of it runs.</summary>
+    internal const int Oldest = 6;
+
+    /// <summary>The newest version served: what a package of the tree gives by a range of versions is read by it, for the package's file names no project and so no compiler.</summary>
+    internal static readonly Version Newest = new(7, 0, 2);
 
     /// <summary>Finds the Vue tools a project has installed beside its compiler.</summary>
     public VueToolsFinder Vue => field ??= new(fileSystem, this);
@@ -138,6 +144,11 @@ internal sealed class TypeScriptCompilers(IFileSystem fileSystem, PlatformId sys
         if (version is null || !int.TryParse(version.AsSpan(0, Math.Max(0, version.IndexOf('.'))), NumberStyles.None, CultureInfo.InvariantCulture, out var major))
         {
             return new(null, $"the TypeScript at '{said}' says no version of its own - {Installing}");
+        }
+
+        if (major < Oldest)
+        {
+            return new(null, $"the TypeScript {version} at '{said}' is older than {Oldest}, the least that is asked - {Installing}");
         }
 
         if (major >= Native)

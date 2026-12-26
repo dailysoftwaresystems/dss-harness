@@ -175,6 +175,50 @@ public sealed class CheckoutAffectedTests
     }
 
     /// <summary>
+    /// A link to a folder, whose name says no language, stands in the project whose build reads what is below it: one the change makes, leads elsewhere or takes away runs that project's tests, and no other's. One to a
+    /// document runs none.
+    /// </summary>
+    [Theory]
+    [InlineData("made")]
+    [InlineData("moved")]
+    [InlineData("taken away")]
+    [InlineData("document")]
+    public async Task ALinkToAFolder_RunsTheTestsOfTheProjectItStandsIn(string how)
+    {
+        using var tree = await ShopAsync();
+        await tree.RunGitAsync("config", "core.symlinks", "true");
+        tree.Project("App/App.csproj", new MsbuildProject { BuildWrites = false, Packages = ["xunit.v3"] });
+        tree.Write("App/AppTests.cs", "public class AppTests { [Xunit.Fact] public void Tells() { } }\n");
+        tree.Write("shared/v1/Clock.cs", "public static class Clock { public static int Now() => 1; }\n");
+        tree.Write("shared/v2/Clock.cs", "public static class Clock { public static int Now() => 2; }\n");
+        tree.Write("shared/NOTES", "Notes.\n");
+        var link = Path.Combine(tree.Tree, "App", "Linked");
+
+        if (how is "moved" or "taken away")
+        {
+            TestLinks.OrSkip(() => Directory.CreateSymbolicLink(link, Path.Combine("..", "shared", "v1")));
+        }
+
+        await tree.CommitAsync();
+
+        if (how is "moved" or "taken away")
+        {
+            Directory.Delete(link);
+        }
+
+        if (how != "taken away")
+        {
+            TestLinks.OrSkip(() => Directory.CreateSymbolicLink(link, Path.Combine("..", "shared", how == "document" ? "NOTES" : "v2")));
+        }
+
+        var asked = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.Equal(1, asked.Files);
+        Assert.Equal(how == "document" ? [] : ["AppTests.Tells"], asked.Ask.Answer.Tests.Select(reach => reach.Test.Qualified).Distinct());
+        Assert.Contains(asked.Ask.Answer.Doubts, doubt => doubt.Path == "App/Linked" && doubt.Why.Contains("a link, which the graph does not follow", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// A repository of its own inside the checkout is no file of the checkout's: it is said, never read as one, and the changes
     /// beside it choose as they would without it.
     /// </summary>

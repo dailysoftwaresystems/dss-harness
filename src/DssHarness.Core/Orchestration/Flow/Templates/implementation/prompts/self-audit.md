@@ -20,14 +20,14 @@ The plan's definition of done, which this round is held against statement by sta
 
 {planning.plan.latest.done}
 
-Its items:
-
-{planning.plan.latest.items}
-
 This is round {iteration}. This round's work items, as its plan check passed them: the plan's in round 1, the last
 audit's after that, with any a change of plan added:
 
 {item-check.items}
+
+What the items of the rounds before this one had to hold, by name and definition of done alone:
+
+{run.earlierItems}
 
 Where this is past the first round, the item audit searched the data for what these items' classes decide, before they
 were built. Its findings, with the sites it found that the items' site lists lacked and the cells of their universes
@@ -102,9 +102,11 @@ never of the baseline, whose failing to run is no part of what was asked: it is 
 
 ## What to do
 
-1. Hold the request, the plan's definition of done and each item of this round against the tree, statement by
-   statement: is each part there, and is it what was asked? A statement that does not hold is a finding, even where the records name it as left, but for an item a person
-   skipped.
+1. Hold the request, the plan's definition of done, each item of this round and each statement the earlier
+   rounds' items had to hold against the tree, statement by statement: is each part there, and is it what was asked - and
+   does what an earlier round built still hold after this one's work? A statement that does not hold is a finding, even
+   where the records name it as left, but for an item a person skipped and for an earlier statement that a later round's
+   item changed.
 2. Look for what was left out without being said. An item a person chose to skip shows above among what was not
    checked: it is not a finding and gets no work item.
 3. A red gate, an arm of the sweep that is not as it should be and a finding of the registry's checks are findings,
@@ -142,9 +144,10 @@ read in full that reached no test, with what it reached:
 {run.affected}
 
 A unit may name only tests that are there or that the item writes, and none a leg leaves out. Judge each change that
-reached no test, beside changes that reached one: where it reaches code a test reads, or adds a behaviour no test
-pins, that is a finding, and the work item that repairs it names the tests. A noTests whose reason does not hold is a
-finding too.
+reached no test, beside changes that reached one: where a test comes to it and was not chosen, or it adds a behaviour
+no test pins, that is a finding, which says what brings the test to the change, and the work item that repairs it
+names the tests. That more tests could have run is none: a file of a kind the engine does not read chooses no test and
+is named so. A noTests whose reason does not hold is a finding too.
 
 ## What to return
 

@@ -90,10 +90,10 @@ public sealed class ClangInstallsTests
     [Fact]
     public void AMachineWithNone_IsToldWhatInstallsIt()
     {
-        const string None = "no installed clang with its library, libclang, was found. C and C++ are read with clang 20 or a later one: ";
+        const string None = "no installed clang with its library, libclang, was found. C and C++ are read with clang 21 or a later one: ";
 
         Assert.Equal(None + "LLVM's own installer has it, and a Visual Studio whose component 'C++ Clang Compiler for Windows' is that new, as Visual Studio 2022's is not", ClangInstalls.Missing(PlatformId.Windows));
         Assert.Equal(None + "a newer Xcode or its Command Line Tools have it; Apple numbers its clang otherwise, so the one there is asked what it tells, and not judged by its number", ClangInstalls.Missing(PlatformId.MacOs));
-        Assert.Equal(None + "a distribution's libclang package of that version has it, as Ubuntu's libclang1-20 beside libclang-common-20-dev: clang 18, Ubuntu 24.04's own, is too old", ClangInstalls.Missing(PlatformId.Linux));
+        Assert.Equal(None + "a distribution's libclang package of that version has it, as Ubuntu's libclang1-21 beside libclang-common-21-dev: clang 18, Ubuntu 24.04's own, is too old", ClangInstalls.Missing(PlatformId.Linux));
     }
 }

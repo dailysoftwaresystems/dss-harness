@@ -1493,8 +1493,8 @@ public sealed class LegRunService(
 
         // Where the leg works, on every line it ends with: its tree, or a copy of it - a host's, which this machine makes.
         var tree = leg.Synced && request.Here is null
-            ? new WorkedTree(leg.HostTreeRoot) { CopyOf = leg.TreeRoot }
-            : new WorkedTree(leg.HostTreeRoot);
+            ? new WorkedTree(leg.HostTreeRoot) { CopyOf = leg.TreeRoot, Build = leg.WorkedBuild }
+            : new WorkedTree(leg.HostTreeRoot) { Build = leg.WorkedBuild };
 
         if (lockedTrees.TryGetValue(leg.TreeKey, out var treeHeld))
         {

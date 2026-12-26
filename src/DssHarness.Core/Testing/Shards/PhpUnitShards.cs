@@ -18,10 +18,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Read from the source of PHPUnit 10.5, 11.5, 12.5 and 13.4; what 13.4.8 and 10.5.67 list and report of a project's
-/// whole run was measured, on PHP 8.4.28, and so was what 10.5.67 says where a listing meets a filter or a group; the
-/// rest was not. From 11.5 on, a listing is of what its filters and its groups choose; 10.5 says that it passes over
-/// each its command gives, and is refused. Each of a data provider's sets is listed, and its report says which set each
+/// Read from the source of PHPUnit 11.5, 12.5 and 13.4; what 13.4.8 lists and reports of a project's
+/// whole run was measured, on PHP 8.4.28; the rest was not. A listing is of what its filters and its groups choose; that of PHPUnit 10, which passes over them, is
+/// told by its form and refused. Each of a data provider's sets is listed, and its report says which set each
 /// test had after its name. Of several <c>--filter</c> it takes the last. One that begins with a letter or a digit is
 /// an expression without delimiters, whatever its case, found anywhere in a class, its test and its set; so it is held
 /// in each shard's own. One that names a set by <c>#</c> or <c>@</c> is not an expression alone, and is refused. A test
@@ -72,9 +71,6 @@ public sealed class PhpUnitShards : ITestShardStrategy
     /// <summary>A class by its whole name.</summary>
     private static readonly Regex ClassName = LinearRegex.Compile(@"^[A-Za-z0-9_\\\u0080-\uFFFF]+\z");
 
-    /// <summary>How PHPUnit 10 says that its listing passes over what its command chooses.</summary>
-    private static readonly Regex PassesOver = LinearRegex.Compile(@"options cannot be combined, (?<option>--[a-z-]+) is ignored");
-
     /// <summary>The line PHPUnit begins everything it says with.</summary>
     private static readonly Regex Banner = LinearRegex.Compile("^PHPUnit .* by Sebastian Bergmann");
 
@@ -123,7 +119,7 @@ public sealed class PhpUnitShards : ITestShardStrategy
     /// <inheritdoc/>
     /// <remarks>
     /// The class that runs it: a unit of its name, after the namespace it is in, whose file - where the listing names one,
-    /// as PHPUnit 11.5 and later do - is one that declares that class. Where the listing names no file, every class of the
+    /// as PHPUnit does - is one that declares that class. Where the listing names no file, every class of the
     /// name runs it: more, never fewer.
     /// </remarks>
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test)
@@ -231,11 +227,6 @@ public sealed class PhpUnitShards : ITestShardStrategy
             start.Giving(tests.Command, Options.Read(start.Own).With([$"{List}={list}"], null, Report, Log)),
             cancellationToken).ConfigureAwait(false);
 
-        if (PassesOver.Match(answer.Output + answer.Error) is { Success: true } over)
-        {
-            throw Unlisted($"lists its tests whatever '{over.Groups["option"].Value}' chooses, as 11.5 and later do not");
-        }
-
         if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
         {
             // The line it begins with says nothing of what went wrong.
@@ -247,18 +238,15 @@ public sealed class PhpUnitShards : ITestShardStrategy
         var classes = new List<(string Name, string? File)>();
         var listed = new Dictionary<string, List<ListedTest>>(StringComparer.Ordinal);
         string? unselectable = null;
-        var old = false;
         var problem = Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), element =>
         {
-            if (element.Name.LocalName is not ("testClass" or "testCaseClass"))
+            if (element.Name.LocalName != "testClass")
             {
-                unselectable ??= $"the PHPT test '{(string?)element.Attribute("file") ?? (string?)element.Attribute("path")}'";
+                unselectable ??= $"the PHPT test '{(string?)element.Attribute("file")}'";
                 return;
             }
 
             var name = (string?)element.Attribute("name") ?? string.Empty;
-
-            old |= element.Name.LocalName == "testCaseClass";
 
             if (!ClassName.IsMatch(name))
             {
@@ -272,13 +260,13 @@ public sealed class PhpUnitShards : ITestShardStrategy
             }
 
             tested.AddRange(element.Elements()
-                .Where(test => test.Name.LocalName is "testMethod" or "testCaseMethod")
+                .Where(test => test.Name.LocalName == "testMethod")
                 .Select(test => new ListedTest(Reported(name, (string?)test.Attribute("name") ?? string.Empty), (string?)test.Attribute("id") ?? string.Empty)));
         });
 
         if (problem is not null || unselectable is not null)
         {
-            throw Unlisted(problem is null ? $"lists {unselectable}, which no '{Filter}' chooses alone" : $"wrote a listing that could not be read: {problem}");
+            throw Unlisted(problem == Older ? Older : problem is null ? $"lists {unselectable}, which no '{Filter}' chooses alone" : $"wrote a listing that could not be read: {problem}");
         }
 
         var sources = new SourceFiles(tests.Files, tests.Start);
@@ -286,7 +274,7 @@ public sealed class PhpUnitShards : ITestShardStrategy
         return new TestListing(
             [.. classes.Select(one => new TestUnit(one.Name, listed[one.Name]) { Source = one.File is null ? null : sources.Name(one.File), Given = Quoted(one.Name) })])
         {
-            MayBeGone = (old ? "PHPUnit 10 lists what its configuration's groups leave out, and " : string.Empty) + "a data provider may have had other sets when it ran",
+            MayBeGone = "a data provider may have had other sets when it ran",
         };
 
         static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"PHPUnit {why}. No test was run.");
@@ -371,6 +359,9 @@ public sealed class PhpUnitShards : ITestShardStrategy
     /// <summary>A class as PHPUnit names it, from its name as <see cref="Quoted"/> gave it.</summary>
     private static string Unquoted(string given) => given.Replace(@"\\", @"\", StringComparison.Ordinal);
 
+    /// <summary>What is said of a listing whose root is version 10's.</summary>
+    private const string Older = "lists its tests as one of version 10 does, whatever its command chooses among them, and 11.5 is the least whose tests are split: install it or a later one";
+
     /// <summary>
     /// Tells <paramref name="each"/> every class of a listing, and every test of another kind, and answers why it is none;
     /// null where it was read whole.
@@ -382,12 +373,12 @@ public sealed class PhpUnitShards : ITestShardStrategy
             using var text = open();
             using var reader = JUnitReport.ReaderOf(text);
 
-            if (JUnitReport.RootOf(reader) is not ("testSuite" or "tests") and var root)
+            if (JUnitReport.RootOf(reader) is not "testSuite" and var root)
             {
-                return $"its root is '{root}', and a listing's is 'testSuite' or 'tests'";
+                return root == "tests" ? Older : $"its root is '{root}', and a listing's is 'testSuite'";
             }
 
-            JUnitReport.ElementsOf(reader, () => reader.LocalName is "testClass" or "testCaseClass" or "phpt" or "phptFile", each);
+            JUnitReport.ElementsOf(reader, () => reader.LocalName is "testClass" or "phpt", each);
             return null;
         }
         catch (XmlException ex)

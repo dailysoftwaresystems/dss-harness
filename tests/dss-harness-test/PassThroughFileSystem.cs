@@ -67,6 +67,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual string? SymbolicLinkTarget(string path) => inner.SymbolicLinkTarget(path);
 
+    public virtual void CreateDirectoryLink(string path, string target) => inner.CreateDirectoryLink(path, target);
+
     public virtual long DirectorySize(string path) => inner.DirectorySize(path);
 
     public virtual DiskSpace SpaceAt(string path) => inner.SpaceAt(path);
@@ -237,6 +239,8 @@ internal sealed class LooksThrough(IFileSystem inner, string link) : PassThrough
     public override bool IsLink(string path) => base.IsLink(Seen(path));
 
     public override string? SymbolicLinkTarget(string path) => base.SymbolicLinkTarget(Seen(path));
+
+    public override void CreateDirectoryLink(string path, string target) => base.CreateDirectoryLink(Seen(path), target);
 
     public override IEnumerable<string> EnumerateFiles(string path, bool recursive) => base.EnumerateFiles(Seen(path), recursive);
 

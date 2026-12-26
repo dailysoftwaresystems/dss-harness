@@ -725,6 +725,197 @@ public sealed class ClangFrameworkTests
         Assert.Equal(["Shop.Shows"], Tests(tree, "config.hpp", "cpp:Config.size()const"));
     }
 
+    /// <summary>A template's body in a file of its own chooses the tests that run it, whatever of C++'s endings the file has.</summary>
+    [Theory]
+    [InlineData("tpp")]
+    [InlineData("tcc")]
+    [InlineData("txx")]
+    [InlineData("h++")]
+    public void ATemplatesBodyInAFileOfItsOwn_ChoosesTheTestsThatRunIt(string ending)
+    {
+        var body = $"bodies.{ending}";
+        var tree = AffectedTree.Of(
+            (body, "template <class T> T twice(T of) { return of + of; }\ntemplate <class T> T same(T of) { return of; }\n"),
+            ("math.hpp", $"#pragma once\ntemplate <class T> T twice(T of);\ntemplate <class T> T same(T of);\n#include \"{body}\"\n"),
+            ("tests/test.cpp", """
+                #include <gtest/gtest.h>
+                #include "../math.hpp"
+                TEST(Shop, Twice) { EXPECT_EQ(4, twice(2)); }
+                TEST(Shop, Same) { EXPECT_EQ(2, same(2)); }
+                """));
+
+        var affected = tree.Affected(body, tree.Queries.ExtractOf(body)!.Nodes.Single(node => node.Name == "twice").Id.Whole());
+
+        Assert.Equal(["Shop.Twice"], affected.Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name));
+        Assert.Empty(affected.Doubts);
+    }
+
+    /// <summary>
+    /// A list of macro uses is the text of each declaration that includes it within itself - an enumeration, a function's body, a table -: a line changed or
+    /// added chooses the tests of those, and of what a line of it names, whatever the file's ending, and no other; where one of them is an enumeration, of each constant, whose
+    /// value a line more moves.
+    /// </summary>
+    [Theory]
+    [InlineData("def", "COLOR(red, 1)\nCOLOR(green, 7)\nCOLOR(blue, 3)\n")]
+    [InlineData("inl", "COLOR(red, 1)\nCOLOR(green, 7)\nCOLOR(blue, 3)\n")]
+    [InlineData("def", "COLOR(red, 1)\nCOLOR(amber, 9)\nCOLOR(green, 2)\nCOLOR(blue, 3)\n")]
+    [InlineData("hpp", "COLOR(red, 1)\nCOLOR(amber, 9)\nCOLOR(green, 2)\nCOLOR(blue, 3)\n")]
+    [InlineData("def", "COLOR(red, 1)\nCOLOR(green, 2)\n")]
+    public void AListOfMacroUses_IsTheTextOfWhatIncludesItWithinItself(string ending, string changed)
+    {
+        var list = $"colors.{ending}";
+        (string Path, string Text)[] files =
+        [
+            (list, "COLOR(red, 1)\nCOLOR(green, 2)\nCOLOR(blue, 3)\n"),
+            ("color.hpp", $"#pragma once\nenum Color {{\n#define COLOR(name, value) name,\n#include \"{list}\"\n#undef COLOR\n  last\n}};\nconst char* shown(int of);\nint tabled(int at);\nint other();\n"),
+            ("color.cpp", $$"""
+                #include "color.hpp"
+                const char* shown(int of) {
+                  switch (of) {
+                #define COLOR(name, value) case value: return #name;
+                #include "{{list}}"
+                #undef COLOR
+                  }
+                  return "";
+                }
+                #define COLOR(name, value) value,
+                static const int rows[] = {
+                #include "{{list}}"
+                };
+                #undef COLOR
+                int tabled(int at) { return rows[at]; }
+                int other() { return 4; }
+                """),
+            ("tests/test.cpp", """
+                #include <gtest/gtest.h>
+                #include "../color.hpp"
+                TEST(Shop, Shows) { EXPECT_EQ(0, shown(1)[0] - 'r'); }
+                TEST(Shop, Green) { EXPECT_EQ(1, green); }
+                TEST(Shop, Tabled) { EXPECT_EQ(1, tabled(0)); }
+                TEST(Shop, IsNone) { EXPECT_EQ(4, other()); }
+                """),
+        ];
+        var before = AffectedTree.Of(files);
+        files[0] = (list, changed);
+        var tree = before.With(files);
+        var affected = tree.AffectedSince(before, [.. tree.ChangesSince(before)]);
+
+        Assert.Equal(["Shop.Green", "Shop.Shows", "Shop.Tabled"], affected.Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(affected.Doubts, doubt => doubt.Kind == GraphAffectedDoubts.UnreadLanguage);
+    }
+
+    /// <summary>
+    /// A list included at a file's top is what each file that includes it makes of it, so a line of it may be met by all it is loaded with, though something names what one of them
+    /// makes; a use of a macro the file itself takes in is one thing to all, met by what names it, and by all where nothing does.
+    /// </summary>
+    [Fact]
+    public void AMacroUseAtAFilesTop_IsWhatItsFileIsLoadedWith_ButOfItsOwnMacro()
+    {
+        var tree = AffectedTree.Of(
+            ("commands.def", "COMMAND(add)\nCOMMAND(sub)\n"),
+            ("commands.hpp", "#pragma once\n#define COMMAND(name) inline int name() { return 1; }\n#include \"commands.def\"\n#undef COMMAND\nint count();\n"),
+            ("commands.cpp", """
+                #include "commands.hpp"
+                static int held = 0;
+                static int put(int (*of)()) { return held += of(); }
+                #define COMMAND(name) static int put_##name = put(name);
+                #include "commands.def"
+                int count() { return held; }
+                """),
+            ("flag.hpp", "#pragma once\n#define FLAG(name) inline int name() { return 1; }\n#define HELD(name) static int held_##name = 1;\n"),
+            ("flags.hpp", "#pragma once\n#include \"flag.hpp\"\nFLAG(red)\nFLAG(blue)\nHELD(one)\n"),
+            ("tests/test.cpp", """
+                #include <gtest/gtest.h>
+                #include "../commands.hpp"
+                TEST(Shop, Adds) { EXPECT_EQ(1, add()); }
+                TEST(Shop, Counts) { EXPECT_EQ(2, count()); }
+                """),
+            ("tests/flags.cpp", """
+                #include <gtest/gtest.h>
+                #include "../flags.hpp"
+                TEST(Shop, Red) { EXPECT_EQ(1, red()); }
+                TEST(Shop, Blue) { EXPECT_EQ(1, blue()); }
+                """));
+
+        Assert.Equal(["Shop.Adds", "Shop.Counts"], Tests(tree, "commands.def", "cpp:commands.def:COMMAND(add)"));
+        Assert.Equal(["Shop.Red"], Tests(tree, "flags.hpp", "cpp:flags.hpp:FLAG(red)"));
+        Assert.Equal(["Shop.Blue", "Shop.Red"], Tests(tree, "flags.hpp", "cpp:flags.hpp:HELD(one)"));
+    }
+
+    /// <summary>A list of plain names, which its reader takes for variables, is the text of the table or the enumeration that includes it: a line more chooses the tests of it, and of each constant; so does a function it names.</summary>
+    [Theory]
+    [InlineData("def")]
+    [InlineData("inl")]
+    public void AListOfPlainNames_IsTheTextOfWhatIncludesItWithinItself(string ending)
+    {
+        (string Path, string Text)[] files =
+        [
+            ($"handlers.{ending}", "on_add,\non_sub,\n"),
+            ($"codes.{ending}", "OP_ADD,\nOP_SUB,\n"),
+            ("run.hpp", $"#pragma once\nenum Op {{\n#include \"codes.{ending}\"\n  OP_LAST\n}};\nint on_add();\nint on_sub();\nint on_mul();\nint run(int at);\nint other();\n"),
+            ("run.cpp", $"#include \"run.hpp\"\nint on_add() {{ return 1; }}\nint on_sub() {{ return 2; }}\nint on_mul() {{ return 3; }}\nint other() {{ return 4; }}\nstatic int (*const table[])() = {{\n#include \"handlers.{ending}\"\n}};\nint run(int at) {{ return table[at](); }}\n"),
+            ("tests/test.cpp", """
+                #include <gtest/gtest.h>
+                #include "../run.hpp"
+                TEST(Shop, Runs) { EXPECT_EQ(1, run(0)); }
+                TEST(Shop, Codes) { EXPECT_EQ(1, OP_SUB); }
+                TEST(Shop, IsNone) { EXPECT_EQ(4, other()); }
+                """),
+        ];
+        var before = AffectedTree.Of(files);
+
+        Assert.Equal(["Shop.Runs"], Tests(before, "run.cpp", "cpp:on_add()"));
+        Assert.Equal(["Shop.Runs"], After(0, "on_mul,\non_add,\non_sub,\n"));
+        Assert.Equal(["Shop.Codes"], After(1, "OP_MUL,\nOP_ADD,\nOP_SUB,\n"));
+
+        IEnumerable<string> After(int at, string text)
+        {
+            (string Path, string Text)[] changed = [.. files];
+            changed[at].Text = text;
+            var tree = before.With(changed);
+            return tree.AffectedSince(before, [.. tree.ChangesSince(before)]).Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name).Order(StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>An enumeration with no name is no node, so a list it includes is taken as its file is loaded, as is all of a list's file at a file's top: each constant after a line more has another value.</summary>
+    [Theory]
+    [InlineData("def", "ID(red)\nID(green)\n", "ID(red)\nID(amber)\nID(green)\n", "#define ID(name) name,\n")]
+    [InlineData("def", "red,\ngreen,\n", "red,\namber,\ngreen,\n", "")]
+    [InlineData("inl", "red,\ngreen,\n", "red,\namber,\ngreen,\n", "")]
+    [InlineData("hpp", "red,\ngreen,\n", "red,\namber,\ngreen,\n", "")]
+    public void AListWithinAnEnumerationWithNoName_IsWhatItsFileIsLoadedWith(string ending, string text, string changed, string macro)
+    {
+        (string Path, string Text)[] files =
+        [
+            ($"ids.{ending}", text),
+            ("held.hpp", $"#pragma once\n{macro}enum : unsigned {{\n#include \"ids.{ending}\"\n  last\n}};\n"),
+            ("tests/test.cpp", "#include <gtest/gtest.h>\n#include \"../held.hpp\"\nTEST(Shop, Green) { EXPECT_EQ(1u, green); }\n"),
+        ];
+        var before = AffectedTree.Of(files);
+        files[0].Text = changed;
+        files[1].Text += "inline unsigned named() { return amber; }\n";
+        var tree = before.With(files);
+
+        Assert.Equal(["Shop.Green"], tree.AffectedSince(before, [.. tree.ChangesSince(before).Where(change => change.Path == files[0].Path)]).Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name));
+    }
+
+    /// <summary>A test a macro of the project's own writes is its framework's to run, and nothing names it: changed, it chooses itself alone, though what registers itself by a macro chooses all its file is loaded with.</summary>
+    [Fact]
+    public void ATestAMacroOfTheProjectsOwnWrites_ChoosesItselfAlone()
+    {
+        (string Path, string Text)[] files =
+        [
+            ("my_test.hpp", "#pragma once\n#include <gtest/gtest.h>\n#define MY_TEST(suite, name) TEST(suite, name)\n#define REGISTERED(name) static int held_##name = 1;\n"),
+            ("tests/cart.cpp", "#include \"../my_test.hpp\"\nREGISTERED(one)\nMY_TEST(Cart, Adds) {\n  EXPECT_EQ(1, 1);\n}\nMY_TEST(Cart, Takes) {\n  EXPECT_EQ(2, 2);\n}\n"),
+        ];
+        var before = AffectedTree.Of(files);
+        files[1].Text = files[1].Text.Replace("EXPECT_EQ(1, 1)", "EXPECT_EQ(3, 3)", StringComparison.Ordinal);
+        var tree = before.With(files);
+
+        Assert.Equal(["cpp:tests/cart.cpp:MY_TEST(Cart, Adds)"], tree.AffectedSince(before, [.. tree.ChangesSince(before)]).Tests.Select(test => test.Id));
+        Assert.Equal(2, tree.Affected("tests/cart.cpp", "cpp:tests/cart.cpp:REGISTERED(one)").Tests.Count);
+    }
+
     /// <summary>One that source uses itself, in another it writes out and in code of its own, is no less met by a test that calls it.</summary>
     [Theory]
     [InlineData(false)]

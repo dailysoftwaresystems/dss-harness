@@ -1,0 +1,1 @@
+{"nodes":[{"id":"cpp:half(T)","kind":"member","name":"half","qualified":"half","start":1,"end":2,"signature":"template <class T> T half(T of)","subKind":"function","bodyStart":2,"modifiers":["template"],"minArity":1,"maxArity":1}],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[]}

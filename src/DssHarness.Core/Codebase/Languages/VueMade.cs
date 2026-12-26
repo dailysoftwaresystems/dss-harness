@@ -43,12 +43,6 @@ internal sealed class VueMade
     /// <summary>What of it stands where in the component's file.</summary>
     public IReadOnlyList<VuePlace> Places { get; }
 
-    /// <summary>
-    /// The types the tools declare to every file, where they wrote them into what they made, as version 2.2 does: a file of their own, which it names;
-    /// null where they stand in the tools' own files.
-    /// </summary>
-    public VueTypes? Types { get; init; }
-
     /// <summary>Its lines.</summary>
     public CodeLineIndex Lines => (_text ??= CodeText.Of(Text)).LineIndex;
 
@@ -78,26 +72,6 @@ internal sealed class VueMade
 
     /// <summary>Where the name stands that says what the component is, of one that gives itself out by another's type (<see cref="VueShown"/>); null where its own script says it.</summary>
     public int? GivesOn { get; }
-
-    /// <summary>
-    /// Where the name stands that the member at <paramref name="at"/> of what is made is the value of, a member the tools of version 2 write to hand the script's names to the template
-    /// (<c>total: total as typeof total</c>); null of any other place.
-    /// </summary>
-    /// <param name="at">A character of what is made.</param>
-    public int? ValueOf(int at)
-    {
-        var line = Text.AsSpan(at) is var rest && rest.IndexOf('\n') is var end and >= 0 ? rest[..end] : rest;
-        var colon = line.IndexOf(':');
-
-        if (colon < 1)
-        {
-            return null;
-        }
-
-        var name = line[..colon];
-        var value = line[(colon + 1)..];
-        return value.StartsWith(" ") && value[1..].StartsWith(name) && value[(1 + name.Length)..].StartsWith(" as typeof ") ? at + colon + 2 : null;
-    }
 
     /// <summary>The places of <paramref name="places"/>, in order of where they begin, that hold <paramref name="at"/>: by halves to the last that begins there or before, then back while one may reach so far.</summary>
     private static IEnumerable<VuePlace> Holding(VuePlace[] places, int[] ends, long at, Func<VuePlace, int> start, Func<VuePlace, int> length)

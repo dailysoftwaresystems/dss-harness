@@ -2316,7 +2316,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         public IReadOnlyList<string> Sources()
         {
             var removed = Items("Compile", "Remove").Select(path => Path.GetFullPath(Path.Combine(Folder, path))).ToHashSet(Paths);
-            return [.. Globbed("*.cs").Concat(Items("Compile", "Include")).Where(file => !removed.Contains(Path.GetFullPath(Path.Combine(Folder, file))))];
+            return [.. Globbed("*.cs").Concat(Items("Compile", "Include").SelectMany(Expanded)).Where(file => !removed.Contains(Path.GetFullPath(Path.Combine(Folder, file))))];
         }
 
         /// <summary>
