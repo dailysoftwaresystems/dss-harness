@@ -214,6 +214,37 @@ public static class PhaseParsers
     }
 
     /// <summary>
+    /// The tests of a phase counted as its lines come, by the parsers chosen for them: what <see cref="CountsOf"/> tells of the
+    /// log read so far, for a reader that asks at every line.
+    /// </summary>
+    /// <param name="parsers">The parsers chosen for it.</param>
+    internal static TestsCounted Counting(IReadOnlyList<IResultParser> parsers)
+    {
+        ArgumentNullException.ThrowIfNull(parsers);
+
+        return new TestsCounted(parsers);
+    }
+
+    /// <summary>
+    /// How far a build is as its tool counts its own steps at a line's start - Ninja's <c>[12/400]</c> - or null for a line
+    /// that says no such count.
+    /// </summary>
+    /// <param name="line">The line, as the log holds it.</param>
+    internal static (long Done, long Total)? StepsOf(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        return line.Contains('/', StringComparison.Ordinal) && StepCount.Match(AsRead(line)) is { Success: true } count
+            && long.TryParse(count.Groups[1].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var done)
+            && long.TryParse(count.Groups[2].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var total)
+            && done <= total
+                ? (done, total)
+                : null;
+    }
+
+    private static readonly Regex StepCount = LinearRegex.Compile(@"^\[([0-9]+)/([0-9]+)\] ");
+
+    /// <summary>
     /// The parsers a phase's log is read by, as the record of the phase keeps them for whoever reads its log later
     /// (<see cref="Named"/>): a built-in one by its name, a configured matcher by its whole definition, so a
     /// configuration changed since changes nothing of how the log is read.
@@ -224,7 +255,7 @@ public static class PhaseParsers
         ArgumentNullException.ThrowIfNull(parsers);
 
         return [.. parsers.Select(parser => parser is MatcherParser configured
-            ? JsonSerializer.SerializeToNode(configured.Matcher, Options)
+            ? JsonDepth.ToNode(configured.Matcher, Options)
             : JsonValue.Create(parser.Name))];
     }
 
@@ -251,7 +282,7 @@ public static class PhaseParsers
 
     private static MatcherParser Configured(JsonObject definition)
     {
-        var matcher = definition.Deserialize<ProblemMatcher>(Options)!;
+        var matcher = definition.ReadAs<ProblemMatcher>(Options)!;
 
         matcher.Compile();
 
@@ -359,6 +390,38 @@ public static class PhaseParsers
         {
             number++;
             yield return new NumberedLine(number, number, line);
+        }
+    }
+
+    /// <summary>The tests of a phase that runs, counted a line at a time (<see cref="Counting"/>).</summary>
+    internal sealed class TestsCounted
+    {
+        private readonly OnePass _pass;
+        private readonly (TestTells Tells, TestTally Tally)[] _telling;
+
+        internal TestsCounted(IReadOnlyList<IResultParser> parsers)
+        {
+            _pass = new OnePass(parsers, _ => { });
+            _telling = [.. parsers.Select((parser, at) => ((parser as IBuiltInParser)?.Tells, Tally: _pass.TallyOf(at))).Where(read => read.Tells is not null).Select(read => (read.Tells!, read.Tally))];
+        }
+
+        /// <summary>Reads the next line, and tells how many tests have ended and how many there are, each null where that is not told.</summary>
+        /// <param name="line">The line, as the log holds it.</param>
+        /// <param name="number">Its number.</param>
+        public (long? Done, long? Total) Read(string line, long number)
+        {
+            var at = (int)Math.Min(number, int.MaxValue);
+            _pass.Read(new NumberedLine(at, at, AsRead(line)));
+
+            foreach (var (tells, tally) in _telling)
+            {
+                if (tally.Any)
+                {
+                    return tally.Running(tells);
+                }
+            }
+
+            return (null, null);
         }
     }
 

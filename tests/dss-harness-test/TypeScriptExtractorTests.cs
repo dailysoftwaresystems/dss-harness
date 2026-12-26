@@ -860,7 +860,7 @@ public sealed class TypeScriptExtractorTests : CodeGraphExtractorContractTests<T
             """);
 
         Assert.Equal(
-            [("typescript:src/o.ts.Outcome", "Failure"), ("typescript:src/o.ts.Outcome", "Success"), ("typescript:src/o.ts.Shaped", "First"), ("typescript:src/o.ts.Shaped", "Second")],
+            [("typescript:src/o.ts.Outcome", "Failure"), ("typescript:src/o.ts.Outcome", "Success"), ("typescript:src/o.ts.Shaped.first", "First"), ("typescript:src/o.ts.Shaped.second", "Second")],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.References).Select(reference => (reference.From.Whole(), reference.Name)));
     }
 

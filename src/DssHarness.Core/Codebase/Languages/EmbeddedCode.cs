@@ -233,14 +233,7 @@ internal static class EmbeddedCode
 /// <param name="Parameters">The parameters the function is given: the names the markup declares where the code stands that it names.</param>
 /// <param name="Offset">Where the code stands in the host.</param>
 /// <param name="Code">The code, its line breaks the host's own.</param>
-internal sealed record CodeRegion(QualifiedName Node, string Parameters, long Offset, string Code)
-{
-    /// <summary>
-    /// Whether the code is the call of a handler a markup names, which its framework makes with whatever the event gives:
-    /// its call says no count of arguments.
-    /// </summary>
-    public bool Called { get; init; }
-}
+internal sealed record CodeRegion(QualifiedName Node, string Parameters, long Offset, string Code);
 
 /// <summary>
 /// The names a markup's code declares for what stands after it, each over the stretch of the host it is declared for -

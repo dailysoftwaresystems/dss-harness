@@ -24,7 +24,7 @@ public sealed record GitIndexEntry(char Tag, string Mode, string ObjectId, int S
     public bool IsSkipWorktree => Tag is 'S' or 's';
 
     /// <summary>Whether the entry records a submodule's commit rather than a file.</summary>
-    public bool IsSubmodule => Mode == "160000";
+    public bool IsSubmodule => Mode == GitEntry.SubmoduleMode;
 
     /// <summary>Whether git records the entry as a link.</summary>
     public bool IsLink => Mode == GitEntry.LinkMode;

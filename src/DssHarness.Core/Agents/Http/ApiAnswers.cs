@@ -155,7 +155,7 @@ public static class ApiAnswers
 
         try
         {
-            return JsonDepth.ParseNode(json) as JsonObject;
+            return JsonDepth.ParseNode(json, JsonDepth.LastStands) as JsonObject;
         }
         catch (JsonException)
         {
@@ -326,18 +326,18 @@ public static class ApiAnswers
     /// <summary>The text <paramref name="value"/> holds as <paramref name="name"/>; null where it holds none.</summary>
     /// <param name="value">An object, or any value, which holds none.</param>
     /// <param name="name">The member's name.</param>
-    public static string? Text(JsonElement value, string name)
+    public static string? Text(JsonPart value, string name)
         => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var member) && member.ValueKind == JsonValueKind.String ? member.GetString() : null;
 
     /// <summary>The count <paramref name="value"/> holds as <paramref name="name"/>; null where it holds none.</summary>
     /// <param name="value">An object, or any value, which holds none.</param>
     /// <param name="name">The member's name.</param>
-    public static long? Count(JsonElement value, string name)
+    public static long? Count(JsonPart value, string name)
         => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var member) && member.ValueKind == JsonValueKind.Number && member.TryGetInt64(out var count) ? count : null;
 
     /// <summary>The object <paramref name="value"/> holds as <paramref name="name"/>; null where it holds none.</summary>
     /// <param name="value">An object, or any value, which holds none.</param>
     /// <param name="name">The member's name.</param>
-    public static JsonElement? Member(JsonElement value, string name)
+    public static JsonPart? Member(JsonPart value, string name)
         => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var member) && member.ValueKind == JsonValueKind.Object ? member : null;
 }

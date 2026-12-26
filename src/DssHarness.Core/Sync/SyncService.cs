@@ -282,7 +282,8 @@ public sealed class SyncSource : IDisposable
         Git.GitHistoryWanted? history,
         HistoryPacks? packs = null,
         int uncommittedChanges = 0,
-        bool? configurationExecutable = null)
+        bool? configurationExecutable = null,
+        TreeSubmodules? submodules = null)
     {
         if (history?.Commit is not null && packs is null)
         {
@@ -296,6 +297,7 @@ public sealed class SyncSource : IDisposable
         ConfigurationExecutable = configurationExecutable;
         History = history;
         Packs = packs;
+        Submodules = submodules ?? new TreeSubmodules([], [.. files.Paths]);
         Read = new TreeReading(context.Layout.RepositoryRoot, history?.Commit, uncommittedChanges);
     }
 
@@ -313,11 +315,27 @@ public sealed class SyncSource : IDisposable
 
     /// <summary>
     /// How many bytes of git's a copy made new from this reading is sent, and keeps in its repository: the pack of the
-    /// commit, and of every commit behind it where they are asked for. Nothing where the reading names no commit.
+    /// commit, and of every commit behind it where they are asked for, and as much of each submodule. Nothing where the
+    /// reading names no commit.
     /// </summary>
     /// <param name="cancellationToken">Stops the packing it is counted by.</param>
     internal async Task<long> NewCopyHistoryBytesAsync(CancellationToken cancellationToken)
-        => Packs is { } packs ? (await packs.ForAsync(leftOut: null, cancellationToken).ConfigureAwait(false)).Bytes : 0;
+    {
+        var bytes = 0L;
+
+        foreach (var packs in EachPacks)
+        {
+            bytes += (await packs.ForAsync(leftOut: null, cancellationToken).ConfigureAwait(false)).Bytes;
+        }
+
+        return bytes;
+    }
+
+    /// <summary>The packs of the tree's own history and of each submodule's, where they name a commit.</summary>
+    private IEnumerable<HistoryPacks> EachPacks => Submodules.All.Select(submodule => submodule.Packs).Prepend(Packs).OfType<HistoryPacks>();
+
+    /// <summary>The submodules a copy is given as repositories of their own, and the files that are in none.</summary>
+    internal TreeSubmodules Submodules { get; }
 
     /// <summary>Whether the reading was let go, and what was packed for its copies with it.</summary>
     internal bool Disposed { get; private set; }
@@ -326,7 +344,11 @@ public sealed class SyncSource : IDisposable
     public void Dispose()
     {
         Disposed = true;
-        Packs?.Dispose();
+
+        foreach (var packs in EachPacks)
+        {
+            packs.Dispose();
+        }
     }
 
     /// <summary>
@@ -541,7 +563,7 @@ public interface ISyncService : IUseCase
 }
 
 /// <inheritdoc cref="ISyncService"/>
-public sealed class SyncService(
+public sealed partial class SyncService(
     IHarnessContextLoader contextLoader,
     IManifestBuilder manifestBuilder,
     ISyncTransport localTransport,
@@ -1183,6 +1205,17 @@ public sealed class SyncService(
         var mine = state is CopyState.Created or CopyState.Harness or CopyState.Unfinished;
         var adopting = !mine && options.Adopts(transport.Host);
 
+        // What the repositories of the tree's submodules there are to be given, and which stand where the tree has none now -
+        // one that holds nothing the sync carries is a directory holding nothing, once its repository is gone.
+        // Asked only of a copy that is this harness's to write, or is being taken over: any other is refused as what it is.
+        var submodules = mine || adopting
+            ? await WeighSubmodulesAsync(source, destination, transport, destinationRoot, created, cancellationToken).ConfigureAwait(false)
+            : new SubmodulesToCarry([], []);
+        var emptied = submodules.Gone.ToHashSet(StringComparer.Ordinal);
+
+        emptied.IntersectWith(destination.Withholding);
+        destination = destination with { Hollow = [.. destination.Hollow.Concat(emptied).Order(StringComparer.Ordinal)] };
+
         // Planned by which names the copy takes for one, looked at there - never in a directory that is not this harness's to
         // write, which the sync refuses whatever the plan is.
         if (mine || adopting)
@@ -1201,6 +1234,8 @@ public sealed class SyncService(
         // gate every plan carried passes, asked here before the copy is marked, made or given a history.
         var admitted = await AdmittedPlan.OfAsync(plan, transport, destinationRoot, cancellationToken).ConfigureAwait(false);
 
+        submodules = await PackedAsync(source, submodules, cancellationToken).ConfigureAwait(false);
+
         // Made once nothing refuses it, marked as a sync that has begun, and as finished once the copy is verified: a first
         // sync that stops part way leaves a copy no run began with. Said here alone, a dry run as the run it previews: a copy
         // the gate refuses is said made by neither.
@@ -1218,13 +1253,15 @@ public sealed class SyncService(
         // this tree's, so git there would go on answering about HEAD for another tree whatever this sync carried.
         if (history.Mismatch is { } mismatch)
         {
-            throw new HarnessException(
-                HarnessExit.Refused,
-                $"{transport.Host}: the git repository at '{destinationRoot}' names its objects by {mismatch.Theirs}, and this "
-                + $"tree's by {mismatch.Mine}, so it can hold no commit of this tree's, and git there would answer about HEAD "
-                + "for another tree. Nothing was changed. In a copy this tool made, the '.git' directory holds nothing a sync "
-                + "does not make again: remove it there and sync again. A clone somebody made holds their commits in it: "
-                + "move it aside, or give the host another repositoryPath.");
+            throw NamesObjectsOtherwise(transport, destinationRoot, mismatch);
+        }
+
+        foreach (var (submodule, there, _) in submodules.Placed)
+        {
+            if (there.Mismatch is { } otherwise)
+            {
+                throw NamesObjectsOtherwise(transport, $"{destinationRoot}/{submodule.Path}", otherwise);
+            }
         }
 
         // Nothing to give the copy; said where the two then differ, since nothing else would say it.
@@ -1294,6 +1331,16 @@ public sealed class SyncService(
                     + (history.Held.Holds ? string.Empty : ", sending what it lacks of it"));
             }
 
+            foreach (var gone in submodules.Gone)
+            {
+                _output.Info(CommandName, $"{transport.Host}: would remove '{gone}/.git', {RepositoryOfNone}");
+            }
+
+            foreach (var (submodule, given, _) in submodules.Placed.Where(each => each.History.Moves is not null))
+            {
+                _output.Info(CommandName, $"{transport.Host}: would make the HEAD of '{destinationRoot}/{submodule.Path}' name this tree's commit there, {ReportText.Commit(given.Moves!)}");
+            }
+
             return new SyncResult(
                 transport.Host.ToString(),
                 destinationRoot,
@@ -1329,6 +1376,17 @@ public sealed class SyncService(
                     + (history.MayCutShort ? CutsShort : string.Empty));
             }
 
+            foreach (var (submodule, given, there) in submodules.Placed)
+            {
+                if (there && given.Moves is { } commit)
+                {
+                    _output.Warn(
+                        CommandName,
+                        $"{transport.Host}:   move     the git HEAD of {submodule.Path}, detached, to this tree's commit there {ReportText.Commit(commit)}; its branches, tags and commits stay"
+                        + (given.MayCutShort ? CutsShort : string.Empty));
+                }
+            }
+
             // Marked as begun before anything is deleted, and marked as finished only once the copy
             // is one. A takeover that stops part way is neither the checkout somebody had nor a copy
             // of this tree, and both of the obvious markings are wrong about it: unmarked, the next
@@ -1350,7 +1408,7 @@ public sealed class SyncService(
         // Changed by anything this sync writes into it: a file the plan carries or deletes, a configuration other than
         // the one it holds, which is placed beside the files and is as much the tree, or a HEAD to move or a history to
         // send - a copy whose HEAD names another commit than its files' is no tree a run began with either.
-        var changes = !plan.IsUpToDate || placedConfiguration != FileContent.Of(source.Configuration).Content || history.Asked is not null;
+        var changes = !plan.IsUpToDate || placedConfiguration != FileContent.Of(source.Configuration).Content || history.Asked is not null || submodules.Changes;
 
         if (!adopting && !unfinished && changes)
         {
@@ -1363,6 +1421,18 @@ public sealed class SyncService(
         // marked finished. What was carried or removed by then stays, and the next sync, planning from what the copy holds -
         // the directories holding nothing among it, a removal cut off left among them (SyncManifest.Hollow) - puts it right, an
         // adoption still asking for --adopt.
+        // Before them all go the repositories of submodules the tree no longer has: left, each would keep its directory there,
+        // and stand in the way of a file the tree has in its place.
+        if (submodules.Gone.Count > 0)
+        {
+            await transport.RemoveSubmodulesAsync(destinationRoot, submodules.Gone, cancellationToken).ConfigureAwait(false);
+
+            foreach (var gone in submodules.Gone)
+            {
+                _output.Info(CommandName, $"{transport.Host}: removed {gone}/.git, {RepositoryOfNone}");
+            }
+        }
+
         await ApplyAsync(files, admitted, Carrying.Tree, cancellationToken).ConfigureAwait(false);
 
         // The copy is a git repository because the harness there finds everything through git, and its HEAD names the
@@ -1375,6 +1445,9 @@ public sealed class SyncService(
             await CarryHistoryAsync(source, asked, history.Held, transport, destinationRoot, cancellationToken).ConfigureAwait(false);
         }
 
+        // Each a repository of its own there, as here, before the index that records them.
+        await CarrySubmodulesAsync(source, submodules, plan, transport, destinationRoot, cancellationToken).ConfigureAwait(false);
+
         await PlaceConfigurationAsync(source, transport, destinationRoot, cancellationToken).ConfigureAwait(false);
 
         // The copy's own record of which files are its own: every file this sync carried, and the
@@ -1383,16 +1456,17 @@ public sealed class SyncService(
         // guard watching the inputs watched nothing. On every sync, so a copy made before this is put
         // right by the next, whatever that one carries. A file written through a link in the copy is
         // outside it, where git cannot hold it; that write was warned of above, and the verification
-        // below says the copy does not hold it.
+        // below says the copy does not hold it. A submodule is recorded by its commit, its files by its own index.
         await transport
             .IndexAsync(
                 destinationRoot,
                 [
-                    .. files.Paths.Where(path => !plan.IsBeyondALink(path)),
+                    .. source.Submodules.Own.Where(path => !plan.IsBeyondALink(path)),
                     HarnessLayout.ConfigFileRelative,
                 ],
                 source.Executable,
-                cancellationToken)
+                cancellationToken,
+                source.Submodules.RecordedIn(string.Empty))
             .ConfigureAwait(false);
 
         // Throws when the copy does not match, so reaching the next line is what verified means.
@@ -1463,7 +1537,7 @@ public sealed class SyncService(
                 return new(null, held, (wanted.ObjectFormat, held.ObjectFormat), null);
             }
 
-            return new(held.Holds && string.Equals(held.Head, commit, StringComparison.Ordinal) ? null : wanted, held, null, null);
+            return new(held is { Holds: true, TagsStand: true } && string.Equals(held.Head, commit, StringComparison.Ordinal) ? null : wanted, held, null, null);
         }
     }
 
@@ -1491,28 +1565,30 @@ public sealed class SyncService(
 
         if (!held.Holds)
         {
-            // What the copy's own HEAD gives it is left out, where this repository holds that commit too and so can
-            // tell what it gives: git asked in the tree for the copy, through the one owner of that ask.
-            var tree = source.Context.Layout.RepositoryRoot;
+            (pack, leftOut) = await PackLackedAsync(source.Packs!, source.Context.Layout.RepositoryRoot, held, cancellationToken).ConfigureAwait(false);
 
-            leftOut = held.HeadHeld
-                && held.Head is { } theirs
-                && await SyncRefusals.AskedOfTheTreeAsync(tree, () => _gitClient.ResolveCommitAsync(tree, theirs, cancellationToken)).ConfigureAwait(false) is not null
-                    ? theirs
-                    : null;
-
-            // The reading's own, made once for every copy that lacks the same of it, and removed with the reading.
-            pack = await source.Packs!.ForAsync(leftOut, cancellationToken).ConfigureAwait(false);
-
-            await SendHistoryAsync(transport, destinationRoot, pack, cancellationToken).ConfigureAwait(false);
+            await InPiecesAsync(
+                    transport,
+                    destinationRoot,
+                    pack,
+                    (offset, piece) => transport.SendHistoryAsync(destinationRoot, pack.Name, offset, piece, cancellationToken),
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var moved = await transport
             .TakeHistoryAsync(destinationRoot, new Git.GitHistoryTaken(wanted, pack?.Name, leftOut), cancellationToken)
             .ConfigureAwait(false);
 
-        var commit = ReportText.Commit(wanted.Commit!);
-        var sent = pack is null ? string.Empty : $" ({ReportText.Counted(pack.Bytes, "byte")} of history sent)";
+        SayHeadMoved(transport, destinationRoot, wanted, pack, moved);
+    }
+
+    /// <summary>Says what taking a history came to for the repository at <paramref name="destinationRoot"/>: the copy's, or a submodule's in it.</summary>
+    private void SayHeadMoved(ISyncTransport transport, string destinationRoot, Git.GitHistoryWanted taken, Git.GitHistoryPack? pack, Git.GitHeadMoved moved)
+    {
+        var commit = ReportText.Commit(taken.Commit!);
+        var held = taken is { Whole: true, OfASubmodule: true, Boundary.Count: > 0 } ? ", all that the clone here holds, which is shallow" : string.Empty;
+        var sent = pack is null ? string.Empty : $" ({ReportText.Counted(pack.Bytes, "byte")} of history sent{held})";
 
         _output.Info(
             CommandName,
@@ -1536,6 +1612,21 @@ public sealed class SyncService(
             _output.Warn(CommandName, $"{transport.Host}: {cut}");
         }
 
+        if (taken.Filtered)
+        {
+            _output.Info(
+                CommandName,
+                $"{transport.Host}: '{destinationRoot}' has that commit alone, and no history or tag: the clone here was made with a filter and lacks "
+                + "objects its history names. 'git fetch --refetch --no-filter' in it here, or a clone without a filter, gives the next sync all of it.");
+        }
+
+        if (moved.TagsLeftOut.Count > 0)
+        {
+            _output.Warn(
+                CommandName,
+                $"{transport.Host}: '{destinationRoot}' has not the {ReportText.Counted(moved.TagsLeftOut.Count, "tag")} it cannot hold beside the others: {ReportText.Printable(string.Join(", ", moved.TagsLeftOut))}");
+        }
+
         if (moved.LeftAside is { } aside)
         {
             _output.Warn(CommandName, $"{transport.Host}: {aside}");
@@ -1547,8 +1638,11 @@ public sealed class SyncService(
         ", and where it lacks the commit before that one, git reads it as a shallow repository from then on, which "
         + "'git fetch --unshallow' there undoes";
 
-    /// <summary>Sends <paramref name="pack"/> to the copy, a piece to a request, each no larger than a batch of files is.</summary>
-    private async Task SendHistoryAsync(ISyncTransport transport, string destinationRoot, Git.GitHistoryPack pack, CancellationToken cancellationToken)
+    /// <summary>What a repository a sync removes from a copy is, said after its place.</summary>
+    private const string RepositoryOfNone = "the repository a sync made there, where this tree has none now";
+
+    /// <summary>Reads <paramref name="pack"/> back a piece at a time, each no larger than a batch of files is and given to <paramref name="send"/> with where it starts.</summary>
+    private async Task InPiecesAsync(ISyncTransport transport, string destinationRoot, Git.GitHistoryPack pack, Func<long, byte[], Task> send, CancellationToken cancellationToken)
     {
         try
         {
@@ -1561,7 +1655,7 @@ public sealed class SyncService(
                 var piece = new byte[(int)Math.Min(SyncServe.LargestBatch, pack.Bytes - sent)];
 
                 await reading.ReadExactlyAsync(piece, cancellationToken).ConfigureAwait(false);
-                await transport.SendHistoryAsync(destinationRoot, pack.Name, sent, piece, cancellationToken).ConfigureAwait(false);
+                await send(sent, piece).ConfigureAwait(false);
 
                 sent += piece.Length;
             }
@@ -1630,6 +1724,8 @@ public sealed class SyncService(
         var rooted = exclusions.SearchRootedEntries(_fileSystem, root);
         var files = await _manifestBuilder.BuildSettledAsync(root, exclusions.IsWithheldFromTransfer, rooted, cancellationToken).ConfigureAwait(false);
 
+        var repositories = files.Repositories;
+
         // Whether each file can be run as git itself says it here: by the file's own bit where git trusts it, and by the index
         // where it does not - a tree on Windows, whose script would otherwise reach a Linux host as one nothing there may start -
         // a submodule's by its own.
@@ -1660,6 +1756,23 @@ public sealed class SyncService(
             configurationExecutable = runs.Contains(HarnessLayout.ConfigFileRelative);
         }
 
+        // Each submodule with the files, as the tree's own history is: its HEAD, and what of its files its index holds.
+        var submodules = await TreeSubmodules
+            .ReadAsync(
+                _gitClient,
+                _fileSystem,
+                _identity,
+                root,
+                files,
+                repositories,
+                exclusions,
+                context.Config.Sync.WholeHistory,
+                why => _output.Warn(CommandName, why),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        files = files with { Kept = [.. submodules.All.Select(submodule => submodule.Path)] };
+
         foreach (var name in rooted.Report().MatchingNothing)
         {
             _output.Warn(
@@ -1682,7 +1795,8 @@ public sealed class SyncService(
             history,
             packs,
             changed.Count(entry => !exclusions.IsWithheldFromTransfer(entry.Path.Text)),
-            configurationExecutable);
+            configurationExecutable,
+            submodules);
     }
 
     /// <summary>

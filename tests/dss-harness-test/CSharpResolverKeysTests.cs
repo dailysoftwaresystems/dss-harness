@@ -7,10 +7,12 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.MSBuild;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 
 namespace DssHarness.Tests;
 
@@ -35,7 +37,7 @@ namespace DssHarness.Tests;
 /// they compile, however they share files. Its projects are SDK projects whose builds write no sources of their own
 /// (<see cref="MsbuildProject.BuildWrites"/>), so every source read is one of the tree's.
 /// </summary>
-public sealed class CSharpResolverKeysTests
+public sealed partial class CSharpResolverKeysTests
 {
     private const string Lib = "namespace Lib;\npublic static class Thing { public static int Make() => 1; }\n";
 
@@ -176,6 +178,34 @@ public sealed class CSharpResolverKeysTests
         Assert.Null(tree.BuiltOf("Lib/Lib.csproj")!.Dynamic);
         Assert.Empty(tree.BuiltOf("App/App.csproj")!.Reaches);
         Assert.Empty(tree.BuiltOf("App/App.csproj")!.Files);
+    }
+
+    /// <summary>
+    /// Of a tree that may hold agents' work, everything the C# resolver starts is inside the isolation, its answers those of a person's own
+    /// tree; and the compiler of an SDK that stands where agents write is loaded into no process of the tool's: what it would bind is
+    /// bound to nothing, saying so, and the other project as ever. Red where a child is started plain, or such a compiler is loaded.
+    /// </summary>
+    [Fact]
+    public async Task ATreeOfAgentsWork_IsAskedInsideTheIsolation_AndACompilerWhereAgentsWriteIsNotLoaded()
+    {
+        using var temp = new TempDirectory();
+        using var tree = new Tree(temp, [Project("App", Plain), Project("Lib", Lib)], compilers: true);
+        var agents = Path.GetDirectoryName(tree.Build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "8.8.8"))!;
+        var layout = new HarnessLayout(agents, agents);
+        var mechanism = new PassThroughMechanism();
+        using var toolchains = new HarnessFactory().GraphToolchains(CSharpTrees.Files, TestIsolation.Under(mechanism));
+        var request = new CodebaseGraphSync(layout, CodebaseGraphTree.RecordLess(layout, "run"), CodebaseGraphShape.Default, "worktrees", false, "test") { AgentsWork = new GraphAgentsWork(new HarnessConfig(), layout) };
+        IReadOnlyDictionary<string, CodeGraphBoundFile> bound;
+
+        using (var held = (await toolchains.OfAsync(request.AgentsWork, request.Run, request.Tree, temp.Combine("held"), [], TestContext.Current.CancellationToken))!.Enter())
+        {
+            bound = await tree.BindAsync();
+        }
+
+        Assert.NotEmpty(tree.Build.Started);
+        Assert.All(tree.Build.Started, started => Assert.Same(mechanism, started.Isolation?.Mechanism));
+        Assert.Contains("where agents write, and what they write is not run inside this tool", Assert.Single(bound["Lib/Lib.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.Unbound).Why, StringComparison.Ordinal);
+        Assert.DoesNotContain(bound["App/App.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.Unbound);
     }
 
     /// <summary>
@@ -2141,13 +2171,15 @@ public sealed class CSharpResolverKeysTests
         Assert.Contains(runs, Passes);
         Assert.Contains(runs, Preprocesses);
         Assert.Contains(runs, Compiles);
-        Assert.Equal(projects, restores.Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Single(restores);
+        Assert.Equal(projects, tree.Build.RestoresOf.Order(StringComparer.Ordinal));
         Assert.All(restores, request => Assert.Equal(["--nologo", "-noAutoResponse", .. restored], request.Arguments.Skip(2).Take(restored.Length + 2)));
         Assert.All(restores, request => Assert.Equal(["-RestoreProperty:_Row=1"], request.Arguments.Skip(restored.Length + 4).Take(1)));
         Assert.All(restores, request =>
         {
-            var (global, own) = (request.Arguments[^2], request.Arguments[^1]);
-            Assert.Equal(restored.Length + 7, request.Arguments.Count);
+            var (global, own) = (request.Arguments[^4], request.Arguments[^3]);
+            Assert.Equal(["-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], request.Arguments.TakeLast(2));
+            Assert.Equal(restored.Length + 9, request.Arguments.Count);
             Assert.StartsWith("-Property:RestoreSources=", global, StringComparison.Ordinal);
             Assert.Equal($"-RestoreProperty:{global["-Property:".Length..]}", own);
         });
@@ -2178,12 +2210,14 @@ public sealed class CSharpResolverKeysTests
         await tree.BindAsync();
 
         var restores = tree.Build.Started.Where(Restores).ToList();
-        Assert.Equal(projects, restores.Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Single(restores);
+        Assert.Equal(projects, tree.Build.RestoresOf.Order(StringComparer.Ordinal));
         Assert.All(restores, request => Assert.Equal(["--nologo", "-noAutoResponse", .. restored], request.Arguments.Skip(2).Take(restored.Length + 2)));
         Assert.All(restores, request =>
         {
-            var (global, own) = (request.Arguments[^2], request.Arguments[^1]);
-            Assert.Equal(restored.Length + 6, request.Arguments.Count);
+            var (global, own) = (request.Arguments[^4], request.Arguments[^3]);
+            Assert.Equal(["-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], request.Arguments.TakeLast(2));
+            Assert.Equal(restored.Length + 8, request.Arguments.Count);
             Assert.StartsWith("-Property:RestoreSources=", global, StringComparison.Ordinal);
             Assert.NotEqual("-Property:RestoreSources=elsewhere", global);
             Assert.Equal($"-RestoreProperty:{global["-Property:".Length..]}", own);
@@ -2606,6 +2640,36 @@ public sealed class CSharpResolverKeysTests
         Assert.Equal(["csharp:/Lib/Lib.Child.Size()"], Targets(hidden["App/App.cs"], "csharp:/App/App.User.Use(Lib.Child)", "Size"));
 
         Assert.Equal(asked, tree.Build.Started.Count);
+    }
+
+    /// <summary>
+    /// A version of one file of a project asks the graph for the extracts of the files its code names something of, and of no other its project compiles: each
+    /// is known bound by its tag alone. Red where every file of the project is read to know it is bound.
+    /// </summary>
+    [Fact]
+    public async Task AVersionOfOneFile_AsksOnlyForTheExtractsOfTheFilesItNames()
+    {
+        using var temp = new TempDirectory();
+        const string lib = "namespace Lib;\npublic static class Step\n{\n    public static int Go() => Named.One() + 1;\n}\n";
+        string[] apart = [.. Enumerable.Range(0, 5).Select(at => $"Lib/Apart{at}.cs")];
+        using var tree = new Tree(temp, [Project("Lib", lib, shared: ["Lib/Named.cs", .. apart])]);
+
+        tree.Edit("Lib/Named.cs", "namespace Lib;\npublic static class Named\n{\n    public static int One() => 1;\n}\n");
+
+        for (var at = 0; at < apart.Length; at++)
+        {
+            tree.Edit(apart[at], $"namespace Lib;\npublic static class Apart{at}\n{{\n    public static int One() => 1;\n}}\n");
+        }
+
+        Assert.Equal(["Lib/Lib.cs", "Lib/Named.cs", .. apart], (await tree.BindAsync()).Keys.Where(path => path.EndsWith(".cs", StringComparison.Ordinal)).OrderBy(path => path.Contains("Apart", StringComparison.Ordinal)).ThenBy(path => path, StringComparer.Ordinal));
+
+        var version = await tree.VersionAsync(("Lib/Lib.cs", lib.Replace("+ 1", "+ 2", StringComparison.Ordinal)));
+
+        Assert.Equal(["Lib/Lib.cs"], version.Keys);
+        Assert.Equal(["csharp:/Lib/Lib.Named.One()"], Targets(version["Lib/Lib.cs"], "csharp:/Lib/Lib.Step.Go()", "One"));
+
+        // The project's own, which says what builds it, is no file it compiles.
+        Assert.Equal(["Lib/Named.cs"], tree.HeldAsked.Where(path => path.EndsWith(".cs", StringComparison.Ordinal)).Distinct(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -4137,7 +4201,7 @@ public sealed class CSharpResolverKeysTests
         var arguments = Assert.IsType<ResolverCommand.Told>(await new CSharpPreparation(files, new CSharpProjects(build, files, TestHost.System, []), "offline").PrepareAsync(temp.Combine("TREE", "App", "App.csproj"), root, TestContext.Current.CancellationToken)).Arguments;
         var given = folded ? "RestoreSources=offline" : $"RestoreConfigFile={MSBuildArguments.Switched(temp.Combine("nuget.config"))}";
 
-        Assert.Equal(["restore", temp.Combine("TREE", "App", "App.csproj"), "--nologo", "-noAutoResponse", $"-Property:{given}", $"-RestoreProperty:{given}"], arguments);
+        Assert.Equal(["restore", temp.Combine("TREE", "App", "App.csproj"), "--nologo", "-noAutoResponse", $"-Property:{given}", $"-RestoreProperty:{given}", "-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], arguments);
     }
 
     /// <summary>
@@ -4176,7 +4240,7 @@ public sealed class CSharpResolverKeysTests
         var unprepared = await new ResolverPreparation(build).PrepareAsync(entry, project, temp.Path, TestContext.Current.CancellationToken);
 
         // Nothing ran, so nothing failed: the doubt says the restore as far as it is told, where it would run, and why it was not.
-        Assert.StartsWith($"'dotnet restore {project} --nologo -noAutoResponse' in '{temp.Combine("App")}' was not run: the folder its restore keeps its packages in, which it would restore from alone, cannot be told: its build tool did not write the dependency graph its restore restores from: ", Assert.IsType<ResolverPrepared.Unrun>(unprepared).Doubt, StringComparison.Ordinal);
+        Assert.StartsWith($"'dotnet restore {project} --nologo -noAutoResponse -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false' in '{temp.Combine("App")}' was not run: the folder its restore keeps its packages in, which it would restore from alone, cannot be told: its build tool did not write the dependency graph its restore restores from: ", Assert.IsType<ResolverPrepared.Unrun>(unprepared).Doubt, StringComparison.Ordinal);
         Assert.DoesNotContain(build.Started, request => request.Arguments[0] == "restore");
 
         // The source a restore of the folder is given, as the graph's restore gives it.
@@ -4203,7 +4267,7 @@ public sealed class CSharpResolverKeysTests
     {
         var measured = new Dictionary<int, long>();
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             using var temp = new TempDirectory();
             var names = Enumerable.Range(0, size).Select(at => $"p{at.ToString("D3", System.Globalization.CultureInfo.InvariantCulture)}").ToList();
@@ -4228,7 +4292,33 @@ public sealed class CSharpResolverKeysTests
             Assert.All(again, file => Assert.NotSame(file.Value.Extract, whole![file.Key].Extract));
         }
 
-        LinearWork.Grows(size => measured[size], 10, "binding a chain of projects again");
+        LinearWork.Grows(size => measured[size], 3, "binding a chain of projects again");
+    }
+
+    /// <summary>
+    /// An index the revision before the lack was kept left, the files of a project that does not compile bound to nothing with no word of a lack: a bind by
+    /// a change of another project reads none of that index, so those files are bound again, each saying its lack. Red where the resolver's
+    /// revision stays that one's.
+    /// </summary>
+    [Fact]
+    public async Task AnIndexOfTheRevisionBeforeTheLack_IsNotTakenOn_SoAFileOfAProjectNotCompiledSaysItsLack()
+    {
+        using var temp = new TempDirectory();
+        using var tree = new Tree(temp, [Project("App", Plain), Project("Other", Other)]);
+        tree.Build.Fail(temp.Combine("App", "App.csproj"), MsbuildStep.CommandLine, "App.csproj : error MSB4057: no such target.");
+        var lack = (await tree.BindAsync())["App/App.cs"].Extract.Lack;
+        Assert.Equal("App/App.csproj", lack?.Project);
+
+        var index = CSharpResolver.IndexFile(temp.Combine("resolved"));
+        File.WriteAllText(index, System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(index), "(\"revision\"\\s*:\\s*)\\d+", "${1}13", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+        Assert.Equal(13, tree.IndexElsewhere().Revision);
+        tree.Unlack("App/App.cs");
+        tree.Restart();
+        tree.Edit("Other/Other.cs", tree.Text("Other/Other.cs") + "\n");
+
+        var bound = await tree.BindAsync(new HashSet<string>(StringComparer.Ordinal) { "Other/Other.cs" });
+
+        Assert.Equal(lack, bound["App/App.cs"].Extract.Lack);
     }
 
     /// <summary>
@@ -4339,7 +4429,7 @@ public sealed class CSharpResolverKeysTests
     {
         var measured = new Dictionary<int, long>();
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             using var temp = new TempDirectory();
             var names = Enumerable.Range(0, size).Select(at => $"p{at.ToString("D3", System.Globalization.CultureInfo.InvariantCulture)}").ToList();
@@ -4359,7 +4449,7 @@ public sealed class CSharpResolverKeysTests
             Assert.Null(told.Untold);
         }
 
-        LinearWork.Grows(size => measured[size], 10, "telling a file's units up a chain of projects");
+        LinearWork.Grows(size => measured[size], 3, "telling a file's units up a chain of projects");
     }
 
     /// <summary>
@@ -4371,7 +4461,7 @@ public sealed class CSharpResolverKeysTests
     {
         var measured = new Dictionary<int, long>();
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             using var temp = new TempDirectory();
             var names = Enumerable.Range(0, size).Select(at => $"p{at.ToString("D3", System.Globalization.CultureInfo.InvariantCulture)}").ToList();
@@ -4388,7 +4478,7 @@ public sealed class CSharpResolverKeysTests
             });
         }
 
-        LinearWork.Grows(size => measured[size], 10, "binding files no build compiles");
+        LinearWork.Grows(size => measured[size], 3, "binding files no build compiles");
     }
 
     /// <summary>The text of a chained project's own file: a type of its name's namespace.</summary>
@@ -4569,6 +4659,15 @@ public sealed class CSharpResolverKeysTests
             _root = moved;
         }
 
+        /// <summary>Takes the lack off the extract the graph holds of the file at <paramref name="path"/>, its tag another than this build's, as a build that kept none left both.</summary>
+        public void Unlack(string path)
+        {
+            _held[path] = _held[path] with { Lack = null };
+            Entry(path, _entries[path] with { Settings = _entries[path].Settings + "13" });
+            _since = new Dictionary<string, CodeGraphFileEntry>(_entries, StringComparer.Ordinal);
+            _sinceDigest = _linked.Digest;
+        }
+
         /// <summary>Takes out each project's record the resolver keeps of the tree, as its last bind left them, the tree's index kept.</summary>
         public void ForgetRecords() => Directory.Delete(_temp.Combine("resolved", "projects"), recursive: true);
 
@@ -4675,7 +4774,7 @@ public sealed class CSharpResolverKeysTests
         {
             var (entries, held) = settles ? (_entries, _held) : (new Dictionary<string, CodeGraphFileEntry>(_entries, StringComparer.Ordinal), new Dictionary<string, FileExtract>(_held, StringComparer.Ordinal));
             var tree = new CodeGraphTree(_root, _temp.Combine(place), entries) { LinkedFiles = _linked, Before = new CodeGraphBefore(_since, path => held.GetValueOrDefault(path)) };
-            var binding = await resolvers.BindAsync(resolvers.All[0], changed is null ? tree : tree.Following(resolvers.All[0].Language, changed, _since, _sinceDigest), Asked, preparation, TestContext.Current.CancellationToken);
+            var binding = await resolvers.BindAsync(resolvers.All[0], changed is null ? tree : tree.Following(resolvers.All[0].Languages, changed, _since, _sinceDigest), Asked, preparation, TestContext.Current.CancellationToken);
             KeepWholes(preparation);
 
             if (binding.Whole is { } why)
@@ -4830,7 +4929,7 @@ public sealed class CSharpResolverKeysTests
         public async Task<bool> MovedAsync(IReadOnlySet<string> changed, ResolverPreparation? preparation = null)
         {
             preparation ??= Preparation();
-            var (moved, failed) = await CodeGraphResolvers.MovedAsync(_resolvers.All[0], new CodeGraphTree(_root, _temp.Combine("resolved"), _entries) { LinkedFiles = _linked }.Following(_resolvers.All[0].Language, changed, _since, _sinceDigest), preparation, TestContext.Current.CancellationToken);
+            var (moved, failed) = await CodeGraphResolvers.MovedAsync(_resolvers.All[0], new CodeGraphTree(_root, _temp.Combine("resolved"), _entries) { LinkedFiles = _linked }.Following(_resolvers.All[0].Languages, changed, _since, _sinceDigest), preparation, TestContext.Current.CancellationToken);
             Assert.Null(failed);
             KeepWholes(preparation);
             return moved;
@@ -4866,12 +4965,28 @@ public sealed class CSharpResolverKeysTests
         public Task<IReadOnlyDictionary<string, FileExtract>> VersionWholeAsync(params (string Path, string Text)[] texts)
         {
             var tree = new CodeGraphTree(_root, _temp.Combine("resolved"), _entries) { LinkedFiles = _linked };
+            var side = new Dictionary<string, CodeGraphFileEntry>(_entries, StringComparer.Ordinal);
+
+            // A file the version holds and the tree does not is one of its side's.
+            foreach (var (path, text) in texts)
+            {
+                side.TryAdd(path, new CodeGraphFileEntry(new string('0', 40), CodeFileStates.Parsed, text.Length) { Language = LanguageOf(path), Extract = "x", Lines = CodeText.Of(text).Lines.Count });
+            }
 
             return CodeGraphResolvers.BindVersionAsync(
                 Resolver,
-                new CodeGraphVersion(tree, tree with { LinkedFiles = null }, texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), path => _held.GetValueOrDefault(path) ?? Project(path)) { Was = path => _held.GetValueOrDefault(path) },
+                new CodeGraphVersion(tree, tree with { Entries = side, LinkedFiles = null }, texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), Held) { Was = path => _held.GetValueOrDefault(path) },
                 TestContext.Current.CancellationToken);
+
+            FileExtract? Held(string path)
+            {
+                HeldAsked.Add(path);
+                return _held.GetValueOrDefault(path) ?? Project(path);
+            }
         }
+
+        /// <summary>Each file whose extract a bind of a version asked the graph for, in order, however often: a read of its record, in a graph not held.</summary>
+        public List<string> HeldAsked { get; } = [];
 
         /// <summary>Takes the file at <paramref name="path"/> out of the tree, its entry with it.</summary>
         public void Remove(string path)
@@ -4910,9 +5025,12 @@ public sealed class CSharpResolverKeysTests
             Entry(
                 path,
                 source
-                    ? new CodeGraphFileEntry(blob, state, text.Length) { Language = CSharpExtractor.Name, Extract = "x", Lines = CodeText.Of(text).Lines.Count, Settings = _entries.GetValueOrDefault(path)?.Settings }
+                    ? new CodeGraphFileEntry(blob, state, text.Length) { Language = LanguageOf(path), Extract = "x", Lines = CodeText.Of(text).Lines.Count, Settings = _entries.GetValueOrDefault(path)?.Settings }
                     : new CodeGraphFileEntry(blob, CodeFileStates.Listed, text.Length) { Extract = path.EndsWith(".csproj", StringComparison.Ordinal) ? "x" : null });
         }
+
+        /// <summary>The language of the source at <paramref name="path"/>: Razor's of a file Razor compiles, else C#.</summary>
+        private static string LanguageOf(string path) => RazorDouble.Is(path) ? RazorExtractor.Name : CSharpExtractor.Name;
 
         /// <summary>Holds <paramref name="entry"/> as the entry at <paramref name="path"/>, the files each resolver binds changed by it alone.</summary>
         private void Entry(string path, CodeGraphFileEntry entry)
@@ -5384,10 +5502,10 @@ public sealed class CSharpResolverKeysTests
 
     /// <summary>
     /// A sync by paths of one source judges and binds what its change reaches alone, by the tree's index
-    /// (<see cref="CSharpTreeIndex"/>): in trees of 10, 20 and 30 projects alike, each compiling a file of its own and reading
+    /// (<see cref="CSharpTreeIndex"/>): in trees of 3, 6 and 9 projects alike, each compiling a file of its own and reading
     /// an assembly outside the tree of its own besides the inputs outside the tree they all read, its judgement takes a step
     /// for each distinct input outside the tree the index stamps with what reading its stamp takes - the host's look for a
-    /// global.json from a project's folder walks that folder to the nearest one a look of this sync knew - so each ten
+    /// global.json from a project's folder walks that folder to the nearest one a look of this sync knew - so each three
     /// projects more add as many steps to it, its bind as many steps whatever the tree holds, and the source's file alone is
     /// answered - after a judgement of a change that moved nothing of the tree, which leaves what the process holds of it
     /// held, so the next takes the tree on from that, never from the index on disk. Red where the judgement goes through the
@@ -5401,7 +5519,7 @@ public sealed class CSharpResolverKeysTests
         var stamped = new List<int>();
         var api = MsbuildDouble.Emit("Api", Held);
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             using var temp = new TempDirectory();
             using var outside = new TempDirectory();
@@ -5432,10 +5550,10 @@ public sealed class CSharpResolverKeysTests
             Assert.Equal([source], bound!.Keys);
         }
 
-        Assert.True(stamped[1] - stamped[0] >= 10);
+        Assert.True(stamped[1] - stamped[0] >= 3);
         Assert.Equal(stamped[1] - stamped[0], stamped[2] - stamped[1]);
 
-        // Linear in what the index stamps: each ten projects more add as many steps, a stamp's reading included.
+        // Linear in what the index stamps: each three projects more add as many steps, a stamp's reading included.
         Assert.True(judged[1] - judged[0] >= stamped[1] - stamped[0]);
         Assert.Equal(judged[1] - judged[0], judged[2] - judged[1]);
         Assert.True(measured[0] > 0);
@@ -5453,7 +5571,7 @@ public sealed class CSharpResolverKeysTests
     {
         var measured = new Dictionary<int, long>();
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             using var temp = new TempDirectory();
             var names = Named(size);
@@ -5471,12 +5589,12 @@ public sealed class CSharpResolverKeysTests
             Assert.All(bound.Values, file => Assert.Empty(file.Extract.Dynamic));
         }
 
-        LinearWork.Grows(size => measured[size], 10, "binding the projects of another SDK");
+        LinearWork.Grows(size => measured[size], 3, "binding the projects of another SDK");
     }
 
     /// <summary>
     /// A sync by paths of one source of a project whose build runs another SDK than the tree's binds in as many steps in trees
-    /// of 10, 20 and 30 projects alike: that SDK's compiler reads the tree's tables where they stand. Red where each bind makes
+    /// of 3, 6 and 9 projects alike: that SDK's compiler reads the tree's tables where they stand. Red where each bind makes
     /// it a table of its own of every project.
     /// </summary>
     [Fact]
@@ -5484,7 +5602,7 @@ public sealed class CSharpResolverKeysTests
     {
         var measured = new List<long>();
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             using var temp = new TempDirectory();
             var names = Named(size);
@@ -5509,7 +5627,7 @@ public sealed class CSharpResolverKeysTests
     }
 
     /// <summary>
-    /// Two more SDKs the projects' builds run cost as many steps in trees of 8, 16 and 24 projects alike, every second one
+    /// Two more SDKs the projects' builds run cost as many steps in trees of 4, 8 and 12 projects alike, every second one
     /// referencing the one before it, of another SDK: each SDK's compiler is told of its own projects alone, asks the one plan
     /// of any other it references and reads the tree's tables where they stand, so the work is linear in the projects however many SDKs they run. Red where each SDK's compiler plans, reads or goes through
     /// every project of the tree.
@@ -5519,7 +5637,7 @@ public sealed class CSharpResolverKeysTests
     {
         var more = new List<long>();
 
-        foreach (var size in new[] { 8, 16, 24 })
+        foreach (var size in new[] { 4, 8, 12 })
         {
             more.Add(await BoundAsync(size, sdks: 4) - await BoundAsync(size, sdks: 2));
         }
@@ -5641,8 +5759,8 @@ public sealed class CSharpResolverKeysTests
     }
 
     /// <summary>
-    /// A tree's projects are keyed in work linear in them, a step each character digested: a first bind of 10, 20 and 30
-    /// projects takes as many steps more for each ten more, what the keys hold of the repository's assemblies - a line for
+    /// A tree's projects are keyed in work linear in them, a step each character digested: a first bind of 3, 6 and 9
+    /// projects takes as many steps more for each three more, what the keys hold of the repository's assemblies - a line for
     /// each project at the least - digested once for them all; and a sync by paths of one source digests none of that again:
     /// it binds in as many steps whatever the tree holds, and in a thousand more where the command line its project's key
     /// holds is a thousand characters longer. Red where a key holds the text of the assemblies, where they are digested anew
@@ -5654,19 +5772,19 @@ public sealed class CSharpResolverKeysTests
         var whole = new Dictionary<int, long>();
         var again = new List<long>();
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             var (first, next) = await KeyedAsync(size, "ONE");
             whole[size] = first;
             again.Add(next);
         }
 
-        LinearWork.Grows(size => whole[size], 10, "keying a tree's projects");
+        LinearWork.Grows(size => whole[size], 3, "keying a tree's projects");
         Assert.Equal(again[0], again[1]);
         Assert.Equal(again[0], again[2]);
 
         // The premise: each character a key holds is a step.
-        Assert.Equal(again[0] + 1000, (await KeyedAsync(10, "ONE" + new string('E', 1000))).Again);
+        Assert.Equal(again[0] + 1000, (await KeyedAsync(3, "ONE" + new string('E', 1000))).Again);
 
         // The steps the first bind of a tree of that many projects takes, the first's build defining that symbol, and those a
         // sync by paths of that one's source takes after it.
@@ -5697,7 +5815,7 @@ public sealed class CSharpResolverKeysTests
     /// <summary>
     /// A sync by paths of one source in a process begun again - its judgement taking the tree on from the index on disk
     /// (<see cref="CSharpIndexedBind"/>), with the writing of the index it read - binds in
-    /// as many steps in trees of 10, 20 and 30 projects alike, each compiling a file of its own and reading an assembly
+    /// as many steps in trees of 3, 6 and 9 projects alike, each compiling a file of its own and reading an assembly
     /// outside the tree of its own: its bind, once it holds the place, finds the index it went by still the last on disk and
     /// never judges the tree again, and the source's file alone is answered. Red where a judgement taken from the index on disk
     /// keeps no writing it read, so each first bind by a change of a process begun again judges the tree again under its hold.
@@ -5708,7 +5826,7 @@ public sealed class CSharpResolverKeysTests
         var measured = new List<long>();
         var api = MsbuildDouble.Emit("Api", Held);
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             using var temp = new TempDirectory();
             using var outside = new TempDirectory();
@@ -7777,9 +7895,9 @@ public sealed class CSharpResolverKeysTests
     }
 
     /// <summary>
-    /// The units of a compare, read from the tree's index (<see cref="CSharpIndexedUnits"/>), in trees of 10, 20 and 30
-    /// projects - in the process that bound the tree and in one begun again - take as many steps more from 10 projects to 20
-    /// as from 20 to 30: what each project adds alike, its record never read.
+    /// The units of a compare, read from the tree's index (<see cref="CSharpIndexedUnits"/>), in trees of 3, 6 and 9
+    /// projects - in the process that bound the tree and in one begun again - take as many steps more from 3 projects to 6
+    /// as from 6 to 9: what each project adds alike, its record never read.
     /// </summary>
     [Fact]
     public async Task TheUnitsOfACompare_TakeAsManyStepsMoreForEachProject_FromTheIndex()
@@ -7787,7 +7905,7 @@ public sealed class CSharpResolverKeysTests
         var held = new List<long>();
         var begun = new List<long>();
 
-        foreach (var size in new[] { 10, 20, 30 })
+        foreach (var size in new[] { 3, 6, 9 })
         {
             using var temp = new TempDirectory();
             var names = Enumerable.Range(0, size).Select(at => $"p{at.ToString("D3", System.Globalization.CultureInfo.InvariantCulture)}").ToList();

@@ -321,10 +321,10 @@ public sealed class DartAffectedTests
             RunnerTestRow.Of(extract).Select(row => (extract.Nodes.Single(node => node.Id == row.Id).Name, row.Name, row.Groups)));
         Assert.Equal(
             [
-                ("name('a') + it(() => held())", "name it held run"), ("'of ${kind(test('b', () => kept()))}'", "kind test kept"), ("'c'", "within"), ("'d'", "skipped"), ("main", "group"),
-                ("'e'", "last"),
+                ("name('a') + it(() => held())", "test name it held run"), ("'of ${kind(test('b', () => kept()))}'", "group kind test kept"), ("'c'", "test within"), ("'d'", "test skipped"), ("main", "group"),
+                ("'e'", "test last"),
             ],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).GroupBy(reference => reference.From)
+            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Probe: false }).GroupBy(reference => reference.From)
                 .Select(calls => (extract.Nodes.Single(node => node.Id == calls.Key).Name, string.Join(' ', calls.Select(call => call.Name)))));
     }
 
@@ -337,7 +337,7 @@ public sealed class DartAffectedTests
     /// </summary>
     [Fact]
     public async Task TestsInDescriptions_AndCallsInClosures_AreNamedOnce_HoweverDeepTheyNest()
-        => Assert.Equal(new ChildRunAnswer(0, "2 2499 2 2499 1 10000 True", ""), await ChildRun.MethodAsync(typeof(DartAffectedTests), nameof(DeepDescriptions), TestContext.Current.CancellationToken));
+        => Assert.Equal(new ChildRunAnswer(0, "2 2500 2 2500 1 10000 True", ""), await ChildRun.MethodAsync(typeof(DartAffectedTests), nameof(DeepDescriptions), TestContext.Current.CancellationToken));
 
     /// <summary>
     /// The child of <see cref="TestsInDescriptions_AndCallsInClosures_AreNamedOnce_HoweverDeepTheyNest"/>: of the tests
@@ -434,8 +434,7 @@ public sealed class DartAffectedTests
     /// The declarations of a body that leaves out what ends each are each read up to the next, inferred or typed, in work
     /// linear in how many they are - the tokens looked at - where reading each to the block's end would read the later
     /// declarators of all that follow it again; and the declarators of one statement each have their value read alone,
-    /// never on to the statement's end, so many of them are read in work linear in how many they are too. Each later
-    /// declarator is still its declaration's local, no use, and the last one's value still says its type.
+    /// never on to the statement's end, so many of them are read in work linear in how many they are too.
     /// </summary>
     [Fact]
     public void DeclarationsOfABodyLeftOpen_AreEachReadUpToTheNext()
@@ -450,10 +449,7 @@ public sealed class DartAffectedTests
         LinearWork.Holds(many => () => Read("lib/one.dart", Statement(many)), 200);
 
         var extract = Read("lib/many.dart", Text(100));
-        Assert.DoesNotContain(extract.References, reference => reference.Kind == CodeEdgeKinds.Uses);
-        Assert.Equal(
-            [(CodeQualifierKinds.Type, "Model")],
-            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Name: "run" }).Select(reference => (reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
+        Assert.Equal(["Model", "run"], extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Probe: false }).Select(reference => reference.Name));
     }
 
     /// <summary>
@@ -482,11 +478,11 @@ public sealed class DartAffectedTests
             [Row("", null, cases: true), Row(".'emits'", "emits"), Row(".'paints'", "paints"), Row(".'Cart'.'empties'", "empties", "Cart")],
             RunnerTestRow.Of(extract));
         Assert.Equal(
-            [(".'emits'", "Cart"), (".'emits'", "add"), (".'paints'", "paint"), (".'Cart'.'empties'", "empty"), ("", "testGoldens"), ("", "test")],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.From.Whole()["dart:lib/checks_test.dart.main".Length..], reference.Name)));
-        Assert.Equal(
-            [("dart:lib/checks_test.dart.main.'emits'", "Cart")],
-            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.References, Probe: false }).Select(reference => (reference.From.Whole(), reference.Name)));
+            [
+                (".'emits'", "blocTest"), (".'emits'", "Cart"), (".'emits'", "add"), (".'paints'", "testGoldens"), (".'paints'", "paint"), (".'Cart'", "group"),
+                (".'Cart'.'empties'", "test"), (".'Cart'.'empties'", "empty"), ("", "testGoldens"), ("", "test"),
+            ],
+            extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Calls, Probe: false }).Select(reference => (reference.From.Whole()["dart:lib/checks_test.dart.main".Length..], reference.Name)));
 
         // A file that imports a framework is a test file, wherever it stands, and one that exports it is not.
         Assert.Equal(["check", "'a'"], Read("lib/checks.dart", "import 'package:test/test.dart' show test;\nvoid check() { test('a', () {}); }\n").Nodes.Select(node => node.Name));
@@ -494,44 +490,6 @@ public sealed class DartAffectedTests
 
         static RunnerTestRow Row(string id, string? name, string? groups = null, bool cases = false)
             => new($"dart:lib/checks_test.dart.main{id}", CodeTestFrameworks.Dart, name, groups, Cases: cases);
-    }
-
-    /// <summary>
-    /// A name written - an assignment, a compound one, an increment before it or after it, a cascade's section - is its
-    /// setter's use too (<c>count=</c>), of the same receiver, beside the use of its name a getter answers, and so is a
-    /// top-level one: what a setter does is reached from the code that writes it. A read, a comparison and a name a chain
-    /// goes on past write nothing, and an operator is read as Dart reads it, the longest one written without a space
-    /// (<c>count+++size</c> increments <c>count</c>, not <c>size</c>, and <c>count - -1</c> decrements nothing).
-    /// </summary>
-    [Fact]
-    public void AWrite_IsItsSettersUse()
-    {
-        var extract = Read("lib/use.dart", """
-            void go(Cart cart) {
-              cart.count = 3;
-              cart.count += 1;
-              cart.count++;
-              ++cart.count;
-              cart..count = 2;
-              total = 4;
-              print(cart.count);
-              if (cart.count == 1) {}
-              ++shop.cart.count;
-              print(cart.count+++size);
-              cart.count~/=2;
-              print(cart.count - -1);
-            }
-            """);
-
-        Assert.Equal(
-            [
-                ("count", 2, "type Cart"), ("count=", 2, "type Cart"), ("count", 3, "type Cart"), ("count=", 3, "type Cart"), ("count", 4, "type Cart"), ("count=", 4, "type Cart"),
-                ("count", 5, "type Cart"), ("count=", 5, "type Cart"), ("count", 6, "type Cart"), ("count=", 6, "type Cart"), ("total", 7, ""), ("total=", 7, ""),
-                ("count", 8, "type Cart"), ("count", 9, "type Cart"), ("shop", 10, ""), ("cart", 10, "value shop"), ("count", 10, "value shop.cart"), ("count=", 10, "value shop.cart"),
-                ("count", 11, "type Cart"), ("count=", 11, "type Cart"), ("size", 11, ""), ("count", 12, "type Cart"), ("count=", 12, "type Cart"),
-                ("count", 13, "type Cart"),
-            ],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.Name, reference.Line, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim())));
     }
 
     /// <summary>
@@ -624,6 +582,21 @@ public sealed class DartAffectedTests
     }
 
     /// <summary>
+    /// A call of a project's own function with a text and a closure is no test, whatever they look like: it is the code of what it is
+    /// written in, whose every test it may be, and a runner lists none by it.
+    /// </summary>
+    [Fact]
+    public void AHelpersCall_GivenATextAndAClosure_IsNoTest_ButTheCodeOfWhatHoldsIt()
+    {
+        var extract = Read("test/cart_test.dart", "void main() {\n  testCart('adds', (cart) { cart.add(); });\n  group('Cart', () { testCart('drops', () => drop()); });\n}\n");
+
+        Assert.Equal(["main", "'Cart'"], extract.Nodes.Select(node => node.Name));
+        Assert.Equal(
+            [("dart:test/cart_test.dart.main", "testCart"), ("dart:test/cart_test.dart.main", "add"), ("dart:test/cart_test.dart.main.'Cart'", "testCart"), ("dart:test/cart_test.dart.main.'Cart'", "drop")],
+            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls && reference.Name != "group").Select(reference => (reference.From.Whole(), reference.Name)));
+    }
+
+    /// <summary>
     /// <c>main</c> is a test that is its whole file, by whatever names a runner lists what its code declares: of a file
     /// whose name a runner looks for, one that declares no test itself among them, and of any other test file in which it
     /// declares one. No other function is, nor a method of its name, nor the <c>main</c> of a program.
@@ -667,67 +640,12 @@ public sealed class DartAffectedTests
             extract.Nodes.Select(node => (node.Name, NameOf(node.Parent))));
         Assert.Equal(
             [
-                ("main", "setUpAll"), ("main", "open"), ("'Cart'", "setUp"), ("'Cart'", "fill"), ("'Cart'", "tearDown"), ("'Cart'", "clear"),
-                ("'empty'", "setUp"), ("'empty'", "drop"), ("'b'", "add"), ("main", "tearDownAll"), ("main", "close"),
+                ("main", "setUpAll"), ("main", "open"), ("'Cart'", "group"), ("'Cart'", "setUp"), ("'Cart'", "fill"), ("'Cart'", "tearDown"), ("'Cart'", "clear"),
+                ("'empty'", "group"), ("'empty'", "setUp"), ("'empty'", "drop"), ("'a'", "test"), ("'b'", "test"), ("'b'", "add"), ("main", "tearDownAll"), ("main", "close"),
             ],
             extract.References.Where(reference => reference.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Uses).Select(reference => (NameOf(reference.From), reference.Name)));
 
         string? NameOf(QualifiedName? id) => extract.Nodes.SingleOrDefault(node => node.Id == id)?.Name;
-    }
-
-    /// <summary>
-    /// A statement of <c>main</c>'s own code or a group's that calls a function with a text and a closure is a test of a
-    /// helper's: in its groups by no name, with its tags, the helper's call and its arguments its own code. Not where the
-    /// call gives a value, in a string's hole too, where what it calls is a type or a member, where it is given no text
-    /// first or no closure, nor in a test's own code or another function's, which the tests may call.
-    /// </summary>
-    [Fact]
-    public void AHelpersCall_IsATest_WhereItIsAStatementGivenATextAndAClosure()
-    {
-        const string Text = """
-            import 'package:patrol/patrol.dart' as p;
-
-            void main() {
-              testCart('adds', (cart) { cart.add(); });
-              group('Cart', () {
-                p.patrolTest('opens', tags: 'e2e', (tester) async { open(); });
-                for (final row in rows) testCart('reads $row', body: () => read());
-                final made = build('made', () {});
-                Fake('fake', () {});
-                cart.putIfAbsent('put', () => 1);
-                testCart('named', named);
-                testCart(title, () {});
-                testCart(() {}, 'late');
-                print('${format('shown', () => 1)}');
-              });
-              test('whole', () { retry('inside', () {}); });
-            }
-
-            void helper() { retry('outside', () {}); }
-            """;
-        var extract = Read("test/cart_test.dart", Text);
-
-        Assert.Equal(
-            [
-                Row("", null, cases: true), Row(".'adds'", null, cases: true), Row(".'Cart'.'opens'", null, "Cart", cases: true, tags: "e2e"),
-                Row(".'Cart'.'reads $row'", null, "Cart", cases: true), Row(".'whole'", "whole"),
-            ],
-            RunnerTestRow.Of(extract));
-        Assert.Equal(
-            [
-                ("main.'adds'", "testCart", null), ("main.'adds'", "add", "value"), ("main.'Cart'.'opens'", "patrolTest", "prefix p"), ("main.'Cart'.'opens'", "open", null),
-                ("main.'Cart'.'reads $row'", "testCart", null), ("main.'Cart'.'reads $row'", "read", null), ("main.'Cart'", "build", null), ("main.'Cart'", "Fake", null),
-                ("main.'Cart'", "putIfAbsent", "value"), ("main.'Cart'", "testCart", null), ("main.'Cart'", "testCart", null), ("main.'Cart'", "testCart", null),
-                ("main.'Cart'", "print", null), ("main.'Cart'", "format", null), ("main.'whole'", "retry", null), ("helper", "retry", null),
-            ],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (
-                reference.From.Whole()["dart:test/cart_test.dart.".Length..],
-                reference.Name,
-                reference.Qualifier is { } qualifier ? $"{qualifier.Kind} {extract.Written(qualifier)}".Trim() : null)));
-        Assert.Null(extract.Problem("dart", CodeFileText.Lines(Text).Count));
-
-        static RunnerTestRow Row(string id, string? name, string? groups = null, bool cases = false, string? tags = null)
-            => new($"dart:test/cart_test.dart.main{id}", CodeTestFrameworks.Dart, name, groups, Cases: cases, Tags: tags);
     }
 
     /// <summary>
@@ -757,10 +675,9 @@ public sealed class DartAffectedTests
     }
 
     /// <summary>
-    /// What is called with no name of it written runs with its type: the unnamed constructor, the value a value's own
-    /// field is declared with, an operator, the members Dart or its libraries call on any value, and what is marked an
-    /// override, which a framework calls on what is made. A named constructor, a static member, a field given its value
-    /// by a constructor, a late one, a variable and a member of any other name are reached by their names alone.
+    /// The value a value's own field is declared with runs with its type, as each constructor of it runs it. No constructor
+    /// is said to, nor a static member, a field given its value by a constructor, a late one, a variable, or a member by its
+    /// name or an <c>@override</c> on it: what makes a type and what overrides a member the analyzer says.
     /// </summary>
     [Fact]
     public void WhatRunsWithItsType_SaysSo()
@@ -795,42 +712,8 @@ public sealed class DartAffectedTests
             """);
 
         Assert.Equal(
-            ["Cart.new", "Cart.b", "Cart.build", "Cart.total", "Cart.operator+", "Cart.call", "Cart.toJson", "Cart.hashCode", "Plain.new", "Meters.new", "Sums.operator-"],
+            ["Cart.b"],
             extract.Nodes.Where(node => node.WithHolder).Select(node => node.Id.Whole()["dart:lib/cart.dart.".Length..]));
-    }
-
-    /// <summary>
-    /// What finds declarations while it runs is marked as such - <c>dart:mirrors</c> as the file imports it, and the
-    /// program <c>Isolate.spawnUri</c> runs - and nothing else of those names is.
-    /// </summary>
-    [Fact]
-    public void WhatFindsADeclarationWhileItRuns_IsMarkedAsFindingIt()
-    {
-        var extract = Read("lib/find.dart", """
-            import 'dart:isolate';
-            import 'dart:mirrors' as m;
-
-            void find(Object o, Uri uri) {
-              m.reflect(o);
-              m.currentMirrorSystem();
-              Isolate.spawnUri(uri, [], null);
-              reflect(o);
-              o.reflect(o);
-              Isolate.spawn(run, o);
-              Pool.spawnUri(uri);
-            }
-            """);
-        var shown = Read("lib/shown.dart", "import 'dart:mirrors' show reflectClass;\nfinal a = reflectClass(A);\nfinal b = reflectType(A);\n");
-
-        Assert.Equal(
-            [
-                new ExtractDynamic(5, "reflect of dart:mirrors, which looks into what is declared", DartReading.Reflection),
-                new ExtractDynamic(6, "currentMirrorSystem of dart:mirrors, which looks into what is declared", DartReading.Reflection),
-                new ExtractDynamic(7, "Isolate.spawnUri, which runs the program an address names", DartReading.Reflection),
-            ],
-            extract.Dynamic);
-        Assert.Equal([new ExtractDynamic(2, "reflectClass of dart:mirrors, which looks into what is declared", DartReading.Reflection)], shown.Dynamic);
-        CodeGraphContract.Signed(new DartExtractor(), extract, "lib/find.dart");
     }
 
     /// <summary>
@@ -913,21 +796,22 @@ public sealed class DartAffectedTests
     {
         var help = new DartExtractor().Help;
 
-        Assert.Equal(7, new DartExtractor().Version);
+        Assert.Equal(8, new DartExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(
             [
-                "inferred-types", "extension-members", "function-values", "reflection", "configurable-imports", "part-of-name", "local-functions", "computed-paths", "other-patterns",
-                "package-files", "test-names", "test-helpers", "framework-calls", "builder-code", "passed-over", "unclosed",
+                "unbound-packages", "compile-errors", "unplaced-declarations", "dynamic-values", "function-values", "reflection", "configurable-imports", "part-of-name", "local-functions",
+                "computed-paths", "other-patterns", "package-files", "test-names", "test-helpers", "framework-calls", "builder-code", "passed-over", "unclosed",
             ],
             help.DoesNotSee.Select(limit => limit.Name));
         Assert.Equal(
             [
-                (DartReading.DynamicValue, "inferred-types"), (DartReading.FunctionValue, "function-values"), (DartReading.Reflection, "reflection"),
+                (CodeGraphResolverMarks.Unbound, "unbound-packages"), (CodeGraphResolverMarks.InError, "compile-errors"), (CodeGraphResolverMarks.Unplaced, "unplaced-declarations"),
+                (DartReading.DynamicValue, "dynamic-values"), (DartReading.FunctionValue, "function-values"), (DartReading.Reflection, "reflection"),
                 (DartReading.PassedOver, "passed-over"), (DartReading.Unclosed, "unclosed"),
             ],
-            ((string[])[DartReading.DynamicValue, DartReading.FunctionValue, DartReading.Reflection, DartReading.PassedOver, DartReading.Unclosed])
+            ((string[])[CodeGraphResolverMarks.Unbound, CodeGraphResolverMarks.InError, CodeGraphResolverMarks.Unplaced, DartReading.DynamicValue, DartReading.FunctionValue, DartReading.Reflection, DartReading.PassedOver, DartReading.Unclosed])
                 .Select(sign => (sign, Assert.Single(help.DoesNotSee, limit => limit.Signs.Contains(sign)).Name)));
     }
 

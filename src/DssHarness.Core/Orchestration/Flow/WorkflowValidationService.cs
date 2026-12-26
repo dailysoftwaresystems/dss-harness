@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
@@ -1105,7 +1106,7 @@ public static class WorkflowValidationReports
         ArgumentNullException.ThrowIfNull(report);
 
         IReadOnlyList<string> lines = [.. report.Lines, .. (copies ?? []).Select(of => of.Said).OfType<string>()];
-        var data = json ? [Document(report.Cache, report, copies).ToJsonString(ReportJson.Options)] : Array.Empty<string>();
+        var data = json ? [Document(report.Cache, report, copies).ToText(ReportJson.Options)] : Array.Empty<string>();
 
         if (report.Workflows.Count == 0)
         {

@@ -402,7 +402,7 @@ internal sealed record LinkKeeping(IReadOnlyDictionary<string, HashSet<uint>> Ho
     /// <summary>
     /// The keys <paramref name="file"/> is held under: each of <paramref name="parts"/>, what the linker's lookups find of it; itself,
     /// its path and its name; each key a lookup of <paramref name="join"/>, its tree's, finds it by; each edge its compiler says; and <see cref="LinkKeyHash.Always"/> where every link of a
-    /// part reads it - a project, a file whose items name others, one that names the scope of those beneath it.
+    /// part reads it - a project, a file whose items name others.
     /// </summary>
     public static HashSet<uint> HoldsOf(CodeGraphFile file, IEnumerable<int> parts, LinkKeyHashes hashes, CodeFileJoin join)
     {
@@ -416,7 +416,7 @@ internal sealed record LinkKeeping(IReadOnlyDictionary<string, HashSet<uint>> Ho
             return held;
         }
 
-        if (extract.Items is not null || extract.Project is not null || CodeGraphLinker.ScopeNamedBy(file) is not null)
+        if (extract.Items is not null || extract.Project is not null)
         {
             held.Add(LinkKeyHash.Always);
         }

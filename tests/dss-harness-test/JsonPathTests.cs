@@ -11,7 +11,7 @@ public sealed class JsonPathTests
     [Fact]
     public void ARelativeQuery_BeginsAtItsValue()
     {
-        using var document = JsonDocument.Parse("""{ "kind": "a", "items": [ { "kind": "a", "name": "one" }, { "kind": "b", "name": "two" } ] }""");
+        var document = JsonDepth.ParseDocument("""{ "kind": "a", "items": [ { "kind": "a", "name": "one" }, { "kind": "b", "name": "two" } ] }""");
         var item = document.RootElement.GetProperty("items")[1];
 
         var path = JsonPath.ParseRelative("@.name");
@@ -60,7 +60,7 @@ public sealed class JsonPathTests
     [Fact]
     public void AQuerysValues_AreTheDocumentsOwn()
     {
-        using var document = JsonDocument.Parse("""{ "b": { "x": 1 }, "a": [ 3, 1, 2 ] }""");
+        var document = JsonDepth.ParseDocument("""{ "b": { "x": 1 }, "a": [ 3, 1, 2 ] }""");
 
         var path = JsonPath.Parse("$..*");
 
@@ -76,7 +76,7 @@ public sealed class JsonPathTests
     [Fact]
     public void ARegularExpression_NeverBacktracks()
     {
-        using var document = JsonDocument.Parse(JsonSerializer.Serialize(new[] { new string('a', 50_000) + "!" }));
+        var document = JsonDepth.ParseDocument(JsonSerializer.Serialize(new[] { new string('a', 50_000) + "!" }));
 
         Assert.True(IRegexp.Linear("(a+)+b", whole: true));
         Assert.Empty(JsonPath.Parse("$[?match(@, '(a+)+b')]").Select(document.RootElement));
@@ -115,7 +115,7 @@ public sealed class JsonPathTests
     [InlineData("$[?search(@, '[퀀-]')]", false)]
     public void ACategory_IsTheWholeCharactersPastUFFFF(string query, bool selected)
     {
-        using var document = JsonDocument.Parse("""[ "𝐀" ]""");
+        var document = JsonDepth.ParseDocument("""[ "𝐀" ]""");
 
         Assert.Equal(selected ? ["\U0001D400"] : [], JsonPath.Parse(query).Select(document.RootElement).Select(value => value.GetString()));
     }
@@ -195,13 +195,13 @@ public sealed class JsonPathTests
     [Fact]
     public void Values_CompareAsTheStandardSays()
     {
-        using var objects = JsonDocument.Parse("""[ { "x": { "a": 1 }, "y": { "a": 1, "b": 2 } }, { "x": { "a": 1 }, "y": { "a": 1 } } ]""");
+        var objects = JsonDepth.ParseDocument("""[ { "x": { "a": 1 }, "y": { "a": 1, "b": 2 } }, { "x": { "a": 1 }, "y": { "a": 1 } } ]""");
         Assert.Single(JsonPath.Parse("$[?@.x == @.y]").Select(objects.RootElement));
 
-        using var arrays = JsonDocument.Parse("""[ { "x": [ 1, 2 ], "y": [ 1 ] }, { "x": [ 1 ], "y": [ 1, 2 ] }, { "x": [ 1, 2 ], "y": [ 1, 2 ] } ]""");
+        var arrays = JsonDepth.ParseDocument("""[ { "x": [ 1, 2 ], "y": [ 1 ] }, { "x": [ 1 ], "y": [ 1, 2 ] }, { "x": [ 1, 2 ], "y": [ 1, 2 ] } ]""");
         Assert.Single(JsonPath.Parse("$[?@.x == @.y]").Select(arrays.RootElement));
 
-        using var texts = JsonDocument.Parse("""[ "\uD83D\uDE00", "ab" ]""");
+        var texts = JsonDepth.ParseDocument("""[ "\uD83D\uDE00", "ab" ]""");
         Assert.Equal(["\U0001F600"], JsonPath.Parse("$[?length(@) == 1]").Select(texts.RootElement).Select(value => value.GetString()));
         Assert.Equal(["\U0001F600"], JsonPath.Parse("$[?@ > '\\uFFFF']").Select(texts.RootElement).Select(value => value.GetString()));
     }
@@ -241,16 +241,32 @@ public sealed class JsonPathTests
         Assert.Contains(Tail + " (character 4 of ", written.Message, StringComparison.Ordinal);
         Assert.Equal(written.Message, JsonPath.Problem("$[?match(@, '.{10000}')]"));
 
-        using var document = JsonDocument.Parse("""[ { "a": "x", "p": ".{10000}" }, { "a": "x", "p": "(" } ]""");
+        var document = JsonDepth.ParseDocument("""[ { "a": "x", "p": ".{10000}" }, { "a": "x", "p": "(" } ]""");
         var query = JsonPath.Parse("$[?match(@.a, @.p)]");
         var read = Assert.Throws<DssHarness.Core.Results.HarnessException>(() => query.Select(document.RootElement));
 
         Assert.Equal(DssHarness.Core.Results.HarnessExit.Refused, read.ExitCode);
         Assert.EndsWith(Tail, read.Message, StringComparison.Ordinal);
 
-        using var unread = JsonDocument.Parse("""[ { "a": "(", "p": "(" } ]""");
+        var unread = JsonDepth.ParseDocument("""[ { "a": "(", "p": "(" } ]""");
         Assert.Empty(query.Select(unread.RootElement));
     }
+
+    /// <summary>A slice, forwards or back, goes through its list once, whatever its step: red where each item it takes is sought from the list's start.</summary>
+    [Theory]
+    [InlineData("$[:]", 1)]
+    [InlineData("$[::-1]", 1)]
+    [InlineData("$[::2]", 2)]
+    [InlineData("$[::-2]", 2)]
+    public void ASliceOfManyItems_GoesThroughTheListOnce(string slice, int each)
+        => LinearWork.Holds(
+            items =>
+            {
+                var root = JsonDepth.ParseDocument($"[{string.Join(',', Enumerable.Range(0, items))}]").RootElement;
+                return () => Assert.Equal(items / each, JsonPath.Parse(slice).Select(root).Count);
+            },
+            1_000,
+            json: true);
 
     /// <summary>
     /// Two objects compare in work linear in their members, each named and each pair compared a counted step
@@ -259,19 +275,19 @@ public sealed class JsonPathTests
     [Fact]
     public void ObjectsOfManyMembers_CompareInWorkLinearInTheMembers()
     {
-        static JsonDocument Document(int members)
+        static JsonText Document(int members)
         {
             var written = Enumerable.Range(0, members).Select(at => $"\"m{at}\": {at}").ToList();
-            return JsonDocument.Parse($$"""[ { "x": { {{string.Join(", ", written)}} }, "y": { {{string.Join(", ", Enumerable.Reverse(written))}} } } ]""");
+            return JsonDepth.ParseDocument($$"""[ { "x": { {{string.Join(", ", written)}} }, "y": { {{string.Join(", ", Enumerable.Reverse(written))}} } } ]""");
         }
 
         LinearWork.Holds(count => () =>
         {
-            using var sized = Document(count);
+            var sized = Document(count);
             JsonPath.Parse("$[?@.x == @.y]").Select(sized.RootElement).ToList();
         }, 1_000, "two objects of many members");
 
-        using var document = Document(80_000);
+        var document = Document(80_000);
 
         Assert.Single(JsonPath.Parse("$[?@.x == @.y]").Select(document.RootElement));
     }
@@ -288,7 +304,7 @@ public sealed class JsonPathTests
     [InlineData("""{ "a": 1, "a": 2 }""", """{ "a": 2, "a": 2 }""", true)]
     public void ObjectsWithANameGivenTwice_CompareByTheirLastValue(string x, string y, bool equal)
     {
-        using var document = JsonDocument.Parse($$"""[ { "x": {{x}}, "y": {{y}} } ]""");
+        var document = JsonDepth.ParseDocument($$"""[ { "x": {{x}}, "y": {{y}} } ]""");
 
         Assert.Equal(equal ? 1 : 0, JsonPath.Parse("$[?@.x == @.y]").Select(document.RootElement).Count);
     }
@@ -334,9 +350,9 @@ public sealed class JsonPathTests
     /// <summary><see cref="AThousandsDeepJsonPathFilter_Evaluates"/>'s child.</summary>
     private static string EvaluateDeepFilter() => SmallStack.Run(() =>
     {
-        using var document = JsonDocument.Parse("""[ { "a": 1 }, { "a": 2 }, { "b": 3 } ]""");
+        var document = JsonDepth.ParseDocument("""[ { "a": 1 }, { "a": 2 }, { "b": 3 } ]""");
 
-        static string Selected(int negations, JsonElement root)
+        static string Selected(int negations, JsonPart root)
             => "[" + string.Join(",", JsonPath.Parse("$[?" + string.Concat(Enumerable.Repeat("!(", negations)) + "@.a == 1" + new string(')', negations) + "]")
                 .Select(root)
                 .Select(value => value.GetRawText().Replace(" ", string.Empty, StringComparison.Ordinal))) + "]";

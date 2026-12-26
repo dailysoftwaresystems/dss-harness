@@ -1,0 +1,73 @@
+name: Take an artifact
+description: >
+  Downloads what an earlier job of this run handed on, an earlier attempt's where this one runs a failed job again. A
+  download the network failed is tried a second and a third time; an artifact the run does not hold fails at once.
+
+# actions/download-artifact asks again where GitHub answers with an error, and where the file breaks off, but never where
+# a request finds no connection (ETIMEDOUT, ECONNRESET, ENOTFOUND, ECONNREFUSED, EHOSTUNREACH): that ends it at once, and
+# with it a job which has done nothing yet. A step cannot read why the one before it failed. So the artifact is asked for as a
+# pattern, of which none is no failure to it: what fails then is the way to it, and what it did not find is told here.
+# Each try is written alike.
+
+inputs:
+  name:
+    description: The artifact's name, which has to be there. This or pattern.
+    default: ""
+  pattern:
+    description: The names of several, all taken into the one directory, of which there may be none.
+    default: ""
+  path:
+    description: The directory they are taken into, which holds nothing before.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: First try
+      id: first
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name || inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: true
+
+    - name: Wait before the second
+      if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 15
+
+    - name: Second try
+      id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name || inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: true
+
+    - name: Wait before the third
+      if: steps.second.outcome == 'failure'
+      shell: bash
+      run: sleep 60
+
+    - name: Third try
+      if: steps.second.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: ${{ inputs.name || inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: true
+
+    - name: Say what is missing
+      if: inputs.name != ''
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        TAKEN: ${{ inputs.path }}
+      run: |
+        if [ -z "$(ls -A "$TAKEN" 2> /dev/null)" ]; then
+          echo "::error::This run holds no artifact '$NAME': the job that hands it on did not, or the repository no longer keeps it. Re-run all jobs makes it again."
+          exit 1
+        fi

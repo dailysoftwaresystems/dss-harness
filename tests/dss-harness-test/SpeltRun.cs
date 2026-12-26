@@ -163,6 +163,76 @@ internal static class SpeltRun
     /// <param name="layout">The run.</param>
     public static FlowFile? StateOf(OrchestratorLayout layout) => Readable(() => StoreOfTheDisk.ReadFlow(layout));
 
+    /// <summary>
+    /// A reader that follows one run: each read answers the run's state as <see cref="StateOf"/> answers it, its step log read
+    /// on from where the read before ended (<see cref="FlowStepsLog.ReadOn"/>), so a run read after each of its writes has each
+    /// line of its log read once, never the whole log at each write. A log made anew since is read from its start: told by its
+    /// facts, which name less of it, or by the line that ended the last reading, which is kept (<see cref="DssHarness.Core.FileSystem.LogLineMark"/>)
+    /// and is another there, or none.
+    /// </summary>
+    /// <param name="layout">The run.</param>
+    public sealed class Follower(OrchestratorLayout layout)
+    {
+        private FlowStepsHeld? _held;
+        private DssHarness.Core.FileSystem.LogPlace _place;
+        private DssHarness.Core.FileSystem.LogLineMark _last;
+
+        /// <summary>The run's state now; null where it keeps none that reads.</summary>
+        public FlowFile? Now() => Readable(() =>
+        {
+            if (StoreOfTheDisk.ReadFlowState(layout) is not { Log: { } log } state || state is FlowFile)
+            {
+                // No state, or one an earlier release wrote, which is its steps too.
+                return StoreOfTheDisk.ReadFlow(layout);
+            }
+
+            if (_held is not null && !GoesOnFromTheLast(log.Through))
+            {
+                (_held, _place) = (null, default);
+            }
+
+            var (held, place) = FlowStepsLog.ReadOn(Disk, layout.StepsFile, _held, _place, log.Through, each: null);
+
+            if (place != _place)
+            {
+                _last = LastLine(_place.Bytes, place.Bytes);
+            }
+
+            (_held, _place) = (held, place);
+            return StoreOfTheDisk.FlowAs(layout, state, _held!, own: false).File;
+        });
+
+        /// <summary>Whether the log, <paramref name="through"/> bytes of it the run's, still holds the line that ended the last reading where it did.</summary>
+        private bool GoesOnFromTheLast(long through)
+        {
+            if (through < _place.Bytes)
+            {
+                return false;
+            }
+
+            try
+            {
+                _last.Check(Disk, layout.StepsFile, _place);
+                return true;
+            }
+            catch (DssHarness.Core.FileSystem.LogCutException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>The mark of the last line of those from <paramref name="from"/> to <paramref name="to"/>, which a reading just read: those bytes alone are read again.</summary>
+        private DssHarness.Core.FileSystem.LogLineMark LastLine(long from, long to)
+        {
+            using var log = Disk.OpenRead(layout.StepsFile);
+            var read = new byte[to - from];
+            _ = log.Seek(from, SeekOrigin.Begin);
+            log.ReadExactly(read);
+            var start = read.AsSpan(0, read.Length - 1).LastIndexOf((byte)'\n') + 1;
+            return DssHarness.Core.FileSystem.LogLineMark.Of(read.AsSpan(start), from + start, DssHarness.Core.FileSystem.LogId.None);
+        }
+    }
+
     /// <summary>The instances of the run <paramref name="layout"/> keeps, as its state and its plan updates link them; a tree of spellings where it keeps no state that reads.</summary>
     /// <param name="layout">The run.</param>
     public static FlowInstanceTree IdsOf(OrchestratorLayout layout) => FlowInstanceTree.Of(StateOf(layout), Readable(() => StoreOfTheDisk.ReadFlowUpdates(layout)));

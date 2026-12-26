@@ -303,6 +303,15 @@ public sealed record FlowStepRun(
     public string? WorksAs => WorksIn ?? Made?.Name;
 
     /// <summary>
+    /// Whether the step writes the code of the work item it is a step of: its agent may send notes to another item's
+    /// (<c>note_slice</c>), and is given those sent to its own. False for a reviewer and every other step that only reads.
+    /// </summary>
+    public bool WritesItsItem { get; init; }
+
+    /// <summary>What an agent whose conversation begins anew reads of the notes this work was given before (<see cref="FlowNote.Before"/>); null where there is none.</summary>
+    public string? NotesBefore { get; init; }
+
+    /// <summary>
     /// Where the step is declared in <paramref name="definition"/>, which every reading of its declaration - the work it goes
     /// on with, the graphify steps upstream of it, the use that governs it, a step a key of its names - starts from:
     /// <see cref="Declared"/> as the engine gave it, else the declaration its instance is of
@@ -628,22 +637,23 @@ public sealed class FlowTelling(int attempt, TimeSpan handoffBound)
     /// the client gives it to the agent when the calls it is running have finished, and its turn is not cut for it.
     /// </summary>
     /// <param name="attempt">The attempt the engine would tell.</param>
-    /// <param name="update">The plan update the message tells.</param>
+    /// <param name="update">The plan update, or the note, the message tells, by its id.</param>
     /// <param name="message">The message, whole.</param>
+    /// <param name="kind">What the message is.</param>
     /// <returns>Whether the attempt's conversation holds it now.</returns>
-    public bool Post(int attempt, string update, string message)
+    public bool Post(int attempt, string update, string message, Agents.AgentMessageKind kind = Agents.AgentMessageKind.PlanUpdate)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(update);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
 
         // Posted under the update's id, kept with the message to the end, so what was never taken names its update itself.
-        return For(attempt) && Messages.Post(message, update);
+        return For(attempt) && Messages.Post(message, update, kind);
     }
 
     /// <summary>
-    /// The plan updates whose messages the attempt's run handed back untaken (<see cref="Agents.AgentMessages.Untaken"/>),
-    /// in the order posted, each by the id it was posted under: none reached the agent, so each is told in a later prompt,
-    /// never by a message.
+    /// The plan updates and the notes whose messages the attempt's run handed back untaken (<see cref="Agents.AgentMessages.Untaken"/>),
+    /// in the order posted, each by the id it was posted under: none reached the agent, so an update is told in a later prompt,
+    /// never by a message, and a note waits for the next step that can take it.
     /// </summary>
     public IReadOnlyList<string> Untold() => [.. Messages.Untaken.Select(message => message.Id).OfType<string>()];
 

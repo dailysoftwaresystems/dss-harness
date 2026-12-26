@@ -634,6 +634,38 @@ public sealed partial class RunStatesTests
         Assert.Null(stopped["raw"]);
     }
 
+    /// <summary>
+    /// A control character in a phase's log - what an agent's program printed among it - is shown as its escape, of a log read here
+    /// and of one a host keeps, so it steers no terminal; the document holds it as it was written.
+    /// </summary>
+    [Fact]
+    public async Task AControlCharacterOfALog_IsShownAsItsEscape_HereAndFromAHost_AndHeldByTheDocument()
+    {
+        const string Said = "\u001b[2Jgone\u0007";
+        using var kept = new Kept();
+        kept.Log.Placed([new("native", false), new("arm", true) { Host = "ssh pi" }]);
+        kept.Log.HostRunNamed("arm", HostId.Ssh("pi"), Theirs, "~/repo");
+        kept.Begin("native", "build", null, "gcc").Write(Said);
+        kept.Answers = command =>
+        {
+            ScriptedHostCommands.Answer(command, """{"exitCode":0,"summary":"1 line(s)","run":null,"raw":{"file":"~/repo/test.log","first":7,"lines":["\u001b[2Jgone\u0007"],"next":"n","more":false}}""");
+
+            return HostResults.Finished(command, HarnessExit.Success);
+        };
+        var here = new RunStateRequest(kept.Tree, Run.Value) { Raw = RunStateService.RawLog, Phase = "native/build" };
+        var there = here with { Phase = "arm/test", Hosts = true };
+
+        Assert.Equal(@"\u001b[2Jgone\u0007", (await kept.Service.ReadAsync(here, Token)).Data[^1]);
+        Assert.Equal([@"\u001b[2Jgone\u0007"], (await kept.Service.ReadAsync(there, Token)).Data);
+
+        foreach (var asked in new[] { here, there })
+        {
+            var document = JsonNode.Parse(Assert.Single((await kept.Service.ReadAsync(asked with { Json = true }, Token)).Data))!;
+
+            Assert.Equal(Said, document["raw"]!["lines"]!.AsArray()[^1]!.GetValue<string>());
+        }
+    }
+
     /// <summary>With <c>--raw log --hosts</c> the log is read where the host keeps it, the cursor handed on as given.</summary>
     [Fact]
     public async Task ALogAHostKeeps_IsReadRawThere()

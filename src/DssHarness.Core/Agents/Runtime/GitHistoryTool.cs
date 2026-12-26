@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Agents.Runtime;
 
@@ -64,7 +65,7 @@ public static class GitHistoryTool
         },
         ["required"] = new JsonArray("op"),
         ["additionalProperties"] = false,
-    }.ToJsonString(AgentEnvelope.Written);
+    }.ToText(AgentEnvelope.Written);
 
     /// <summary>
     /// Why <paramref name="input"/> is no call of operation <paramref name="op"/>: a member it does not read, or one it

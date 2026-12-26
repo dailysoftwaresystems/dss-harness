@@ -240,6 +240,7 @@ public static class ServiceRegistration
         }
 
         services.AddSingleton<PlanValidator>();
+        services.AddSingleton<AgentTreeRooms>();
         services.AddSingleton<CreateAgentRunner>();
         services.AddSingleton<FlowLegTools>();
         services.AddSingleton<FlowIssues>();
@@ -265,6 +266,8 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, CiWaitStepRunner>();
         services.AddSingleton<FoldLedger>();
         services.AddSingleton<ItemChanges>();
+        services.AddSingleton<FlowSliceLook>();
+        services.AddSingleton<FlowNoteSender>();
         services.AddSingleton<IItemAffected, ItemAffected>();
         services.AddSingleton<Testing.Affected.ICheckoutAffected, Testing.Affected.CheckoutAffected>();
         services.AddSingleton<OwnTakeOut>();
@@ -289,6 +292,8 @@ public static class ServiceRegistration
         services.AddCoreImplementationsOf<Codebase.ICodeGraphExtractor>();
         services.AddSingleton<Codebase.CodeGraphExtractors>();
         services.AddSingleton(provider => Codebase.CodeGraphResolvers.OfThisBuild(provider.GetRequiredService<IProcessRunner>(), provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<OrchestrationStore>(), provider.GetRequiredService<IHostPlatform>().Current));
+        services.AddSingleton<Orchestration.AgentsWork>();
+        services.AddSingleton<Codebase.GraphToolchains>();
         services.AddSingleton<Codebase.ICodebaseGraphService, Codebase.CodebaseGraphService>();
 
         // The one way an agent's step is worked, whatever the client is: each client built in is registered here as its
@@ -441,6 +446,7 @@ public static class ServiceRegistration
         services.AddSingleton<EmulatorProbe>();
         services.AddSingleton<IHostAgentLastResort>(provider => new HostAgentLastResort(provider.GetRequiredService<IProcessTable>(), provider.GetRequiredService<IHostPlatform>()));
         services.AddSingleton<IOwnProgram, OwnProgram>();
+        services.AddSingleton<IDotnetCopies, DotnetCopies>();
         services.AddSingleton(provider => new ToolUpdateService(
             provider.GetRequiredService<IProcessTable>(),
             provider.GetRequiredService<IProcessRunner>(),
@@ -448,6 +454,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<IToolIdentityProvider>(),
             provider.GetRequiredService<IProcessIdentity>(),
             provider.GetRequiredService<IOwnProgram>(),
+            provider.GetRequiredService<IDotnetCopies>(),
             provider.GetRequiredService<IHostPlatform>(),
             provider.GetRequiredService<IHarnessOutput>(),
             provider.GetRequiredService<HoldAwakeStore>()));

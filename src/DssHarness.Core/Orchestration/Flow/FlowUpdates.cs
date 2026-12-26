@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -100,6 +101,18 @@ public static class FlowWorkItems
         => item is JsonObject held && held["needs"] is JsonArray needs
             ? [.. needs.Select(need => need is JsonValue value && value.TryGetValue<string>(out var id) && !string.IsNullOrWhiteSpace(id) ? id : null).OfType<string>().Distinct(StringComparer.Ordinal)]
             : [];
+
+    /// <summary>The paths the work item <paramref name="item"/> may write, as its <c>ownedPaths</c> says them, in its order; none where it says none. An entry that is no text is left out.</summary>
+    /// <param name="item">The work item, as a plan, a piece or an instance of the work-item group holds it.</param>
+    public static IReadOnlyList<string> OwnedOf(JsonNode? item)
+        => (item as JsonObject)?["ownedPaths"] is JsonArray owned
+            ? [.. owned.Select(path => path is JsonValue value && value.TryGetValue<string>(out var text) ? text : null).OfType<string>()]
+            : [];
+
+    /// <summary>The line that says what the work item <paramref name="item"/> delivers, as its <c>title</c> says it; null where it says none.</summary>
+    /// <param name="item">The work item, as a plan, a piece or an instance of the work-item group holds it.</param>
+    public static string? TitleOf(JsonNode? item)
+        => (item as JsonObject)?["title"] is JsonValue value && value.TryGetValue<string>(out var title) && !string.IsNullOrWhiteSpace(title) ? title : null;
 }
 
 /// <summary>
@@ -216,7 +229,7 @@ public sealed record FlowUpdatePiece(
 
         string? Text(string member) => held[member] is JsonValue text && text.TryGetValue<string>(out var written) ? written : null;
 
-        var piece = new FlowUpdatePiece(what, held["item"]?.DeepClone(), Text("for"), Text("changed"), Text("keep"), Text("undo"), Text("instead"));
+        var piece = new FlowUpdatePiece(what, held["item"]?.Copy(), Text("for"), Text("changed"), Text("keep"), Text("undo"), Text("instead"));
         problem = piece.Problem();
         return problem is null ? piece : null;
     }

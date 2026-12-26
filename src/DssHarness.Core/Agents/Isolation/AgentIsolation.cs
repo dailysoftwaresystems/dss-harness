@@ -230,7 +230,7 @@ public abstract record IsolationDecision(string Mode, IIsolationMechanism? Mecha
 /// The isolation one launch of an agent runs under: for a launch that starts a process of the agent's - Claude Code's -
 /// the mechanism and the profile its whole process is started with, or why it runs under none, which it says as it starts
 /// under either mode and is never refused for; for one that starts none - an API client's, which reaches the model from
-/// the tool's own process - none needed and none probed (<see cref="Unneeded"/>). No agent runs a command, so nothing else
+/// the tool's own process - none needed and none probed (<see cref="Unneeded"/>). No agent runs a command line, so nothing else
 /// of a launch is started inside it.
 /// </summary>
 /// <param name="Mode">The configuration's mode.</param>
@@ -334,6 +334,9 @@ public enum IsolatedExecution
 
     /// <summary>A run's commit or push, which runs the repository's hooks over the agents' work.</summary>
     Hooks,
+
+    /// <summary>What a tree's own toolchain runs as the codebase graph asks it of what the agents wrote: a restore, a project's evaluation, a compiler, a language's server (<see cref="Codebase.GraphToolchain"/>).</summary>
+    Toolchain,
 }
 
 /// <summary>
@@ -359,6 +362,16 @@ public sealed record ExecutionGround(
     /// an ssh key (<see cref="GitSsh"/>) - and nothing else, so no other hook, and no leg's work, signs as the user.
     /// </summary>
     public bool ReachesSshAgent { get; init; }
+
+    /// <summary>
+    /// Whether its work writes the git directory of a tree it writes, as a build may; not where it only asks a tree's toolchain,
+    /// which nothing of git's is written for: every git directory is then sealed whole, so nothing it could leave there is ever
+    /// looked for once it ran.
+    /// </summary>
+    public bool WritesGit { get; init; } = true;
+
+    /// <summary>The places it reads besides its trees and what it writes, as they stand outside: one below the system's temporary directory too, in whose place a child has its own.</summary>
+    public IReadOnlyList<string> Reads { get; init; } = [];
 }
 
 /// <summary>The builder of every <see cref="ExecutionGround"/>: the one place each of the tool's executions of an agent's work is given its ground.</summary>
@@ -398,6 +411,18 @@ public static class ExecutionGrounds
     }
 
     /// <summary>
+    /// The ground of one program an agent's <c>run_program</c> call runs: <paramref name="tree"/>, whose git files,
+    /// configuration directory and state are written by nobody, as a leg's are, and what the agent may write -
+    /// <paramref name="writable"/>, the tree among it or not - written.
+    /// </summary>
+    /// <param name="config">The configuration, whose worktrees root is among the state.</param>
+    /// <param name="mainCheckout">The main checkout, whose slots are hidden.</param>
+    /// <param name="tree">The tree the agent works in.</param>
+    /// <param name="writable">What the program writes.</param>
+    public static ExecutionGround OfProgram(HarnessConfig config, string mainCheckout, string tree, IReadOnlyList<string> writable)
+        => Of(IsolatedExecution.Legs, config, mainCheckout, [tree], writable);
+
+    /// <summary>
     /// The ground of a commit's or a push's git in <paramref name="tree"/> with the repository's hooks: the tree written -
     /// its work tree, and what git keeps of it but its code-running files - its slots hidden and its state sealed; the
     /// user's SSH agent reached where git's own work needs it (<see cref="GitSsh"/>).
@@ -408,6 +433,24 @@ public static class ExecutionGrounds
     /// <param name="sshAgent">Whether git's own work signs or pushes through the user's SSH agent: a push over ssh, a commit signed with an ssh key.</param>
     public static ExecutionGround OfHooks(HarnessConfig config, string mainCheckout, string tree, bool sshAgent)
         => Of(IsolatedExecution.Hooks, config, mainCheckout, [tree], [tree]) with { ReachesSshAgent = sshAgent };
+
+    /// <summary>
+    /// The ground of what a tree's own toolchain runs as the codebase graph asks it: the tree, whose restore and evaluation write
+    /// their files beside its projects, and <paramref name="besides"/>, the folders of the graph's own its children write - never
+    /// the graph's records, nor anything of git's.
+    /// </summary>
+    /// <param name="config">The configuration.</param>
+    /// <param name="mainCheckout">The main checkout.</param>
+    /// <param name="tree">The tree.</param>
+    /// <param name="besides">The folders its children write besides it.</param>
+    /// <param name="reads">The folders this tool puts a program in for its children to run (<see cref="IsolationCaches.OutsideDirectory"/>), which they read and never write.</param>
+    public static ExecutionGround OfToolchain(HarnessConfig config, string mainCheckout, string tree, IReadOnlyList<string> besides, IReadOnlyList<string> reads)
+    {
+        ArgumentNullException.ThrowIfNull(besides);
+        ArgumentNullException.ThrowIfNull(reads);
+
+        return Of(IsolatedExecution.Toolchain, config, mainCheckout, [tree], [tree, .. besides]) with { WritesGit = false, Reads = reads };
+    }
 
     private static ExecutionGround Of(IsolatedExecution kind, HarnessConfig config, string mainCheckout, IReadOnlyList<string> trees, IReadOnlyList<string> writable)
     {
@@ -490,9 +533,20 @@ public sealed record ExecutionIsolation(
     /// what then runs outside, and what would give one; or, under a mechanism that leaves something reached, what. Null
     /// where it runs under one that leaves nothing, or does not run.
     /// </summary>
-    public string? Notice => Kind == IsolatedExecution.Legs
-        ? NoticeSaying(!Refused, "what the agents wrote is built, tested and run here with no isolation of the operating system's", "what the agents wrote is built, tested and run")
-        : NoticeSaying(!Refused, "the repository's hooks run over the agents' work with no isolation of the operating system's", "the repository's hooks run");
+    public string? Notice => Kind switch
+    {
+        IsolatedExecution.Legs => NoticeSaying(!Refused, "what the agents wrote is built, tested and run here with no isolation of the operating system's", "what the agents wrote is built, tested and run"),
+        IsolatedExecution.Toolchain => NoticeSaying(!Refused, "the toolchain of what the agents wrote is run here for the codebase graph with no isolation of the operating system's", "the toolchain of what the agents wrote is run for the codebase graph"),
+        _ => NoticeSaying(!Refused, "the repository's hooks run over the agents' work with no isolation of the operating system's", "the repository's hooks run"),
+    };
+
+    /// <summary>What its refusal keeps from running here.</summary>
+    private string Kept => Kind switch
+    {
+        IsolatedExecution.Legs => "nothing the agents wrote is built, tested or run here",
+        IsolatedExecution.Toolchain => "no toolchain is run here over what the agents wrote",
+        _ => "no hook of the repository's runs over the agents' work here",
+    };
 
     /// <summary>
     /// The refusal of <paramref name="what"/> where it may not run (<see cref="Refused"/>), as a sentence: what is refused,
@@ -502,8 +556,8 @@ public sealed record ExecutionIsolation(
     /// <param name="what">What is refused, as the refusal names it: <c>'step'</c>.</param>
     public string? Refusal(string what)
         => !Refused ? null
-            : Unplaced is { } unplaced ? $"{what} is refused: {unplaced.Said($"and under either mode of agentPolicy.isolation {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}")}"
-            : $"{what} is refused: agentPolicy.isolation is \"{AgentIsolationMode.Required}\" and {Without}, so {(Kind == IsolatedExecution.Legs ? "nothing the agents wrote is built, tested or run here" : "no hook of the repository's runs over the agents' work here")}; {Remedy}";
+            : Unplaced is { } unplaced ? $"{what} is refused: {unplaced.Said($"and under either mode of agentPolicy.isolation {Kept}")}"
+            : $"{what} is refused: agentPolicy.isolation is \"{AgentIsolationMode.Required}\" and {Without}, so {Kept}; {Remedy}";
 
     /// <summary>
     /// The isolation of the work of a leg placed in the WSL distribution <paramref name="distribution"/> under
@@ -560,6 +614,9 @@ internal sealed record IsolationGround(
     string? RunDirectory,
     string? AgentSocket)
 {
+    /// <summary>Whether its work writes the git directory of a tree it writes (<see cref="ExecutionGround.WritesGit"/>).</summary>
+    public bool WritesGit { get; init; } = true;
+
     /// <summary>The ground of an agent's launch, from its policy's ground.</summary>
     /// <param name="ground">The agent's ground.</param>
     /// <param name="launchDirectory">The launch's own directory.</param>
@@ -581,7 +638,7 @@ internal sealed record IsolationGround(
     }
 
     /// <summary>
-    /// The ground of one of the tool's own executions: its trees and writable roots read as they stand, every Claude Code
+    /// The ground of one of the tool's own executions: its trees, its writable roots and what it reads besides read as they stand, every Claude Code
     /// directory and every place the user keeps credentials in hidden as from an agent's own launch, no launch directory -
     /// and, where git's own work signs or pushes through it, the user's SSH agent's socket.
     /// </summary>
@@ -596,13 +653,16 @@ internal sealed record IsolationGround(
         return new(
             ground.Trees,
             ground.WritableRoots,
-            [.. ground.Trees.Concat(ground.WritableRoots)],
+            [.. ground.Trees.Concat(ground.WritableRoots).Concat(ground.Reads)],
             ground.SlotDirectories,
             hidden,
             ground.StateDirectories,
             null,
             null,
-            ground.ReachesSshAgent ? agentSocket : null);
+            ground.ReachesSshAgent ? agentSocket : null)
+        {
+            WritesGit = ground.WritesGit,
+        };
     }
 }
 
@@ -994,7 +1054,7 @@ public sealed class AgentIsolation(
         var caches = IsolationCaches.Prepared(fileSystem, cachesRoot, written, ground.AgentSocket is { } reached ? [Real(reached)] : []);
 
         // An execution's temporary directory is its own, under the isolation's own, taken away when it ends; a mechanism
-        // that gives the child one of its own is named none. A launch keeps none: no agent runs a command, and Claude
+        // that gives the child one of its own is named none. A launch keeps none: no agent runs a command line, and Claude
         // Code's own process, the one thing of a launch started inside, is given a temporary directory of its own
         // (ClaudeCodeOf).
         var temp = mechanism.OwnTemp || ground.LaunchDirectory is not null
@@ -1101,7 +1161,7 @@ public sealed class AgentIsolation(
     {
         var comparer = PathCase.Comparer;
 
-        return [.. gitPlaces.Directories.Where(directory => ground.WritableRoots.Any(root => comparer.Equals(Real(root), Real(directory.Tree))))];
+        return !ground.WritesGit ? [] : [.. gitPlaces.Directories.Where(directory => ground.WritableRoots.Any(root => comparer.Equals(Real(root), Real(directory.Tree))))];
     }
 
     /// <summary>
@@ -1884,6 +1944,7 @@ public sealed class AgentIsolation(
             .Concat(included)
             .Concat(ground.Trees.Select(tree => new IsolatedPath(Path.Combine(tree, HarnessLayout.DirectoryName), Directory: true)))
             .Concat(ground.StateDirectories.Select(State))
+            .Concat(ground.WritesGit ? [] : gitPlaces.Directories.SelectMany(directory => new[] { directory.GitDirectory, directory.CommonDirectory }).Select(directory => new IsolatedPath(directory, Directory: true)))
             .Concat(ground.LaunchDirectory is { } launch ? [new IsolatedPath(launch, Directory: true)] : [])
             .ToList();
 

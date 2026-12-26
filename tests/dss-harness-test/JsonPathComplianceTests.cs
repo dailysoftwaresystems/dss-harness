@@ -9,12 +9,12 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class JsonPathComplianceTests
 {
-    private static readonly Lazy<Dictionary<string, JsonElement>> Suite = new(() =>
+    private static readonly Lazy<Dictionary<string, JsonPart>> Suite = new(() =>
     {
-        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test", "fixtures", "jsonpath-cts", "cts.json")));
+        var document = JsonDepth.ParseDocument(File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test", "fixtures", "jsonpath-cts", "cts.json")));
 
         return document.RootElement.GetProperty("tests").EnumerateArray()
-            .ToDictionary(test => test.GetProperty("name").GetString()!, test => test.Clone(), StringComparer.Ordinal);
+            .ToDictionary(test => test.GetProperty("name").GetString()!, test => test, StringComparer.Ordinal);
     });
 
     /// <summary>Every case's name.</summary>
@@ -62,6 +62,6 @@ public sealed class JsonPathComplianceTests
             $"'{selector}' selected [{string.Join(", ", selected.Select(value => value.GetRawText()))}], and the suite allows {string.Join(" or ", allowed.Select(expected => expected.GetRawText()))}");
     }
 
-    private static bool Same(JsonElement expected, IReadOnlyList<JsonElement> selected)
-        => expected.GetArrayLength() == selected.Count && expected.EnumerateArray().Zip(selected).All(pair => JsonElement.DeepEquals(pair.First, pair.Second));
+    private static bool Same(JsonPart expected, IReadOnlyList<JsonPart> selected)
+        => expected.GetArrayLength() == selected.Count && expected.EnumerateArray().Zip(selected).All(pair => System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(pair.First.GetRawText()), System.Text.Json.Nodes.JsonNode.Parse(pair.Second.GetRawText())));
 }

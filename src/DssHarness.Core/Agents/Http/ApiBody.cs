@@ -103,15 +103,7 @@ public static class ApiBody
                         break;
                     default:
                         // A member requestExtras gives as null is sent as null.
-                        if (node is null)
-                        {
-                            writer.WriteNullValue();
-                        }
-                        else
-                        {
-                            node.WriteTo(writer);
-                        }
-
+                        JsonDepth.Write(writer, node);
                         break;
                 }
             }
@@ -147,7 +139,7 @@ public static class ApiBody
     {
         ArgumentNullException.ThrowIfNull(json);
 
-        using var document = JsonDepth.ParseDocument(json);
+        var document = JsonDepth.ParseDocument(json);
 
         return document.RootElement is { ValueKind: JsonValueKind.Array } list && list.GetArrayLength() == 0;
     }
@@ -172,7 +164,7 @@ public static class ApiBody
             else
             {
                 // From the value as it was read, never its text: config.json may hold comments and trailing commas within it.
-                body[member.Name] = JsonSerializer.SerializeToNode(member.Value, Json);
+                body[member.Name] = JsonDepth.ToNode(member.Value, Json);
             }
         }
     }

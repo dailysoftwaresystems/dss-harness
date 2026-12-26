@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Results;
 
@@ -178,7 +179,7 @@ internal sealed class WebSearchRun : IDisposable
             _log = AppendLog.Open(_fileSystem, FilePath);
         }
 
-        _log.Append((StoredStream.Masked(JsonSerializer.SerializeToNode(line, JsonStateFile.LineOptions), mask) ?? new JsonObject()).ToJsonString(JsonStateFile.LineOptions));
+        _log.Append((StoredStream.Masked(JsonDepth.ToNode(line, JsonStateFile.LineOptions), mask) ?? new JsonObject()).ToText(JsonStateFile.LineOptions));
     }
 
     private static string Key(params object[] parts) => string.Join('\u001F', parts);

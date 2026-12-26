@@ -38,7 +38,7 @@ internal static class CSharpTrees
 
     /// <summary>
     /// Writes each of <paramref name="files"/> under <paramref name="temp"/>, by its path from it, and gives the entries a
-    /// tree's listing gives them: each <c>.cs</c> file read as C#, one a generator wrote (<see cref="CSharpExtractor.Generated"/>)
+    /// tree's listing gives them: each <c>.cs</c> file read as C# and each Razor file as Razor, one a generator wrote (<see cref="CSharpExtractor.Generated"/>)
     /// kept out of the graph as a sync keeps it, every other file listed, each by its text's blob.
     /// </summary>
     public static Dictionary<string, CodeGraphFileEntry> Write(TempDirectory temp, params IReadOnlyList<(string Path, string Text)> files)
@@ -54,6 +54,7 @@ internal static class CSharpTrees
 
             entries[path] = path.EndsWith(".cs", StringComparison.Ordinal)
                 ? new CodeGraphFileEntry(blob, CSharpExtractor.Generated(path, CSharpSyntaxTree.ParseText(text).GetCompilationUnitRoot()) is null ? CodeFileStates.Parsed : CodeFileStates.Generated, text.Length) { Language = CSharpExtractor.Name, Extract = "x", Lines = CodeText.Of(text).Lines.Count }
+                : CSharpRazor.Is(path) ? new CodeGraphFileEntry(blob, CodeFileStates.Parsed, text.Length) { Language = RazorExtractor.Name, Extract = "x", Lines = CodeText.Of(text).Lines.Count }
                 : new CodeGraphFileEntry(blob, CodeFileStates.Listed, text.Length);
         }
 

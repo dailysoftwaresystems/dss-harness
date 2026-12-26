@@ -220,7 +220,7 @@ internal sealed class RedHands(IFileSystem fileSystem, IHostPlatform platform, O
                 // A log not handed leaves none of its text in the record but its last lines, as a prompt says the entry.
                 var handed = LegRedEntry.Withheld(kept, leg.Digest is { } root ? JsonDepth.ParseNode(root) as JsonObject : null, leg.Tail ?? []);
 
-                return told with { Digest = handed?.Digest?.ToJsonString(AgentEnvelope.Written), Tail = handed?.Lines, Unlined = unlined };
+                return told with { Digest = handed?.Digest?.ToText(AgentEnvelope.Written), Tail = handed?.Lines, Unlined = unlined };
             }),
         ];
     }

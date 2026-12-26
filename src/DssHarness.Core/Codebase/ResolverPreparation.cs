@@ -13,8 +13,8 @@ namespace DssHarness.Core.Codebase;
 /// (<see cref="IResolverPreparationEntry"/>) that says what shows a project is ready, and the toolchain's own command that
 /// prepares it, asking no source the repository's own configuration does not name - the machine's own packages alone where
 /// it names none; this owner runs that command through the process seam, in a
-/// child that loses the tool's secret-shaped names and takes the entry's own settings (<see cref="ResolverChildren"/>), once a
-/// project however often it is asked while what its readiness stands on holds (<see cref="IResolverPreparationEntry.StandingAsync"/>),
+/// child that loses the tool's secret-shaped names and takes the entry's own settings (<see cref="ResolverChildren"/>), one start for all that one
+/// command prepares (<see cref="PrepareAllAsync"/>) and once a project however often it is asked while what its readiness stands on holds (<see cref="IResolverPreparationEntry.StandingAsync"/>),
 /// and says what it ran, where, and - where it failed or could not be started - its error, which the resolver's reading of
 /// the project carries as its doubt; where what that command needs cannot be told (<see cref="ResolverCommand.Untold"/>), it
 /// runs nothing and says the command it would run, where, and why it was not run, that doubt alike. A project already ready
@@ -112,8 +112,26 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
     }
 
     /// <summary>
-    /// Prepares <paramref name="project"/> by <paramref name="entry"/>: nothing where it is ready, else the entry's command run
-    /// once, from the project's folder - or, where what that command needs cannot be told, nothing run - its answer kept with
+    /// Prepares <paramref name="project"/> alone, as <see cref="PrepareAllAsync"/> prepares several.
+    /// </summary>
+    /// <param name="entry">The language's entry.</param>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="root">The tree's root, the folder above which nothing of the repository's own configuration is read.</param>
+    /// <param name="cancellationToken">Stops the command.</param>
+    /// <returns>What ran, or why nothing did; null where the project was ready and nothing ran.</returns>
+    public async Task<ResolverPrepared?> PrepareAsync(IResolverPreparationEntry entry, string project, string root, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(project);
+        return (await PrepareAllAsync(entry, [project], root, cancellationToken).ConfigureAwait(false))[project];
+    }
+
+    /// <summary>
+    /// Prepares what each of <paramref name="projects"/> is prepared as by <paramref name="entry"/> - the project itself, or the file it
+    /// shares with others that one command prepares them all by (<see cref="IResolverPreparationEntry.UnitOf"/>), called the
+    /// project from here on, prepared once: nothing where it is ready; those that are not, by one command for as many as one prepares
+    /// (<see cref="IResolverPreparationEntry.TogetherAsync"/>), and one no other shares a command with by its own, from the project's
+    /// folder - or, where what that command needs cannot be told, nothing run. Where a command of several failed, each of them is asked
+    /// again and prepared by its own where it is still not ready, so what is said of one is what its own said. Each answer is kept with
     /// what the project's readiness stands on then (<see cref="IResolverPreparationEntry.StandingAsync"/>), so a project asked
     /// again is not prepared again while that holds; one whose files moved since - another process's preparation of it among
     /// them, which no hold of this sync's keeps out - is asked again as a project first asked is, and kept anew: prepared again
@@ -122,73 +140,124 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
     /// asked, linear in those files.
     /// </summary>
     /// <param name="entry">The language's entry.</param>
-    /// <param name="project">The project file's full path.</param>
+    /// <param name="projects">Each project file's full path.</param>
     /// <param name="root">The tree's root, the folder above which nothing of the repository's own configuration is read.</param>
-    /// <param name="cancellationToken">Stops the command.</param>
+    /// <param name="cancellationToken">Stops the commands.</param>
     /// <returns>
-    /// What ran, where, and its error where it failed; the command it would run, where, and why it was not run, where what it
+    /// Of each project, what ran, where, and its error where it failed; the command it would run, where, and why it was not run, where what it
     /// needs cannot be told; null where the project was ready and nothing ran.
     /// </returns>
-    public async Task<ResolverPrepared?> PrepareAsync(IResolverPreparationEntry entry, string project, string root, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyDictionary<string, ResolverPrepared?>> PrepareAllAsync(IResolverPreparationEntry entry, IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        ArgumentException.ThrowIfNullOrEmpty(project);
+        ArgumentNullException.ThrowIfNull(projects);
         ArgumentException.ThrowIfNullOrEmpty(root);
 
-        Work.Step();
+        var units = new Dictionary<string, string>(StringComparer.Ordinal);
+        var answers = new Dictionary<string, ResolverPrepared?>(StringComparer.Ordinal);
+        var lacking = new List<string>();
 
-        var kept = _prepared.TryGetValue((entry.Language, project), out var done);
-
-        if (kept && string.Equals(done.Standing, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false), StringComparison.Ordinal))
+        foreach (var project in projects)
         {
-            return done.Answer;
+            Work.Step();
+            var unit = units[project] = entry.UnitOf(project, root);
+
+            if (answers.TryAdd(unit, null) && !await StandsAsync(unit).ConfigureAwait(false))
+            {
+                lacking.Add(unit);
+            }
         }
 
-        return await PreparedAsync(entry, project, root, kept ? done.Answer : null, cancellationToken).ConfigureAwait(false);
+        foreach (var together in lacking.Count > 1 ? await entry.TogetherAsync(lacking, root, cancellationToken).ConfigureAwait(false) : [lacking])
+        {
+            var failed = false;
+
+            if (together.Count > 1)
+            {
+                using var all = await entry.PrepareAllAsync(together, root, cancellationToken).ConfigureAwait(false);
+                failed = (await RunAsync(entry, all.Command, all.Directory, cancellationToken).ConfigureAwait(false)).Failed is not null;
+            }
+
+            foreach (var unit in together)
+            {
+                var ran = together.Count > 1 && (!failed || await entry.IsReadyAsync(unit, cancellationToken).ConfigureAwait(false));
+                answers[unit] = await PreparedAsync(entry, unit, root, ran, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return projects.Distinct(StringComparer.Ordinal).ToDictionary(project => project, project => answers[units[project]], StringComparer.Ordinal);
+
+        // Whether nothing need run of it: what was kept of it holds, or it is ready.
+        async Task<bool> StandsAsync(string unit)
+        {
+            var kept = _prepared.TryGetValue((entry.Language, unit), out var done);
+
+            if (!(kept && string.Equals(done.Standing, await entry.StandingAsync(unit, cancellationToken).ConfigureAwait(false), StringComparison.Ordinal))
+                && !await ReadyAsync(entry, unit, kept ? done.Answer : null, cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            answers[unit] = _prepared[(entry.Language, unit)].Answer;
+            return true;
+        }
     }
 
     /// <summary>
-    /// Prepares <paramref name="project"/> by <paramref name="entry"/> as a project first asked is, its answer kept with what its
-    /// readiness stands on now: where it is ready, <paramref name="ran"/> where that is a command this sync ran of it that did not
-    /// fail, else none.
+    /// Whether <paramref name="project"/> is ready, its answer then kept with what its readiness stands on now: <paramref name="ran"/>
+    /// where that is a command this sync ran of it that did not fail, else none.
     /// </summary>
-    private async Task<ResolverPrepared?> PreparedAsync(IResolverPreparationEntry entry, string project, string root, ResolverPrepared? ran, CancellationToken cancellationToken)
+    private async Task<bool> ReadyAsync(IResolverPreparationEntry entry, string project, ResolverPrepared? ran, CancellationToken cancellationToken)
     {
-        if (await entry.IsReadyAsync(project, cancellationToken).ConfigureAwait(false))
+        if (!await entry.IsReadyAsync(project, cancellationToken).ConfigureAwait(false))
         {
-            var still = ran is ResolverPrepared.Ran { Doubt: null } ? ran : null;
-            _prepared[(entry.Language, project)] = (still, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false));
-            return still;
+            return false;
         }
 
+        _prepared[(entry.Language, project)] = (ran is ResolverPrepared.Ran { Doubt: null } ? ran : null, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false));
+        return true;
+    }
+
+    /// <summary>
+    /// Prepares <paramref name="project"/>, which is not ready, by its own command, or says it of one a command of several prepared
+    /// (<paramref name="ran"/>), its answer kept with what its readiness stands on now.
+    /// </summary>
+    private async Task<ResolverPrepared> PreparedAsync(IResolverPreparationEntry entry, string project, string root, bool ran, CancellationToken cancellationToken)
+    {
         var command = await entry.PrepareAsync(project, root, cancellationToken).ConfigureAwait(false);
         var directory = Path.GetDirectoryName(project)!;
+        ResolverPrepared prepared;
 
-        // What its command needs that cannot be told is said as the project's doubt, nothing run.
-        if (command is ResolverCommand.Untold untold)
+        if (command is ResolverCommand.Told told)
         {
-            var unrun = new ResolverPrepared.Unrun(entry.Language, project, untold.Shown, directory, untold.Why);
-            _prepared[(entry.Language, project)] = (unrun, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false));
-            return unrun;
+            var (failed, withheld) = ran ? (null, Withheld(entry)) : await RunAsync(entry, told, directory, cancellationToken).ConfigureAwait(false);
+            prepared = new ResolverPrepared.Ran(entry.Language, project, told.Shown, directory, failed, withheld);
+        }
+        else
+        {
+            // What its command needs that cannot be told is said as the project's doubt, nothing run.
+            var untold = (ResolverCommand.Untold)command;
+            prepared = new ResolverPrepared.Unrun(entry.Language, project, untold.Shown, directory, untold.Why);
         }
 
-        var told = (ResolverCommand.Told)command;
-        var environment = ResolverChildren.Environment(own, entry.Environment);
-        var (_, failed) = await ResolverChildren.RunAsync(
-            runner,
-            new ProcessRequest { FileName = told.Program, Arguments = told.Arguments, WorkingDirectory = directory, Environment = environment },
-            cancellationToken).ConfigureAwait(false);
-
-        var prepared = new ResolverPrepared.Ran(
-            entry.Language,
-            project,
-            told.Shown,
-            directory,
-            failed,
-            [.. environment.Where(name => name.Value is null).Select(name => name.Key).Order(StringComparer.Ordinal)]);
         _prepared[(entry.Language, project)] = (prepared, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false));
         return prepared;
     }
+
+    /// <summary>Runs <paramref name="command"/> in <paramref name="directory"/>: what it said where it failed, and the names its child ran without.</summary>
+    private async Task<(string? Failed, IReadOnlyList<string> Withheld)> RunAsync(IResolverPreparationEntry entry, ResolverCommand.Told command, string directory, CancellationToken cancellationToken)
+    {
+        var (_, failed) = await ResolverChildren.RunAsync(
+            runner,
+            new ProcessRequest { FileName = command.Program, Arguments = command.Arguments, WorkingDirectory = directory, Environment = ResolverChildren.Environment(own, entry.Environment) },
+            cancellationToken).ConfigureAwait(false);
+
+        return (failed, Withheld(entry));
+    }
+
+    /// <summary>The names of the tool's environment a command of <paramref name="entry"/>'s runs without, in order.</summary>
+    private IReadOnlyList<string> Withheld(IResolverPreparationEntry entry)
+        => [.. ResolverChildren.Environment(own, entry.Environment).Where(name => name.Value is null).Select(name => name.Key).Order(StringComparer.Ordinal)];
 }
 
 /// <summary>
@@ -301,6 +370,15 @@ public interface IResolverPreparationEntry
     /// <summary>The settings the toolchain's command runs with, beside the tool's own environment without its secret-shaped names: the language's own, set by its entry alone.</summary>
     IReadOnlyDictionary<string, string> Environment { get; }
 
+    /// <summary>
+    /// The file <paramref name="project"/> is prepared by: what each other member here is asked of, beside which its command runs,
+    /// and which what it ran is said of - so projects that share one are prepared once. The project itself where its language
+    /// prepares each by itself; a workspace's lock file, of the many projects one install lays the packages of.
+    /// </summary>
+    /// <param name="project">The project file's full path, as the resolver's judgement names it (<see cref="CodeGraphJudgement.Projects"/>).</param>
+    /// <param name="root">The tree's root, no file above which is one.</param>
+    string UnitOf(string project, string root) => project;
+
     /// <summary>Whether the project at <paramref name="project"/> is ready for its resolver, as its toolchain says where it keeps what preparing it writes.</summary>
     /// <param name="project">The project file's full path.</param>
     /// <param name="cancellationToken">Stops what it asks its toolchain.</param>
@@ -327,6 +405,39 @@ public interface IResolverPreparationEntry
     /// <param name="root">The tree's root.</param>
     /// <param name="cancellationToken">Stops what it asks.</param>
     Task<ResolverCommand> PrepareAsync(string project, string root, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <paramref name="projects"/>, none of which is ready, parted into those one command prepares as each one's own
+    /// (<see cref="PrepareAsync"/>) would: each in one part, in their order. Each by itself where its language prepares no two at once.
+    /// </summary>
+    /// <param name="projects">Each project file's full path.</param>
+    /// <param name="root">The tree's root.</param>
+    /// <param name="cancellationToken">Stops what it asks.</param>
+    Task<IReadOnlyList<IReadOnlyList<string>>> TogetherAsync(IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<IReadOnlyList<string>>>([.. projects.Select(project => (IReadOnlyList<string>)[project])]);
+
+    /// <summary>The one command that prepares <paramref name="projects"/>, a part of several of <see cref="TogetherAsync"/>'s; what it reads is let go of with it.</summary>
+    /// <param name="projects">Each project file's full path.</param>
+    /// <param name="root">The tree's root.</param>
+    /// <param name="cancellationToken">Stops what it asks.</param>
+    Task<ResolverTogether> PrepareAllAsync(IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{Language} prepares no two projects by one command");
+}
+
+/// <summary>The one command that prepares several projects (<see cref="IResolverPreparationEntry.PrepareAllAsync"/>).</summary>
+/// <param name="command">The command.</param>
+/// <param name="directory">The folder it runs in.</param>
+/// <param name="ended">Lets go of what was written for it to read, once it ended.</param>
+public sealed class ResolverTogether(ResolverCommand.Told command, string directory, Action ended) : IDisposable
+{
+    /// <summary>The command.</summary>
+    public ResolverCommand.Told Command => command;
+
+    /// <summary>The folder it runs in.</summary>
+    public string Directory => directory;
+
+    /// <inheritdoc/>
+    public void Dispose() => ended();
 }
 
 /// <summary>
@@ -356,15 +467,15 @@ public abstract record ResolverCommand
     }
 
     /// <summary>
-    /// No command is run: what the toolchain's command needs cannot be told. It keeps that command as far as it is told as
-    /// words to show alone, so nothing of it can be run.
+    /// No command is run: what the toolchain's command needs cannot be told, or it is the person's own to run, as one that asks
+    /// a network the graph never does. It keeps that command as far as it is told as words to show alone, so nothing of it can be run.
     /// </summary>
     public sealed record Untold : ResolverCommand
     {
         /// <summary>The command <paramref name="program"/> <paramref name="told"/>, as far as it is told, not run for <paramref name="why"/>.</summary>
         /// <param name="program">The program it would run.</param>
         /// <param name="told">Its arguments as far as they are told.</param>
-        /// <param name="why">Why it is not run: what it needs that cannot be told.</param>
+        /// <param name="why">Why it is not run: what it needs that cannot be told, or whose it is to run.</param>
         public Untold(string program, IReadOnlyList<string> told, string why)
         {
             ArgumentException.ThrowIfNullOrEmpty(program);
@@ -412,7 +523,10 @@ public abstract record ResolverPrepared
     /// <summary>The project file's full path.</summary>
     public string Project { get; }
 
-    /// <summary>The command, its words joined: what ran, or what would have, as far as it is told.</summary>
+    /// <summary>
+    /// The project's own command, its words joined: what ran, or what would have, as far as it is told. Where one command prepared it with others
+    /// (<see cref="IResolverPreparationEntry.PrepareAllAsync"/>), which does for each what its own does, it is its own all the same, so what is kept of a project says nothing of which others were not ready.
+    /// </summary>
     public string Command { get; }
 
     /// <summary>The folder it ran in, or would have.</summary>
@@ -585,7 +699,7 @@ public static class ResolverChildren
 
         try
         {
-            var result = await runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
+            var result = await runner.RunAsync(GraphToolchain.Held(request), cancellationToken).ConfigureAwait(false);
             return (result, result.Succeeded ? null : Said(result));
         }
         catch (ProgramStartException ex)
@@ -610,16 +724,24 @@ public static class ResolverChildren
             return "it did not end in time";
         }
 
-        var lines = (result.StandardOutput + "\n" + result.StandardError).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return SaidIn(result.StandardOutput, result.StandardError) ?? string.Create(CultureInfo.InvariantCulture, $"it exited with {result.ExitCode}");
+    }
+
+    /// <summary>What a child that failed said on its streams, as <see cref="Said"/> reads them; null where it said nothing.</summary>
+    /// <param name="output">What it wrote to its output.</param>
+    /// <param name="error">What it wrote to its error stream.</param>
+    internal static string? SaidIn(string output, string error)
+    {
+        var lines = (output + "\n" + error).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var errors = lines.Where(line => line.Contains(": error ", StringComparison.OrdinalIgnoreCase) || line.StartsWith("error ", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.Ordinal).ToList();
-        var written = result.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(line => !IsAddress(line)).ToList();
+        var written = error.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(line => !IsAddress(line)).ToList();
         var said = lines.Where(line => !IsAddress(line)).ToList();
 
         return errors.Count > 0 ? ReportText.Apart(errors)
             : written.Count > 0 ? ReportText.Apart(written)
             : said.Count > 0 ? said[^1]
-            : string.Create(CultureInfo.InvariantCulture, $"it exited with {result.ExitCode}");
+            : null;
     }
 
     /// <summary>Whether <paramref name="line"/> is a web address alone - one a child's message points to for more, which says nothing of its failure.</summary>

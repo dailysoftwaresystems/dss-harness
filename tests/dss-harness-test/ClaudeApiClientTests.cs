@@ -88,6 +88,37 @@ public sealed class ClaudeApiClientTests : IDisposable
     }
 
     /// <summary>
+    /// A call whose input writes a name twice is never run and fails no step: the model is told a failed call that names it, and
+    /// the conversation goes on. An answer that writes one twice is sent back saying which, and the next is the step's. Red
+    /// where either is met as an answer that came broken, or ends the run.
+    /// </summary>
+    [Fact]
+    public async Task ANameWrittenTwice_InACallOrAnAnswer_IsToldToTheModel()
+    {
+        _endpoint.Then(ApiReply.Stream(ClaudeApiFixtures.Events(
+            [
+                ClaudeApiFixtures.Start(),
+                ("content_block_start", """{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"view_file","input":{}}}"""),
+                ("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.txt\",\"path\":\"b.txt\"}"}}"""),
+                ("content_block_stop", """{"type":"content_block_stop","index":0}"""),
+                .. ClaudeApiFixtures.End("tool_use"),
+            ])))
+            .Then(ClaudeApiFixtures.Answer("""{"notes":"done","output":{"a":1,"a":2},"assumptions":[]}"""))
+            .Then(ClaudeApiFixtures.Answer("""{"notes":"done","output":{"a":2},"assumptions":[]}"""));
+
+        var result = await Ran(Run() with
+        {
+            Output = new AgentOutput("result", """{ "type": "object", "additionalProperties": false, "required": ["a"], "properties": { "a": { "type": "integer" } } }"""),
+        });
+        var called = Assert.Single(JsonNode.Parse(Messages(_endpoint.Asked[1])[2])!["content"]!.AsArray(), block => (string?)block!["type"] == "tool_result")!;
+
+        Assert.Equal((AgentRunStatus.Completed, """{"a":2}"""), (result.Status, result.StructuredOutput));
+        Assert.True(called["is_error"]!.GetValue<bool>());
+        Assert.StartsWith("view_file's input does not read as JSON ('path' is written twice; write it once); ", called["content"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("$: 'a' is written twice; write it once", JsonNode.Parse(Messages(_endpoint.Asked[2])[^1])!.ToJsonString(new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A step that goes on in a stored conversation sends what it began with - its system prompt and tools as stored,
     /// every earlier message as it was sent - and the step's new message after them: the earlier requests a byte prefix.
     /// </summary>
@@ -647,6 +678,45 @@ public sealed class ClaudeApiClientTests : IDisposable
 
         Assert.Equal(WebSearchOutcome.Failed, part.Answer.Outcome);
         Assert.Equal((ChatFailureKind.RateLimited, TimeSpan.FromSeconds(30)), (failure!.Kind, failure.RetryAfter));
+    }
+
+    /// <summary>
+    /// An answer its schema holds is the step's however deep it nests: one of 1,001 levels, one past the most .NET writes
+    /// left to itself, and one of 20,000, answered through the API, read by the gate and kept in the step's stream. Done in
+    /// a child, so a reading or a writing that went one call per level would end that child, never this run.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerItsSchemaHolds_IsTheSteps_HoweverDeepItNests()
+    {
+        var answer = await ChildRun.MethodAsync(typeof(ClaudeApiClientTests), nameof(AnswerDeep), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChildRunAnswer(0, "1001: Completed, the answer whole\n20000: Completed, the answer whole\n", string.Empty), answer);
+    }
+
+    /// <summary><see cref="AnAnswerItsSchemaHolds_IsTheSteps_HoweverDeepItNests"/>'s child.</summary>
+    private static async Task<string> AnswerDeep()
+    {
+        var said = new StringBuilder();
+
+        foreach (var deep in new[] { 1_001, 20_000 })
+        {
+            using var rows = new ClaudeApiClientTests();
+            var tree = $"{{\"tree\":{new string('[', deep)}{new string(']', deep)}}}";
+            rows._endpoint.Then(ClaudeApiFixtures.Answer($"{{\"notes\":\"done\",\"output\":{tree},\"assumptions\":[]}}"));
+            var result = await rows.Client().RunAsync(
+                rows.Run() with
+                {
+                    Output = new AgentOutput(
+                        "result",
+                        """{ "type": "object", "additionalProperties": false, "required": ["tree"], "properties": { "tree": { "type": "array" } } }"""),
+                },
+                rows._events,
+                TestContext.Current.CancellationToken);
+
+            said.Append(System.Globalization.CultureInfo.InvariantCulture, $"{deep}: {result.Status}, {(result.StructuredOutput == tree ? "the answer whole" : $"{result.Error} {result.StructuredOutput}")}\n");
+        }
+
+        return said.ToString();
     }
 
     private async Task<AgentRunResult> Ran(AgentRun run)

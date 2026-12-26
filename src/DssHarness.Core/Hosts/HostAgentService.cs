@@ -1255,7 +1255,7 @@ public sealed class HostAgentService(
 
         try
         {
-            using var document = JsonDepth.ParseDocument(line);
+            var document = JsonDepth.ParseDocument(line);
             var root = document.RootElement;
 
             if (root.ValueKind != JsonValueKind.Object)

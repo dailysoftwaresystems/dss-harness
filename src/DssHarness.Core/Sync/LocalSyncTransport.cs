@@ -21,7 +21,7 @@ namespace DssHarness.Core.Sync;
 /// A sync into a directory on the machine running the harness. Also what a host runs on its own
 /// side, so one implementation serves every transport and none of them can drift.
 /// </summary>
-public sealed class LocalSyncTransport(
+public sealed partial class LocalSyncTransport(
     IFileSystem fileSystem,
     IManifestBuilder manifestBuilder,
     IGitClient gitClient,
@@ -244,7 +244,7 @@ public sealed class LocalSyncTransport(
 
             // Of its own repository alone: inside another's work tree, git answers for that one, which is not the copy's.
             Repository = exists && await IsItsOwnRepositoryAsync(root, cancellationToken).ConfigureAwait(false)
-                ? await GitOnTheCopyAsync(root, repository => _gitClient.ReadHistoryAsync(repository, wanted, cancellationToken)).ConfigureAwait(false)
+                ? await GitOnTheCopyAsync(root, repository => _gitClient.ReadHistoryAsync(repository, wanted, cancellationToken, IsOurs(marker))).ConfigureAwait(false)
                 : null,
 
             // By the side that holds the copy, or will: asked of the copy, or of the nearest directory of it that is there.
@@ -431,22 +431,30 @@ public sealed class LocalSyncTransport(
 
     /// <summary>What <see cref="TakeHistoryAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
     private Task<GitHeadMoved> TakeHistoryUnheldAsync(string root, GitHistoryTaken taken, CancellationToken cancellationToken = default)
-        => GitOnTheCopyAsync(root, repository => _gitClient.TakeHistoryAsync(repository, taken, cancellationToken));
+        => GitOnTheCopyAsync(root, repository => _gitClient.TakeHistoryAsync(repository, taken, cancellationToken, ours: IsOurs(Marker(root))));
+
+    /// <summary>Whether a sync made the copy, whose repository then holds nothing of anybody's: never one it took over, nor one no sync marked.</summary>
+    private static bool IsOurs(SyncedCopyMarker? marker) => marker is { Adopted: false };
 
     /// <inheritdoc/>
-    public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default)
-        => WrittenAsync(root, () => IndexUnheldAsync(root, paths, executable, cancellationToken), cancellationToken);
+    public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null)
+        => WrittenAsync(root, () => IndexUnheldAsync(root, paths, executable, submodules, cancellationToken), cancellationToken);
 
     /// <summary>What <see cref="IndexAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
-    private Task IndexUnheldAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default)
+    private Task IndexUnheldAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, IReadOnlyDictionary<string, string>? submodules, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(paths);
+
+        if (submodules is not null)
+        {
+            MakeSubmoduleDirectories(root, Home(root), submodules);
+        }
 
         return GitOnTheCopyAsync(
             root,
             async repository =>
             {
-                await _gitClient.IndexExactlyAsync(repository, paths, executable, cancellationToken).ConfigureAwait(false);
+                await _gitClient.IndexExactlyAsync(repository, paths, executable, cancellationToken, submodules).ConfigureAwait(false);
                 return true;
             });
     }

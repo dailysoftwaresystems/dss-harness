@@ -81,7 +81,8 @@ public sealed record AffectedNamed(string Unit, string By)
 /// <summary>
 /// The kinds of what a selection says could not be told: the graph's (<see cref="GraphAffectedDoubts"/>), each kept as the
 /// graph says it, and those a leg's match adds, each with one owner (<see cref="AffectedTests"/>). None chooses a test: one
-/// leaves a leg whole, saying why (<see cref="AffectedDoubt.Unbounded"/>), or is said alone.
+/// leaves a leg whole, saying why (<see cref="AffectedDoubt.Unbounded"/>), or is said alone - but <see cref="GraphAffectedDoubts.Lacking"/>, for
+/// which every test of a project runs.
 /// </summary>
 public static class AffectedDoubtKinds
 {
@@ -142,6 +143,48 @@ public sealed record AffectedDoubt([property: JsonRequired] string Kind, [proper
             : Path is null ? $"the doubt {Kind} says not where it is"
             : string.IsNullOrWhiteSpace(Why) ? $"the doubt {Kind} at '{Path}' says no why"
             : null;
+}
+
+/// <summary>
+/// What a language's resolver lacked where no project the graph reads builds changed files of the language, in the selection's
+/// words (<see cref="AffectedAnswer.Unstated"/>): the doubt that says it, which leaves a leg whole that may run what is built on them (<see cref="AffectedRunners.OnLeg"/>).
+/// </summary>
+/// <param name="Doubt">Which of the answer's doubts says it, by its place among them.</param>
+/// <param name="Files">Those files, from the tree's root with <c>/</c> between.</param>
+/// <param name="Languages">The languages, by their implementations' names.</param>
+public sealed record AffectedUnstated(int Doubt, IReadOnlyList<string> Files, IReadOnlyList<string> Languages);
+
+/// <summary>What a language's resolver lacked to bind a project the changes come to, in the selection's words (<see cref="AffectedAnswer.Lacking"/>).</summary>
+/// <param name="Of">What it lacks it for: the language, in its project where it is of one.</param>
+/// <param name="Why">What is missing or failed, and what a person does about it.</param>
+/// <param name="Projects">The file of each project taken whole for it, from the tree's root with <c>/</c> between.</param>
+/// <param name="Files">Each file they are built of.</param>
+/// <param name="Types">Each type they declare.</param>
+/// <param name="Frameworks">The frameworks a test of theirs may be of; none where it may be of any.</param>
+/// <param name="Changes">The changes that come to them.</param>
+public sealed record AffectedLack(
+    string Of,
+    string Why,
+    IReadOnlyList<string> Projects,
+    IReadOnlyList<string> Files,
+    IReadOnlyList<GraphDeclaredType> Types,
+    IReadOnlyList<string> Frameworks,
+    IReadOnlyList<AffectedChange> Changes)
+{
+    /// <summary>The graph's lack in the selection's words.</summary>
+    /// <param name="lacking">What the graph says was lacking.</param>
+    public static AffectedLack From(GraphLackingReached lacking)
+    {
+        ArgumentNullException.ThrowIfNull(lacking);
+        return new AffectedLack(lacking.Lack.Of, lacking.Lack.Why, lacking.Projects, lacking.Files, lacking.Types, lacking.Frameworks, [.. lacking.Changes.Select(AffectedChange.Of)]);
+    }
+
+    /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
+    public string? Problem()
+        => Of is { Length: > 0 } && Why is { Length: > 0 } && Projects is { Count: > 0 } && Files is not null && Frameworks is not null && Changes is not null
+            && Types is not null && Types.All(type => type is { Types: { Count: > 0 } names, Files: not null } && names.All(name => !string.IsNullOrEmpty(name)))
+            ? null
+            : "it says not what was lacking to tell which tests its changes reach, or of which projects";
 }
 
 /// <summary>One node on a path from a change to what it reached.</summary>

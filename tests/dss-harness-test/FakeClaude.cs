@@ -17,20 +17,20 @@ namespace DssHarness.Tests;
 /// <remarks>
 /// It can also be a launch the engine is not the host of, or one that breaks the protocol, as the client's checks are
 /// held to: the first turn's <c>noInitialize</c> leaves the <c>initialize</c> request unanswered and plays nothing, its
-/// <c>initializeError</c> refuses it, its <c>initializeAfterMs</c> answers it that long after reading it, and its
+/// <c>initializeError</c> refuses it, and its
 /// <c>initializeOnceFile</c> answers it only once that file is there - a launch silent for as long as its test keeps it so;
 /// a turn's <c>exitOnceFile</c> keeps the process running once its input is closed until that file is there, then exits
 /// by itself, as a launch slow to end does; a turn's
 /// <c>initTools</c> and <c>apiKeySource</c> are what its init says, and its <c>noInit</c> writes none, as a launch that
-/// works before it says what it runs as; a turn's <c>refuseInterrupt</c> answers the interrupt with an error and goes on,
+/// works before it says what it runs as; a turn's <c>refuseInterrupt</c> answers the interrupt with an error and goes on, its <c>interruptOnceFile</c> takes it only once that file is there,
 /// its <c>stderr</c> is a line it writes on its standard error as it begins, and its <c>exitAfter</c> ends the process by
 /// that code once its answer's text is written, before the turn's result; a message the next turn's <c>untaken</c> names is
 /// never taken, one its <c>takenLate</c> names was taken for its turn as the interrupt came - the receipt names it in
 /// neither list, and its turn starts once the receipt is written, cut at once, as Claude Code 2.1.296 was seen to do -
-/// and one its <c>takeAfterMs</c> names is taken that long after it is read. The interrupt's receipt names each waiting
+/// and one its <c>takeOnceFile</c> names is taken only once that file is there. The interrupt's receipt names each waiting
 /// message it dropped by the id the host gave it - and, where a turn's <c>receiptAlsoNames</c> says, ids of messages no
 /// host wrote - and each echo carries that id; a turn's <c>waitForMessage</c> waits once its calls are done for a
-/// message written while it works, and takes it into the same turn, as 2.1.296 was seen to take one written while a
+/// message written while it works, and takes it into the same turn - only once its <c>takeIntoOnceFile</c> is there, where it names one - as 2.1.296 was seen to take one written while a
 /// call was asked. A call can run <c>unasked</c> (or fail after running unasked, <c>unaskedFailed</c>, with Claude
 /// Code's input-error mark, <c>unaskedFailedMarked</c>, or with nothing stamped beside its result,
 /// <c>unaskedFailedBare</c>, which no version taken was seen to do), fail on its input before anything is asked (<c>invalidInput</c>), be refused by Claude Code itself
@@ -40,7 +40,7 @@ namespace DssHarness.Tests;
 /// it is asked, whatever the host answered (<c>cutWhileAsked</c>: the ask withdrawn, the call stamped
 /// <c>user-rejected</c>, as 2.1.296 was seen to do). A turn can be <c>declined</c> (the category, or empty for none;
 /// said where <c>declinedBy</c> names, or everywhere), and can carry a <c>rateLimit</c> event's info first, a
-/// <c>controlRequest</c> of its own that it does not wait on, and take <c>slowMs</c> before it plays - or, told
+/// <c>controlRequest</c> of its own that it does not wait on, and, given <c>playOnceFile</c>, play only once that file is there - or, told
 /// <c>slowUntilHeld</c>, end only once the next user line was read and held as one it never takes, so no load on the
 /// machine moves the one before the other. A turn's <c>answers</c> are responses of the model's it writes before its text,
 /// each one answer: a list of texts is one response, a line for each, every line naming the response's id, as Claude Code
@@ -641,11 +641,8 @@ internal static class FakeClaude
                 return;
             }
 
-            if (playing["slowMs"] is JsonValue slowTurn)
-            {
-                // A turn that takes its time before it plays, reading nothing meanwhile.
-                Thread.Sleep(slowTurn.GetValue<int>());
-            }
+            // A turn that lasts until its test lets it play, reading nothing meanwhile.
+            Once(playing["playOnceFile"]);
 
             if (Flag(playing, "slowUntilHeld"))
             {
@@ -701,19 +698,8 @@ internal static class FakeClaude
 
             if (kind == "control_request" && Text(node["request"]?["subtype"]) == "initialize")
             {
-                if (first?["initializeAfterMs"] is JsonValue starting)
-                {
-                    Thread.Sleep(starting.GetValue<int>());
-                }
-
-                if (Text(first?["initializeOnceFile"]) is { } answerOnce)
-                {
-                    // Silent, reading nothing, until its test lets it answer.
-                    while (!File.Exists(answerOnce))
-                    {
-                        Thread.Sleep(20);
-                    }
-                }
+                // Silent, reading nothing, until its test lets it answer.
+                Once(first?["initializeOnceFile"]);
 
                 Say(first is not null && Flag(first, "initializeError")
                     ? new JsonObject { ["type"] = "control_response", ["response"] = new JsonObject { ["subtype"] = "error", ["request_id"] = Text(node["request_id"]), ["error"] = "no host is taken here" } }
@@ -732,6 +718,9 @@ internal static class FakeClaude
                     Say(new JsonObject { ["type"] = "control_response", ["response"] = new JsonObject { ["subtype"] = "error", ["request_id"] = Text(node["request_id"]), ["error"] = "no interrupt is taken here" } });
                     continue;
                 }
+
+                // An interrupt read and not taken until its test lets it be.
+                Once((playing ?? first)?["interruptOnceFile"]);
 
                 // The receipt names each waiting message it dropped, by its id; one taken for its turn already is not named.
                 var others = ((playing ?? first)?["receiptAlsoNames"] as JsonArray ?? []).Select(Text);
@@ -775,6 +764,7 @@ internal static class FakeClaude
             }
             else if (kind == "user" && awaiting)
             {
+                Once(playing?["takeIntoOnceFile"]);
                 awaiting = false;
                 tookIn = true;
                 Echo(Text(node["message"]?["content"]) ?? string.Empty, Text(node["uuid"]));
@@ -809,11 +799,8 @@ internal static class FakeClaude
                     continue;
                 }
 
-                if (coming?["takeAfterMs"] is JsonValue after)
-                {
-                    // It takes its time before it takes the message, reading nothing meanwhile.
-                    Thread.Sleep(after.GetValue<int>());
-                }
+                // It takes the message only once its test lets it, reading nothing meanwhile.
+                Once(coming?["takeOnceFile"]);
 
                 queued.Enqueue((content, id));
                 Next();
@@ -916,14 +903,10 @@ internal static class FakeClaude
             }
         }
 
-        if (turns.OfType<JsonObject>().Select(entry => Text(entry["exitOnceFile"])).FirstOrDefault(file => file is not null) is { } exitOnce)
+        if (turns.OfType<JsonObject>().Select(entry => entry["exitOnceFile"]).FirstOrDefault(file => file is not null) is { } exitOnce)
         {
             // A launch slow to end once its input is closed: it ends by itself once its test lets it.
-            while (!File.Exists(exitOnce))
-            {
-                Thread.Sleep(20);
-            }
-
+            Once(exitOnce);
             return 0;
         }
 
@@ -941,6 +924,15 @@ internal static class FakeClaude
         => file is null
             ? []
             : [.. (JsonNode.Parse(File.ReadAllText(file))?["mcpServers"] as JsonObject ?? []).Where(server => Text(server.Value?["type"]) == "sdk").Select(server => server.Key)];
+
+    /// <summary>Goes on once the file <paramref name="file"/> names is there, which its test makes; at once where it names none.</summary>
+    private static void Once(JsonNode? file)
+    {
+        while (Text(file) is { } named && !File.Exists(named))
+        {
+            Thread.Sleep(20);
+        }
+    }
 
     private static bool Flag(JsonObject entry, string name)
         => entry[name] is JsonValue value && value.TryGetValue<bool>(out var set) && set;

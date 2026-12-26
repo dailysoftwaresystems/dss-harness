@@ -39,6 +39,7 @@ public static class WebAddresses
         (new byte[16], 128, "the unspecified address"),
         ([.. new byte[15], 1], 128, "this machine (loopback)"),
         ([0x01, 0x00, .. new byte[14]], 64, "the discard range"),
+        ([0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01, .. new byte[10]], 48, "a local network's own NAT64 range"),
         ([0x20, 0x01, 0x00, 0x00, .. new byte[12]], 23, "the protocols' own range"),
         ([0x20, 0x01, 0x0D, 0xB8, .. new byte[12]], 32, "a range for documentation"),
         ([0x20, 0x02, .. new byte[14]], 16, "the 6to4 range"),

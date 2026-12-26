@@ -433,8 +433,6 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
                 new CodeEdge("python:tests.test_cart.test_total_counts_every_line", "python:pkg.cart.total", CodeEdgeKinds.Tests, 14, CodeConfidences.Unique),
                 new CodeEdge("python:tests.test_cart.empty_cart", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 9, CodeConfidences.Unique),
                 new CodeEdge("python:tests.test_cart.TestAdding.test_add_appends", "python:pkg.lines.make_line", CodeEdgeKinds.Tests, 23, CodeConfidences.Unique),
-                new CodeEdge("python:tests.test_cart.test_total_counts_every_line", "python:tests.test_cart.empty_cart", CodeEdgeKinds.References, 12, CodeConfidences.Exact),
-                new CodeEdge("python:tests.test_cart.test_parse_sample", "python:tests.conftest.sample", CodeEdgeKinds.References, 35, CodeConfidences.Exact),
             ],
         },
         new("tests/conftest.py", Conftest)
@@ -843,13 +841,11 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.False(own.Test);
         Assert.Equal(
             [new ExtractReference(QualifiedName.Of("python:tests.test_cart.empty_cart"), CodeEdgeKinds.Calls, "fixture", 7) { Arity = 1, Qualifier = new ExtractQualifier(CodeQualifierKinds.Prefix, QualifiedName.Of("pytest")), Probe = true, Around = true }],
-            extract.References.Where(reference => reference.Name is "pytest" or "fixture"));
+            extract.References.Where(reference => reference.Name is "pytest" or "fixture").Select(reference => reference with { At = null }));
 
-        // A fixture the test file imports from nowhere: linked to the conftest.py's, through the conftest's directory import.
         var conftest = Read("tests/conftest.py", Conftest);
 
         Assert.Equal((CodeSubKinds.Fixture, false), (Node(conftest, "python:tests.conftest.sample").SubKind, Node(conftest, "python:tests.conftest.sample").Test));
-        EdgeAssert.Held(new CodeEdge("python:tests.test_cart.test_parse_sample", "python:tests.conftest.sample", CodeEdgeKinds.References, 35, CodeConfidences.Exact), Link(("tests/test_cart.py", extract), ("tests/conftest.py", conftest)));
 
         // Not a test file: nothing in it is a test.
         Assert.DoesNotContain(Read("pkg/cart.py", Cart).Nodes, node => node.Test);
@@ -1555,11 +1551,11 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     }
 
     /// <summary>
-    /// A test's parameter names a fixture, and reaches a fixture alone: a function of the test file that is no fixture, though it
-    /// carries the name the parameter writes, is not reached by it.
+    /// A test's parameter names a fixture, and nothing here says which: a function of the test file that carries the name the
+    /// parameter writes, and a <c>conftest.py</c>'s fixture of it alike, are not reached by it.
     /// </summary>
     [Fact]
-    public void ATestParameter_NamesAFixture_AndReachesAFixtureAlone()
+    public void ATestParameter_NamesAFixture_AndReachesNoneByItsName()
     {
         var extract = Read("tests/test_cart.py", Tests);
         var linked = Link(("tests/test_cart.py", extract), ("tests/conftest.py", Read("tests/conftest.py", Conftest)));
@@ -1567,7 +1563,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal([("helper", CodeEdgeKinds.References, 39, CodeQualifierKinds.Fixture)], References(extract, test).Where(reference => reference.Kind == CodeEdgeKinds.References));
         Assert.DoesNotContain(linked.Edges, edge => edge.From == test && edge.Kind == CodeEdgeKinds.References);
-        EdgeAssert.Held(new CodeEdge("python:tests.test_cart.test_parse_sample", "python:tests.conftest.sample", CodeEdgeKinds.References, 35, CodeConfidences.Exact), linked);
+        Assert.DoesNotContain(linked.Edges, edge => edge.To == "python:tests.conftest.sample" && edge.Kind == CodeEdgeKinds.References);
     }
 
     /// <summary>
@@ -1702,36 +1698,6 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     }
 
     /// <summary>
-    /// A fixture is found as pytest finds one: the test's own module's, else the nearest <c>conftest.py</c>'s of its directory and of
-    /// each above it that declares it - an override in a deeper one shadowing the one above - and never a sibling directory's; a
-    /// fixture's own parameters name fixtures too, and one that names the fixture's own name is given the one a level out, which the
-    /// fixture overrides - a conftest.py's the one above it, a test module's its conftest.py's - and never the fixture itself.
-    /// </summary>
-    [Fact]
-    public void AFixture_IsTheNearestConftestsOfTheTestsDirectoryOrOneAbove_AndNoSiblings()
-    {
-        const string client = "import pytest\n\n\n@pytest.fixture\ndef client():\n    return 1\n";
-        var linked = Link(
-            ("tests/conftest.py", Read("tests/conftest.py", "import pytest\n\n\n@pytest.fixture\ndef username():\n    return \"outer\"\n")),
-            ("tests/sub/conftest.py", Read("tests/sub/conftest.py", "import pytest\n\n\n@pytest.fixture\ndef username(username):\n    return \"inner-\" + username\n\n\n@pytest.fixture\ndef user(username):\n    return username\n")),
-            ("tests/sub/test_names.py", Read("tests/sub/test_names.py", "import pytest\n\n\ndef test_name(username):\n    assert username\n\n\n@pytest.fixture\ndef user(user):\n    return user\n\n\ndef test_user(user):\n    assert user\n")),
-            ("tests/test_top.py", Read("tests/test_top.py", "def test_name(username):\n    assert username\n")),
-            ("tests/api/conftest.py", Read("tests/api/conftest.py", client)),
-            ("tests/web/conftest.py", Read("tests/web/conftest.py", client)),
-            ("tests/api/test_api.py", Read("tests/api/test_api.py", "def test_get(client):\n    assert client\n")));
-
-        IEnumerable<CodeEdge> Fixtures(string from) => linked.Edges.Where(edge => edge.From == from && edge.Kind == CodeEdgeKinds.References);
-
-        Assert.Equal([new CodeEdge("python:tests.sub.test_names.test_name", "python:tests.sub.conftest.username", CodeEdgeKinds.References, 4, CodeConfidences.Exact)], Fixtures("python:tests.sub.test_names.test_name"));
-        Assert.Equal([new CodeEdge("python:tests.sub.test_names.test_user", "python:tests.sub.test_names.user", CodeEdgeKinds.References, 13, CodeConfidences.Exact)], Fixtures("python:tests.sub.test_names.test_user"));
-        Assert.Equal([new CodeEdge("python:tests.sub.test_names.user", "python:tests.sub.conftest.user", CodeEdgeKinds.References, 9, CodeConfidences.Exact)], Fixtures("python:tests.sub.test_names.user"));
-        Assert.Equal([new CodeEdge("python:tests.sub.conftest.username", "python:tests.conftest.username", CodeEdgeKinds.References, 5, CodeConfidences.Exact)], Fixtures("python:tests.sub.conftest.username"));
-        Assert.Equal([new CodeEdge("python:tests.sub.conftest.user", "python:tests.sub.conftest.username", CodeEdgeKinds.References, 10, CodeConfidences.Exact)], Fixtures("python:tests.sub.conftest.user"));
-        Assert.Equal([new CodeEdge("python:tests.test_top.test_name", "python:tests.conftest.username", CodeEdgeKinds.References, 1, CodeConfidences.Exact)], Fixtures("python:tests.test_top.test_name"));
-        Assert.Equal([new CodeEdge("python:tests.api.test_api.test_get", "python:tests.api.conftest.client", CodeEdgeKinds.References, 1, CodeConfidences.Exact)], Fixtures("python:tests.api.test_api.test_get"));
-    }
-
-    /// <summary>
     /// A bare import is looked for under the roots of the layout too, after the directories around the file: the directory an
     /// outermost package stands in - <c>src/</c> of a project's packages, which no test's directory is above - and each a
     /// <c>pyproject.toml</c> names, as pytest's <c>pythonpath</c> does; one root that holds the module is it, several are each a
@@ -1763,9 +1729,8 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             [new CodeEdge("file:tests/test_util.py", "file:lib/util/__init__.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Candidates), new CodeEdge("file:tests/test_util.py", "file:src/util/__init__.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Candidates)],
             linked.Edges.Where(edge => edge.From == "file:tests/test_util.py" && edge.Kind == CodeEdgeKinds.Imports).OrderBy(edge => edge.To, StringComparer.Ordinal));
 
-        // A module under several roots is an import of several places, the sign of the one limit that says so.
+        // A module under several roots is an import of several places.
         Assert.Equal([CodeGraphLimit.CandidateImports], linked.Signs["file:tests/test_util.py"]);
-        Assert.Equal(["ambiguous-imports"], new PythonExtractor().Help.DoesNotSee.Where(limit => limit.Signs.Contains(CodeGraphLimit.CandidateImports)).Select(limit => limit.Name));
     }
 
     /// <summary>
@@ -2290,7 +2255,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     }
 
     /// <summary>
-    /// A class of a test file built on a base another file declares may be a test class by it, and says so with each of its <c>test*</c>
+    /// A class, of any file, built on a base another file declares may be a test class by it, and says so with each of its <c>test*</c>
     /// methods: the link makes them tests where a <c>TestCase</c> subclass is among its bases any number of levels up - one declared in a
     /// file no runner collects by its name, through a class of another such file that is no test class itself - <c>tests</c> edges from
     /// them, and a method not named <c>test*</c> none. A <c>TestCase</c> subclass is a test class wherever it is declared, and says that
@@ -2336,7 +2301,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.Equal(
             [("python:tests.base.BaseCase", true, true, false), ("python:tests.base.BaseCase.test_ready", true, false, false)],
             cases.Nodes.Skip(1).Select(node => (node.Id.Whole(), node.Test, node.TestBase, node.TestByType)));
-        Assert.DoesNotContain(support.Nodes, node => node.Test || node.TestBase || node.TestByType);
+        Assert.Equal([("python:tests.support.ShopCase", false, false, true)], support.Nodes.Where(node => node.TestByType).Select(node => (node.Id.Whole(), node.Test, node.TestBase, node.TestByType)));
         Assert.Equal(
             [("python:tests.test_orders.OrdersSuite.test_place", 7), ("python:tests.test_orders.Deeper.test_again", 15)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Tests && edge.To == "python:pkg.orders.place").OrderBy(edge => edge.Line).Select(edge => (edge.From, edge.Line)));
@@ -2708,79 +2673,12 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
                 def test_login(self, user, role, db):
                     pass
             """);
-        var linked = Link(("tests/conftest.py", conftest), ("tests/test_roles.py", test));
-
         Assert.Equal(
             [
                 ("python:tests.test_roles.test_admin", "user", 7), ("python:tests.test_roles.test_admin", "role", 7),
                 ("python:tests.test_roles.test_listed", "user", 12),
             ],
             test.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Fixture).Select(reference => (reference.From.Whole(), reference.Name, reference.Line)));
-        Assert.Equal(
-            [
-                ("python:tests.test_roles.test_admin", "python:tests.conftest.role"), ("python:tests.test_roles.test_admin", "python:tests.conftest.user"),
-                ("python:tests.test_roles.test_listed", "python:tests.conftest.user"),
-            ],
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.References && edge.To.StartsWith("python:tests.conftest.", StringComparison.Ordinal)).Select(edge => (edge.From, edge.To)));
-    }
-
-    /// <summary>
-    /// A class's own <c>parametrize</c> marks - its decorator's and its <c>pytestmark</c>'s, which pytest applies to every class built on
-    /// it - give each test of a class another file builds on it, any number of levels up, a value in place of the fixture of that name:
-    /// the class says the names its marks give, but one a mark routes to the fixture, and the link finds no fixture of such a name for
-    /// a test of a class built on it, nor counts it external or signs it; a test of a class built on no such base requires its fixture
-    /// still.
-    /// </summary>
-    [Fact]
-    public void AParametrizeMarkOfABaseClass_GivesTheTestsOfEachClassBuiltOnIt_AValueInPlaceOfTheFixture()
-    {
-        var conftest = Read("tests/conftest.py", """
-            import pytest
-
-
-            @pytest.fixture
-            def db():
-                return 2
-            """);
-        var bases = Read("tests/bases.py", """
-            import pytest
-
-
-            @pytest.mark.parametrize("user", ["admin"])
-            class Users:
-                pytestmark = pytest.mark.parametrize("db", [1], indirect=True)
-
-
-            class Between(Users):
-                pass
-            """);
-        var test = Read("tests/test_users.py", """
-            from .bases import Between
-
-
-            class TestLogin(Between):
-                def test_login(self, user, db):
-                    pass
-
-
-            class TestOther:
-                def test_other(self, user):
-                    pass
-            """);
-        var linked = Link(("tests/conftest.py", conftest), ("tests/bases.py", bases), ("tests/test_users.py", test));
-
-        Assert.Equal([("python:tests.bases.Users", "user")], bases.Nodes.Where(node => node.Parametrizes is not null).Select(node => (node.Id.Whole(), string.Join(',', node.Parametrizes!))));
-        Assert.Equal(
-            [("python:tests.test_users.TestLogin.test_login", "python:tests.conftest.db")],
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.References && edge.To.StartsWith("python:tests.conftest.", StringComparison.Ordinal)).Select(edge => (edge.From, edge.To)));
-
-        // The one test whose user no base gives finds no fixture of it: counted external, and signed so.
-        Assert.Equal(
-            [("python:tests.test_users.TestOther.test_other", 1)],
-            linked.External.Where(pair => pair.Key.StartsWith("python:tests.test_users.", StringComparison.Ordinal)).Select(pair => (pair.Key, pair.Value)));
-        Assert.Equal(
-            [("python:tests.test_users.TestOther.test_other", CodeGraphLimit.UnprovidedFixture)],
-            linked.Signs.Where(pair => pair.Key.StartsWith("python:tests.test_users.", StringComparison.Ordinal)).Select(pair => (pair.Key, string.Join(',', pair.Value))));
     }
 
     /// <summary>
@@ -2988,17 +2886,12 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             def test_x(client, session, user, role):
                 assert client
             """);
-        var linked = Link(("tests/conftest.py", conftest), ("tests/test_api.py", test));
-
         Assert.Equal(
             [("python:tests.conftest.client", "client"), ("python:tests.conftest.session", "session"), ("python:tests.conftest.user", "user")],
             conftest.Nodes.Where(node => node.SubKind == CodeSubKinds.Fixture).Select(node => (node.Id.Whole(), node.Name)));
         Assert.Equal(
             [("client", CodeEdgeKinds.References, 5, CodeQualifierKinds.Fixture), ("session", CodeEdgeKinds.References, 5, CodeQualifierKinds.Fixture)],
             References(test, "python:tests.test_api.test_x").Where(reference => reference.Qualifier == CodeQualifierKinds.Fixture));
-        Assert.Equal(
-            ["python:tests.conftest.client", "python:tests.conftest.session"],
-            linked.Edges.Where(edge => edge.From == "python:tests.test_api.test_x" && edge.Kind == CodeEdgeKinds.References).Select(edge => edge.To));
     }
 
     /// <summary>

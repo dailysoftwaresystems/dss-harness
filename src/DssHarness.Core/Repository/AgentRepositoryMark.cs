@@ -102,6 +102,26 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     }
 
     /// <summary>
+    /// The mark of a repository met on the way, whoever's it is, never followed through a link; <see langword="null"/> where it carries none,
+    /// or none that can be read. One the tool made has a git directory of its own and a configuration the tool can read, so a repository whose
+    /// <c>.git</c> is a link, or whose configuration cannot be read here, is no agent's, and is as any other.
+    /// </summary>
+    /// <param name="fileSystem">Holds the repository's <c>.git</c> directory.</param>
+    /// <param name="repository">The repository's root.</param>
+    /// <exception cref="HarnessException">A place on the way cannot be told (<see cref="HarnessException.Untold"/>).</exception>
+    public static AgentRepositoryMark? OfMet(IFileSystem fileSystem, string repository)
+    {
+        try
+        {
+            return Read(fileSystem, repository, workWrites: _ => true);
+        }
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread) && unread.Untold is null)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Why the main checkout this mark names does not lend the repository at <paramref name="tree"/> its objects, to follow
     /// "which"; <see langword="null"/> where it does: it is there, a non-bare repository's own main checkout carrying no mark
     /// itself, and the repository borrows its objects.
@@ -160,6 +180,22 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
             ? null
             : $"does not lend it its objects: '{ReportText.Printable(objects)}' is not among the object directories git reads there";
     }
+
+    /// <summary>
+    /// Whether the repository at <paramref name="tree"/>, which carries this mark, is an agent's repository made from the main
+    /// checkout at <paramref name="mainCheckout"/>: the mark names that checkout, and the repository's own file names that
+    /// checkout's objects among those it borrows. Its git directory is its own, so nothing git says of either tells that the
+    /// two are one repository's; and no git is asked in it, whose configuration is whoever's made it.
+    /// </summary>
+    /// <param name="fileSystem">Reads what it borrows.</param>
+    /// <param name="tree">The marked repository's root.</param>
+    /// <param name="mainCheckout">The main checkout, as git spells its root.</param>
+    /// <param name="objects">That checkout's object directory (<see cref="ObjectsOfAsync"/>).</param>
+    public bool IsMadeFrom(IFileSystem fileSystem, string tree, string mainCheckout, string objects)
+        => MainCheckout.Length > 0
+            && PathContainment.AreSame(MainCheckout, mainCheckout, PathCase.Compared)
+            && SessionTrees.StampOf(tree, fileSystem) is { } stands
+            && stands.Borrows(objects);
 
     /// <summary>
     /// The object directory of the repository whose checkout is <paramref name="mainCheckout"/>: <c>objects</c> joined to its

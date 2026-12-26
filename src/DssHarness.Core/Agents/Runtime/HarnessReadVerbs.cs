@@ -5,6 +5,7 @@ using DssHarness.Core.Anchors;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Git;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
@@ -73,12 +74,39 @@ public sealed record HarnessReadMember(string Name, HarnessReadKind Kind, string
         => new(name, HarnessReadKind.Number, option, needed, says) { Least = least };
 }
 
+/// <summary>What a verb <c>harness_read</c> serves answers an agent in.</summary>
+public enum HarnessReadForm
+{
+    /// <summary>Its text: it has no document.</summary>
+    Text,
+
+    /// <summary>Its JSON document (<c>--json</c>), given always.</summary>
+    Document,
+
+    /// <summary>
+    /// Its text, or its JSON document where the call's <c>json</c> asks it: a verb whose text says what an agent
+    /// looks for in a small part of the room. What the document holds beyond it - the paths and times of each record, every step of
+    /// a plan, a plan update's own words - the member itself names, so an agent that needs it knows where it is.
+    /// </summary>
+    Either,
+}
+
 /// <summary>A verb <c>harness_read</c> serves, with what it answers in and the members it takes.</summary>
 /// <param name="Name">The verb, as the tool's command line names it.</param>
-/// <param name="Json">Whether the verb answers in a JSON document of its own (<c>--json</c>), given always where it does; else in its text.</param>
+/// <param name="Form">What it answers in.</param>
 /// <param name="Members">The members it takes, each one of its options or its argument.</param>
 /// <param name="Withheld">Each option of the verb's that is not given, with why.</param>
-public sealed record HarnessReadVerb(string Name, bool Json, IReadOnlyList<HarnessReadMember> Members, IReadOnlyList<(string Option, string Why)> Withheld);
+public sealed record HarnessReadVerb(string Name, HarnessReadForm Form, IReadOnlyList<HarnessReadMember> Members, IReadOnlyList<(string Option, string Why)> Withheld)
+{
+    /// <summary>Whether <paramref name="input"/>, a call of it with no problem, is answered in its JSON document.</summary>
+    /// <param name="input">The call's input.</param>
+    public bool InDocument(JsonObject input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        return Form == HarnessReadForm.Document || (Form == HarnessReadForm.Either && input[HarnessReadVerbs.JsonMember]?.GetValue<bool>() == true);
+    }
+}
 
 /// <summary>
 /// <c>harness_read</c>'s one table: this tool's own verbs that read local state alone, each with the members it takes -
@@ -88,6 +116,9 @@ public sealed record HarnessReadVerb(string Name, bool Json, IReadOnlyList<Harne
 /// </summary>
 public static class HarnessReadVerbs
 {
+    /// <summary>The member that asks a verb with both forms (<see cref="HarnessReadForm.Either"/>) for its JSON document.</summary>
+    public const string JsonMember = "json";
+
     /// <summary>Why the verbs that write the tree are left out.</summary>
     private const string WritesTheTree = "it writes the tree, which the file tools do";
 
@@ -97,10 +128,10 @@ public static class HarnessReadVerbs
     /// <summary>Every verb served, in the order the tool says them, each with what it answers in and the members it takes.</summary>
     public static IReadOnlyList<HarnessReadVerb> Served { get; } =
     [
-        new(QueueReports.CommandName, Json: true, [], []),
+        new(QueueReports.CommandName, HarnessReadForm.Document, [], []),
         new(
             FlowService.ReadReportCommand,
-            Json: true,
+            HarnessReadForm.Document,
             [
                 Argument("orchestrator", HarnessReadKind.Text, needed: true, "the run whose report is read, by its name as list-orchestrator lists it", rule: OrchestrationRules.NameProblem),
                 Option("--steps", HarnessReadKind.Texts, "the step instances whose rows alone the steps table keeps, by their spellings as list-orchestrator's steps lists them", rule: FlowInstanceId.Problem),
@@ -110,7 +141,7 @@ public static class HarnessReadVerbs
             [("--markdown", "it is a person's form of the report, and the verb answers in its JSON document")]),
         new(
             OrchestratorStateService.CommandName,
-            Json: true,
+            HarnessReadForm.Either,
             [
                 Argument("orchestrator", HarnessReadKind.Text, needed: true, "the run whose state is read, by its name as list-orchestrator lists it", rule: OrchestrationRules.NameProblem),
                 Option("--steps", HarnessReadKind.Texts, "the step instances told, ended ones among them, by their spellings as list-orchestrator's steps lists them; each that runs or waits where it is left out; with raw events, those whose events alone are given; with a step's own record raw, the one step whose it is", rule: FlowInstanceId.Problem),
@@ -118,6 +149,7 @@ public static class HarnessReadVerbs
                 Option("--raw", HarnessReadKind.Text, $"a record as it is written, in place of the state: the run's status, plan, steps or events, or one step's own; one of {string.Join(", ", OrchestratorStateService.RawNames)}", choices: OrchestratorStateService.RawNames),
                 Option("--from", HarnessReadKind.Text, $"with raw {string.Join(", ", OrchestratorStateService.RawLogs)}, where to read on from: the next an earlier reading of the same log answered; the log's start where it is left out", rule: CursorProblem),
                 WholeOption("--lines", "with raw of a log, the most lines read, those of steps not asked for counted; every one there is where it is left out", 1),
+                InJson("the plan step by step, those not begun among them, and of each step its directory, when it started and finished, and the file and length of what it keeps"),
             ],
             [
                 ("--item", "it is a person's look at one work item, and reads the worktree of the agent that builds it; steps and raw tell what each of its steps did"),
@@ -127,7 +159,7 @@ public static class HarnessReadVerbs
             ]),
         new(
             Runs.RunStateService.CommandName,
-            Json: true,
+            HarnessReadForm.Either,
             [
                 Argument("run", HarnessReadKind.Text, needed: true, "the build, test, run or mutation sweep that is read, as it runs or after, by its id alone, which its first line names after the word run", rule: RunProblem),
                 Option("--legs", HarnessReadKind.Texts, "the legs whose state, or whose tests chosen, alone are told", rule: Legs.LegSelection.NameProblem),
@@ -135,11 +167,12 @@ public static class HarnessReadVerbs
                 Option("--phase", HarnessReadKind.Text, "with raw log, the phase whose log is read, as <leg>/<phase>", rule: PhaseProblem),
                 Option("--from", HarnessReadKind.Text, "with raw, where to read on from: the next an earlier reading of the same file answered; the file's start where it is left out", rule: CursorProblem),
                 WholeOption("--lines", "with raw, the most lines read; every one there is where it is left out", 1),
+                InJson("each phase's log, that of one that passed among them, the phase that runs a test running now, how many tests a phase said it would run, and with raw affected the unit that runs each test named"),
             ],
             [("--hosts", "it asks each declared host over ssh, with the person's own access")]),
         new(
             "read-anchor",
-            Json: true,
+            HarnessReadForm.Document,
             [
                 Argument("ids", HarnessReadKind.Texts, needed: true, "the anchor ids, matched exactly, as read-anchors lists them", rule: AnchorRowCell.IdProblem),
                 Option("--pending", HarnessReadKind.Flag, "the pending registry alone"),
@@ -148,7 +181,7 @@ public static class HarnessReadVerbs
             []),
         new(
             "read-anchors",
-            Json: true,
+            HarnessReadForm.Document,
             [
                 Option("--pending", HarnessReadKind.Flag, "the pending registry alone"),
                 Option("--done", HarnessReadKind.Flag, "the done registry alone"),
@@ -160,13 +193,13 @@ public static class HarnessReadVerbs
             []),
         new(
             "check-anchor-balance",
-            Json: true,
+            HarnessReadForm.Document,
             [Option("--base", HarnessReadKind.Commit, "the commit compared with, HEAD where it is left out; where it has moved on, the change is measured from where HEAD left it")],
             []),
-        new(AnchorArmsService.CommandName, Json: true, [Option("--legs", HarnessReadKind.Texts, "these legs or leg sets alone, as config.json declares them", rule: Legs.LegSelection.NameProblem)], []),
+        new(AnchorArmsService.CommandName, HarnessReadForm.Document, [Option("--legs", HarnessReadKind.Texts, "these legs or leg sets alone, as config.json declares them", rule: Legs.LegSelection.NameProblem)], []),
         new(
             "check-anchor-citations",
-            Json: true,
+            HarnessReadForm.Document,
             [
                 Option("--current-commit", HarnessReadKind.Flag, "the files as HEAD holds them, as where neither is given"),
                 Option("--current-tree", HarnessReadKind.Flag, "the files on disk, those not committed among them"),
@@ -174,23 +207,24 @@ public static class HarnessReadVerbs
             [("--current-pr", "it reaches GitHub with the person's own credential")]),
         new(
             WorkflowValidationService.CommandName,
-            Json: true,
+            HarnessReadForm.Document,
             [Argument("workflow", HarnessReadKind.Text, needed: false, "the workflow, as workflows in config.json declares it; every declared one where it is left out", rule: WorkflowName.Problem)],
             []),
-        new(RootLitterService.CommandName, Json: false, [], []),
-        new(WorktreeService.ListCommand, Json: true, [], [("--hosts", "it asks each declared host over ssh, with the person's own access")]),
+        new(RootLitterService.CommandName, HarnessReadForm.Text, [], []),
+        new(WorktreeService.ListCommand, HarnessReadForm.Document, [], [("--hosts", "it asks each declared host over ssh, with the person's own access")]),
         new(
             OrchestratorService.ListCommand,
-            Json: true,
+            HarnessReadForm.Either,
             [
                 Argument("orchestrator", HarnessReadKind.Text, needed: false, "the orchestrator, by its name; every one where it is left out", rule: OrchestrationRules.NameProblem),
                 Option("--steps", HarnessReadKind.Flag, "for a run, each step instance with its state, its visit, its attempt, its agent and its own directory"),
                 Option("--questions", HarnessReadKind.Flag, "for a run, every question it raised and what became of it"),
+                InJson("when the run was made, its session, directory and log; of each agent its model, its times and the paths of its records; and of each plan update its takenAt, amendment, through, question, fromAnswer, toAnswer, text, idea, because, check, problems, step, then, told, notConcerned, notDelivered and disagreement, and each of its pieces that ended"),
             ],
             []),
-        new(SideTaskService.ListCommand, Json: true, [], []),
-        new("verify-git", Json: false, [], []),
-        new("help", Json: false, [Argument("topic", HarnessReadKind.Text, needed: false, "the topic; the overview where it is left out", choices: HelpTopicNames.All)], []),
+        new(SideTaskService.ListCommand, HarnessReadForm.Document, [], []),
+        new("verify-git", HarnessReadForm.Text, [], []),
+        new("help", HarnessReadForm.Text, [Argument("topic", HarnessReadKind.Text, needed: false, "the topic; the overview where it is left out", choices: HelpTopicNames.All)], []),
     ];
 
     /// <summary>
@@ -217,7 +251,7 @@ public static class HarnessReadVerbs
     [
         Commands.InitService.CommandName, Worktrees.WorktreeService.CreateCommand, Worktrees.WorktreeService.DeleteCommand,
         OrchestratorService.CreateCommand, OrchestratorService.DeleteCommand, AgentProvidersService.ListCommand,
-        FlowService.RunCommand, FlowService.ResumeCommand, FlowService.AnswerCommand, FlowService.AmendCommand,
+        FlowService.RunCommand, FlowService.ResumeCommand, FlowService.AnswerCommand, FlowService.AmendCommand, FlowService.NoteCommand,
         FlowService.PauseCommand, FlowService.StopCommand, FlowService.AskStatusCommand, FlowService.AskCommand,
         FlowService.AnalyzeReportCommand,
         AgentService.CreateCommand, AgentService.SeedCommand, AgentService.RefreshCommand, AgentService.RebaseCommand,
@@ -253,7 +287,7 @@ public static class HarnessReadVerbs
     /// <summary>What the model is told the tool does: every verb served, with its members, and what is left out, with why.</summary>
     public static string Description { get; } =
         "Runs one of this harness's own verbs that read local state alone, as a child of the harness in your working directory, and answers with what the verb answers: "
-        + $"its JSON document ({string.Join(", ", Served.Where(verb => !verb.Json).Select(verb => verb.Name))} answer in text), a verb that exits other than 0 answered as a failed call with its exit and what it answered. "
+        + $"its JSON document ({Named(HarnessReadForm.Text)} answer in text; {Named(HarnessReadForm.Either)} in text too, and with {JsonMember} in their document, many times as long), a verb that exits other than 0 answered as a failed call with its exit and what it answered. "
         + "verb is the verb; every other member is one of the verb's options, named without its dashes in snake_case, or its argument: "
         + string.Join("; ", Served.Select(verb => verb.Members.Count == 0
             ? verb.Name
@@ -358,7 +392,7 @@ public static class HarnessReadVerbs
     /// <summary>
     /// The command line <paramref name="input"/> runs <paramref name="verb"/> with, after the program: the verb; each
     /// option given, a flag by itself and every other one word with its value (<see cref="Hosts.ToolCommandLine.Valued"/>) -
-    /// a commit's the id the harness resolved it to; <c>--json</c> where the verb answers in a document; then, after
+    /// a commit's the id the harness resolved it to; <c>--json</c> where the verb answers in its document always; then, after
     /// <c>--</c>, its argument. So no value is read as an option, whatever it begins with.
     /// </summary>
     /// <param name="verb">The verb served the call names.</param>
@@ -396,7 +430,8 @@ public static class HarnessReadVerbs
             }
         }
 
-        if (verb.Json)
+        // A verb with both forms is given it as the call's own option above.
+        if (verb.Form == HarnessReadForm.Document)
         {
             line.Add("--json");
         }
@@ -502,6 +537,13 @@ public static class HarnessReadVerbs
     private static HarnessReadMember Option(string option, HarnessReadKind kind, string says, IReadOnlyList<string>? choices = null, Func<string, string?>? rule = null)
         => new(Snake(option), kind, option, Needed: false, says, choices, rule);
 
+    /// <summary>The flag that asks a verb with both forms for its JSON document, which holds <paramref name="more"/>.</summary>
+    private static HarnessReadMember InJson(string more)
+        => Option("--json", HarnessReadKind.Flag, $"its JSON document in place of its text: for a member the text does not say - {more}");
+
+    /// <summary>The verbs served that answer in <paramref name="form"/>, in the order they are served.</summary>
+    private static string Named(HarnessReadForm form) => string.Join(", ", Served.Where(verb => verb.Form == form).Select(verb => verb.Name));
+
     /// <summary>A whole number that gives <paramref name="option"/>, named for it, no less than <paramref name="least"/>.</summary>
     private static HarnessReadMember WholeOption(string option, string says, int least)
         => HarnessReadMember.WholeNumber(Snake(option), option, needed: false, says, least);
@@ -552,7 +594,7 @@ public static class HarnessReadVerbs
             ["properties"] = properties,
             ["required"] = new JsonArray("verb"),
             ["additionalProperties"] = false,
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>

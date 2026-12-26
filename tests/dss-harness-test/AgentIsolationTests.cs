@@ -203,7 +203,7 @@ public sealed class AgentIsolationTests
     [Fact]
     public void Bubblewrap_BindsTheMachineReadOnly_ItsTempPrivate_LaysEachRuleAndAnchorInOrder_AndHidesLast()
     {
-        var mechanism = new Bubblewrap("/usr/bin/bwrap", "0.9.0", [new IsolatedPath("/run/WSL", Directory: true), new IsolatedPath("/run/docker.sock", Directory: false), new IsolatedPath("/run/user/1000", Directory: true)]);
+        var mechanism = new Bubblewrap("/usr/bin/bwrap", "0.9.0", [new IsolatedPath("/run/WSL", Directory: true), new IsolatedPath("/run/docker.sock", Directory: false), new IsolatedPath("/run/user/1000", Directory: true)]) { Runtime = "/run/user/1000" };
         var profile = new IsolationProfile(
             [new IsolatedPath("/home/me/.claude", Directory: true), new IsolatedPath("/r/w/c/slot", Directory: false)],
             [new IsolatedWrite("/r/w", Directory: true, Writable: true), new IsolatedWrite("/r/w/a/b/sealed", Directory: true, Writable: false)])
@@ -237,7 +237,7 @@ public sealed class AgentIsolationTests
                 "--ro-bind", "/dev/null", "/r/w/c/slot",
                 "--tmpfs", "/run/WSL", "--remount-ro", "/run/WSL",
                 "--ro-bind", "/dev/null", "/run/docker.sock",
-                "--tmpfs", "/run/user/1000", "--bind-try", "/run/user/1000/keyring/ssh", "/run/user/1000/keyring/ssh", "--remount-ro", "/run/user/1000",
+                "--perms", "0700", "--tmpfs", "/run/user/1000", "--bind-try", "/run/user/1000/keyring/ssh", "/run/user/1000/keyring/ssh",
                 "--bind-try", "/tmp/ssh-x/agent.1", "/tmp/ssh-x/agent.1",
                 "--unsetenv", "WSL_INTEROP",
                 "--setenv", "TMPDIR", "/t/x",
@@ -248,6 +248,11 @@ public sealed class AgentIsolationTests
         Assert.Equal(("bubblewrap", "0.9.0", false, false, Bubblewrap.Unscoped), (mechanism.Name, mechanism.Version, mechanism.HoldsEveryCase, mechanism.Scoped, mechanism.Leaves));
         Assert.Equal((false, (string?)null, false), (mechanism.HoldsAnAbsentFile, mechanism.AnchorCost, mechanism.OwnTemp));
         Assert.Null((mechanism with { Scoped = true }).Leaves);
+
+        // A user with no runtime directory: one of the child's own in its device directory.
+        var without = mechanism with { Runtime = null, Masked = [] };
+        Assert.Equal(["--proc", "/proc", "--perms", "0700", "--dir", "/dev/shm/dssharness-runtime", "--bind", "/t/x", "/tmp"], without.Command(profile, "/usr/bin/git", []).Arguments.Skip(8).Take(9));
+        Assert.Equal(("/run/user/1000", "/dev/shm/dssharness-runtime"), (mechanism.SessionPlace, without.SessionPlace));
     }
 
     /// <summary>
@@ -337,7 +342,7 @@ public sealed class AgentIsolationTests
             config,
             definition: null,
             new WorkflowStep { Name = "think", Type = "reason" },
-            new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory),
+            new AgentWorkspace(worktree, work, kit.Main, [], worktree, kit.Layout.Directory) { Downloads = RunDownloads.OfRun(kit.Main, kit.Layout.Name, DateTimeOffset.UnixEpoch) },
             webSearchGiven: false,
             new HiddenGround([claude], [], []));
 
@@ -420,8 +425,11 @@ public sealed class AgentIsolationTests
         Assert.Equal(claudeCodeWrites.OrderBy(write => write.Path, StringComparer.Ordinal), claudeCode.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
         Assert.Equal(claudeCode.Writes.OrderBy(write => IsolationProfile.Depth(write.Path)), claudeCode.Writes);
 
-        // The run's inputs, the copies of the files its own file inputs named, are read as the agent's roots are.
-        Assert.Equal([worktree, kit.Main, work, kit.Layout.InputsDirectory], claudeCode.Reads);
+        // The run's inputs, the copies of the files its own file inputs named, and what its agents downloaded are read as the
+        // agent's roots are, and written by nothing inside.
+        var downloaded = RunDownloads.OfRun(kit.Main, kit.Layout.Name, DateTimeOffset.UnixEpoch).Directory;
+        Assert.Equal([worktree, kit.Main, work, kit.Layout.InputsDirectory, downloaded], claudeCode.Reads);
+        Assert.False(claudeCode.Writable(downloaded));
         Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(caches), .. AgentIsolation.GitVariables], claudeCode.Environment);
         Assert.Empty(claudeCode.Reopened);
         Assert.True(Directory.Exists(Path.Combine(own, "modules")) && Directory.Exists(Path.Combine(own, "refs", "replace")) && Directory.Exists(Path.Combine(own, "worktrees")) && Directory.Exists(caches));
@@ -698,6 +706,7 @@ public sealed class AgentIsolationTests
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, ".git", "deeper.config"), Directory: false, Writable: false), writes);
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.DirectoryName), Directory: true, Writable: false), writes);
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.SideTasksDirectoryName), Directory: true, Writable: false), writes);
+        Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.DownloadsDirectoryName), Directory: true, Writable: false), writes);
         Assert.DoesNotContain(writes, write => write.Path == records || Path.GetFileName(write.Path) == HarnessLayout.SyncedCopyMarkerName);
         Assert.False(Directory.Exists(records), records);
         Assert.False(File.Exists(Path.Combine(kit.Main, HarnessLayout.DirectoryName, HarnessLayout.SyncedCopyMarkerName)));
@@ -1420,7 +1429,7 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// Every package manager's store a build fills is moved into the isolation's own - pnpm's, Yarn 2 and later's, Bun's
-    /// and pub's among npm's, Yarn 1's, pip's and the rest - and the README names each as the code declares it.
+    /// and pub's among npm's, Yarn 1's, pip's and the rest, and NuGet's locks beside its packages - and the README names each as the code declares it.
     /// </summary>
     [Fact]
     public void EveryStoreABuildFills_IsDeclared_AndTheReadmeNamesEach()
@@ -1428,7 +1437,7 @@ public sealed class AgentIsolationTests
         var declared = IsolationCaches.Declared.Select(cache => cache.Variable).ToList();
         var readme = Prose.Document("README.md");
 
-        Assert.Superset(new HashSet<string> { "npm_config_store_dir", "YARN_GLOBAL_FOLDER", "BUN_INSTALL_CACHE_DIR", "PUB_CACHE", "npm_config_cache", "YARN_CACHE_FOLDER" }, declared.ToHashSet());
+        Assert.Superset(new HashSet<string> { "npm_config_store_dir", "YARN_GLOBAL_FOLDER", "BUN_INSTALL_CACHE_DIR", "PUB_CACHE", "npm_config_cache", "YARN_CACHE_FOLDER", "NUGET_PACKAGES", "NUGET_SCRATCH" }, declared.ToHashSet());
         Assert.All(declared, variable => Assert.Contains($"`{variable}`", readme, StringComparison.Ordinal));
     }
 

@@ -1,5 +1,9 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
@@ -779,8 +783,7 @@ public sealed class CSharpCompilersTests
     /// <summary>
     /// A compiler is loaded once a process, by the content of its assemblies, and kept until the process ends: two runs whose
     /// SDKs hold it in two folders bind through one load of it, one whose compiler is of another content through another, and
-    /// none is in a context the runtime lets go. Red where each run loads its own, or a context is made collectible, which a
-    /// runtime before 10.0.16 corrupts its memory by letting go (dotnet/runtime issues 134928 and 134931).
+    /// none is in a context the runtime lets go. Red where each run loads its own, or a context is made collectible.
     /// </summary>
     [Fact]
     public void ACompiler_IsLoadedOnceAProcess_ByItsContent_AndNeverLetGo()
@@ -809,35 +812,26 @@ public sealed class CSharpCompilersTests
     }
 
     /// <summary>
-    /// No source of the tool makes what the runtime may let go of what it loads: no load context but one said not to be
-    /// collectible, and no assembly built to be collected. A runtime before 10.0.16 that lets one go corrupts its memory
-    /// (dotnet/runtime issues 134928 and 134931), whatever loaded it.
+    /// C#'s resolver as the tool registers it answers every question of the contract its compiler's own does: one it does not hand on is answered by
+    /// the contract's own default, which says nothing - no folder its children write, no SDK missing. Red where a member is added to the one and not the other.
     /// </summary>
     [Fact]
-    public void NoSourceOfTheTool_MakesACollectibleLoadContext()
+    public async Task TheRegisteredResolver_AnswersEachMemberOfTheContractItsCompilersOwnDoes()
     {
-        var src = Path.Combine(Prose.RepositoryRoot(), "src");
-        var making = Directory.EnumerateFiles(src, "*.cs", SearchOption.AllDirectories)
-            .Select(file => (File: Path.GetRelativePath(src, file).Replace('\\', '/'), Text: File.ReadAllText(file)))
-            .Where(source => source.Text.Contains("AssemblyLoadContext", StringComparison.Ordinal) || source.Text.Contains("RunAndCollect", StringComparison.Ordinal))
-            .SelectMany(source => CSharpSyntaxTree.ParseText(source.Text, cancellationToken: TestContext.Current.CancellationToken).GetRoot(TestContext.Current.CancellationToken).DescendantNodes()
-                .Where(Makes)
-                .Select(made => $"{source.File}: {made}"))
-            .ToList();
+        var runner = Substitute.For<IProcessRunner>();
+        runner.Locate(Arg.Any<string>()).Returns(new DssHarness.Core.Hosts.ProgramLocation("dotnet", DssHarness.Core.Hosts.ProgramFound.Nowhere));
+        var registered = CodeGraphResolvers.OfThisBuild(runner, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System).All.Single(resolver => resolver.Language == CSharpExtractor.Name);
 
-        Assert.Equal(["DssHarness.Core/Codebase/Languages/CSharpCompilers.cs: AssemblyLoadContext"], making.Where(made => made.EndsWith(": AssemblyLoadContext", StringComparison.Ordinal)));
-        Assert.Equal(["DssHarness.Core/Codebase/Languages/CSharpCompilers.cs: isCollectible: false"], making.Where(made => !made.EndsWith(": AssemblyLoadContext", StringComparison.Ordinal)));
-        Assert.Contains("isCollectible", typeof(AssemblyLoadContext).GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).SelectMany(made => made.GetParameters()).Select(parameter => parameter.Name));
+        Assert.Empty(Answered(typeof(CSharpResolver)).Except(Answered(registered.GetType()), StringComparer.Ordinal));
+        Assert.Equal(["intermediate", "generating"], registered.ChildrenWrite);
+        Assert.Contains("the .NET SDK, which binds it, is not installed here", Assert.Single(await registered.LackingAsync("/tree", ["App/App.csproj"], TestContext.Current.CancellationToken)).Why, StringComparison.Ordinal);
+        Assert.Empty(await registered.LackingAsync("/tree", ["App/App.md"], TestContext.Current.CancellationToken));
 
-        // A type that derives from a load context, one made, what says whether it is collectible, and an assembly built to be.
-        static bool Makes(SyntaxNode node) => node switch
+        static IEnumerable<string> Answered(Type type)
         {
-            SimpleBaseTypeSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: "AssemblyLoadContext" } } => true,
-            ObjectCreationExpressionSyntax { Type: IdentifierNameSyntax { Identifier.ValueText: "AssemblyLoadContext" } } => true,
-            ArgumentSyntax { NameColon.Name.Identifier.ValueText: "isCollectible" } => true,
-            MemberAccessExpressionSyntax { Name.Identifier.ValueText: "RunAndCollect" } => true,
-            _ => false,
-        };
+            var map = type.GetInterfaceMap(typeof(ICodeGraphResolver));
+            return map.InterfaceMethods.Zip(map.TargetMethods).Where(pair => pair.Second.DeclaringType != typeof(ICodeGraphResolver)).Select(pair => pair.First.Name);
+        }
     }
 
     /// <summary>
@@ -895,6 +889,33 @@ public sealed class CSharpCompilersTests
             {
                 Assert.Equal(sum, (int)loaded.GetType("Use", throwOnError: true)!.GetMethod("Run")!.Invoke(null, null)!);
             }
+        }
+    }
+
+    /// <summary>
+    /// The compiler of every SDK on this machine loads into this process, whichever .NET it is made for: one of the SDK this
+    /// tool is built with or of the one before it binds, and an older one binds or is said to lack what the binding calls.
+    /// </summary>
+    [Fact]
+    public async Task TheCompilerOfEachSdkOfThisMachine_LoadsHere_AndBinds_OrIsSaidToLackWhatTheBindingCalls()
+    {
+        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
+
+        var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"] }, TestContext.Current.CancellationToken);
+        var compilers = new CSharpCompilers(machine, CSharpTrees.Files, TestHost.System);
+        var sdks = HostProbes.ReadSdks(listed.StandardOutput);
+
+        Assert.NotEmpty(sdks);
+
+        foreach (var sdk in sdks)
+        {
+            var compiler = compilers.Of(new DotnetSdk(sdk.Version, Path.Combine(sdk.Location, sdk.Version)));
+
+            TestContext.Current.TestOutputHelper?.WriteLine($"{sdk.Version}: {compiler.Unbound ?? "binds"}");
+            Assert.True(
+                compiler.Unbound is null || (sdk.Major < 10 && compiler.Unbound.Contains(" lacks what the binding calls of it: ", StringComparison.Ordinal)),
+                $"{sdk.Version}: {compiler.Unbound}");
         }
     }
 
@@ -1004,6 +1025,35 @@ public sealed class CSharpCompilersTests
         Assert.Null(unfit.Make);
         Assert.Same(unfit, compilers.Of(sdk));
         Assert.Equal(1, compilers.Loads);
+    }
+
+    /// <summary>
+    /// A compiler built for a newer .NET runtime than this process has - an SDK's as a system's own packages build it, of the runtime
+    /// that SDK ships - binds nothing, and its why is that alone: the SDK, the runtime its compiler needs and the one this
+    /// process runs on; never a member it is said to lack, nor the name of a file the runtime did not find.
+    /// </summary>
+    [Fact]
+    public void ACompilerOfANewerRuntimeThanTheProcessHas_BindsNothing_NamingBothRuntimes()
+    {
+        using var temp = new TempDirectory();
+        var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
+        var folder = temp.Combine("9.9.9", "Roslyn", "bincore");
+        Directory.CreateDirectory(folder);
+        var newer = Environment.Version.Major + 1;
+
+        foreach (var name in CSharpCompilers.CompilerAssemblies)
+        {
+            File.Copy(Path.Combine(shipped, name + ".dll"), Path.Combine(folder, name + ".dll"));
+            // A compiler of its own, by its id: the process keeps one load for each content.
+            Remade(Path.Combine(folder, name + ".dll"));
+            OfRuntime(Path.Combine(folder, name + ".dll"), newer);
+        }
+
+        var unfit = new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System).Of(new DotnetSdk("9.9.9", temp.Combine("9.9.9")));
+
+        Assert.Equal($"SDK '9.9.9''s compiler at '{folder}' needs the .NET runtime {newer}.0, and this process runs on {Environment.Version}, so it cannot be loaded to bind C# with - install that .NET runtime, or name in the tree's global.json an SDK whose compiler this process can load", unfit.Unbound);
+        Assert.Null(unfit.Make);
+        Assert.Null(unfit.BoundWith);
     }
 
     /// <summary>
@@ -1898,6 +1948,22 @@ public sealed class CSharpCompilersTests
             using var image = new MemoryStream(bytes);
             return CSharpAssemblyIds.Of(image);
         }
+    }
+
+    /// <summary>The assembly at <paramref name="path"/> rewritten in place as one built for the .NET runtime <paramref name="major"/>: the version it references that runtime's own assembly by.</summary>
+    private static void OfRuntime(string path, int major)
+    {
+        var bytes = File.ReadAllBytes(path);
+
+        using var image = new PEReader(new MemoryStream(bytes));
+        var metadata = image.GetMetadataReader();
+        var runtime = metadata.AssemblyReferences.Single(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name) == "System.Runtime");
+        var row = image.PEHeaders.MetadataStartOffset + metadata.GetTableMetadataOffset(TableIndex.AssemblyRef) + ((MetadataTokens.GetRowNumber(runtime) - 1) * metadata.GetTableRowSize(TableIndex.AssemblyRef));
+
+        // A reference's row begins with its version: major, minor, build and revision, two bytes each.
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(row), checked((ushort)major));
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(row + sizeof(ushort)), 0);
+        File.WriteAllBytes(path, bytes);
     }
 
     /// <summary>A file system that cannot read <paramref name="image"/>: held by another process.</summary>

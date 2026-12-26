@@ -7,7 +7,8 @@ using DssHarness.Core.Legs;
 namespace DssHarness.Core.Worktrees;
 
 /// <summary>
-/// What a worktree must leave room for below it within this machine's path limit: the one owner the check that makes a
+/// What a worktree needs: how much of the disk it takes (<see cref="OnDiskAsync"/>), which a run asks before it makes one for an agent
+/// (<see cref="AgentTreeRooms"/>), and what it must leave room for below it within this machine's path limit: the one owner the check that makes a
 /// worktree and a run's start check both ask, so a run that passes its start never fails on a worktree it needs.
 /// </summary>
 /// <remarks>
@@ -85,6 +86,26 @@ public static class WorktreeRoom
         }
 
         return deepest;
+    }
+
+    /// <summary>
+    /// What a tree made at <paramref name="commit"/> takes of the disk: what git writes into it, and of how many files nothing here says
+    /// the size (<see cref="IGitClient.SizeOfCheckOutAsync"/>). An agent's tree
+    /// borrows the main checkout's objects, so none of the repository's history is copied with it; what is built in it is its legs' to
+    /// ask room for, as each is admitted (<see cref="LegRoom"/>).
+    /// </summary>
+    /// <param name="gitClient">Says how large the commit's files are.</param>
+    /// <param name="checkout">The main checkout, whose sparse patterns the tree has.</param>
+    /// <param name="commit">The commit the tree is made at, as <see cref="IGitClient.ResolveCommitAsync"/> returns one.</param>
+    /// <param name="cancellationToken">Cancels the listing.</param>
+    /// <exception cref="Results.HarnessException">git could not list the commit's files.</exception>
+    public static async Task<GitCheckOutSize> OnDiskAsync(IGitClient gitClient, string checkout, string commit, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(gitClient);
+        ArgumentException.ThrowIfNullOrWhiteSpace(checkout);
+        ArgumentException.ThrowIfNullOrWhiteSpace(commit);
+
+        return await gitClient.SizeOfCheckOutAsync(checkout, commit, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The deepest path of each commit an engine's session listed, by the commit's id.</summary>

@@ -25,6 +25,31 @@ public sealed class CodeGraphResolverContractTests
         => queries.Related(type, GraphRelations.References, 1).Count;
 
     /// <summary>
+    /// A resolver that tells generators says which files it tells them from, and one that tells none says none: the two answers of the contract that go
+    /// together, held of every resolver there is. Red where one tells some and says nothing of the files, whose changes would then move no
+    /// telling; or where a language that tells none has every file of a tree read as one a telling reads.
+    /// </summary>
+    [Fact]
+    public void AResolverThatTellsGenerators_SaysOfWhichFiles_AndOneThatTellsNoneSaysNone()
+    {
+        var resolvers = new[] { typeof(ICodeGraphResolver).Assembly, typeof(DssHarness.Core.Codebase.Languages.CSharpResolver).Assembly, typeof(CodeGraphResolverContractTests).Assembly }
+            .SelectMany(assembly => assembly.GetTypes())
+            .Where(type => type is { IsClass: true, IsAbstract: false, ContainsGenericParameters: false } && typeof(ICodeGraphResolver).IsAssignableFrom(type) && type.Namespace?.StartsWith("DssHarness.", StringComparison.Ordinal) == true)
+            .ToList();
+
+        Assert.Contains(typeof(DssHarness.Core.Codebase.Languages.CSharpResolver), resolvers);
+        Assert.Contains(typeof(DssHarness.Core.Codebase.Languages.DartResolver), resolvers);
+        Assert.All(resolvers, type => Assert.True(Says(type, nameof(ICodeGraphResolver.GeneratingAsync)) == Says(type, nameof(ICodeGraphResolver.TellsOfGenerators)), type.FullName));
+
+        // Whether the type answers the member itself, not by the contract's own answer.
+        static bool Says(Type type, string member)
+        {
+            var map = type.GetInterfaceMap(typeof(ICodeGraphResolver));
+            return map.InterfaceMethods.Zip(map.TargetMethods).Single(pair => pair.First.Name == member).Second.DeclaringType != typeof(ICodeGraphResolver);
+        }
+    }
+
+    /// <summary>
     /// The generators each project's build runs are each resolver's to tell, asked by the service before it links the tree
     /// (<see cref="ICodeGraphResolver.GeneratingAsync"/>): handed the tree - its own root, never another checkout's -, its files, and
     /// what its last telling answered with what changed since: a first sync tells every project, one after it hands back what
@@ -397,10 +422,134 @@ public sealed class CodeGraphResolverContractTests
         Assert.Equal(["src/caller.toy is bound by no build: its resolver failed: the toy toolchain is gone"], queries.UnreadOf(queries.Card("toy:Caller")));
         Assert.Equal(0, Made(queries, "toy:Kept"));
 
+        // Its whole language is said lacking, with its files.
+        var lacking = Assert.Single(queries.Affecting.Lacking);
+        Assert.Equal(new ExtractLack("toy", "its resolver failed: the toy toolchain is gone"), lacking.Lack);
+        Assert.Equal(["src/caller.toy", "src/kept.toy"], lacking.Files);
+
         var asked = failing.Asked;
         await tree.SyncAsync();
 
         Assert.Equal(asked + 1, failing.Asked);
+    }
+
+    /// <summary>
+    /// A resolver that lacks what every project of its language needs says so in its own words, never as a failure of its own; and
+    /// one that lacks it for one project alone says it of that project's files, each asked of it again at every sync until it binds
+    /// them, while its other files are bound.
+    /// </summary>
+    [Fact]
+    public async Task AResolverThatLacksItsTool_SaysSoInItsOwnWords_OfItsLanguage_OrOfOneProjectAlone()
+    {
+        const string Why = "the toy SDK is not installed here: install it, so that 'toy' is on PATH";
+        var lacking = new LackingTool { Whole = Why };
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Resolving(lacking);
+        tree.Write("a/kept.toy", "class Kept\n");
+        tree.Write("b/caller.toy", "class Caller\ncall Kept\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+
+        var whole = Assert.Single(queries.Affecting.Lacking);
+        Assert.Equal((new ExtractLack("toy", Why), "toy is bound to nothing here: " + Why), (whole.Lack, whole.Lack.Said));
+        Assert.Equal([$"b/caller.toy is bound by no build: {Why}"], queries.UnreadOf(queries.Card("toy:Caller")));
+
+        (lacking.Whole, lacking.Below) = (null, "b/");
+        await tree.SyncAsync();
+        queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+
+        var project = Assert.Single(queries.Affecting.Lacking);
+        Assert.Equal((new ExtractLack("toy", LackingTool.Why) { Project = "b/" }, "b/caller.toy"), (project.Lack, Assert.Single(project.Files)));
+        Assert.Equal(0, Made(queries, "toy:Kept"));
+
+        // The tool is there now, and nothing of the tree moved.
+        lacking.Below = null;
+        await tree.SyncAsync();
+        queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+
+        Assert.Empty(queries.Affecting.Lacking);
+        Assert.Equal(1, Made(queries, "toy:Kept"));
+    }
+
+    /// <summary>
+    /// A tool that stays away is asked again at each sync and has nothing linked again: with nine files of its language, a sync by
+    /// paths of one file of another, and a whole one, reads that file alone, and the others' extracts are the very ones held. Where
+    /// what is lacking moves - the same words, of another project - each is written again.
+    /// </summary>
+    [Fact]
+    public async Task AToolThatStaysAway_HasNothingLinkedAgain_AndWhatIsLackingWrittenWhereItMoves()
+    {
+        var lacking = new LackingTool { Below = "b/" };
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Resolving(lacking);
+
+        foreach (var at in Enumerable.Range(0, 9))
+        {
+            tree.Write($"b/c/f{at}.toy", $"class F{at}\ncall F0\n");
+        }
+
+        tree.Write("docs/a.md", "# A\n");
+        await tree.CommitAsync();
+        var first = await tree.SyncAsync();
+        var before = (await CodebaseGraphToolTests.QueriesAsync(tree)).Files.Where(file => file.Value.Language == "toy").ToDictionary(file => file.Key, file => file.Value.Extract, StringComparer.Ordinal);
+        Assert.Equal(9, before.Count);
+
+        tree.Write("docs/a.md", "# B\n");
+        var again = await tree.SyncAsync();
+        Assert.True(first.Resolved >= 9, $"{first.Resolved} references linked first");
+        Assert.True(again.Resolved is null or 0, $"{again.Resolved} references linked again");
+        var after = await CodebaseGraphToolTests.QueriesAsync(tree);
+        Assert.All(before, file => Assert.Equal(file.Value, after.Files[file.Key].Extract));
+
+        lacking.Below = "b/c/";
+        await tree.SyncAsync();
+        after = await CodebaseGraphToolTests.QueriesAsync(tree);
+        Assert.Equal("b/c/", Assert.Single(after.Affecting.Lacking).Lack.Project);
+        Assert.All(before, file => Assert.NotEqual(file.Value, after.Files[file.Key].Extract));
+    }
+
+    /// <summary>An extract bound to nothing for a lack is that very extract, bound so again: only another lack, or a file read again, makes one.</summary>
+    [Fact]
+    public void AnExtractBoundToNothingForTheSameLack_IsTheSameOne()
+    {
+        var lack = new ExtractLack("toy", "it is not here") { Project = "a" };
+        var once = CodeGraphResolvers.Lacking(new FileExtract([]), lack);
+        var again = CodeGraphResolvers.Lacking(once.Extract, lack with { });
+
+        Assert.Same(once.Extract, again.Extract);
+        Assert.Equal(once.Tag, again.Tag);
+        Assert.NotSame(once.Extract, CodeGraphResolvers.Lacking(once.Extract, lack with { Project = "b" }).Extract);
+        Assert.Equal(4, new[] { lack, lack with { Project = "b" }, lack with { Project = null }, lack with { Language = "other" } }.Select(one => CodeGraphResolvers.Lacking(new FileExtract([]), one).Tag).Distinct(StringComparer.Ordinal).Count());
+    }
+
+    /// <summary>A toy resolver that lacks its tool for every file, or for those below one folder.</summary>
+    private sealed class LackingTool : ICodeGraphResolver
+    {
+        public const string Why = "this project names no toy compiler: add one to it";
+
+        private readonly ToyResolver _toy = new([]);
+
+        /// <summary>Why it binds nothing at all; null where it binds.</summary>
+        public string? Whole { get; set; }
+
+        /// <summary>The folder whose files it lacks the tool for; null for none.</summary>
+        public string? Below { get; set; }
+
+        public string Language => "toy";
+
+        public IResolverPreparationEntry? Preparation => null;
+
+        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
+            => Whole is { } why ? throw new CodeGraphLackingException(why) : _toy.JudgeAsync(tree, cancellationToken);
+
+        public async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
+            => (await _toy.BindAsync(request, cancellationToken)).ToDictionary(
+                file => file.Key,
+                file => Below is { } below && file.Key.StartsWith(below, StringComparison.Ordinal)
+                    ? CodeGraphResolvers.Lacking(request.Held(file.Key)!, new ExtractLack(Language, Why) { Project = below })
+                    : file.Value,
+                StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -544,14 +693,16 @@ public sealed class CodeGraphResolverContractTests
             return;
         }
 
-        Assert.Null(compared.Before);
-        Assert.StartsWith("no version of the tree's toy files is bound: one of them was not read: 'src/a.toy', ", compared.Unheld, StringComparison.Ordinal);
+        Assert.Null(compared.Unheld);
+        var lacking = Assert.Single(compared.Before!.Lacking!);
+        Assert.Equal(["src/a.toy"], lacking.Files);
+        Assert.StartsWith("toy on a side of the change is bound to nothing here: one of them was not read: 'src/a.toy', ", lacking.Lack.Said, StringComparison.Ordinal);
         Assert.Empty(recording.Versions);
     }
 
     /// <summary>
-    /// A side of a compare whose bind fails is not told at all: the view before the changes is not held, saying the resolver's
-    /// failure - never a view whose changed file alone is bound to nothing, where each other file keeps what it is bound to in the
+    /// A side of a compare whose bind fails is a lack of the projects of its files, saying the resolver's
+    /// failure - never told as one whose changed file alone is bound to nothing, where each other file keeps what it is bound to in the
     /// tree. A side's file answered against the contract is bound to nothing, and its change is told as any other.
     /// </summary>
     /// <param name="fails">Whether the bind of a version throws; else it answers a file read with no compiler.</param>
@@ -579,8 +730,10 @@ public sealed class CodeGraphResolverContractTests
 
         if (fails)
         {
-            Assert.Null(compared.Before);
-            Assert.Equal("no version of the tree's toy files is bound: its resolver failed: a record of the toy's does not read", compared.Unheld);
+            Assert.Null(compared.Unheld);
+            var lacking = Assert.Single(compared.Before!.Lacking!);
+            Assert.Equal(["src/a.toy"], lacking.Files);
+            Assert.Equal("toy on a side of the change is bound to nothing here: its resolver failed: a record of the toy's does not read", lacking.Lack.Said);
             return;
         }
 
@@ -1425,7 +1578,7 @@ public sealed class CodeGraphResolverContractTests
 
     /// <summary>
     /// A file a resolver's failure bound to nothing is of the change the next sync by paths tells its resolver
-    /// (<see cref="CodeGraphTree.Failing"/>): a judgement that throws once, in a sync that changed nothing, binds every file
+    /// (<see cref="CodeGraphTree.Failing(string)"/>): a judgement that throws once, in a sync that changed nothing, binds every file
     /// of its language to nothing; the next sync by paths - of another file written anew, or of one that reads as it was -
     /// binds each again by a resolver that binds by the change alone, as a whole sync of the tree binds it. Red where the
     /// change told is the paths the sync wrote alone.
@@ -1501,6 +1654,112 @@ public sealed class CodeGraphResolverContractTests
         Assert.Equal((0, 0), (queries.UnreadOf(weigh).Count, queries.UnreadOf(tally).Count));
         Assert.Equal((1, 1), (weigh.Callers, tally.Callees));
         Assert.False((await tree.ReadOnlyAsync())!.Files["shop/total.py"].Settings?.StartsWith(CodeGraphResolvers.Failed, StringComparison.Ordinal) == true);
+    }
+
+    /// <summary>A tree of the toy language and of a second one written as it is, which one resolver (<paramref name="made"/> of it) binds together.</summary>
+    private static async Task<CodebaseGraphTree> TwinsAsync(Func<ICodeGraphResolver, ICodeGraphResolver> made)
+    {
+        var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over(tree.Toy, new ToyExtractor("twin"), new ListedExtractor(), new MarkdownExtractor());
+        tree.Resolving(made(new ToyResolver([], also: "twin")));
+        tree.Write("src/caller.toy", "class Caller\ncall Kept\n");
+        tree.Write("src/kept.twin", "class Kept\ncall Caller\n");
+        await tree.CommitAsync();
+        return tree;
+    }
+
+    /// <summary>
+    /// One resolver binds the files of several languages together (<see cref="ICodeGraphResolver.Languages"/>): a reference of
+    /// either's to what the other declares is linked, each file's extract stands under its own language's name and version, the
+    /// tree is judged once and its records kept in one place, and a change of a file of the one binds again what of the other
+    /// named what it declared. Red where the files bound are those of the resolver's own language alone.
+    /// </summary>
+    [Fact]
+    public async Task AResolverOfTwoLanguages_BindsTheFilesOfBothTogether_EachUnderItsOwnLanguage()
+    {
+        Recording recording = null!;
+        using var tree = await TwinsAsync(inner => recording = new Recording(inner));
+        await tree.SyncAsync();
+        var read = (await tree.ReadOnlyAsync())!;
+        var edges = tree.Symbols().Edges;
+
+        Assert.Contains(edges, edge => edge.From == "toy:Caller" && edge.To == "twin:Kept");
+        Assert.Contains(edges, edge => edge.From == "twin:Kept" && edge.To == "toy:Caller");
+        Assert.Equal(("toy", "twin"), (read.Files["src/caller.toy"].Language, read.Files["src/kept.twin"].Language));
+        Assert.All(read.Files.Where(file => file.Key.StartsWith("src/", StringComparison.Ordinal)), file =>
+            Assert.Equal(CodeGraphIds.ExtractName(file.Value.Blob!, file.Key, file.Value.Language!, 1, file.Value.Settings), file.Value.Extract));
+
+        tree.Write("src/kept.twin", "class Other\n");
+        await tree.SyncPathsAsync("src/kept.twin");
+
+        Assert.DoesNotContain(tree.Symbols().Edges, edge => edge.From == "toy:Caller" && edge.To == "twin:Kept");
+    }
+
+    /// <summary>
+    /// A resolver of several languages that fails leaves the files of each bound to nothing with what it said, and the next sync
+    /// by paths, though of no file of them, binds each again. Red where a failure is of the resolver's own language alone.
+    /// </summary>
+    [Fact]
+    public async Task AFailureOfAResolverOfTwoLanguages_BindsTheFilesOfBothToNothing_AndTheNextSyncBindsThemAgain()
+    {
+        FailingOnce failing = null!;
+        using var tree = await TwinsAsync(inner => failing = new FailingOnce(inner));
+        await tree.SyncAsync();
+        failing.Armed = true;
+        await tree.SyncAsync();
+        var failed = (await tree.ReadOnlyAsync())!;
+
+        Assert.All(["src/caller.toy", "src/kept.twin"], path => Assert.StartsWith(CodeGraphResolvers.Failed, failed.Files[path].Settings, StringComparison.Ordinal));
+
+        await tree.SyncPathsAsync("src/none.toy");
+        var bound = (await tree.ReadOnlyAsync())!;
+
+        Assert.All(["src/caller.toy", "src/kept.twin"], path => Assert.StartsWith(ToyResolver.Tag, bound.Files[path].Settings, StringComparison.Ordinal));
+    }
+
+    /// <summary>A version that is not bound names every language its resolver binds, whose files' views are none.</summary>
+    [Fact]
+    public async Task AVersionNotBound_NamesEachLanguageItsResolverBinds()
+    {
+        var entry = new CodeGraphFileEntry(new string('a', 40), CodeFileStates.Parsed, 1) { Language = "twin", Extract = "x" };
+        var tree = new CodeGraphTree("root", "place", new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal) { ["a.twin"] = entry });
+        var version = new CodeGraphVersion(tree, tree, new Dictionary<string, CodeGraphSideText>(StringComparer.Ordinal) { ["a.twin"] = new CodeGraphSideText.Unread("its bytes are no text") }, _ => null);
+
+        var failed = await Assert.ThrowsAsync<VersionNotBoundException>(() => CodeGraphResolvers.BindVersionAsync(new ToyResolver([], also: "twin"), version, TestContext.Current.CancellationToken));
+
+        Assert.Equal("no version of the tree's toy and twin files is bound: one of them was not read: 'a.twin', its bytes are no text", failed.Message);
+    }
+
+    /// <summary>
+    /// A language is bound by one resolver: two of one, or one that names another before its own, is wiring that cannot be,
+    /// refused as the resolvers are put together.
+    /// </summary>
+    [Fact]
+    public void ALanguageTwoResolversBind_IsRefused_NamingBoth()
+    {
+        var runner = new HarnessFactory().ProcessRunner;
+
+        Assert.StartsWith("the language 'toy' is bound by two resolvers, or twice by one: 'toy' and 'toy'", Assert.Throws<ArgumentException>(() => new CodeGraphResolvers([new ToyResolver([], also: "twin"), new ToyResolver([])], runner)).Message, StringComparison.Ordinal);
+
+        var resolver = new ToyResolver([], also: "twin");
+        var resolvers = new CodeGraphResolvers([resolver], runner);
+
+        Assert.Equal((resolver, resolver, null, null), (resolvers.Of("toy"), resolvers.Of("twin"), resolvers.Of("python"), resolvers.Of(null)));
+    }
+
+    /// <summary>
+    /// A resolver that fails lets go what the projects it bound the code of reach, and never what another resolver's bind says
+    /// of a project of its own: that one did not fail. Red where every project's is let go.
+    /// </summary>
+    [Fact]
+    public void AResolverThatFails_LetsGoTheCodeOfItsOwnProjectsAlone()
+    {
+        var entry = new CodeGraphFileEntry(new string('0', 40), CodeFileStates.Parsed, 1) { Language = "project", Extract = "read", Settings = "read+bound" };
+        var tree = new CodeGraphTree("root", "place", new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal) { ["its.proj"] = entry, ["other.proj"] = entry });
+
+        var binding = CodeGraphResolvers.Failing(new ToyResolver([]), tree, path => new FileExtract([]) { Built = new ExtractBuilt(path == "its.proj" ? "toy" : "csharp", [], []) }, "it is gone");
+
+        Assert.Equal(["its.proj"], binding.Projects.Keys);
     }
 
     /// <summary>
@@ -1624,6 +1883,36 @@ public sealed class CodeGraphResolverContractTests
         Assert.EndsWith(Path.Combine("src", "shop.toyproj"), ran.Value.Project, StringComparison.Ordinal);
         Assert.Equal(("toy", $"{Preparing.Program} install {ran.Value.Project}"), (ran.Value.Language, ran.Value.Command));
         Assert.StartsWith($"'{Preparing.Program}' could not be started: ", Assert.IsType<ResolverPrepared.Ran>(ran.Value).Failed, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Projects one file prepares together are prepared once, by the command of that file run in its folder, and what ran answers
+    /// each of them - one the bind comes to read as well, which runs nothing more; projects each prepared by itself run one each.
+    /// </summary>
+    [Fact]
+    public async Task ProjectsOneFilePrepares_ArePreparedOnce_AndWhatRanAnswersEach()
+    {
+        var together = new Preparing("toy.lock", "src/a/a.toyproj", "src/b/b.toyproj", "src/c/c.toyproj");
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Resolving(together);
+        tree.Write("src/shop.toy", "class Shop\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+
+        Assert.Equal(["src/a/a.toyproj", "src/b/b.toyproj", "src/c/c.toyproj"], together.Prepared!.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("toy.lock", Path.GetFileName(Assert.Single(together.Prepared.Values.Select(ran => ran.Project).Distinct(StringComparer.Ordinal))));
+        Assert.Equal(1, together.Told);
+        Assert.Equal("toy.lock", Path.GetFileName(together.More!.Project));
+
+        var apart = new Preparing(null, "src/a/a.toyproj", "src/b/b.toyproj");
+        using var other = await CodebaseGraphTree.CreateAsync();
+        other.Resolving(apart);
+        other.Write("src/shop.toy", "class Shop\n");
+        await other.CommitAsync();
+        await other.SyncAsync();
+
+        Assert.Equal(["a.toyproj", "b.toyproj"], apart.Prepared!.OrderBy(ran => ran.Key, StringComparer.Ordinal).Select(ran => Path.GetFileName(ran.Value.Project)));
+        Assert.Equal(3, apart.Told);
     }
 
     /// <summary>
@@ -1774,6 +2063,8 @@ public sealed class CodeGraphResolverContractTests
     {
         public string Language => inner.Language;
 
+        public IReadOnlyList<string> Languages => inner.Languages;
+
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
         public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => inner.JudgeAsync(tree, cancellationToken);
@@ -1790,6 +2081,8 @@ public sealed class CodeGraphResolverContractTests
         public List<CodeGraphGenerated> Answered { get; } = [];
 
         public string Language => inner.Language;
+
+        public IReadOnlyList<string> Languages => inner.Languages;
 
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
@@ -1809,6 +2102,8 @@ public sealed class CodeGraphResolverContractTests
             => Short == nameof(BindAsync) ? throw new AggregateException(new InvalidOperationException("one part"), new OutOfMemoryException())
                 : Short == nameof(DssHarness.Core.Walks.SideBySide) ? throw new InvalidOperationException($"{DssHarness.Core.Walks.SideBySide.Each<int, int>([.. Enumerable.Range(0, 32)], file => file == 9 ? throw new OutOfMemoryException() : file, cancellationToken, 4).Length} files bound")
                 : Fails is { } why ? throw new InvalidOperationException(why) : inner.BindAsync(request, cancellationToken);
+
+        public bool TellsOfGenerators(CodeGraphFile file) => true;
 
         public Task<CodeGraphGenerated> GeneratingAsync(CodeGraphGenerating request, CancellationToken cancellationToken = default)
         {
@@ -1832,6 +2127,8 @@ public sealed class CodeGraphResolverContractTests
 
         public string Language => inner.Language;
 
+        public IReadOnlyList<string> Languages => inner.Languages;
+
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
         public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
@@ -1845,6 +2142,8 @@ public sealed class CodeGraphResolverContractTests
 
         /// <summary>The telling each telling of the generators it was asked for was handed to follow, in order; null where none.</summary>
         public List<CodeGraphGenerated?> Told { get; } = [];
+
+        public bool TellsOfGenerators(CodeGraphFile file) => true;
 
         public Task<CodeGraphGenerated> GeneratingAsync(CodeGraphGenerating request, CancellationToken cancellationToken = default)
         {
@@ -1879,6 +2178,8 @@ public sealed class CodeGraphResolverContractTests
 
         public string Language => inner.Language;
 
+        public IReadOnlyList<string> Languages => inner.Languages;
+
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
         public async Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
@@ -1897,6 +2198,8 @@ public sealed class CodeGraphResolverContractTests
 
             return inner.BindAsync(request, cancellationToken);
         }
+
+        public bool TellsOfGenerators(CodeGraphFile file) => true;
 
         public Task<CodeGraphGenerated> GeneratingAsync(CodeGraphGenerating request, CancellationToken cancellationToken = default) => inner.GeneratingAsync(request, cancellationToken);
     }
@@ -1926,6 +2229,8 @@ public sealed class CodeGraphResolverContractTests
             Of.Add("bind");
             return Task.FromResult<IReadOnlyDictionary<string, CodeGraphBoundFile>>(new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal));
         }
+
+        public bool TellsOfGenerators(CodeGraphFile file) => true;
 
         public Task<CodeGraphGenerated> GeneratingAsync(CodeGraphGenerating request, CancellationToken cancellationToken = default)
         {
@@ -1965,6 +2270,8 @@ public sealed class CodeGraphResolverContractTests
 
         public string Language => inner.Language;
 
+        public IReadOnlyList<string> Languages => inner.Languages;
+
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
         public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
@@ -1979,6 +2286,8 @@ public sealed class CodeGraphResolverContractTests
         public bool IsProjectFile(CodeGraphFile file) => file.Path.EndsWith(ProjectEnding, StringComparison.Ordinal);
 
         public string ProjectEnding => ".proj";
+
+        public bool TellsOfGenerators(CodeGraphFile file) => true;
 
         public Task<CodeGraphGenerated> GeneratingAsync(CodeGraphGenerating request, CancellationToken cancellationToken = default)
         {
@@ -2006,6 +2315,8 @@ public sealed class CodeGraphResolverContractTests
 
         public string Language => inner.Language;
 
+        public IReadOnlyList<string> Languages => inner.Languages;
+
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
         public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => inner.JudgeAsync(tree, cancellationToken);
@@ -2013,6 +2324,8 @@ public sealed class CodeGraphResolverContractTests
         public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default) => inner.BindAsync(request, cancellationToken);
 
         public string ProjectEnding => ".proj";
+
+        public bool TellsOfGenerators(CodeGraphFile file) => true;
 
         public Task<CodeGraphGenerated> GeneratingAsync(CodeGraphGenerating request, CancellationToken cancellationToken = default)
         {
@@ -2038,6 +2351,8 @@ public sealed class CodeGraphResolverContractTests
 
         public string Language => inner.Language;
 
+        public IReadOnlyList<string> Languages => inner.Languages;
+
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
         public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
@@ -2058,7 +2373,7 @@ public sealed class CodeGraphResolverContractTests
                     pair => pair.Key,
                     pair => new CodeGraphBoundFile(pair.Value.Extract with { References = [.. pair.Value.Extract.References.Select(reference => reference with { Targets = [] })] }, $"{pair.Value.Tag}:{Outside}"),
                     StringComparer.Ordinal);
-            File.WriteAllText(RecordOf(request.Place), $"{Outside}\n{request.Tree.DigestWith(Language, answer)}");
+            File.WriteAllText(RecordOf(request.Place), $"{Outside}\n{request.Tree.DigestWith([Language], answer)}");
 
             if (Stop is { } stop)
             {
@@ -2076,6 +2391,8 @@ public sealed class CodeGraphResolverContractTests
     private sealed class VersionAnswering(ICodeGraphResolver inner, Func<IReadOnlyDictionary<string, FileExtract>, IReadOnlyDictionary<string, FileExtract>> answered) : ICodeGraphResolver
     {
         public string Language => inner.Language;
+
+        public IReadOnlyList<string> Languages => inner.Languages;
 
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
@@ -2116,6 +2433,8 @@ public sealed class CodeGraphResolverContractTests
         public bool Armed { get; set; }
 
         public string Language => inner.Language;
+
+        public IReadOnlyList<string> Languages => inner.Languages;
 
         public IResolverPreparationEntry? Preparation => inner.Preparation;
 
@@ -2181,7 +2500,7 @@ public sealed class CodeGraphResolverContractTests
     /// A toy resolver of one project, never ready, prepared by a program no machine has, whose bind comes to read another
     /// project its judgement did not name (<c>src/more.toyproj</c>); what the service handed it kept.
     /// </summary>
-    private sealed class Preparing : ICodeGraphResolver, IResolverPreparationEntry
+    private sealed class Preparing(string? unit = null, params string[] projects) : ICodeGraphResolver, IResolverPreparationEntry
     {
         /// <summary>The program its preparation runs, which no machine has.</summary>
         public const string Program = "dss-harness-toy-installer-of-no-machine";
@@ -2197,18 +2516,28 @@ public sealed class CodeGraphResolverContractTests
 
         public IReadOnlyDictionary<string, string> Environment { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => Task.FromResult(new CodeGraphJudgement(["src/shop.toyproj"]));
+        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => Task.FromResult(new CodeGraphJudgement(projects.Length == 0 ? ["src/shop.toyproj"] : projects));
+
+        /// <summary>Each project by itself, but by the one file of the root the resolver was given, where it was given one.</summary>
+        public string UnitOf(string project, string root) => unit is null ? project : Path.Combine(root, unit);
 
         public Task<bool> IsReadyAsync(string project, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
         public Task<string> StandingAsync(string project, CancellationToken cancellationToken = default) => Task.FromResult(string.Empty);
 
-        public Task<ResolverCommand> PrepareAsync(string project, string root, CancellationToken cancellationToken = default) => Task.FromResult<ResolverCommand>(new ResolverCommand.Told(Program, ["install", project]));
+        /// <summary>How many times it was asked for the command that prepares one.</summary>
+        public int Told { get; private set; }
+
+        public Task<ResolverCommand> PrepareAsync(string project, string root, CancellationToken cancellationToken = default)
+        {
+            Told++;
+            return Task.FromResult<ResolverCommand>(new ResolverCommand.Told(Program, ["install", project]));
+        }
 
         public async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
         {
             Prepared = request.Prepared;
-            More = await request.PrepareAsync("src/more.toyproj", cancellationToken);
+            More = (await request.PrepareAsync(["src/more.toyproj"], cancellationToken)).GetValueOrDefault("src/more.toyproj");
             return await new ToyResolver([]).BindAsync(request, cancellationToken);
         }
     }

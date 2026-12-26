@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Orchestration.Flow;
 
@@ -124,7 +125,7 @@ public static class AgentEnvelope
     /// it, its definitions at the root; the questions offered where the step may ask and has rounds left.
     /// </summary>
     /// <param name="output">The output the run is to produce.</param>
-    public static string Schema(AgentOutput output) => Envelope(output, whole: true).ToJsonString(Written);
+    public static string Schema(AgentOutput output) => Envelope(output, whole: true).ToText(Written);
 
     /// <summary>
     /// The envelope as the gate checks its members: every member as <see cref="Schema"/> says it but the output, which
@@ -266,7 +267,7 @@ public static class AgentEnvelope
 
         if (whole && definitions is not null)
         {
-            envelope["$defs"] = definitions.DeepClone();
+            envelope["$defs"] = definitions.Copy();
         }
 
         return envelope;

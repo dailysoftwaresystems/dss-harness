@@ -529,7 +529,7 @@ public sealed class HostRunJournal(IFileSystem fileSystem, Func<string> root)
         where T : class
         => Read<T>(nonce, file, (stream, path) =>
         {
-            using var document = JsonDepth.ParseDocument(stream, JsonDepth.Document);
+            var document = JsonDepth.ParseDocument(stream, JsonDepth.Document);
             var record = document.RootElement;
 
             if (record.ValueKind != JsonValueKind.Object)
@@ -659,11 +659,11 @@ public sealed class HostRunJournal(IFileSystem fileSystem, Func<string> root)
     /// <param name="record">The record, an object.</param>
     /// <param name="path">The file it is read from.</param>
     /// <param name="within">What a member is named after, within the record: empty at its top, <c>asker.</c> inside its asker.</param>
-    private sealed class Fields(JsonElement record, string path, string within)
+    private sealed class Fields(JsonPart record, string path, string within)
     {
         /// <summary>What a record of a field's value is said as, in a why: <c>text</c>, <c>the number 5</c>, <c>a list</c>, ...</summary>
         /// <param name="value">The value.</param>
-        public static string Kind(JsonElement value) => value.ValueKind switch
+        public static string Kind(JsonPart value) => value.ValueKind switch
         {
             JsonValueKind.String => "text",
             JsonValueKind.Number => $"the number {value.GetRawText()}",
@@ -778,7 +778,7 @@ public sealed class HostRunJournal(IFileSystem fileSystem, Func<string> root)
             => HostAgentProtocol.JsonOptions.PropertyNamingPolicy?.ConvertName(property) ?? property;
 
         /// <summary>What <paramref name="property"/> is written as, and its name as a why names it; <see langword="null"/> where it is not written, or written null.</summary>
-        private JsonElement? Value(string property, out string member)
+        private JsonPart? Value(string property, out string member)
         {
             var name = MemberOf(property);
             member = within + name;
@@ -787,7 +787,7 @@ public sealed class HostRunJournal(IFileSystem fileSystem, Func<string> root)
         }
 
         /// <summary>Why <paramref name="member"/>, written as <paramref name="value"/>, cannot be read as <paramref name="what"/>.</summary>
-        private UnreadFieldException Unread(string member, JsonElement value, string what)
+        private UnreadFieldException Unread(string member, JsonPart value, string what)
             => new($"'{path}' holds '{member}' as {Kind(value)}, where {what} is read");
     }
 

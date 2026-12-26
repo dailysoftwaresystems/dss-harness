@@ -175,7 +175,7 @@ public sealed class ToolLoopTests : IDisposable
     /// <summary>
     /// A conversation a release that gave run_command began goes on with the tools it began with, byte for byte -
     /// run_command among them, as every request of it sends them - and a call of it is refused with what the retired table
-    /// says: no agent runs a command, and those of the step's own tools that do its work now, never one the step is not
+    /// says: no agent runs a command line, and those of the step's own tools that do its work now, never one the step is not
     /// given though the stored tools still declare it.
     /// </summary>
     [Fact]
@@ -202,7 +202,7 @@ public sealed class ToolLoopTests : IDisposable
         var offered = JsonNode.Parse(_chat.Requests[0].Tools)!.AsArray().Select(tool => tool!["name"]!.GetValue<string>()).ToList();
 
         Assert.Equal((false, AgentTools.Retired("run_command")!.Refusal(offered)), Answer(_chat.Requests[2].Messages, "c1"));
-        Assert.StartsWith("run_command is retired: no agent runs a command; ", Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal);
+        Assert.StartsWith("run_command is retired: no agent runs a command line; ", Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal);
         Assert.All(
             AgentTools.Retired("run_command")!.DoneBy.Where(job => !offered.Contains(job.Tool, StringComparer.Ordinal)),
             job => Assert.DoesNotContain(job.Tool, Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal));
@@ -907,6 +907,23 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal(FakeChat.User("the plan changed"), second[^1]);
         Assert.True(Answer(second, "c1").Ok);
         Assert.Equal("the plan changed", Assert.Single(_events.All.OfType<MessageSent>(), sent => sent.Which == AgentMessageKind.PlanUpdate).Text);
+    }
+
+    /// <summary>A note posted to an agent is kept in its stream as a note, under its id, for a crash to be judged by; the agent reads its words alone.</summary>
+    [Fact]
+    public async Task ANote_IsKeptInTheStreamUnderItsId_AndTheAgentReadsItsWordsAlone()
+    {
+        Write("a.txt", "alpha");
+        var run = Run();
+        _chat.Answer(FakeChat.Calling(View("c1", "a.txt"))).Answer(FakeChat.Said("done"));
+
+        _ = await Ran(run, sink: new Reacting(_events, @event => @event is AssistantMessage { Calls.Count: > 0 }, () => run.Messages.Post("a hint", "n1", AgentMessageKind.Note)));
+
+        Assert.Equal(FakeChat.User("a hint"), _chat.Requests[1].Messages[^1]);
+        Assert.Equal(new MessageSent("a hint", AgentMessageKind.Note) { Id = "n1" }, Assert.Single(_events.All.OfType<MessageSent>(), sent => sent.Which == AgentMessageKind.Note));
+
+        // Taken once the model answered the request that carried it, and not before.
+        Assert.Equal(["sent", "answered", "taken"], _events.All.SkipWhile(@event => @event is not MessageSent { Id: "n1" }).Select(@event => @event switch { MessageSent => "sent", AssistantMessage => "answered", MessageTaken { Id: "n1" } => "taken", _ => null }).OfType<string>());
     }
 
     /// <summary>A message written while the agent's answer was is given after it, and the answer is not the step's: the step ends on the one that follows.</summary>

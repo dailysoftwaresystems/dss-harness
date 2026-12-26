@@ -186,6 +186,7 @@ public sealed record SlotInLine(SlotEntry Entry, bool HoldsSlot);
 /// was let start, which counts against every filesystem of the machine, since nothing says which one it fills. Left out
 /// of the record where it is, so read back as it was written.
 /// </param>
+/// <remarks>One of no bytes claims nothing: it says that a run at work holds worktrees there, which it frees as it deletes their agents (<see cref="MachineDispatchQueue.HoldTrees"/>).</remarks>
 public sealed record RoomClaim(SlotEntry Holder, long Bytes, string? Filesystem = null);
 
 /// <summary>Whether a leg's claim on its machine's room was taken, and what was there.</summary>
@@ -199,12 +200,17 @@ public sealed record RoomClaim(SlotEntry Holder, long Bytes, string? Filesystem 
 /// <param name="Unmeasured">Why the room could not be read, where it could not.</param>
 internal sealed record RoomStanding(bool Fits, DiskSpace? Disk, long Claimed, IReadOnlyList<SlotEntry> Claimants, string? Unmeasured)
 {
+    /// <summary>The other runs at work that hold worktrees there and claim nothing of it (<see cref="MachineDispatchQueue.HoldTrees"/>).</summary>
+    public IReadOnlyList<SlotEntry> HoldingTrees { get; init; } = [];
+
     /// <summary>
     /// The room as a line says it of <paramref name="room"/>: <c>this leg needs ~31 GiB, as its buildSpaceGiB, 31,
     /// declares; 40 GiB free on '/', beside ~12 GiB claimed by ...</c>.
     /// </summary>
+    /// <param name="room">What is needed.</param>
+    /// <param name="who">What needs it, as the line names it.</param>
     /// <exception cref="InvalidOperationException">The room was not read.</exception>
-    public string Describe(RoomNeed room)
+    public string Describe(RoomNeed room, string who = "this leg")
     {
         ArgumentNullException.ThrowIfNull(room);
 
@@ -213,7 +219,7 @@ internal sealed record RoomStanding(bool Fits, DiskSpace? Disk, long Claimed, IR
             ? string.Empty
             : $", beside ~{DiskSpace.Size(Claimed)} claimed by {string.Join("; ", Claimants.Select(claimant => claimant.Describe()))}";
 
-        return disk.Against(DiskSpace.Needs("this leg", room.Bytes, room.Source), room.Where, beside);
+        return disk.Against(DiskSpace.Needs(who, room.Bytes, room.Source), room.Where, beside);
     }
 }
 
@@ -1142,6 +1148,70 @@ public sealed class MachineDispatchQueue(
         ArgumentNullException.ThrowIfNull(room);
         ObjectDisposedException.ThrowIf(place.Left, place);
 
+        // Set as the claim is decided, so it is its place's to give back whatever is said once the record is let go.
+        return Claim(place.Entry, room, takeUnread, whatever, leaves: 0, () => place.Claimed = true);
+    }
+
+    /// <summary>
+    /// Claims the room an agent's worktree needs for the step <paramref name="step"/> of <paramref name="run"/>, as <see cref="Claim(SlotPlace, RoomNeed, bool, bool)"/> does a
+    /// build's, under the same record, so neither counts what the other claims - where it fits and leaves <paramref name="leaves"/> free beside; or, for no step,
+    /// says how that stands and claims nothing. A room that cannot be read is claimed by nobody: the answer says why. The claim is given back once the tree is made, for
+    /// the room read then shows it (<see cref="GiveBackATree"/>).
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="command">The command that drives it.</param>
+    /// <param name="step">The step whose agent the tree is for; null to ask alone.</param>
+    /// <param name="tree">Where the run's trees are made.</param>
+    /// <param name="room">What the tree needs.</param>
+    /// <param name="leaves">What it is to leave free, in bytes: claimed by none.</param>
+    /// <returns>How it stands, and the claim it holds; null for none.</returns>
+    /// <exception cref="HarnessException">The record could not be named, read or written.</exception>
+    internal (RoomStanding Standing, SlotEntry? Claim) ClaimForATree(string run, string command, string? step, string tree, RoomNeed room, long leaves)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(run);
+        ArgumentNullException.ThrowIfNull(room);
+        ArgumentOutOfRangeException.ThrowIfNegative(leaves);
+
+        var entry = new SlotEntry(_identity.CurrentMachine, _identity.CurrentId, run, _clock.GetUtcNow(), command, step ?? run, HostId.Local.ToString(), tree, Slots: 1, _identity.Current);
+        var claimed = false;
+        var standing = Claim(entry, room, takeUnread: false, whatever: false, leaves, step is null ? null : () => claimed = true);
+
+        return (standing, claimed ? entry : null);
+    }
+
+    /// <summary>
+    /// Has the record say that <paramref name="run"/>, a run at work, holds worktrees on the filesystem of <paramref name="tree"/>, which others short of room there wait for
+    /// as they do for a claim: it frees them as it deletes their agents. It takes nothing of the room. Null where that filesystem cannot be read.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="command">The command that drives it.</param>
+    /// <param name="tree">Where the run's trees are.</param>
+    /// <returns>What says so, till it is given back (<see cref="GiveBackATree"/>) or the process ends.</returns>
+    /// <exception cref="HarnessException">The record could not be named, read or written.</exception>
+    internal SlotEntry? HoldTrees(string run, string command, string tree)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(run);
+
+        if (!new RoomNeed(0, string.Empty, tree, string.Empty).Reading(_fileSystem).IsMeasured(out var disk, out _))
+        {
+            return null;
+        }
+
+        var entry = new SlotEntry(_identity.CurrentMachine, _identity.CurrentId, run, _clock.GetUtcNow(), command, run, HostId.Local.ToString(), tree, Slots: 1, _identity.Current);
+
+        return Claims.Update<SlotEntry?>(
+            (entries, afterwards) => ([.. Live(entries, claim => claim.Holder, "a claim on this machine's room", afterwards), new RoomClaim(entry, 0, disk.Filesystem)], entry),
+            giveBack: null);
+    }
+
+    /// <summary>Gives back what <see cref="ClaimForATree"/> claimed, or what <see cref="HoldTrees"/> said. One that cannot be is said and fails nothing, as a leg's is (<see cref="Leave"/>).</summary>
+    /// <param name="claim">The claim.</param>
+    internal void GiveBackATree(SlotEntry claim)
+        => Claims.GiveBack(kept => kept.Holder == claim, ex => CouldNotGiveBack(claim, "the room it claimed", ex));
+
+    /// <summary>The one deciding of a claim on this machine's room, for a leg's build and an agent's worktree alike; nothing is claimed where <paramref name="claimed"/> is null.</summary>
+    private RoomStanding Claim(SlotEntry entry, RoomNeed room, bool takeUnread, bool whatever, long leaves, Action? claimed)
+    {
         var reading = room.Reading(_fileSystem);
 
         return Claims.Update((entries, afterwards) =>
@@ -1149,7 +1219,7 @@ public sealed class MachineDispatchQueue(
             var live = Live(entries, claim => claim.Holder, "a claim on this machine's room", afterwards);
 
             // At most one claim per leg: one of its own already there is replaced, never added to.
-            List<RoomClaim> kept = [.. live.Where(claim => claim.Holder != place.Entry)];
+            List<RoomClaim> kept = [.. live.Where(claim => claim.Holder != entry)];
 
             if (!reading.IsMeasured(out var disk, out var unmeasured))
             {
@@ -1158,26 +1228,33 @@ public sealed class MachineDispatchQueue(
                     return (kept.SequenceEqual(entries) ? null : kept, new RoomStanding(false, null, 0, [], unmeasured));
                 }
 
-                // Set as the claim is decided, so it is its place's to give back whatever is said once the record is let go.
-                place.Claimed = true;
+                claimed?.Invoke();
 
                 return (
-                    [.. kept, new RoomClaim(place.Entry, room.Bytes)],
+                    [.. kept, new RoomClaim(entry, room.Bytes)],
                     new RoomStanding(true, null, 0, [], unmeasured));
             }
 
             var others = kept
                 .Where(claim => claim.Filesystem is null || string.Equals(claim.Filesystem, disk.Filesystem, StringComparison.Ordinal))
-                .ToList();
-            var claimed = others.Sum(claim => claim.Bytes);
-            var fits = whatever || disk.FreeBytes - claimed >= room.Bytes;
+                .ToLookup(claim => claim.Bytes > 0);
+            var taken = others[true].Sum(claim => claim.Bytes);
+            var fits = whatever || disk.FreeBytes - taken - leaves >= room.Bytes;
+            var claims = fits && claimed is not null;
 
-            List<RoomClaim> written = fits ? [.. kept, new RoomClaim(place.Entry, room.Bytes, disk.Filesystem)] : kept;
-            place.Claimed |= fits;
+            List<RoomClaim> written = claims ? [.. kept, new RoomClaim(entry, room.Bytes, disk.Filesystem)] : kept;
+
+            if (claims)
+            {
+                claimed!();
+            }
 
             return (
                 written.SequenceEqual(entries) ? null : written,
-                new RoomStanding(fits, disk, claimed, [.. others.Select(claim => claim.Holder)], null));
+                new RoomStanding(fits, disk, taken, [.. others[true].Select(claim => claim.Holder)], null)
+                {
+                    HoldingTrees = [.. others[false].Select(claim => claim.Holder).Where(holder => (holder.ProcessId, holder.RunId) != (entry.ProcessId, entry.RunId))],
+                });
         },
 
         // What it claimed is its place's, which gives it back with its slot (SlotPlace.Claimed).

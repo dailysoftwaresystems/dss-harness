@@ -42,7 +42,7 @@ internal static class WindowsHolds
     private const int AccessDenied = 5;
 
     /// <summary>ERROR_SHARING_VIOLATION: another handle refuses what this one asks for.</summary>
-    private const int SharingViolation = 32;
+    internal const int SharingViolation = 32;
 
     /// <summary>ERROR_LOCK_VIOLATION: another handle has locked a part of the file this one asks for.</summary>
     private const int LockViolation = 33;
@@ -248,11 +248,14 @@ internal static class WindowsHolds
     /// <summary>
     /// What a name answers now whose open Windows has just denied (ERROR_ACCESS_DENIED), asked once: that it is gone, or its file,
     /// or a directory on its way, being deleted - which refuses every open in the words of a right denied, and is there for nobody
-    /// any more -, that it is still denied, or that it opens. Asked of the name itself, a link as the link, so one that stands is
-    /// never said to be gone, whatever it leads to: a file, or a directory, being deleted that a link leads to is denied still.
+    /// any more -, that it is still denied, or that it opens. Asked as the open that was denied asks: of the name itself, a link
+    /// as the link, so one that stands is never said to be gone, whatever it leads to - or, where that open follows a link
+    /// (<paramref name="followed"/>), of what the link leads to, by the system's own following of it, so a file being deleted is
+    /// gone for whoever opens it by a link too, as one a link leads to no more is.
     /// </summary>
     /// <param name="path">The file, fully qualified.</param>
-    public static DeniedName AfterADenial(string path) => WindowsHeld.Asked(path, ReadData) switch
+    /// <param name="followed">Whether the open that was denied follows a link at the name.</param>
+    public static DeniedName AfterADenial(string path, bool followed = false) => WindowsHeld.Asked(path, ReadData, followed) switch
     {
         FileNotFound or PathNotFound or WindowsHeld.DeletePending => DeniedName.Gone,
         0 => DeniedName.Opens,

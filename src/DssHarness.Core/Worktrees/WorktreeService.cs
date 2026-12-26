@@ -539,18 +539,29 @@ public sealed class WorktreeService(
     }
 
     /// <summary>Creates the worktree at <paramref name="address"/>, whose names were checked already.</summary>
-    private Task<WorktreeOutcome> CreateAtCoreAsync(
+    private async Task<WorktreeOutcome> CreateAtCoreAsync(
         HarnessContext context,
         WorktreeAddress address,
         CancellationToken cancellationToken)
-        => ForgettingAsync(
-            address.PathUnder(context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root)),
-            () => MakeAtAsync(context, address, cancellationToken));
+    {
+        var path = address.PathUnder(context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root));
+        AgentRepositoryProof? proved = null;
+        var made = await ForgettingAsync(path, () => MakeAtAsync(context, address, proof => proved = proof, cancellationToken)).ConfigureAwait(false);
 
-    /// <summary>Makes the worktree at <paramref name="address"/> (<see cref="CreateAtCoreAsync"/>).</summary>
+        // What was known of a tree there before is forgotten; what the making proved of the one that is there now is kept.
+        if (proved is not null)
+        {
+            SessionTrees.OfSession()?.KeepMade(path, proved);
+        }
+
+        return made;
+    }
+
+    /// <summary>Makes the worktree at <paramref name="address"/> (<see cref="CreateAtCoreAsync"/>), telling <paramref name="proves"/> what the making of an agent's repository proved of it.</summary>
     private async Task<WorktreeOutcome> MakeAtAsync(
         HarnessContext context,
         WorktreeAddress address,
+        Action<AgentRepositoryProof?> proves,
         CancellationToken cancellationToken)
     {
         var layout = context.Layout;
@@ -607,16 +618,19 @@ public sealed class WorktreeService(
         // run's start check asks too, so a run that passed its start never fails here on a worktree it needs. Where no
         // limit holds a path, nothing is listed for one.
         //
-        // The main checkout's HEAD is read once, for the room its files take and for the making of an agent's tree at it:
-        // nothing between the two moves it, and the tree is made at the very commit whose files were counted.
+        // The main checkout's HEAD is read once, for the room its files take and for the making of an agent's tree at it, with
+        // what else that making asks of the checkout: the tree is made at the very commit whose files were counted.
         int files;
         string? head = null;
+        var repositories = new AgentRepositories(_gitClient, _fileSystem);
+        AgentRepositorySource? source = null;
 
         try
         {
             if (_pathBudget.Bounds(settings.PathLimit))
             {
-                head = await _gitClient.ResolveCommitAsync(layout.MainCheckoutRoot, "HEAD", cancellationToken).ConfigureAwait(false);
+                source = address.IsNested ? await repositories.SourceAsync(layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false) : null;
+                head = source?.Head ?? await _gitClient.ResolveCommitAsync(layout.MainCheckoutRoot, "HEAD", cancellationToken).ConfigureAwait(false);
             }
 
             files = head is not null
@@ -650,8 +664,8 @@ public sealed class WorktreeService(
             // An orchestrator's agent's worktree is a repository of its own (AgentRepositories), never one of git's linked
             // worktrees, which share the main checkout's refs and objects with whatever runs in them. Its making keeps the
             // commit it is made at alive first, and takes back whatever it made where it fails.
-            var made = await new AgentRepositories(_gitClient, _fileSystem)
-                .MakeAsync(layout.MainCheckoutRoot, address, path, cancellationToken, head)
+            var made = await repositories
+                .MakeAsync(layout.MainCheckoutRoot, address, path, cancellationToken, source)
                 .ConfigureAwait(false);
 
             if (made.Failure is { } failure)
@@ -660,6 +674,7 @@ public sealed class WorktreeService(
             }
 
             baseCommit = made.BaseCommit;
+            proves(made.Proved);
         }
         else
         {
@@ -1062,7 +1077,7 @@ public sealed class WorktreeService(
 
             if (findings.StopsDeletion)
             {
-                return BesideKept(Refused(Describe(worktreeName, path, layout.MainCheckoutRoot, findings)));
+                return BesideKept(Refused(Describe(worktreeName, path, layout, findings)));
             }
 
             // Nothing but the run or the sweep that holds the worktree, or a copy kept in it, is in the way, so it is all that
@@ -2084,20 +2099,10 @@ public sealed class WorktreeService(
             return true;
         }
 
-        var listings = new List<WorktreeListing>();
+        var listed = names.OrderBy(worktree => worktree.Name, StringComparer.Ordinal).ToList();
+        var bases = await WorktreeKeepalive.ReadBasesAsync(_gitClient, context.Layout.MainCheckoutRoot, [.. listed.Select(worktree => worktree.Name)], cancellationToken).ConfigureAwait(false);
 
-        foreach (var (name, path, kind) in names.OrderBy(worktree => worktree.Name, StringComparer.Ordinal))
-        {
-            listings.Add(new WorktreeListing(
-                name,
-                await WorktreeKeepalive.ReadBaseAsync(_gitClient, context.Layout.MainCheckoutRoot, name, cancellationToken).ConfigureAwait(false))
-            {
-                Path = path,
-                Kind = kind,
-            });
-        }
-
-        return listings;
+        return [.. listed.Select((worktree, at) => new WorktreeListing(worktree.Name, bases[at]) { Path = worktree.Path, Kind = worktree.Kind })];
     }
 
     /// <summary>The directories directly in <paramref name="directory"/>; one that cannot be looked in raises, named as <paramref name="what"/>.</summary>
@@ -2374,7 +2379,7 @@ public sealed class WorktreeService(
 
         try
         {
-            late = await removal.Inspector.LookAgainAsync(removal.Path, removal.Identity, removal.HostCopies, CancellationToken.None).ConfigureAwait(false);
+            late = await removal.Inspector.LookAgainAsync(removal.Layout.MainCheckoutRoot, removal.Path, removal.Identity, removal.HostCopies, CancellationToken.None).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
@@ -2391,7 +2396,7 @@ public sealed class WorktreeService(
         };
 
         return late.StopsDeletion
-            ? Refused($"{Describe(removal.Name, removal.Path, removal.Layout.MainCheckoutRoot, late)} It changed since it was checked, and nothing of it was removed.")
+            ? Refused($"{Describe(removal.Name, removal.Path, removal.Layout, late)} It changed since it was checked, and nothing of it was removed.")
             : null;
     }
 
@@ -3180,7 +3185,7 @@ public sealed class WorktreeService(
         }
 
         return findings is { StopsDeletion: true }
-            ? (null, Refused(Describe(name, path, layout.MainCheckoutRoot, findings)))
+            ? (null, Refused(Describe(name, path, layout, findings)))
             : (record, null);
     }
 
@@ -3373,9 +3378,33 @@ public sealed class WorktreeService(
             : $"Worktree '{name}' is deleted, but git still has it registered, which keeps the name from being used again, "
                 + $"and could not clear it: {gitFailure}");
 
-    /// <summary>The one-line refusal naming everything that stopped the deletion, each with its remedy.</summary>
-    private static string Describe(string name, string path, string mainCheckoutRoot, WorktreeFindings findings)
+    /// <summary>
+    /// The command that deletes the agent whose worktree <paramref name="name"/> is, where that agent only reads: its changes
+    /// go with it, and are never folded. Null for any other, and where its record cannot be read.
+    /// </summary>
+    private string? ReadingAgentsLine(HarnessLayout layout, string name)
     {
+        if (name.Split('/') is not [var orchestrator, var agent])
+        {
+            return null;
+        }
+
+        try
+        {
+            return new Orchestration.OrchestrationStore(_fileSystem, _output).ReadAgent(Orchestration.OrchestratorLayout.Of(layout, orchestrator), agent) is { Reads: true }
+                ? Orchestration.OrchestrationReports.DeleteAgentLine(orchestrator, agent)
+                : null;
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The one-line refusal naming everything that stopped the deletion, each with its remedy.</summary>
+    private string Describe(string name, string path, HarnessLayout layout, WorktreeFindings findings)
+    {
+        var mainCheckoutRoot = layout.MainCheckoutRoot;
         var reasons = new List<string>();
 
         // An agent's repository is deleted with its own store: a branch or a stash made in it goes with it, so what keeps its
@@ -3384,20 +3413,34 @@ public sealed class WorktreeService(
         {
             reasons.Add(
                 $"it has {ReportText.Counted(findings.Changes.Count, "uncommitted change")} that would be lost: {Names.All([.. findings.Changes.Select(change => change.Shown)])} "
-                + (findings.OwnRepository
+                + (findings.OwnRepository && ReadingAgentsLine(layout, name) is { } deletes
+                    ? $"(copy out what is wanted of them; {deletes} deletes them with the agent, whose work no fold takes)"
+                    : findings.OwnRepository
                     ? "(fold-agent brings them into the main tree, or pass --discard-uncommitted to delete them with the worktree)"
                     : "(commit them to a branch, run 'git stash -u', or pass --discard-uncommitted to delete them with the worktree)"));
         }
 
-        if (findings.Commits > 0 && findings.Head is { } head)
+        var offHead = findings.OffHead;
+
+        if (findings.Commits - offHead is > 0 and var atHead && findings.Head is { } head)
         {
             var shortHead = ReportText.Commit(head);
 
             reasons.Add(findings.OwnRepository
-                ? $"{ReportText.Counted(findings.Commits, "commit")} up to {shortHead} were made in its own repository, and no ref of the main checkout's reaches them "
+                ? $"{ReportText.Counted(atHead, "commit")} up to {shortHead} were made in its own repository, and no ref of the main checkout's reaches them "
                     + $"(run 'git -C {ReportText.Printable(mainCheckoutRoot)} fetch {ReportText.Printable(path)} HEAD' and branch FETCH_HEAD there, or push them)"
                 : $"{ReportText.Counted(findings.Commits, "commit")} up to {shortHead} are on no branch, tag, remote-tracking ref, newest stash or other worktree's HEAD "
                     + $"(run 'git branch <name> {shortHead}', or push them)");
+        }
+
+        if (offHead > 0)
+        {
+            var there = ReportText.Printable(path);
+
+            reasons.Add(
+                $"{ReportText.Counted(offHead, "commit")} its HEAD does not reach were made in its own repository, and no ref of the main checkout's reaches them "
+                + $"(run 'git -C {there} log --all --reflog --not --alternate-refs' to see them, then 'git -C {there} branch <name> <commit>' and "
+                + $"'git -C {ReportText.Printable(mainCheckoutRoot)} fetch {there} <name>:<name>' for each to keep)");
         }
 
         foreach (var submodule in findings.Submodules)

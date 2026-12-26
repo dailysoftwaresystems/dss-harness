@@ -159,7 +159,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
         use App\Models\User;
         use App\Mail\Mailer;
-        use PHPUnit\Framework\TestCase;
+        use PHPUnit\Framework\{Attributes\Test, TestCase};
 
         class UserTest extends TestCase
         {
@@ -209,7 +209,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
         <?php
         namespace Tests\Unit;
 
-        #[Group('prices')]
+        #[\PHPUnit\Framework\Attributes\Group('prices')]
         abstract class PriceCase extends \PHPUnit\Framework\TestCase
         {
             protected function setUp(): void
@@ -467,8 +467,8 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 new("php:Tests.Unit.UserTest.testName", "php:App.Mail.Mailer", CodeEdgeKinds.Instantiates, 12, CodeConfidences.Exact),
                 new("php:Tests.Unit.UserTest.testName", "php:App.Models.User.name", CodeEdgeKinds.Calls, 13, CodeConfidences.Exact),
                 new("php:Tests.Unit.UserTest.testName", "php:App.Models.User.name", CodeEdgeKinds.Tests, 13, CodeConfidences.Exact),
-                new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Calls, 19, CodeConfidences.Doubted),
-                new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Tests, 19, CodeConfidences.Doubted),
+                new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Calls, 19, CodeConfidences.Exact),
+                new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Tests, 19, CodeConfidences.Exact),
             ],
         },
         new("tests/Feature/StrTest.php", Pest)
@@ -518,7 +518,6 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             Nodes = [new("php:resources/views/home.phtml.(script)", CodeNodeKinds.Member, (1, 6))],
             Edges =
             [
-                new("php:resources/views/home.phtml.(script)", "php:App.Models.User.name", CodeEdgeKinds.Calls, 3, CodeConfidences.Doubted),
                 new("php:resources/views/home.phtml.(script)", "php:app_path", CodeEdgeKinds.Calls, 5, CodeConfidences.Exact),
             ],
         },
@@ -641,6 +640,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 ("Shop.Cart", "class"), ("Shop.Cart.MAX", "constant"), ("Shop.Cart.MIN", "constant"), ("Shop.Cart.$items", "property"),
                 ("Shop.Cart.$tags", "property"), ("Shop.Cart.$label", "property"), ("Shop.Cart.__construct", "constructor"),
                 ("Shop.Cart.$store", "property"), ("Shop.Cart.$parent", "property"), ("Shop.Cart.count", "method"), ("Shop.Cart.make", "method"),
+                ("Shop.Cart.log", "method"),
                 ("Shop.Sized", "interface"), ("Shop.Sized.size", "method"), ("Shop.Loggable", "trait"), ("Shop.Loggable.log", "method"),
                 ("Shop.Suit", "enum"), ("Shop.Suit.Hearts", "case"), ("Shop.Suit.Spades", "case"), ("Shop.Suit.Wild", "constant"),
                 ("Shop.Suit.size", "method"), ("Shop.Point", "class"), ("Shop.Point.__construct", "constructor"), ("Shop.Point.$x", "property"),
@@ -676,7 +676,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
         Assert.Empty(Calls(extract, "php:Shop.Cart.make"));
 
         // Its `new static()` makes the type it is written in: an instantiation of it, never a call.
-        Assert.Equal([(CodeEdgeKinds.Instantiates, "Cart", "type", "Shop")], extract.References.Where(reference => reference.From == "php:Shop.Cart.make").Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
+        Assert.Equal([(CodeEdgeKinds.Instantiates, "Cart", "type", "Shop")], extract.References.Where(reference => reference is { From: var from, Probe: false } && from == "php:Shop.Cart.make").Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
     }
 
     /// <summary>
@@ -839,8 +839,8 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             [
                 ("go", "this", null), ("send", "value", "$mailer"), ("queue", "value", "$mailer"), ("direct", "type", "Lib.Mailer"), ("loose", "value", null),
                 ("fresh", "type", "Lib.Mailer"), ("again", "value", "$instance"), ("stat", "this", null), ("late", "this", null),
-                ("up", "base", null), ("make", "type", "Lib.Mailer"), ("full", "type", "Lib.Mailer"), ("mine", "this", null), ("report", "type", "App.Problem"),
-                ("closure", "type", "Lib.Mailer"), ("b", "value", null), ("make", "scope", "App"), ("chained", "value", null),
+                ("up", "value", null), ("make", "type", "Lib.Mailer"), ("full", "type", "Lib.Mailer"), ("mine", "this", null), ("report", "type", "App.Problem"),
+                ("closure", "type", "Lib.Mailer"), ("b", "value", "$a"), ("make", "scope", "App"), ("chained", "value", "App.make.$m"),
             ],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
 
@@ -850,11 +850,52 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     }
 
     /// <summary>
+    /// A variable is of the class of a <c>new</c> only until it is given another value: a call on it after that is linked to no
+    /// method of the class it was of. A <c>new</c> gives its class only where it is the whole value, never where the value is
+    /// what a call on it gives or one of several; and a static property written so is no variable of its name.
+    /// </summary>
+    [Fact]
+    public void AVariableGivenAnotherValue_IsNoLongerOfItsOldClass()
+    {
+        var linked = Link(
+            ("src/Mailer.php", "<?php\nnamespace App;\nclass Mailer { public function send(): void {} public static ?Mailer $last = null; }\n"),
+            ("src/go.php", """
+                <?php
+                namespace App;
+                function go(Mailer $given, $last, $other): void
+                {
+                    $made = new Mailer();
+                    $made->send();
+                    $made = other();
+                    $made->send();
+                    $given->send();
+                    $given .= 'text';
+                    $given->send();
+                    $chained = new Mailer()->next();
+                    $chained->send();
+                    $either = new Mailer() ?? other();
+                    $either->send();
+                    Mailer::$last = new Mailer();
+                    $last->send();
+                    $again = other();
+                    $again = new Mailer;
+                    $again->send();
+                    $closure = function (?Mailer $inner = null) { $inner->send(); };
+                    $class = new class { public ?Mailer $again = null; };
+                    $again->send();
+                }
+                """));
+
+        Assert.Equal(
+            [6, 9, 20, 21, 23],
+            linked.Edges.Where(edge => edge is { From: "php:App.go", To: "php:App.Mailer.send", Kind: CodeEdgeKinds.Calls } && edge.Confidence != CodeConfidences.Doubted).Select(edge => edge.Line).Order());
+    }
+
+    /// <summary>
     /// What a reader cannot bind is marked dynamic, and not linked: a method or a function the code names by a variable,
     /// call_user_func and its array form, eval, a <c>new</c> and a static call of a class the code computes, and an
     /// inclusion of a path it computes. Each that may reach any function or method by a name the code computes, or by a
-    /// text made anywhere, says so - but a new, and call_user_func given texts alone - and the member a static call of a
-    /// class the code computes names is found by its name alone, as a value's is.
+    /// text made anywhere, says so - but a new, and call_user_func given texts alone.
     /// </summary>
     [Fact]
     public void WhatCannotBeBound_IsMarkedDynamic()
@@ -1024,8 +1065,9 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     });
 
     /// <summary>
-    /// A class that extends a TestCase, or is named for a test and extends a class, is a test class, and a test itself: its
-    /// public methods named test..., and any method marked <c>#[Test]</c> or <c>@test</c>, are tests; a <c>#[\Override]</c>
+    /// A class that extends PHPUnit's TestCase is a test class, and a test itself, and so is one that extends a class and whose name
+    /// ends with its file's, one of PHPUnit's <c>...Test.php</c> - never one for the ending of its base's name, nor of its own: its
+    /// public methods named test..., in that case, and any method marked <c>#[Test]</c> or <c>@test</c>, are tests; a <c>#[\Override]</c>
     /// method overrides its base's.
     /// </summary>
     [Fact]
@@ -1034,7 +1076,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
         var extract = Read("tests/CartTest.php", """
             <?php
             namespace Tests;
-            use PHPUnit\Framework\TestCase as Base;
+            use PHPUnit\Framework\{Attributes\Test, TestCase as Base};
             class CartTest extends Base
             {
                 public function testAdds(): void {}
@@ -1046,6 +1088,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 public function helper(): void {}
                 protected function testHidden(): void {}
             }
+            class OtherCartTest extends Outside { public function testNamed(): void {} public function TestCased(): void {} }
             class ShopTest extends Fixture { public function testOpen(): void {} }
             class Shop extends Fixture { public function testNot(): void {} }
             abstract class FeatureTestCase extends \Orchestra\Testbench\TestCase { public function testInherited(): void {} }
@@ -1053,8 +1096,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
         Assert.Equal(
             [
-                "php:Tests.CartTest", "php:Tests.CartTest.testAdds", "php:Tests.CartTest.removes", "php:Tests.CartTest.empties", "php:Tests.ShopTest", "php:Tests.ShopTest.testOpen",
-                "php:Tests.FeatureTestCase", "php:Tests.FeatureTestCase.testInherited",
+                "php:Tests.CartTest", "php:Tests.CartTest.testAdds", "php:Tests.CartTest.removes", "php:Tests.CartTest.empties", "php:Tests.OtherCartTest", "php:Tests.OtherCartTest.testNamed",
             ],
             extract.Nodes.Where(node => node.Test).Select(node => node.Id.Whole()));
 
@@ -1214,7 +1256,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
         Assert.Equal(
             [
-                ("new", "type", "Factory"), ("make", "value", null), ("catch", "value", null), ("handle", "scope", null), ("include", "type", "Blade"), ("include", "value", null),
+                ("new", "type", "Factory"), ("make", "value", "Factory.new"), ("catch", "value", null), ("handle", "scope", null), ("include", "type", "Blade"), ("include", "value", null),
                 ("instanceof", "value", null), ("build", "value", null), ("$function", "value", null), ("Foo", "scope", null), ("Foo", "scope", null),
             ],
             extract.References.Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
@@ -1225,7 +1267,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     /// <summary>
     /// A type a signature, a property, <c>instanceof</c>, <c>::class</c> or a <c>catch</c> names is a reference of it, but
     /// PHP's own types; a value's type is one class alone - nullable, with null, <c>self</c> the type it is written in - a
-    /// union none, and a catch of two binds its variable to neither; a typed constant is named as an untyped one is.
+    /// union none, a parameter by reference none, which its caller's code may change, and a catch of two binds its variable to neither; a typed constant is named as an untyped one is.
     /// </summary>
     [Fact]
     public void ATypeTheCodeNames_IsAReference_AndAValuesTypeIsOneClassAlone()
@@ -1260,7 +1302,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             ],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.References).Select(reference => (reference.From.Whole(), reference.Name, reference.Line)));
         Assert.Equal(
-            [("m", "value", null), ("close", "type", "App.Handle")],
+            [("m", "value", null), ("close", "value", null)],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
         Assert.Equal(["php:App.T.NAME", "php:App.T.ONE", "php:App.T.TWO"], extract.Nodes.Where(node => node.SubKind == "constant").Select(node => node.Id.Whole()));
         Assert.Equal((4, (int?)5), Arity(extract, "php:App.T.f"));
@@ -1336,8 +1378,9 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     [Fact]
     public void ATestsMark_IsATestClasssOrATraits()
     {
-        var extract = Read("tests/m.php", """
+        var extract = Read("tests/OrderTest.php", """
             <?php
+            use PHPUnit\Framework\Attributes\Test;
             trait Checks
             {
                 #[Test]
@@ -1470,8 +1513,8 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
         Assert.Equal(["first", "second"], Calls(extract, "php:H.$a"));
 
-        // The call of m on Foo::$bar's value is a value's; the static property read before it is a use of $bar through Foo.
-        Assert.Equal([("$bar", "type", "Foo"), ("m", "value", null), ("n", "value", null)], extract.References.Where(reference => reference.From == "php:H.go").Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
+        // The call of m is on what the static property is, a use of $bar through Foo that it is linked to.
+        Assert.Equal([("$bar", "type", "Foo"), ("m", "value", "Foo.$bar"), ("n", "value", null)], extract.References.Where(reference => reference.From == "php:H.go").Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
         Assert.Equal([(10, "a property the code names by the variable $b")], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
     }
 
@@ -1698,10 +1741,9 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
         Assert.Equal([.. names.Select(name => "$" + name), "go"], extract.References.Skip(first).Select(reference => reference.Name));
         Assert.Equal(new ExtractQualifier(CodeQualifierKinds.This), extract.References[first].Qualifier);
-        Assert.Equal(new ExtractQualifier(CodeQualifierKinds.Value, "$n1"), extract.References[first + 1].Qualifier);
         Assert.Equal(
-            Enumerable.Range(first + 1, 59).Select(link => new ExtractQualifier(CodeQualifierKinds.Value) { Link = link }),
-            extract.References.Skip(first + 2).Select(reference => reference.Qualifier));
+            Enumerable.Range(first, 60).Select(link => new ExtractQualifier(CodeQualifierKinds.Value) { Link = link }),
+            extract.References.Skip(first + 1).Select(reference => reference.Qualifier));
         Assert.Equal(string.Join('.', names.Select(name => "$" + name)), extract.Written(extract.References[^1].Qualifier));
         Assert.Null(extract.Problem("php", CodeFileText.Lines(text).Count));
     }

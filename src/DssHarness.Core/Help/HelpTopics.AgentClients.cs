@@ -289,8 +289,8 @@ public static partial class HelpTopics
         builder.AppendLine("patterns as gitignore reads them, matched against the path as it stands under each of the");
         builder.AppendLine("agent's roots; Web one domain, the domain and every name under it, or Web(*) the web");
         builder.AppendLine("whole. A Run(...) rule an earlier release read is refused wherever it is written, saying");
-        builder.AppendLine("to delete it: no agent runs a command, and the leg tools run only what config.json");
-        builder.AppendLine("declares. One that release kept - in a run's frozen definition, or in the remote workflow");
+        builder.AppendLine("to delete it: no agent runs a command line, and no rule narrows which program its run");
+        builder.AppendLine("capability runs. One that release kept - in a run's frozen definition, or in the remote workflow");
         builder.AppendLine("a run began with or its agents' files, which nobody edits - is dropped instead, never");
         builder.AppendLine("refused, and the session that goes on with the run says each it dropped.");
         builder.AppendLine("Declared under agentPolicy.restrictions in config.json, and a workflow's");

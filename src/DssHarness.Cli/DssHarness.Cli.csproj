@@ -16,6 +16,11 @@
     <Description>Cross-platform repository harness CLI: git worktree management with Windows path-budget checks, driven entirely by .harness-config/config.json.</Description>
     <RollForward>latestMajor</RollForward>
 
+    <!-- A command runs for seconds, or minutes where it makes a graph: compiling each method it meets often one time
+         more, only to count how it is used, costs a command more processor time than the counts give back. The first
+         question of a graph costs a quarter less without. -->
+    <TieredPGO>false</TieredPGO>
+
     <!-- The version option prints the informational version, to which the SDK appends
          the commit by default ("0.1.0+3f2c9a1"). The tool would then never report the
          version it was published as. The commit is still recorded, in the package's

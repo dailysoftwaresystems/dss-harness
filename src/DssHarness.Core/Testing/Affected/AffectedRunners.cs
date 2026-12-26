@@ -1,3 +1,5 @@
+using DssHarness.Core.Build;
+using DssHarness.Core.Codebase;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Testing.Shards;
@@ -27,6 +29,51 @@ public static class AffectedRunners
     }
 
     /// <summary>
+    /// <paramref name="ask"/> as <paramref name="leg"/> is given it: where changed files of a language whose tool was lacking are in
+    /// no project the graph reads (<see cref="AffectedAnswer.Unstated"/>), whole on a leg whose project's adapter builds the language, or,
+    /// where the adapter says no language, whose project's folder holds one of them; on any other it is said and chooses nothing, whatever other legs the configuration has.
+    /// </summary>
+    /// <param name="ask">The ask.</param>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="leg">The leg.</param>
+    public static AffectedAsk OnLeg(AffectedAsk ask, HarnessConfig config, LegConfig leg)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(leg);
+
+        var whole = ask.Answer.Unstated.Where(unstated => MayBuild(config, leg, unstated)).Select(unstated => unstated.Doubt).ToHashSet();
+
+        return whole.Count == 0 ? ask
+            : ask with { Answer = ask.Answer with { Doubts = [.. ask.Answer.Doubts.Select((doubt, at) => whole.Contains(at) ? doubt with { Unbounded = true } : doubt)] } };
+    }
+
+    private static bool MayBuild(HarnessConfig config, LegConfig leg, AffectedUnstated unstated)
+    {
+        if (VariantKey.ProjectFor(config, leg) is not { } project)
+        {
+            return false;
+        }
+
+        if (LanguagesOf(project.Type) is { Count: > 0 } languages)
+        {
+            return unstated.Languages.Intersect(languages, StringComparer.Ordinal).Any();
+        }
+
+        var folder = CodeGraphIds.Clean(CodeGraphIds.Slashed(project.Path)!);
+        return unstated.Files.Any(file => folder is "." or "" || file.StartsWith(folder + "/", StringComparison.Ordinal));
+    }
+
+    /// <summary>The languages a project of <paramref name="type"/> builds, by their implementations' names in the codebase graph; none where its type does not say.</summary>
+    private static IReadOnlyList<string> LanguagesOf(string type) => type switch
+    {
+        "cmake" => ["c", "cpp"],
+        "dotnet" => ["csharp", "razor"],
+        "dart" => ["dart"],
+        _ => [],
+    };
+
+    /// <summary>
     /// Whether <paramref name="ask"/> selects nothing on <paramref name="leg"/>, so it is not built
     /// (<see cref="AffectedAsk.SelectsNothingOf"/>). A leg with no tests to run selects nothing of any.
     /// </summary>
@@ -38,6 +85,7 @@ public static class AffectedRunners
     public static bool SelectsNothing(AffectedAsk ask, HarnessConfig config, string tree, IFileSystem files, LegConfig leg)
     {
         ArgumentNullException.ThrowIfNull(ask);
+        ask = OnLeg(ask, config, leg);
 
         // What the graph selects something of, and what changed nothing, is told without a look at the leg.
         return ask.SelectsNothing

@@ -168,7 +168,7 @@ public static class WorkflowStepTypes
             "graphify-codebase",
             [
                 new("in", "the create-agent step whose agent's worktree it syncs the view of, held against the base - the base synced first where the run has none; an agent that only reads has the base for its view"),
-                new("rebuild", "extract every file of the tree it syncs again, reusing no extract"),
+                new("rebuild", "extract every file of the tree it syncs again, reusing no extract and nothing the tools that bind a language kept"),
                 new("failOn", "what a graph with files it could not read does: never (the default), the step ends done and lists them, or incomplete, it fails"),
             ],
             [],

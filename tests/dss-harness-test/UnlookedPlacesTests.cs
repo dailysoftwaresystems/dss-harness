@@ -266,7 +266,8 @@ public sealed class UnlookedPlacesTests
             new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
             harness.Platform,
             harness.PathBudget,
-            harness.ShippedCopiesUpdate);
+            harness.ShippedCopiesUpdate,
+            new([], harness.ProcessRunner));
 
         IsDenied(await Assert.ThrowsAsync<UnauthorizedAccessException>(() => init.InitializeAsync(temp.Path, Token)));
         Assert.Equal(written, await File.ReadAllBytesAsync(file, Token));

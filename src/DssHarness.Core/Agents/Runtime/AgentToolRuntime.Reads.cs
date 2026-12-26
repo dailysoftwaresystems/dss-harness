@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
 using DssHarness.Core.Repository;
@@ -851,7 +852,7 @@ public sealed partial class AgentToolRuntime
         }
 
         await using var lines = _records.Lines(callId);
-        await lines.LineAsync(detail.ToJsonString(AgentEnvelope.Written), cancellationToken).ConfigureAwait(false);
+        await lines.LineAsync(detail.ToText(AgentEnvelope.Written), cancellationToken).ConfigureAwait(false);
 
         if (detail["log"] is JsonArray { Count: 2 } range)
         {

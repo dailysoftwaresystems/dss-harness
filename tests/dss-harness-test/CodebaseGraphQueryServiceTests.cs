@@ -937,7 +937,7 @@ public sealed class CodebaseGraphQueryServiceTests
     public async Task ARunWhoseGraphIsRead_IsNotDeleted_UntilTheReadEnded()
     {
         using var tree = await InitialisedTreeAsync();
-        var read = await tree.Service.ReadOnlyAsync(tree.Run, null, Token);
+        var read = await tree.Service.ReadOnlyAsync(tree.Run, null, null, Token);
         var before = Snapshot(tree);
 
         var refused = await tree.Harness.OrchestratorService.DeleteAsync(tree.Tree, "run", deleteEvidence: true, Token);
@@ -971,7 +971,7 @@ public sealed class CodebaseGraphQueryServiceTests
         var graph = Substitute.For<ICodebaseGraphService>();
         var before = string.Empty;
 
-        graph.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<CancellationToken>()).Returns(call =>
+        graph.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<GraphAgentsWork?>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             File.Delete(tree.Run.RecordFile);
 
@@ -981,7 +981,7 @@ public sealed class CodebaseGraphQueryServiceTests
             }
 
             before = Snapshot(tree);
-            return tree.Service.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<CancellationToken>(2));
+            return tree.Service.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<GraphAgentsWork?>(2), call.ArgAt<CancellationToken>(3));
         });
 
         var outcome = await Service(tree, graph).QueryAsync(tree.Tree, new CodebaseGraphQuery("run", null) { Find = "Twice" }, json: false, Token);

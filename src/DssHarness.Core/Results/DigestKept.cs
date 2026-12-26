@@ -37,7 +37,7 @@ public static class DigestKept
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(digest);
 
-        fileSystem.WriteAllTextAtomic(FileOf(place), digest.Document().ToJsonString(Agents.AgentEnvelope.Written), CancellationToken.None);
+        fileSystem.WriteAllTextAtomic(FileOf(place), digest.Document().ToText(Agents.AgentEnvelope.Written), CancellationToken.None);
     }
 
     /// <summary>The digest kept beside <paramref name="place"/>, read as its document is written (<see cref="ResultDigest.Read"/>); null where none is kept there.</summary>

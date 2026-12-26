@@ -129,6 +129,9 @@ public sealed partial class ArchitectureTests
         // Each shape that is no digest of the tool's, named with why: a new one is red until it is the owner's or named here.
         Assert.Equal(
             [
+                // MSVC's options that name another pass of its own to start, -B1 and -B2: no digits of anything.
+                @"DssHarness.Core\Agents\Policy\AgentProgramStarts.cs|Everyday: ""-B1""",
+                @"DssHarness.Core\Agents\Policy\AgentProgramStarts.cs|Everyday: ""-B2""",
                 // A Windows short name's tail: the hexadecimal digits Windows writes in an 8.3 name.
                 @"DssHarness.Core\Agents\Policy\WindowsNames.cs|MayShorten: char.IsAsciiHexDigit",
                 // Git's: a commit's id or its start, as an agent names one.
@@ -148,6 +151,7 @@ public sealed partial class ArchitectureTests
                 // A number a source writes in base 16 (0x1F), read whole as a deleted site's literal.
                 @"DssHarness.Core\Codebase\CodebaseGraphQueries.cs|ReadsAsANumber: char.IsAsciiHexDigit",
                 // A 64 that is no digest's length: a flag's bit.
+                @"DssHarness.Core\Codebase\GraphFileAnswers.cs|EnumMemberDeclaration: = 64",
                 @"DssHarness.Core\Codebase\Languages\CSharpLibraries.cs|EnumMemberDeclaration: = 64",
                 // MSBuild's %XX escapes.
                 @"DssHarness.Core\Codebase\Languages\MsbuildItems.cs|Escaped: ""%[0-9A-Fa-f]{2}""",
@@ -201,6 +205,8 @@ public sealed partial class ArchitectureTests
                 @"DssHarness.Core\Git\GitWildmatch.cs|Named: char.IsAsciiHexDigit",
                 // A host run journal's %XX escapes, as it writes a part.
                 @"DssHarness.Core\Hosts\HostRunJournal.cs|Unescaped: NumberStyles.AllowHexSpecifier",
+                // .NET's own default depth of JSON, within which its own node is taken.
+                @"DssHarness.Core\Json\JsonDepth.Nodes.cs|Shallow: = 64",
                 // A JSON path's \uXXXX escapes.
                 @"DssHarness.Core\Json\JsonPathParser.cs|ReadHex: NumberStyles.AllowHexSpecifier",
                 // A GUID's digits in a record's mark.

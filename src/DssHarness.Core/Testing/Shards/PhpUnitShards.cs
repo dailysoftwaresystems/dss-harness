@@ -140,9 +140,24 @@ public sealed class PhpUnitShards : ITestShardStrategy
 
         var held = files.SelectMany(file => ListingIndex.OfFile(listing, file)).ToHashSet<TestUnit>(ReferenceEqualityComparer.Instance);
 
-        return ListingIndex.Keyed(listing, nameof(PhpUnitShards), unit => [unit.Name[(unit.Name.LastIndexOf('\\') + 1)..]], type)
-            .Where(unit => unit.Sources.Count == 0 || held.Contains(unit));
+        return OfType(listing, type).Where(unit => unit.Sources.Count == 0 || held.Contains(unit));
     }
+
+    /// <inheritdoc/>
+    /// <remarks>By a class's whole name, its namespace among it, where the listing names no file of one.</remarks>
+    public IEnumerable<TestUnit> OfProjects(TestListing listing, AffectedLack lack)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(lack);
+
+        return SourceFiles.OfAny(listing, lack.Files)
+            .Concat(Work.Each(lack.Types).SelectMany(type => OfType(listing, type.Types[^1]).Where(unit => unit.Sources.Count == 0 && unit.Name == (type.Scope is { Length: > 0 } scope ? $"{scope}\\{type.Types[^1]}" : type.Types[^1]))))
+            .Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
+    }
+
+    /// <summary>The units of a class named <paramref name="type"/>, in any namespace.</summary>
+    private static IEnumerable<TestUnit> OfType(TestListing listing, string type)
+        => ListingIndex.Keyed(listing, nameof(PhpUnitShards), unit => [unit.Name[(unit.Name.LastIndexOf('\\') + 1)..]], type);
 
     /// <inheritdoc/>
     /// <remarks>None but for a test no type is named for: a class is listed by its own name, so one no unit is of that name is not listed.</remarks>

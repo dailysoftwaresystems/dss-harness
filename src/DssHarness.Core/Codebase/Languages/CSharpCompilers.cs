@@ -270,7 +270,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// - the id of each assembly a load reads (<see cref="AssembliesAt"/>), read as a project's key, which watches them, reads
     /// them (<see cref="CSharpAssemblyIds.Told"/>): its load context - the process's one for that content (<see cref="CompilerContext.Of"/>) -, the part
     /// loaded in it, the compiler's version, and what it lacks of what the part names (<see cref="Lacking"/>). An SDK that
-    /// holds no compiler, or whose compiler cannot be loaded, or lacks anything the part names, is kept as such - said, never run:
+    /// holds no compiler, or whose compiler needs a newer .NET runtime than this process's (<see cref="NewerRuntime"/>), cannot be loaded, or lacks anything the part names, is kept as such - said, never run:
     /// whatever ends its load but a stop - an assembly or the part's own metadata that cannot be read, a type or member
     /// that cannot be resolved - is its why, naming the SDK and the folder, loaded once however often it is asked; but a place
     /// its files are in that the harness cannot look into, which goes on as it came, no answer kept, to the sync that says it
@@ -282,6 +282,15 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     public CSharpCompiler Of(DotnetSdk sdk)
     {
         ArgumentNullException.ThrowIfNull(sdk);
+
+        var place = CompilerBelow(Path.Combine(sdk.Folder, Targets));
+
+        // An SDK that stands where agents write - in their tree, by its global.json's sdk.paths - is run in no process of this tool's: asked
+        // here whatever this run loaded before for a tree of a person's own, and again of the very bytes loaded (CompilerContext.Of).
+        if (GraphToolchain.Current is not null && AssembliesAt(place).Where(fileSystem.IsFileOrUnlooked).Select(KeptOut).FirstOrDefault(why => why is not null) is { } kept)
+        {
+            return CSharpCompiler.Unfit(sdk, place, $"SDK '{sdk.Version}''s compiler is not loaded to bind C# with: {kept}");
+        }
 
         lock (_loaded)
         {
@@ -295,6 +304,12 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
 
             return loaded.Compiler;
         }
+    }
+
+    private string? KeptOut(string path)
+    {
+        using var opened = fileSystem.OpenRead(path);
+        return GraphToolchain.KeptOut(fileSystem, opened, path);
     }
 
     /// <summary>
@@ -339,6 +354,12 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         try
         {
             var context = CompilerContext.Of(fileSystem, folder);
+
+            if (NewerRuntime(context.Assemblies) is { } newer)
+            {
+                return CSharpCompiler.Unfit(sdk, folder, $"SDK '{sdk.Version}''s compiler at '{folder}' needs the .NET runtime {newer.Major}.{newer.Minor}, and this process runs on {Environment.Version}, so it cannot be loaded to bind C# with - install that .NET runtime, or name in the tree's global.json an SDK whose compiler this process can load");
+            }
+
             var image = typeof(CSharpCompilers).Assembly.Location;
             var part = context.LoadFromAssemblyPath(image);
             var compiler = context.LoadFromAssemblyName(new AssemblyName(CompilerAssemblies[0]));
@@ -376,6 +397,26 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
             return CSharpCompiler.Unfit(sdk, folder, $"SDK '{sdk.Version}''s compiler at '{folder}' cannot be loaded to bind C# with: {ex.Message.TrimEnd('.')}");
         }
     }
+
+    /// <summary>
+    /// The newest .NET runtime an assembly of <paramref name="compiler"/> was built for, where it is newer than the one this process runs on: an SDK's compiler a system's
+    /// own packages build names the runtime that SDK ships, which a process of an earlier one never loads. Null where the process's serves each. Read of
+    /// what each assembly names, nothing it names loaded.
+    /// </summary>
+    private static Version? NewerRuntime(IEnumerable<Assembly> compiler)
+    {
+        var own = new Version(Environment.Version.Major, Environment.Version.Minor);
+
+        return compiler.Where(assembly => CompilerAssemblies.Contains(assembly.GetName().Name, StringComparer.Ordinal))
+            .SelectMany(assembly => assembly.GetReferencedAssemblies())
+            .Where(named => named is { Name: RuntimeAssembly, Version: not null })
+            .Select(named => new Version(named.Version!.Major, named.Version.Minor))
+            .Where(version => version > own)
+            .Max();
+    }
+
+    /// <summary>The assembly every other names the runtime it was built for by: its version is the runtime's.</summary>
+    private const string RuntimeAssembly = "System.Runtime";
 
     /// <summary>
     /// Each type and member of the compiler the part names that the compiler loaded beside <paramref name="part"/> lacks, by
@@ -546,10 +587,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// part loaded in it binds through that compiler and hands the core its own types. One a process for each compiler, by the
     /// content of its assemblies (<see cref="Of"/>), and kept until the process ends, however many runs, trees and SDKs' folders
     /// bind with it: what a process keeps is one compiler for each distinct content it met.
-    /// Never collectible: a .NET runtime before 10.0.16 that lets a collectible context go may give the place of its thread-static
-    /// fields to the next one while other threads still hold the first's, and so write over memory that is no longer its own
-    /// (dotnet/runtime issues 134928 and 134931, mended in 10.0.16 by its pull request 136481), and the runtime this tool runs
-    /// on is the machine's.
+    /// Never collectible, for none is let go.
     /// The compiler's assemblies are read whole through the file system and loaded from what was read, so no file of the SDK is
     /// held open while the run binds with it. Each is loaded once and handed back whatever version is asked of it: the part
     /// names the version of the package it is built against, which an older SDK's compiler is below (SDK 10.0.1xx's is
@@ -574,7 +612,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         /// </summary>
         /// <param name="fileSystem">Reads the assemblies.</param>
         /// <param name="folder">The folder they are read from.</param>
-        /// <exception cref="IOException">One of them cannot be read.</exception>
+        /// <exception cref="IOException">One of them cannot be read, or stands where agents write (<see cref="GraphToolchain.KeptOut"/>).</exception>
         /// <exception cref="UnauthorizedAccessException">One of them may not be read.</exception>
         /// <exception cref="BadImageFormatException">One of them is no assembly.</exception>
         public static CompilerContext Of(IFileSystem fileSystem, string folder)
@@ -619,6 +657,12 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         private static MemoryStream Read(IFileSystem fileSystem, string path)
         {
             using var stream = fileSystem.OpenRead(path);
+
+            if (GraphToolchain.KeptOut(fileSystem, stream, path) is { } kept)
+            {
+                throw new IOException(kept);
+            }
+
             var whole = new MemoryStream();
             stream.CopyTo(whole);
             whole.Position = 0;

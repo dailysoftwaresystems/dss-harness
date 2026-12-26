@@ -69,7 +69,8 @@ give again.
 
 ## How you measure
 
-You run nothing of your own: you build and test through the engine's tools, each run as the engine runs a leg, in the
+You run no command line: `run_program` runs one program with its arguments, such as a script you wrote under `.temp/`,
+and you build and test through the engine's tools, each run as the engine runs a leg, in the
 tree you work in. `build_leg` builds the legs it names and tests nothing - a proof that what you wrote builds, naming
 each unit that does not. `list_tests` lists a leg's tests on its build, running none. `measure` takes the leg, the
 tests - each exactly as `list_tests` gives it, none for every test of the leg - and the cell you are measuring, runs

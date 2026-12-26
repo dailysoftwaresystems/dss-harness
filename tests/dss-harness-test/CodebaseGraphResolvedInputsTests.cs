@@ -759,11 +759,11 @@ public sealed class CodebaseGraphResolvedInputsTests
 
     /// <summary>
     /// A file of a project whose build does not read - its build tool gives no command line of it - is bound by no compiler: a change of
-    /// it is answered naming the file once, with the build tool's own words, and chooses no test by it; code that loads an assembly
+    /// it is answered naming the project once, taken whole, with the build tool's own words, and reaches no test, as it has none and nothing is built on it; code that loads an assembly
     /// by a name is no reference to it, and is said of nowhere.
     /// </summary>
     [Fact]
-    public async Task AFileOfAProjectWhoseBuildDoesNotRead_IsNamedOnce_WithWhy_AndChoosesNoTest()
+    public async Task AProjectWhoseBuildDoesNotRead_IsNamedOnce_WithWhy_AndItsChangeReachesNoTestItDoesNotHave()
     {
         const string Failed = "Gone.csproj : error MSB4057: The target \"Compile\" does not exist.";
         using var tree = await CodebaseGraphTree.CreateAsync();
@@ -781,10 +781,11 @@ public sealed class CodebaseGraphResolvedInputsTests
         var affected = CodebaseAffected.Of(queries, [tick], [CodebaseAffected.Before(queries, queries, [tick])]);
 
         var doubt = Assert.Single(affected.Doubts);
-        Assert.Equal((GraphAffectedDoubts.Unbound, "Gone/Clock.cs"), (doubt.Kind, doubt.Path));
+        Assert.Equal((GraphAffectedDoubts.Lacking, "Gone/Gone.csproj"), (doubt.Kind, doubt.Path));
         Assert.Contains(Failed, doubt.Why, StringComparison.Ordinal);
         Assert.Empty(affected.Tests);
         Assert.Empty(affected.Unbounded);
+        Assert.Equal([tick], affected.Untested);
     }
 
     /// <summary>

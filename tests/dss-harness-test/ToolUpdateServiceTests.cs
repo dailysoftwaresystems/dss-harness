@@ -22,7 +22,7 @@ public sealed class ToolUpdateServiceTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
-    /// What a stop of dotnet listing the installed tools could not reach or end is said under the update, by the command
+    /// What a stop of dotnet listing its SDKs and the installed tools could not reach or end is said under the update, by the command
     /// line, once (<see cref="UnreachedSaying"/>).
     /// </summary>
     [Theory]
@@ -41,7 +41,9 @@ public sealed class ToolUpdateServiceTests
                 return kit.Service().RunAsync(new ToolUpdateRequest(), token);
             });
 
-        Assert.Equal([UnreachedSaid.Warned(ToolUpdateService.CommandName, "'dotnet tool list --global --format json'")], said);
+        // The look at the SDKs comes first, and a stop of it is the command's.
+        string[] ran = stopped ? ["'dotnet --list-sdks'"] : ["'dotnet --list-sdks'", "'dotnet tool list --global --format json'"];
+        Assert.Equal(ran.Select(one => UnreachedSaid.Warned(ToolUpdateService.CommandName, one)), said);
     }
 
     /// <summary>
@@ -261,6 +263,7 @@ public sealed class ToolUpdateServiceTests
         kit.Table = new ScriptedTable(
         [
             [Tool(4242, "run"), Tool(4343, "host-agent")],
+            [Tool(4242, "run"), Tool(4343, "host-agent")],
             .. Enumerable.Repeat<SampledProcess[]>([Tool(4343, "host-agent")], looks),
             [],
         ]);
@@ -270,6 +273,7 @@ public sealed class ToolUpdateServiceTests
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(
             [
+                $"update-tool: trying DssHarness 0.6.13 beside the installed one, in '{kit.Trial}'",
                 $"update-tool: waiting to update DssHarness in {Global} from 0.6.12 to 0.6.13 until 2 DssHarness processes on this machine have ended: "
                 + "pid 4242 (dssharness run), pid 4343 (dssharness host-agent)",
                 $"update-tool: still waiting to update DssHarness in {Global} from 0.6.12 to 0.6.13 until 1 DssHarness process on this machine has ended: "
@@ -296,13 +300,14 @@ public sealed class ToolUpdateServiceTests
         kit.Hold("0a");
         var hold = Tool(77, "host-hold", "0a");
 
-        kit.Table = new ScriptedTable([[hold], [hold], [hold], []]) { Reading = read => Assert.Equal(read == 0, File.Exists(kit.Holds.Location)) };
+        kit.Table = new ScriptedTable([[hold], [hold], [hold], [hold], []]) { Reading = read => Assert.Equal(read < 2, File.Exists(kit.Holds.Location)) };
 
         var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(wait), Token);
 
         Assert.Equal((HarnessExit.Success, $"updated DssHarness in {Global} from 0.6.12 to 0.6.13, and it is listed there as 0.6.13 since"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(
             [
+                $"update-tool: trying DssHarness 0.6.13 beside the installed one, in '{kit.Trial}'",
                 "update-tool: ended the hold that keeps this machine awake between commands, and waits for pid 77 (dssharness host-hold) to end",
                 $"update-tool: updating DssHarness in {Global} from 0.6.12 to 0.6.13",
             ],
@@ -351,11 +356,11 @@ public sealed class ToolUpdateServiceTests
         }
 
         kit.Table = onItsWayOut
-            ? new ScriptedTable([[older, newer], [newer], []])
-            : new ScriptedTable([[older], [older, newer], []]);
+            ? new ScriptedTable([[older, newer], [newer], [newer], []])
+            : new ScriptedTable([[older], [older], [older, newer], []]);
         kit.HoldsLookedAt = looks =>
         {
-            if (!onItsWayOut && looks == 1)
+            if (!onItsWayOut && looks == 2)
             {
                 kit.Hold("0b");
             }
@@ -365,6 +370,9 @@ public sealed class ToolUpdateServiceTests
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.False(File.Exists(kit.Holds.Location));
+
+        // Tried first, whichever look let the update through.
+        Assert.Contains($"{Path.Combine(kit.Trial, "dssharness")} --version", kit.Dotnet.Tried);
     }
 
     /// <summary>Asked to wait, the update waits for the work to end first, and only then ends the hold.</summary>
@@ -375,13 +383,14 @@ public sealed class ToolUpdateServiceTests
         kit.Hold("0a");
         var hold = Tool(77, "host-hold", "0a");
 
-        kit.Table = new ScriptedTable([[hold, Tool(4242, "run")], [hold], []]) { Reading = read => Assert.Equal(read < 2, File.Exists(kit.Holds.Location)) };
+        kit.Table = new ScriptedTable([[hold, Tool(4242, "run")], [hold, Tool(4242, "run")], [hold], []]) { Reading = read => Assert.Equal(read < 3, File.Exists(kit.Holds.Location)) };
 
         var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(Wait: true), Token);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(
             [
+                $"update-tool: trying DssHarness 0.6.13 beside the installed one, in '{kit.Trial}'",
                 $"update-tool: waiting to update DssHarness in {Global} from 0.6.12 to 0.6.13 until 1 DssHarness process on this machine has ended: pid 4242 (dssharness run)",
                 "update-tool: no DssHarness but the one that keeps this machine awake between commands is running on it now",
                 "update-tool: ended the hold that keeps this machine awake between commands, and waits for pid 77 (dssharness host-hold) to end",
@@ -443,13 +452,13 @@ public sealed class ToolUpdateServiceTests
     /// <summary>
     /// On Windows, where no program is replaced while it runs, the installed tool asked to update itself changes nothing
     /// and says the one command that does: this release run beside the installed one, without installing it - with the
-    /// options it was given, and with who that command would wait for.
+    /// options it was given, naming the newest release, and with who that command would wait for.
     /// </summary>
     [Theory]
-    [InlineData(false, null, "dotnet tool exec DssHarness --yes --source https://api.nuget.org/v3/index.json -- update-tool")]
-    [InlineData(true, null, "dotnet tool exec DssHarness --yes --source https://api.nuget.org/v3/index.json -- update-tool --wait")]
-    [InlineData(true, @"C:\tools", @"dotnet tool exec DssHarness --yes --source https://api.nuget.org/v3/index.json -- update-tool --tool-path C:\tools --wait")]
-    [InlineData(false, @"C:\My Tools", @"dotnet tool exec DssHarness --yes --source https://api.nuget.org/v3/index.json -- update-tool --tool-path ""C:\My Tools""")]
+    [InlineData(false, null, "dotnet tool exec DssHarness@0.6.13 --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool")]
+    [InlineData(true, null, "dotnet tool exec DssHarness@0.6.13 --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool --wait")]
+    [InlineData(true, @"C:\tools", @"dotnet tool exec DssHarness@0.6.13 --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool --tool-path C:\tools --wait")]
+    [InlineData(false, @"C:\My Tools", @"dotnet tool exec DssHarness@0.6.13 --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool --tool-path ""C:\My Tools""")]
     public async Task OnWindows_TheInstalledToolChangesNothing_AndSaysTheCommandThatUpdatesItFromBesideIt(bool wait, string? toolPath, string command)
     {
         var kit = new Kit(installed: "0.6.12", newest: "0.6.13", PlatformId.Windows, program: @"C:\Users\dev\.dotnet\tools\dssharness.exe");
@@ -467,11 +476,177 @@ public sealed class ToolUpdateServiceTests
             [
                 "Run the update from a copy of the newest release beside the installed one, which this does without installing it:",
                 "  " + command,
+                "Type it in a directory with no global.json at or above it that names an SDK older than 11.",
                 "1 DssHarness process is running on this machine, which that command waits for with --wait, and is refused by without it:",
                 "  pid 4242 (dssharness run)",
             ],
             outcome.Details);
         Assert.Equal(TimeSpan.Zero, kit.Waited);
+        Assert.DoesNotContain(kit.Dotnet.Ran, ran => ran.Contains(" update ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Where no release is known to be the newest, the command has dotnet ask nuget.org for it: without
+    /// <c>--no-http-cache</c> the .NET 11 SDK runs the newest release already downloaded. README and the
+    /// release notes of the first release on .NET 11 say that very line.
+    /// </summary>
+    [Fact]
+    public void TheCommandFromBeside_AsksNugetOrgForTheNewest_AndIsTheOneReadmeSays()
+    {
+        var line = ToolUpdateService.FromBeside(new ToolUpdateRequest(Wait: true));
+
+        Assert.Equal("dotnet tool exec DssHarness --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool --wait", line);
+        Assert.Contains(line, Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains(line, Prose.Document("docs", "releasing.md"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The release is put in a directory of its own by the dotnet that would update the tool, started there, and taken away,
+    /// before anything installed is changed; and every dotnet is run in the home directory, so the global.json of the
+    /// repository the command is typed in chooses none of them.
+    /// </summary>
+    [Fact]
+    public async Task TheRelease_IsStartedInADirectoryOfItsOwn_BeforeTheInstalledOneIsReplaced()
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        string[] tried = [];
+        kit.Dotnet.Running = ran => tried = ran.Contains(" update ", StringComparison.Ordinal) ? [.. kit.Dotnet.Tried] : tried;
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(4, tried.Length);
+        Assert.Equal("dotnet --list-sdks", tried[0]);
+
+        var directory = tried[1].Split(' ')[4];
+        Assert.Equal(Path.Combine(kit.Home, ".dotnet", "dssharness-trial"), Path.GetDirectoryName(directory));
+        Assert.StartsWith("0.6.13-", Path.GetFileName(directory), StringComparison.Ordinal);
+        Assert.Equal($"dotnet tool update --tool-path {directory} DssHarness --version 0.6.13 --source {Source}", tried[1]);
+        Assert.Equal($"{Path.Combine(directory, "dssharness")} --version", tried[2]);
+        Assert.Equal($"dotnet tool uninstall --tool-path {directory} DssHarness", tried[3]);
+        Assert.Equal([kit.Home], kit.Dotnet.RanIn);
+    }
+
+    /// <summary>
+    /// A machine whose every SDK is older than the tool runs on is refused before anything is put anywhere, naming what it has
+    /// and what to install; a dotnet with no SDK at all, whose tools cannot be listed, alike.
+    /// </summary>
+    [Theory]
+    [InlineData("8.0.404 [/usr/lib/dotnet/sdk]\n10.0.116 [/usr/lib/dotnet/sdk]\n", "8.0.404, 10.0.116", true)]
+    [InlineData("", "none", false)]
+    public async Task AMachineWithNoSdkNewEnough_IsRefused_NamingWhatToInstall_AndTheOldToolStays(string sdks, string has, bool lists)
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        kit.Dotnet.Sdks = _ => new(0, sdks, string.Empty, TimeSpan.Zero, TimedOut: false);
+        kit.Dotnet.List = lists ? null : new(145, string.Empty, "No .NET SDKs were found.\n", TimeSpan.Zero, TimedOut: false);
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal(
+            (HarnessExit.ToolMissing,
+                $"DssHarness in {Global} was not updated{(lists ? " from 0.6.12 to 0.6.13" : string.Empty)}: it needs the .NET 11 SDK, and this machine has {has}. Nothing was changed."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([InstallNet], outcome.Details);
+        Assert.Equal(["dotnet tool list --global --format json"], kit.Dotnet.Ran);
+        Assert.Equal(["dotnet --list-sdks"], kit.Dotnet.Tried);
+    }
+
+    private const string InstallNet =
+        "To update it, install the .NET 11 SDK or newer (https://dotnet.microsoft.com/download) with the system's own installer, or in the directory "
+        + "DOTNET_ROOT names, and run this again.";
+
+    /// <summary>
+    /// The first dotnet on the PATH being older than the tool runs on - Homebrew's, ahead of the .NET installer's on a Mac -
+    /// the first after it that is new enough lists, tries and updates the tool; none after that one is asked.
+    /// </summary>
+    [Fact]
+    public async Task WhereThePathsFirstDotnetIsTooOld_TheFirstNewEnoughUpdatesTheTool()
+    {
+        const string Newer = "/usr/local/share/dotnet/dotnet";
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13") { Dotnets = ["/opt/homebrew/bin/dotnet", Newer, "/usr/lib/dotnet/dotnet"] };
+        kit.Dotnet.Sdks = dotnet => new(0, dotnet == Newer ? "10.0.116 [/x/sdk]\n11.0.101 [/x/sdk]\n" : "10.0.105 [/y/sdk]\n", string.Empty, TimeSpan.Zero, TimedOut: false);
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(["/opt/homebrew/bin/dotnet --list-sdks", $"{Newer} --list-sdks"], kit.Dotnet.Tried.Where(ran => ran.EndsWith("--list-sdks", StringComparison.Ordinal)));
+        Assert.All(kit.Dotnet.Ran, ran => Assert.StartsWith(Newer + " tool ", ran, StringComparison.Ordinal));
+        Assert.All(kit.Dotnet.Tried.Where(ran => ran.Contains(" tool ", StringComparison.Ordinal)), ran => Assert.StartsWith(Newer, ran, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// On the machine this suite runs on, which built it with an SDK the tool runs on, that SDK is found, wherever its dotnet
+    /// stands among those there: behind an older one of the PATH's too.
+    /// </summary>
+    [Fact]
+    public async Task OnThisMachine_ADotnetTheToolRunsOnIsFound_WhicheverThePathNamesFirst()
+    {
+        var platform = new HostPlatform();
+        var permissions = FilePermissionsFactory.Create();
+        var runner = new ProcessRunner(platform, permissions);
+        var copies = new DotnetCopies(new LocalProgramResolver(platform, permissions), platform).Here();
+
+        Assert.NotEmpty(copies);
+
+        var chosen = await DotnetSdks<string>.ChooseAsync(
+            copies[0],
+            () => Task.FromResult<IReadOnlyList<string>>([.. copies.Skip(1)]),
+            dotnet => runner.RunAsync(new ProcessRequest { FileName = dotnet, Arguments = ["--list-sdks"], WorkingDirectory = platform.HomeDirectory }, Token));
+
+        TestContext.Current.TestOutputHelper?.WriteLine($"of {string.Join(", ", copies)}: {chosen.Dotnet}, {chosen.Versions}");
+        Assert.True(chosen.Enough, $"none of {string.Join(", ", copies)} has the SDK: {chosen.Versions}");
+    }
+
+    /// <summary>
+    /// A release that was put beside the installed one and does not start - its program finds no .NET it runs on, though the
+    /// dotnet that put it there has one - replaces nothing: refused in .NET's own words, naming what to install, and taken away.
+    /// </summary>
+    [Fact]
+    public async Task AReleaseThatDoesNotStartHere_ReplacesNothing_AndSaysWhy()
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        kit.Dotnet.Started = new(131, string.Empty, "You must install or update .NET to run this application.\n", TimeSpan.Zero, TimedOut: false);
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal(
+            (HarnessExit.ToolMissing,
+                $"DssHarness in {Global} was not updated from 0.6.12 to 0.6.13: it was put beside the installed one and does not run on this machine, "
+                + "so nothing was changed (exit 131): You must install or update .NET to run this application."),
+            (outcome.ExitCode, outcome.Message));
+        Assert.Equal([InstallNet], outcome.Details);
+        Assert.Contains(kit.Dotnet.Tried, ran => ran.StartsWith("dotnet tool uninstall --tool-path ", StringComparison.Ordinal));
+        Assert.DoesNotContain(kit.Dotnet.Ran, ran => ran.Contains(" update ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A release built for a newer .NET than the SDK is told by the name of the file that SDK does not find, whatever language
+    /// it speaks, and is never said a fault of the package's; any other failure of putting it there is said in dotnet's words.
+    /// </summary>
+    [Theory]
+    [InlineData("O arquivo de configurações 'DotnetToolSettings.xml' não foi encontrado no pacote.", HarnessExit.ToolMissing, "it is built for a newer .NET than the SDK 'dotnet' runs. Nothing was changed.")]
+    [InlineData("error NU1301: no route", HarnessExit.CommandFailed, "putting it beside the installed one to try it failed, and nothing was changed (exit 1): error NU1301: no route")]
+    public async Task AReleaseThatCannotBePutOnTrial_ReplacesNothing_AndSaysWhy(string said, int exit, string why)
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
+        kit.Dotnet.Put = new(1, string.Empty, said + "\n", TimeSpan.Zero, TimedOut: false);
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal((exit, $"DssHarness in {Global} was not updated from 0.6.12 to 0.6.13: {why}"), (outcome.ExitCode, outcome.Message));
+        Assert.DoesNotContain(kit.Dotnet.Ran, ran => ran.Contains(" update ", StringComparison.Ordinal));
+    }
+
+    /// <summary>A DssHarness started while the release was tried stops the update as one running before it does.</summary>
+    [Fact]
+    public async Task ADssHarnessStartedWhileTheReleaseWasTried_StopsTheUpdate()
+    {
+        var kit = new Kit(installed: "0.6.12", newest: "0.6.13") { Table = new ScriptedTable([[], [Tool(4242, "test")]]) };
+
+        var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
+
+        Assert.Equal(HarnessExit.Refused, outcome.ExitCode);
+        Assert.Contains("  pid 4242 (dssharness test)", outcome.Details!);
         Assert.DoesNotContain(kit.Dotnet.Ran, ran => ran.Contains(" update ", StringComparison.Ordinal));
     }
 
@@ -521,7 +696,7 @@ public sealed class ToolUpdateServiceTests
         var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
         kit.Dotnet.Change = new ProcessResult(1, string.Empty, "Access to the path 'dssharness.dll' is denied.\n", TimeSpan.FromSeconds(10), TimedOut: false);
         kit.Dotnet.Listed = ["0.6.12", "0.6.12"];
-        kit.Table = new ScriptedTable([[], [Tool(4242, "test")]]);
+        kit.Table = new ScriptedTable([[], [], [Tool(4242, "test")]]);
 
         var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(), Token);
 
@@ -691,7 +866,7 @@ public sealed class ToolUpdateServiceTests
         var kit = new Kit(installed: "0.6.12", newest: "0.6.13");
 
         // Gone by a second look, so a wait that was let through would end, and update.
-        kit.Table = new ScriptedTable([[new SampledProcess(4242, null, "dssharness", null, null)], []]) { Degraded = "the query was refused." };
+        kit.Table = new ScriptedTable([.. Enumerable.Repeat<SampledProcess[]>([new SampledProcess(4242, null, "dssharness", null, null)], wait ? 2 : 1), []]) { Degraded = "the query was refused." };
 
         var outcome = await kit.Service().RunAsync(new ToolUpdateRequest(wait), Token);
 
@@ -887,6 +1062,17 @@ public sealed class ToolUpdateServiceTests
         /// <summary>How long the service has waited, by its own count.</summary>
         public TimeSpan Waited { get; private set; }
 
+        /// <summary>Where the release was put to be tried, as dotnet was told.</summary>
+        public string Trial => Dotnet.Tried.Select(ran => ran.Split(" --tool-path ")).First(told => told.Length == 2)[1].Split($" {ToolPackage.Id} ")[0];
+
+        /// <summary>Every dotnet on the machine, in the order it is asked.</summary>
+        public IReadOnlyList<string> Dotnets { get; set; } = ["dotnet"];
+
+        private sealed class DotnetsHere(Func<IReadOnlyList<string>> copies) : IDotnetCopies
+        {
+            public IReadOnlyList<string> Here() => copies();
+        }
+
         /// <summary>What runs the service's programs, given the scripted dotnet: that dotnet where nothing else is given.</summary>
         public Func<IProcessRunner, IProcessRunner> Runs { get; set; } = dotnet => dotnet;
 
@@ -898,6 +1084,7 @@ public sealed class ToolUpdateServiceTests
                 new RunningToolDouble(running),
                 _harness.Identity,
                 Program,
+                new DotnetsHere(() => Dotnets),
                 HostDoubles.Platform(platform, home: Home),
                 _harness.Output,
                 Holds,
@@ -944,6 +1131,24 @@ public sealed class ToolUpdateServiceTests
 
         public List<string> Ran { get; } = [];
 
+        /// <summary>Every look at a dotnet's SDKs, and every command of a release put on trial, apart from what lists and changes the installed tool.</summary>
+        public List<string> Tried { get; } = [];
+
+        /// <summary>The directory each command, of either kind, was run in.</summary>
+        public HashSet<string?> RanIn { get; } = [];
+
+        /// <summary>What the dotnet of a path lists as its SDKs.</summary>
+        public Func<string, ProcessResult> Sdks { get; set; } = _ => new(0, "11.0.101 [/usr/share/dotnet/sdk]\n", string.Empty, TimeSpan.Zero, TimedOut: false);
+
+        /// <summary>What putting a release on trial answers with.</summary>
+        public ProcessResult Put { get; set; } = new(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false);
+
+        /// <summary>What the release put on trial answers its <c>--version</c> with.</summary>
+        public ProcessResult Started { get; set; } = new(0, (newest ?? "0.6.13") + "\n", string.Empty, TimeSpan.Zero, TimedOut: false);
+
+        /// <summary>What taking the release tried away answers with.</summary>
+        public ProcessResult Over { get; set; } = new(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false);
+
         /// <summary>Whether each command, in turn, was given a token that can stop it.</summary>
         public List<bool> Stoppable { get; } = [];
 
@@ -972,6 +1177,20 @@ public sealed class ToolUpdateServiceTests
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             var ran = string.Join(' ', [request.FileName, .. request.Arguments]);
+
+            RanIn.Add(request.WorkingDirectory);
+
+            if (request.Arguments is ["--list-sdks"])
+            {
+                Tried.Add(ran);
+                return Sdks(request.FileName);
+            }
+
+            if (ran.Contains("dssharness-trial", StringComparison.Ordinal))
+            {
+                Tried.Add(ran);
+                return request.Arguments is ["--version"] ? Started : request.Arguments[1] == "uninstall" ? Over : Put;
+            }
 
             Ran.Add(ran);
             Stoppable.Add(cancellationToken.CanBeCanceled);

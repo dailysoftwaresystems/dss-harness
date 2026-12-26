@@ -146,12 +146,17 @@ public static class CodeGraphContract
         foreach (var fixture in fixtures)
         {
             var once = Json(extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text)));
+            var placeless = Json(Placeless(extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text))));
             var lf = fixture.Text.Replace("\r\n", "\n", StringComparison.Ordinal);
 
             Assert.Equal(once, Json(extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text))));
-            Assert.Equal(once, Json(extractor.Extract(new CodeFileInput(fixture.Path, lf))));
-            Assert.Equal(once, Json(extractor.Extract(new CodeFileInput(fixture.Path, lf.Replace("\n", "\r\n", StringComparison.Ordinal)))));
+            Assert.Equal(placeless, Json(Placeless(extractor.Extract(new CodeFileInput(fixture.Path, lf)))));
+            Assert.Equal(placeless, Json(Placeless(extractor.Extract(new CodeFileInput(fixture.Path, lf.Replace("\n", "\r\n", StringComparison.Ordinal))))));
         }
+
+        // Where a name stands, as a tool that binds it is asked, counts each line ending as it is written; every other place is a line.
+        static FileExtract Placeless(FileExtract extract)
+            => extract with { Nodes = [.. extract.Nodes.Select(node => node with { At = null })], References = [.. extract.References.Select(reference => reference with { At = null })] };
     }
 
     /// <summary>

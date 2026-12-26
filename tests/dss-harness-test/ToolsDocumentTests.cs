@@ -76,7 +76,8 @@ public sealed class ToolsDocumentTests
             Assert.All(verb.Members, member => Assert.Equal(member.Needed, item.Contains($"`{member.Name}` (required)", StringComparison.Ordinal)));
         });
         Assert.Contains(
-            $"these answer in text, on both their streams: {string.Join(", ", HarnessReadVerbs.Served.Where(verb => !verb.Json).Select(verb => $"`{verb.Name}`"))}.",
+            $"these answer in text, on both their streams: {string.Join(", ", HarnessReadVerbs.Served.Where(verb => verb.Form == HarnessReadForm.Text).Select(verb => $"`{verb.Name}`"))}; "
+                + $"and these in text, as small as it is, and in their document where `{HarnessReadVerbs.JsonMember}` asks it: {string.Join(", ", HarnessReadVerbs.Served.Where(verb => verb.Form == HarnessReadForm.Either).Select(verb => $"`{verb.Name}`"))}.",
             Prose.Words(string.Join('\n', lines)),
             StringComparison.Ordinal);
     }

@@ -40,8 +40,9 @@ public sealed class ConnectionLivenessTests
     }
 
     /// <summary>
-    /// A server that answers only after several times as long as a gone one is known by is waited for and answers: each ping
-    /// of it was answered. Red where a silent answer, not the connection, is what ends the wait.
+    /// A server that answers only after several times as long as a gone one is known by, and is as long still within the body
+    /// of its answer, as a model that thinks is, is waited for and read whole: each ping of it was answered. Red where a
+    /// silent answer, not the connection, is what ends the wait.
     /// </summary>
     [Fact]
     public async Task ASlowLiveOtherEnd_IsNeverCut()
@@ -52,6 +53,11 @@ public sealed class ConnectionLivenessTests
         using var answered = await client.SendAsync(server.Asked(), Token).WaitAsync(Bound, Token);
 
         Assert.Equal((HttpStatusCode.OK, true), (answered.StatusCode, server.Pinged));
+
+        server.Pinged = false;
+
+        Assert.Equal("late", await answered.Content.ReadAsStringAsync(Token).WaitAsync(Bound, Token));
+        Assert.True(server.Pinged);
     }
 
     /// <summary>
@@ -89,7 +95,9 @@ public sealed class ConnectionLivenessTests
                     return;
                 }
 
-                await stream.WriteAsync("d\r\ndata: late\n\n\r\n0\r\n\r\n"u8.ToArray(), Token);
+                // One chunk and the last: its size counted, for .NET 11 cuts an answer whose chunk does not end in CRLF where its size says.
+                const string Late = "data: late\n\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"{Late.Length:x}\r\n{Late}\r\n0\r\n\r\n"), Token);
             },
             Token);
 
@@ -112,7 +120,8 @@ public sealed class ConnectionLivenessTests
             return;
         }
 
-        Assert.Equal("late", Assert.IsType<ApiEvent.Item>(only).Data);
+        // The whole event, so one cut says why it was.
+        Assert.Equal(new ApiEvent.Item("message", "late"), only);
     }
 
     /// <summary>
@@ -186,10 +195,11 @@ public sealed class ConnectionLivenessTests
 
     /// <summary>
     /// A server of one HTTP/2 connection on this machine, by its frames alone (RFC 9113): it takes the connection and the
-    /// request, answers each ping or none, and answers the request 200 after a time or never.
+    /// request, answers each ping or none, and answers the request 200 after a time, its body after as long again, or never.
     /// </summary>
     private sealed class Http2Server : IAsyncDisposable
     {
+        private const byte DataFrame = 0x0;
         private const byte HeadersFrame = 0x1;
         private const byte SettingsFrame = 0x4;
         private const byte PingFrame = 0x6;
@@ -210,8 +220,12 @@ public sealed class ConnectionLivenessTests
             _serving = Task.Run(ServeAsync);
         }
 
-        /// <summary>Whether a ping of the client's came.</summary>
-        public bool Pinged => _pinged;
+        /// <summary>Whether a ping of the client's came, since the test last said none had.</summary>
+        public bool Pinged
+        {
+            get => _pinged;
+            set => _pinged = value;
+        }
 
         /// <summary>A request of the server, over HTTP/2 from its first byte.</summary>
         public HttpRequestMessage Asked()
@@ -276,14 +290,16 @@ public sealed class ConnectionLivenessTests
             }
         }
 
-        /// <summary>The request answered 200 with no body: the one indexed field of the header table that says it, the stream ended.</summary>
+        /// <summary>The request answered 200 - the one indexed field of the header table that says it - and, as long after, its body, the stream ended.</summary>
         private async Task AnswerAsync(NetworkStream stream, TimeSpan after, byte id)
         {
             const byte StreamEnded = 0x1;
             const byte HeadersEnded = 0x4;
 
             await Task.Delay(after, _ends.Token);
-            await FrameAsync(stream, HeadersFrame, StreamEnded | HeadersEnded, id, [0x88]);
+            await FrameAsync(stream, HeadersFrame, HeadersEnded, id, [0x88]);
+            await Task.Delay(after, _ends.Token);
+            await FrameAsync(stream, DataFrame, StreamEnded, id, "late"u8.ToArray());
         }
 
         private async Task FrameAsync(NetworkStream stream, byte type, byte flags, byte id, byte[] payload)

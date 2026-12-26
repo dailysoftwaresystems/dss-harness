@@ -6,6 +6,7 @@ using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.MSBuild;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using Microsoft.CodeAnalysis;
@@ -27,7 +28,10 @@ public sealed class CSharpProjectsTests
     /// A folder of the graph's for the design-time builds of the project at <paramref name="project"/>, as the resolver gives
     /// one (<see cref="CSharpProjects.AskAsync"/>): beside the project's folder, outside it.
     /// </summary>
-    internal static string Intermediate(string project) => Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(project))!, ".graph", Path.GetFileNameWithoutExtension(project));
+    internal static ToolFolder Intermediate(string project) => new(Files, Path.GetDirectoryName(Path.GetDirectoryName(project))!, Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(project))!, ".graph", Path.GetFileNameWithoutExtension(project)));
+
+    /// <summary>The folder a run of a build's generators writes, beside <paramref name="place"/>, which what it wrote is kept in.</summary>
+    internal static ToolFolder Running(string place) => new(Files, Directory.CreateDirectory(Path.GetDirectoryName(place)!).FullName, place + "-running");
 
     /// <summary>
     /// A project's properties are read first, then each target framework's compiler command line by a design-time build that
@@ -87,7 +91,7 @@ public sealed class CSharpProjectsTests
         string[] Written(string framework) =>
             ["msbuild", project, "-nologo", "-nodeReuse:false", "-noAutoResponse", "-getProperty:TargetPath", "-getProperty:TargetRefPath", "-getProperty:OutDir", "-getProperty:UseCommonOutputDirectory", "-getProperty:BaseOutputPath", "-getProperty:BaseIntermediateOutputPath", "-getProperty:IntermediateOutputPath", "-getProperty:MSBuildProjectExtensionsPath", "-getProperty:DocumentationFile", $"-Property:TargetFramework={framework}", "-Property:DesignTimeBuild=true", "-Property:SkipCompilerExecution=true", "-Property:ProvideCommandLineArgs=true", "-Property:BuildProjectReferences=false"];
         string[] Compile(string framework, int at) =>
-            ["msbuild", project, "-nologo", "-nodeReuse:false", "-noAutoResponse", "-t:Compile", $"-Property:TargetFramework={framework}", "-Property:DesignTimeBuild=true", "-Property:SkipCompilerExecution=true", "-Property:ProvideCommandLineArgs=true", "-Property:BuildProjectReferences=false", $"-Property:IntermediateOutputPath={MSBuildArguments.Switched(Path.Combine(Intermediate(project), at.ToString(CultureInfo.InvariantCulture)) + Path.DirectorySeparatorChar)}", $"-Property:OutDir={MSBuildArguments.Switched(Path.Combine(Intermediate(project), at.ToString(CultureInfo.InvariantCulture), "bin") + Path.DirectorySeparatorChar)}", "-Property:_GlobalPropertiesToRemoveFromProjectReferences=%3BIntermediateOutputPath%3BOutDir%3BDocumentationFile", "-getItem:CscCommandLineArgs", "-getItem:ReferencePathWithRefAssemblies", "-getItem:ReferenceCopyLocalPaths", "@"];
+            ["msbuild", project, "-nologo", "-nodeReuse:false", "-noAutoResponse", "-t:Compile", $"-Property:TargetFramework={framework}", "-Property:DesignTimeBuild=true", "-Property:SkipCompilerExecution=true", "-Property:ProvideCommandLineArgs=true", "-Property:BuildProjectReferences=false", $"-Property:IntermediateOutputPath={MSBuildArguments.Switched(Path.Combine(Intermediate(project).Path, at.ToString(CultureInfo.InvariantCulture)) + Path.DirectorySeparatorChar)}", $"-Property:OutDir={MSBuildArguments.Switched(Path.Combine(Intermediate(project).Path, at.ToString(CultureInfo.InvariantCulture), "bin") + Path.DirectorySeparatorChar)}", "-Property:_GlobalPropertiesToRemoveFromProjectReferences=%3BIntermediateOutputPath%3BOutDir%3BDocumentationFile", "-getItem:CscCommandLineArgs", "-getItem:ReferencePathWithRefAssemblies", "-getItem:ReferenceCopyLocalPaths", "@"];
         string[][] asked =
             [
                 ["msbuild", project, "-nologo", "-nodeReuse:false", "-noAutoResponse", "-getProperty:Language", "-getProperty:TargetFramework", "-getProperty:TargetFrameworks", "-getProperty:ProjectAssetsFile", "-getProperty:NetCoreRoot", "-getProperty:RoslynTargetsPath"],
@@ -152,7 +156,7 @@ public sealed class CSharpProjectsTests
         Assert.Equal(["net8.0", "net10.0"], read.Builds.Select(build => build.TargetFramework));
         Assert.All(read.Builds.Index(), one =>
         {
-            var folder = Path.Combine(Intermediate(project), one.Index.ToString(CultureInfo.InvariantCulture));
+            var folder = Path.Combine(Intermediate(project).Path, one.Index.ToString(CultureInfo.InvariantCulture));
             var written = MsbuildDouble.Written(project, one.Item.TargetFramework, folder);
             var started = Assert.Single(runner.Started, request => request.Arguments.Contains("-t:Compile") && request.Arguments.Contains($"-Property:TargetFramework={one.Item.TargetFramework}") && request.FileName == CSharpProjects.Dotnet && request.Arguments[1] == project);
 
@@ -178,7 +182,7 @@ public sealed class CSharpProjectsTests
         var fewer = await projects.AskAsync(project, Intermediate(project), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(["net8.0"], fewer.Builds.Select(build => build.TargetFramework));
-        Assert.Equal([Path.Combine(Intermediate(project), "0")], Directory.EnumerateDirectories(Intermediate(project)));
+        Assert.Equal([Path.Combine(Intermediate(project).Path, "0")], Directory.EnumerateDirectories(Intermediate(project).Path));
     }
 
     /// <summary>
@@ -216,7 +220,7 @@ public sealed class CSharpProjectsTests
         Assert.Null(generatorRead.Why);
 
         var build = Assert.Single(read.Builds);
-        var folder = Path.Combine(Intermediate(project), "0");
+        var folder = Path.Combine(Intermediate(project).Path, "0");
         var started = Assert.Single(runner.Started, request => request.Arguments.Contains("-t:Compile") && request.Arguments[1] == project);
 
         Assert.Equal(["-Property:OutDir=out/"], started.Arguments.Where(argument => argument.StartsWith("-Property:OutDir=", StringComparison.Ordinal)));
@@ -523,7 +527,7 @@ public sealed class CSharpProjectsTests
     [Fact]
     public void ANameAnOutputMakes_ReadsEachPropertyWholeAsTheExpanderDoes()
     {
-        using var document = JsonDocument.Parse("{\"Properties\":{\"P\":\"V\"},\"Items\":{}}");
+        var document = JsonDepth.ParseDocument("{\"Properties\":{\"P\":\"V\"},\"Items\":{}}");
         string[] names = ["Kind$( P )x", "$( ')' )y", @"$(Registry:HKEY_CURRENT_USER\A@V)"];
 
         var (named, untold) = CSharpItemNames.Told(names, document.RootElement.GetProperty("Properties"), document.RootElement.GetProperty("Items"));
@@ -548,7 +552,7 @@ public sealed class CSharpProjectsTests
             {
                 var properties = string.Join(',', Enumerable.Range(0, size).Select(at => $"\"P{at}\":\"V{at}\""));
                 var shipping = string.Join(',', Enumerable.Range(0, size).Select(at => $"{{\"Identity\":\"s{at}.json\",\"Kind\":\"T{at}\"}}"));
-                var answer = System.Text.Json.JsonDocument.Parse("{\"Properties\":{" + properties + "},\"Items\":{\"Shipping\":[" + shipping + "]}}").RootElement;
+                var answer = JsonDepth.ParseDocument("{\"Properties\":{" + properties + "},\"Items\":{\"Shipping\":[" + shipping + "]}}").RootElement;
                 string[] names = ["%(Shipping.Kind)", .. Enumerable.Range(0, size).Select(at => $"Kind$(P{at})")];
                 return () => named = CSharpItemNames.Told(names, answer.GetProperty("Properties"), answer.GetProperty("Items")).Named;
             },
@@ -1850,7 +1854,7 @@ public sealed class CSharpProjectsTests
     [InlineData("""{"FullPath":1}""", null)]
     public void AnItemsMetadata_IsReadByItsNameInAnyCase(string item, string? read)
     {
-        using var answer = JsonDocument.Parse(item);
+        var answer = JsonDepth.ParseDocument(item);
 
         Assert.Equal(read, CSharpProjects.Metadata(answer.RootElement, "FullPath"));
     }
@@ -2886,7 +2890,7 @@ public sealed class CSharpProjectsTests
         var build = new CSharpBuild("net10.0", ["/noconfig", "/out:obj/App.dll", "/refout:obj/ref/App.dll", "/doc:obj/App.xml", "/nullable:enable", "Program.cs"], []);
         runner.Fail(project, MsbuildStep.Generators, "Unhandled exception. System.InvalidOperationException: the compiler server went away");
 
-        var failed = await new CSharpProjects(runner, Files, TestHost.System, ["A_SECRET"]).GenerateAsync(read, build, place, cancellationToken: TestContext.Current.CancellationToken);
+        var failed = await new CSharpProjects(runner, Files, TestHost.System, ["A_SECRET"]).GenerateAsync(read, build, place, Running(place), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal([], failed.Files);
         Assert.Equal("its compiler failed: Unhandled exception. System.InvalidOperationException: the compiler server went away", failed.Why);
@@ -2896,7 +2900,7 @@ public sealed class CSharpProjectsTests
         Assert.Equal(temp.Combine("App"), started.WorkingDirectory);
         Assert.Null(started.Environment["A_SECRET"]);
         Assert.Equal(
-            $"/doc:{Quoted(Path.Combine(place, "generating.xml"))}\n/nullable:enable\nProgram.cs\n/out:{Quoted(Path.Combine(place, "generating.dll"))}\n/generatedfilesout:{Quoted(Path.Combine(place, CSharpProjects.GeneratingFolder))}\n/skipanalyzers+\n/refonly\n",
+            $"/doc:{Quoted(Path.Combine(Running(place).Path, "generating.xml"))}\n/nullable:enable\nProgram.cs\n/out:{Quoted(Path.Combine(Running(place).Path, "App.dll"))}\n/generatedfilesout:{Quoted(Path.Combine(Running(place).Path, CSharpProjects.GeneratedFolder))}\n/skipanalyzers+\n/refonly\n",
             File.ReadAllText(Path.Combine(place, "generating.rsp")));
 
         using var other = new TempDirectory();
@@ -2909,7 +2913,7 @@ public sealed class CSharpProjectsTests
         var projects = new CSharpProjects(making, Files, TestHost.System, []);
         var asked = await projects.AskAsync(shop, Intermediate(shop), cancellationToken: TestContext.Current.CancellationToken);
 
-        var made = await projects.GenerateAsync(asked, Assert.Single(asked.Builds), other.Combine("graph"), cancellationToken: TestContext.Current.CancellationToken);
+        var made = await projects.GenerateAsync(asked, Assert.Single(asked.Builds), other.Combine("graph"), Running(other.Combine("graph")), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Null(made.Why);
         Assert.Equal(["Made.g.cs"], Whole(other.Combine("graph"), made.Files));
@@ -2952,7 +2956,7 @@ public sealed class CSharpProjectsTests
 
         runner.Answer(project, MsbuildStep.Generators, new ProcessResult(exit, said + "\n", string.Empty, TimeSpan.Zero, TimedOut: false));
 
-        var generated = await new CSharpProjects(runner, Files, TestHost.System, []).GenerateAsync(read, build, temp.Combine("graph"), cancellationToken: TestContext.Current.CancellationToken);
+        var generated = await new CSharpProjects(runner, Files, TestHost.System, []).GenerateAsync(read, build, temp.Combine("graph"), Running(temp.Combine("graph")), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal([], generated.Files);
         Assert.Equal(why, generated.Why);
@@ -2986,7 +2990,7 @@ public sealed class CSharpProjectsTests
         File.WriteAllText(temp.Combine("App", "Here.dll"), string.Empty);
         runner.Answer(project, MsbuildStep.Generators, new ProcessResult(1, said + "\n", string.Empty, TimeSpan.Zero, TimedOut: false));
 
-        var generated = await new CSharpProjects(runner, Files, TestHost.System, []).GenerateAsync(read, build, temp.Combine("graph"), cancellationToken: TestContext.Current.CancellationToken);
+        var generated = await new CSharpProjects(runner, Files, TestHost.System, []).GenerateAsync(read, build, temp.Combine("graph"), Running(temp.Combine("graph")), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal([], generated.Files);
         Assert.Null(generated.Why);
@@ -3012,7 +3016,7 @@ public sealed class CSharpProjectsTests
         var projects = new CSharpProjects(runner, Files, TestHost.System, []);
         var asked = await projects.AskAsync(project, Intermediate(project), cancellationToken: TestContext.Current.CancellationToken);
 
-        var made = await projects.GenerateAsync(asked, Assert.Single(asked.Builds), temp.Combine("graph"), cancellationToken: TestContext.Current.CancellationToken);
+        var made = await projects.GenerateAsync(asked, Assert.Single(asked.Builds), temp.Combine("graph"), Running(temp.Combine("graph")), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(["Made.g.cs"], Whole(temp.Combine("graph"), made.Files));
         Assert.Null(made.Why);
@@ -3026,7 +3030,8 @@ public sealed class CSharpProjectsTests
     private static IEnumerable<string> Whole(string place, IReadOnlyList<string> files)
     {
         var folder = Assert.Single(Directory.GetDirectories(Path.Combine(place, CSharpProjects.GeneratedFolder)));
-        Assert.False(Directory.Exists(Path.Combine(place, CSharpProjects.GeneratingFolder)));
+        Assert.False(Directory.Exists(Path.Combine(place, CSharpProjects.TakingFolder)));
+        Assert.False(Directory.Exists(Running(place).Path));
         Assert.All(files, file => Assert.Equal(Path.Combine(folder, "Shop.Generators", "Shop.Generators.Made"), Path.GetDirectoryName(file)));
         Assert.All(files, file => Assert.True(File.Exists(file), file));
         return files.Select(file => Path.GetFileName(file));
@@ -3420,18 +3425,18 @@ public sealed class CSharpProjectsTests
         // at, built on none of the tree's folders, is the toolset's.
         var read = await projects.AskAsync(project, Intermediate(project), root: temp.Path, holds: file => CSharpProjects.Under(file, temp.Path, PathCase.In(Files, temp.Path)), cancellationToken: TestContext.Current.CancellationToken);
         var build = Assert.Single(read.Builds);
-        var generated = await projects.GenerateAsync(read, build, temp.Combine("graph", "App"), cancellationToken: TestContext.Current.CancellationToken);
+        var generated = await projects.GenerateAsync(read, build, temp.Combine("graph", "App"), Running(temp.Combine("graph", "App")), cancellationToken: TestContext.Current.CancellationToken);
         var compilations = new CSharpCompilations(Files, PathCase.In(Files, temp.Path), temp.Path, CSharpTrees.PlaceOf(temp.Path));
         var compiled = Assert.Single(CSharpTrees.Compile(compilations, temp.Path, [new CSharpProjectSources(read, [generated])]).Compiled);
 
         Assert.Null(read.Why);
         Assert.Null(Assert.IsType<CSharpItemTypes>(build.ItemTypes).Unkept);
-        Assert.Null(generated.Why);
+        Assert.True(generated.Why is null, generated.Why);
         Assert.Null(compiled.Why);
         var framework = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
         Assert.Equal([temp.Combine("App", "bin", "Debug", framework, "App.dll"), temp.Combine("App", "obj", "Debug", framework, "ref", "App.dll")], build.Outputs);
         // The sources the build itself writes are in the design-time build's own folder, never the tree's obj/.
-        Assert.Equal([temp.Combine("App", "Words.cs")], compiled.Sources.Where(source => !source.StartsWith(Intermediate(project) + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
+        Assert.Equal([temp.Combine("App", "Words.cs")], compiled.Sources.Where(source => !source.StartsWith(Intermediate(project).Path + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
         Assert.Contains(compiled.Generated, file => file.StartsWith(temp.Combine("graph", "App", CSharpProjects.GeneratedFolder), StringComparison.Ordinal));
         var compilation = compiled.Compilation!;
         var tree = compilation.SyntaxTrees.Single(one => one.FilePath == temp.Combine("App", "Words.cs"));

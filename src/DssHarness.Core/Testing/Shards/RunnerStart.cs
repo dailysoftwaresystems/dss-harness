@@ -2310,7 +2310,7 @@ public sealed class ProjectScripts
 
         try
         {
-            if (files.IsFileOrUnlooked(path) && JsonDepth.ParseNode(files.ReadAllText(path)) is JsonObject project)
+            if (files.IsFileOrUnlooked(path) && JsonDepth.ParseNode(files.ReadAllText(path), JsonDepth.LastStands) is JsonObject project)
             {
                 workspaces = project.TryGetPropertyValue("workspaces", out var packages) && packages is JsonObject or JsonArray { Count: > 0 };
                 name = project.TryGetPropertyValue("name", out var named) && named is JsonValue value && value.TryGetValue<string>(out var spelt) && spelt.Length > 0 ? spelt : null;

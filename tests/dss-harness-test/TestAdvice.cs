@@ -280,7 +280,7 @@ internal static class TestAdvice
     /// once: <see cref="SaidKeys.WholeRead"/>, handed the engine as it is made, <see cref="FlowLooks.Made"/>), each thing its schedule does against its rules written plainly
     /// (<see cref="NothingOutOfTurn"/>), the sets it keeps of its instances against a look at each instance a change said, and at
     /// the end against a look over every instance (<see cref="KeptLooks"/>, told of each change and each turn), and each write that reaches the run's own records against what a reader then reads
-    /// (<see cref="StepsLogHeld"/>), with what each step's runner is handed of the run's steps as it is asked
+    /// (<see cref="StepsLogHeld"/>, and read whole as each drive ends, <see cref="StepsLogHeld.HoldWhole"/>), with what each step's runner is handed of the run's steps as it is asked
     /// (<see cref="StepsLogHeld.Asked"/>); and the starts the test's runner holds are told when each session of the engine begins
     /// and ends, so a row's wait for a start ends with the session it waits in, and each time what its loop waits on may have
     /// turned, so a row's wait fails once the run goes quiet without it (<see cref="StepStarts"/>). Every engine a test
@@ -324,7 +324,15 @@ internal static class TestAdvice
             () =>
             {
                 whole.DriveEnds();
-                Starts().SessionEnded(made!);
+
+                try
+                {
+                    held?.HoldWhole();
+                }
+                finally
+                {
+                    Starts().SessionEnded(made!);
+                }
             },
             () => Starts().SessionBegan(made!, made!.LoopWaitsOn),
             () => Starts().LoopTurned(),

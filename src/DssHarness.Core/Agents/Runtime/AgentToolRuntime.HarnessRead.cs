@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
@@ -61,6 +62,7 @@ public sealed partial class AgentToolRuntime
         }
 
         var line = HarnessReadVerbs.Line(verb, input, commits);
+        var document = verb.InDocument(input);
         var said = string.Join(' ', line);
 
         // The command line is written to its log, and nothing secret is: one the mask would change is refused before it runs.
@@ -99,10 +101,12 @@ public sealed partial class AgentToolRuntime
             {
                 lock (gate)
                 {
-                    lines.LineAsync(written, cancellationToken).AsTask().GetAwaiter().GetResult();
+                    // A text answer holds others' words, a program's log among them: a control character is said as its escape, as
+                    // the document's JSON says it.
+                    lines.LineAsync(document ? written : ReportText.Visible(written), cancellationToken).AsTask().GetAwaiter().GetResult();
                 }
             },
-            OnErrorLine = verb.Json ? static _ => { } : null,
+            OnErrorLine = document ? static _ => { } : null,
         };
 
         PhaseResult result;
@@ -131,7 +135,7 @@ public sealed partial class AgentToolRuntime
         if (lines.Count == 0)
         {
             await lines.LineAsync(
-                verb.Json ? $"it printed nothing on its standard output; its log '{log}' holds what it wrote on its error output" : "it printed nothing",
+                document ? $"it printed nothing on its standard output; its log '{log}' holds what it wrote on its error output" : "it printed nothing",
                 cancellationToken).ConfigureAwait(false);
         }
 

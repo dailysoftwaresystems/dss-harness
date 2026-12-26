@@ -61,7 +61,7 @@ internal static class SidesAffected
             [],
             []);
 
-        if (await graphs.ReadOnlyAsync(request.Run, request.Agent, cancellationToken).ConfigureAwait(false) is not { } read)
+        if (await graphs.ReadOnlyAsync(request.Run, request.Agent, request.AgentsWork, cancellationToken).ConfigureAwait(false) is not { } read)
         {
             return AffectedAsk.NoGraph(item, name, [], $"the graph holds no view of '{request.Tree}', so nothing says which tests the change reaches");
         }

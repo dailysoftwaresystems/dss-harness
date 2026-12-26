@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
@@ -196,6 +197,144 @@ public sealed class AffectedTestsTests
         Assert.DoesNotContain(leg.Doubts, doubt => doubt.Unbounded);
         Assert.Null(leg.Problem());
         Assert.Equal(["Cart"], AffectedTests.Units("unit", ask, Holds((one, [unit])), listing, collectsBy: []).Names);
+    }
+
+    /// <summary>What was lacking to bind <paramref name="project"/>, taken whole with the files and the types given, whose tests may be of the frameworks given.</summary>
+    private static AffectedLack Lack(string project, IReadOnlyList<string> files, IReadOnlyList<GraphDeclaredType> types, params string[] frameworks)
+        => new($"csharp in '{project}'", "the SDK is not installed here: install it", [project], files, types, frameworks, [new ChangeAsked("src/None.cs")]);
+
+    /// <summary>
+    /// Of a project taken whole as its language's tool is lacking, a unit the graph knows no test of runs too, for the changes that
+    /// come to it; one of any other project does not, whatever the graph knows of it, and the leg is not whole. Red where every unit
+    /// that holds no test the graph knows runs.
+    /// </summary>
+    [Fact]
+    public void AUnitOfAProjectTakenWhole_Runs_ThoughTheGraphKnowsNoTestOfIt_AndNoOtherProjects()
+    {
+        TestUnit known = new("A", []), inherits = new("B", []) { Sources = ["tests/B.cs"] }, elsewhere = new("C", []) { Sources = ["other/C.cs"] }, untold = new("D", []);
+        var one = Test("One", CodeTestFrameworks.XUnit);
+        var ask = Ask(AffectedAnswer.None with
+        {
+            Tests = [Reached(one, "src/None.cs")],
+            Changes = [new ChangeAsked("src/None.cs")],
+            Lacking = [Lack("tests/T.csproj", ["tests/B.cs", "tests/One.cs"], [], CodeTestFrameworks.XUnit)],
+        });
+
+        var leg = AffectedTests.Units("unit", ask, Holds((one, [known])), new TestListing([known, inherits, elsewhere, untold]));
+
+        Assert.Equal(["A changes One src/None.cs", "B changes  src/None.cs"], leg.Units.Select(Said));
+        Assert.Equal(["csharp in 'tests/T.csproj' is bound to nothing here", "B is of a project taken whole for it"], Said(leg.Units[1].Path));
+        Assert.False(leg.Whole);
+        Assert.Null(leg.Problem());
+        Assert.Null(ask.Problem());
+    }
+
+    /// <summary>
+    /// A leg whose runner runs no test of a project taken whole chooses nothing for it and is skipped before it is built where
+    /// nothing else is selected; one that may run one the graph does not know is not.
+    /// </summary>
+    [Fact]
+    public void ALegOfAnotherRunner_RunsNothingForAProjectTakenWhole()
+    {
+        var unit = new TestUnit("A", []) { Sources = ["tests/One.cs"] };
+        var ask = Ask(AffectedAnswer.None with { Changes = [new ChangeAsked("src/None.cs")], Lacking = [Lack("tests/T.csproj", ["tests/One.cs"], [], CodeTestFrameworks.XUnit)] });
+        var dart = Holds([CodeTestFrameworks.Dart]);
+
+        Assert.Empty(AffectedTests.Units("unit", ask, dart, new TestListing([unit])).Units);
+        Assert.True(ask.SelectsNothingOf([dart]));
+        Assert.False(ask.SelectsNothingOf([Holds()]));
+        Assert.Equal(["A"], AffectedTests.Units("unit", ask, Holds(), new TestListing([unit])).Names);
+        Assert.True((ask with { Answer = ask.Answer with { Lacking = [] } }).SelectsNothingOf([Holds()]));
+    }
+
+    /// <summary>
+    /// A runner that lists its units by their types gives those of a type a project taken whole declares: .NET's by a class's whole
+    /// name, PHPUnit's by its namespace where its listing names no file, unittest's by the class's module and name.
+    /// </summary>
+    [Fact]
+    public void ARunnerThatListsByTypes_GivesThoseTheProjectsDeclare()
+    {
+        var cart = Lack("tests/T", ["tests/test_cart.py"], [new GraphDeclaredType("Shop", ["CartTests"], ["tests/test_cart.py"]), new GraphDeclaredType(null, ["Outer", "Inner"], ["tests/test_cart.py"])]);
+
+        Assert.Equal(["Shop.CartTests", "Outer+Inner"], new XunitShards().OfProjects(new TestListing([new("Shop.CartTests", []), new("Other.CartTests", []), new("CartTests", []), new("Outer+Inner", [])]), cart).Select(unit => unit.Name));
+        Assert.Equal(["Shop\\CartTests"], new PhpUnitShards().OfProjects(new TestListing([new("Shop\\CartTests", []), new("Other\\CartTests", [])]), cart).Select(unit => unit.Name));
+        Assert.Equal(
+            ["tests.test_cart.CartTests.test_a", "tests.test_cart.Outer.Inner.test_b"],
+            new UnittestShards().OfProjects(new TestListing([new("tests.test_cart.CartTests.test_a", []), new("tests.test_other.CartTests.test_a", []), new("tests.test_cart.Outer.Inner.test_b", [])]), cart).Select(unit => unit.Name));
+    }
+
+    /// <summary>
+    /// unittest's units are single tests: of a class of a project taken whole that has a test of its own and inherits another, both run, though the graph
+    /// knows the first alone. Red where a type the graph knows a test of is not among those the projects declare.
+    /// </summary>
+    [Fact]
+    public void AClassWithATestOfItsOwn_InAProjectTakenWhole_RunsTheOnesItInheritsToo()
+    {
+        const string Suite = "lib/tests/test_cart.py";
+        var tree = AffectedTree.Of(
+            ("lib/pyproject.toml", "[project]\nname = \"lib\"\n"),
+            (Suite, "import unittest\n\n\nclass CartTests(unittest.TestCase):\n    def test_own(self):\n        pass\n"))
+            .Lacking(Suite, new ExtractLack("python", "Python is not installed here: install it") { Project = "lib/pyproject.toml" });
+        var affected = tree.Affected(Suite);
+        var lack = Assert.Single(AffectedTests.Of(affected, programs: false).Lacking);
+
+        Assert.Equal(["lib.tests.test_cart.CartTests.test_own"], affected.Tests.Select(test => test.Qualified));
+        Assert.Equal(
+            ["tests.test_cart.CartTests.test_own", "tests.test_cart.CartTests.test_base"],
+            new UnittestShards().OfProjects(new TestListing([new("tests.test_cart.CartTests.test_own", []), new("tests.test_cart.CartTests.test_base", []), new("tests.test_more.MoreTests.test_a", [])]), lack).Select(unit => unit.Name));
+    }
+
+    /// <summary>
+    /// Changed files of no project, of a language whose tool was lacking, leave whole the legs whose project builds the language, or, of one whose type names no
+    /// language, whose folder holds one, and no other, which is told so and chooses nothing, though the configuration has none such. It
+    /// travels with the ask, to be asked where the leg runs. Red where each leaves every leg whole, or a solution at the root takes every file of another language for its own.
+    /// </summary>
+    [Theory]
+    [InlineData("tools/a.c", "c", "native")]
+    [InlineData("tools/a.cpp", "cpp", "native")]
+    [InlineData("scripts/tools/a.py", "python", "other")]
+    [InlineData("scripting/a.py", "python", "")]
+    [InlineData("mobile/tools/a.py", "python", "")]
+    [InlineData("tools/a.cs", "csharp", "desk")]
+    public void ChangedFilesOfNoProject_LeaveWholeTheLegsThatMayRunWhatIsBuiltOnThem_AndNoOther(string path, string language, string whole)
+    {
+        var config = new HarnessConfig
+        {
+            Projects =
+            [
+                new ProjectConfig { Name = "native", Type = "cmake", Path = "." },
+                new ProjectConfig { Name = "desk", Type = "dotnet", Path = "App.slnx" },
+                new ProjectConfig { Name = "phone", Type = "dart", Path = "mobile" },
+                new ProjectConfig { Name = "other", Type = "python", Path = "./scripts" },
+            ],
+            Legs = { ["native"] = Leg("native"), ["desk"] = Leg("desk"), ["phone"] = Leg("phone"), ["other"] = Leg("other") },
+        };
+        var said = new AffectedDoubt(GraphAffectedDoubts.Lacking, path, "nothing says what is built on it");
+        var ask = Ask(AffectedAnswer.None with { Changes = [new ChangeAsked(path)], Doubts = [said], Unstated = [new AffectedUnstated(0, [path], [language])] });
+        var carried = AffectedAsk.OfCarried(Convert.ToBase64String(ask.Carried()));
+
+        Assert.Null(ask.Problem());
+        Assert.True(ask.SelectsNothing);
+        Assert.Equal(whole.Split(' ', StringSplitOptions.RemoveEmptyEntries), config.Legs.Where(leg => AffectedTests.WholeBy(AffectedRunners.OnLeg(carried, config, leg.Value)) is not null).Select(leg => leg.Key));
+        Assert.All(config.Legs.Values, leg => Assert.Equal(said.Why, Assert.Single(AffectedRunners.OnLeg(carried, config, leg).Answer.Doubts).Why));
+        Assert.NotNull((ask.Answer with { Unstated = [new AffectedUnstated(1, [path], [language])] }).Problem());
+
+        static LegConfig Leg(string project) => new() { Os = "linux", Processor = "x64", Config = "debug", Project = project };
+    }
+
+    /// <summary>What was lacking travels to the machine that runs a leg, as the rest of the answer does, and one that does not say it is refused.</summary>
+    [Fact]
+    public void WhatWasLacking_TravelsWithTheAsk()
+    {
+        var ask = Ask(AffectedAnswer.None with { Lacking = [Lack("lib/pubspec.yaml", ["lib/a.dart"], [new GraphDeclaredType(null, ["A"], ["lib/a.dart"])], CodeTestFrameworks.Dart)] });
+
+        var back = Assert.Single(AffectedAsk.OfCarried(Convert.ToBase64String(ask.Carried())).Answer.Lacking);
+
+        Assert.Equal(("csharp in 'lib/pubspec.yaml'", "the SDK is not installed here: install it", "lib/pubspec.yaml"), (back.Of, back.Why, Assert.Single(back.Projects)));
+        Assert.Equal(["lib/a.dart", "A", CodeTestFrameworks.Dart, "src/None.cs"], [.. back.Files, .. Assert.Single(back.Types).Types, .. back.Frameworks, Assert.Single(back.Changes).Path]);
+        Assert.Null(back.Problem());
+        Assert.NotNull((ask.Answer with { Lacking = [back with { Of = string.Empty }] }).Problem());
+        Assert.NotNull((ask.Answer with { Lacking = [back with { Projects = [] }] }).Problem());
     }
 
     /// <summary>

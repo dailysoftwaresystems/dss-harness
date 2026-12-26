@@ -40,26 +40,34 @@
 
   <ItemGroup>
     <!-- The workflow that runs this suite, as written: a test holds it to setting the variable the suite reads to
-         fail, rather than skip, a real build on a runner lacking a tool (see BuildTools). The one that promotes a
+         fail, rather than skip, a real build on a runner lacking a tool (see BuildTools). With it the actions its jobs
+         take a runner's build and each artifact by. The one that promotes a
          release and the one it starts are here too: a test holds both to running no suite, and Deploy to starting a
          package run for exactly the commit it promoted, which stands on the one it pinned (see PackagePipelineTests). -->
     <EmbeddedResource Include="../../.github/workflows/test.yml" LogicalName="workflows/test.yml" />
+    <EmbeddedResource Include="../../.github/actions/take-artifact/action.yml" LogicalName="workflows/take-artifact.yml" />
+    <EmbeddedResource Include="../../.github/actions/take-test-build/action.yml" LogicalName="workflows/take-test-build.yml" />
     <EmbeddedResource Include="../../.github/workflows/pipeline-pkg.yml" LogicalName="workflows/pipeline-pkg.yml" />
     <EmbeddedResource Include="../../.github/workflows/deploy.yml" LogicalName="workflows/deploy.yml" />
   </ItemGroup>
 
   <!-- Hands the tests the path of the CLI assembly, as the CLI project itself reports it.
        Guessing it from directory names breaks as soon as an output layout differs from
-       the default one. -->
+       the default one. From this assembly's own directory, so the two run wherever they
+       are carried together: a runner's shards run what its build job built. -->
   <Target Name="EmbedCliPath" BeforeTargets="GetAssemblyAttributes">
     <MSBuild Projects="../../src/DssHarness.Cli/DssHarness.Cli.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)">
       <Output TaskParameter="TargetOutputs" ItemName="_DssHarnessCli" />
     </MSBuild>
 
+    <PropertyGroup>
+      <_DssHarnessCliPath>@(_DssHarnessCli->'%(FullPath)')</_DssHarnessCliPath>
+    </PropertyGroup>
+
     <ItemGroup>
       <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
         <_Parameter1>DssHarnessCliPath</_Parameter1>
-        <_Parameter2>@(_DssHarnessCli->'%(FullPath)')</_Parameter2>
+        <_Parameter2>$([MSBuild]::MakeRelative('$(TargetDir)', '$(_DssHarnessCliPath)'))</_Parameter2>
       </AssemblyAttribute>
     </ItemGroup>
   </Target>

@@ -1,5 +1,6 @@
 using System.Globalization;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Platform;
 
@@ -50,7 +51,7 @@ public static class ClaudeLaunch
         {
             [ClaudeCodeTools.Server] = new System.Text.Json.Nodes.JsonObject { ["type"] = "sdk", ["name"] = ClaudeCodeTools.Server },
         },
-    }.ToJsonString(ClaudeLine.Written);
+    }.ToText(ClaudeLine.Written);
 
     /// <summary>The names a Claude Code session sets, whole, in the environment of everything it starts.</summary>
     public static IReadOnlyList<string> SessionNames { get; } = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"];

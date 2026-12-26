@@ -219,7 +219,8 @@ public sealed class CheckoutAffectedTests
     /// <summary>
     /// An ask of a graph another process left reads the extracts of the files that can answer it, whatever else the tree holds: of a
     /// change of a document, the document's and the projects' alone, however many files of every kind stand beside it; of a change of a
-    /// type's constructor, whose makers are asked what their code says, none of a file no compiler binds. Red where a question of the whole
+    /// type's constructor, the type's own and the projects' alone: that its maker's file is bound is told by the tag it was bound with, and
+    /// what its code says of the constructor by the graph's tables. Red where a question of the whole
     /// tree - which types generated code declares, which files no build binds, which tell of generators, which code says no
     /// constructor - reads every file to find those that say it.
     /// </summary>
@@ -252,8 +253,8 @@ public sealed class CheckoutAffectedTests
         (var constructor, read) = await ReadAsync();
 
         Assert.Equal((1, "BasketTests.ABasket"), (constructor.Files, Reached(constructor)));
-        Assert.Contains("tests/BasketTests.cs", read);
-        Assert.DoesNotContain(read, path => path.StartsWith("more/", StringComparison.Ordinal));
+        Assert.Contains("src/Basket.cs", read);
+        Assert.All(read, path => Assert.True(path == "src/Basket.cs" || path.EndsWith(".csproj", StringComparison.Ordinal), path));
 
         // What an ask answers, and the files whose extracts it read for that: asked again by a process that holds nothing of the
         // graph, whose sync finds nothing changed since the one before and so reads none.

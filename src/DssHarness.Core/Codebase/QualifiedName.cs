@@ -112,37 +112,30 @@ public sealed class QualifiedName
     internal bool WhitespaceOnly()
         => _length == 0 || _before is null && string.IsNullOrWhiteSpace(_prefix + _own);
 
-    /// <summary>The name's whole text, made again here and never kept by the name: its parts read from its first.</summary>
+    /// <summary>
+    /// The name's whole text, made again here and never kept by the name, and nothing made beside it: one of a single part is that part's own text,
+    /// any other is written once, straight into the text answered.
+    /// </summary>
     public string Whole()
+        => _before is null && _prefix.Length == 0 ? _own
+            : _length == 0 ? string.Empty
+            : string.Create(_length, this, static (text, name) => name.Fill(text));
+
+    /// <summary>
+    /// Writes the whole name over <paramref name="text"/>, which is as long as it: the text each name begins with from the start on, the nearest name's
+    /// first, and each name's own part from the end back, from the nearest to the head of the chain.
+    /// </summary>
+    private void Fill(Span<char> text)
     {
-        var names = new List<QualifiedName> { this };
+        var (begin, end) = (0, text.Length);
 
-        for (var at = _before; at is not null; at = at._before)
+        for (var at = this; at is not null; at = at._before)
         {
-            names.Add(at);
+            at._prefix.CopyTo(text[begin..]);
+            begin += at._prefix.Length;
+            end -= at._own.Length;
+            at._own.CopyTo(text[end..]);
         }
-
-        // The text each name begins with comes before every part, the nearest name's first; then each name's own part,
-        // from the head of the chain to its nearest.
-        var parts = new List<string>(names.Count * 2);
-
-        foreach (var name in names)
-        {
-            if (name._prefix.Length > 0)
-            {
-                parts.Add(name._prefix);
-            }
-        }
-
-        for (var at = names.Count - 1; at >= 0; at--)
-        {
-            if (names[at]._own.Length > 0)
-            {
-                parts.Add(names[at]._own);
-            }
-        }
-
-        return string.Concat(parts);
     }
 
     /// <summary>The name's whole text; the whole name made again where a text is asked for.</summary>
@@ -153,7 +146,7 @@ public sealed class QualifiedName
     public bool Is(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return _length == text.Length && text.AsSpan().SequenceEqual(Whole());
+        return _length == text.Length && Begins(text);
     }
 
     /// <summary>Whether the name's whole text begins with <paramref name="text"/>, read against its parts from its first.</summary>
@@ -161,7 +154,34 @@ public sealed class QualifiedName
     public bool StartsWith(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return _length >= text.Length && Whole().StartsWith(text, StringComparison.Ordinal);
+        return _length >= text.Length && Begins(text);
+    }
+
+    /// <summary>Whether the name's whole text, no shorter than <paramref name="text"/>, begins with it: each part read where <see cref="Fill"/> writes it.</summary>
+    private bool Begins(ReadOnlySpan<char> text)
+    {
+        var (begin, end) = (0, _length);
+
+        for (var at = this; at is not null; at = at._before)
+        {
+            end -= at._own.Length;
+
+            if (!Stands(at._prefix, begin, text) || !Stands(at._own, end, text))
+            {
+                return false;
+            }
+
+            begin += at._prefix.Length;
+        }
+
+        return true;
+
+        // Whether what of the part, written from there on, falls within the text is what the text holds there.
+        static bool Stands(string part, int from, ReadOnlySpan<char> text)
+        {
+            var within = Math.Min(part.Length, text.Length - from);
+            return within <= 0 || text.Slice(from, within).SequenceEqual(part.AsSpan(0, within));
+        }
     }
 
     /// <summary>
@@ -222,7 +242,29 @@ public sealed class QualifiedName
     /// <param name="other">Another name.</param>
     public bool Equals(QualifiedName? other)
         => ReferenceEquals(this, other)
-            || other is not null && other._length == _length && other._hash == _hash && other.Whole().Equals(Whole(), StringComparison.Ordinal);
+            || other is not null && other._length == _length && other._hash == _hash && Spells(other);
+
+    /// <summary>
+    /// Whether <paramref name="other"/>, as long as this name, spells it: part against part from the nearest back while the two are made of the same
+    /// parts, as two readings of one name are, and by their texts where they part otherwise.
+    /// </summary>
+    private bool Spells(QualifiedName other)
+    {
+        for (var (one, two) = (this, other); one._own == two._own && one._prefix == two._prefix; (one, two) = (one._before, two._before))
+        {
+            if (ReferenceEquals(one._before, two._before))
+            {
+                return true;
+            }
+
+            if (one._before is null || two._before is null)
+            {
+                break;
+            }
+        }
+
+        return other.Begins(Whole());
+    }
 
     /// <summary>The hash of the name's whole text, kept with it as it is made.</summary>
     public override int GetHashCode() => (int)(_hash ^ (_hash >> 32));

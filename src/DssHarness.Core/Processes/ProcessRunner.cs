@@ -347,6 +347,13 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             ? isolation.Command(inside.Program, inside.Arguments)
             : inside;
 
+        // A session with no runtime directory - ssh with no session manager, a container - names none, and the child has one all the same.
+        if (request.Isolation?.Mechanism.SessionPlace is { } session
+            && (!startInfo.Environment.TryGetValue(Bubblewrap.RuntimeVariable, out var named) || string.IsNullOrEmpty(named)))
+        {
+            startInfo.Environment[Bubblewrap.RuntimeVariable] = session;
+        }
+
         // The job a contained run on Windows is held in, kept for as long as the run: terminated as
         // the child ends, it ends whatever the child left behind, and closed by this process's own
         // end it ends the child with it.

@@ -11,6 +11,9 @@ name: Test
 # than under emulation: .NET is not supported under QEMU, so an emulated leg could fail,
 # or pass, for reasons that have nothing to do with the code.
 #
+# The solution is built once a runner, by the build job, and every shard of that runner runs what was
+# built: a build took a shard 4 minutes on Linux and 11 on an Intel Mac, over and over the same.
+#
 # The suite is split into shards: a shard is a set of test classes, and of methods of the classes
 # too heavy for one. The deal job deals every runner's shards once for the run, before any shard
 # starts, by the seconds each class and method took when that runner last ran it, and every shard
@@ -28,12 +31,88 @@ permissions:
   contents: read
 
 jobs:
+  build:
+    # The one build of each runner, which its shards - and, of the Linux x86_64 one, the deal - take in place of
+    # building. "Re-run failed jobs" builds again only on a runner whose build failed: the build of one that
+    # succeeded stands for every attempt after, for as long as the repository keeps its artifacts.
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+
+    strategy:
+      # Every platform's result is wanted, as of the shards below.
+      fail-fast: false
+      matrix:
+        # The runners the suite is dealt to: those of the Deal step's RUNNERS, which TestMatrixTests holds to these.
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - windows-latest
+          - windows-11-vs2026-arm
+          - macos-15-intel
+          - macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "11.0.x"
+
+      - name: Restore
+        run: dotnet restore DssHarness.slnx
+
+      - name: Build
+        # Warnings are errors and NuGet auditing is on, so a newly disclosed advisory
+        # against a pinned dependency fails here rather than shipping.
+        run: dotnet build DssHarness.slnx --configuration Release --no-restore
+
+      - name: Pack the build
+        # The suite and the CLI it runs, which the suite names by where it lies from the suite itself, so both run
+        # wherever a checkout stands. In a tar, for an artifact keeps no file's mode, and on Linux and macOS neither
+        # program would start without its own; and none of the attributes macOS would add as files beside them.
+        #
+        # With them the solution as it is restored: what its restore wrote of each project, and the packages it names, less the
+        # archives they were unpacked from, which nothing reads again. The tests of the codebase graph over this repository
+        # itself bind its projects as they stand restored, and what the machine lacks they fetch from nowhere. A package the
+        # restore took from a folder of the image's own is there on every machine of it.
+        shell: bash
+        env:
+          COPYFILE_DISABLE: "1"
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/test-build"
+          (cd build && tar -czf - bin/dss-harness-test/release bin/DssHarness.Cli/release obj/*/project.assets.json obj/*/project.nuget.cache obj/*/*.nuget.*) \
+            > "$RUNNER_TEMP/test-build/build.tar.gz"
+
+          grep -ho '"[^"]*\.nupkg\.sha512"' build/obj/*/project.nuget.cache | tr -s '\\' / | awk -F / '{ print $(NF - 2) "/" $(NF - 1) }' | sort -u \
+            | while read -r package; do [ ! -d "$HOME/.nuget/packages/$package" ] || echo "$package"; done > "$RUNNER_TEMP/packages.txt"
+          tar -czf - -C "$HOME/.nuget/packages" --exclude '*.nupkg' -T - < "$RUNNER_TEMP/packages.txt" > "$RUNNER_TEMP/test-build/packages.tar.gz"
+          ls -l "$RUNNER_TEMP/test-build"
+
+      - name: Hand on the build
+        # Packed already, so it is compressed no further. Overwrite, so "Re-run all jobs" replaces the build an earlier
+        # attempt of this run uploaded.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-build-${{ matrix.os }}
+          path: ${{ runner.temp }}/test-build
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
   deal:
     # The run's one deal: every runner's shards, from one file of times a runner, before any shard
     # starts. A shard that dealt itself would read whichever times another shard of the same run
     # had just saved, and two shards of one runner could each be dealt a class, or neither. "Re-run failed jobs" runs a failed shard on the classes it failed on: a job
     # that succeeded is not run again, and its outputs and artifacts stand for every attempt after.
+    # After every build, so where one runner's fails nothing is dealt and no shard runs.
     name: deal
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -49,11 +128,13 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "11.0.x"
 
-      - name: Build
-        # The suite is built here only to be listed: the deal runs none of it.
-        run: dotnet build DssHarness.slnx --configuration Release
+      - name: The build
+        # Taken here only to be listed: the deal runs none of the suite.
+        uses: ./.github/actions/take-test-build
+        with:
+          os: ubuntu-latest
 
       - name: Restore test times
         # What each test class took when each runner last ran it, a file a runner, as the times job of
@@ -63,18 +144,20 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-times
-          key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: test-shard-times-
+          key: test-seconds-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-seconds-
 
       - name: Deal
         # The classes are dealt out heaviest first, each to the shard lightest so far, so a runner's
         # shards together run every class once. A class runs its tests one after another, so one heavier
-        # than a fourth of an even shard - a runner runs some four classes at once - is cut into pieces no heavier: its methods, in the
+        # than a fourth of an even shard - a runner runs some three classes at once - is cut into pieces no heavier: its methods, in the
         # order the suite lists them, each piece dealt as a class is, so no class makes its shard longer
         # than the rest - and no shard takes a second piece of a class while another has none, for one shard would
         # run the two one after the other. A method is never cut, with all its cases.
-        # A class that runs alone in its process, none beside it, holds its shard four times as long, and
-        # weighs so: those are named in .github/tests-alone.txt. A class weighs the seconds its tests took when that
+        # A class that runs alone in its process, none beside it, holds its shard three times as long, and
+        # weighs so: those are named in .github/tests-alone.txt. A test that puts gigabytes through the disk takes what its
+        # machine's disk gives it, three times as long on one machine as on the next: each named in .github/tests-disk.txt is a piece by
+        # itself, however light its class, weighs its own seconds, and no shard takes a second one while another has none. A class weighs the seconds its tests took when that
         # runner last ran them, or, where no run's times were kept, the seconds the repository's own file
         # of times gives it: how many tests a class holds says nothing of how long they run - a
         # class of rebases or of flows runs a minute a test where another runs a millisecond, and dealt
@@ -94,7 +177,7 @@ jobs:
         shell: bash
         env:
           # Shards per runner, from what the last whole run took there: some 35 minutes a shard are
-          # aimed at, setup and build among them, and 45 at most anywhere, for a runner's machines are not alike: in one
+          # aimed at, setup among them, and 45 at most anywhere, for a runner's machines are not alike: in one
           # run some took a third longer than the middle one over everything they ran, and some stood still for minutes. GitHub runs only so many of the organisation's jobs
           # at once, and far fewer on macOS - 50 on the Enterprise plan, 5 on the plans below it - and
           # queues the rest: at most 44 are asked for here, both macOS runners together, which leaves the organisation's other
@@ -102,17 +185,20 @@ jobs:
           #
           # No shard is shorter than its longest method, which nothing here cuts. When a shard nears
           # the Test step's limit, the answer is more shards here, or that method made several - never
-          # a longer limit.
+          # a longer limit. macOS on arm64 has the shorter shards of the two macOS runners, for its machines
+          # wander the most: over seven runs one took three and a half times as long as the middle one.
+          # Linux on x86_64 has one more than its middle shard asks, so one on a slow machine ends within 45 too. Windows on x86_64
+          # has more, for a test's own time wanders most there: six shards dealt evenly took 23 to 38 minutes in one run.
           #
           # macOS on Intel is macOS 15, for GitHub loses contact with macos-26-intel machines in the middle of a job; macOS 26
           # runs on arm64. GitHub removes macos-15-intel in November 2027: see docs/releasing.md.
           RUNNERS: |
-            ubuntu-latest 4           # Linux x86_64
+            ubuntu-latest 5           # Linux x86_64
             ubuntu-24.04-arm 5        # Linux arm64
-            windows-latest 5          # Windows x86_64
-            windows-11-vs2026-arm 9   # Windows arm64
-            macos-15-intel 30         # macOS x86_64
-            macos-latest 14           # macOS arm64
+            windows-latest 8          # Windows x86_64
+            windows-11-vs2026-arm 10  # Windows arm64
+            macos-15-intel 27         # macOS x86_64
+            macos-latest 17           # macOS arm64
         run: |
           set -eo pipefail
           suite=./build/bin/dss-harness-test/release/dss-harness-test
@@ -164,7 +250,10 @@ jobs:
 
           # The classes nothing runs beside, each with how many times its seconds it weighs, here and where the
           # times job says which classes are near what is cut; TestMatrixTests holds the file to the suite.
-          { grep -sE '^[A-Za-z_][A-Za-z0-9_.+`]*$' .github/tests-alone.txt || true; } | sed 's/^/4 /' > "$deal/alone.txt"
+          { grep -sE '^[A-Za-z_][A-Za-z0-9_.+`]*$' .github/tests-alone.txt || true; } | sed 's/^/3 /' > "$deal/alone.txt"
+
+          # The tests whose time is the disk's, by their methods, held to the suite in the same way.
+          grep -sE '^[A-Za-z_][A-Za-z0-9_.+`]*$' .github/tests-disk.txt > "$deal/disk.txt" || true
 
           matrix=
           while read -r os shards _; do
@@ -198,6 +287,7 @@ jobs:
               FILENAME == ARGV[2] { took[$2] = $1; next }
               FILENAME == ARGV[3] { classes[++n] = $0; next }
               FILENAME == ARGV[4] { times[$2] = $1; next }
+              FILENAME == ARGV[5] { disk[$1] = 1; sub(/\.[^.]*$/, "", $1); apart[$1] = 1; next }
               {
                 class = $2; sub(/\.[^.]*$/, "", class)
                 methods[class, ++many[class]] = $2
@@ -215,28 +305,35 @@ jobs:
                 most = whole / ENVIRON["SHARDS"] / 4
                 for (i = 1; i <= n; i++) {
                   class = classes[i]
-                  if (weight[class] <= most || many[class] < 2) { printf "%.3f %s.*\n", weight[class], class; continue }
+                  if (!(class in apart) && (weight[class] <= most || many[class] < 2)) { printf "%.3f %s.*\n", weight[class], class; continue }
                   piece = ""; load = 0
                   for (m = 1; m <= many[class]; m++) {
                     method = methods[class, m]
                     own = method in took ? times[class] * took[method] : weight[class] * cases[method] / held[class]
+                    if (method in disk) { printf "%.3f %s\n", own, method; continue }
                     if (piece != "" && load + own > most) { printf "%.3f%s\n", load, piece; piece = ""; load = 0 }
                     piece = piece " " method; load += own
                   }
-                  printf "%.3f%s\n", load, piece
+                  if (piece != "") printf "%.3f%s\n", load, piece
                 }
-              }' "$deal/tests.txt" "$deal/times/$os.txt" "$deal/classes.txt" "$deal/alone.txt" "$deal/methods.txt" \
+              }' "$deal/tests.txt" "$deal/times/$os.txt" "$deal/classes.txt" "$deal/alone.txt" "$deal/disk.txt" "$deal/methods.txt" \
               | LC_ALL=C sort -k1,1nr -k2,2 \
               | SHARDS="$shards" DEALT="$deal/shards/$os" LC_ALL=C awk '
                   BEGIN { n = ENVIRON["SHARDS"] + 0 }
+                  FILENAME == ARGV[1] { disk[$1] = 1; next }
                   {
                     class = $2; sub(/\.[^.]*$/, "", class)
                     least = 1
-                    for (s = 2; s <= n; s++) if (held[class, s] + 0 < held[class, least] + 0 || (held[class, s] + 0 == held[class, least] + 0 && load[s] < load[least])) least = s
+                    for (s = 2; s <= n; s++) {
+                      more = $2 in disk ? disks[s] - disks[least] : 0
+                      if (more == 0) more = held[class, s] - held[class, least]
+                      if (more < 0 || (more == 0 && load[s] < load[least])) least = s
+                    }
+                    if ($2 in disk) disks[least]++
                     load[least] += $1
                     held[class, least]++
                     for (f = 2; f <= NF; f++) print $f > (ENVIRON["DEALT"] "/" least ".txt")
-                  }'
+                  }' "$deal/disk.txt" -
 
             for shard in $(seq "$shards"); do
               if [ ! -s "$deal/shards/$os/$shard.txt" ]; then
@@ -296,15 +393,14 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "11.0.x"
 
-      - name: Restore
-        run: dotnet restore DssHarness.slnx
-
-      - name: Build
-        # Warnings are errors and NuGet auditing is on, so a newly disclosed advisory
-        # against a pinned dependency fails here rather than shipping.
-        run: dotnet build DssHarness.slnx --configuration Release --no-restore
+      - name: The build
+        # What the build job built on this runner, and restored: nothing is restored here. A test that builds a project of
+        # other packages restores them itself, from nuget.org where the variable the Test step sets says it may.
+        uses: ./.github/actions/take-test-build
+        with:
+          os: ${{ matrix.os }}
 
       - name: Build tools
         # The end-to-end tests build a real CMake project with ninja and the runner's own C and C++ compilers - on
@@ -345,6 +441,15 @@ jobs:
             sudo apparmor_parser -r "$profile"
           fi
 
+      - name: Python
+        # For the Test runners step alone: the Python on the PATH stays the image's.
+        id: python
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          update-environment: false
+
       - name: Test runners
         # The end-to-end tests of shards really run every runner whose tests the harness splits, and on this one runner a
         # test that lacks its own fails (see the variable the Test step sets) rather than being skipped green on them all.
@@ -358,6 +463,7 @@ jobs:
           PHPUNIT_SHA256: 260c6fb64aa6172a42f3b72e382441b8d80ed19d2e976bb7da0bed92c9deaaf0
           FLUTTER: flutter_linux_3.47.2-stable.tar.xz
           FLUTTER_SHA256: 447878859d01ca9bfdb99a85f245af07ed8a15fedcd9d189c4749e8e92d1f185
+          PYTHON: ${{ steps.python.outputs.python-path }}
         run: |
           set -eo pipefail
           sudo apt-get update
@@ -377,13 +483,82 @@ jobs:
           rm "$runners/$FLUTTER"
           "$runners/flutter/bin/flutter" --version
 
+          # mypy and pytest in an environment of their own, each package held to its checksum by the file that names it.
+          "$PYTHON" -m venv "$runners/python"
+          "$runners/python/bin/python" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt
+          "$runners/python/bin/python" -m mypy --version
+          "$runners/python/bin/python" -m pytest --version
+
+          echo "DSSHARNESS_TESTS_PYTHON=$runners/python/bin/python" >> "$GITHUB_ENV"
           echo "$runners/bin" >> "$GITHUB_PATH"
           echo "$runners/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Packages of npm
+        # pyright and Vue with its tools of 3 and of 2.2 on Linux, and TypeScript's two compilers on Linux and on Windows, where they name a file
+        # otherwise and the one of 7 is another program: each named by .github/test-runners/npm.txt, held to the registry's checksum
+        # and laid out as npm would, no script of it run. The suite reads where
+        # they are from the variables set here, for the steps after this one, and the tests of a compiler whose variable names
+        # none fail. Node.js is the image's own.
+        if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/npm"
+          cd "$RUNNER_TEMP/npm"
+
+          while read -r system package version sum folder; do
+            [ "$system" = both ] || [ "$system" = "$RUNNER_OS" ] || continue
+            curl --fail --silent --show-error --location --output package.tgz "https://registry.npmjs.org/$package/-/${package##*/}-$version.tgz"
+            echo "$sum  package.tgz" | sha512sum --check
+            mkdir -p "$folder/node_modules/$package"
+            tar -xzf package.tgz -C "$folder/node_modules/$package" --strip-components 1
+            rm package.tgz
+          done < <(grep -v '^#' "$GITHUB_WORKSPACE/.github/test-runners/npm.txt")
+
+          # From its drive's letter on Windows, as a program there reads a path.
+          at=$(pwd -W 2>/dev/null || pwd)
+          if [ "$RUNNER_OS" = Linux ]; then
+            {
+              echo "DSSHARNESS_TESTS_PYRIGHT=$at/pyright"
+              echo "DSSHARNESS_VUE=$at/vue/node_modules"
+              echo "DSSHARNESS_VUE_TEST_UTILS=$at/vue-test-utils/node_modules"
+              echo "DSSHARNESS_VUE_TSC_2=$at/vue-tsc-2/node_modules"
+            } >> "$GITHUB_ENV"
+          fi
+          echo "DSSHARNESS_TYPESCRIPT_6=$at/typescript-6/node_modules" >> "$GITHUB_ENV"
+          echo "DSSHARNESS_TYPESCRIPT_7=$at/typescript-7/node_modules" >> "$GITHUB_ENV"
+
+      - name: libclang
+        # The rows of the codebase graph that read C and C++ through a real clang, on the one runner that is meant to hold it:
+        # LLVM's own release for Windows, held to its checksum, and of it the library and the headers it finds beside itself
+        # alone. It is compressed over a window past what a reader takes unasked - Windows' own tar cannot read it -, so the image's
+        # zstd is told to take the largest.
+        # The suite reads where the library is from the variable set here, for the steps after this one.
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        env:
+          LLVM: "23.1.7"
+          LLVM_SHA256: 525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/llvm"
+          cd "$RUNNER_TEMP/llvm"
+          release="clang+llvm-$LLVM-x86_64-pc-windows-msvc"
+
+          curl --fail --silent --show-error --location --output llvm.tar.zst \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/${release//+/%2B}.tar.zst"
+          echo "$LLVM_SHA256  llvm.tar.zst" | sha256sum --check
+          zstd -dc --long=31 llvm.tar.zst | tar -xf - --strip-components 1 "$release/bin/libclang.dll" "$release/lib/clang/${LLVM%%.*}"
+          rm llvm.tar.zst
+
+          test -f bin/libclang.dll
+          test -d "lib/clang/${LLVM%%.*}/include"
+          echo "DSSHARNESS_TESTS_LIBCLANG=$(cygpath -w "$PWD/bin/libclang.dll")" >> "$GITHUB_ENV"
 
       - name: The deal
         # The run's deal, which every shard of it runs by: an earlier attempt's, where this one runs a
         # failed shard again. Kept outside the checkout, which some tests read.
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: ./.github/actions/take-artifact
         with:
           name: test-deal
           path: ${{ runner.temp }}/test-deal
@@ -467,19 +642,24 @@ jobs:
     timeout-minutes: 10
 
     steps:
+      - name: Checkout
+        # For the action the two downloads below are made by.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: The deal
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: ./.github/actions/take-artifact
         with:
           name: test-deal
           path: ${{ runner.temp }}/test-deal
 
       - name: The shards' reports
         # Each shard's latest attempt's, all in one directory.
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: ./.github/actions/take-artifact
         with:
           pattern: test-report-*
           path: ${{ runner.temp }}/test-report
-          merge-multiple: true
 
       - name: Keep test times
         shell: bash
@@ -496,14 +676,22 @@ jobs:
             # Half of what a test took now and half of the time it had: the machines of one runner are not alike, and a
             # time taken from one run alone would be its machine's as much as the test's. A class's methods are kept
             # where it weighs half as much as one the deal cuts, or more, weighed as the deal weighs it: no lighter
-            # one is near it. The files reach awk as operands, as the deal's do, and the reports last, on its input.
+            # one is near it - and those of a class with a test whose time is the disk's, which is dealt by its own. The files reach awk as operands, as the deal's do, and the reports last, on its input.
+            #
+            # A machine that ran its whole shard at a third of the others' speed would leave each test of it a time twice
+            # too long, and the next deal its shards uneven. So what a shard took is first set against the times its tests
+            # had - of each class it ran whole, and each method timed by itself -, and what it is more than the runner's
+            # middle shard, or less, is taken for its machine's and out of its tests. What grew on every shard stays.
             for shard in "$dealt"*.txt; do
               report="$RUNNER_TEMP/test-report/$os-$(basename "$shard" .txt).xml"
+              printf '\nshard %s\n' "$(basename "$shard" .txt)"
               [ ! -f "$report" ] || tr '<' '\n' < "$report"
             done | SHARDS="$(ls "$dealt"*.txt | wc -l | tr -d ' ')" awk '
               FILENAME == ARGV[1] { times[$2] = $1; next }
               FILENAME == ARGV[2] { held[$2] = $1; of[$2] = $2; sub(/\.[^.]*$/, "", of[$2]); classes[of[$2]] = 1; next }
               FILENAME == ARGV[3] { took[$2] = $1; next }
+              FILENAME == ARGV[4] { sub(/\.[^.]*$/, "", $1); disk[$1] = 1; next }
+              /^shard / { shard = $2; next }
               /^testcase / {
                 if (!match($0, / time="[^"]*"/)) next
                 seconds = substr($0, RSTART + 7, RLENGTH - 8)
@@ -513,23 +701,39 @@ jobs:
                 fresh[method] += seconds
                 ran[method]++
                 reported[of[method]] = 1
+                on[method] = shard
               }
               END {
+                for (method in held) {
+                  class = of[method]; many[class]++
+                  if (ran[method] < held[method]) continue
+                  if (method in took) { now[on[method]] += fresh[method]; had[on[method]] += took[method]; apart[class] = 1 }
+                  if (!(class in at)) at[class] = on[method]
+                  if (at[class] == on[method]) { whole_of[class]++; all[class] += fresh[method] }
+                }
+                for (class in at) if (whole_of[class] == many[class] && class in took && !(class in apart)) { now[at[class]] += all[class]; had[at[class]] += took[class] }
+                for (shard in had) if (now[shard] > 0 && had[shard] > 0) {
+                  pace[shard] = now[shard] / had[shard]
+                  for (i = n++; i > 0 && paces[i] > pace[shard]; i--) paces[i + 1] = paces[i]
+                  paces[i + 1] = pace[shard]
+                }
+                middle = n % 2 ? paces[(n + 1) / 2] : (paces[n / 2] + paces[n / 2 + 1]) / 2
+                for (method in fresh) if (on[method] in pace) fresh[method] *= middle / pace[on[method]]
                 for (method in fresh) {
-                  now = held[method] > ran[method] ? fresh[method] * held[method] / ran[method] : fresh[method]
-                  if (method in took) { took[method] = (took[method] + now) / 2; halved[of[method]] = 1 } else took[method] = now
+                  took_now = held[method] > ran[method] ? fresh[method] * held[method] / ran[method] : fresh[method]
+                  if (method in took) { took[method] = (took[method] + took_now) / 2; halved[of[method]] = 1 } else took[method] = took_now
                 }
                 for (method in held) if (method in took) { known[of[method]] += took[method]; tests[of[method]] += held[method] }
                 for (method in held) if (!(method in took)) untold[of[method]] += held[method]
                 for (class in reported) {
-                  now = known[class] * (1 + untold[class] / tests[class])
-                  took[class] = class in took && !(class in halved) ? (took[class] + now) / 2 : now
+                  took_now = known[class] * (1 + untold[class] / tests[class])
+                  took[class] = class in took && !(class in halved) ? (took[class] + took_now) / 2 : took_now
                 }
                 for (class in classes) { if (!(class in times)) times[class] = 1; whole += times[class] * took[class] }
                 near = whole / ENVIRON["SHARDS"] / 8
                 for (class in classes) if (class in took) printf "%.3f %s\n", took[class], class
-                for (method in held) if (method in took && times[of[method]] * took[of[method]] >= near) printf "%.3f %s\n", took[method], method
-              }' "$deal/alone.txt" "$deal/methods.txt" "$deal/times/$os.txt" - | LC_ALL=C sort -k2,2 > "$RUNNER_TEMP/test-times/$os.txt"
+                for (method in held) if (method in took && (of[method] in disk || times[of[method]] * took[of[method]] >= near)) printf "%.3f %s\n", took[method], method
+              }' "$deal/alone.txt" "$deal/methods.txt" "$deal/times/$os.txt" "$deal/disk.txt" - | LC_ALL=C sort -k2,2 > "$RUNNER_TEMP/test-times/$os.txt"
 
             echo "$os: $(cut -d ' ' -f 2 "$RUNNER_TEMP/test-times/$os.txt" | LC_ALL=C sort | LC_ALL=C comm -12 - "$deal/classes.txt" | wc -l | tr -d ' ') of $(wc -l < "$deal/classes.txt" | tr -d ' ') test classes timed."
           done
@@ -547,7 +751,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-times
-          key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}
+          key: test-seconds-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Every test ran once
         # What the suite lists, held to what the shards reported, on each runner: each method by one shard

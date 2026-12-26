@@ -1712,7 +1712,7 @@ public sealed class WorkflowTemplatesTests
     public void EveryToolAShippedTextNames_IsOneTheRegistryOffersTheAgentThatReadsIt()
     {
         var workspace = new AgentWorkspace("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1");
-        var legs = new AgentToolOffer { Measure = true, ListTests = true, BuildLeg = true, Runners = ["units"] };
+        var legs = new AgentToolOffer { Measure = true, ListTests = true, BuildLeg = true, Runners = ["units"], Programs = true };
         var named = new SortedSet<string>(StringComparer.Ordinal);
 
         foreach (var workflow in WorkflowTemplates.ShippedWorkflows)
@@ -1801,7 +1801,7 @@ public sealed class WorkflowTemplatesTests
             named);
 
         // The tools the shipped texts name today, so a text that names one is held as it comes and none is lost unseen.
-        Assert.Equal(["amend_issue", "build_leg", "close_issue", "file_issue", "git_history", "harness_read", "list_tests", "measure", "read_result", "run_runner", "search_files", "search_issues", "view_file", "web_fetch"], [.. named]);
+        Assert.Equal(["amend_issue", "build_leg", "close_issue", "file_issue", "git_history", "harness_read", "list_tests", "measure", "read_result", "run_program", "run_runner", "search_files", "search_issues", "view_file", "web_fetch"], [.. named]);
 
         // The run's reporter and its report analyst, on the ground their runner builds: reads alone, narrowed to the run's records.
         static AgentPolicyGround RecordsReader(AgentDefinition? agent, AgentWorkspace workspace)

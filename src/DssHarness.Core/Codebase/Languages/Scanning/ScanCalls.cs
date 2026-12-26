@@ -396,7 +396,7 @@ internal static class ScanCalls
     /// </summary>
     private static int Passed(ScannedText scan, int at, int end, ScanTypeArguments? types)
         => scan.Opens(at) ? Math.Max(at, Math.Min(scan.Past(at), end) - 1)
-            : types is not null && scan.Is(at, "<") && scan.IsName(scan.Previous(at)) && TypeArgumentsEnd(scan, at, types) is var past and > 0 && past <= end ? past - 1
+            : types is not null && scan.Is(at, "<") && (scan.IsName(scan.Previous(at)) ? TypeArgumentsEnd(scan, at, types) : TypeArgumentsAt(scan, at, types)) is var past and > 0 && past <= end ? past - 1
             : at;
 
     /// <summary>

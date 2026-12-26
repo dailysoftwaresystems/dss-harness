@@ -1091,6 +1091,11 @@ public sealed class JsonSchemaSubsetTests
             [DssHarness.Core.Work.Counted(() => Assert.Equal(7L, JsonSchemaSubset.WholeValue(seven))), DssHarness.Core.Work.Counted(() => Assert.Equal(long.MaxValue, JsonSchemaSubset.WholeValue(most)))]);
     }
 
+    /// <summary>A schema that writes a name twice is said so, at its root, and never as text that is no JSON.</summary>
+    [Fact]
+    public void ASchemaThatWritesANameTwice_IsSaidSo()
+        => Assert.Equal(["$: 'type' is written twice; write it once"], JsonSchemaSubset.Whole("""{"type":"object","type":"array"}""").Problems);
+
     /// <summary>
     /// A count - <c>minItems</c>, <c>maxItems</c> - is a whole number from 0 however it is written: <c>2.0</c> is two,
     /// both where the schema is checked and where a document is held to it, and a fraction or a number below 0 is

@@ -20,6 +20,13 @@ public sealed class WindowsPlaces : IWindowsPlaces
         return OperatingSystem.IsWindows() ? Win32Files.DosDevice(letter) : null;
     }
 
+    /// <summary>
+    /// Every volume of this machine by the device it is, each with the first place it is mounted at - a letter's root or a
+    /// folder - or, mounted nowhere, by its own name (<c>\\?\Volume{...}\</c>); none on another system. Asked of the
+    /// system's list of volumes, which opens none of them.
+    /// </summary>
+    internal static IEnumerable<(string Device, string Place)> Volumes() => OperatingSystem.IsWindows() ? WindowsVolumes.All() : [];
+
     /// <inheritdoc/>
     public WindowsVolume? VolumeOf(string path)
     {
@@ -73,6 +80,12 @@ public sealed class WindowsPlaces : IWindowsPlaces
         /// <summary>How many characters the longest path Windows takes holds, with the null that ends it: room for any answer.</summary>
         private const int LongestPath = 32_768;
 
+        /// <summary>How many characters a volume's own name takes, <c>\\?\Volume{</c>, its GUID and <c>}\</c>, with the null that ends it.</summary>
+        private const int VolumeName = 50;
+
+        /// <summary>INVALID_HANDLE_VALUE: the search of volumes that could not begin.</summary>
+        private const nint NoSearch = -1;
+
         /// <summary>ERROR_ACCESS_DENIED.</summary>
         private const int AccessDenied = 5;
 
@@ -106,18 +119,54 @@ public sealed class WindowsPlaces : IWindowsPlaces
                 return new WindowsVolume(mountPoint, [mountPoint]);
             }
 
-            var named = new string(volume, 0, Array.IndexOf(volume, '\0'));
+            var all = MountedAt(new string(volume, 0, Array.IndexOf(volume, '\0')));
+
+            return new WindowsVolume(mountPoint, all.Contains(mountPoint, StringComparer.OrdinalIgnoreCase) ? all : [mountPoint, .. all]);
+        }
+
+        /// <summary>Every place the volume <paramref name="named"/> is mounted at; none where it is mounted nowhere, or the system will not say.</summary>
+        private static string[] MountedAt(string named)
+        {
             var points = new char[LongestPath];
 
             // A list of names, each ended by a null, the list by another (GetVolumePathNamesForVolumeNameW).
-            if (!GetVolumePathNamesForVolumeNameW(named, points, (uint)points.Length, out var length))
+            return GetVolumePathNamesForVolumeNameW(named, points, (uint)points.Length, out var length)
+                ? [.. new string(points, 0, (int)length).Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(Ended)]
+                : [];
+        }
+
+        /// <summary>Every volume, by its device, with the first place it is mounted at, or its own name.</summary>
+        public static List<(string Device, string Place)> All()
+        {
+            var all = new List<(string Device, string Place)>();
+            var name = new char[VolumeName];
+            var search = FindFirstVolumeW(name, (uint)name.Length);
+
+            if (search == NoSearch)
             {
-                return new WindowsVolume(mountPoint, [mountPoint]);
+                return all;
             }
 
-            string[] all = [.. new string(points, 0, (int)length).Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(Ended)];
+            try
+            {
+                do
+                {
+                    var named = new string(name, 0, Array.IndexOf(name, '\0'));
 
-            return new WindowsVolume(mountPoint, all.Contains(mountPoint, StringComparer.OrdinalIgnoreCase) ? all : [mountPoint, .. all]);
+                    // The device is asked by the volume's name without its prefix, \\?\, and without the backslash at its end.
+                    if (Win32Files.DosDevice(named[4..^1]) is { } device)
+                    {
+                        all.Add((device, MountedAt(named) is [var place, ..] ? place : named));
+                    }
+                }
+                while (FindNextVolumeW(search, name, (uint)name.Length));
+            }
+            finally
+            {
+                _ = FindVolumeClose(search);
+            }
+
+            return all;
         }
 
         /// <remarks>
@@ -201,6 +250,20 @@ public sealed class WindowsPlaces : IWindowsPlaces
             [MarshalAs(UnmanagedType.LPWStr)]
             public string Password;
         }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern nint FindFirstVolumeW([Out] char[] volumeName, uint length);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool FindNextVolumeW(nint search, [Out] char[] volumeName, uint length);
+
+        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool FindVolumeClose(nint search);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

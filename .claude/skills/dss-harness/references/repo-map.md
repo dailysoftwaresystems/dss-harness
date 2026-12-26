@@ -109,9 +109,9 @@ From [`docs/architecture.md`](../../../../docs/architecture.md) "Layering", whic
 
 ## 4. Build and toolchain
 
-- [`global.json`](../../../../global.json) pins the .NET 10 SDK (rolling forward) and selects the Microsoft Testing
+- [`global.json`](../../../../global.json) pins the .NET 11 SDK (rolling forward) and selects the Microsoft Testing
   Platform test runner.
-- [`Directory.Build.props`](../../../../Directory.Build.props) applies to every project: `net10.0`, nullable on,
+- [`Directory.Build.props`](../../../../Directory.Build.props) applies to every project: `net11.0`, nullable on,
   implicit usings, `TreatWarningsAsErrors`, `GenerateDocumentationFile` (so a stale `<param>` fails the build; only
   CS1591 is suppressed), the NuGet audit on every advisory, and **`InvariantGlobalization`** — culture-aware APIs
   answer invariantly, and `string.Normalize` changes nothing, so never rely on Unicode normalization; and

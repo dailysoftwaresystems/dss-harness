@@ -1,3 +1,6 @@
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
+
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
@@ -14,11 +17,19 @@ public sealed class CodeGraphTreeRoot
     private readonly Lazy<StringComparer> _paths;
     private readonly (string Start, List<string> Names) _tree;
 
+    /// <summary>The root by each other path that leads to it (<see cref="Of"/>): asked once, where a path the given one does not begin is read.</summary>
+    private readonly Lazy<IReadOnlyList<(string Start, List<string> Names)>> _others;
+
     /// <summary>A tree's root.</summary>
     /// <param name="directory">The tree's root, absolute (<see cref="IsAbsolute"/>), with either separator.</param>
     /// <param name="paths">How paths compare where the tree stands (<see cref="FileSystem.PathCase.Nearest"/>): asked once, where a path is read.</param>
     /// <exception cref="ArgumentException"><paramref name="directory"/> is no absolute path: it stands nowhere.</exception>
     public CodeGraphTreeRoot(string directory, Func<StringComparer> paths)
+        : this(directory, paths, () => [])
+    {
+    }
+
+    private CodeGraphTreeRoot(string directory, Func<StringComparer> paths, Func<IEnumerable<string>> others)
     {
         ArgumentNullException.ThrowIfNull(directory);
         ArgumentNullException.ThrowIfNull(paths);
@@ -26,6 +37,48 @@ public sealed class CodeGraphTreeRoot
         Directory = directory;
         _paths = new Lazy<StringComparer>(paths);
         _tree = Whole(directory) ?? throw new ArgumentException($"a tree's root is an absolute path, and '{directory}' is none", nameof(directory));
+        _others = new(() => [.. others().Select(Whole).OfType<(string Start, List<string> Names)>().Where(other => other.Start != _tree.Start || !other.Names.SequenceEqual(_tree.Names, StringComparer.Ordinal))]);
+    }
+
+    /// <summary>
+    /// The root <paramref name="directory"/> of a tree on a disk, by whichever path a tool names it: as it is given, with its short names written long, as its links lead, and as the system itself names what
+    /// it opens there - a short name, a letter put over a folder or a share, a link all undone. A tool answers by any of those, and a file of the tree is the tree's by each. The one owner of that rule: whoever
+    /// reads a path a tool wrote is given a root made here.
+    /// </summary>
+    /// <param name="fileSystem">Says where the root leads, and how it compares paths.</param>
+    /// <param name="directory">The tree's root, absolute.</param>
+    public static CodeGraphTreeRoot Of(IFileSystem fileSystem, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        return new CodeGraphTreeRoot(directory, () => PathCase.Nearest(fileSystem, directory), Others);
+
+        IEnumerable<string> Others()
+        {
+            if (Path.IsPathFullyQualified(directory))
+            {
+                yield return Path.GetFullPath(directory);
+            }
+
+            yield return fileSystem.ResolveLinks(directory);
+
+            if (Named() is { } named)
+            {
+                yield return named;
+            }
+        }
+
+        // A volume the system names nothing on, as one with no letter, has the others alone.
+        string? Named()
+        {
+            try
+            {
+                return Path.IsPathFullyQualified(directory) ? fileSystem.FinalPathAt(directory) : null;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return null;
+            }
+        }
     }
 
     /// <summary>The tree's root, absolute, as it was given.</summary>
@@ -122,28 +175,33 @@ public sealed class CodeGraphTreeRoot
     /// </summary>
     private string? Within(string machine)
     {
-        if (Whole(machine) is not { } named || named.Names.Count < _tree.Names.Count)
+        if (Whole(machine) is not { } named)
         {
             return null;
         }
 
         var paths = _paths.Value;
-        var start = named.Start == "/" && _tree.Start.Length > 1 && !IsNetwork(machine) ? _tree.Start : named.Start;
+        return Below(_tree) ?? _others.Value.Select(Below).FirstOrDefault(path => path is not null);
 
-        if (!paths.Equals(start, _tree.Start))
+        string? Below((string Start, List<string> Names) tree)
         {
-            return null;
-        }
+            var start = named.Start == "/" && tree.Start.Length > 1 && !IsNetwork(machine) ? tree.Start : named.Start;
 
-        for (var at = 0; at < _tree.Names.Count; at++)
-        {
-            if (!paths.Equals(named.Names[at], _tree.Names[at]))
+            if (named.Names.Count < tree.Names.Count || !paths.Equals(start, tree.Start))
             {
                 return null;
             }
-        }
 
-        return string.Join('/', named.Names.Skip(_tree.Names.Count));
+            for (var at = 0; at < tree.Names.Count; at++)
+            {
+                if (!paths.Equals(named.Names[at], tree.Names[at]))
+                {
+                    return null;
+                }
+            }
+
+            return string.Join('/', named.Names.Skip(tree.Names.Count));
+        }
     }
 
     /// <summary>What begins <paramref name="forward"/>, a path with forward separators - a separator, or a disk's letter, a colon and a separator; null where it is no absolute path.</summary>

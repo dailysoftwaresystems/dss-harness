@@ -265,8 +265,7 @@ internal sealed class ExceptionRecordJson : JsonConverter<ExceptionRecord>
     /// <inheritdoc/>
     public override ExceptionRecord Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        using var value = Json.JsonDepth.ParseValue(ref reader);
-        var read = ResultDigest.ExceptionOf(Json.JsonDepth.ParseNode(value.RootElement.GetRawText()) ?? throw new JsonException("an exception is null"), text => text);
+        var read = ResultDigest.ExceptionOf(Json.JsonDepth.NodeAt(ref reader) ?? throw new JsonException("an exception is null"), text => text);
 
         return read.Problem() is { } wrong ? throw new JsonException(wrong) : read;
     }
@@ -276,7 +275,7 @@ internal sealed class ExceptionRecordJson : JsonConverter<ExceptionRecord>
     {
         ArgumentNullException.ThrowIfNull(value);
 
-        ResultDigest.Thrown(value).WriteTo(writer, options);
+        Json.JsonDepth.Write(writer, ResultDigest.Thrown(value), options);
     }
 }
 

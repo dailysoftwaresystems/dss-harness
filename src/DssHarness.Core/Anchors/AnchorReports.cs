@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
@@ -138,7 +139,7 @@ public static class AnchorReports
     {
         ArgumentNullException.ThrowIfNull(report);
 
-        IReadOnlyList<string> data = json ? [ArmsDocument(report).ToJsonString(JsonOptions)] : ArmsText(report);
+        IReadOnlyList<string> data = json ? [ArmsDocument(report).ToText(JsonOptions)] : ArmsText(report);
 
         if (report.Passed)
         {
@@ -203,7 +204,7 @@ public static class AnchorReports
         ArgumentNullException.ThrowIfNull(findings);
 
         IReadOnlyList<string> data = json
-            ? [FindingsJson(findings).ToJsonString(JsonOptions)]
+            ? [FindingsJson(findings).ToText(JsonOptions)]
             : [.. findings.Select(FindingLine), $"{ReportText.Counted(findings.Count, "finding")}."];
 
         var problems = findings.Count(finding => finding.Severity != AnchorFindingSeverity.Note);
@@ -218,7 +219,7 @@ public static class AnchorReports
     {
         ArgumentNullException.ThrowIfNull(report);
 
-        IReadOnlyList<string> data = json ? [BalanceDocument(report).ToJsonString(JsonOptions)] : BalanceText(report);
+        IReadOnlyList<string> data = json ? [BalanceDocument(report).ToText(JsonOptions)] : BalanceText(report);
 
         if (report.Passed)
         {
@@ -302,7 +303,7 @@ public static class AnchorReports
             ["priority"] = entry.Row.Priority,
             ["status"] = entry.Row.Status,
             ["registry"] = entry.Registry.Name,
-        })]).ToJsonString(JsonOptions);
+        })]).ToText(JsonOptions);
 
     /// <summary>The one document of read-anchor --json: each anchor found, in full, as an array.</summary>
     private static string LookupJson(IEnumerable<AnchorEntry> entries)
@@ -319,7 +320,7 @@ public static class AnchorReports
             ["cross_refs"] = entry.Row.CrossRefs,
         })]);
 
-        return array.ToJsonString(JsonOptions);
+        return array.ToText(JsonOptions);
     }
 
     private static List<string> BalanceText(AnchorBalanceReport report)

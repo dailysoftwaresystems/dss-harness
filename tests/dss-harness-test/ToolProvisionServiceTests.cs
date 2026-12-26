@@ -80,20 +80,39 @@ public sealed class ToolProvisionServiceTests
         var leg = Assert.Single(report.Legs);
         var dotnet = Assert.Single(leg.Tools, tool => tool.Tool == "dotnet");
         Assert.Equal(ToolState.Installed, dotnet.State);
-        Assert.Equal("10.0.100", dotnet.Version);
+        Assert.Equal("11.0.100", dotnet.Version);
         Assert.True(report.Passed);
 
         // The installer is a shell script travelling on standard input, so nothing in it has to survive
         // a shell's word splitting on the way to the host.
         var script = Assert.Single(fixture.Host.Calls, call => call.Program == "sh" && call.Arguments.Count == 0);
         Assert.Contains("dotnet-install.sh", script.StandardInput, StringComparison.Ordinal);
-        Assert.Contains("--channel 10.0", script.StandardInput, StringComparison.Ordinal);
+        Assert.Contains("--channel 11.0", script.StandardInput, StringComparison.Ordinal);
 
         // Measured again after the install: the SDK lands in ~/.dotnet, which is on no PATH of a
         // command run without a login shell, so only its absolute path starts it.
         Assert.Contains(
             fixture.Host.Calls,
             call => call.Program == $"{Home}/.dotnet/dotnet" && call.Arguments.Contains("--list-sdks"));
+    }
+
+    /// <summary>
+    /// A host whose PATH names a dotnet older than the tool runs on is given an SDK in the home directory, found there though
+    /// the PATH's stands ahead of it, and needs none the next time.
+    /// </summary>
+    [Fact]
+    public async Task AHostWhosePathNamesAnOlderDotnet_HasTheSdkInstalledBesideIt_Once()
+    {
+        using var fixture = new Fixture(present: new(StringComparer.Ordinal) { ["dotnet"] = "10.0.105" });
+
+        foreach (var state in new[] { ToolState.Installed, ToolState.AlreadyCurrent })
+        {
+            var dotnet = Assert.Single(Assert.Single((await fixture.ProvisionAsync()).Legs).Tools, tool => tool.Tool == "dotnet");
+
+            Assert.Equal((state, "11.0.100"), (dotnet.State, dotnet.Version));
+        }
+
+        Assert.Single(fixture.Host.Calls, call => call.Program == "sh" && call.Arguments.Count == 0);
     }
 
     /// <summary>
@@ -902,7 +921,7 @@ public sealed class ToolProvisionServiceTests
         var dotnet = Assert.Single(Assert.Single((await fixture.ProvisionAsync()).Legs).Tools, tool => tool.Tool == "dotnet");
 
         Assert.Equal(ToolState.Failed, dotnet.State);
-        Assert.StartsWith("the .NET 10 SDK is installed there with the Windows installer, which this command cannot run", dotnet.Detail, StringComparison.Ordinal);
+        Assert.StartsWith("the .NET 11 SDK is installed there with the Windows installer, which this command cannot run", dotnet.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain(fixture.Host.Calls, call => call.Program == "sh");
     }
 
@@ -1632,6 +1651,7 @@ public sealed class ToolProvisionServiceTests
             var inspector = new HostInspector(
                 commands,
                 connector,
+                programs,
                 identity,
                 agent,
                 new HoldAwakeRegistry(commands, output, stopsWithin: TimeSpan.Zero),
@@ -1854,7 +1874,8 @@ public sealed class ToolProvisionServiceTests
                     : HostResults.Failed(1, "sudo: a password is required"),
                 ("sudo", _) => Install(host, dotnet: false, command),
                 _ when command.Program == dotnetPath && command.Arguments.FirstOrDefault() == "--list-sdks" =>
-                    dotnet ? HostResults.Ok($"10.0.100 [{Home}/.dotnet/sdk]\n") : HostResults.Failed(1, "not found"),
+                    dotnet ? HostResults.Ok($"11.0.100 [{Home}/.dotnet/sdk]\n") : HostResults.Failed(1, "not found"),
+                ("dotnet", "--list-sdks") => HostResults.Ok($"{Present(host)["dotnet"]} [/usr/lib/dotnet/sdk]\n"),
                 _ when command.Program == $"{Homebrew}/brew" && OffPath(host).ContainsKey(command.Program) && command.Arguments is ["install", var id] =>
                     Brew(host, id),
                 _ when OffPath(host).TryGetValue(command.Program, out var version) =>
@@ -1941,7 +1962,7 @@ public sealed class ToolProvisionServiceTests
     private sealed class FakeSurvey(FakeHost host, bool hereFindsEverything, string here) : IHostInspector
     {
         /// <summary>Why a host with no SDK is not surveyed.</summary>
-        public const string NoSdk = "the .NET 10 SDK is not installed there";
+        public const string NoSdk = "the .NET 11 SDK is not installed there";
 
         private readonly List<(HostId Host, IReadOnlyList<string> Programs, IReadOnlyList<DeveloperEnvironmentLook> Looks)> _surveys = [];
 

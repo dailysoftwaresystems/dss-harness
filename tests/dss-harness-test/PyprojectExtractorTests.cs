@@ -93,6 +93,8 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
         new("ci/pytest.toml", "[pytest]\naddopts = [\"-p\", \"ci_hooks\"]\npythonpath = [\"helpers\"]\n"),
         new("ci/.pytest.toml", "[pytest]\nDJANGO_SETTINGS_MODULE = \"site.settings\"\n"),
 
+        new("requirements.txt", "requests>=2\n-e ./pkg\n"),
+
         // A section pytest reads in a .cfg file alone, which says nothing in an INI file, and a testpaths entry outside the
         // configuration's directory: a change of how either is read is a change of the stored extract.
         new("lab/pytest.ini", "[tool:pytest]\npython_functions = check\n\n[pytest]\ntestpaths = tests ../suites\n"),
@@ -283,6 +285,99 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
 
         Assert.Equal(("shop-cfg", "name = shop-cfg"), (Assert.Single(cfg.Nodes).Name, cfg.Nodes[0].Signature));
         Assert.Equal(["src", "tests"], cfg.LayoutRoots!);
+    }
+
+    /// <summary>
+    /// What a project says it depends on is a reference to the project of that name, in each table a tool reads one from, by the name its
+    /// requirement begins with; one whose build reads its dependencies elsewhere says that they are not all in it.
+    /// </summary>
+    [Fact]
+    public void WhatAProjectDependsOn_IsAReferenceByItsName_AndOneThatReadsItElsewhereSaysSo()
+    {
+        var toml = Read("pyproject.toml", """
+            [project]
+            name = "app"
+            dependencies = ["shop-lib[fast]>=1.0", "Other_Lib @ file:../other", " spaced ; python_version > '3'"]
+
+            [project.optional-dependencies]
+            docs = ["docs-lib"]
+
+            [dependency-groups]
+            dev = ["dev.lib", { include-group = "docs" }]
+
+            [tool.uv]
+            dev-dependencies = ["uv-lib"]
+
+            [tool.uv.sources]
+            shop-lib = { path = "../lib" }
+
+            [tool.pdm.dev-dependencies]
+            test = ["pdm-lib"]
+
+            [tool.poetry.dependencies]
+            poetry-lib = { path = "../poetry" }
+
+            [tool.poetry.group.dev.dependencies]
+            grouped-lib = "^1"
+            """);
+
+        Assert.Equal(["shop-lib", "Other_Lib", "spaced", "docs-lib", "dev.lib", "uv-lib", "pdm-lib", "poetry-lib", "grouped-lib"], toml.References.Select(reference => reference.Name));
+        Assert.All(toml.References, reference => Assert.Equal((CodeEdgeKinds.ProjectReference, toml.Nodes[0].Id), (reference.Kind, reference.From)));
+        Assert.False(toml.ProjectsUnseen);
+
+        var cfg = Read("setup.cfg", "[metadata]\nname = app\n\n[options]\ninstall_requires =\n    shop-lib>=1\n    other-lib\n\n[options.extras_require]\ndocs = docs-lib; extra-lib\n");
+        Assert.Equal(["shop-lib", "other-lib", "docs-lib", "extra-lib"], cfg.References.Select(reference => reference.Name));
+
+        Assert.True(Read("pyproject.toml", "[project]\nname = \"app\"\ndynamic = [\"version\", \"dependencies\"]\n").ProjectsUnseen);
+        Assert.False(Read("pyproject.toml", "[project]\nname = \"app\"\ndynamic = [\"version\"]\n").ProjectsUnseen);
+    }
+
+    /// <summary>
+    /// A requirements.txt says the directories pip installs a project from, however it writes one, each once and from the file's own directory,
+    /// and nothing else: no name, no address, nothing of the machine's own disk or that a variable computes, no option but the editable, no comment.
+    /// </summary>
+    [Fact]
+    public void ARequirementsFile_SaysTheDirectoriesItInstallsProjectsFrom_AndNoOther()
+    {
+        var extract = Read("app/requirements.txt", """
+            # -e ../commented
+            requests>=2
+            shop-lib
+            ./dotted          # beside it
+            ../extras[dev,docs]; python_version > '3.8'
+            libs/plain --hash=sha256:00
+            libs\back
+            -e ../editable
+            -e../close
+            --editable=../equal
+            --editable "../in quotes" --config-settings x=y
+            file:../address#egg=address
+            -e file:../again%20it#egg=it
+            Shop.Lib[fast] @ file:../named ; sys_platform == 'linux'
+            -e \
+              ../continued
+            ../editable
+            -r ../other/requirements.txt
+            -c ../constraints/all.txt
+            --find-links ../wheels
+            --extra-index-url https://example.org/simple
+            git+https://example.org/shop.git@main#egg=shop
+            shop @ https://example.org/shop.zip
+            file:///opt/shop
+            /opt/shop
+            C:/shop
+            ${LIBS}/shop
+            ../../../outside
+            """);
+
+        Assert.Equal(["dotted", "../extras", "libs/plain", "libs/back", "../editable", "../close", "../equal", "../in quotes", "../address", "../again it", "../named", "../continued"], extract.ProjectsAt!);
+        Assert.Empty(extract.Nodes);
+
+        // The requirements file it takes in, which installs what that says; one of constraints installs nothing.
+        Assert.Equal(["../other/requirements.txt"], extract.Imports.Select(import => import.Target));
+        Assert.Empty(extract.Dynamic);
+        Assert.False(extract.TestsBelow);
+        Assert.Null(Read("requirements.txt", "requests\n").ProjectsAt);
     }
 
     /// <summary>

@@ -110,9 +110,6 @@ public sealed partial class HelpTests
                 + "the words that text was read as, so the list runs exactly what it ran. A list of strings where the list of "
                 + "commands stands is refused too, showing both lists it may mean: one command of those words, and each "
                 + "string a command written as text.",
-            "Deprecated, and going in a coming release: a run written as one plain line - one command, no quote and none of "
-                + "| & ; $ < > ` ( ) \\ * ? - is read as its words split by white space, with no shell, and every read of the "
-                + "file warns naming the file and the step; any other text is refused, naming the list form.",
         })
         {
             Assert.Contains(text, words, StringComparison.Ordinal);

@@ -1,0 +1,120 @@
+using System.Text.Json.Nodes;
+using DssHarness.Core.Agents.Isolation;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Json;
+
+namespace DssHarness.Core.Agents;
+
+/// <summary>
+/// What a run gives its <c>run_program</c> and <c>run_programs</c> calls beyond the step's own ground: the operating
+/// system's isolation each program runs inside, whether it writes the tree, the machine's process slot a heavy one holds,
+/// and which files this machine starts. Built where the run's leg tools are (<see cref="Orchestration.Flow.FlowLegTools"/>),
+/// for a reason step and a side-task alike.
+/// </summary>
+/// <param name="Tree">The tree the agent works in: its own worktree, or the main checkout.</param>
+/// <param name="WritesTree">
+/// Whether a program writes the tree: where the agent writes it, narrowed to no paths, for a program's writes cannot be
+/// held to them. Where it does not, the isolation gives the program the tree to read alone, and with no isolation on this
+/// machine nothing holds it to that, so no program is run, whatever <c>agentPolicy.isolation</c> says.
+/// </param>
+/// <param name="AgentPlaces">Every place an agent's work can write on this machine, but what one program's own isolation gives it: no program is found there by its name, and no script there that a shell runs is run.</param>
+/// <param name="Isolate">Decides the isolation one program runs inside, as every build and test of agents' work is decided one.</param>
+/// <param name="IsExecutable">Whether a file is one this machine starts.</param>
+public sealed record AgentPrograms(
+    string Tree,
+    bool WritesTree,
+    IReadOnlyList<string> AgentPlaces,
+    Func<CancellationToken, Task<ExecutionIsolation>> Isolate,
+    Func<string, bool> IsExecutable)
+{
+    /// <summary>
+    /// Takes one of this machine's process slots for a program that builds or runs tests, for exactly its run, given where it
+    /// starts, why it is heavy where its words do not say, and what says where a wait stands; null where the machine's load
+    /// is held by nothing here.
+    /// </summary>
+    public Func<string, string?, Action<string>, CancellationToken, Task<Admission?>>? TakeSlot { get; init; }
+}
+
+/// <summary>One program a call names: the program, its words, and the file its output is written to where one is named.</summary>
+/// <param name="Program">The program, by its name on the PATH or by a path.</param>
+/// <param name="Arguments">Its arguments, each one word.</param>
+/// <param name="Out">The file its output is written to; null where the answer holds it.</param>
+public sealed record AgentProgramCall(string Program, IReadOnlyList<string> Arguments, string? Out);
+
+/// <summary>What <c>run_program</c> and <c>run_programs</c> are named, told they do and take.</summary>
+public static class AgentProgramCalls
+{
+    /// <summary><c>run_program</c>'s name: one program.</summary>
+    public const string ToolName = "run_program";
+
+    /// <summary><c>run_programs</c>' name: a list of programs, in turn.</summary>
+    public const string ListToolName = "run_programs";
+
+    /// <summary>The member of <c>run_programs</c>' input that holds its list.</summary>
+    public const string ListMember = "programs";
+
+    /// <summary>What parts how each program of a list came out from what each printed, in <c>run_programs</c>' answer.</summary>
+    internal const string WhatEachPrinted = "What each printed:";
+
+    /// <summary>Whether <paramref name="tool"/> is one of the two.</summary>
+    /// <param name="tool">The tool, by the runtime's name.</param>
+    public static bool IsOne(string tool) => tool is ToolName or ListToolName;
+
+    private const string Bounds =
+        "Never a shell: no pipe, no variable, no wildcard, and a shell, a shell script of the repository or of yours, a batch file, and a program that only starts another (env, xargs, sudo) "
+        + "are refused, as are git and dssharness, which have tools of their own. The program is found on the PATH, or by a path; it starts in your working "
+        + "directory, given no input. What web_download kept is data: a program that only reads takes it (cat, grep, jq), and so does a script or a program of your own, named by its path, as its arguments. "
+        + "It is never run, built, loaded, installed, copied or unpacked by one: web_download itself unpacks an archive, with unpack: true. An argument that is a path must lead inside your roots, so keep scripts and outputs under .temp/, and write options "
+        + "with -, for a word beginning with / is a path. It runs inside the isolation every build of agents' work runs in, and all it started ends with it.";
+
+    /// <summary>What <c>run_program</c> is told it does.</summary>
+    public const string Told =
+        "Runs one program with its arguments, each a word of its own handed to it exactly as given, and answers its exit code and its output - or, with out, "
+        + "the exit code and the file the output was written to. " + Bounds + " " + Runtime.AgentTools.PagedAnswer;
+
+    /// <summary>What <c>run_programs</c> is told it does.</summary>
+    public const string ListTold =
+        "Runs a list of programs one after another, each as run_program runs one. The first that exits other than 0, or is refused, stops the list: the "
+        + "answer says each one's exit code, which were not run, and the output of each that ran. " + Bounds + " " + Runtime.AgentTools.PagedAnswer;
+
+    /// <summary>What <c>run_program</c> takes, as its input schema says it.</summary>
+    public static string Asked { get; } = One().ToText(AgentEnvelope.Written);
+
+    /// <summary>What <c>run_programs</c> takes, as its input schema says it.</summary>
+    public static string ListAsked { get; } = new JsonObject
+    {
+        ["type"] = "object",
+        ["additionalProperties"] = false,
+        ["required"] = new JsonArray(ListMember),
+        ["properties"] = new JsonObject
+        {
+            [ListMember] = new JsonObject { ["type"] = "array", ["items"] = One(), ["minItems"] = 1, ["description"] = "The programs, in the order they run." },
+        },
+    }.ToText(AgentEnvelope.Written);
+
+    /// <summary>One program as either tool takes it.</summary>
+    private static JsonObject One() => new()
+    {
+        ["type"] = "object",
+        ["additionalProperties"] = false,
+        ["required"] = new JsonArray("program"),
+        ["properties"] = new JsonObject
+        {
+            ["program"] = new JsonObject { ["type"] = "string", ["description"] = "The program: a name found on the PATH (python), or a path." },
+            ["args"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Its arguments, each one word; none where it is left out." },
+            ["out"] = new JsonObject { ["type"] = "string", ["description"] = "A file you may write that its output is written to, such as .temp/found.txt; never one git tracks." },
+        },
+    };
+
+    /// <summary>The program <paramref name="input"/> names, held to the schema already.</summary>
+    /// <param name="input">A call's input, or one of a list's.</param>
+    public static AgentProgramCall Read(JsonObject input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        return new AgentProgramCall(
+            input["program"]!.GetValue<string>(),
+            input["args"] is JsonArray given ? [.. given.Select(argument => argument!.GetValue<string>())] : [],
+            input["out"]?.GetValue<string>());
+    }
+}

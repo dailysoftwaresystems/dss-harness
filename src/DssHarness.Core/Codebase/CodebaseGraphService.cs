@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
@@ -120,6 +121,7 @@ public interface ICodebaseGraphService
     /// </summary>
     /// <param name="run">The run whose graph it is.</param>
     /// <param name="agent">The agent whose view to read; <see langword="null"/> for the base.</param>
+    /// <param name="agentsWork">What says the tree may hold agents' work, as a sync of it says (<see cref="CodebaseGraphSync.AgentsWork"/>): a view linked again asks its toolchain which generators its build runs.</param>
     /// <param name="cancellationToken">Stops the read.</param>
     /// <exception cref="HarnessException">
     /// The base's manifest or the view's record is there and does not read, or the view stands on a base the graph no
@@ -128,7 +130,7 @@ public interface ICodebaseGraphService
     /// the graph's journal another user on this machine holds (<see cref="HarnessExit.Refused"/>, unmarked); a record could
     /// not be read at all, by its cause.
     /// </exception>
-    Task<CodebaseGraphRead?> ReadOnlyAsync(OrchestratorLayout run, string? agent, CancellationToken cancellationToken = default);
+    Task<CodebaseGraphRead?> ReadOnlyAsync(OrchestratorLayout run, string? agent, GraphAgentsWork? agentsWork, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// The paths the tree of <paramref name="request"/> - the main checkout, or the agent's worktree - holds otherwise than
@@ -201,7 +203,7 @@ public interface ICodebaseGraphService
 /// <param name="Run">The run whose graph it is.</param>
 /// <param name="Shape">What the workflow's <c>codebaseGraph</c> says.</param>
 /// <param name="WorktreesRoot">The configured worktrees root, which the tool's state paths name.</param>
-/// <param name="Rebuild">Whether every file of the tree is extracted again, no extract reused.</param>
+/// <param name="Rebuild">Whether every file of the tree is extracted again, no extract reused, and nothing gone by that a resolver or a program of its kept of it - of the main checkout, nor of any agent's tree: a person's way out of a record that is wrong.</param>
 /// <param name="Why">What asked for it: a step, by its instance; a fold; a step's start; an answer's check.</param>
 public sealed record CodebaseGraphSync(HarnessLayout Repository, OrchestratorLayout Run, CodebaseGraphShape Shape, string WorktreesRoot, bool Rebuild, string Why)
 {
@@ -216,6 +218,13 @@ public sealed record CodebaseGraphSync(HarnessLayout Repository, OrchestratorLay
     /// graph's base is of; <see langword="null"/> for a run's and a side-task's, whose base is the main checkout's.
     /// </summary>
     public string? Checkout { get; init; }
+
+    /// <summary>
+    /// What says the tree may hold agents' work, whose toolchain the sync then holds inside the operating system's isolation
+    /// (<see cref="GraphToolchain"/>); <see langword="null"/> of a tree that is a person's own, whose toolchain runs as their
+    /// build of it does.
+    /// </summary>
+    public GraphAgentsWork? AgentsWork { get; init; }
 
     /// <summary>The tree synced, absolute: the agent's worktree, else the checkout the base is of.</summary>
     public string Tree => Worktree?.Path ?? Checkout ?? Repository.MainCheckoutRoot;
@@ -296,6 +305,7 @@ public sealed record CodebaseGraphSynced(
     /// paths told it its change - it judged or bound the tree, or told the generators of its projects, whole
     /// (<see cref="CodebaseGraphService.ResolvedWhole"/>) - and a record kept with a journal written whole, though the sync
     /// made a line of its change, the line not following the one on disk (<see cref="CodebaseGraphService.RecordWhole"/>);
+    /// and, of any sync, what a program of a resolver's made from nothing (<see cref="CodebaseGraphService.ResolvedAnew"/>);
     /// none where it made none.
     /// </summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
@@ -538,6 +548,7 @@ public sealed record GraphSynced(string Graph, string View, string Why, int List
 /// <param name="output">Hears each sync.</param>
 /// <param name="time">The clock.</param>
 /// <param name="resolvers">Each language's resolver, which binds its files by its toolchain.</param>
+/// <param name="toolchains">What holds that toolchain where a tree holds agents' work.</param>
 public sealed class CodebaseGraphService(
     IGitClient gitClient,
     IFileSystem fileSystem,
@@ -547,7 +558,8 @@ public sealed class CodebaseGraphService(
     IToolIdentityProvider identity,
     IHarnessOutput output,
     TimeProvider time,
-    CodeGraphResolvers resolvers) : ICodebaseGraphService
+    CodeGraphResolvers resolvers,
+    GraphToolchains toolchains) : ICodebaseGraphService
 {
     /// <summary>The view a sync of the main checkout is.</summary>
     public const string BaseView = "base";
@@ -612,6 +624,33 @@ public sealed class CodebaseGraphService(
     /// <summary>What a sync a read asks of a view whose base is gone is said to be for.</summary>
     internal const string MadeByItsRead = "the read of a view whose base is gone";
 
+    /// <summary>
+    /// What <paramref name="work"/> answers of <paramref name="request"/>'s tree, its toolchain held as its tree is
+    /// (<see cref="GraphToolchain"/>): inside the isolation where it holds agents' work, as a person's own build of it runs where not.
+    /// </summary>
+    private Task<T> HoldingAsync<T>(CodebaseGraphSync request, Func<Task<T>> work, CancellationToken cancellationToken)
+        => HeldAsync(request.Run, request.Agent ?? BaseView, request.Tree, request.AgentsWork, work, cancellationToken);
+
+    /// <summary>What <paramref name="work"/> answers of the view <paramref name="view"/> of <paramref name="tree"/>, a read's, its toolchain held as a sync's is, by the sync that holds it already where it is one's.</summary>
+    private Task<T> HoldingAsync<T>(OrchestratorLayout run, string view, string tree, GraphAgentsWork? agentsWork, Func<Task<T>> work, CancellationToken cancellationToken)
+        => GraphToolchain.IsDecided ? work() : HeldAsync(run, view, tree, agentsWork, work, cancellationToken);
+
+    private async Task<T> HeldAsync<T>(OrchestratorLayout run, string view, string tree, GraphAgentsWork? agentsWork, Func<Task<T>> work, CancellationToken cancellationToken)
+    {
+        var held = await toolchains.OfAsync(
+            agentsWork,
+            run,
+            tree,
+            run.GraphResolvedDirectory(view),
+            [.. _resolvers.All.SelectMany(resolver => resolver.ChildrenWrite.Select(folder => Path.Combine(ResolvedPlace(run, view, resolver), folder)))],
+            cancellationToken).ConfigureAwait(false);
+
+        using (GraphToolchain.Enter(held))
+        {
+            return await work().ConfigureAwait(false);
+        }
+    }
+
     /// <summary>What this process holds of each graph, by its directory.</summary>
     private readonly ConcurrentDictionary<string, Graph> _graphs = new(StringComparer.Ordinal);
 
@@ -621,7 +660,7 @@ public sealed class CodebaseGraphService(
         ArgumentNullException.ThrowIfNull(request);
 
         var graph = GraphOf(request.Run);
-        return graph.RunningAsync(() => SyncHeldAsync(graph, request, cancellationToken), this, request.Run, cancellationToken);
+        return graph.RunningAsync(() => HoldingAsync(request, () => SyncHeldAsync(graph, request, cancellationToken), cancellationToken), this, request.Run, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -633,7 +672,7 @@ public sealed class CodebaseGraphService(
         var graph = GraphOf(request.Run);
 
         return graph.RunningAsync(
-            async () =>
+            () => HoldingAsync<CodebaseGraphSynced?>(request, async () =>
             {
                 var gate = graph.GateOf(request.Agent);
                 await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -670,7 +709,7 @@ public sealed class CodebaseGraphService(
                 }
 
                 return made.Synced;
-            },
+            }, cancellationToken),
             this,
             request.Run,
             cancellationToken);
@@ -685,7 +724,7 @@ public sealed class CodebaseGraphService(
         var graph = GraphOf(request.Run);
 
         return graph.RunningAsync(
-            async () =>
+            () => HoldingAsync(request, async () =>
             {
                 var gate = graph.GateOf(request.Agent);
                 CheckFound found;
@@ -738,7 +777,7 @@ public sealed class CodebaseGraphService(
                 }
 
                 return answer;
-            },
+            }, cancellationToken),
             this,
             request.Run,
             cancellationToken);
@@ -772,7 +811,7 @@ public sealed class CodebaseGraphService(
         }
 
         if (tree.View is not { } view || graph.Base?.Manifest is not { } manifest || manifest.Digest != tree.Base
-            || await OverBaseAsync(request.Run, agent, view, tree.Entries, manifest, cancellationToken).ConfigureAwait(false) is not { } over)
+            || await OverBaseAsync(request.Run, agent, view, tree.Entries, manifest, request.AgentsWork, cancellationToken).ConfigureAwait(false) is not { } over)
         {
             return null;
         }
@@ -813,6 +852,8 @@ public sealed class CodebaseGraphService(
                     {
                         resolver.Dropped(ResolvedPlace(run, agent, resolver));
                     }
+
+                    toolchains.Drop(run.GraphResolvedDirectory(agent));
 
                     // Each resolver's place of the view is held for the delete, in the resolvers' order, as a bind of it holds it:
                     // another process's bind of one is waited for, so none writes a place as it is taken out, nor leaves part of
@@ -855,10 +896,10 @@ public sealed class CodebaseGraphService(
     }
 
     /// <inheritdoc/>
-    public Task<CodebaseGraphRead?> ReadOnlyAsync(OrchestratorLayout run, string? agent, CancellationToken cancellationToken = default)
+    public Task<CodebaseGraphRead?> ReadOnlyAsync(OrchestratorLayout run, string? agent, GraphAgentsWork? agentsWork, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        return ReadOnlyHeldAsync(run, agent, cancellationToken);
+        return ReadOnlyHeldAsync(run, agent, agentsWork, cancellationToken);
     }
 
     /// <summary>
@@ -874,15 +915,16 @@ public sealed class CodebaseGraphService(
     /// <param name="graph">The graph service.</param>
     /// <param name="run">The run whose graph it is.</param>
     /// <param name="agent">The agent whose view to read; <see langword="null"/> for the base.</param>
+    /// <param name="agentsWork">What says the tree may hold agents' work.</param>
     /// <param name="cancellationToken">Stops the read.</param>
     /// <returns>The read, which its taker disposes; or none, and why where its records do not read (null where the run has no graph, or the view was not made yet).</returns>
-    internal static async Task<(CodebaseGraphRead? Read, HarnessException? Unread)> ReadOnlyOrUnreadAsync(ICodebaseGraphService graph, OrchestratorLayout run, string? agent, CancellationToken cancellationToken)
+    internal static async Task<(CodebaseGraphRead? Read, HarnessException? Unread)> ReadOnlyOrUnreadAsync(ICodebaseGraphService graph, OrchestratorLayout run, string? agent, GraphAgentsWork? agentsWork, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(graph);
 
         try
         {
-            return (await graph.ReadOnlyAsync(run, agent, cancellationToken).ConfigureAwait(false), null);
+            return (await graph.ReadOnlyAsync(run, agent, agentsWork, cancellationToken).ConfigureAwait(false), null);
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.Unreadable)
         {
@@ -891,7 +933,7 @@ public sealed class CodebaseGraphService(
     }
 
     /// <inheritdoc cref="ReadOnlyAsync"/>
-    private async Task<CodebaseGraphRead?> ReadOnlyHeldAsync(OrchestratorLayout run, string? agent, CancellationToken cancellationToken)
+    private async Task<CodebaseGraphRead?> ReadOnlyHeldAsync(OrchestratorLayout run, string? agent, GraphAgentsWork? agentsWork, CancellationToken cancellationToken)
     {
         // A run whose graph has no directory has nothing to read, and nothing is made for it.
         if (!_fileSystem.IsDirectoryOrUnlooked(run.GraphDirectory))
@@ -904,7 +946,7 @@ public sealed class CodebaseGraphService(
         // or another's - takes out an extract its records name while it reads them as they are asked, and a hold whose
         // process ended without letting go is taken out as such a sync's is.
         using var reading = GraphOf(run).Reading(this, run, cancellationToken);
-        return await ReadOnlyOfAsync(run, agent, cancellationToken).ConfigureAwait(false);
+        return await ReadOnlyOfAsync(run, agent, agentsWork, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -912,7 +954,7 @@ public sealed class CodebaseGraphService(
     /// as they say it, that very link and its files; over a base whose lookups read, those, each extract read as it is asked; a
     /// view, and a base linked again (<see cref="LinkedTreeAsync"/>), read every extract once.
     /// </summary>
-    private async Task<CodebaseGraphRead?> ReadOnlyOfAsync(OrchestratorLayout run, string? agent, CancellationToken cancellationToken, bool madeAgain = false)
+    private async Task<CodebaseGraphRead?> ReadOnlyOfAsync(OrchestratorLayout run, string? agent, GraphAgentsWork? agentsWork, CancellationToken cancellationToken, bool madeAgain = false)
     {
         // A record that is there and does not read is said with why, never taken for none.
         if (ManifestOrNull(run, out var unread) is not { } manifest)
@@ -931,9 +973,9 @@ public sealed class CodebaseGraphService(
             var baseTree = held.Stands && _store.GraphLookupsStand(run, held.Lookups!.Record) ? held
                 : LookupsOrNull(run, manifest.Digest, manifest.Tree, manifest.KeyNaming) is { } lookups
                 ? Tree.Of(manifest.Tree, manifest) with { Lookups = lookups }
-                : await LinkedTreeAsync(run, BaseView, manifest.Tree, manifest.Files, manifest.Digest, cancellationToken, keyNaming: manifest.KeyNaming, manifest: manifest).ConfigureAwait(false);
+                : await LinkedTreeAsync(run, BaseView, manifest.Tree, manifest.Files, manifest.Digest, agentsWork, cancellationToken, keyNaming: manifest.KeyNaming, manifest: manifest).ConfigureAwait(false);
 
-            return ReadOf(run, baseTree, EmptyExtracts, manifest.Languages, manifest.Claims, cancellationToken);
+            return ReadOf(run, baseTree, EmptyExtracts, manifest.Languages, manifest.Claims, agentsWork, cancellationToken);
         }
 
         if (ViewOrNull(run, agent, out var refused) is not { } record)
@@ -959,7 +1001,7 @@ public sealed class CodebaseGraphService(
                 if (GraphOf(run).Asked.TryGetValue(agent, out var asked) && asked.Tree == then.Tree && !madeAgain)
                 {
                     _ = await SyncAsync(asked with { Rebuild = false, Why = MadeByItsRead }, cancellationToken).ConfigureAwait(false);
-                    return await ReadOnlyOfAsync(run, agent, cancellationToken, madeAgain: true).ConfigureAwait(false);
+                    return await ReadOnlyOfAsync(run, agent, agentsWork, cancellationToken, madeAgain: true).ConfigureAwait(false);
                 }
 
                 throw new HarnessException(
@@ -976,17 +1018,17 @@ public sealed class CodebaseGraphService(
 
         // A view is the overlay of its worktree over the base it stands on: what it holds otherwise is linked from the base's lookups, else all of it, in memory.
         var files = record.Whole(manifest.Files);
-        var viewTree = await OverBaseAsync(run, agent, record, files, manifest, cancellationToken).ConfigureAwait(false)
-            ?? await LinkedTreeAsync(run, agent, record.Tree, files, record.Base, cancellationToken, keyNaming: manifest.KeyNaming, record: record).ConfigureAwait(false);
+        var viewTree = await OverBaseAsync(run, agent, record, files, manifest, agentsWork, cancellationToken).ConfigureAwait(false)
+            ?? await LinkedTreeAsync(run, agent, record.Tree, files, record.Base, agentsWork, cancellationToken, keyNaming: manifest.KeyNaming, record: record).ConfigureAwait(false);
 
-        return ReadOf(run, viewTree, EmptyExtracts, manifest.Languages, manifest.Claims, cancellationToken);
+        return ReadOf(run, viewTree, EmptyExtracts, manifest.Languages, manifest.Claims, agentsWork, cancellationToken);
     }
 
     /// <summary>
     /// The view <paramref name="view"/> of <paramref name="files"/>, as its <paramref name="record"/> says it, by the lookups of the base of <paramref name="manifest"/> it stands on
     /// with what it holds otherwise over them, in this process alone - or of the base this process holds, where that manifest's are not written yet; null where there are none that read, or an extract it is linked from does not.
     /// </summary>
-    private async Task<Tree?> OverBaseAsync(OrchestratorLayout run, string view, CodeGraphView record, IReadOnlyDictionary<string, CodeGraphFileEntry> files, CodeGraphManifest manifest, CancellationToken cancellationToken)
+    private async Task<Tree?> OverBaseAsync(OrchestratorLayout run, string view, CodeGraphView record, IReadOnlyDictionary<string, CodeGraphFileEntry> files, CodeGraphManifest manifest, GraphAgentsWork? agentsWork, CancellationToken cancellationToken)
     {
         // Between a manifest and its lookups the base has none that read: the view is linked from the base this process holds still, by what they
         // hold otherwise alone, never the tree whole.
@@ -1017,7 +1059,9 @@ public sealed class CodebaseGraphService(
             // The base's projects are linked with what they were told to run: told again, from the files that tell of generators, only where a file the view holds otherwise may say it.
             var tells = otherwise.SelectMany(path => new[] { from.Files!.GetValueOrDefault(path), linked.GetValueOrDefault(path) }).OfType<CodeGraphFile>()
                 .Any(TellsOfGenerators);
-            var generated = tells ? await GeneratingAsync(linked, files, told: null, changed: [], unbound: NoneUnbound, record.Tree, run, view, cancellationToken, beneath: from.Lookups).ConfigureAwait(false) : null;
+            var generated = tells
+                ? await HoldingAsync(run, view, record.Tree, agentsWork, () => GeneratingAsync(linked, files, told: null, changed: [], unbound: NoneUnbound, record.Tree, run, view, cancellationToken, beneath: from.Lookups), cancellationToken).ConfigureAwait(false)
+                : null;
 
             return MovingFrom(run, from, linked, path => linked.GetValueOrDefault(path), linked.Changed, RootOf(record.Tree), manifest.KeyNaming, cancellationToken) is { } moving
                 ? LayeredOrNull(run, new Tree(view, record.Tree, files, null, linked.ToImmutable(), null, record.Base) { View = record, Generated = generated }, moving with { Moved = [.. moving.Moved.Union(otherwise, StringComparer.Ordinal)] })
@@ -1038,7 +1082,7 @@ public sealed class CodebaseGraphService(
     /// extract again. The base, given its <paramref name="manifest"/>, is held from it the one way a base is
     /// (<see cref="Tree.Of"/>); a view is its <paramref name="record"/>'s. <paramref name="cancellationToken"/> ends a take-out's wait.
     /// </summary>
-    private async Task<Tree> LinkedTreeAsync(OrchestratorLayout run, string view, string treePath, IReadOnlyDictionary<string, CodeGraphFileEntry> files, string @base, CancellationToken cancellationToken, IReadOnlyList<string>? keyNaming = null, CodeGraphManifest? manifest = null, CodeGraphView? record = null)
+    private async Task<Tree> LinkedTreeAsync(OrchestratorLayout run, string view, string treePath, IReadOnlyDictionary<string, CodeGraphFileEntry> files, string @base, GraphAgentsWork? agentsWork, CancellationToken cancellationToken, IReadOnlyList<string>? keyNaming = null, CodeGraphManifest? manifest = null, CodeGraphView? record = null)
     {
         var linked = new ChangedMap<CodeGraphFile>(NoFiles, ReferenceEqualityComparer.Instance);
 
@@ -1047,7 +1091,7 @@ public sealed class CodebaseGraphService(
             linked[path] = new CodeGraphFile(path, entry.Language, entry is { Extract: { } name, State: not CodeFileStates.Generated } ? ReadExtract(run, name, path, cancellationToken)?.Extract : null);
         }
 
-        var generated = await GeneratingAsync(linked, files, told: null, changed: [], unbound: NoneUnbound, treePath, run, view, cancellationToken).ConfigureAwait(false);
+        var generated = await HoldingAsync(run, view, treePath, agentsWork, () => GeneratingAsync(linked, files, told: null, changed: [], unbound: NoneUnbound, treePath, run, view, cancellationToken), cancellationToken).ConfigureAwait(false);
         var link = CodeGraphLinker.Link([.. linked.Values], RootOf(treePath), keyNaming);
 
         return manifest is not null
@@ -1064,7 +1108,7 @@ public sealed class CodebaseGraphService(
     /// Where the tree at <paramref name="tree"/> stands, as a link of it is told (<see cref="CodeGraphTreeRoot"/>): how paths
     /// compare there asked of the file system where a link reads a path of the machine, once.
     /// </summary>
-    private CodeGraphTreeRoot RootOf(string tree) => new(tree, () => PathCase.Nearest(_fileSystem, tree));
+    private CodeGraphTreeRoot RootOf(string tree) => CodeGraphTreeRoot.Of(_fileSystem, tree);
 
     /// <summary>The file <paramref name="path"/> as the linker is given it: a generated file under <c>generated: exclude</c> is listed and its extract kept, its declarations left out of the link.</summary>
     /// <param name="path">Its path.</param>
@@ -1200,6 +1244,11 @@ public sealed class CodebaseGraphService(
 
             try
             {
+                if (request.Rebuild)
+                {
+                    await ForgetResolvedAsync(graph, request.Run, agent, cancellationToken).ConfigureAwait(false);
+                }
+
                 return await new Sync(this, graph, request, cancellationToken).WholeAsync().ConfigureAwait(false);
             }
             finally
@@ -1236,6 +1285,28 @@ public sealed class CodebaseGraphService(
             }
 
             before = graph.Base?.Manifest ?? ManifestOrNull(request.Run);
+
+            if (request.Rebuild)
+            {
+                await ForgetResolvedAsync(graph, request.Run, BaseView, cancellationToken).ConfigureAwait(false);
+
+                // What each agent's tree keeps was copied out of the base's, or made over it: none of it is left to be gone by.
+                foreach (var agent in _store.GraphViews(request.Run))
+                {
+                    var gate = graph.GateOf(agent);
+                    await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                    try
+                    {
+                        await ForgetResolvedAsync(graph, request.Run, agent, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }
+            }
+
             made = await sync.WholeAsync().ConfigureAwait(false);
         }
         finally
@@ -1249,6 +1320,36 @@ public sealed class CodebaseGraphService(
         }
 
         return made;
+    }
+
+    /// <summary>
+    /// Takes out all each resolver keeps of the view <paramref name="view"/>, in memory and on the disk, what its programs keep there among it: what a person who asks for the graph
+    /// to be made again has a wrong record go by. The folders its children write stay, empty, as an isolation decided for the tree names them.
+    /// Under the view's gate, and each place held as a bind holds it.
+    /// </summary>
+    private async Task ForgetResolvedAsync(Graph graph, OrchestratorLayout run, string view, CancellationToken cancellationToken)
+    {
+        if (view != BaseView)
+        {
+            // No sync follows, in this process, a link whose resolvers no longer hold what it was made of.
+            graph.Views.TryRemove(view, out _);
+            graph.Standings.TryRemove(view, out _);
+            graph.Moved.TryRemove(view, out _);
+        }
+
+        foreach (var resolver in _resolvers.All)
+        {
+            var place = ResolvedPlace(run, view, resolver);
+            resolver.Dropped(place);
+
+            using var held = await _store.HoldGraphResolvedAsync(place, cancellationToken).ConfigureAwait(false);
+            new ToolFolder(_fileSystem, run.GraphDirectory, place).Keep(resolver.ChildrenWrite.ToHashSet(StringComparer.Ordinal));
+
+            foreach (var written in resolver.ChildrenWrite)
+            {
+                new ToolFolder(_fileSystem, place, Path.Combine(place, written)).Keep(new HashSet<string>());
+            }
+        }
     }
 
     /// <summary>
@@ -1622,6 +1723,15 @@ public sealed class CodebaseGraphService(
     /// <param name="why">Why.</param>
     internal static string ResolvedWhole(OrchestratorLayout run, string view, string language, string what, string why)
         => $"the codebase graph's view '{view}' of run '{run.Name}': its {language} resolver {what} whole, though the sync told it its change - {why}.";
+
+    /// <summary>
+    /// What a sync of <paramref name="run"/>'s view <paramref name="view"/> says of what a resolver's program made from nothing
+    /// (<see cref="CodeGraphBinding.Anew"/>): the one wording, said once in the sync's text and kept among its notes.
+    /// </summary>
+    /// <param name="run">The run.</param>
+    /// <param name="view">The view bound.</param>
+    /// <param name="anew">What the resolver told: which program, of what, and why.</param>
+    internal static string ResolvedAnew(OrchestratorLayout run, string view, string anew) => $"the codebase graph's view '{view}' of run '{run.Name}': {anew}.";
 
     /// <summary>
     /// What a sync of <paramref name="run"/>'s view <paramref name="view"/> says of a record kept with a journal that the store
@@ -2123,6 +2233,9 @@ public sealed class CodebaseGraphService(
 
         /// <summary>Whether it is a tree as one side of a change holds it (<see cref="WithAsync"/>), whose files are its own: no extract of a side's is kept on the disk.</summary>
         public bool Compared { get; init; }
+
+        /// <summary>Of one side of a change, what a language's resolver lacked to bind its files as it holds them, with those files; none where each was bound.</summary>
+        public IReadOnlyList<GraphLacking> Lacking { get; init; } = [];
 
         /// <summary>
         /// Of one side of a change, each node whose edges it was linked otherwise for than the tree both sides are made of; null where its link says not which,
@@ -2703,7 +2816,7 @@ public sealed class CodebaseGraphService(
             var baseSync = new Sync(_service, _graph, _request with { Worktree = null }, _cancellationToken);
             var baseTree = baseSync.Readable()
                 ?? throw (Exception?)baseSync.Unread ?? new InvalidOperationException("a view is synced after its base");
-            var before = _request.Rebuild ? null : Current();
+            var before = _request.Rebuild ? null : Current() is { } stood && !Outlived(stood) ? stood : null;
             _bound = (_request.Rebuild ? null : before?.Entries ?? baseTree.Entries, _run);
             var (listed, head, dirty) = await ListAsync(paths: null).ConfigureAwait(false);
             var sameReading = SameReading(baseTree.Manifest!);
@@ -2745,7 +2858,7 @@ public sealed class CodebaseGraphService(
             var linked = await LinkAsync(entries, follows).ConfigureAwait(false);
 
             // Made to stand on the base the one way a view is (CodeGraphView.Onto), its overlay made over that very base.
-            var made = new CodeGraphView(CodeGraphManifest.CurrentSchema, _request.Agent, _tree, baseTree.Base, head, dirty, _service._time.GetUtcNow(), ImmutableSortedDictionary<string, CodeGraphFileEntry>.Empty, [])
+            var made = new CodeGraphView(CodeGraphManifest.CurrentSchema, _request.Agent, _tree, baseTree.Base, head, dirty, _service._time.GetUtcNow(), ImmutableSortedDictionary<string, CodeGraphFileEntry>.Empty, []) { MadeAgain = baseTree.Manifest!.MadeAgain }
                 .Onto(baseTree.Base, CodeGraphView.OverlayOf(entries, baseTree.Entries));
 
             _graph.Bases[baseTree.Base] = baseTree.Manifest!;
@@ -2888,6 +3001,8 @@ public sealed class CodebaseGraphService(
                 return (map, paths, CodeGraphManifest.DigestOf(_versions, CodeGraphManifest.SumOf(map, followed, paths)));
             }
 
+            // Each view compares it at its own next sync, so nothing is taken from under one that is read meanwhile.
+            var madeAgain = _request.Rebuild ? JournalLines.MadeName() : ownPrevious ? previous?.MadeAgain : null;
             var (files, changed, digest) = Made();
             var held = _graph.Base is { } known && previous is not null && known.Base == previous.Digest && ownPrevious
                 ? ReferenceEquals(known.Entries, previous.Files) ? known : known with { Entries = previous.Files, Manifest = previous }
@@ -3058,6 +3173,7 @@ public sealed class CodebaseGraphService(
 
                         // A base kept as it stood was read by the readings it stands on, each of them the tree's still.
                         Readings = _linkedReadings ?? readBy,
+                        MadeAgain = madeAgain,
                     },
                     after,
                     paths,
@@ -3102,10 +3218,15 @@ public sealed class CodebaseGraphService(
         /// a listing would say it, and each kept, read again or taken out of the tree's graph, with every file beneath it
         /// (<see cref="SortedPaths.Taken"/>, found from the paths alone); then linked again and its records written, its line naming each path it took
         /// (<see cref="CodeGraphSyncLine.Took"/>). Where git cannot name them - that commit no longer held, or either naming
-        /// none - the tree is synced whole.
+        /// none - the tree is synced whole, as a view is that the base was made again since (<see cref="Outlived"/>).
         /// </summary>
         public async Task<Tree> PathsAsync(Tree current, IReadOnlyList<string> paths)
         {
+            if (Outlived(current))
+            {
+                return await WholeAsync().ConfigureAwait(false);
+            }
+
             // HEAD is asked before anything is listed, so the head recorded is never newer than what was taken.
             var head = await HeadAsync().ConfigureAwait(false);
             var asked = new List<string>();
@@ -3292,7 +3413,7 @@ public sealed class CodebaseGraphService(
             // a check that wrote linked the tree again, which holds each file's extract, made again from its file where it did
             // not read.
             var extracts = new Dictionary<string, FileExtract>(StringComparer.Ordinal);
-            var read = _service.ReadOf(_run, tree, extracts, _shape.Languages, _shape.Claims, _cancellationToken);
+            var read = _service.ReadOf(_run, tree, extracts, _shape.Languages, _shape.Claims, _request.AgentsWork, _cancellationToken);
             var untold = new List<UntoldExtract>();
 
             try
@@ -3700,6 +3821,9 @@ public sealed class CodebaseGraphService(
                     directory));
         }
 
+        /// <summary>Whether <paramref name="view"/>, an agent's, holds what was bound before a person had the base made again whole (<see cref="CodeGraphManifest.MadeAgain"/>).</summary>
+        private bool Outlived(Tree view) => view.View is { } record && (_graph.Base?.Manifest ?? _service.ManifestOrNull(_run)) is { } current && record.MadeAgain != current.MadeAgain;
+
         /// <summary>Why a graph a step said to rebuild was built again whole.</summary>
         private const string Rebuilding = "the step said rebuild: every file is extracted again";
 
@@ -3765,13 +3889,22 @@ public sealed class CodebaseGraphService(
 
             // HEAD is asked before the tree is listed, so the head recorded is never newer than what the listing took: a
             // HEAD that moves while it is listed leaves an older head, whose next sync by paths takes again what moved.
-            var head = withHead ? await HeadAsync().ConfigureAwait(false) : null;
+            // Of the whole tree one git tells HEAD and what the working files change, in that order, and the index is listed
+            // after: a file staged between the two is told as differing, and so is hashed, whatever the index holds by then.
+            var head = withHead && paths is not null ? await HeadAsync().ConfigureAwait(false) : null;
 
             try
             {
                 var git = _service._gitClient;
+                IReadOnlyList<GitWorkingFile>? atHead = null;
+
+                if (withHead && paths is null)
+                {
+                    (atHead, head) = await git.ListWorkingFilesAtHeadAsync(_tree, _cancellationToken).ConfigureAwait(false);
+                }
+
                 indexed = paths is null ? await git.ListIndexAsync(_tree, _cancellationToken).ConfigureAwait(false) : await git.ListIndexAsync(_tree, paths, _cancellationToken).ConfigureAwait(false);
-                working = paths is null ? await git.ListWorkingFilesAsync(_tree, _cancellationToken).ConfigureAwait(false) : await git.ListWorkingFilesAsync(_tree, paths, _cancellationToken).ConfigureAwait(false);
+                working = atHead ?? (paths is null ? await git.ListWorkingFilesAsync(_tree, _cancellationToken).ConfigureAwait(false) : await git.ListWorkingFilesAsync(_tree, paths, _cancellationToken).ConfigureAwait(false));
             }
             catch (Exception ex) when (KnownCauses.Answerable(ex) || ex is ProgramStartException)
             {
@@ -4153,7 +4286,7 @@ public sealed class CodebaseGraphService(
                     // read again.
                     var state = StateOf(claimant, generated: before.Why is not null, _shape);
 
-                    if (state == CodeFileStates.Generated && CodeFileStates.Declares(before.State) && _service._resolvers.All.Any(resolver => resolver.Language == claimant.Language))
+                    if (state == CodeFileStates.Generated && CodeFileStates.Declares(before.State) && _service._resolvers.Of(claimant.Language) is not null)
                     {
                         return null;
                     }
@@ -4253,11 +4386,16 @@ public sealed class CodebaseGraphService(
             var read = new ConcurrentBag<(string Path, string Blob, CodeGraphFileEntry Entry, CodeGraphStoredExtract? Stored, FileStanding? Seen)>();
             var options = new ParallelOptions { MaxDegreeOfParallelism = ReadTogether, CancellationToken = _cancellationToken };
 
-            await Parallel.ForEachAsync(files, options, async (file, token) =>
+            // One file is no progress to show.
+            using (var progress = files.Count > 1 ? CallProgress.Current?.Begin(new WorkUnderWay("reading the codebase", Unit: "file", Done: 0, Total: files.Count)) : null)
             {
-                var (entry, stored, seen) = await ReadOneAsync(file.Path, file.Blob, now, token).ConfigureAwait(false);
-                read.Add((file.Path, file.Blob, entry, stored, seen));
-            }).ConfigureAwait(false);
+                await Parallel.ForEachAsync(files, options, async (file, token) =>
+                {
+                    var (entry, stored, seen) = await ReadOneAsync(file.Path, file.Blob, now, token).ConfigureAwait(false);
+                    read.Add((file.Path, file.Blob, entry, stored, seen));
+                    progress?.One();
+                }).ConfigureAwait(false);
+            }
 
             var looked = read.Where(file => file.Entry.State is not CodeFileStates.Unreadable).ToList();
             var moved = new HashSet<string>(StringComparer.Ordinal);
@@ -4580,7 +4718,6 @@ public sealed class CodebaseGraphService(
                 : [.. Work.Each(entries.Keys)];
 
             // The readings of the languages of the files looked at, each asked once.
-            var bound = _service._resolvers.All.Select(resolver => resolver.Language).ToHashSet(StringComparer.Ordinal);
             await _readings.ReadyAsync(
                 looked.Select(path => (Extractor: entries.TryGetValue(path, out var entry) && entry.Language is { } language ? _service._extractors.Find(language) : null, Path: path))
                     .Where(file => file.Extractor is not null).Select(file => (file.Extractor!, file.Path)),
@@ -4594,7 +4731,7 @@ public sealed class CodebaseGraphService(
                 }
 
                 if (entry.Extract is not null && entry.Language is { } language && _service._extractors.Find(language) is { } reader
-                    && ReadElse(path, entry, reader, bound.Contains(language) && CodeGraphTree.LinkedBy(entry) is not null, settings))
+                    && ReadElse(path, entry, reader, _service._resolvers.Of(language) is not null && CodeGraphTree.LinkedBy(entry) is not null, settings))
                 {
                     unsettled.Add((path, entry.Blob!));
                 }
@@ -4783,10 +4920,6 @@ public sealed class CodebaseGraphService(
 
             foreach (var resolver in _service._resolvers.All)
             {
-                // Each resolver is of a language an implementation reads: the service refuses one that is not (Readable).
-                var extractor = _service._extractors.Find(resolver.Language)
-                    ?? throw new InvalidOperationException($"the resolver of the language '{resolver.Language}' is of a language an implementation of the graph reads");
-
                 var tree = TreeOf(resolver, entries, follows ? entries.Written.Union(files.Written, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal) : null) with { Before = before, HeldAsync = owedAsync, IsLeft = _owed.ContainsKey };
                 Func<string, FileExtract?> held = path => files.TryGetValue(path, out var file) ? file.Extract : null;
                 var why = failed?.GetValueOrDefault(resolver.Language);
@@ -4795,6 +4928,8 @@ public sealed class CodebaseGraphService(
                 {
                     await owedAsync().ConfigureAwait(false);
                 }
+
+                using var progress = CallProgress.Current?.Begin(new WorkUnderWay("references being bound", resolver.Language));
 
                 var binding = why is not null
                     ? CodeGraphResolvers.Failing(resolver, tree, held, why)
@@ -4812,6 +4947,11 @@ public sealed class CodebaseGraphService(
                     Whole(resolver.Language, WholeBound, whole);
                 }
 
+                foreach (var anew in binding.Anew)
+                {
+                    Note(ResolvedAnew(_run, _view, anew));
+                }
+
                 foreach (var (path, file) in binding.Files)
                 {
                     Work.Step();
@@ -4824,14 +4964,17 @@ public sealed class CodebaseGraphService(
                         continue;
                     }
 
-                    var name = CodeGraphIds.ExtractName(entry.Blob!, path, resolver.Language, extractor.Version, file.Tag);
+                    // A file a resolver binds is of a language it binds, each of which an implementation reads: the service refuses a resolver of one none does (Readable).
+                    var extractor = _service._extractors.Find(entry.Language!)!;
+                    var tag = CodeGraphReadings.WithBound(entry.Settings, file.Tag, extractor.Takes.Count > 0);
+                    var name = CodeGraphIds.ExtractName(entry.Blob!, path, extractor.Language, extractor.Version, tag);
 
                     if (name != entry.Extract)
                     {
                         // The extract the entry named until now - one this sync's read wrote among them, which no record
                         // names - is dropped by the entry's write over it (EntryMap).
-                        Keep(name, new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, resolver.Language, extractor.Version, entry.Blob!, path, entry.Lines ?? 1, file.Extract) { Settings = file.Tag });
-                        entries[path] = entry = entry with { Extract = name, Settings = file.Tag };
+                        Keep(name, new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, entry.Blob!, path, entry.Lines ?? 1, file.Extract) { Settings = tag });
+                        entries[path] = entry = entry with { Extract = name, Settings = tag };
                         _read[path] = file.Extract;
                     }
 
@@ -4912,11 +5055,12 @@ public sealed class CodebaseGraphService(
 
         /// <summary>
         /// How the tree was when it was last bound: as <paramref name="from"/>, a tree this process linked, holds it; else as
-        /// the records the sync started from do (<see cref="_bound"/>), each extract read as it is asked of. Null where it
-        /// started from none.
+        /// the records the sync started from do (<see cref="_bound"/>), each extract read as it is asked of. A view's link may
+        /// follow the main checkout's tree, as its first sync in a process does, while its records were bound since: it is held
+        /// to its records then. Null where it started from none.
         /// </summary>
         private CodeGraphBefore? Before(Tree? from)
-            => from is { Files: { } held } ? new CodeGraphBefore(from.Entries, path => held.GetValueOrDefault(path)?.Extract)
+            => from is { Files: { } held } && (_view == BaseView || _bound.Entries is null || ReferenceEquals(from.Entries, _bound.Entries)) ? new CodeGraphBefore(from.Entries, path => held.GetValueOrDefault(path)?.Extract)
                 : _bound is var (entries, run) && entries is not null
                     ? new CodeGraphBefore(entries, path => entries.GetValueOrDefault(path)?.Extract is { } name ? _service.ExtractOrNull(run, name, path, out _)?.Extract : null)
                     : null;
@@ -4936,9 +5080,17 @@ public sealed class CodebaseGraphService(
         /// </summary>
         private CodeGraphTree TreeOf(ICodeGraphResolver resolver, EntryMap entries, IReadOnlySet<string>? changed)
         {
-            var tree = new CodeGraphTree(_tree, ResolvedPlace(_run, _view, resolver), entries.ToImmutable()) { LinkedFiles = entries.LinkedFiles, ListedStillAsync = (files, _) => ListedStillAsync(entries, files) };
+            var tree = new CodeGraphTree(_tree, ResolvedPlace(_run, _view, resolver), entries.ToImmutable())
+            {
+                LinkedFiles = entries.LinkedFiles,
+                ListedStillAsync = (files, _) => ListedStillAsync(entries, files),
+                MadeFrom = _request.Rebuild ? null
+                    : _view != BaseView ? FromBase(_run, resolver)
+                    : _bound is { Entries: not null, Run: { } from } && !ReferenceEquals(from, _run) ? new(ResolvedPlace(from, BaseView, resolver), Stays: false)
+                    : null,
+            };
 
-            return changed is null ? tree : tree.Following(resolver.Language, changed, entries.From, entries.LinkedSince?.Digest);
+            return changed is null ? tree : tree.Following(resolver.Languages, changed, entries.From, entries.LinkedSince?.Digest);
         }
 
         /// <summary>
@@ -4994,7 +5146,7 @@ public sealed class CodebaseGraphService(
     /// given ends the wait for a sync's start or end in this process, and a take-out's wait of an extract read as asked
     /// where no asking call named its own stop (<see cref="CodebaseGraphRead.AskedBy"/>).
     /// </summary>
-    private CodebaseGraphRead ReadOf(OrchestratorLayout run, Tree tree, IReadOnlyDictionary<string, FileExtract> checkedExtracts, IReadOnlyList<string>? languages, IReadOnlyDictionary<string, IReadOnlyList<string>>? claims, CancellationToken cancellationToken)
+    private CodebaseGraphRead ReadOf(OrchestratorLayout run, Tree tree, IReadOnlyDictionary<string, FileExtract> checkedExtracts, IReadOnlyList<string>? languages, IReadOnlyDictionary<string, IReadOnlyList<string>>? claims, GraphAgentsWork? agentsWork, CancellationToken cancellationToken)
         => new(
             tree.Name,
             RootOf(tree.Path),
@@ -5002,7 +5154,7 @@ public sealed class CodebaseGraphService(
             tree.Entries,
             tree.Compared || tree.Linked is not null ? tree.Files : null,
             checkedExtracts,
-            () => CodeGraphSymbolsFile.Of(tree.Linked ?? LinkedAgain(run, tree, cancellationToken), tree.Base),
+            () => CodeGraphSymbolsFile.Of(tree.Linked ?? LinkedAgain(run, tree, agentsWork, cancellationToken), tree.Base),
             (path, entry, stop) => ReadExtract(run, entry.Extract!, path, stop)?.Extract,
             tree.Linked?.Join,
             GraphOf(run).Reading(this, run, cancellationToken),
@@ -5018,10 +5170,10 @@ public sealed class CodebaseGraphService(
     /// The link of <paramref name="tree"/>, which is held by its lookups alone: made again in memory from its files' extracts, where
     /// a part of the lookups is found not to read as they answer.
     /// </summary>
-    private CodeGraphLinked LinkedAgain(OrchestratorLayout run, Tree tree, CancellationToken cancellationToken)
+    private CodeGraphLinked LinkedAgain(OrchestratorLayout run, Tree tree, GraphAgentsWork? agentsWork, CancellationToken cancellationToken)
         => tree is not { Lookups: { } lookups } ? throw new InvalidOperationException("a tree is answered from once it is linked, or has its lookups")
             : tree.Compared ? CodeGraphLinker.Link([.. tree.Files!.Values], RootOf(tree.Path), lookups.Made.KeyNaming)
-            : LinkedTreeAsync(run, tree.Name, tree.Path, tree.Entries, tree.Base, cancellationToken, lookups.Made.KeyNaming, tree.Manifest, tree.View).GetAwaiter().GetResult().Linked!;
+            : LinkedTreeAsync(run, tree.Name, tree.Path, tree.Entries, tree.Base, agentsWork, cancellationToken, lookups.Made.KeyNaming, tree.Manifest, tree.View).GetAwaiter().GetResult().Linked!;
 
     /// <summary>
     /// The lookups on disk of the graph of the manifest of <paramref name="digest"/>, of a tree standing at <paramref name="tree"/>
@@ -5350,11 +5502,16 @@ public sealed class CodebaseGraphService(
     }
 
     /// <inheritdoc/>
-    public async Task<CodebaseGraphChanges> ChangesAsync(CodebaseGraphSync request, CodebaseGraphRead read, string baseCommit, CancellationToken cancellationToken = default)
+    public Task<CodebaseGraphChanges> ChangesAsync(CodebaseGraphSync request, CodebaseGraphRead read, string baseCommit, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(read);
+        return HoldingAsync(request, () => ChangesHeldAsync(request, read, baseCommit, cancellationToken), cancellationToken);
+    }
 
+    /// <summary><see cref="ChangesAsync"/>, the tree's toolchain held.</summary>
+    private async Task<CodebaseGraphChanges> ChangesHeldAsync(CodebaseGraphSync request, CodebaseGraphRead read, string baseCommit, CancellationToken cancellationToken)
+    {
         var paths = await DifferingAsync(request, baseCommit, cancellationToken).ConfigureAwait(false);
 
         if (paths.Count == 0)
@@ -5420,11 +5577,16 @@ public sealed class CodebaseGraphService(
     }
 
     /// <inheritdoc/>
-    public async Task<CodebaseGraphCompared> CompareAsync(CodebaseGraphSync request, IReadOnlyList<CodeFileSides> files, bool reach, CancellationToken cancellationToken = default)
+    public Task<CodebaseGraphCompared> CompareAsync(CodebaseGraphSync request, IReadOnlyList<CodeFileSides> files, bool reach, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(files);
+        return HoldingAsync(request, () => CompareHeldAsync(request, files, reach, cancellationToken), cancellationToken);
+    }
 
+    /// <summary><see cref="CompareAsync"/>, the tree's toolchain held.</summary>
+    private async Task<CodebaseGraphCompared> CompareHeldAsync(CodebaseGraphSync request, IReadOnlyList<CodeFileSides> files, bool reach, CancellationToken cancellationToken)
+    {
         var never = NeverListed(request.WorktreesRoot);
         var listed = files.Select(file => file.Path).Where(path => Holds(path, never, request.Shape, _platform.PathComparison)).ToHashSet(StringComparer.Ordinal);
 
@@ -5695,24 +5857,24 @@ public sealed class CodebaseGraphService(
                     // again by this sync, so no file is linked here as holding none.
                     var tree = await WholeHeldAsync(graph, request, cancellationToken).ConfigureAwait(false);
                     var held = Followed(request.Run, tree, request.Shape.KeyNaming)
-                        ?? await LinkedTreeAsync(request.Run, tree.Name, tree.Path, tree.Entries, tree.Base, cancellationToken, request.Shape.KeyNaming, tree.Manifest, tree.View).ConfigureAwait(false);
+                        ?? await LinkedTreeAsync(request.Run, tree.Name, tree.Path, tree.Entries, tree.Base, request.AgentsWork, cancellationToken, request.Shape.KeyNaming, tree.Manifest, tree.View).ConfigureAwait(false);
                     var now = await WithAsync(held, are, request.Shape.KeyNaming, request.Run, cancellationToken).ConfigureAwait(false);
                     var then = await WithAsync(held, were, request.Shape.KeyNaming, request.Run, cancellationToken).ConfigureAwait(false);
-                    using var before = ReadOf(request.Run, then, EmptyExtracts, request.Shape.Languages, request.Shape.Claims, cancellationToken);
-                    using var after = ReadOf(request.Run, now, EmptyExtracts, request.Shape.Languages, request.Shape.Claims, cancellationToken);
+                    using var before = ReadOf(request.Run, then, EmptyExtracts, request.Shape.Languages, request.Shape.Claims, request.AgentsWork, cancellationToken);
+                    using var after = ReadOf(request.Run, now, EmptyExtracts, request.Shape.Languages, request.Shape.Claims, request.AgentsWork, cancellationToken);
 
                     var (told, tells) = (new CodebaseGraphQueries(before), new CodebaseGraphQueries(after));
 
                     // A side whose code holds conditions a build decides is read as each build of its view compiles it.
                     FileExtract? InBuilds(string path, SideRead side, CodebaseGraphQueries view)
                         => side is { Text.Extract: { } extract, Language: { } language, Whole: { } whole } && view.ExtractOf(path)?.Builds is { } builds && _extractors.Find(language) is { } reader
-                            ? reader.Extract(new CodeFileInput(path, CodeText.Of(whole)) { Units = units.Of(language, path).Names, Compared = true, Builds = builds })
+                            ? reader.Extract(new CodeFileInput(path, CodeText.Of(whole)) { Units = units.Of(language, path).Names, Type = units.Of(language, path).Type, Compared = true, Builds = builds })
                             : side.Text?.Extract;
 
                     var changes = await CodebaseCodeChanges.OfAsync([.. were.Keys.Select(path => Sides(path, were[path], InBuilds(path, were[path], told), are[path], InBuilds(path, are[path], tells), runs.Contains(path)))], told, tells, Differing(then.Files!, now.Files!), Relinked(then, now), async path => InBuilds(path, await standing(path).ConfigureAwait(false), tells)).ConfigureAwait(false);
 
                     return (
-                        (GraphBefore?)CodebaseAffected.Before(told, tells, changes),
+                        (GraphBefore?)CodebaseAffected.Before(told, tells, changes).Lacks([.. then.Lacking, .. now.Lacking]),
                         (string?)null,
                         (IReadOnlySet<string>)were.Keys.Where(path => told.TestFile(path) || tells.TestFile(path)).ToHashSet(StringComparer.Ordinal));
                 },
@@ -5720,7 +5882,7 @@ public sealed class CodebaseGraphService(
                 request.Run,
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || ex is VersionNotBoundException)
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
         {
             // The changes stand, and what is told of them goes on past this: what failed, said alone - a defect passes on as one.
             return (null, HarnessException.CauseOf(ex).TrimEnd('.'), new HashSet<string>(StringComparer.Ordinal));
@@ -5740,7 +5902,7 @@ public sealed class CodebaseGraphService(
         return new CodeComparedSides(path, then, now)
         {
             Language = language,
-            Compiled = _resolvers.All.Any(resolver => resolver.Language == language),
+            Compiled = _resolvers.Of(language) is not null,
             Built = reader?.BuiltBy is not null,
             Named = reader?.NamesByPath == true,
             ImportsRun = reader?.ImportsRun == true,
@@ -5809,14 +5971,16 @@ public sealed class CodebaseGraphService(
             }
         }
 
+        var lacking = new List<GraphLacking>();
+
         foreach (var resolver in _resolvers.All)
         {
             var texts = Work.Each(moved)
-                .Where(side => (side.Value.Language ?? tree.Entries.GetValueOrDefault(side.Key)?.Language) == resolver.Language)
+                .Where(side => (side.Value.Language ?? tree.Entries.GetValueOrDefault(side.Key)?.Language) is { } language && resolver.Languages.Contains(language, StringComparer.Ordinal))
                 .ToDictionary(side => side.Key, side => side.Value.Bound, StringComparer.Ordinal);
             var place = ResolvedPlace(run, tree.Name, resolver);
             var version = new CodeGraphVersion(
-                new CodeGraphTree(tree.Path, place, tree.Entries) { LinkedFiles = tree.LinkedFiles },
+                new CodeGraphTree(tree.Path, place, tree.Entries) { LinkedFiles = tree.LinkedFiles, MadeFrom = tree.Name != BaseView ? FromBase(run, resolver) : null },
                 new CodeGraphTree(tree.Path, place, entries),
                 texts,
                 path => files.GetValueOrDefault(path)?.Extract)
@@ -5824,17 +5988,34 @@ public sealed class CodebaseGraphService(
                 Was = path => tree.Files!.GetValueOrDefault(path)?.Extract,
             };
 
-            foreach (var (path, extract) in await CodeGraphResolvers.BindVersionAsync(resolver, version, cancellationToken).UnwoundAsync().ConfigureAwait(false))
+            IReadOnlyDictionary<string, FileExtract> bound;
+
+            try
+            {
+                bound = await CodeGraphResolvers.BindVersionAsync(resolver, version, cancellationToken).UnwoundAsync().ConfigureAwait(false);
+
+                // One it gave bound to nothing on this side is as little known as one it could not give.
+                lacking.AddRange(Work.Each(bound).Select(file => (Path: file.Key, Lack: LackOfASide(resolver.Language, file.Value, file.Key))).Where(file => file.Lack is not null).Select(file => new GraphLacking(file.Lack!, [file.Path])));
+            }
+            catch (VersionNotBoundException ex)
+            {
+                // No name of the side's files leads anywhere, and what named them is the tree's as it stands: not known, and said so.
+                lacking.Add(new GraphLacking(new ExtractLack(resolver.Language, ex.Why) { OfASide = true }, [.. texts.Keys.Order(StringComparer.Ordinal)]));
+                bound = Work.Each(texts.Keys).Where(entries.ContainsKey).Select(path => (Path: path, files.GetValueOrDefault(path)?.Extract)).Where(file => file.Extract is not null)
+                    .ToDictionary(file => file.Path, file => file.Extract!.UnboundBy(ex.Why), StringComparer.Ordinal);
+            }
+
+            foreach (var (path, extract) in bound)
             {
                 Work.Step();
-                files[path] = new CodeGraphFile(path, files.GetValueOrDefault(path)?.Language ?? resolver.Language, extract);
+                files[path] = new CodeGraphFile(path, entries[path].Language, extract);
             }
         }
 
         var generated = await GeneratingAsync(files, entries, tree.Generated, [.. moved.Keys], NoneUnbound, tree.Path, run, tree.Name, cancellationToken, comparing: true, beneath: tree.Lookups).ConfigureAwait(false);
 
         var root = RootOf(tree.Path);
-        var compared = tree with { Entries = entries, Files = files.ToImmutable(), Generated = generated, Compared = true };
+        var compared = tree with { Entries = entries, Files = files.ToImmutable(), Generated = generated, Compared = true, Lacking = lacking };
 
         if (tree.Linked is null && MovingFrom(run, tree, files, path => files.GetValueOrDefault(path), files.Changed, root, keyNaming, cancellationToken) is { } moving)
         {
@@ -5845,6 +6026,22 @@ public sealed class CodebaseGraphService(
         return compared with { Linked = linked, Lookups = null, Relinked = linked.Change is { } change ? NodesOf(Work.Each(change.Edges).Select(edge => edge.From)) : null };
 
         static HashSet<string> NodesOf(IEnumerable<string> nodes) => nodes.ToHashSet(StringComparer.Ordinal);
+
+        // What was lacking to bind the file on this side alone: what its project lacked, but where the tree's own file lacks that too, which the tree's lack says; or
+        // why the file itself was bound to nothing, where the tree's own is bound.
+        ExtractLack? LackOfASide(string language, FileExtract extract, string path)
+        {
+            if (extract.Unbound is not { } why)
+            {
+                return null;
+            }
+
+            var own = tree.Files!.GetValueOrDefault(path)?.Extract;
+
+            return extract.Lack is { } lack ? (own?.Lack == lack ? null : lack with { OfASide = true })
+                : own is { Bound: true, Unbound: null } ? new ExtractLack(language, why) { OfASide = true }
+                : null;
+        }
     }
 
     /// <summary>
@@ -5989,6 +6186,9 @@ public sealed class CodebaseGraphService(
     /// </summary>
     private static string ResolvedPlace(OrchestratorLayout run, string view, ICodeGraphResolver resolver) => Path.Combine(run.GraphResolvedDirectory(view), resolver.Language);
 
+    /// <summary>Where <paramref name="resolver"/> keeps what it asked of the main checkout of <paramref name="run"/>, which each view of an agent's tree is made over (<see cref="CodeGraphTree.MadeFrom"/>).</summary>
+    private static CodeGraphMadeFrom FromBase(OrchestratorLayout run, ICodeGraphResolver resolver) => new(ResolvedPlace(run, BaseView, resolver), Stays: true);
+
     /// <summary>No resolver failed: a telling of a tree's generators where no resolver bound it this sync (<see cref="GeneratingAsync"/>).</summary>
     private static readonly IReadOnlySet<string> NoneUnbound = new HashSet<string>(StringComparer.Ordinal);
 
@@ -6074,7 +6274,12 @@ public sealed class CodebaseGraphService(
 
         foreach (var resolver in _resolvers.All)
         {
-            byLanguage[resolver.Language] = await CodeGraphResolvers.UnitsOfAsync(resolver, new CodeGraphTree(tree, ResolvedPlace(run, view, resolver), entries) { LinkedFiles = linked }, held, changed, path => _extractors.LanguagesOf(path, shape.Languages, shape.Claims), cancellationToken).ConfigureAwait(false);
+            var units = await CodeGraphResolvers.UnitsOfAsync(resolver, new CodeGraphTree(tree, ResolvedPlace(run, view, resolver), entries) { LinkedFiles = linked }, held, changed, path => _extractors.LanguagesOf(path, shape.Languages, shape.Claims), cancellationToken).ConfigureAwait(false);
+
+            foreach (var language in resolver.Languages)
+            {
+                byLanguage[language] = units;
+            }
         }
 
         return new(byLanguage);
@@ -6369,7 +6574,7 @@ public sealed class CodebaseGraphService(
 
     /// <summary>The whole text of a side read as <paramref name="language"/>, where a resolver binds that language: what it is bound of; null otherwise, and where no string is so long.</summary>
     private string? WholeOf(string? language, CodeFileDecoding decoded)
-        => decoded.Text is { Length: <= Processes.ProcessRunner.LongestLine } text && _resolvers.All.Any(resolver => resolver.Language == language) ? text.Substring(0, text.Length) : null;
+        => decoded.Text is { Length: <= Processes.ProcessRunner.LongestLine } text && _resolvers.Of(language) is not null ? text.Substring(0, text.Length) : null;
 
     /// <summary>Why a file in <paramref name="state"/> tells no declaration a change-first comparison can read: kept out as generated code, or what its entry says kept it unread.</summary>
     private static string Unextracted(string state, string? why)
@@ -6534,9 +6739,9 @@ public sealed class CodebaseGraphService(
         // one a sync keeps, which reads alone, and a view that holds no extract of the side - one kept out as generated code -
         // finds none by its name (CodebaseGraphRead.Extract). What its units see is no part of it: nothing reads a side's
         // name but that look-up, which misses whatever they see.
-        var digest = CodeGraphReadings.Digest(given.Digest, under.Names, key);
+        var digest = CodeGraphReadings.Digest(given.Digest, under.Lines, key);
 
-        if (leave && !reader.MayBeGenerated(path, text) && _resolvers.All.Any(resolver => resolver.ReadsEach && resolver.Language == extractor.Language))
+        if (leave && !reader.MayBeGenerated(path, text) && _resolvers.Of(extractor.Language) is { ReadsEach: true })
         {
             return new FileRead(EntryOf(null), null, true, lines);
         }
@@ -6546,7 +6751,7 @@ public sealed class CodebaseGraphService(
         try
         {
             // A side of a change tells each declaration's own code too: what the change is told by (CodebaseCodeChanges).
-            var input = new CodeFileInput(path, text) { Settings = given.Settings, Units = under.Names, Names = names, Compared = units is not null };
+            var input = new CodeFileInput(path, text) { Settings = given.Settings, Units = under.Names, Type = under.Type, Names = names, Compared = units is not null };
             extract = reader.Extract(input).WithDigests(text);
 
             if (input.Compared && extract.Codes is null)
@@ -6619,16 +6824,17 @@ public sealed class CodebaseGraphService(
 
     /// <summary>
     /// <paramref name="resolvers"/>, each of a language an implementation of <paramref name="extractors"/> reads; refused, its
-    /// language named, where one is of a language none reads - no file of which the graph holds, so it could bind none: wiring
-    /// that cannot be, told where the service is made, never passed over in silence at each sync.
+    /// language named, where none of the languages of one is read - no file of any of which the graph holds, so it could bind none: wiring
+    /// that cannot be, told where the service is made, never passed over in silence at each sync. One that binds several, one of
+    /// which none reads, binds the files of the others.
     /// </summary>
     private static CodeGraphResolvers Readable(CodeGraphResolvers resolvers, CodeGraphExtractors extractors)
     {
         ArgumentNullException.ThrowIfNull(resolvers);
         ArgumentNullException.ThrowIfNull(extractors);
 
-        return resolvers.All.FirstOrDefault(resolver => extractors.Find(resolver.Language) is null) is { } unread
-            ? throw new ArgumentException($"the resolver of the language '{unread.Language}' binds files no implementation of the graph reads", nameof(resolvers))
+        return resolvers.All.FirstOrDefault(resolver => resolver.Languages.All(language => extractors.Find(language) is null))?.Language is { } unread
+            ? throw new ArgumentException($"the resolver of the language '{unread}' binds files no implementation of the graph reads", nameof(resolvers))
             : resolvers;
     }
 
@@ -6825,7 +7031,7 @@ public sealed class CodebaseGraphService(
     /// Binds each tree's files by their language's toolchain: each resolver one of a language an implementation of the graph
     /// reads (<see cref="Readable"/>).
     /// </summary>
-    private readonly CodeGraphResolvers _resolvers = Readable(resolvers, extractors);
+    private readonly CodeGraphResolvers _resolvers = Readable(resolvers, extractors).Held();
     private readonly OrchestrationStore _store = store;
     private readonly CodeGraphExtractors _extractors = extractors;
     private readonly IHostPlatform _platform = platform;

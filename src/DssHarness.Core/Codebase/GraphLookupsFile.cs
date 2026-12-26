@@ -557,8 +557,13 @@ internal sealed class GraphLookupsFile : IGraphLookups
 
     private GraphLookupsNode NodeAtNumber(int number)
     {
+        // Asked of every edge and part an answer goes through, and nearly always known: what reads one not known is made only for that one.
+        return _nodes.TryGetValue(number, out var known) ? known : Read(number);
+
+        GraphLookupsNode Read(int one)
+            => Contained(one, _nodes, at => GraphLookupsNode.ContainerOf(Find(at)!.Value), Find, (_, value, container) => GraphLookupsNode.Read(value, container?.Id))!;
+
         ReadOnlyMemory<byte>? Find(int at) => _tables.Find(GraphLookupTables.Nodes, GraphTablesForm.Key(at)) ?? throw new InvalidDataException("the graph's lookups name a node they do not hold");
-        return Contained(number, _nodes, at => GraphLookupsNode.ContainerOf(Find(at)!.Value), Find, (_, value, container) => GraphLookupsNode.Read(value, container?.Id))!;
     }
 
     private CodeGraphSymbolEntry EntryOf(GraphLookupsNode node) => new(node.Id, HandleOf(node.Id), node.Kind, [.. node.Paths.Select(PathAt)]) { Names = node.Names, Set = node.Set };

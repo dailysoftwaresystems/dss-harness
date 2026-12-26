@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Runtime;
+using DssHarness.Core.Json;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -949,7 +950,7 @@ internal sealed class FlowOriginsTold(Func<FlowValue, FlowValue> said)
                     : FlowValue.Null;
 
             case FlowOriginKind.Joined:
-                return FlowValue.Of(new JsonArray([.. origin.Reads.ByPath.Values.SelectMany(list => Of(list).ToNode() as JsonArray ?? []).Select(item => item?.DeepClone())]));
+                return FlowValue.Of(new JsonArray([.. origin.Reads.ByPath.Values.SelectMany(list => Of(list).ToNode() as JsonArray ?? []).Select(item => item?.Copy())]));
 
             case FlowOriginKind.Part:
                 var logs = Of(origin.Reads.ByPath[FlowOrigin.PartLogs]).ToNode() as JsonArray;

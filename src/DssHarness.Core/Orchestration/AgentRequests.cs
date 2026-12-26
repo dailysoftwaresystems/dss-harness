@@ -194,4 +194,11 @@ public sealed record DeleteAgentRequest(string StartDirectory, string Orchestrat
     /// says. False from the command line.
     /// </summary>
     public bool ByRun { get; init; }
+
+    /// <summary>
+    /// Whether an agent that only reads is kept, refused (13), where its tree holds a change of its own - an uncommitted file,
+    /// or something under an evidence root - which its deletion otherwise removes with the tree: as a run deletes one at its done end,
+    /// after which nobody comes back to look. A commit made there keeps it either way. Nothing for an agent that works.
+    /// </summary>
+    public bool KeepsChanged { get; init; }
 }

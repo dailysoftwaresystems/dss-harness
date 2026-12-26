@@ -76,6 +76,42 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// What a language's resolver lacked to bind the tree is said as the graph's step ends, naming what to install, and stands
+    /// among its notes: before an agent of the run spends anything, and the step passes.
+    /// </summary>
+    [Fact]
+    public async Task WhatALanguagesResolverLacks_IsSaidAsTheStepEnds_AndStandsAmongItsNotes()
+    {
+        var (harness, repository) = await RepositoryAsync();
+        repository.WriteFile("docs/guide.md", "# Guide\n");
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: map
+                type: graphify-codebase
+            """);
+        const string Said = "markdown is bound to nothing here: its tool is not installed here: install it; a change of a file of it that no project builds runs whole each leg whose project builds the language, or, where the project's type names none, whose project's folder holds the file";
+
+        var result = await Runner(harness, new CodeGraphResolvers([new Toolless()], harness.ProcessRunner)).RunAsync(Run(Step(definition, "map"), repository.Path, definition), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal([Said], result.Output!["notes"]!.AsArray().Select(note => (string?)note));
+        Assert.Contains($"graph: {Said}", harness.StandardError.ToString() + harness.StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>A resolver of a language whose tool is nowhere.</summary>
+    private sealed class Toolless : ICodeGraphResolver
+    {
+        public string Language => "markdown";
+
+        public IResolverPreparationEntry? Preparation => null;
+
+        public Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default) => throw new CodeGraphLackingException("its tool is not installed here: install it");
+
+        public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default) => throw new InvalidOperationException("it was judged");
+    }
+
+    /// <summary>
     /// A graph is a map and never red: a file it could not read fails the step (20) only where its <c>failOn:
     /// incomplete</c> says so, naming each - with the output still given - and passes it otherwise.
     /// </summary>
@@ -283,12 +319,13 @@ public sealed class GraphifyCodebaseRunnerTests : IDisposable
     private static WorkflowDefinition Parse(string text) => TestAdvice.Named(WorkflowFileParser.Parse("workflows/flow/flow.yml", text));
 
     private static WorkflowStep Step(WorkflowDefinition definition, string name) => definition.Steps.Single(step => step.Name == name);
-    private static GraphifyCodebaseRunner Runner(HarnessFactory harness)
+    private static GraphifyCodebaseRunner Runner(HarnessFactory harness, CodeGraphResolvers? resolvers = null)
         => new(
             harness.ContextLoader,
             harness.Platform,
-            new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System)),
-            harness.OrchestrationStore);
+            new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers ?? CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System), harness.GraphToolchains(harness.FileSystem)),
+            harness.OrchestrationStore,
+            harness.Output);
 
     private static FlowStepRun Run(WorkflowStep step, string repository, WorkflowDefinition definition, string run = "r1")
         => new(step, step.Name, 1, FlowValue.Missing, null, null, [], new NoEvents(), Place: new FlowRunPlace(repository, run, null, definition), Read: new Dictionary<string, FlowValue>()) { Held = SpeltRun.HeldOf(new FlowRunPlace(repository, run, null, definition)) };

@@ -47,6 +47,9 @@ internal sealed class WindowsHeld : IHeldNative
     private const uint ForBackup = 0x4000;
     private const uint OpenReparsePoint = 0x200000;
 
+    /// <summary>FILE_OPEN_BY_FILE_ID: the name given is a file's id on the volume of the handle it is opened from.</summary>
+    private const uint OpenByFileId = 0x2000;
+
     /// <summary>FILE_FLAG_OPEN_REPARSE_POINT: Win32's flag for what <see cref="OpenReparsePoint"/> asks of NtCreateFile.</summary>
     private const uint OpenReparsePointFlag = 0x00200000;
 
@@ -159,7 +162,8 @@ internal sealed class WindowsHeld : IHeldNative
             }
         }
 
-        throw Failed(error, path);
+        // A directory being deleted denies this open too, whose own status Win32 does not say: asked once, where it leads.
+        throw Failed(error == AccessDenied && WindowsHolds.AfterADenial(Path.GetFullPath(path), followed: true) == DeniedName.Gone ? FileNotFound : error, path);
     }
 
     /// <inheritdoc/>
@@ -227,13 +231,13 @@ internal sealed class WindowsHeld : IHeldNative
 
         var status = Create(parent, name, ListDirectory | Traverse | ReadAttributes | Synchronize | more, ShareAll, OpenExisting, options, out var handle);
 
-        if (passing && status != 0 && RtlNtStatusToDosError(status) is AccessDenied or SharingViolation)
+        if (passing && status != 0 && ErrorOf(status) is AccessDenied or SharingViolation)
         {
             handle.Dispose();
             status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, options, out handle);
         }
 
-        if (passing && status != 0 && RtlNtStatusToDosError(status) == AccessDenied)
+        if (passing && status != 0 && ErrorOf(status) == AccessDenied)
         {
             handle.Dispose();
             return Passed(parent, name, path);
@@ -242,7 +246,7 @@ internal sealed class WindowsHeld : IHeldNative
         if (status != 0)
         {
             handle.Dispose();
-            var error = RtlNtStatusToDosError(status);
+            var error = ErrorOf(status);
 
             return error is FileNotFound or PathNotFound ? HeldOpen.Missing
                 : error == NotADirectoryError ? HeldOpen.Not(KindOf(parent, name, path.Text))
@@ -406,7 +410,7 @@ internal sealed class WindowsHeld : IHeldNative
     {
         var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
 
-        if (status != 0 && RtlNtStatusToDosError(status) == AccessDenied)
+        if (status != 0 && ErrorOf(status) == AccessDenied)
         {
             handle.Dispose();
             var passed = Passed(parent, name, WalkedPath.Whole(path));
@@ -419,7 +423,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             if (status != 0)
             {
-                var error = RtlNtStatusToDosError(status);
+                var error = ErrorOf(status);
 
                 return error is FileNotFound or PathNotFound ? PathKind.None : throw Failed(error, path);
             }
@@ -469,7 +473,7 @@ internal sealed class WindowsHeld : IHeldNative
         }
 
         handle.Dispose();
-        var error = RtlNtStatusToDosError(status);
+        var error = ErrorOf(status);
 
         if (error != NotADirectoryError)
         {
@@ -482,7 +486,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             if (status != 0)
             {
-                error = RtlNtStatusToDosError(status);
+                error = ErrorOf(status);
 
                 return error is FileNotFound or PathNotFound ? HeldOpen.Missing : throw Failed(error, path.Text);
             }
@@ -505,7 +509,7 @@ internal sealed class WindowsHeld : IHeldNative
     {
         var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out handle);
 
-        if (status != 0 && RtlNtStatusToDosError(status) == AccessDenied)
+        if (status != 0 && ErrorOf(status) == AccessDenied)
         {
             handle.Dispose();
             status = Weakly(parent, name, 0, out handle);
@@ -529,7 +533,7 @@ internal sealed class WindowsHeld : IHeldNative
 
         foreach (var access in WeakOpens.AsSpan(1))
         {
-            if (status == 0 || RtlNtStatusToDosError(status) != AccessDenied)
+            if (status == 0 || ErrorOf(status) != AccessDenied)
             {
                 break;
             }
@@ -629,8 +633,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             handle.Dispose();
 
-            // One being deleted is there for nobody any more, as the whole file system's read has it (WindowsHolds.AfterADenial).
-            throw Failed(status == StatusDeletePending ? FileNotFound : RtlNtStatusToDosError(status), path);
+            throw Failed(ErrorOf(status), path);
         }
 
         var (attributes, tag) = Tag(handle, path);
@@ -681,7 +684,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             if (status != 0)
             {
-                throw Failed(RtlNtStatusToDosError(status), from.Text);
+                throw Failed(ErrorOf(status), from.Text);
             }
 
             RenameHandle(handle, toParent, toName, replace, to);
@@ -712,7 +715,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             if (status != 0)
             {
-                var error = RtlNtStatusToDosError(status);
+                var error = ErrorOf(status);
 
                 throw error is FileNotFound or PathNotFound ? new FileNotFoundException($"Could not find '{path.Text}'.", path.Text) : Failed(error, path.Text);
             }
@@ -813,7 +816,8 @@ internal sealed class WindowsHeld : IHeldNative
     /// <remarks>
     /// By its file id on the volume the directory below is on (<c>OpenFileById</c>), as itself: the very directory it was,
     /// wherever it stands now, its volume's serial number checked as it was. An id that names nothing any more - the
-    /// directory removed - is answered as a file not found, or as a parameter refused (<see cref="IdNamesNothing"/>): raised
+    /// directory removed - is answered as a file not found, or as a parameter refused (<see cref="IdNamesNothing"/>), and one of a
+    /// directory being deleted as a right denied (<see cref="IdIsBeingDeleted"/>): raised
     /// as one not found either way, so a walk coming back to it ends as one not there does
     /// (<see cref="HeldDirectory.LeftAbove.Back"/>), never as a failure of the system.
     /// </remarks>
@@ -832,7 +836,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             var error = Marshal.GetLastPInvokeError();
             handle.Dispose();
-            throw IdNamesNothing(error) ? new FileNotFoundException($"Could not find '{path.Text}'.", path.Text) : Failed(error, path.Text);
+            throw IdNamesNothing(error) || (error == AccessDenied && IdIsBeingDeleted(child, identity)) ? new FileNotFoundException($"Could not find '{path.Text}'.", path.Text) : Failed(error, path.Text);
         }
 
         if (IdentityOf(handle, path) is { } reached && reached.AsSpan().SequenceEqual(identity))
@@ -842,6 +846,22 @@ internal sealed class WindowsHeld : IHeldNative
 
         handle.Dispose();
         throw new IOException($"'{path.Text}' is no longer the directory a directory walked below it stood in: it was replaced while that was walked, so nothing more is done through it");
+    }
+
+    /// <summary>
+    /// Whether the directory <paramref name="identity"/> tells is being deleted, asked once by that id, as
+    /// <c>OpenFileById</c> asks it, of the call that gives Windows' own status: by its id alone, so one that stands, wherever it
+    /// was moved, is never said to be gone.
+    /// </summary>
+    /// <param name="child">A handle on its volume.</param>
+    /// <param name="identity">What tells it (<see cref="IdentityOf"/>).</param>
+    private static bool IdIsBeingDeleted(SafeFileHandle child, byte[] identity)
+    {
+        var id = new string(MemoryMarshal.Cast<byte, char>(identity.AsSpan(8, 16)));
+        var status = Create(child, id, Synchronize, ShareAll, OpenExisting, OpenByFileId | OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+        handle.Dispose();
+
+        return status == StatusDeletePending;
     }
 
     /// <summary>
@@ -871,7 +891,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             if (status != 0)
             {
-                var error = RtlNtStatusToDosError(status);
+                var error = ErrorOf(status);
 
                 return error is FileNotFound or PathNotFound ? null : throw Failed(error, path.Text);
             }
@@ -894,7 +914,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             if (status != 0)
             {
-                var error = RtlNtStatusToDosError(status);
+                var error = ErrorOf(status);
 
                 return error is FileNotFound or PathNotFound ? null : throw Failed(error, path);
             }
@@ -958,7 +978,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             if (status != 0)
             {
-                var error = RtlNtStatusToDosError(status);
+                var error = ErrorOf(status);
 
                 throw error == AccessDenied && StandingAt(parent, name, path) is { Directory: true } ? new IOException($"'{path}' is a directory, which is never hard-linked")
                     : Failed(error, path);
@@ -994,7 +1014,7 @@ internal sealed class WindowsHeld : IHeldNative
         {
             if (status != 0)
             {
-                var error = RtlNtStatusToDosError(status);
+                var error = ErrorOf(status);
 
                 return error is FileNotFound or PathNotFound ? null : throw Failed(error, path.Text);
             }
@@ -1026,7 +1046,7 @@ internal sealed class WindowsHeld : IHeldNative
                 return Listed(listing, name, path);
             }
 
-            var error = RtlNtStatusToDosError(status);
+            var error = ErrorOf(status);
 
             if (error != AccessDenied)
             {
@@ -1048,7 +1068,7 @@ internal sealed class WindowsHeld : IHeldNative
 
         return status == 0
             ? Encoding.Unicode.GetString(info, 12, BinaryPrimitives.ReadInt32LittleEndian(info.AsSpan(8)))
-            : throw Failed(RtlNtStatusToDosError(status), path.Text);
+            : throw Failed(ErrorOf(status), path.Text);
     }
 
     /// <summary>
@@ -1063,7 +1083,7 @@ internal sealed class WindowsHeld : IHeldNative
 
         using (handle)
         {
-            return status == 0 ? OpenedFiles.FinalPath(handle, path.Text) : throw Failed(RtlNtStatusToDosError(status), path.Text);
+            return status == 0 ? OpenedFiles.FinalPath(handle, path.Text) : throw Failed(ErrorOf(status), path.Text);
         }
     }
 
@@ -1089,7 +1109,7 @@ internal sealed class WindowsHeld : IHeldNative
 
             handle.Dispose();
 
-            return status == 0 ? 0 : RtlNtStatusToDosError(status);
+            return status == 0 ? 0 : ErrorOf(status);
         });
 
     /// <summary>
@@ -1099,9 +1119,10 @@ internal sealed class WindowsHeld : IHeldNative
     /// denied otherwise, so it is held so for nothing, and opened again from there. An entry being deleted is told as that
     /// (<see cref="DeletePending"/>), and one below a directory being deleted, where nothing is any more, as not there.
     /// </summary>
-    /// <param name="path">The entry, fully qualified: a link as the link.</param>
+    /// <param name="path">The entry, fully qualified.</param>
     /// <param name="access">The rights asked for.</param>
-    internal static int Asked(string path, uint access)
+    /// <param name="followed">Whether a link there is followed, as an open of what it leads to follows it, and that is asked; else the link is, as itself.</param>
+    internal static int Asked(string path, uint access, bool followed = false)
     {
         // By its name in its folder where that can be held - the one a link there leads to, for Windows opens nothing relative to a
         // link - so Windows' own status is heard: of a file being deleted, Win32's open says only that access was denied.
@@ -1117,7 +1138,7 @@ internal sealed class WindowsHeld : IHeldNative
             // A directory being deleted refuses every open below it in the same words, and holds nothing any more: Windows deletes
             // none that is not empty, and makes nothing in one it deletes. So what is asked below it is asked of it, one
             // directory up at a time.
-            if (Marshal.GetLastPInvokeError() == AccessDenied && WindowsHeld.Asked(folder, 0) is DeletePending or FileNotFound or PathNotFound)
+            if (Marshal.GetLastPInvokeError() == AccessDenied && WindowsHeld.Asked(folder, 0, followed: true) is DeletePending or FileNotFound or PathNotFound)
             {
                 return PathNotFound;
             }
@@ -1129,7 +1150,7 @@ internal sealed class WindowsHeld : IHeldNative
 
         int Asked(SafeFileHandle from, string name)
         {
-            var status = Create(from, name, access | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo, out var handle);
+            var status = Create(from, name, access | Synchronize, ShareAll, OpenExisting, (followed ? 0 : OpenReparsePoint) | SynchronousIo, out var handle);
             handle.Dispose();
 
             return status switch
@@ -1140,6 +1161,16 @@ internal sealed class WindowsHeld : IHeldNative
             };
         }
     }
+
+    /// <summary>
+    /// The system's error for the <paramref name="status"/> an open of an entry that must be there answered, by its name in a
+    /// directory held: an entry being deleted, and whatever is asked of a directory that is or was, is there for nobody any
+    /// more, so it is not found, as every other system says it - told by Windows' own status, which its error turns into a
+    /// right denied. One that stands never answers so. An open that makes an entry keeps the denial, for Windows makes none
+    /// while the one before it goes.
+    /// </summary>
+    /// <param name="status">What the open answered.</param>
+    private static int ErrorOf(int status) => status == StatusDeletePending ? FileNotFound : RtlNtStatusToDosError(status);
 
     /// <summary>STATUS_DELETE_PENDING: the file is being deleted, and is gone once its last handle is closed; Win32 gives it ERROR_ACCESS_DENIED.</summary>
     private const int StatusDeletePending = unchecked((int)0xC0000056);

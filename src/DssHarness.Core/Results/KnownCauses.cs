@@ -643,16 +643,26 @@ public static class KnownCauses
     public static HarnessException OfADirectory(Exception unplaced, Func<string, string> words) => SaidUnplaced(unplaced, words, endsEveryRun: false, oneDirectorys: true);
 
     /// <summary>
+    /// A read of the file <paramref name="held"/> names, which another program holds, said in words of its own as
+    /// <see cref="UnplacedInOtherWords"/> says it, and marked as that hold (<see cref="HarnessException.Held"/>), so a wait
+    /// that looks again anyway looks again past it.
+    /// </summary>
+    /// <param name="unplaced">What the read raised.</param>
+    /// <param name="words">The answer's words, given the failure's own.</param>
+    /// <param name="held">The file held.</param>
+    internal static HarnessException HeldInOtherWords(Exception unplaced, Func<string, string> words, FileHeld held) => SaidUnplaced(unplaced, words, endsEveryRun: false, held: held);
+
+    /// <summary>
     /// A failure no place made said in words of its own, in its own code, marked as the end of every run where
     /// <paramref name="endsEveryRun"/> says so, or as one directory's own where <paramref name="oneDirectorys"/> does: the one
     /// shape of <see cref="UnplacedInOtherWords"/>, <see cref="InAFileEveryRunDecidesBy"/> and <see cref="OfADirectory"/>.
     /// </summary>
-    private static HarnessException SaidUnplaced(Exception unplaced, Func<string, string> words, bool endsEveryRun, bool oneDirectorys = false)
+    private static HarnessException SaidUnplaced(Exception unplaced, Func<string, string> words, bool endsEveryRun, bool oneDirectorys = false, FileHeld? held = null)
     {
         ArgumentNullException.ThrowIfNull(words);
 
         return Worded(
-            new HarnessException(UnplacedCode(unplaced), words(ReportText.Sentence(unplaced.Message)), unplaced) { EndsEveryRun = endsEveryRun, OneDirectorys = oneDirectorys },
+            new HarnessException(UnplacedCode(unplaced), words(ReportText.Sentence(unplaced.Message)), unplaced) { EndsEveryRun = endsEveryRun, OneDirectorys = oneDirectorys, Held = held ?? (unplaced as HarnessException)?.Held },
             unplaced,
             said => words(ReportText.Sentence(said)));
     }
@@ -1861,7 +1871,7 @@ public static class KnownCauses
             throw new ArgumentException($"A defect is raised as it came, never said in other words: {meaning.Message}", nameof(ending));
         }
 
-        return Worded(new(meaning.ExitCode, words(meaning.Message), ending) { Untold = meaning.Untold, EndsEveryRun = meaning.EndsEveryRun }, ending, words);
+        return Worded(new(meaning.ExitCode, words(meaning.Message), ending) { Untold = meaning.Untold, EndsEveryRun = meaning.EndsEveryRun, Held = (ending as HarnessException)?.Held }, ending, words);
     }
 
     /// <summary>

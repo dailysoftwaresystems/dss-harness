@@ -52,7 +52,7 @@ public static class HostAgentProtocol
     /// and its own version. With the number left as it was, the same host refuses the request over
     /// whichever field it happens not to know, which says nothing about why.
     /// </remarks>
-    public const int Version = 34;
+    public const int Version = 35;
 
     /// <summary>
     /// How often, in seconds, the machine that asked writes <see cref="BeatLine"/> on the input it holds open while a run
@@ -674,7 +674,7 @@ public static class HostAgentProtocol
         {
             var gathered = new GatheredWrites(stream);
 
-            using (var writer = new Utf8JsonWriter(gathered, new JsonWriterOptions { Encoder = JsonOptions.Encoder }))
+            using (var writer = new Utf8JsonWriter(gathered, JsonDepth.Writer with { Encoder = JsonOptions.Encoder }))
             {
                 JsonSerializer.Serialize(writer, request, JsonOptions);
             }

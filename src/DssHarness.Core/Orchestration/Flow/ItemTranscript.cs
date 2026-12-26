@@ -22,7 +22,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </summary>
 /// <remarks>
 /// A step's words are told as its stream holds them, masked as it was written. What an agent streams of an answer it is still
-/// writing is no line of the stream, so it is told once the message is whole.
+/// writing is no line of the stream, so it is told once the message is whole. How far a call with no answer yet is, is told from
+/// what the call keeps beside the stream (<see cref="CallProgressFile"/>), its newest state alone.
 /// </remarks>
 internal sealed class ItemTranscript
 {
@@ -31,6 +32,9 @@ internal sealed class ItemTranscript
     private readonly string _run;
     private readonly string _item;
     private readonly Dictionary<string, Told> _told;
+
+    /// <summary>Where each call under way was as its progress was told last, by the call's id: none of the cursor's, for a call's newest state stands by itself.</summary>
+    private readonly Dictionary<string, string> _shown = new(StringComparer.Ordinal);
 
     /// <summary>The step told of last, whose words need no new heading.</summary>
     private string? _last;
@@ -115,8 +119,13 @@ internal sealed class ItemTranscript
     /// <param name="steps">The steps.</param>
     /// <param name="lines">The most lines of their streams read; null for every one there is.</param>
     /// <param name="settled">Told each step that ended and is told whole: it says no more unless it is run again.</param>
+    /// <param name="held">
+    /// Told the file of a step another program holds, where whoever reads looks again past one: what was read before it is
+    /// answered then, and the next reading goes on from that step. A hold is raised as every failure is where null.
+    /// </param>
+    /// <param name="stands">Whether the run's engine stands: how far a call is, is told of none a gone one left.</param>
     /// <returns>What they say, and whether more stands there.</returns>
-    public (IReadOnlyList<ItemTold> Told, bool More) Read(IEnumerable<ItemViewStep> steps, int? lines, Action<ItemViewStep>? settled = null)
+    public (IReadOnlyList<ItemTold> Told, bool More) Read(IEnumerable<ItemViewStep> steps, int? lines, Action<ItemViewStep>? settled = null, Action<FileHeld>? held = null, bool stands = true)
     {
         ArgumentNullException.ThrowIfNull(steps);
 
@@ -178,7 +187,19 @@ internal sealed class ItemTranscript
             }
             else if (Path.Combine(kept.Directory, StoredStream.FileName) is var file && _fileSystem.StandingOf(file) is { } standing && standing.Length != EndOf(now.Next))
             {
-                var part = LogReadOn.Read(_fileSystem, file, now.Next, left + now.Lines, () => StoredStream.LogOf(_fileSystem, kept.Directory));
+                LogPart part;
+
+                try
+                {
+                    part = LogReadOn.Read(_fileSystem, file, now.Next, left + now.Lines, () => StoredStream.LogOf(_fileSystem, kept.Directory));
+                }
+                catch (HarnessException met) when (held is not null && KnownCauses.Unplaced(met) && FileHeld.Among(met) is not null)
+                {
+                    held(FileHeld.Among(met)!);
+
+                    return (told, More: true);
+                }
+
                 var calls = now.Calls?.ToDictionary(StringComparer.Ordinal) ?? new Dictionary<string, string>(StringComparer.Ordinal);
                 var number = part.First + now.Lines;
 
@@ -188,6 +209,11 @@ internal sealed class ItemTranscript
                     {
                         Tell(one);
                     }
+                }
+
+                foreach (var answered in (now.Calls ?? NoCalls).Keys.Where(call => !calls.ContainsKey(call)))
+                {
+                    _shown.Remove(answered);
                 }
 
                 left -= Math.Max(0, part.Lines.Count - now.Lines);
@@ -200,12 +226,24 @@ internal sealed class ItemTranscript
                 }
             }
 
+            if (stands && !ended && kept.Directory is { } directory)
+            {
+                foreach (var (call, tool) in now.Calls ?? NoCalls)
+                {
+                    if (CallProgressFile.Read(_fileSystem, directory, call) is { } progress && MarkOf(progress) is var mark && _shown.GetValueOrDefault(call) != mark)
+                    {
+                        _shown[call] = mark;
+                        Tell(new ItemTold(ItemToldKind.Progress, step.Spelling, $"{tool}: {progress.Said()}", progress.At) { Progress = progress, Tool = tool });
+                    }
+                }
+            }
+
             if (ended)
             {
                 // The answer of an agent whose client gives it as no message of its own is in the step's record alone.
                 if (record is { Type: "reason", Output: JsonObject output } && !now.Answered)
                 {
-                    Say(ItemToldKind.Said, output.ToJsonString(JsonStateFile.LineOptions), record.FinishedAt);
+                    Say(ItemToldKind.Said, output.ToText(JsonStateFile.LineOptions), record.FinishedAt);
                 }
 
                 Say(ItemToldKind.Ended, EndedSaid(record), record.FinishedAt);
@@ -218,6 +256,18 @@ internal sealed class ItemTranscript
 
         return (told, More: false);
     }
+
+    private static readonly IReadOnlyDictionary<string, string> NoCalls = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Where a call is, as coarsely as a transcript that is followed says it again: what it does, and each count by the tenth
+    /// of its total it is in - by its first digit and its length where no total is known - so a call is told by a few lines of what
+    /// it did, however long it runs and however often it is looked at.
+    /// </summary>
+    private static string MarkOf(ToolCallProgressed progress)
+        => string.Join('\n', progress.Work.Select(work => string.Join('\t', work.Of, work.Doing, work.Done is not { } done ? "-"
+            : work.Total is > 0 and var total ? $"{(long)((decimal)done * 10 / total)}/10"
+            : done.ToString(CultureInfo.InvariantCulture) is var digits ? $"{digits[0]}*{digits.Length}" : null)));
 
     /// <summary>What one line of a stream tells; nothing for what only counts, or is told by another line.</summary>
     private static IEnumerable<ItemTold> TellOf(string line, int number, string step, Dictionary<string, string> calls, ref Told now)

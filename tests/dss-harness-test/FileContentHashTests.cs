@@ -36,6 +36,38 @@ public sealed class FileContentHashTests
     }
 
     /// <summary>
+    /// What is read through the hash, or written through it, is given on byte for byte and hashed as it passes, a stream that gives a little at a time
+    /// among them, and the stream it stands before is left open. Red where a byte is given on unhashed, or hashed and not given on.
+    /// </summary>
+    [Fact]
+    public void AStreamReadOrWrittenThroughAHash_IsGivenOnWhole_AndHashedAsItPasses()
+    {
+        var bytes = new byte[100_003];
+        new Random(20261225).NextBytes(bytes);
+        using var trickle = new Trickle(bytes, start: 0, most: 1000);
+        using var read = new MemoryStream();
+        using var written = new MemoryStream();
+        using var ofRead = FileContentHash.Running();
+        using var ofWritten = FileContentHash.Running();
+
+        using (var through = FileContentHash.Through(trickle, ofRead))
+        {
+            through.CopyTo(read);
+        }
+
+        using (var through = FileContentHash.Through(written, ofWritten))
+        {
+            through.Write(bytes, 0, 7);
+            through.Write(bytes.AsSpan(7));
+        }
+
+        Assert.Equal(bytes, read.ToArray());
+        Assert.Equal(bytes, written.ToArray());
+        Assert.Equal((FileContentHash.Of(bytes), FileContentHash.Of(bytes)), (ofRead.Content(), ofWritten.Content()));
+        Assert.Equal((true, true), (trickle.CanRead, written.CanWrite));
+    }
+
+    /// <summary>
     /// A digest's shape is known in one place: a hash this gives is spelt as one, and so is a message's id past its prefix -
     /// a text a character short or long, in capitals, or holding a character no lowercase hex digit is, is not. Red where
     /// the owner's check or a message's id's takes another length or alphabet than a hash's (FileContentHash.Spells,

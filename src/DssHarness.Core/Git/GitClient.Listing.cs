@@ -58,11 +58,12 @@ public sealed partial class GitClient
         string directory,
         IReadOnlyList<string>? paths,
         CancellationToken cancellationToken,
-        NestedRepository? nested = null)
+        NestedRepository? nested = null,
+        bool fetches = true)
     {
         // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
         // name that is not UTF-8 is told apart from another that decodes alike.
-        var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested)
+        var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested, fetches: fetches)
             .ConfigureAwait(false);
 
         Ensure(result, "read the index");
@@ -87,6 +88,19 @@ public sealed partial class GitClient
         return entries;
     }
 
+    public async Task<(IReadOnlyList<GitWorkingFile> Files, string? Head)> ListWorkingFilesAtHeadAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        var result = await RunForBytesAsync(
+            directory,
+            Listing([.. StatusNamingHead, "--untracked-files=all", "--no-renames", GitOwnSettings.SubmoduleCommits], paths: null),
+            cancellationToken).ConfigureAwait(false);
+
+        const string What = "read the working tree's status";
+        Ensure(result, What);
+
+        return (WorkingOf(RecordsAtHead(result.StandardOutput, What, out var head)), head);
+    }
+
     private async Task<IReadOnlyList<GitWorkingFile>> ListWorkingAsync(string directory, IReadOnlyList<string>? paths, CancellationToken cancellationToken)
     {
         var result = await RunForBytesAsync(
@@ -96,9 +110,15 @@ public sealed partial class GitClient
 
         Ensure(result, "read the working tree's status");
 
+        return WorkingOf(Records(result.StandardOutput));
+    }
+
+    /// <summary>The files <paramref name="records"/> name, each a change in the form <c>--porcelain=v2</c> prints it.</summary>
+    private static List<GitWorkingFile> WorkingOf(IReadOnlyList<string> records)
+    {
         var working = new List<GitWorkingFile>();
 
-        foreach (var record in Records(result.StandardOutput))
+        foreach (var record in records)
         {
             // An ordinary change names eight fields before its path, an unmerged one ten, an untracked one only its tag;
             // the working tree's mode is the sixth or the seventh, all zeros where the file is not there.

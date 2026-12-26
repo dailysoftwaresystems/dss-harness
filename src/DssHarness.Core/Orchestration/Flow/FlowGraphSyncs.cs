@@ -92,6 +92,7 @@ public sealed class FlowGraphSyncs(
             why)
         {
             Worktree = worktree,
+            AgentsWork = GraphAgentsWork.OfTheRun(context, worktree?.Agent),
         };
     }
 

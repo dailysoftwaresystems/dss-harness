@@ -274,7 +274,7 @@ public sealed class WebItemTemplate
     /// <summary>The field's text for <paramref name="item"/> of <paramref name="root"/>, whole, or <see langword="null"/> where a path of it gives no text.</summary>
     /// <param name="item">The item, which <c>@</c> names.</param>
     /// <param name="root">The whole answer, which <c>$</c> names.</param>
-    public string? Fill(JsonElement item, JsonElement root)
+    public string? Fill(JsonPart item, JsonPart root)
     {
         var filled = new StringBuilder();
 
@@ -300,7 +300,7 @@ public sealed class WebItemTemplate
     }
 
     /// <summary>A value's text: a text as it is, a number as written, a truth as <c>true</c> or <c>false</c>; nothing of any other.</summary>
-    internal static string? TextOf(JsonElement value) => value.ValueKind switch
+    internal static string? TextOf(JsonPart value) => value.ValueKind switch
     {
         JsonValueKind.String => value.GetString(),
         JsonValueKind.Number => value.GetRawText(),

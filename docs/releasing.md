@@ -177,11 +177,30 @@ promoted. A run a person starts publishes its release branch as it stands, with 
 against it there: start one for a commit Deploy promoted, as when finishing a publish that
 stopped.
 
-## Release notes
+## A release that needs a newer .NET
 
-- Deprecated: an action step's `run` written as one plain line (one command, no quote and no shell
-  character) is read as its words split by white space, and warns on every read; it goes in a coming
-  release. Write it as a list of commands, each a list of words - the official form.
+The tool is built for one .NET (`TargetFramework`, `global.json`, `ToolPackage.MinimumSdkMajor`, the
+workflows' `dotnet-version`), and moves to the next in one commit. `dotnet tool update` with an older
+SDK changes nothing: it ends 1 and keeps the installed version, but says only that
+`DotnetToolSettings.xml` was not found in the package. An installed version cannot say more than
+was built into it, so the release notes of such a release open with what to do. For the first on .NET 11:
+
+> **Needs .NET 11.** Install the .NET 11 SDK with your system's installer, here and on every host,
+> before you update. With .NET 10 alone the update is refused with "Settings file
+> 'DotnetToolSettings.xml' was not found in the package", and your installed version stays and still
+> runs. Run the update where no `global.json` names an SDK 10, with this line:
+> `dotnet tool exec DssHarness --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool --wait`.
+> The one 0.8.0 and the versions before it print has no `--no-http-cache`, and with the .NET 11 SDK it runs
+> the newest version already downloaded, not the newest there is. In CI, ask for `11.0.x` beside the
+> versions your repository builds with. A repository on .NET 8, 9 or 10 whose `global.json` keeps its
+> SDK builds as before; one that lets the SDK roll forward to the newest major, or has no `global.json`,
+> is built by the .NET 11 SDK from then on. That SDK takes the older framework's packs
+> (`Microsoft.NETCore.App.Ref`, `Microsoft.AspNetCore.App.Ref`, `Microsoft.NETCore.App.Host.<rid>`)
+> from beside it where the very version it asks for is installed there, and from your package sources
+> otherwise: offline, or with sources that do not have them, the restore fails with NU1100 or NU1101.
+> Restore once online, or pin the SDK. The codebase graph restores offline where the repository has no
+> `nuget.config`, so there it needs that restore too: until then it names the pack it lacks and the command
+> to run, and every test of that project runs.
 
 ## Refusals worth knowing
 
@@ -253,7 +272,7 @@ Every release stands on this check: neither Deploy nor Package Pipeline runs a s
 | Workflow | Fires on | Does |
 |---|---|---|
 | `pipeline-pr.yml` | pull request, push to `main` | Runs `test.yml`; packs, installs and runs the tool; uploads the package, kept for the repository's artifact retention period; posts the `Pipeline / ci-check result` status |
-| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the suite split into shards, dealt once for the run by its `deal` job before any shard starts (*How the suite is dealt* below); its `times` job, after the shards, keeps what each class took for the next run's deal and fails where a test the suite lists was not reported once |
+| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the solution built once a runner by its `build` job (*How the suite is built* below); the suite split into shards, dealt once for the run by its `deal` job before any shard starts (*How the suite is dealt* below); its `times` job, after the shards, keeps what each class took for the next run's deal and fails where a test the suite lists was not reported once |
 | `deploy.yml` | manual | Checks, bumps the version, promotes with the deploy app's token, starts `pipeline-pkg.yml`; runs no suite |
 | `pipeline-pkg.yml` | dispatched by `deploy.yml`, or manual | Checks, builds, packs, verifies and tags; publishes stable to nuget.org; releases on GitHub, as a prerelease for beta; resumes a run that stopped part way |
 | `cleanup-cache.yml` | pull request closed | Evicts that pull request's caches |
@@ -265,21 +284,51 @@ packed as, list the exit codes (`help exit-codes`) and list the C# language (`he
 whose assembly (`DssHarness.CSharp`) sits beside the core's. Packages are written to `build/package`, inside the `build/`
 directory every build writes to and git ignores.
 
+### How the suite is built
+
+- **Once a runner.** The `build` job restores and builds the solution on each of the six runners - a warning or a known
+  advisory fails it there - and hands on the suite, the CLI it runs and the solution as it is restored, as the artifact
+  `test-build-<runner>`, of some 165 MB. The deal and every shard take it by one action,
+  `.github/actions/take-test-build`, and build and restore nothing.
+- **In a tar**, for an artifact keeps no file's mode, and on Linux and macOS a program starts by its own.
+- **It runs wherever a checkout stands.** The suite finds the repository from where it lies itself and the CLI from there too,
+  so a shard on another image of its runner than the build had, with another place for checkouts, runs it as well.
+- **The solution is handed on restored**: what its restore wrote of each project (`build/obj`), and the packages it names, put
+  where NuGet keeps the machine's. The tests of the codebase graph over this repository itself bind its own projects, which
+  the graph restores from the machine's packages alone. A test that really builds another project of packages restores them itself, from
+  nuget.org: `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS`, which every shard sets, says it may. A restore that fails there fails the test.
+- **Where a build fails nothing is dealt and no shard runs**; the other runners' builds end first, so each says whether it
+  builds. *Re-run failed jobs* then builds on that runner alone and goes on to the deal and the shards. A failed shard run
+  again takes the build and the deal of the attempt before it, while the repository keeps the run's artifacts (see
+  *Artifact and log retention* in its settings); once they are gone, *Re-run all jobs* makes them again.
+
+- **A download the network failed is tried again.** Every job of `test.yml` takes an artifact by one action,
+  `.github/actions/take-artifact`, which tries a second and a third time, after 15 seconds and a minute: the action of GitHub's
+  it takes them by asks again where GitHub answers with an error, and gives up at once where it finds no connection. An artifact the
+  run does not hold fails at once, by its name. The two jobs of `pipeline-pkg.yml` that take the package check out nothing, so they
+  have no action of this repository's and take it by GitHub's own; that pipeline started again goes on where it stopped.
+
 ### How the suite is dealt
 
 - **By seconds, heaviest first.** Each class goes to the shard of its runner that is lightest so far, by the seconds it takes
   on that runner: half of what each run took and half of the time it had before, for a runner's machines are not alike and
-  one run's times are its machines' as much as the tests'. Where the Actions cache holds no run's times they are read from `.github/test-times`; a
+  one run's times are its machines' as much as the tests'. What a whole shard took more than the runner's middle shard, against
+  the times its tests had, is its machine's, and is taken out first: in December 2026 one or two macOS machines a run took
+  two to three and a half times as long over everything they ran. Where the Actions cache holds no run's times they are read from `.github/test-times`; a
   class timed in neither weighs its tests at what a timed test took on average, and with no times at all the tests are
   counted. A shard lost with its report leaves the times of what it was dealt as they were.
 - **A class too heavy for one shard is dealt by its methods.** A class runs its tests one after another, so one heavier than
   a fourth of an even shard would hold its shard back: its methods are packed into pieces no heavier, in the order the suite
   lists them, and each piece is dealt as a class is, no shard taking a second of one class while another has none. A method is never cut, whatever its cases: one that takes longer than a
   shard is to take is made several methods, and tests that share a costly start are kept in one.
-- **A class nothing runs beside weighs four times its seconds**, for it holds its shard's other tests back as long as it runs:
+- **A class nothing runs beside weighs three times its seconds**, for it holds its shard's other tests back as long as it runs, and some three run at once:
   one of a collection that does not run in parallel, as every class that takes gigabytes is made
   (`[Collection(MemoryMeasured.Name)]`), so no two such meet in the memory of one runner. `.github/tests-alone.txt` names them
   for the deal, and a test holds the file to the suite.
+- **Tests that put gigabytes through the disk are dealt apart**: each by itself, by its own time on that runner, and no shard
+  takes a second one while another has none. Such a test takes what its machine's disk gives it: in one run of December 2026 the three
+  of them met in one Windows shard, whose machine took 29 minutes over what had been 7. `.github/tests-disk.txt` names them, and a test
+  holds each to a test of the suite that runs alone.
 - **Nothing is left out.** What is dealt is what the built suite lists, so a new test is dealt though no times name it. The
   deal fails where a method would run twice or never, and the `times` job fails, naming them, where the reports of a runner's
   shards together do not hold every listed test once - after a shard its limit cut off, that is the list of what never ran.
@@ -292,8 +341,10 @@ directory every build writes to and git ignores.
 - **The repository's own times** are a run's `test-times` artifact, committed:
   `gh run download <run> --name test-times --dir .github/test-times`. A deal reads them only where the cache is empty, as
   it is once no run read it for a week.
-- **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for 45 minutes at most, its
-  build among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
+- **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for some 35 minutes and 45
+  at most, its setup among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
+  Windows on x86_64 has eight: dealt evenly over six, one run of December 2026 took 23 to 38 minutes a shard, and a sixth more
+  test time than the run before.
 - **macOS on Intel is macOS 15** (`macos-15-intel`); macOS 26 is tested on arm64, by `macos-latest`. In December 2026 GitHub lost
   contact with 14 of this repository's 248 `macos-26-intel` jobs, and with 14 of 1,118 jobs of other public repositories there,
   against none of 975 on `macos-15-intel` (see
@@ -304,4 +355,10 @@ directory every build writes to and git ignores.
   the file of the runner it replaces, renamed; without one its first deal is by counts.
 - **GitHub runs only so many of an organisation's jobs at once** - 500 on the Enterprise plan, 50 of them on macOS; 20 and 5
   on the free plan. A job past that number waits for one to end, whichever repository's that is, so the two macOS runners are
-  given 44 shards at most between them, which leaves the organisation's other repositories theirs.
+  given 44 shards at most between them, which leaves the organisation's other repositories theirs. The number
+  answers for the slowest machine, not for the middle one, and those of macOS on arm64 wander the most: over seven runs of
+  December 2026 one took three and a half times as long as the middle one.
+- **On .NET 11 the macOS shards take less than half the time they took**: the suite's first run on it had a middle shard of 13 minutes on both
+  macOS runners, where the run before, on .NET 10, had 32 on Intel and 26 on arm64, and Linux took as long as before. The likely cause, not measured by itself:
+  .NET 10 starts each program on macOS by `fork`, which copies the map of the whole process's memory, and .NET 11 by
+  `posix_spawn`. The shards stay as many until three runs on .NET 11 have shown how slow its slowest machine is.

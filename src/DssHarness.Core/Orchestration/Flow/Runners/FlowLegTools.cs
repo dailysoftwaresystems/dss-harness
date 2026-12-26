@@ -45,6 +45,12 @@ public sealed record FlowLegToolsGround(HarnessContext Context, string Tree, boo
     /// a side-task, which belongs to no run.
     /// </summary>
     public int Priority { get; init; } = DispatchOrder.LeastPriority;
+
+    /// <summary>
+    /// Whether the agent's tree is its own scratch, nothing of which is ever folded - an agent's that only reads - so a
+    /// program it runs writes there whatever its capabilities are, as its legs' builds do.
+    /// </summary>
+    public bool Scratch { get; init; }
 }
 
 /// <summary>
@@ -83,7 +89,8 @@ public sealed record FlowLegToolsGround(HarnessContext Context, string Tree, boo
 /// <param name="actionFiles">Reads each runner's action file: for the inputs <c>run_runner</c>'s schema types, and for a call's run as the commit the tree's HEAD named as the call began, before its check, holds it, as its copy holds it (<see cref="CommittedHarness"/>).</param>
 /// <param name="values">Reads this machine's runner values, which fill each action file's lines as its runs here fill them.</param>
 /// <param name="git">Tells whether the tree's .harness-config is what its HEAD holds, before each call runs anything, and reads the commit.</param>
-/// <param name="permissions">Writes each file of the commit that can be run as one, where the platform keeps the bit.</param>
+/// <param name="permissions">Writes each file of the commit that can be run as one, where the platform keeps the bit; and says which file a program's name starts.</param>
+/// <param name="slots">Takes one of this machine's process slots for a heavy program of a <c>run_program</c> call; none is taken where left out.</param>
 public sealed class FlowLegTools(
     IFileSystem fileSystem,
     IHarnessOutput output,
@@ -95,7 +102,8 @@ public sealed class FlowLegTools(
     IActionFileParser actionFiles,
     ActionValuesReader values,
     IGitClient git,
-    IFilePermissions permissions)
+    IFilePermissions permissions,
+    CommandSlots? slots = null)
 {
     private readonly FlowStepLegs _legs = new(fileSystem, output, children, isolation, git);
     private readonly IFileSystem _fileSystem = fileSystem;
@@ -105,7 +113,8 @@ public sealed class FlowLegTools(
     /// The leg tools an agent on <paramref name="at"/> is given: each one whose row of the registry gives it to the agent's
     /// ground (<see cref="Agents.Runtime.AgentTools.GivenOn(AgentPolicyGround, string)"/>, the one rule of where a tool is offered) -
     /// <c>measure</c>, <c>list_tests</c> and <c>build_leg</c> where the repository declares a leg, and <c>run_runner</c> where
-    /// it declares a runner too; none where the repository declares no leg, for there is nothing to build or run on.
+    /// it declares a runner too; and what its <c>run_program</c> and <c>run_programs</c> run inside, whatever the repository
+    /// declares. None where it is given none of them.
     /// </summary>
     /// <param name="at">Where the agent works, and how its calls are named.</param>
     /// <param name="cancellationToken">Stops the reading of what <c>run_runner</c> offers.</param>
@@ -119,15 +128,18 @@ public sealed class FlowLegTools(
         var builds = Agents.Runtime.AgentTools.GivenOn(at.Ground, AgentLegCalls.BuildToolName);
         var runs = config.PredefinedRunners.Count > 0 && Agents.Runtime.AgentTools.GivenOn(at.Ground, AgentLegCalls.RunRunnerToolName);
 
+        var programs = Agents.Runtime.AgentTools.GivenOn(at.Ground, AgentProgramCalls.ToolName) ? ProgramsOf(at) : null;
+
         if (config.Legs.Count == 0 || !(measures || lists || builds || runs))
         {
-            return null;
+            return programs is null ? null : new AgentLegs { Programs = programs };
         }
 
         var (inputs, refused) = runs ? await GivableInputsAsync(at, cancellationToken).ConfigureAwait(false) : (AgentLegs.Unread, AgentLegs.NoneRefused);
 
         return new AgentLegs
         {
+            Programs = programs,
             Measure = measures ? (call, token) => MeasuredAsync(at, call, token) : null,
             ListTests = lists ? (call, token) => ListedAsync(at, call, token) : null,
             Build = builds ? (call, token) => BuiltAsync(at, call, token) : null,
@@ -137,6 +149,32 @@ public sealed class FlowLegTools(
             LegSets = [.. config.LegSets.Keys],
             RunnerInputs = inputs,
             RunnersRefused = refused,
+        };
+    }
+
+    /// <summary>
+    /// What a program the agent on <paramref name="at"/> runs is run inside: the isolation of its own ground
+    /// (<see cref="ExecutionGrounds.OfProgram"/>) - what the agent itself may write, but its tree where it writes no file of
+    /// it that is folded or its step narrows its writes to named paths, which no program can be held to - and one of the
+    /// machine's process slots where it is heavy, charged to the repository as a set-up's command is.
+    /// </summary>
+    private AgentPrograms ProgramsOf(FlowLegToolsGround at)
+    {
+        var main = at.Context.Layout.MainCheckoutRoot;
+        var writes = !at.LocalCopy && (at.Scratch
+            || (at.Ground.Writes is null && at.Ground.Given.Contains(AgentCapability.Write) && at.Ground.WritableRoots.Contains(at.Tree, PathCase.Comparer)));
+        IReadOnlyList<string> writable = writes ? [at.Tree, .. at.Ground.WritableRoots] : [.. at.Ground.WritableRoots.Where(root => !PathCase.Comparer.Equals(root, at.Tree))];
+
+        return new AgentPrograms(
+            at.Tree,
+            writes,
+            [main, Path.Combine(main, at.Context.Config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot), at.Tree, .. at.Ground.WritableRoots],
+            token => isolation.ForExecutionAsync(at.Context.Config, ExecutionGrounds.OfProgram(at.Context.Config, main, at.Tree, writable), main, token),
+            permissions.IsExecutable)
+        {
+            TakeSlot = slots is null
+                ? null
+                : (start, why, progress, token) => slots.TakeAsync(RunId.New().Value, at.Command, AgentProgramCalls.ToolName, start, main, waits: true, why, progress, token),
         };
     }
 
@@ -602,7 +640,7 @@ public sealed class FlowLegTools(
 
         try
         {
-            return (await _legs.RunAsync(request, watch: null, async (isolated, kept) => ended = await legs(isolated, kept).ConfigureAwait(false), cancellationToken).ConfigureAwait(false), null);
+            return (await _legs.RunAsync(request, LegsProgress.OfCall(), async (isolated, kept) => ended = await legs(isolated, kept).ConfigureAwait(false), cancellationToken).ConfigureAwait(false), null);
         }
         catch (Exception unkept) when (ended is not null && KnownCauses.FileFailure(unkept))
         {

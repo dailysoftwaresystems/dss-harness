@@ -225,8 +225,9 @@ internal sealed class CSharpReach
     /// <param name="files">The files of the repository's those projects compile.</param>
     /// <param name="meeting">Of those, the files of the builds whose compiler reads what a file that changed declares: a file of another left in error is so by nothing the change can mend.</param>
     /// <param name="held">The extract each holds of its last binding; asked by several threads at once.</param>
+    /// <param name="pathOf">The path from the root of a tree of <paramref name="compiled"/>; null of one that is no file of the repository's.</param>
     /// <param name="cancellationToken">Stops it between two files whose extracts are read.</param>
-    public HashSet<string>? Files(IReadOnlyList<CSharpCompiled> compiled, IReadOnlyList<Seen> seen, IReadOnlyCollection<string> files, IReadOnlySet<string> meeting, Func<string, FileExtract?> held, CancellationToken cancellationToken)
+    public HashSet<string>? Files(IReadOnlyList<CSharpCompiled> compiled, IReadOnlyList<Seen> seen, IReadOnlyCollection<string> files, IReadOnlySet<string> meeting, Func<string, FileExtract?> held, Func<SyntaxTree, string?> pathOf, CancellationToken cancellationToken)
     {
         if (_all)
         {
@@ -269,7 +270,10 @@ internal sealed class CSharpReach
 
         // What an alias stands for is written by another name: a member may be named as its type is, with no word of the type's saying so.
         var aliased = seen.SelectMany(one => one.Surface.Aliases.Values).SelectMany(names => names).ToHashSet(StringComparer.Ordinal);
-        var walk = new Walk(seen, whole => Holders(types.GetValueOrDefault(whole), whole));
+        var kin = new Kin(types);
+        HashSet<string>? everywhere = null;
+        var said = new Dictionary<string, IReadOnlySet<string>?>(StringComparer.Ordinal);
+        var walk = new Walk(seen, whole => Holders(types.GetValueOrDefault(whole), whole), Saying, Hidden);
         var putting = new Dictionary<string, CSharpQuestions>(StringComparer.Ordinal);
         var touched = new HashSet<string>(StringComparer.Ordinal);
         var making = new HashSet<string>(StringComparer.Ordinal);
@@ -337,7 +341,7 @@ internal sealed class CSharpReach
                     break;
 
                 case ExtractSurfaceKinds.Type:
-                    walk.Type(CSharpSurface.Simple(name));
+                    walk.Type(CSharpSurface.Simple(name), within);
                     break;
 
                 case ExtractSurfaceKinds.Head:
@@ -347,7 +351,7 @@ internal sealed class CSharpReach
                 // A member of a type that came is met by the type's name alone, and one of a type gone by what was bound to it -
                 // but an extension's, which is met on a value of another type.
                 case ExtractSurfaceKinds.Member when (before && now) || moving.Extends:
-                    if (!walk.Member(within, name, bound: before && now && !moving.Extends && moving.TypeAlone && !aliased.Contains(name) && IsFoundWhereItWas(types.GetValueOrDefault(type), name), bare: types.GetValueOrDefault(type)?.Any(one => one.GetMembers(name).Any(member => member.IsStatic)) != false))
+                    if (!walk.Member(within, name, extends: moving.Extends, bound: before && now && !moving.Extends && moving.TypeAlone && !aliased.Contains(name) && IsFoundWhereItWas(types.GetValueOrDefault(type), name), bare: types.GetValueOrDefault(type)?.Any(one => one.GetMembers(name).Any(member => member.IsStatic)) != false, stood: moving.Before.Count == 0))
                     {
                         return null;
                     }
@@ -364,7 +368,7 @@ internal sealed class CSharpReach
         // What a constructor answers of a type, one of its members of another name may.
         foreach (var type in Hiding(types))
         {
-            walk.Member(type, CSharpSurface.Constructor);
+            walk.Member(type, CSharpSurface.Constructor, extends: false);
         }
 
         foreach (var type in Ringed(types))
@@ -414,7 +418,7 @@ internal sealed class CSharpReach
         // A member found where it was, whatever writes its name, is asked of the files its last bindings say - but one a text names, which
         // no binding says, one in code tried for several types, of which the binding taken alone is said, and one read for a compiler that is not C#'s own reading of the file.
         bool Names(string? path, CSharpSurface surface)
-            => surface.Written.Overlaps(walk.Asked) || Answered(surface)
+            => surface.Written.Overlaps(walk.Asked) || Answered(surface) || Unread(path, surface)
                 || (path?.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) == true ? surface.Texts : surface.Written).Overlaps(placed)
                 || (walk.Bound.Count > 0 && (path?.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) == true ? surface.Texts.Overlaps(walk.Bound) || surface.Tried.Overlaps(walk.Bound) || surface.TriedAlone.Overlaps(walk.Bare) : surface.Written.Overlaps(walk.Bound)));
 
@@ -434,12 +438,12 @@ internal sealed class CSharpReach
         HashSet<string> Putters(CSharpQuestions question) => putting.Where(each => each.Value.HasFlag(question)).Select(each => each.Key).ToHashSet(StringComparer.Ordinal);
 
         // A collection expression makes a type by the method its own attribute names, whatever that is: met as the one it is by default.
-        if (seen.Any(one => one.Surface.Builders.Overlaps(walk.Asked)))
+        if (seen.Any(one => one.Surface.Builders.Overlaps(walk.Asked) || one.Surface.Builders.Overlaps(walk.Looked.Keys)))
         {
             walk.Asked.Add(CSharpSurface.Builder);
         }
 
-        var asked = Related(types, touched, seen, held, cancellationToken).Concat(_placed.Where(key => key.Kind == ExtractSurfaceKinds.Type).Select(key => Whole(key.In, key.Name)))
+        var asked = Related(types, kin, touched, seen, held, cancellationToken).Concat(_placed.Where(key => key.Kind == ExtractSurfaceKinds.Type).Select(key => Whole(key.In, key.Name)))
             .SelectMany(type => declaring.GetValueOrDefault(type) ?? []).ToHashSet(StringComparer.Ordinal);
 
         foreach (var (path, surface) in seen)
@@ -452,11 +456,83 @@ internal sealed class CSharpReach
             }
         }
 
+        asked.UnionWith(Touched());
+
+        if (walk.Compared.Count > 0)
+        {
+            asked.UnionWith(Holding(types, kin.Below(walk.Compared)).SelectMany(type => declaring.GetValueOrDefault(type) ?? []));
+        }
+
+        // What a Razor file sets on a component by a name's text is of a parameter no word of it names, and no binding holds one that comes: each that uses the component is asked.
+        var components = Components();
+
         // Every other file's last binding is read from the disk to be asked, so they are read side by side.
         List<string> rest = [.. Work.Each(files).Where(path => !asked.Contains(path))];
-        var met = SideBySide.Each(rest, path => held(path) is not { } extract || Meets(extract, meeting.Contains(path), walk.Asked, shared), cancellationToken);
+        var met = SideBySide.Each(rest, path => held(path) is not { } extract || Meets(extract, meeting.Contains(path), walk.Asked, shared) || (components.Count > 0 && CSharpRazor.Is(path) && Uses(extract, components)), cancellationToken);
         asked.UnionWith(rest.Where((_, at) => met[at]));
         return asked;
+
+        // The ids of each type a parameter of which moved and stands (CSharpRazorParameters), and of each built on one: one gone, or a parameter no more, is held by the binding of each file that set it.
+        HashSet<string> Components()
+        {
+            var setting = _moving.Keys.Where(key => key.Kind == ExtractSurfaceKinds.Member).Select(key => (Type: CSharpSurface.Outer(key.In), key.Name))
+                .Where(member => types.GetValueOrDefault(member.Type)?.Any(type => type.GetMembers(member.Name).OfType<IPropertySymbol>().Any(CSharpRazorParameters.Is)) == true).Select(member => member.Type).ToHashSet(StringComparer.Ordinal);
+
+            if (setting.Count == 0)
+            {
+                return setting;
+            }
+
+            var those = kin.Below(setting);
+            return [.. those.SelectMany(type => declaring.GetValueOrDefault(type) ?? []).Distinct(StringComparer.Ordinal).Select(held).Concat(_moved.Select(file => file.Was)).SelectMany(extract => IdsOf(extract, those))];
+        }
+
+        // Whether the file may name one of the members looked up by their types where the compiler does not say what the name is bound to: read for another than C#'s own reading of the file, or by a text that says one of those types too,
+        // as a data source's does, which a test framework finds whoever may name it in code.
+        bool Unread(string? path, CSharpSurface surface)
+            => (path?.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) != true && surface.Written.Overlaps(walk.Looked.Keys)) || walk.Worded.Any(one => surface.Texts.Contains(one.Key) && one.Value.Any(type => surface.Written.Overlaps(Saying(type) ?? surface.Written)));
+
+        // The files that write one of those names and are not proven to be bound as they were (CSharpUntouched), each read side by side.
+        IEnumerable<string> Touched()
+        {
+            if (walk.Worded.Count == 0)
+            {
+                return [];
+            }
+
+            var names = walk.Looked.Keys.ToHashSet(StringComparer.Ordinal);
+            var worded = walk.Worded.Keys.ToHashSet(StringComparer.Ordinal);
+            var writing = seen.Where(one => one.Path is not null && !asked.Contains(one.Path) && (one.Surface.Cites || one.Surface.Written.Overlaps(worded))).Select(one => one.Path!).ToHashSet(StringComparer.Ordinal);
+            List<(CSharpCompilation Compilation, SyntaxTree Tree, string Path)> trees = [.. compiled.Select(build => build.Compilation).OfType<CSharpCompilation>()
+                .SelectMany(compilation => compilation.SyntaxTrees.Select(tree => (compilation, tree, Path: pathOf(tree)))).Where(one => one.Path is not null && writing.Contains(one.Path)).Select(one => (one.compilation, one.tree, one.Path!))];
+            var untouched = Untouched(names, worded, kin.Below(walk.Looked.Values.SelectMany(on => on)), types);
+            var proven = SideBySide.Each(trees, one => untouched.Is(one.Compilation, one.Tree, cancellationToken), cancellationToken);
+            writing.ExceptWith(trees.Select(one => one.Path));
+            return writing.Concat(trees.Where((_, at) => !proven[at]).Select(one => one.Path));
+        }
+
+        // One of the names a file writes that says a member, or a type, of the type by it: its own or one of a type built on it. Null where one may be said with none of them, by an alias or a using directive of
+        // the whole project - and of a namespace. One gone is said by its own name alone: where another was built on it, that one stands otherwise and every file is asked.
+        IReadOnlySet<string>? Saying(string type)
+        {
+            if (said.TryGetValue(type, out var known))
+            {
+                return known;
+            }
+
+            if (!(types.ContainsKey(type) || _shownBefore.Contains(type)))
+            {
+                return said[type] = null;
+            }
+
+            var names = kin.Below([type]).Select(SimpleOf).ToHashSet(StringComparer.Ordinal);
+            everywhere ??= seen.Where(one => one.Surface.Declarations.Any(each => each.Kind == ExtractSurfaceKinds.Project)).SelectMany(one => one.Surface.UsingNames).ToHashSet(StringComparer.Ordinal);
+            return said[type] = names.Overlaps(aliased) || names.Overlaps(everywhere) ? null : names;
+        }
+
+        // Whether each member of the name the type has is private: no code out of the type's own files is bound to it, or was, where it stood as it stands.
+        bool Hidden(string type, string name)
+            => types.GetValueOrDefault(type)?.SelectMany(one => one.GetMembers(name)).ToList() is { Count: > 0 } members && members.All(member => member.DeclaredAccessibility == Accessibility.Private);
 
         bool Stood(string type) => _shownBefore.Contains(type) || standing.Contains(KeyOf(ExtractSurfaceKinds.Type, type));
 
@@ -490,29 +566,18 @@ internal sealed class CSharpReach
         return Work.Each(extract.Edges ?? []).Any(edge => _ids.Contains(edge.From) || _ids.Contains(edge.To));
     }
 
+    /// <summary>Whether the last binding of <paramref name="extract"/>'s file is of one of <paramref name="ids"/>.</summary>
+    private static bool Uses(FileExtract extract, HashSet<string> ids)
+        => Work.Each(extract.References).Any(reference => (reference.Targets ?? []).Any(ids.Contains) || (reference.Constructor ?? []).Any(ids.Contains));
+
     /// <summary>
     /// The types related to one of <paramref name="touched"/> by what they are built on: each built on one of them, at any
     /// remove, and each type any of those is built on - whose members answer an interface's for it -; and of a type gone, what
     /// it was built on, as its last binding says.
     /// </summary>
-    private HashSet<string> Related(IReadOnlyDictionary<string, List<INamedTypeSymbol>> types, HashSet<string> touched, IReadOnlyList<Seen> seen, Func<string, FileExtract?> held, CancellationToken cancellationToken)
+    private HashSet<string> Related(IReadOnlyDictionary<string, List<INamedTypeSymbol>> types, Kin kin, HashSet<string> touched, IReadOnlyList<Seen> seen, Func<string, FileExtract?> held, CancellationToken cancellationToken)
     {
-        var up = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var down = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-
-        foreach (var (whole, symbols) in types)
-        {
-            foreach (var on in symbols.SelectMany(symbol => symbol.Interfaces.Append(symbol.BaseType)).OfType<INamedTypeSymbol>().Where(on => !CSharpBinder.Outside(on.OriginalDefinition)))
-            {
-                Work.Step();
-                var name = CSharpSurface.WholeOf(on);
-                (up.TryGetValue(whole, out var those) ? those : up[whole] = new HashSet<string>(StringComparer.Ordinal)).Add(name);
-                (down.TryGetValue(name, out var its) ? its : down[name] = new HashSet<string>(StringComparer.Ordinal)).Add(whole);
-            }
-        }
-
-        var related = new HashSet<string>(touched, StringComparer.Ordinal);
-        Widen(related, down);
+        var related = kin.Below(touched);
         var gone = GoneOn();
 
         if (gone.Count > 0)
@@ -523,8 +588,7 @@ internal sealed class CSharpReach
             }
         }
 
-        Widen(related, up);
-        return related;
+        return kin.Above(related);
 
         // The types the file at a path declares that a type gone was built on.
         List<string> OnGone(string path)
@@ -536,24 +600,6 @@ internal sealed class CSharpReach
 
             var on = PlacesOf(extract).Where(place => gone.Contains(place.Id)).Select(place => place.At).ToHashSet();
             return [.. Work.Each(surface.Rows).Where(row => row.Kind == ExtractSurfaceKinds.Type && on.Contains(row.At)).Select(row => row.Whole)];
-        }
-
-        static void Widen(HashSet<string> reached, Dictionary<string, HashSet<string>> next)
-        {
-            var open = new Queue<string>(reached);
-
-            while (open.TryDequeue(out var at))
-            {
-                foreach (var other in next.GetValueOrDefault(at) ?? [])
-                {
-                    Work.Step();
-
-                    if (reached.Add(other))
-                    {
-                        open.Enqueue(other);
-                    }
-                }
-            }
         }
 
         // The ids of what each type gone was built on.
@@ -580,18 +626,136 @@ internal sealed class CSharpReach
         }
     }
 
+    /// <summary>What each type of the sources is built on, and what is built on it.</summary>
+    private sealed class Kin
+    {
+        private readonly Dictionary<string, HashSet<string>> _up = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<string>> _down = new(StringComparer.Ordinal);
+
+        /// <summary>Reads what <paramref name="types"/>, each type of the sources by its whole name, are built on.</summary>
+        public Kin(IReadOnlyDictionary<string, List<INamedTypeSymbol>> types)
+        {
+            foreach (var (whole, symbols) in types)
+            {
+                foreach (var on in symbols.SelectMany(symbol => symbol.Interfaces.Append(symbol.BaseType)).OfType<INamedTypeSymbol>().Where(on => !CSharpBinder.Outside(on.OriginalDefinition)))
+                {
+                    Work.Step();
+                    var name = CSharpSurface.WholeOf(on);
+                    (_up.TryGetValue(whole, out var those) ? those : _up[whole] = new HashSet<string>(StringComparer.Ordinal)).Add(name);
+                    (_down.TryGetValue(name, out var its) ? its : _down[name] = new HashSet<string>(StringComparer.Ordinal)).Add(whole);
+                }
+            }
+        }
+
+        /// <summary><paramref name="types"/> with each type built on one of them, at any remove.</summary>
+        public HashSet<string> Below(IEnumerable<string> types) => Widened(types, _down);
+
+        /// <summary><paramref name="types"/> with each type one of them is built on, at any remove.</summary>
+        public HashSet<string> Above(IEnumerable<string> types) => Widened(types, _up);
+
+        private static HashSet<string> Widened(IEnumerable<string> types, Dictionary<string, HashSet<string>> next)
+        {
+            var reached = new HashSet<string>(types, StringComparer.Ordinal);
+            var open = new Queue<string>(reached);
+
+            while (open.TryDequeue(out var at))
+            {
+                foreach (var other in next.GetValueOrDefault(at) ?? [])
+                {
+                    Work.Step();
+
+                    if (reached.Add(other))
+                    {
+                        open.Enqueue(other);
+                    }
+                }
+            }
+
+            return reached;
+        }
+    }
+
+    /// <summary>The records and the structures that hold a value of one of <paramref name="below"/>, or one with a part of it (<see cref="CSharpBases.PartsOf"/>): what their compiler makes of them runs its <c>Equals</c>, its <c>GetHashCode</c> and its <c>ToString</c>.</summary>
+    private static HashSet<string> Holding(IReadOnlyDictionary<string, List<INamedTypeSymbol>> types, HashSet<string> below)
+    {
+        var holding = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (whole, symbols) in types)
+        {
+            foreach (var symbol in symbols.Where(symbol => symbol.IsRecord || symbol.TypeKind == TypeKind.Struct))
+            {
+                var open = new Stack<ITypeSymbol>(symbol.GetMembers().Where(member => !member.IsStatic).Select(member => (member as IFieldSymbol)?.Type ?? (member as IPropertySymbol)?.Type).OfType<ITypeSymbol>());
+
+                while (open.TryPop(out var at))
+                {
+                    Work.Step();
+
+                    if (CSharpBases.PartsOf(at) is { } parts)
+                    {
+                        foreach (var part in parts)
+                        {
+                            open.Push(part);
+                        }
+                    }
+                    else if (at is INamedTypeSymbol of && below.Contains(CSharpSurface.WholeOf(of)))
+                    {
+                        holding.Add(whole);
+                    }
+                }
+            }
+        }
+
+        return holding;
+    }
+
+    /// <summary>What proves a file that writes one of <paramref name="names"/> untouched, each a member's looked up on one of <paramref name="below"/>.</summary>
+    private static CSharpUntouched Untouched(IReadOnlySet<string> names, IReadOnlySet<string> worded, HashSet<string> below, IReadOnlyDictionary<string, List<INamedTypeSymbol>> types)
+    {
+        var kin = new HashSet<string>(StringComparer.Ordinal);
+
+        // A value of an interface has the members of an object, though it is built on none.
+        var outside = new HashSet<string>(StringComparer.Ordinal) { "System.Object" };
+        var open = new Stack<INamedTypeSymbol>(below.SelectMany(type => types.GetValueOrDefault(type) ?? []));
+        var met = new HashSet<INamedTypeSymbol>(open, SymbolEqualityComparer.Default);
+
+        while (open.TryPop(out var at))
+        {
+            if (CSharpBinder.Outside(at))
+            {
+                outside.Add(at.GetDocumentationCommentId()?[2..] ?? string.Empty);
+            }
+            else
+            {
+                kin.Add(CSharpSurface.WholeOf(at));
+            }
+
+            foreach (var on in at.Interfaces.Append(at.BaseType).OfType<INamedTypeSymbol>().Select(on => on.OriginalDefinition))
+            {
+                Work.Step();
+
+                if (met.Add(on))
+                {
+                    open.Push(on);
+                }
+            }
+        }
+
+        return new CSharpUntouched(names, worded, below, kin, outside);
+    }
+
     /// <summary>
     /// The names that moved, followed through what each declaration of the sources seen is written with: a member whose
     /// type, whose constraint or whose constant names what moved is another, though its text is the same.
     /// </summary>
     private sealed class Walk
     {
-        private readonly Dictionary<string, List<CSharpSurface.Declared>> _byType = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, List<CSharpSurface.Declared>> _byValue = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<(CSharpSurface In, CSharpSurface.Declared One)>> _byType = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<(CSharpSurface In, CSharpSurface.Declared One)>> _byValue = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<CSharpSurface>> _byUsing = new(StringComparer.Ordinal);
         private readonly HashSet<CSharpSurface.Declared> _met = new(ReferenceEqualityComparer.Instance);
-        private readonly HashSet<(string Name, bool Type)> _named = [];
-        private readonly Queue<(string Name, bool Type)> _open = [];
+        private readonly HashSet<string> _came = new(StringComparer.Ordinal);
+        private readonly HashSet<(string Name, bool Type, IReadOnlySet<string>? Saying)> _named = [];
+        private readonly Queue<(string Name, bool Type, IReadOnlySet<string>? Saying)> _open = [];
         private readonly HashSet<string> _managed = new(StringComparer.Ordinal);
         private readonly Queue<string> _openManaged = [];
         private readonly HashSet<string> _made = new(StringComparer.Ordinal);
@@ -600,6 +764,8 @@ internal sealed class CSharpReach
         private readonly Dictionary<string, List<Holding>> _holding = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<string>> _global = new(StringComparer.Ordinal);
         private readonly Func<string, IReadOnlyList<IReadOnlySet<string>>?> _holders;
+        private readonly Func<string, IReadOnlySet<string>?> _saying;
+        private readonly Func<string, string, bool> _hidden;
 
         /// <summary>A structure as one build has it, <paramref name="left"/> of what holds it out of <c>unmanaged</c> not moved yet.</summary>
         private sealed class Holding(string whole, int left)
@@ -612,9 +778,11 @@ internal sealed class CSharpReach
         /// <summary>Reads what <paramref name="seen"/> are written with.</summary>
         /// <param name="seen">The sources.</param>
         /// <param name="holders">What holds the structure of a whole name out of <c>unmanaged</c>, a set each build that has it (<see cref="CSharpReach.Holders"/>).</param>
-        public Walk(IReadOnlyList<Seen> seen, Func<string, IReadOnlyList<IReadOnlySet<string>>?> holders)
+        /// <param name="saying">The names one of which a file writes that says a member of the type of a whole name by that type; null where it may write none.</param>
+        /// <param name="hidden">Whether the members of a name of the type of a whole name are private, each.</param>
+        public Walk(IReadOnlyList<Seen> seen, Func<string, IReadOnlyList<IReadOnlySet<string>>?> holders, Func<string, IReadOnlySet<string>?> saying, Func<string, string, bool> hidden)
         {
-            _holders = holders;
+            (_holders, _saying, _hidden) = (holders, saying, hidden);
 
             foreach (var (_, surface) in seen)
             {
@@ -647,16 +815,16 @@ internal sealed class CSharpReach
                 }
             }
 
-            static void Index(Dictionary<string, List<CSharpSurface.Declared>> by, CSharpSurface surface, string name, CSharpSurface.Declared one)
+            static void Index(Dictionary<string, List<(CSharpSurface In, CSharpSurface.Declared One)>> by, CSharpSurface surface, string name, CSharpSurface.Declared one)
             {
                 Work.Step();
-                Of(by, name).Add(one);
+                Of(by, name).Add((surface, one));
 
                 // One written by an alias of its file is written with what that stands for.
                 foreach (var meant in surface.Aliases.GetValueOrDefault(name) ?? [])
                 {
                     Work.Step();
-                    Of(by, meant).Add(one);
+                    Of(by, meant).Add((surface, one));
                 }
             }
 
@@ -666,6 +834,12 @@ internal sealed class CSharpReach
         /// <summary>The names a file that writes one of them is asked by.</summary>
         public HashSet<string> Asked { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>The members, and the types declared in another, looked up by the type they are in, each with the whole names of those: a file that writes one is asked unless the compiler proves it untouched (<see cref="CSharpUntouched"/>).</summary>
+        public Dictionary<string, HashSet<string>> Looked { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Those, and each a text alone may name out of the files of its type: a private one, which a test framework finds as it finds any.</summary>
+        public Dictionary<string, HashSet<string>> Worded { get; } = new(StringComparer.Ordinal);
+
         /// <summary>The names of the members that are found wherever they were, though they are of another type: a file is asked for one by what its last binding is of (<see cref="Meets"/>).</summary>
         public HashSet<string> Bound { get; } = new(StringComparer.Ordinal);
 
@@ -674,6 +848,9 @@ internal sealed class CSharpReach
 
         /// <summary>Each type a member of which moved, by its whole name.</summary>
         public HashSet<string> Touched { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Each type a member of which moved that a value of it is compared or printed by, by its whole name: what the compiler makes of a type that holds one runs it with no word of either.</summary>
+        public HashSet<string> Compared { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Each type a constructor of which moved, by its whole name: met wherever a value of it is made or handed on, with no word of it.</summary>
         public HashSet<string> Making { get; } = new(StringComparer.Ordinal);
@@ -694,26 +871,48 @@ internal sealed class CSharpReach
         public HashSet<string> Kin { get; } = new(StringComparer.Ordinal);
 
         /// <summary>A type or a namespace of the simple name <paramref name="name"/> came, went or moved.</summary>
-        public void Type(string name)
+        /// <param name="name">Its simple name.</param>
+        /// <param name="within">The whole name of what one that came or went is declared in; null of any other.</param>
+        public void Type(string name, string? within = null)
         {
+            var saying = within is null ? null : _saying(within);
+
             // An attribute is written with its ending or without it.
             foreach (var one in CSharpSurface.AttributeNames(name))
             {
-                Asked.Add(one);
-
-                if (_named.Add((one, true)))
+                if (saying is null)
                 {
-                    _open.Enqueue((one, true));
+                    Asked.Add(one);
                 }
+                else
+                {
+                    Look(Looked, one, within!);
+                    Look(Worded, one, within!);
+                }
+
+                _came.Add(one);
+                Follow(one, type: true, saying);
+            }
+        }
+
+        private static void Look(Dictionary<string, HashSet<string>> among, string name, string on) => (among.TryGetValue(name, out var known) ? known : among[name] = new HashSet<string>(StringComparer.Ordinal)).Add(on);
+
+        private void Follow(string name, bool type, IReadOnlySet<string>? saying)
+        {
+            if (_named.Add((name, type, saying)))
+            {
+                _open.Enqueue((name, type, saying));
             }
         }
 
         /// <summary>The member <paramref name="name"/> of <paramref name="within"/> came, went or moved; false where every file is asked for it.</summary>
         /// <param name="within">What it is declared in.</param>
         /// <param name="name">Its name.</param>
+        /// <param name="extends">Whether it is met on values of other types, as an extension's is.</param>
         /// <param name="bound">Whether it is found wherever it was: the files bound to it are asked, not each that writes its name.</param>
         /// <param name="bare">Whether one so found may be written alone where its type is not at hand (<see cref="Bare"/>).</param>
-        public bool Member(string within, string name, bool bound = false, bool bare = false)
+        /// <param name="stood">Whether it was no more to be seen before than it is now: it came, or what it is written with alone moved.</param>
+        public bool Member(string within, string name, bool extends, bool bound = false, bool bare = false, bool stood = false)
         {
             if (name is CSharpSurface.Operator or CSharpSurface.StaticConstructor)
             {
@@ -723,6 +922,11 @@ internal sealed class CSharpReach
             var type = CSharpSurface.Outer(within);
             Touched.Add(type);
             Answers(within, name);
+
+            if (name is WellKnownMemberNames.ObjectEquals or WellKnownMemberNames.ObjectGetHashCode or WellKnownMemberNames.ObjectToString)
+            {
+                Compared.Add(type);
+            }
 
             if (name == CSharpSurface.Constructor)
             {
@@ -744,13 +948,22 @@ internal sealed class CSharpReach
                 return true;
             }
 
-            Asked.Add(name);
-
-            if (_named.Add((name, false)))
+            // One looked up by its type alone is met by a constant or an attribute's argument that says the type, and by the places that name it. Code looks a private one up in the files of its type alone, each of which is asked.
+            if (!extends && !CSharpSurface.IsExtension(within) && CSharpSurface.IsToldByPlaces(name) && _saying(type) is { } saying)
             {
-                _open.Enqueue((name, false));
+                if (!stood || !_hidden(type, name))
+                {
+                    Look(Looked, name, type);
+                }
+
+                Look(Worded, name, type);
+
+                Follow(name, type: false, saying);
+                return true;
             }
 
+            Asked.Add(name);
+            Follow(name, type: false, saying: null);
             return true;
         }
 
@@ -792,7 +1005,7 @@ internal sealed class CSharpReach
 
             foreach (var build in builds)
             {
-                var left = Work.Each(build).Where(name => !_managed.Contains(name) && !_named.Contains((name, true))).ToList();
+                var left = Work.Each(build).Where(name => !_managed.Contains(name) && !_came.Contains(name)).ToList();
 
                 if (left.Count == 0)
                 {
@@ -870,7 +1083,7 @@ internal sealed class CSharpReach
                         Managed(alias);
                     }
 
-                    foreach (var one in _byType.GetValueOrDefault(name) ?? [])
+                    foreach (var (_, one) in _byType.GetValueOrDefault(name) ?? [])
                     {
                         Work.Step();
                         Had(one);
@@ -885,7 +1098,7 @@ internal sealed class CSharpReach
                         Made(alias, made.Kin);
                     }
 
-                    foreach (var one in _byType.GetValueOrDefault(made.Name) ?? [])
+                    foreach (var (_, one) in _byType.GetValueOrDefault(made.Name) ?? [])
                     {
                         Work.Step();
                         Asking(one, made.Kin);
@@ -899,17 +1112,23 @@ internal sealed class CSharpReach
 
                 Work.Step();
 
-                IEnumerable<CSharpSurface.Declared> writing = _byValue.GetValueOrDefault(at.Name) ?? [];
+                IEnumerable<(CSharpSurface In, CSharpSurface.Declared One)> writing = _byValue.GetValueOrDefault(at.Name) ?? [];
 
                 if (at.Type)
                 {
                     Came(at.Name);
-                    writing = writing.Concat(_byType.GetValueOrDefault(at.Name) ?? []).Concat((_byUsing.GetValueOrDefault(at.Name) ?? []).SelectMany(surface => surface.Declarations));
+                    writing = writing.Concat(_byType.GetValueOrDefault(at.Name) ?? []).Concat((_byUsing.GetValueOrDefault(at.Name) ?? []).SelectMany(surface => surface.Declarations.Select(one => (surface, one))));
                 }
 
-                foreach (var one in writing)
+                foreach (var (within, one) in writing)
                 {
                     Work.Step();
+
+                    // One written where nothing says the type that holds it means another of the name.
+                    if (at.Saying is { } saying && !within.Written.Overlaps(saying))
+                    {
+                        continue;
+                    }
 
                     // What a structure holds is looked at each time: whether a type of it moved is known as each name comes.
                     if (one.Kind == ExtractSurfaceKinds.Storage)
@@ -927,7 +1146,7 @@ internal sealed class CSharpReach
 
             bool Met(CSharpSurface.Declared one) => one.Kind switch
             {
-                ExtractSurfaceKinds.Member => Member(one.In, one.Name),
+                ExtractSurfaceKinds.Member => Member(one.In, one.Name, one.Extends, stood: true),
                 ExtractSurfaceKinds.Space or ExtractSurfaceKinds.Code or ExtractSurfaceKinds.Makes => true,
                 _ => false,
             };

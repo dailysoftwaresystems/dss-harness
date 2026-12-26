@@ -280,6 +280,8 @@ internal sealed class OlderIssueRules(int seed)
             Hold(twice is null || _said[source.Spelling] is { Course: "join" } or { Stops: true }, $"{visit.Spelling}, for {source.Spelling}, fixes again what {twice?.Spelling}, for {twice?.RaisedBy?.Spelling}, fixed, though nothing makes it urgent");
         }
 
+        OneVisitForTheLate(run);
+
         // What waited for a handler runs once that is over, however often it was raised again.
         var left = run.Instances.Values.FirstOrDefault(step => step.Step.Name == "close" && step.State == FlowInstanceState.NotRun && (step.DeclaredScope!.OwnGroupInstance ?? step.DeclaredScope.GroupInstance)?.State == FlowInstanceState.Done);
         Hold(left is null, $"{left?.Spelling} was never run, for {left?.NotRunBecause}, though its group ended done");
@@ -418,7 +420,7 @@ internal sealed class OlderIssueRules(int seed)
     /// <summary>
     /// Whether <paramref name="triage"/>, which said its issue shares the cause of another's, had no visit done that knew of it: none of its own,
     /// none of the issue itself since it was met, and none that began once its answer, and each that one led on by, had said where they
-    /// lead. Read of what the triages answered, where each ended in the run, and where each visit's first step began, never of what the
+    /// lead, for the issue they lead to or for another late for it that this one goes with (<see cref="GoesWith"/>). Read of what the triages answered, where each ended in the run, and where each visit's first step began, never of what the
     /// run says a fix fixed.
     /// </summary>
     private bool IsFixedUnread(FlowCoordinator run, FlowInstance triage)
@@ -433,7 +435,7 @@ internal sealed class OlderIssueRules(int seed)
         return !run.Instances.Values.Any(visit => IsAFix(visit) && visit.State == FlowInstanceState.Done
             && (visit.RaisedBy == triage
                 || (_said.TryGetValue(visit.RaisedBy!.Spelling, out var its) && one.Contains(its.Title) && visit.EndedIn > triage.ReportedIn)
-                || (LeadsTo(triage, BeganWith(visit)) is { } root && root == LeadsTo(visit.RaisedBy!, BeganWith(visit)))));
+                || (LeadsTo(triage, BeganWith(visit)) is { } root && root == LeadsTo(visit.RaisedBy!, BeganWith(visit)) && (root == visit.RaisedBy || GoesWith(run, triage, visit.RaisedBy!)))));
 
         // Where the answers given before a point of the run's order lead from one; null where one of them was still to come then.
         FlowInstance? LeadsTo(FlowInstance from, long before)
@@ -755,6 +757,85 @@ internal sealed class OlderIssueRules(int seed)
     }
 
     /// <summary>
+    /// Of the issues whose triages answered that they share the cause of one, each too late for its visit, one visit fixes all: a
+    /// second is made only for one that led there - by its own answer, and each that one led on by - once the first's diagnosis had
+    /// begun, or while the fix they named was at work still, or while the first's waited for another visit to end, or its own did as the first's began - one a step of which reported it, or that fixed an issue its own visit fixes too (<see cref="ItsFixWaitedFor"/>) -, or that stopped a step of a visit, or where a person was asked of the bound of either. Read of what the triages answered and the visits made alone.
+    /// </summary>
+    public void OneVisitForTheLate(FlowCoordinator run)
+    {
+        var firsts = run.Instances.Values.Where(visit => IsAFix(visit) && visit.RaisedBy is not null).GroupBy(visit => visit.RaisedBy!).ToDictionary(by => by.Key, by => by.MinBy(visit => visit.MadeAt)!);
+        var late = firsts.Where(first => _said.TryGetValue(first.Key.Spelling, out var said) && said is { Course: "join", By: not null }).Select(first => (Join: first.Key, Visit: first.Value, Led: LeadsTo(first.Key))).ToList();
+
+        foreach (var of in late.Where(each => each.Led.Root is not null).GroupBy(each => each.Led.Root!))
+        {
+            var visits = run.Instances.Values.Where(visit => IsAFix(visit) && visit.RaisedBy == of.Key).ToList();
+            var inOrder = of.OrderBy(each => BeganWith(each.Visit)).ToList();
+
+            foreach (var (first, next) in inOrder.Zip(inOrder.Skip(1)))
+            {
+                var began = BeganWith(first.Visit);
+                Hold(
+                    began == long.MaxValue || next.Led.In > began
+                        || (next.Join is { Issue.Blocks: true, RaisedBy: { } stopped } && VisitAround(run, stopped) is not null)
+                        || visits.Any(visit => BeganWith(visit) < began && (visit.EndedIn == 0 || visit.EndedIn > began))
+                        || run.Instances.Values.Any(visit => IsAFix(visit) && !visits.Contains(visit) && visit.EndedIn > next.Led.In && visit.EndedIn < began && ItsFixWaitedFor(run, first.Join, visit))
+                        || run.Instances.Values.Any(visit => IsAFix(visit) && !visits.Contains(visit) && BeganWith(visit) < began && visit.EndedIn > began && visit.EndedIn < BeganWith(next.Visit) && ItsFixWaitedFor(run, next.Join, visit))
+                        || run.Questions.Any(asked => asked.Instance == first.Join.Id || asked.Instance == next.Join.Id),
+                    $"{next.Visit.Spelling} was made for {next.Join.Spelling}, though {first.Visit.Spelling}, for {first.Join.Spelling}, which came too late for the fix of {of.Key.Spelling} as it did, had not begun");
+            }
+        }
+
+        // The triage that sent the issue the join shares the cause of to fix, null where that one was not sent to fix, and where the last of the answers that lead there ended.
+        (FlowInstance? Root, long In) LeadsTo(FlowInstance join)
+        {
+            var passed = new HashSet<FlowInstance>();
+            var (at, led) = (join, 0L);
+
+            while (passed.Add(at) && _said.TryGetValue(at.Spelling, out var said) && said is { Course: "join", By: { } by } && run.Instances.GetValueOrDefault(by) is { } next)
+            {
+                (at, led) = (next, Math.Max(led, at.EndedIn));
+            }
+
+            return (Text(at, "course") == "fix" ? at : null, led);
+        }
+    }
+
+    /// <summary>
+    /// Whether the fix of <paramref name="join"/>, one of its own, waits for <paramref name="visit"/> while that works: a step of that visit reported the issue, or it fixes one that the
+    /// fix would too - the issue itself, or one whose triage said that it shares its cause or is it.
+    /// </summary>
+    private bool ItsFixWaitedFor(FlowCoordinator run, FlowInstance join, FlowInstance visit)
+    {
+        if (join.RaisedBy is { } reporter && VisitAround(run, reporter) == visit)
+        {
+            return true;
+        }
+
+        var mended = TriagesOf(run).Where(triage => triage == join || GoesWith(run, triage, join) || Answered(triage))
+            .Where(triage => _said.ContainsKey(triage.Spelling))
+            .SelectMany(triage => OneIssue(_said[triage.Spelling].Title, _now))
+            .ToHashSet(StringComparer.Ordinal);
+
+        return _said.TryGetValue(visit.RaisedBy!.Spelling, out var fixes) && mended.Contains(fixes.Title);
+
+        // Whether its own answer, or one it led on by, named the join.
+        bool Answered(FlowInstance triage)
+        {
+            var passed = new HashSet<string>(StringComparer.Ordinal);
+
+            for (var at = triage.Spelling; passed.Add(at) && _said.TryGetValue(at, out var said) && said.By is { } by; at = by)
+            {
+                if (by == join.Spelling)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
     /// What a person reads as left for them of the issues: each whose fix, or whose triage, was given up, once, and none that a
     /// visit has fixed since it was met last, for whichever triage of it, or of one it shares its cause with.
     /// </summary>
@@ -864,13 +945,20 @@ internal sealed class OlderIssueRules(int seed)
 
     private Stood? How(string who, int at) => _stood.TryGetValue(who, out var kept) ? kept.LastOrDefault(stood => stood.At <= at).How : null;
 
-    /// <summary>The visits of the recovery that build a solution of the issue <paramref name="one"/> names: for its own triages, and for those a triage of it joined, as <paramref name="met"/> met it (<see cref="Joined"/>).</summary>
+    /// <summary>The visits of the recovery that build a solution of the issue <paramref name="one"/> names: for its own triages, for those a triage of it joined, as <paramref name="met"/> met it (<see cref="Joined"/>), and, where it came too late for the visit
+    /// of the one it joined, for another that did too, begun once it led there and told of it (<see cref="GoesWith"/>): one visit is for all of those.</summary>
     private IEnumerable<FlowInstance> FixesOf(FlowCoordinator run, HashSet<string> one, FlowInstance? met = null, bool workarounds = false)
     {
         var joined = Joined(run, one, met).Select(triage => triage.Spelling).ToHashSet(StringComparer.Ordinal);
 
+        var late = TriagesOf(run)
+            .Where(triage => (met is null || triage == met) && _said.TryGetValue(triage.Spelling, out var its) && its.Course == "join" && one.Contains(its.Title) && triage.State == FlowInstanceState.Done && !TriagedAgain(run, triage))
+            .Select(triage => (Join: triage, Root: RootOfTheJoins(run, triage), In: LedThereIn(run, triage)))
+            .ToList();
+
         return run.Instances.Values.Where(IsAFix).Where(visit => (workarounds || !ByAWorkaround(run, visit))
-            && ((_said.TryGetValue(visit.RaisedBy!.Spelling, out var said) && one.Contains(said.Title)) || joined.Contains(visit.RaisedBy!.Spelling)));
+            && ((_said.TryGetValue(visit.RaisedBy!.Spelling, out var said) && one.Contains(said.Title)) || joined.Contains(visit.RaisedBy!.Spelling)
+                || (said?.Course == "join" && RootOfTheJoins(run, visit.RaisedBy!) is var root && late.Exists(join => join.Root == root && join.In < BeganWith(visit) && GoesWith(run, join.Join, visit.RaisedBy!)))));
     }
 
     /// <summary>The triages the issue <paramref name="one"/> names shares its cause with: each where the joins of a triage of it end, and all of the issue of that one; none for a join triaged again on its own since, nor while the one it joined is triaged still, or asked of a person;
@@ -967,6 +1055,41 @@ internal sealed class OlderIssueRules(int seed)
         }
 
         return known;
+    }
+
+    /// <summary>
+    /// Whether the records say that <paramref name="triage"/>'s issue goes with the fix of <paramref name="other"/>: what a visit of that one is told it mends besides (<c>source.joined</c>) is read
+    /// of them, so one they do not lead there was begun with nothing said of the issue, however well its time fits.
+    /// </summary>
+    private static bool GoesWith(FlowCoordinator run, FlowInstance triage, FlowInstance other)
+    {
+        var passed = new HashSet<FlowInstance>();
+
+        for (var at = triage; at is not null && passed.Add(at);)
+        {
+            if (at == other)
+            {
+                return true;
+            }
+
+            at = (Text(at, "joins") ?? Text(at, "duplicates")) is { } next ? run.Instances.GetValueOrDefault(next) : null;
+        }
+
+        return false;
+    }
+
+    /// <summary>Where the join <paramref name="triage"/> leads by the answers alone: the last triage of them that joined no other.</summary>
+    private string RootOfTheJoins(FlowCoordinator run, FlowInstance triage)
+    {
+        var passed = new HashSet<string>(StringComparer.Ordinal);
+        var at = triage.Spelling;
+
+        while (passed.Add(at) && _said.TryGetValue(at, out var said) && said is { Course: "join", By: { } next } && run.Instances.ContainsKey(next))
+        {
+            at = next;
+        }
+
+        return at;
     }
 
     /// <summary>Where the first step of <paramref name="visit"/> began, in the run's own order; past everything while none did.</summary>

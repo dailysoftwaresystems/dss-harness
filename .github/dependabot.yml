@@ -5,6 +5,9 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows, and the actions of this repository, which use pinned ones too.
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly

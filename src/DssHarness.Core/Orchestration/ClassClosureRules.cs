@@ -282,7 +282,7 @@ public sealed record ClosureCounts(string Held, string Making)
     /// </summary>
     private ClosureCountUnread Unread(JsonPlace place, bool there, JsonNode? held, int least)
     {
-        var said = $"{Held} counts {(there ? held?.ToJsonString() ?? "null" : "nothing")} at '{place.Path()}', no whole number of "
+        var said = $"{Held} counts {(there ? held?.ToText() ?? "null" : "nothing")} at '{place.Path()}', no whole number of "
             + $"{(least == 0 ? "none" : least == 1 ? "one" : least.ToString(CultureInfo.InvariantCulture))} or more, and a record is never guessed at";
 
         return new ClosureCountUnread(place, $"{said}: {Making} is not made of it.", $"{said}: {Making} leaves it out of its counts, saying it uncounted");
@@ -1079,7 +1079,7 @@ public static class ClassClosureRules
 
         foreach (var (name, items) in JsonDepth.ParseNode(ManualCitations)!.AsObject())
         {
-            members[name]!["items"] = items!.DeepClone();
+            members[name]!["items"] = items!.Copy();
         }
 
         return schema;
@@ -1226,7 +1226,7 @@ public static class ClassClosureRules
 
         foreach (var node in record)
         {
-            var copy = node?.DeepClone();
+            var copy = node?.Copy();
             completed.Add(copy);
 
             if (copy is not JsonObject entry || !classes.TryGetValue(Said(entry["class"]), out var from))
@@ -1234,11 +1234,11 @@ public static class ClassClosureRules
                 continue;
             }
 
-            entry["invariant"] ??= from["invariant"]?.DeepClone();
+            entry["invariant"] ??= from["invariant"]?.Copy();
             // A home the work moved leaves the planned one to be accounted for: what became of it is the builder's to say.
             var moved = entry["home"] is JsonObject at && from["home"] is JsonObject was && PlaceOf(at) != PlaceOf(was);
 
-            entry["home"] ??= from["home"] is JsonObject home ? new JsonObject { ["path"] = home["path"]?.DeepClone(), ["symbol"] = home["symbol"]?.DeepClone() } : null;
+            entry["home"] ??= from["home"] is JsonObject home ? new JsonObject { ["path"] = home["path"]?.Copy(), ["symbol"] = home["symbol"]?.Copy() } : null;
 
             var sites = entry["sites"] as JsonArray ?? [];
             var plannedSites = (from["sites"] as JsonArray ?? []).OfType<JsonObject>().ToList();
@@ -1250,7 +1250,7 @@ public static class ClassClosureRules
 
                 if (!said.Contains(PlaceOf(site)) && Said(site["then"]) is { Length: > 0 } then && !(moved && then == "home"))
                 {
-                    sites.Add(new JsonObject { ["path"] = site["path"]?.DeepClone(), ["symbol"] = site["symbol"]?.DeepClone(), ["before"] = site["decides"]?.DeepClone(), ["after"] = site["then"]?.DeepClone() });
+                    sites.Add(new JsonObject { ["path"] = site["path"]?.Copy(), ["symbol"] = site["symbol"]?.Copy(), ["before"] = site["decides"]?.Copy(), ["after"] = site["then"]?.Copy() });
                 }
             }
 

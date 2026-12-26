@@ -336,7 +336,9 @@ public sealed class GraphLookupsFileTests
             Of("held.t", new([Node("Held", CodeNodeKinds.Member) with { Test = true, WithHolder = true }])),
             Of("around.t", new([Node("Around", CodeNodeKinds.Member) with { WithHolder = true }])),
             Of("unbound.t", new([Node("Unbound", CodeNodeKinds.Type)]) { Dynamic = [new ExtractDynamic(1, "no build", CodeGraphResolverMarks.Unbound)] }),
+            Of("lacking.t", new FileExtract([Node("Lacking", CodeNodeKinds.Type)]).UnboundBy(new ExtractLack("t", "its tool is not here"))),
             Of("says.props", new([]) { SaysOfCode = true }),
+            Of("unseen.props", new([]) { ProjectsUnseen = true }),
             Of("own.csproj", new([Node("Own", CodeNodeKinds.Project)]) { Built = new ExtractBuilt("t", [], []) }),
             Of("entry.t", new([Node("Entry", CodeNodeKinds.Member) with { Entry = true }])
             {
@@ -361,7 +363,7 @@ public sealed class GraphLookupsFileTests
 
         Assert.Empty(kit.Differences(ViewOf(tree, linked), kept));
         Assert.Equal(
-            ["OwnCode: own.csproj", "Tests: held.t, listed.t", "Unbound: unbound.t", "SaysOfCode: says.props", "Generators: analyzed.props, own.csproj", "Entries: entry.t"],
+            ["OwnCode: own.csproj", "Tests: held.t, listed.t", "Unbound: lacking.t, unbound.t", "SaysOfCode: says.props", "Generators: analyzed.props, own.csproj", "Entries: entry.t", "Lacking: lacking.t", "ProjectsUnseen: unseen.props"],
             Said(kept));
 
         // What the walk asks of each edge of a node's, of its file alone: a maker that says no constructor, a type named to be used, an initializer run and nothing else.
@@ -376,7 +378,7 @@ public sealed class GraphLookupsFileTests
         (_, linked, kept) = kit.Changed(tree, linked, kept, after);
 
         Assert.Empty(kit.Differences(ViewOf(after, linked), kept));
-        Assert.Equal(["OwnCode: ", "Tests: listed.t", "Unbound: ", "SaysOfCode: new.t", "Generators: ", "Entries: "], Said(kept));
+        Assert.Equal(["OwnCode: ", "Tests: listed.t", "Unbound: ", "SaysOfCode: new.t", "Generators: ", "Entries: ", "Lacking: ", "ProjectsUnseen: "], Said(kept));
         Assert.True(LinkKeptFile.Open(kept).Unsaid("entry.t").IsNone);
 
         static IReadOnlyList<string> Said(GraphLookupsKept kept)

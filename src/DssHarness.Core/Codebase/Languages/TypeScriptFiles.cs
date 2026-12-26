@@ -1,0 +1,330 @@
+using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.FileSystem;
+
+namespace DssHarness.Core.Codebase.Languages;
+
+/// <summary>
+/// What of the tree a bind of TypeScript and JavaScript reads itself: each file's text once, as it stands, with every name to
+/// ask (<see cref="JsReading.ReadAsked"/>), and what a place the compiler answers is of it.
+/// </summary>
+/// <param name="fileSystem">Opens the files.</param>
+/// <param name="tree">The tree.</param>
+/// <param name="linked">The files the graph links of the languages bound.</param>
+/// <param name="checkouts">The checkouts of the repository, whose files are the tree's own at their paths.</param>
+/// <param name="texts">What a version of the tree holds of its files, by their paths, null of one it holds none of; null where the tree is bound as it stands.</param>
+internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree, IReadOnlySet<string> linked, CodeGraphCheckouts checkouts, IReadOnlyDictionary<string, string?>? texts = null) : IDisposable
+{
+    private readonly CodeGraphTreeRoot _root = CodeGraphTreeRoot.Of(fileSystem, tree.Root);
+
+    private readonly Dictionary<string, TypeScriptFile?> _read = new(StringComparer.Ordinal);
+
+    private readonly Dictionary<string, CodeGraphStand?> _paths = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The path from the root of <paramref name="file"/>, a full path; null where it is none of the repository's: it stands outside, or in a
+    /// <c>node_modules</c>. A file of a checkout the tree stands in is the tree's own at that path: a package manager links a workspace's
+    /// packages where it installed them, so a worktree with no <c>node_modules</c> of its own is led to the main checkout's sources. One a
+    /// link of a <c>node_modules</c> leads to is that one, by whichever path the compiler writes it.
+    /// </summary>
+    /// <param name="file">The file, as the compiler writes it.</param>
+    public string? PathOf(string file) => Placed(file)?.Path;
+
+    /// <summary>Whether <paramref name="file"/> stands in the tree itself, not in a checkout around it.</summary>
+    /// <param name="file">The file, as the compiler writes it.</param>
+    public bool IsHere(string file) => Placed(file) is { Here: true };
+
+    /// <summary>Whether the graph links the file at <paramref name="path"/> as one of the languages bound.</summary>
+    /// <param name="path">A path from the root.</param>
+    public bool IsLinked(string path) => linked.Contains(path);
+
+    private CodeGraphStand? Placed(string file)
+    {
+        if (_paths.TryGetValue(file, out var held))
+        {
+            return held;
+        }
+
+        var stand = Own(checkouts.Of(file));
+
+        // Told to keep links as they are written, the compiler answers a workspace's package where the link to it stands, whose text is no file's of the tree's there.
+        if (stand is null && PathContainment.Forward(file).Contains("/node_modules/", StringComparison.Ordinal) && fileSystem.IsFileOrRaise(file) && Own(checkouts.Linked(file)) is { } linkedTo)
+        {
+            stand = linkedTo with { Here = false };
+        }
+
+        return _paths[file] = stand;
+
+        CodeGraphStand? Own(CodeGraphStand? at) => at is { } one && (linked.Contains(one.Path) || !one.Path.Split('/').Contains("node_modules")) ? one : null;
+    }
+
+    /// <summary>What the file at <paramref name="path"/> from the root of <paramref name="file"/>'s checkout holds, the tree's own where it stands in the tree; null where there is none.</summary>
+    /// <param name="file">A file of the repository's, as the compiler writes it.</param>
+    /// <param name="path">The path of another file of it.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    public async Task<string?> BesideAsync(string file, string path, CancellationToken cancellationToken)
+        => Placed(file) is { Here: false } held
+            ? await TextOfAsync(Path.Combine(held.Checkout, path.Replace('/', Path.DirectorySeparatorChar)), cancellationToken).ConfigureAwait(false)
+            : await HeldAsync(path, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>What the file at <paramref name="path"/> holds, whichever the graph links; null where there is none.</summary>
+    /// <param name="path">A path from the root.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    public Task<string?> HeldAsync(string path, CancellationToken cancellationToken)
+        => texts?.TryGetValue(path, out var held) == true ? Task.FromResult(held) : TextOfAsync(FullOf(path), cancellationToken);
+
+    /// <summary>The line <paramref name="line"/>, from 0, of <paramref name="file"/>, one outside the tree; null where it holds none.</summary>
+    /// <param name="file">The file, as the compiler writes it.</param>
+    /// <param name="line">The line.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    public async Task<string?> LineAsync(string file, int line, CancellationToken cancellationToken)
+    {
+        if (!_outside.TryGetValue(file, out var lines))
+        {
+            _outside[file] = lines = (await TextOfAsync(file, cancellationToken).ConfigureAwait(false) ?? string.Empty).Split('\n');
+        }
+
+        return line >= 0 && line < lines.Length ? lines[line] : null;
+    }
+
+    /// <summary>The lines of each file outside the tree one was asked of: a framework's declarations.</summary>
+    private readonly Dictionary<string, string[]> _outside = new(StringComparer.Ordinal);
+
+    /// <summary>Reads the file at <paramref name="path"/>, one read, again as one whose calls at <paramref name="making"/> make tests; before any place of it is asked for.</summary>
+    /// <param name="path">The file's path from the root.</param>
+    /// <param name="making">What each makes, by where the name it calls stands.</param>
+    public void ReadAs(string path, IReadOnlyDictionary<long, JsMade> making)
+    {
+        var text = _read[path]!.Text;
+        _read[path] = Read(path, text, making);
+    }
+
+    private TypeScriptFile Read(string path, CodeText text, IReadOnlyDictionary<long, JsMade>? making)
+    {
+        var reading = new JsReading(tree.Entries[path].Language!, path, text, tree.Entries[path].Language == TypeScriptExtractor.Name) { Making = making ?? new Dictionary<long, JsMade>() };
+        return new TypeScriptFile(path, text, reading.ReadAsked());
+    }
+
+    /// <summary>What <paramref name="file"/>, one of the repository's the graph does not link, holds, for the modules it names; null where it is no code, or not there.</summary>
+    /// <param name="file">The file, as the compiler writes it.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    public async Task<TypeScriptFile?> OutsideAsync(string file, CancellationToken cancellationToken)
+    {
+        if (!TypeScriptProjects.IsCode(file) || await TextOfAsync(file, cancellationToken).ConfigureAwait(false) is not { } held)
+        {
+            return null;
+        }
+
+        var (text, typescript) = (CodeText.Of(held), Path.GetExtension(file) is ".ts" or ".tsx" or ".mts" or ".cts");
+        return new TypeScriptFile(file, text, new JsReading(typescript ? TypeScriptExtractor.Name : JavaScriptExtractor.Name, file, text, typescript).ReadAsked());
+    }
+
+    private async Task<string?> TextOfAsync(string file, CancellationToken cancellationToken)
+    {
+        if (!fileSystem.IsFileOrRaise(file))
+        {
+            return null;
+        }
+
+        using var reader = new StreamReader(fileSystem.OpenRead(file));
+        return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Lets go of every text read: one of many blocks is read from its file, which stays open while it is held.</summary>
+    public void Dispose()
+    {
+        foreach (var file in _read.Values)
+        {
+            file?.Text.Dispose();
+        }
+    }
+
+    /// <summary>What stands at a place of the files read, by the one rule of it.</summary>
+    public CodeGraphPlaces Places => _places ??= new CodeGraphPlaces(_root, linked, path => _read.GetValueOrDefault(path)?.Placed);
+
+    private CodeGraphPlaces? _places;
+
+    /// <summary>The files a version of the tree holds in place of the tree's own, by their paths: what the compiler is shown before it is asked.</summary>
+    public IEnumerable<string> Shown => (texts ?? new Dictionary<string, string?>()).Where(file => file.Value is not null).Select(file => file.Key);
+
+    /// <summary>
+    /// Whether a file stands at <paramref name="file"/>, as the tree or the version of it holds it: the compiler names one it looked for
+    /// and did not find as it names one it did.
+    /// </summary>
+    /// <param name="file">The file, as the compiler writes it.</param>
+    public bool Stands(string file)
+    {
+        if (_stands.TryGetValue(file, out var held))
+        {
+            return held;
+        }
+
+        return _stands[file] = PathOf(file) is { } path && texts is not null && texts.TryGetValue(path, out var text) ? text is not null
+            : fileSystem.IsFileOrRaise(Path.GetFullPath(file)) || !Path.IsPathFullyQualified(file);
+    }
+
+    private readonly Dictionary<string, bool> _stands = new(StringComparer.Ordinal);
+
+    /// <summary>The full path of the file at <paramref name="path"/>.</summary>
+    /// <param name="path">The file's path from the root.</param>
+    public string FullOf(string path) => Path.GetFullPath(Path.Combine(tree.Root, path.Replace('/', Path.DirectorySeparatorChar)));
+
+    /// <summary>The file at <paramref name="path"/>, where it was read; null where it was not.</summary>
+    /// <param name="path">The file's path from the root.</param>
+    public TypeScriptFile? Held(string path) => _read.GetValueOrDefault(path);
+
+    /// <summary>The file at <paramref name="path"/>, read once; null where the graph links none there, or it is there no more.</summary>
+    /// <param name="path">The file's path from the root.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    public async Task<TypeScriptFile?> ReadAsync(string path, CancellationToken cancellationToken)
+    {
+        if (_read.TryGetValue(path, out var file))
+        {
+            return file;
+        }
+
+        Work.Step();
+        var full = FullOf(path);
+
+        var held = (string?)null;
+
+        if (!linked.Contains(path) || !(texts?.TryGetValue(path, out held) ?? false ? held is not null : fileSystem.IsFileOrRaise(full)))
+        {
+            return _read[path] = null;
+        }
+
+        var text = held is not null ? CodeText.Of(held) : await CodeText.OpenAsync(() => fileSystem.OpenRead(full), path, cancellationToken).ConfigureAwait(false);
+        return _read[path] = Read(path, text, null);
+    }
+}
+
+/// <summary>One file a bind reads.</summary>
+internal sealed class TypeScriptFile
+{
+    private readonly List<ScanPlace> _spans;
+
+    /// <summary>Holds the file at <paramref name="path"/>, whose text is <paramref name="text"/>, read as <paramref name="asked"/>.</summary>
+    public TypeScriptFile(string path, CodeText text, JsAsked asked)
+    {
+        (Path, Text, Asked) = (path, text, asked);
+        Nodes = asked.Extract.Nodes.ToDictionary(node => node.Id);
+        var at = asked.Places.ToLookup(place => place.Node, place => (int)place.At);
+        Placed = asked.Extract with
+        {
+            Nodes = [.. asked.Extract.Nodes.Select(node => at[node.Id].ToList() is [var first, ..] ? node with { At = first } : node)],
+            Surface = new ExtractSurface([], []) { Also = [.. asked.Places.Where(place => at[place.Node].First() != place.At).Select(place => new ExtractPlace(place.Node.Whole(), (int)place.At))] },
+        };
+        _spans = [.. asked.Places.Where(place => place.End > place.Start).OrderBy(place => place.Start).ThenByDescending(place => place.End)];
+    }
+
+    /// <summary>Its path from the root.</summary>
+    public string Path { get; }
+
+    /// <summary>Its text.</summary>
+    public CodeText Text { get; }
+
+    /// <summary>What it holds, and what of it a compiler is asked.</summary>
+    public JsAsked Asked { get; }
+
+    /// <summary>Its extract with where each node stands, a node of several parts at each.</summary>
+    public FileExtract Placed { get; }
+
+    /// <summary>Its nodes, by their ids.</summary>
+    public IReadOnlyDictionary<QualifiedName, ExtractNode> Nodes { get; }
+
+    /// <summary>The nodes declared in the node of <paramref name="id"/>, in the order the file declares them.</summary>
+    /// <param name="id">A node's id.</param>
+    public IEnumerable<ExtractNode> MembersOf(QualifiedName id) => (_members ??= Asked.Extract.Nodes.Where(node => node.Parent is not null).ToLookup(node => node.Parent!))[id];
+
+    private ILookup<QualifiedName, ExtractNode>? _members;
+
+    /// <summary>What each class or interface of the file says it is built on, by its node; an interface's of several parts each.</summary>
+    public ILookup<QualifiedName, JsBuilt> Built => _built ??= Asked.Shapes.Built.Select(built => (Built: built, Node: Around(built.Close))).Where(one => one.Node is { Kind: CodeNodeKinds.Type }).ToLookup(one => one.Node!.Id, one => one.Built);
+
+    private ILookup<QualifiedName, JsBuilt>? _built;
+
+    /// <summary>Where each name stands that code from <paramref name="start"/> to <paramref name="end"/> calls, or gives on where it makes tests: a step each name there, by halves to the first.</summary>
+    /// <param name="start">Where the code begins.</param>
+    /// <param name="end">Where it ends.</param>
+    public IEnumerable<long> CalledIn(long start, long end)
+    {
+        _called ??= [.. Asked.Sites.Where(site => site.Site.Role is JsSiteRole.Call or JsSiteRole.MemberCall).Select(site => site.Site.At).Concat(Asked.Words.Keys).Distinct().Order()];
+        var from = Array.BinarySearch(_called, start);
+
+        for (var at = from < 0 ? ~from : from; at < _called.Length && _called[at] < end; at++)
+        {
+            Work.Step();
+            yield return _called[at];
+        }
+    }
+
+    private long[]? _called;
+
+    /// <summary>
+    /// Whether it holds a character TypeScript ends a line at and the graph does not (U+2028, U+2029), by which its places and
+    /// the graph's would be of two texts.
+    /// </summary>
+    public bool EndsLinesApart => _apart ??= Text.FindAny(['\u2028', '\u2029'], 0, Text.Length) >= 0;
+
+    private bool? _apart;
+
+    /// <summary>Where the character <paramref name="character"/> of the line <paramref name="line"/>, each from 0, stands; null where the text holds none there.</summary>
+    public long? At(int line, int character)
+        => line >= 0 && line < Text.LineIndex.Count && character >= 0 && Text.LineIndex.StartOf(line + 1) + character is var at && at <= Text.Length ? at : null;
+
+    /// <summary>The line and the character of it, each from 0, where <paramref name="at"/> stands.</summary>
+    public (int Line, int Character) LineOf(long at)
+    {
+        var line = Text.LineIndex.LineAt(at);
+        return (line - 1, (int)(at - Text.LineIndex.StartOf(line)));
+    }
+
+    /// <summary>
+    /// The innermost node whose code holds <paramref name="at"/>: what a declaration the graph gives no node of its own is part of -
+    /// a member of a type written in place, a local. Null at the file's top. A step each that begins before it, by halves to it, then up.
+    /// </summary>
+    public ExtractNode? Around(long at)
+    {
+        _holders ??= Holders();
+        var (low, high) = (0, _spans.Count);
+
+        while (low < high)
+        {
+            var middle = (low + high) / 2;
+            (low, high) = _spans[middle].Start <= at ? (middle + 1, high) : (low, middle);
+        }
+
+        for (var held = low - 1; held >= 0; held = _holders[held])
+        {
+            Work.Step();
+
+            if (_spans[held].End > at)
+            {
+                return Nodes[_spans[held].Node];
+            }
+        }
+
+        return null;
+    }
+
+    private int[]? _holders;
+
+    /// <summary>The place of the span that holds each, among them; -1 of one none holds.</summary>
+    private int[] Holders()
+    {
+        var holders = new int[_spans.Count];
+        var open = new Stack<int>();
+
+        for (var at = 0; at < _spans.Count; at++)
+        {
+            while (open.TryPeek(out var top) && _spans[top].End <= _spans[at].Start)
+            {
+                open.Pop();
+            }
+
+            holders[at] = open.TryPeek(out var held) ? held : -1;
+            open.Push(at);
+        }
+
+        return holders;
+    }
+}

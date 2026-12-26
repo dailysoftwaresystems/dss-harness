@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using DssHarness.Core.Application;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
@@ -99,6 +100,7 @@ public sealed class ToolUpdateService(
     IToolIdentityProvider identity,
     IProcessIdentity process,
     IOwnProgram program,
+    IDotnetCopies dotnets,
     IHostPlatform platform,
     IHarnessOutput output,
     HoldAwakeStore holds,
@@ -113,7 +115,7 @@ public sealed class ToolUpdateService(
     /// <summary>The option that waits for every DssHarness running on the machine to end.</summary>
     public const string WaitOption = "--wait";
 
-    /// <summary>How often a wait looks at what the machine runs: reading the table starts a program on Windows.</summary>
+    /// <summary>How often a wait looks at what the machine runs: reading the table asks every process of it, and on macOS starts a program.</summary>
     public static readonly TimeSpan LooksEvery = TimeSpan.FromSeconds(5);
 
     /// <summary>How often a wait says again who it waits for, as a leg waiting for its machine does.</summary>
@@ -125,6 +127,7 @@ public sealed class ToolUpdateService(
     private readonly IToolIdentityProvider _identity = identity;
     private readonly IProcessIdentity _process = process;
     private readonly IOwnProgram _program = program;
+    private readonly IDotnetCopies _dotnets = dotnets;
     private readonly IHostPlatform _platform = platform;
     private readonly IHarnessOutput _output = output;
     private readonly HoldAwakeStore _holds = holds;
@@ -140,15 +143,26 @@ public sealed class ToolUpdateService(
     /// The command that updates the installed tool from a copy of the newest release run beside it, as a refusal names
     /// it and as help does: one line, to type as it stands.
     /// </summary>
+    /// <remarks>
+    /// Without <c>--no-http-cache</c> the .NET 11 SDK asks no feed where the package cache holds any release: it runs the
+    /// newest of those. Measured with 11.0.101 over a cache holding 0.6.18 alone, while nuget.org listed 0.8.0: 0.6.18 ran, with
+    /// <c>@*</c> and with <c>--prerelease</c> too, and with <c>--no-http-cache</c> 0.8.0 did. The .NET 10 SDK, 10.0.116, asks
+    /// the feed either way. A range is no cure: each SDK takes the lowest release in it.
+    /// </remarks>
     /// <param name="request">The options it carries.</param>
-    public static string FromBeside(ToolUpdateRequest request)
+    public static string FromBeside(ToolUpdateRequest request) => FromBeside(request, null);
+
+    /// <summary><see cref="FromBeside(ToolUpdateRequest)"/>, naming the release to run where the newest is known.</summary>
+    /// <param name="request">The options it carries.</param>
+    /// <param name="release">The newest release; <see langword="null"/> leaves dotnet to ask for it.</param>
+    private static string FromBeside(ToolUpdateRequest request, SemanticVersion? release)
     {
         ArgumentNullException.ThrowIfNull(request);
 
         return string.Join(
             ' ',
             [
-                HostInspector.DotnetProgram, "tool", "exec", ToolPackage.Id, "--yes", "--source", ToolPackage.Source, "--", CommandName,
+                HostInspector.DotnetProgram, "tool", "exec", release is null ? ToolPackage.Id : $"{ToolPackage.Id}@{release}", "--yes", "--no-http-cache", "--source", ToolPackage.Source, "--", CommandName,
                 .. request.ToolPath is { } path ? new[] { ToolPathOption, OrchestrationReports.Argument(path) } : [],
                 .. request.Wait ? new[] { WaitOption } : [],
             ]);
@@ -186,11 +200,15 @@ public sealed class ToolUpdateService(
         ArgumentNullException.ThrowIfNull(request);
 
         var kept = request.ToolPath is { } path ? $"'{path}'" : "this user's global tools";
-        var listing = await ListAsync(request, cancellationToken).ConfigureAwait(false);
+        var sdks = await SdksAsync(cancellationToken).ConfigureAwait(false);
+        var listing = await ListAsync(sdks.Dotnet, request, cancellationToken).ConfigureAwait(false);
 
         if (!listing.Succeeded || !HostProbes.TryReadToolVersion(listing.StandardOutput, ToolPackage.Id, out var installed))
         {
-            return new CommandOutcome(HarnessExit.CommandFailed, HostProbes.Failure($"the .NET tools in {kept} could not be listed, so nothing was changed", listing));
+            // A dotnet with no SDK runs programs and lists no tools: what it lacks is said, not its words about a command it has none of.
+            return sdks is { Enough: false, Listing.Succeeded: true }
+                ? NoSdk($"{ToolPackage.Id} in {kept} was not updated", sdks)
+                : new CommandOutcome(HarnessExit.CommandFailed, HostProbes.Failure($"the .NET tools in {kept} could not be listed, so nothing was changed", listing));
         }
 
         var (aim, untold) = await TargetAsync(installed, kept, cancellationToken).ConfigureAwait(false);
@@ -212,6 +230,12 @@ public sealed class ToolUpdateService(
         var running = look.Working;
         var lookedAgain = false;
 
+        // An SDK list that could not be read says nothing of what is there: the trial below, or dotnet itself, does.
+        if (!sdks.Enough && sdks.Listing.Succeeded)
+        {
+            return NoSdk(move, sdks);
+        }
+
         if (OnWindows && ToolPackage.IsCommand(_program.Path, OnWindows))
         {
             return new CommandOutcome(
@@ -219,15 +243,34 @@ public sealed class ToolUpdateService(
                 $"{move}: Windows replaces no program while it runs, and this command is itself a {ToolPackage.Id} running on this machine. Nothing was changed.",
                 [
                     "Run the update from a copy of the newest release beside the installed one, which this does without installing it:",
-                    "  " + FromBeside(request),
+                    "  " + FromBeside(request, target),
+                    $"Type it in a directory with no global.json at or above it that names an SDK older than {ToolPackage.MinimumSdkMajor}.",
                     .. Named($"{Count(running)} on this machine, which that command waits for with {WaitOption}, and is refused by without it:", running),
                     .. running.Count == 0 ? [] : Unread(table),
                 ]);
         }
 
-        while (look.Working.Count > 0 || look.Holding.Count > 0)
+        // What is not there is replaced by nothing, so nothing is tried ahead of it.
+        var tried = installed is null;
+
+        while (!tried || look.Working.Count > 0 || look.Holding.Count > 0)
         {
             running = look.Working;
+
+            // Before anybody is waited for, and never beside a DssHarness that refuses the update as it stands; the machine is
+            // looked at again after it, for the trial took as long as a download.
+            if (!tried && (request.Wait || running.Count == 0))
+            {
+                tried = true;
+
+                if (await WhyNotStartedAsync(sdks.Dotnet, request, kept, move, target.ToString(), cancellationToken).ConfigureAwait(false) is { } unstarted)
+                {
+                    return unstarted;
+                }
+
+                look = Look(await _processes.ReadAsync(cancellationToken).ConfigureAwait(false), ended);
+                continue;
+            }
 
             if (running.Count == 0)
             {
@@ -286,7 +329,7 @@ public sealed class ToolUpdateService(
             look = await WaitAsync(moving, running, ended, cancellationToken).ConfigureAwait(false);
         }
 
-        return await ChangeAsync(request, kept, move, installed, target.ToString()).ConfigureAwait(false);
+        return await ChangeAsync(sdks.Dotnet, request, kept, move, installed, target.ToString()).ConfigureAwait(false);
     }
 
     /// <summary>What a refusal over running processes ends with.</summary>
@@ -351,7 +394,7 @@ public sealed class ToolUpdateService(
     /// any command past its point of no return (<see cref="PointOfNoReturn"/>). The lock is taken before anything is said or loaded: an update
     /// refused by it has begun nothing.
     /// </remarks>
-    private async Task<CommandOutcome> ChangeAsync(ToolUpdateRequest request, string kept, string move, string? installed, string target)
+    private async Task<CommandOutcome> ChangeAsync(string dotnet, ToolUpdateRequest request, string kept, string move, string? installed, string target)
     {
         var (verb, doing, did) = installed is null
             ? ("install", $"installing {ToolPackage.Id} {target} in {kept}", $"installed {ToolPackage.Id} {target} in {kept}")
@@ -361,11 +404,7 @@ public sealed class ToolUpdateService(
 
         if (held is null)
         {
-            return new CommandOutcome(
-                HarnessExit.Refused,
-                $"{move}: another update is changing {kept} on this machine, and two at once would each write over what the "
-                + "other is writing. Nothing was changed.",
-                ["Run again once it has ended."]);
+            return Another(move, kept);
         }
 
         // Where this process is the installed tool, its files are about to be replaced under it.
@@ -381,10 +420,11 @@ public sealed class ToolUpdateService(
                 held,
                 new ProcessRequest
                 {
-                    FileName = HostInspector.DotnetProgram,
+                    FileName = dotnet,
                     Arguments = ToolPackage.ChangeArguments(verb, target, request.ToolPath),
+                    WorkingDirectory = _platform.HomeDirectory,
                 },
-                ListRequest(request.ToolPath),
+                ListRequest(dotnet, request.ToolPath),
                 listing => HostProbes.TryReadToolVersion(listing, ToolPackage.Id, out var release)
                     ? ListedRelease.Read(release)
                     : ListedRelease.Unreadable,
@@ -536,10 +576,117 @@ public sealed class ToolUpdateService(
     /// <param name="Holding">Those that keep the machine awake between commands, which an update ends.</param>
     private sealed record Running(ProcessTableReading Table, IReadOnlyList<SampledProcess> Working, IReadOnlyList<SampledProcess> Holding);
 
-    /// <summary>Lists what is installed, waited for to its end and told while it lasts.</summary>
-    private Task<ProcessResult> ListAsync(ToolUpdateRequest request, CancellationToken cancellationToken)
+    /// <summary>
+    /// The <c>dotnet</c> the update is made with (<see cref="DotnetSdks{T}"/>), by its path, or by its name where none was
+    /// found, so starting it says so. Every one is run in the home directory: a <c>global.json</c> above the directory this
+    /// command is typed in names the SDK of that repository's builds, which may be older than the tool runs on.
+    /// </summary>
+    private Task<DotnetSdks<string>> SdksAsync(CancellationToken cancellationToken)
+    {
+        var copies = _dotnets.Here();
+
+        return DotnetSdks<string>.ChooseAsync(
+            copies is [var first, ..] ? first : HostInspector.DotnetProgram,
+            () => Task.FromResult<IReadOnlyList<string>>([.. copies.Skip(1)]),
+            dotnet => RunAsync(dotnet, ["--list-sdks"], "to list its SDKs", cancellationToken));
+    }
+
+    /// <summary>Runs <paramref name="program"/> in the home directory, waited for to its end and told while it lasts.</summary>
+    private Task<ProcessResult> RunAsync(string program, IReadOnlyList<string> arguments, string what, CancellationToken cancellationToken)
         => ProgramWait.ToItsEndAsync(
-            token => _processRunner.RunAsync(ListRequest(request.ToolPath), token).SayingUnreached(Listing(request.ToolPath), line => _output.Warn(CommandName, line)),
+            token => _processRunner
+                .RunAsync(new ProcessRequest { FileName = program, Arguments = arguments, WorkingDirectory = _platform.HomeDirectory }, token)
+                .SayingUnreached($"'{program} {string.Join(' ', arguments)}'", line => _output.Warn(CommandName, line)),
+            $"'{program}' {what}",
+            ProgramWait.Told(_output, CommandName),
+            clock: null,
+            cancellationToken);
+
+    /// <summary>That no SDK here is new enough to install or run the tool, naming those there are.</summary>
+    private static CommandOutcome NoSdk(string move, DotnetSdks<string> sdks)
+        => new(
+            HarnessExit.ToolMissing,
+            $"{move}: it needs the .NET {ToolPackage.MinimumSdkMajor} SDK, and this machine has {sdks.Versions}. Nothing was changed.",
+            [Again]);
+
+    /// <summary>What an update refused for want of a .NET ends with.</summary>
+    private static readonly string Again = $"To update it, {ToolTrial.Remedy}, and run this again.";
+
+    /// <summary>That another update holds the lock on the place the tool is kept.</summary>
+    private static CommandOutcome Another(string move, string kept)
+        => new(
+            HarnessExit.Refused,
+            $"{move}: another update is changing {kept} on this machine, and two at once would each write over what the "
+            + "other is writing. Nothing was changed.",
+            ["Run again once it has ended."]);
+
+    /// <summary>
+    /// What stops the update where <paramref name="version"/> does not run on this machine, or <see langword="null"/> where it
+    /// does: put in a directory of its own by the very <c>dotnet</c> that would update the tool, and started from it as the
+    /// installed one is, so its program looks for .NET where the installed one's will - in the directory <c>DOTNET_ROOT</c>
+    /// names, else where the system registers one, else where the system's installer puts it. Taken away again, whatever it
+    /// said. Made under the lock on the place the tool is kept, so two updates of it never share the directory.
+    /// </summary>
+    private async Task<CommandOutcome?> WhyNotStartedAsync(string dotnet, ToolUpdateRequest request, string kept, string move, string version, CancellationToken cancellationToken)
+    {
+        var place = ToolPackage.KeptIn(request.ToolPath, _platform.HomeDirectory);
+
+        using var held = _updates.TryHold(place);
+
+        if (held is null)
+        {
+            return Another(move, kept);
+        }
+
+        // Its own for each place the tool is kept in: two places are updated beside each other.
+        var directory = Path.Combine([_platform.HomeDirectory, .. ToolPackage.TrialFromHome($"{version}-{FileContentHash.HalfOf(FileContentHash.OfText(_updates.LockName(place)))}")]);
+
+        _output.Info(CommandName, $"trying {ToolPackage.Id} {version} beside the installed one, in '{directory}'");
+
+        var put = await RunAsync(dotnet, ToolPackage.TrialArguments(version, directory), $"to put {ToolPackage.Id} {version} there", cancellationToken).ConfigureAwait(false);
+
+        if (!put.Succeeded)
+        {
+            return ToolTrial.SdkTooOld(put)
+                ? new CommandOutcome(
+                    HarnessExit.ToolMissing,
+                    $"{move}: it is built for a newer .NET than the SDK '{dotnet}' runs. Nothing was changed.",
+                    [Again])
+                : new CommandOutcome(
+                    ProgramUpdate.FailedExit(put, unreached: false, HarnessExit.CommandFailed),
+                    HostProbes.Failure($"{move}: putting it beside the installed one to try it failed, and nothing was changed", put));
+        }
+
+        ProcessResult started;
+
+        try
+        {
+            started = await RunAsync(Path.Combine(directory, ToolPackage.ProgramOn(OnWindows)), ["--version"], "to say its version", cancellationToken).ConfigureAwait(false);
+        }
+        catch (ProgramStartException ex)
+        {
+            started = ProcessResult.NotRun(ex.Message);
+        }
+
+        var over = await RunAsync(dotnet, ToolPackage.TrialOverArguments(directory), $"to take away the {ToolPackage.Id} tried", cancellationToken).ConfigureAwait(false);
+
+        if (!over.Succeeded)
+        {
+            _output.Warn(CommandName, HostProbes.Failure($"the {ToolPackage.Id} tried in '{directory}' could not be taken away", over));
+        }
+
+        return ToolTrial.Runs(started, version)
+            ? null
+            : new CommandOutcome(
+                HarnessExit.ToolMissing,
+                HostProbes.Failure($"{move}: it was put beside the installed one and does not run on this machine, so nothing was changed", started),
+                [Again]);
+    }
+
+    /// <summary>Lists what is installed, waited for to its end and told while it lasts.</summary>
+    private Task<ProcessResult> ListAsync(string dotnet, ToolUpdateRequest request, CancellationToken cancellationToken)
+        => ProgramWait.ToItsEndAsync(
+            token => _processRunner.RunAsync(ListRequest(dotnet, request.ToolPath), token).SayingUnreached(Listing(request.ToolPath), line => _output.Warn(CommandName, line)),
             "dotnet to list the installed tools",
             ProgramWait.Told(_output, CommandName),
             clock: null,
@@ -549,10 +696,11 @@ public sealed class ToolUpdateService(
     private static string Listing(string? toolPath) => $"'{HostInspector.DotnetProgram} {string.Join(' ', ToolPackage.ListArguments(toolPath))}'";
 
     /// <summary>The one request that lists what is installed, wherever the update reads it: before it begins, and since it changed.</summary>
-    private static ProcessRequest ListRequest(string? toolPath) => new()
+    private ProcessRequest ListRequest(string dotnet, string? toolPath) => new()
     {
-        FileName = HostInspector.DotnetProgram,
+        FileName = dotnet,
         Arguments = ToolPackage.ListArguments(toolPath),
+        WorkingDirectory = _platform.HomeDirectory,
     };
 
     /// <summary>

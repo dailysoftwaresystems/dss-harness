@@ -47,6 +47,17 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "Where what binds a language is not installed here, or fails, nothing says what the code of a project names - or, where it fails on a "
+            + "changed file as it was before, what named what the change took away. Where a file of such a "
+            + "project changed, or one of a project it is built on, at any remove, every test of it runs, and every test of each project built on "
+            + "it, as the project files say; so does a project whose files do not tell the whole of what it is built on, as where a file it imports "
+            + "holds a reference, unless its build told it. The leg says so once, naming what is missing, what to do about it and which projects it "
+            + "took whole. A changed file that no project builds, though one may take it in as data, runs whole each leg whose project builds its language, or whose project's folder holds "
+            + "it where the project's type names no language; any other leg says so and runs nothing for it. A project no change comes to runs none "
+            + "of its tests for it, nor does a project that is bound and not built on one: a file or a reference that is not known there chooses no test.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "A test of ctest's may be a program of its own, with a main and no framework. It runs where that main comes to what "
             + "changed: CMake says which files each program is compiled from and which libraries it links, one of which may hold its "
             + "main, and ctest which program each test starts. Of several definitions of one function it runs the one its linker takes, "

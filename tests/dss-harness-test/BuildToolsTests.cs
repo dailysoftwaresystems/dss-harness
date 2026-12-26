@@ -49,6 +49,33 @@ public sealed class BuildToolsTests
     }
 
     /// <summary>
+    /// An isolation that proves nothing is wanting on Linux and on macOS, which a machine could be made to hold; on a Windows
+    /// that has MXC's container, and does not run a program in it, it is what that Windows is.
+    /// </summary>
+    [Fact]
+    public void AnIsolationThatProvesNothing_IsWanting_ButWhereWindowsHasTheContainer()
+        => Assert.Equal(
+            (true, false),
+            (RealIsolation.CouldProve(windows: null), RealIsolation.CouldProve(new Core.Platform.WindowsContainerSupport("1.3.0", null), server: false, "26300", "9550")));
+
+    /// <summary>
+    /// A Windows without MXC's container is wanting it only where its build can hold it: a server's never can, though its build
+    /// is numbered as Windows 11's, and one that does not say its build is taken for one that can.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "26100", "9278", true)]
+    [InlineData(false, "26100", "9277", false)]
+    [InlineData(false, "26200", "9278", true)]
+    [InlineData(false, "26300", "9549", false)]
+    [InlineData(false, "26300", "9550", true)]
+    [InlineData(false, "27000", "1", true)]
+    [InlineData(false, "22631", "9999", false)]
+    [InlineData(true, "26100", "34034", false)]
+    [InlineData(false, null, null, true)]
+    public void AWindowsWithoutTheContainer_IsWantingIt_OnlyWhereItsBuildCanHoldIt(bool server, string? build, string? revision, bool wanting)
+        => Assert.Equal(wanting, RealIsolation.CouldProve(Core.Platform.WindowsContainerSupport.None("this Windows has none"), server, build, revision));
+
+    /// <summary>
     /// What a machine of its kind could never hold - Visual Studio, anywhere but Windows - is skipped whatever the
     /// machine says of itself; what it could hold is failed for where it says it is meant to.
     /// </summary>
@@ -111,6 +138,37 @@ public sealed class BuildToolsTests
                 aRunnerInstalls));
 
     /// <summary>
+    /// A test whose restore failed is skipped where the restore could take only what the machine keeps, and fails where the
+    /// machine says, by either variable, that it may fetch: a package source that failed there is no package the machine lacks,
+    /// and a skip would be green.
+    /// </summary>
+    /// <param name="buildTools">What says the machine is meant to hold every build tool.</param>
+    /// <param name="runners">What says it is meant to hold every test runner.</param>
+    /// <param name="saying">The variable the failure names; null where the test is skipped.</param>
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData("", "", null)]
+    [InlineData("1", null, "DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS")]
+    [InlineData(null, "1", "DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS")]
+    [InlineData("1", "1", "DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS")]
+    public void AFailedRestore_FailsTheTest_WhereItMayFetch_AndSkipsItElsewhere(string? buildTools, string? runners, string? saying)
+    {
+        const string Lacked = "This machine could not restore xunit 2.9.3.";
+
+        var raised = Raised(() => BuildTools.LacksPackages(
+            name => name == BuildTools.RequiredVariable ? buildTools : name == BuildTools.RunnersVariable ? runners : null,
+            Lacked));
+
+        if (saying is null)
+        {
+            Assert.EndsWith(Lacked, Skip(raised).Message, StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Equal($"{Lacked} {saying} is set, which says a test's restore may fetch packages on this machine.", Failure(raised).Message);
+    }
+
+    /// <summary>
     /// The suite runs, on one runner at least, where every test runner whose tests the harness splits is meant to be held,
     /// by the very variable the suite reads: the runner they are installed on, and no other.
     /// </summary>
@@ -122,6 +180,80 @@ public sealed class BuildToolsTests
         Assert.Contains($"{BuildTools.RunnersVariable}: ${{{{ {Where} && '1' || '' }}}}", WorkflowFiles.StepNamed("test.yml", "Test"));
         Assert.Contains($"if: {Where}", WorkflowFiles.StepNamed("test.yml", "Test runners"));
         Assert.Contains(WorkflowFiles.StepNamed("test.yml", "Deal"), line => line.StartsWith("ubuntu-latest ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The runner that holds every test runner is given mypy and pytest, by the variable the suite reads: each package at one
+    /// version held to a checksum, its installer told to take none that is not.
+    /// </summary>
+    [Fact]
+    public void TheRunnerOfTheTestRunners_IsGivenPythonsCheckers_EachHeldToItsChecksum()
+    {
+        var step = WorkflowFiles.StepNamed("test.yml", "Test runners");
+        var packages = File.ReadAllLines(Path.Combine(Prose.RepositoryRoot(), ".github", "test-runners", "python.txt")).Where(line => !line.StartsWith('#')).ToList();
+
+        Assert.Contains("if: matrix.os == 'ubuntu-latest'", WorkflowFiles.StepNamed("test.yml", "Python"));
+        Assert.Contains("\"$runners/python/bin/python\" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt", step);
+        Assert.Contains("echo \"DSSHARNESS_TESTS_PYTHON=$runners/python/bin/python\" >> \"$GITHUB_ENV\"", step);
+        Assert.All(packages, line => Assert.Matches("^[a-z_]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$", line));
+        Assert.Equal(["mypy", "pytest"], packages.Select(line => line.Split('=')[0]).Where(name => name is "mypy" or "pytest"));
+    }
+
+    /// <summary>
+    /// Linux and Windows on x86_64 are given TypeScript's two compilers, the one of 7 with that system's own program of the same
+    /// release, and Linux pyright and Vue with its tools, by the variables the suite reads: each is set whatever was laid out, and the tests of a
+    /// compiler whose variable names none fail, on Windows too, which holds not every test runner.
+    /// </summary>
+    [Fact]
+    public void LinuxAndWindows_AreGivenTypeScriptsCompilers_AndSaySo()
+    {
+        var step = WorkflowFiles.StepNamed("test.yml", "Packages of npm");
+        var packages = File.ReadAllLines(Path.Combine(Prose.RepositoryRoot(), ".github", "test-runners", "npm.txt")).Where(line => !line.StartsWith('#')).ToList();
+        var others = packages.Where(line => !line.Contains(" vue", StringComparison.Ordinal)).ToList();
+
+        Assert.Contains("if: matrix.os == 'ubuntu-latest' || matrix.os == 'windows-latest'", step);
+        Assert.All(packages, line => Assert.Matches("^(both|Linux|Windows) [a-z0-9@/-]+ [0-9.]+ [0-9a-f]{128} [a-z0-9-]+$", line));
+        Assert.Equal(
+            ["Linux pyright pyright", "both typescript typescript-6", "both typescript typescript-7", "Linux @typescript/typescript-linux-x64 typescript-7", "Windows @typescript/typescript-win32-x64 typescript-7"],
+            others.Select(line => line.Split(' ')).Select(said => $"{said[0]} {said[1]} {said[4]}"));
+        Assert.Contains(step, line => line.Contains("\"$GITHUB_WORKSPACE/.github/test-runners/npm.txt\"", StringComparison.Ordinal));
+        Assert.Single(packages.Where(line => line.EndsWith(" typescript-7", StringComparison.Ordinal)).Select(line => line.Split(' ')[2]).Distinct(StringComparer.Ordinal));
+        Assert.Contains("if [ \"$RUNNER_OS\" = Linux ]; then", step);
+        Assert.Contains("echo \"DSSHARNESS_TESTS_PYRIGHT=$at/pyright\"", step);
+        Assert.Contains("echo \"DSSHARNESS_TYPESCRIPT_6=$at/typescript-6/node_modules\" >> \"$GITHUB_ENV\"", step);
+        Assert.Contains("echo \"DSSHARNESS_TYPESCRIPT_7=$at/typescript-7/node_modules\" >> \"$GITHUB_ENV\"", step);
+
+        // Vue, the tools that read its components and the TypeScript they run in; and what mounts one in a test, with its types.
+        var vue = packages.Except(others).Select(line => line.Split(' ')).ToList();
+        Assert.All(vue, said => Assert.Equal("Linux", said[0]));
+        Assert.Superset(new HashSet<string>(["vue vue", "@vue/language-core vue", "typescript vue", "@vue/test-utils vue-test-utils", "@vue/language-core vue-tsc-2", "typescript vue-tsc-2"]), vue.Select(said => $"{said[1]} {said[4]}").ToHashSet(StringComparer.Ordinal));
+        Assert.Equal(packages.Count, packages.Select(line => line.Split(' ')).Select(said => $"{said[0]} {said[1]} {said[4]}").Distinct(StringComparer.Ordinal).Count());
+        Assert.Contains("echo \"DSSHARNESS_VUE=$at/vue/node_modules\"", step);
+        Assert.Contains("echo \"DSSHARNESS_VUE_TEST_UTILS=$at/vue-test-utils/node_modules\"", step);
+        Assert.Contains("echo \"DSSHARNESS_VUE_TSC_2=$at/vue-tsc-2/node_modules\"", step);
+        Assert.StartsWith("2.2.", Assert.Single(vue, said => said[1] == "@vue/language-core" && said[4] == "vue-tsc-2")[2], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// One runner the suite is dealt to, and no other, is given a real libclang, by the variable the suite reads: a release
+    /// of LLVM's own held to its checksum before anything of it is unpacked, as each program the workflow downloads is.
+    /// </summary>
+    [Fact]
+    public void OneRunner_IsGivenALibclang_AndEveryDownloadIsHeldToItsChecksum()
+    {
+        var step = WorkflowFiles.StepNamed("test.yml", "libclang").ToList();
+        var test = WorkflowFiles.Job("test.yml", "test").ToList();
+
+        Assert.Contains("if: matrix.os == 'windows-latest'", step);
+        Assert.Contains(WorkflowFiles.StepNamed("test.yml", "Deal"), line => line.StartsWith("windows-latest ", StringComparison.Ordinal));
+        Assert.Contains("echo \"DSSHARNESS_TESTS_LIBCLANG=$(cygpath -w \"$PWD/bin/libclang.dll\")\" >> \"$GITHUB_ENV\"", step);
+        Assert.InRange(step.FindIndex(line => line.EndsWith("| sha256sum --check", StringComparison.Ordinal)), 0, step.FindIndex(line => line.StartsWith("zstd -dc ", StringComparison.Ordinal)));
+        Assert.InRange(test.IndexOf("- name: libclang"), 0, test.IndexOf("- name: Test"));
+
+        // A download of several lines is one that names its file, then its address, then the check of its checksum.
+        var downloads = Enumerable.Range(0, test.Count).Where(line => test[line].StartsWith("curl ", StringComparison.Ordinal)).ToList();
+        Assert.Equal(4, downloads.Count);
+        Assert.All(downloads, line => Assert.Matches(@"\| sha(256|512)sum --check$", test[test[line].EndsWith('\\') ? line + 2 : line + 1]));
     }
 
     /// <summary>

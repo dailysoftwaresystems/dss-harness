@@ -570,7 +570,7 @@ public sealed partial class AgentPolicyTests
 
     /// <summary>
     /// A Run rule declared is refused as retired before its pattern is read: one whose pattern would not read either is
-    /// told to be deleted, never to be mended, for no agent runs a command.
+    /// told to be deleted, never to be mended, for no agent runs a command line.
     /// </summary>
     [Fact]
     public void ADeclaredRunRule_IsRefusedAsRetired_WhateverItsPatternSays()
@@ -581,7 +581,7 @@ public sealed partial class AgentPolicyTests
         });
 
         Assert.Equal(
-            ["agentPolicy.restrictions[0] 'Run(git push o*)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule"],
+            ["agentPolicy.restrictions[0] 'Run(git push o*)' is no longer read: no agent runs a command line, and no rule narrows which program its run capability runs; delete the rule"],
             problems);
     }
 

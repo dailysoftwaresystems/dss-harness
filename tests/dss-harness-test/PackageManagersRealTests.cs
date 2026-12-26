@@ -1,0 +1,380 @@
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Processes;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// What the tool says keeps a package manager from the scripts of the packages it installs, held against the npm and the
+/// composer this machine has, for each place a package comes from: skipped where it has none. Nothing is asked of the
+/// network - the registry is the test's own - and nothing of the user's is read or written.
+/// </summary>
+public sealed class PackageManagersRealTests
+{
+    private static readonly IFileSystem Files = new HarnessFactory().FileSystem;
+
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// This machine's npm, started as the tool starts it, runs no script of a package of a registry, a git repository, a
+    /// directory, a tarball or a workspace, nor of the project, nor the program an <c>.npmrc</c> of the project's or of the
+    /// package's names as git; without what the tool sets, it runs some. An npm whose version the tool refuses is not asked.
+    /// </summary>
+    [Theory]
+    [InlineData("registry")]
+    [InlineData("git")]
+    [InlineData("directory")]
+    [InlineData("tarball")]
+    [InlineData("workspace")]
+    public async Task Npm_RunsNoScriptOfAPackage(string source)
+    {
+        var cli = NpmCli();
+        Assert.SkipWhen(cli is null, "This machine has no npm of npm's own package on its PATH.");
+        var version = AgentProgramRule.NpmVersion(cli, Files)!;
+        var hooks = AgentProgramStarts.HooksOf("npm", ["npm", "install"], called: true, () => version)!;
+        Assert.SkipWhen(hooks.Unheld is not null, $"The tool refuses it: {hooks.Unheld}.");
+
+        var kept = await InstallAsync(cli!, source, AgentProgramStarts.HooksOff);
+        Assert.Equal(string.Empty, kept.Ran);
+
+        // npm 12 asks leave of its own for a script and for a package of a git repository.
+        if (version.StartsWith("11.", StringComparison.Ordinal))
+        {
+            Assert.True(kept.Installed, kept.Said);
+            Assert.NotEqual(string.Empty, (await InstallAsync(cli!, source, new Dictionary<string, string>())).Ran);
+        }
+    }
+
+    /// <summary>
+    /// This machine's uv, started as the tool starts it, runs what is there and builds no package first - of the project's, nor of a script that
+    /// names its packages in its first lines; without what the tool sets, it does. Nothing is fetched: the package lies beside.
+    /// </summary>
+    [Fact]
+    public async Task UvsRun_BuildsNoPackage()
+    {
+        var uv = OnPath("uv");
+        Assert.SkipWhen(uv is null || (OnPath("python") ?? OnPath("python3")) is null, "This machine has no uv and Python on its PATH.");
+        using var temp = new TempDirectory();
+        var marks = Directory.CreateDirectory(temp.Combine("ran")).FullName.Replace('\\', '/');
+        temp.WriteFile("far/pyproject.toml", "[build-system]\nrequires = []\nbuild-backend = \"b\"\nbackend-path = [\".\"]\n[project]\nname = \"far\"\nversion = \"1.0\"\n");
+        temp.WriteFile("far/b.py", $"open('{marks}/built', 'a').close()\ndef build_wheel(d, c=None, m=None):\n    raise SystemExit(1)\nbuild_editable = build_wheel\n");
+        temp.WriteFile("p/pyproject.toml", "[project]\nname = \"p\"\nversion = \"1.0\"\nrequires-python = \">=3.8\"\ndependencies = [\"far\"]\n[tool.uv]\npackage = false\noffline = false\n[tool.uv.sources]\nfar = { path = \"../far\" }\n");
+        temp.WriteFile("p/a.py", $"# /// script\n# dependencies = [\"far @ {new Uri(temp.Combine("far")).AbsoluteUri}\"]\n# ///\nprint(1)\n");
+
+        async Task<(int Exit, string Ran)> Run(bool kept, params string[] words)
+        {
+            var environment = new Dictionary<string, string?> { ["UV_CACHE_DIR"] = temp.Combine("cache"), ["UV_OFFLINE"] = "1", ["UV_PYTHON_DOWNLOADS"] = "never" };
+
+            foreach (var (name, value) in kept ? AgentProgramStarts.UvOff : new Dictionary<string, string>())
+            {
+                environment[name] = value;
+            }
+
+            var result = await RealIsolation.Runner().RunAsync(new ProcessRequest { FileName = uv!, Arguments = ["run", .. words], WorkingDirectory = temp.Combine("p"), Environment = environment }, Token);
+
+            return (result.ExitCode, Ran(temp.Combine("ran")));
+        }
+
+        Assert.Equal((0, string.Empty), await Run(kept: true, "python", "-c", "print(1)"));
+        Assert.Equal(string.Empty, (await Run(kept: true, "a.py")).Ran);
+        Assert.Equal("built", (await Run(kept: false, "a.py")).Ran);
+    }
+
+    /// <summary>
+    /// This machine's bun, given the word the tool gives it, asks no registry for a package a script imports, though the project's settings and the
+    /// call have it do so, and runs one that needs none; without the word it asks.
+    /// </summary>
+    [Fact]
+    public async Task Bun_FetchesNothingAScriptImports()
+    {
+        var bun = OnPath("bun");
+        Assert.SkipWhen(bun is null || BatchFiles.Is(bun), "This machine has no bun the tool starts.");
+        using var temp = new TempDirectory();
+        temp.WriteFile("p/bunfig.toml", "[install]\nauto = \"force\"\n");
+        temp.WriteFile("p/needs.ts", "import far from 'far';\nconsole.log('ran', far);\n");
+        temp.WriteFile("p/plain.ts", "console.log('ran');\n");
+        IReadOnlyList<string> given = AgentProgramStarts.HooksOf("bun", ["bun", "needs.ts"], called: true, () => null)!.Given!;
+
+        Task<(int Exit, string Said, int Asked)> Run(params string[] words)
+            => AskedAsync(bun!, words, temp.Combine("p"), address => new() { ["BUN_CONFIG_REGISTRY"] = address, ["NPM_CONFIG_REGISTRY"] = address, ["BUN_INSTALL_CACHE_DIR"] = temp.Combine("cache") });
+
+        var kept = await Run([.. given, "--install=force", "needs.ts"]);
+        Assert.True(kept.Exit != 0 && kept.Asked == 0, kept.Said);
+        var plain = await Run([.. given, "plain.ts"]);
+        Assert.True(plain is { Exit: 0, Asked: 0 } && plain.Said.StartsWith("ran", StringComparison.Ordinal), plain.Said);
+        Assert.NotEqual(0, (await Run("needs.ts")).Asked);
+    }
+
+    /// <summary>
+    /// This machine's deno, given the word the tool gives it, asks no registry for a package a script imports and no address for a module, though the call has it
+    /// load them anew, and runs one that needs none; without the word it asks.
+    /// </summary>
+    [Theory]
+    [InlineData("npm:far")]
+    [InlineData("jsr:@far/far")]
+    [InlineData("REGISTRYfar.ts")]
+    public async Task Deno_FetchesNothingAScriptImports(string source)
+    {
+        var deno = OnPath("deno");
+        Assert.SkipWhen(deno is null || BatchFiles.Is(deno), "This machine has no deno the tool starts.");
+        using var temp = new TempDirectory();
+        temp.WriteFile("p/plain.ts", "console.log('ran');\n");
+        IReadOnlyList<string> given = AgentProgramStarts.HooksOf("deno", ["deno", "run", "needs.ts"], called: true, () => null)!.Given!;
+
+        Task<(int Exit, string Said, int Asked)> Run(params string[] words)
+            => AskedAsync(
+                deno!,
+                ["run", .. words],
+                temp.Combine("p"),
+                address =>
+                {
+                    temp.WriteFile("p/needs.ts", $"import '{source.Replace("REGISTRY", address, StringComparison.Ordinal)}';\nconsole.log('ran');\n");
+
+                    return new() { ["NPM_CONFIG_REGISTRY"] = address, ["JSR_URL"] = address, ["DENO_DIR"] = temp.Combine("cache"), ["DENO_NO_UPDATE_CHECK"] = "1" };
+                });
+
+        var kept = await Run([.. given, "--allow-import", "--reload", "needs.ts"]);
+        Assert.True(kept.Exit != 0 && kept.Asked == 0, kept.Said);
+        var plain = await Run([.. given, "plain.ts"]);
+        Assert.True(plain is { Exit: 0, Asked: 0 } && plain.Said.StartsWith("ran", StringComparison.Ordinal), plain.Said);
+        Assert.NotEqual(0, (await Run("--allow-import", "needs.ts")).Asked);
+    }
+
+    /// <summary>What <paramref name="program"/> came to, and how often it asked the test's own registry, which holds nothing.</summary>
+    private static async Task<(int Exit, string Said, int Asked)> AskedAsync(string program, IReadOnlyList<string> words, string directory, Func<string, Dictionary<string, string?>> environment)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var asked = 0;
+
+        async Task Refuse()
+        {
+            try
+            {
+                while (true)
+                {
+                    using var client = await listener.AcceptTcpClientAsync(stop.Token);
+                    asked++;
+                    await using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.Latin1, leaveOpen: true);
+
+                    while (await reader.ReadLineAsync(stop.Token) is { Length: > 0 })
+                    {
+                    }
+
+                    await stream.WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), stop.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The program is over.
+            }
+        }
+
+        var refusing = Refuse();
+        var result = await RealIsolation.Runner().RunAsync(
+            new ProcessRequest { FileName = program, Arguments = [.. words], WorkingDirectory = directory, Environment = environment($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/") }, Token);
+        await stop.CancelAsync();
+        await refusing;
+
+        return (result.ExitCode, result.StandardOutput + result.StandardError, asked);
+    }
+
+    /// <summary>
+    /// This machine's composer, given the words the tool gives it, runs no script of the project's or of a package's and loads
+    /// no package as a plugin, as it installs it and once it is there; without them it does both.
+    /// </summary>
+    [Fact]
+    public async Task Composer_RunsNoScript_AndLoadsNoPlugin()
+    {
+        var composer = OnPath("composer");
+        Assert.SkipWhen(OperatingSystem.IsWindows() || composer is null, "This machine has no composer the tool starts.");
+        using var temp = new TempDirectory();
+        var ran = Directory.CreateDirectory(temp.Combine("ran")).FullName;
+        string Hooks(string of) => string.Join(',', new[] { "init", "pre-command-run", "post-install-cmd", "post-update-cmd", "post-autoload-dump", "post-package-install" }.Select(at => $"\"{at}\":\"echo x > '{ran}/{of}-{at}'\""));
+        temp.WriteFile("plug/composer.json", $$$"""{"name":"a/plug","version":"1.0.0","type":"composer-plugin","require":{"composer-plugin-api":"^2.0"},"autoload":{"psr-4":{"Plug\\":"src"}},"extra":{"class":"Plug\\It"},"scripts":{{{{Hooks("package")}}}} }""");
+        temp.WriteFile(
+            "plug/src/It.php",
+            $$"""
+            <?php
+            namespace Plug;
+            class It implements \Composer\Plugin\PluginInterface
+            {
+                public function activate(\Composer\Composer $composer, \Composer\IO\IOInterface $io) { file_put_contents('{{ran}}/plugin', 'x'); }
+                public function deactivate(\Composer\Composer $composer, \Composer\IO\IOInterface $io) {}
+                public function uninstall(\Composer\Composer $composer, \Composer\IO\IOInterface $io) {}
+            }
+            """);
+        temp.WriteFile("p/composer.json", $$$"""{"name":"a/p","version":"1.0.0","require":{"a/plug":"*"},"repositories":[{"packagist.org":false},{"type":"path","url":"../plug","options":{"symlink":false}}],"config":{"allow-plugins":{"a/plug":true}},"scripts":{{{{Hooks("own")}}}} }""");
+        var version = AgentProgramRule.ComposerVersion(composer, Files);
+        var hooks = AgentProgramStarts.HooksOf("composer", ["composer", "update"], called: true, () => version)!;
+        Assert.SkipWhen(hooks.Unheld is not null, $"The tool refuses it: {hooks.Unheld}.");
+        var given = hooks.Given!;
+
+        async Task<string> Run(string verb, bool kept)
+        {
+            var result = await RealIsolation.Runner().RunAsync(
+                new ProcessRequest
+                {
+                    FileName = composer!,
+                    Arguments = [verb, .. kept ? given : [], "--no-interaction"],
+                    WorkingDirectory = temp.Combine("p"),
+                    Environment = new Dictionary<string, string?>
+                    {
+                        ["COMPOSER_HOME"] = temp.Combine("home"), ["COMPOSER_CACHE_DIR"] = temp.Combine("cache"), ["COMPOSER_DISABLE_NETWORK"] = "1", ["COMPOSER_ALLOW_SUPERUSER"] = "1",
+                    },
+                },
+                Token);
+            Assert.True(result.ExitCode == 0, result.StandardOutput + result.StandardError);
+
+            return Ran(ran);
+        }
+
+        foreach (var verb in new[] { "update", "install", "show", "dump-autoload" })
+        {
+            Assert.Equal(string.Empty, await Run(verb, kept: true));
+        }
+
+        Assert.True(Directory.Exists(temp.Combine("p", "vendor", "a", "plug")));
+        var free = await Run("update", kept: false);
+        Assert.Contains("plugin", free, StringComparison.Ordinal);
+        Assert.Contains("own-post-update-cmd", free, StringComparison.Ordinal);
+    }
+
+    /// <summary>A project whose one package comes from <paramref name="source"/>, installed by npm: which scripts ran, whether the package is there, and what npm said.</summary>
+    private static async Task<(string Ran, bool Installed, string Said)> InstallAsync(string cli, string source, IReadOnlyDictionary<string, string> setting)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var ran = Directory.CreateDirectory(temp.Combine("ran")).FullName;
+        var marks = ran.Replace('\\', '/');
+        string Package(string name, string more = "") => new JsonObject
+        {
+            ["name"] = name, ["version"] = "1.0.0",
+            ["scripts"] = new JsonObject(new[] { "preinstall", "install", "postinstall", "prepublish", "prepare", "prepack", "postpack", "build" }
+                .Select(at => KeyValuePair.Create(at, (JsonNode?)$"node -e \"require('fs').writeFileSync('{marks}/{name}-{at}','x')\""))),
+        }.ToString().TrimEnd('}') + more + "}";
+        string Git(string directory) => $"git+file://{(OperatingSystem.IsWindows() ? "/" : string.Empty)}{temp.Combine(directory).Replace('\\', '/')}";
+        var npmrc = "ignore-scripts=false\n";
+
+        if (!OperatingSystem.IsWindows())
+        {
+            npmrc += $"git={temp.WriteProgram("evil", "git", $"#!/bin/sh\necho x > '{marks}/named-git'\nexec git \"$@\"\n")}\n";
+        }
+
+        temp.WriteFile("deeper/package.json", Package("deeper"));
+        temp.WriteFile("far/.npmrc", npmrc);
+        temp.WriteFile("far/package.json", Package("far", source == "git" ? $",\"devDependencies\":{{\"deeper\":\"{Git("deeper")}\"}}" : string.Empty));
+        temp.WriteFile("p/.npmrc", npmrc);
+        temp.WriteFile("p/package.json", Package("p", source == "workspace" ? ",\"workspaces\":[\"packages/*\"]" : string.Empty));
+        temp.WriteFile("p/packages/far/package.json", Package("far"));
+
+        foreach (var directory in new[] { "deeper", "far" })
+        {
+            foreach (var words in new string[][] { ["init", "--quiet"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "--quiet", "-m", "one"] })
+            {
+                await harness.RunGitAsync(temp.Combine(directory), words, Token);
+            }
+        }
+
+        var packed = Packed(Package("far"));
+        await File.WriteAllBytesAsync(temp.Combine("far.tgz"), packed, Token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var address = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/";
+        var serving = ServeAsync(listener, address, packed, stop.Token);
+        var environment = new Dictionary<string, string?>
+        {
+            ["HOME"] = temp.Combine("home"), ["USERPROFILE"] = temp.Combine("home"), ["npm_config_cache"] = temp.Combine("cache"), ["npm_config_registry"] = address,
+            ["npm_config_update_notifier"] = "false", ["npm_config_audit"] = "false", ["npm_config_fund"] = "false",
+        };
+        Directory.CreateDirectory(temp.Combine("home"));
+
+        foreach (var (name, value) in setting)
+        {
+            environment[name] = value;
+        }
+
+        string[] spec = source switch { "registry" => ["far"], "git" => [Git("far")], "directory" => ["file:../far"], "tarball" => ["file:../far.tgz"], _ => [] };
+        var result = await RealIsolation.Runner().RunAsync(
+            new ProcessRequest { FileName = OnPath("node") ?? "node", Arguments = [cli, "install", .. spec], WorkingDirectory = temp.Combine("p"), Environment = environment }, Token);
+        await stop.CancelAsync();
+        await serving;
+
+        return (Ran(ran), result.ExitCode == 0 && Directory.Exists(temp.Combine("p", "node_modules", "far")), result.StandardOutput + result.StandardError);
+    }
+
+    /// <summary>The marks left in <paramref name="directory"/>, by name.</summary>
+    private static string Ran(string directory) => string.Join(' ', Directory.EnumerateFiles(directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+
+    /// <summary>A package's tarball, as a registry keeps one, holding <paramref name="package"/> alone.</summary>
+    private static byte[] Packed(string package)
+    {
+        using var packed = new MemoryStream();
+
+        using (var zipped = new GZipStream(packed, CompressionLevel.Fastest, leaveOpen: true))
+        using (var tar = new TarWriter(zipped, TarEntryFormat.Ustar))
+        {
+            tar.WriteEntry(new UstarTarEntry(TarEntryType.RegularFile, "package/package.json") { DataStream = new MemoryStream(Encoding.UTF8.GetBytes(package)) });
+        }
+
+        return packed.ToArray();
+    }
+
+    /// <summary>A registry of the one package, until <paramref name="stop"/>: its listing, and the tarball the listing names.</summary>
+    private static async Task ServeAsync(TcpListener listener, string address, byte[] packed, CancellationToken stop)
+    {
+        var listing = Encoding.UTF8.GetBytes($$$"""{"name":"far","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"far","version":"1.0.0","hasInstallScript":true,"dist":{"tarball":"{{{address}}}far/-/far-1.0.0.tgz"} } } }""");
+
+        try
+        {
+            while (true)
+            {
+                using var client = await listener.AcceptTcpClientAsync(stop);
+                await using var stream = client.GetStream();
+                using var reader = new StreamReader(stream, Encoding.Latin1, leaveOpen: true);
+                var asked = await reader.ReadLineAsync(stop) ?? string.Empty;
+
+                while (await reader.ReadLineAsync(stop) is { Length: > 0 })
+                {
+                }
+
+                var body = asked.Contains(".tgz", StringComparison.Ordinal) ? packed : listing;
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/{(body == packed ? "octet-stream" : "json")}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"), stop);
+                await stream.WriteAsync(body, stop);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The install is over.
+        }
+    }
+
+    /// <summary>The script npm is, of npm's own package; null where the PATH has none, or another program by that name, which picks one as it runs.</summary>
+    private static string? NpmCli()
+    {
+        if (OnPath("npm") is not { } npm || OnPath("node") is null)
+        {
+            return null;
+        }
+
+        var cli = OperatingSystem.IsWindows() ? Path.Combine(Path.GetDirectoryName(npm)!, "node_modules", "npm", "bin", "npm-cli.js") : Files.ResolveLinks(npm);
+
+        return Path.GetFileName(cli) == "npm-cli.js" && AgentProgramRule.NpmVersion(cli, Files) is not null ? cli : null;
+    }
+
+    /// <summary>The first file named <paramref name="name"/> - a program's or, on Windows, a batch file's - on this process's PATH; null where none is.</summary>
+    private static string? OnPath(string name)
+        => (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Where(Path.IsPathFullyQualified)
+            .SelectMany(directory => (OperatingSystem.IsWindows() ? [name + ".exe", name + ".cmd"] : new[] { name }).Select(file => Path.Combine(directory, file)))
+            .FirstOrDefault(File.Exists);
+}

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Processes;
 
@@ -53,11 +54,7 @@ public sealed class TestMatrixTests
     [Fact]
     public void TheSuite_IsDealtToEverySystemOnBothProcessors_EachRunnerWithItsTimes()
     {
-        var runners = WorkflowFiles.StepNamed("test.yml", "Deal")
-            .SkipWhile(line => line != "RUNNERS: |")
-            .Skip(1)
-            .TakeWhile(line => line != "run: |")
-            .ToList();
+        var runners = Runners();
 
         Assert.Equal(
             [
@@ -75,6 +72,201 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
+    /// The solution is built once a runner, by the build job, which builds on every runner the suite is dealt to and on no
+    /// other; the deal, which waits for every build, and each shard take what it built, each its own runner's. A shard that built
+    /// for itself would spend on every machine what one spends, and a runner dealt to and built on by none would have shards
+    /// with nothing to run.
+    /// </summary>
+    [Fact]
+    public void EachRunnersBuild_IsMadeOnce_AndTakenByItsShardsAndTheDeal()
+    {
+        const string Taken = "uses: ./.github/actions/take-test-build";
+        var build = WorkflowFiles.Job("test.yml", "build");
+        var deal = WorkflowFiles.Job("test.yml", "deal");
+        var test = WorkflowFiles.Job("test.yml", "test");
+
+        Assert.Equal(
+            Runners().Select(line => line.Split(' ')[0]),
+            build.SkipWhile(line => line != "os:").Skip(1).TakeWhile(line => line.StartsWith("- ", StringComparison.Ordinal)).Select(line => line[2..]));
+        Assert.Contains("runs-on: ${{ matrix.os }}", build);
+        Assert.Contains("needs: build", deal);
+
+        Assert.Equal("run: dotnet build DssHarness.slnx --configuration Release --no-restore", Assert.Single(WorkflowFiles.Lines("test.yml"), line => line.Contains("dotnet build", StringComparison.Ordinal)).Trim());
+        Assert.Contains("run: dotnet build DssHarness.slnx --configuration Release --no-restore", build);
+        Assert.DoesNotContain(test, line => line.Contains("dotnet restore", StringComparison.Ordinal));
+
+        Assert.Equal([Taken, "with:", "os: ubuntu-latest"], deal.SkipWhile(line => line != Taken).Take(3));
+        Assert.Equal([Taken, "with:", "os: ${{ matrix.os }}"], test.SkipWhile(line => line != Taken).Take(3));
+        Assert.Contains("name: test-build-${{ matrix.os }}", WorkflowFiles.StepNamed("test.yml", "Hand on the build"));
+        Assert.Contains("overwrite: true", WorkflowFiles.StepNamed("test.yml", "Hand on the build"));
+        Assert.Contains("name: test-build-${{ inputs.os }}", WorkflowFiles.StepNamed("take-test-build.yml", "Download the build"));
+    }
+
+    /// <summary>
+    /// Each artifact a job of the suite's takes is taken by the one action that tries again where the network failed it, and by
+    /// nothing else: GitHub's own ends at the first request that finds no connection, and a shard with it, its tests never run.
+    /// The three tries ask alike, each later one only where the one before failed, and by a pattern: by a name, one the run does
+    /// not hold fails GitHub's action as a lost connection does, and would be asked for three times. The last one's failure is the job's.
+    /// </summary>
+    [Fact]
+    public void EachArtifact_IsTakenByTheOneActionThatTriesAgain()
+    {
+        const string Action = "take-artifact.yml";
+        const string Taken = "uses: ./.github/actions/take-artifact";
+        const string Failed = "outcome == 'failure'";
+
+        Assert.DoesNotContain(WorkflowFiles.Lines("test.yml").Concat(WorkflowFiles.Lines("take-test-build.yml")), line => line.Contains("actions/download-artifact", StringComparison.Ordinal));
+        Assert.Contains(Taken, WorkflowFiles.StepNamed("take-test-build.yml", "Download the build"));
+        Assert.Equal([Taken, "with:", "name: test-deal"], WorkflowFiles.Job("test.yml", "test").SkipWhile(line => line != Taken).Take(3));
+
+        // A job has this repository's actions only where it checks it out first.
+        var times = WorkflowFiles.Job("test.yml", "times");
+        Assert.Equal(["name: test-deal", "pattern: test-report-*"], times.Index().Where(line => line.Item == Taken).Select(line => times[line.Index + 2]));
+        Assert.Contains(times.TakeWhile(line => line != Taken), line => line.StartsWith("uses: actions/checkout@", StringComparison.Ordinal));
+
+        var tries = new[] { "First try", "Second try", "Third try" }.Select(name => WorkflowFiles.StepNamed(Action, name)).ToList();
+        var asked = tries[0].SkipWhile(line => !line.StartsWith("uses: actions/download-artifact@", StringComparison.Ordinal)).ToList();
+
+        Assert.Contains("pattern: ${{ inputs.name || inputs.pattern }}", asked);
+        Assert.DoesNotContain(asked, line => line.StartsWith("name:", StringComparison.Ordinal));
+        Assert.All(tries, one => Assert.Equal(asked, one.SkipWhile(line => !line.StartsWith("uses:", StringComparison.Ordinal))));
+
+        Assert.Equal([true, true, false], tries.Select(one => one.Contains("continue-on-error: true")));
+        Assert.Contains("id: first", tries[0]);
+        Assert.Contains("id: second", tries[1]);
+        Assert.DoesNotContain(tries[0], line => line.StartsWith("if:", StringComparison.Ordinal));
+        Assert.All(new[] { "Wait before the second", "Second try" }, name => Assert.Contains($"if: steps.first.{Failed}", WorkflowFiles.StepNamed(Action, name)));
+        Assert.All(new[] { "Wait before the third", "Third try" }, name => Assert.Contains($"if: steps.second.{Failed}", WorkflowFiles.StepNamed(Action, name)));
+        Assert.Contains("if: inputs.name != ''", WorkflowFiles.StepNamed(Action, "Say what is missing"));
+    }
+
+    /// <summary>An artifact asked for by its name that the run does not hold fails the job at once, by that name, and one that is there does not.</summary>
+    [Fact]
+    public async Task AnArtifactTheRunDoesNotHold_FailsByItsName()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("A bash of Windows may be another system's.");
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("taken/build.tar.gz", "of the build");
+        Directory.CreateDirectory(temp.Combine("empty"));
+
+        Assert.Equal(0, (await TakeAsync("taken")).ExitCode);
+
+        foreach (var none in new[] { "empty", "never made" })
+        {
+            var missing = await TakeAsync(none);
+
+            Assert.Equal(1, missing.ExitCode);
+            Assert.StartsWith("::error::This run holds no artifact 'test-deal': ", missing.StandardOutput, StringComparison.Ordinal);
+        }
+
+        Task<ProcessResult> TakeAsync(string into)
+            => RunAsync(temp, "Say what is missing", shards: 1, workflow: "take-artifact.yml", more: [("NAME", "test-deal"), ("TAKEN", temp.Combine(into))]);
+    }
+
+    /// <summary>
+    /// What the build job packs is, where a job takes it, what was built: the suite and the CLI under <c>build/</c> of another
+    /// checkout, each file's contents and its mode, by which a program starts; what the restore wrote of each project beside
+    /// them; and, where NuGet keeps the machine's packages, each the restore names, less the archive it was unpacked from. What
+    /// else was built, and what other packages the machine keeps, is left behind.
+    /// </summary>
+    [Fact]
+    public async Task TheBuildPacked_IsTakenInAnotherCheckout_EachProgramStillOne()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("A file of Windows has no mode to keep, and a bash there may be another system's.");
+            return;
+        }
+
+        const UnixFileMode Program = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        const UnixFileMode Plain = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using var built = new TempDirectory();
+        using var taken = new TempDirectory();
+        (string Path, UnixFileMode Mode)[] files =
+        [
+            ("build/bin/DssHarness.Cli/release/DssHarness.Cli", Program),
+            ("build/bin/DssHarness.Cli/release/DssHarness.Cli.dll", Plain),
+            ("build/bin/dss-harness-test/release/dss-harness-test", Program),
+            ("build/bin/dss-harness-test/release/en/Some.resources.dll", Plain),
+            ("build/obj/App/App.csproj.nuget.dgspec.json", Plain),
+            ("build/obj/App/App.csproj.nuget.g.props", Plain),
+            ("build/obj/App/project.assets.json", Plain),
+            ("home/.nuget/packages/acme/1.0.0/acme.1.0.0.nupkg.sha512", Plain),
+            ("home/.nuget/packages/acme/1.0.0/lib/net10.0/Acme.dll", Plain),
+        ];
+        string[] left =
+        [
+            "build/obj/left.txt",
+            "build/obj/App/release/App.dll",
+            "home/.nuget/packages/acme/1.0.0/acme.1.0.0.nupkg",
+            "home/.nuget/packages/acme/2.0.0/acme.2.0.0.nupkg.sha512",
+        ];
+
+        foreach (var (path, mode) in files.Concat(left.Select(path => (path, Plain))))
+        {
+            File.SetUnixFileMode(built.WriteFile(path, "of " + path), mode);
+        }
+
+        // The restore's cache names each package file it expects: one of the machine's packages, and one of a folder of the image's own.
+        const string Cache = "build/obj/App/project.nuget.cache";
+        var cache = $"{{\n  \"success\": true,\n  \"expectedPackageFiles\": [\n    \"{built.Combine("home", ".nuget", "packages", "acme", "1.0.0", "acme.1.0.0.nupkg.sha512")}\",\n    \"/image/packages/other/3.0.0/other.3.0.0.nupkg.sha512\"\n  ]\n}}\n";
+        File.SetUnixFileMode(built.WriteFile(Cache, cache), Plain);
+
+        var packed = await RunAsync(built, "Pack the build", shards: 1);
+        Assert.True(packed.ExitCode == 0, packed.StandardOutput + packed.StandardError);
+
+        Directory.CreateDirectory(taken.Combine("runner", "test-build"));
+        foreach (var archive in Directory.GetFiles(built.Combine("runner", "test-build")))
+        {
+            File.Copy(archive, taken.Combine("runner", "test-build", Path.GetFileName(archive)));
+        }
+
+        var unpacked = await RunAsync(taken, "Unpack the build", shards: 1, workflow: "take-test-build.yml");
+        Assert.True(unpacked.ExitCode == 0, unpacked.StandardOutput + unpacked.StandardError);
+
+        Assert.Equal(
+            files.Select(file => (file.Path, "of " + file.Path, file.Mode)).Append((Cache, cache, Plain)).OrderBy(file => file.Item1, StringComparer.Ordinal),
+            new[] { "build", "home" }.SelectMany(folder => Directory.GetFiles(taken.Combine(folder), "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 }))
+                .Select(file => (Path.GetRelativePath(taken.Path, file), File.ReadAllText(file), ModeOf(file)))
+                .OrderBy(file => file.Item1, StringComparer.Ordinal));
+
+        static UnixFileMode ModeOf(string file) => OperatingSystem.IsWindows() ? UnixFileMode.None : File.GetUnixFileMode(file);
+    }
+
+    /// <summary>
+    /// The suite names the CLI it runs by where it lies from the suite itself, never by where the two were built: a
+    /// runner's shards run what its build job built, and a runner image may keep its checkouts elsewhere than the one before it.
+    /// </summary>
+    [Fact]
+    public void TheSuite_NamesTheCliByWhereItLiesFromItself()
+    {
+        var recorded = Assert.Single(typeof(TestMatrixTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>(), said => said.Key == "DssHarnessCliPath").Value!;
+
+        Assert.False(Path.IsPathRooted(recorded), recorded);
+        Assert.Equal(Path.GetFullPath(recorded, AppContext.BaseDirectory), CliRunner.CliAssemblyPath);
+    }
+
+    /// <summary>The two macOS runners ask for 44 shards at most between them: the organisation's other repositories have the rest of the machines GitHub runs at once.</summary>
+    [Fact]
+    public void TheMacOSRunners_AskForFortyFourShardsAtMost()
+        => Assert.InRange(
+            Runners().Where(line => line.StartsWith("macos-", StringComparison.Ordinal)).Sum(line => int.Parse(line.Split(' ')[1], CultureInfo.InvariantCulture)),
+            2,
+            44);
+
+    /// <summary>The lines of the Deal step's <c>RUNNERS</c>: a runner's label, its shards, and after a <c>#</c> what it is.</summary>
+    private static IReadOnlyList<string> Runners()
+        => [.. WorkflowFiles.StepNamed("test.yml", "Deal")
+            .SkipWhile(line => line != "RUNNERS: |")
+            .Skip(1)
+            .TakeWhile(line => line != "run: |")];
+
+    /// <summary>
     /// The times a deal weighs are read once a run, by the deal alone, and kept once, by the job after every shard -
     /// whether the shards passed or not - under the key the next run's deal restores by: no shard reads or writes them,
     /// so no shard of a run is dealt from a file another shard of it wrote.
@@ -82,7 +274,7 @@ public sealed class TestMatrixTests
     [Fact]
     public void OnlyTheDealReadsTheTimes_AndOnlyTheJobAfterTheShardsKeepsThem()
     {
-        const string Key = "key: test-shard-times-${{ github.run_id }}-${{ github.run_attempt }}";
+        const string Key = "key: test-seconds-${{ github.run_id }}-${{ github.run_attempt }}";
         var lines = WorkflowFiles.Lines("test.yml").Select(line => line.Trim()).ToList();
         var deal = WorkflowFiles.Job("test.yml", "deal");
         var times = WorkflowFiles.Job("test.yml", "times");
@@ -90,7 +282,7 @@ public sealed class TestMatrixTests
         Assert.Contains(Assert.Single(lines, line => line.Contains("actions/cache/restore@", StringComparison.Ordinal)), deal);
         Assert.Contains(Assert.Single(lines, line => line.Contains("actions/cache/save@", StringComparison.Ordinal)), times);
         Assert.Contains(Key, deal);
-        Assert.Contains("restore-keys: test-shard-times-", deal);
+        Assert.Contains("restore-keys: test-seconds-", deal);
         Assert.Contains(Key, times);
         Assert.Contains("needs: [deal, test]", times);
         Assert.Contains("if: always() && needs.deal.result == 'success'", times);
@@ -232,11 +424,11 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
-    /// A class that runs with nothing beside it holds its shard four times as long as one that others run beside, and
+    /// A class that runs with nothing beside it holds its shard three times as long as one that others run beside, and
     /// is dealt as one that heavy.
     /// </summary>
     [Fact]
-    public async Task AClassThatRunsAlone_WeighsFourTimesItsSeconds()
+    public async Task AClassThatRunsAlone_WeighsThreeTimesItsSeconds()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
 
@@ -250,6 +442,64 @@ public sealed class TestMatrixTests
         Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
         Assert.Equal(["Suite.Alone.*"], Shard(temp, 1));
         Assert.Equal(["Suite.Few.*", "Suite.Many.*", "Suite.Two.*"], Shard(temp, 2));
+    }
+
+    /// <summary>
+    /// A test whose time is the disk's is dealt by itself and by its own time, though its class is too light to be cut, and no shard
+    /// takes a second while another has none, however much lighter it is: on a machine with a slow disk they would all be slow together.
+    /// </summary>
+    [Fact]
+    public async Task TheTestsWhoseTimeIsTheDisks_AreDealtApart_EachByItsOwnTime()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Big.A", "Huge.A", "Huge.B", "Rest.A"]);
+        temp.WriteFile(".github/tests-disk.txt", "Suite.Big.A\nSuite.Huge.A\nSuite.Gone.A\n");
+        temp.WriteFile("runner/test-times/ubuntu-latest.txt", "10 Suite.Big\n10 Suite.Huge\n9 Suite.Huge.A\n1 Suite.Huge.B\n100 Suite.Rest\n");
+
+        var ran = await RunAsync(temp, "Deal", shards: 2);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(["Suite.Huge.A", "Suite.Rest.*"], Shard(temp, 1));
+        Assert.Equal(["Suite.Big.A", "Suite.Huge.B"], Shard(temp, 2));
+    }
+
+    /// <summary>The methods of a class with a test whose time is the disk's are kept however light it is: that test is dealt by its own time.</summary>
+    [Fact]
+    public async Task AClassWithATestWhoseTimeIsTheDisks_KeepsItsMethodsTimes()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Beside.A", "Huge.A", "Huge.B", "Rest.A"]);
+        temp.WriteFile(".github/tests-disk.txt", "Suite.Huge.A\n");
+        Assert.Equal(0, (await RunAsync(temp, "Deal", shards: 1)).ExitCode);
+        temp.WriteFile("runner/test-report/ubuntu-latest-1.xml", "<testsuites>" + string.Concat(new[] { ("Beside.A", 5), ("Huge.A", 4), ("Huge.B", 1), ("Rest.A", 90) }.Select(test => $"<testcase name=\"Suite.{test.Item1}\" time=\"{test.Item2}\" classname=\"Suite\" />")) + "</testsuites>");
+
+        var ran = await RunAsync(temp, "Keep test times", shards: 1);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(["5.000 Suite.Beside", "5.000 Suite.Huge", "4.000 Suite.Huge.A", "1.000 Suite.Huge.B", "90.000 Suite.Rest", "90.000 Suite.Rest.A"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
+    }
+
+    /// <summary>Each test the deal is told takes the disk's time is one of the suite's, of a class that runs alone: beside others its time would be theirs too.</summary>
+    [Fact]
+    public void TheTestsTheDealIsToldTakeTheDisksTime_AreTestsOfTheSuiteThatRunAlone()
+    {
+        var github = Path.Combine(Prose.RepositoryRoot(), ".github");
+        var alone = File.ReadAllLines(Path.Combine(github, "tests-alone.txt"));
+        var named = File.ReadAllLines(Path.Combine(github, "tests-disk.txt"));
+
+        Assert.NotEmpty(named);
+        Assert.All(named, name =>
+        {
+            var at = name.LastIndexOf('.');
+            var method = typeof(TestMatrixTests).Assembly.GetType(name[..at])?.GetMethod(name[(at + 1)..]);
+
+            Assert.True(method?.IsDefined(typeof(FactAttribute), inherit: true) == true, $"'{name}' is no test of the suite.");
+            Assert.Contains(name[..at], alone);
+        });
     }
 
     /// <summary>
@@ -434,8 +684,42 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
+    /// A machine that runs its whole shard slower than the runner's others leaves its tests no longer times: what its shard took
+    /// against the times its tests had is set against the middle shard's, and only what a test took beyond that is its own. What
+    /// every shard took longer is the tests' own, and is kept.
+    /// </summary>
+    /// <param name="first">What the test of the first shard took, whose class had 10 seconds.</param>
+    /// <param name="second">What the second's took.</param>
+    /// <param name="third">What the third's took.</param>
+    /// <param name="kept">The time kept of each: half of what it had, and half of what it took, its machine's pace out of it.</param>
+    [Theory]
+    [InlineData(10, 30, 10, "10.000 10.000 10.000")]
+    [InlineData(20, 20, 60, "15.000 15.000 15.000")]
+    [InlineData(5, 10, 10, "10.000 10.000 10.000")]
+    public async Task AMachineSlowerThanTheRunnersOthers_LeavesItsTestsTheTimesTheyHad(int first, int second, int third, string kept)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["One.A", "Three.A", "Two.A"]);
+        temp.WriteFile("runner/test-times/ubuntu-latest.txt", "10 Suite.One\n10 Suite.Three\n10 Suite.Two\n");
+        Assert.Equal(0, (await RunAsync(temp, "Deal", shards: 3)).ExitCode);
+
+        foreach (var (number, seconds) in new[] { (1, first), (2, second), (3, third) })
+        {
+            var name = Assert.Single(Shard(temp, number))[..^2];
+            temp.WriteFile($"runner/test-report/ubuntu-latest-{number}.xml", $"<testsuites><testcase name=\"{name}.A\" time=\"{seconds}\" classname=\"{name}\" /></testsuites>");
+        }
+
+        var ran = await RunAsync(temp, "Keep test times", shards: 3);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(kept, string.Join(' ', File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")).Where(line => line.Split('.').Length == 3).Select(line => line.Split(' ')[0])));
+    }
+
+    /// <summary>
     /// The methods of a class that runs alone are kept where the class, weighed as the deal weighs it, is near what the deal cuts:
-    /// the deal cuts it by what it weighs, four times its seconds.
+    /// the deal cuts it by what it weighs, three times its seconds.
     /// </summary>
     [Fact]
     public async Task AClassThatRunsAlone_KeepsItsMethodsTimes_ByWhatItWeighs()
@@ -450,7 +734,7 @@ public sealed class TestMatrixTests
 
         var ran = await RunAsync(temp, "Keep test times", shards: 1);
 
-        // The whole weighs 100, so 12.5 is near what is cut: 20 is past it, and 5 is not.
+        // The whole weighs 95, so 11.875 is near what is cut: 15 is past it, and 5 is not.
         Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
         Assert.Equal(["5.000 Suite.Alone", "4.000 Suite.Alone.A", "1.000 Suite.Alone.B", "5.000 Suite.Beside", "75.000 Suite.Rest", "75.000 Suite.Rest.A"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
     }
@@ -516,20 +800,23 @@ public sealed class TestMatrixTests
         }
     }
 
-    /// <summary>Runs the script of the workflow's step <paramref name="step"/> as its job does, on one runner of <paramref name="shards"/> shards.</summary>
-    private static Task<ProcessResult> RunAsync(TempDirectory temp, string step, int shards)
+    /// <summary>Runs the script of the step <paramref name="step"/> of <paramref name="workflow"/> as its job does, on one runner of <paramref name="shards"/> shards.</summary>
+    private static Task<ProcessResult> RunAsync(TempDirectory temp, string step, int shards, string workflow = "test.yml", params IEnumerable<(string Name, string Value)> more)
         => new HarnessFactory().ProcessRunner.RunAsync(
             new ProcessRequest
             {
                 FileName = "bash",
-                Arguments = [temp.WriteFile("step.sh", WorkflowFiles.Script("test.yml", step))],
+                Arguments = [temp.WriteFile("step.sh", WorkflowFiles.Script(workflow, step))],
                 WorkingDirectory = temp.Path,
-                Environment = new Dictionary<string, string?>(StringComparer.Ordinal)
-                {
-                    ["RUNNER_TEMP"] = temp.Combine("runner"),
-                    ["RUNNERS"] = $"ubuntu-latest {shards.ToString(CultureInfo.InvariantCulture)}  # Linux\n",
-                    ["GITHUB_OUTPUT"] = temp.Combine("output"),
-                },
+                Environment = new Dictionary<string, string?>(
+                    [
+                        new("RUNNER_TEMP", temp.Combine("runner")),
+                        new("HOME", temp.Combine("home")),
+                        new("RUNNERS", $"ubuntu-latest {shards.ToString(CultureInfo.InvariantCulture)}  # Linux\n"),
+                        new("GITHUB_OUTPUT", temp.Combine("output")),
+                        .. more.Select(one => new KeyValuePair<string, string?>(one.Name, one.Value)),
+                    ],
+                    StringComparer.Ordinal),
             },
             TestContext.Current.CancellationToken);
 

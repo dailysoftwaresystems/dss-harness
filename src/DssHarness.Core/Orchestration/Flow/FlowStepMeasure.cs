@@ -1443,6 +1443,12 @@ public sealed record FlowCutAttempt(FlowStepAttempt Account, IReadOnlyList<FlowT
     /// </summary>
     public bool NamesItsAttempt { get; init; }
 
+    /// <summary>
+    /// What the engine posted to the attempt's agent, each by the id it was posted under, that its stream says reached it
+    /// (<see cref="MessageTaken"/>): what the agent read. Empty where the stream does not say.
+    /// </summary>
+    public IReadOnlySet<string> MessagesRead { get; init; } = System.Collections.Immutable.ImmutableHashSet<string>.Empty;
+
     /// <summary>The account of a stream that could not be read whole or priced, saying why.</summary>
     /// <param name="why">Why, said whole.</param>
     public static FlowCutAttempt NotRead(string why) => new(new FlowStepAttempt(0), [], null, why);

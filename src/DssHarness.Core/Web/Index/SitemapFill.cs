@@ -4,6 +4,7 @@ using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Waiting;
 using DssHarness.Core.Walks;
@@ -162,7 +163,7 @@ public sealed class SitemapFill
         {
             try
             {
-                using var document = Json.JsonDepth.ParseDocument(line);
+                var document = Json.JsonDepth.ParseDocument(line);
                 return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("address", out var address) && address.ValueKind == JsonValueKind.String
                     ? address.GetString()
                     : null;
@@ -725,7 +726,7 @@ public sealed class SitemapFill
         {
             using var buffer = new MemoryStream();
 
-            using (var writer = new Utf8JsonWriter(buffer))
+            using (var writer = new Utf8JsonWriter(buffer, JsonDepth.Writer))
             {
                 writer.WriteStartObject();
                 writer.WriteString("at", fill._clock.GetUtcNow());

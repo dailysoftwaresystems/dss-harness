@@ -32,6 +32,12 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// </summary>
     private static readonly TimeSpan RunBound = TimeSpan.FromSeconds(120);
 
+    /// <summary>The stall bound of a row that holds the clock: as long as no machine takes, so nothing but the test passes it.</summary>
+    private static readonly TimeSpan Stall = TimeSpan.FromHours(1);
+
+    /// <summary>How far short of a bound's end a row that holds the clock stops: the least the clock tells.</summary>
+    private static readonly TimeSpan JustShort = TimeSpan.FromTicks(1);
+
     private readonly CancellationTokenSource _bound = Bounded();
 
     private CancellationToken Token => _bound.Token;
@@ -131,6 +137,23 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal("initialize", read[0]["request"]?["subtype"]?.GetValue<string>());
         Assert.Equal("user", read[1]["type"]?.GetValue<string>());
         Assert.Equal("do the work", read[1]["message"]?["content"]?.GetValue<string>());
+    }
+
+    /// <summary>A root that is not there as the launch starts - the run's downloads before its first - is not named to Claude Code; one that is there is.</summary>
+    [Fact]
+    public async Task ARootThatIsNotThere_IsNotNamedToTheLaunch()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        var downloads = Path.Combine(kit.Temp.Path, ".downloads", "r1-20261225-123005");
+        var run = kit.Run();
+        run = run with { Ground = run.Ground! with { ReadRoots = [.. run.Ground.ReadRoots, downloads] } };
+
+        await kit.Client().RunAsync(run, new Sink(), Token);
+        Directory.CreateDirectory(downloads);
+        await kit.Client().RunAsync(run, new Sink(), Token);
+
+        Assert.Equal([false, true], kit.Launches().Select(launch => launch.Arguments.Contains(downloads)));
     }
 
     /// <summary>
@@ -1283,6 +1306,31 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal((AgentRunStatus.MaxTurns, "the step took the 2 turns it may", 2), (result.Status, result.Error, result.Turns));
     }
 
+    /// <summary>A note posted to a Claude Code agent is kept in its stream as a note, under its id, for a crash to be judged by.</summary>
+    [Fact]
+    public async Task ANote_IsKeptInTheStreamUnderItsId()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["text"] = "first" }, new JsonObject { ["text"] = "second" }]);
+        var run = kit.Run();
+        var notes = new List<AgentEvent>();
+        var sink = new Sink(@event =>
+        {
+            if (@event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("a hint", "n1", AgentMessageKind.Note);
+            }
+            else if (@event is MessageSent { Which: AgentMessageKind.Note } or MessageTaken)
+            {
+                notes.Add(@event);
+            }
+        });
+
+        _ = await kit.Client().RunAsync(run, sink, Token);
+
+        Assert.Equal([new MessageSent("a hint", AgentMessageKind.Note) { Id = "n1" }, new MessageTaken("n1")], notes);
+    }
+
     /// <summary>
     /// An answer begun past the step's turns is held to the bound where it begins - its message_start - so no piece of it
     /// is told or counted: a call it makes is never started nor counted, its ask is denied with the bound's words and it
@@ -1471,6 +1519,30 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A handoff's asking is told on the thread that raises it, before the raising returns, so a client's loop has it before
+    /// anything its launch says after; one who asks to be told once it was raised is told at once; the first asking stands and
+    /// is told once; and one who let go is told nothing. Red where the telling is left to another thread
+    /// (AgentHandoffSignal's OnAsked).
+    /// </summary>
+    [Fact]
+    public void AHandoffsAsking_IsToldOnTheThreadThatRaisesIt_BeforeTheRaisingReturns()
+    {
+        var signal = new AgentHandoffSignal(TimeSpan.FromHours(1));
+        var told = new List<(string Who, AgentHandoffAsked Asked, int Thread)>();
+        var here = Environment.CurrentManagedThreadId;
+        var first = new AgentHandoffAsked("the run is pausing", "the plan changed");
+        using var before = signal.OnAsked(asked => told.Add(("before", asked, Environment.CurrentManagedThreadId)));
+        signal.OnAsked(asked => told.Add(("let go", asked, Environment.CurrentManagedThreadId))).Dispose();
+
+        signal.Ask(first.Why, first.Lead);
+        Assert.Equal([("before", first, here)], told);
+
+        signal.Ask("again");
+        using var after = signal.OnAsked(asked => told.Add(("after", asked, Environment.CurrentManagedThreadId)));
+        Assert.Equal([("before", first, here), ("after", first, here)], told);
+    }
+
+    /// <summary>
     /// A handoff asked between a bound's cut of an answer and the cut turn's result is answered there: what the bound cut
     /// ends at that result, and the handoff turn - the engine's own, never cut - has its answer told and counted, and ends
     /// the launch handed off with it, as the tool loop answers its pause before its bounds. Red where the bound's cut holds
@@ -1499,7 +1571,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
                 run.Messages.Post("The plan changed.", "u1");
             }
 
-            // The handoff is asked as the bound cuts the answer, before the cut turn's result can arrive.
+            // The handoff is asked as the bound cuts the answer, before the interrupt that cuts it is written, and reaches
+            // the launch's loop as it is asked: the cut turn's result comes after it, whatever the machine does.
             if (@event is Notice { Text: var said } && said.StartsWith("the turn was cut where it stands", StringComparison.Ordinal))
             {
                 run.Handoff.Ask();
@@ -1568,7 +1641,6 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal(lines.Take(given.Count), given);
         Assert.DoesNotContain(lines[^1], given);
     }
-
 
     /// <summary>
     /// A launch that signs in with a key is given its entry's key; a key Claude Code reports invalid is passed over, said
@@ -2563,6 +2635,26 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A served download the disk has no room for ends the run in the code of a file's failure, naming the directory, as on
+    /// every client - never a failed run whose code says nothing of the machine.
+    /// </summary>
+    [Fact]
+    public async Task AServedDownloadTheDiskHasNoRoomFor_IsRaisedInAFilesFailuresCode()
+    {
+        using var kit = new Kit();
+        await kit.Harness.RunGitAsync(kit.Temp.Path, ["init", "-q"], Token);
+        await File.WriteAllTextAsync(Path.Combine(kit.Temp.Path, ".gitignore"), "/.downloads/*\n", Token);
+        kit.FileSystem = new AgentToolRuntimeTests.FullDownloads(kit.Harness.FileSystem);
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = "mcp__dssharness__web_download", ["input"] = new JsonObject { ["url"] = "https://example.test/a.zip" } }) }]);
+
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => kit.Client().RunAsync(kit.Run(), new Sink(), Token));
+
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'https://example.test/a.zip' was not downloaded, for the disk has no room for it in '{Path.Combine(kit.Temp.Path, ".downloads", "r1-20261225-123005")}': {AgentToolRuntimeTests.FullDownloads.Said}"),
+            (raised.ExitCode, raised.Message));
+    }
+
+    /// <summary>
     /// A served call whose whole answer the runtime kept, for it is too large for its event, is told by that file: the
     /// result the model was given is the runtime's cut, and the file holds the whole.
     /// </summary>
@@ -2590,8 +2682,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// or that connects another server never started, naming what it showed.
     /// </summary>
     [Theory]
-    [InlineData("""{ "mcpStatus": "failed" }""", "did not connect the engine's tool server (it says 'failed'), which serves this launch read_result, web_fetch, given to Claude Code through it alone")]
-    [InlineData("""{ "initMcpServers": [] }""", "did not connect the engine's tool server (its init names none), which serves this launch read_result, web_fetch, given to Claude Code through it alone")]
+    [InlineData("""{ "mcpStatus": "failed" }""", "did not connect the engine's tool server (it says 'failed'), which serves this launch read_result, web_download, web_fetch, given to Claude Code through it alone")]
+    [InlineData("""{ "initMcpServers": [] }""", "did not connect the engine's tool server (its init names none), which serves this launch read_result, web_download, web_fetch, given to Claude Code through it alone")]
     [InlineData("""{ "initTools": [] }""", "did not take 'mcp__dssharness__read_result' from the engine's tool server, which serves it this launch")]
     [InlineData("""{ "initMcpServers": [{ "name": "dssharness", "status": "connected" }, { "name": "other", "status": "connected" }] }""", "connected the MCP server 'other', which this launch was not given: --strict-mcp-config names none but the engine's own")]
     public async Task AnInitNotHoldingTheEnginesToolServer_EndsItNeverStarted(string turn, string why)
@@ -2901,25 +2993,41 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A launch whose every message is taken within the stall bound is never stalled, however long it runs: a message
-    /// given while a turn runs is bounded from the turn's end, and a bound passed for a message already taken ends
-    /// nothing.
+    /// A launch whose every message is taken within the stall bound is never stalled, however long it runs: a bound passed
+    /// for a message already taken ends nothing, and a message given while a turn runs is bounded from the turn's end -
+    /// taken just short of that bound's end, it is in time. The test holds the clock, and moves it once what comes before is known.
     /// </summary>
     [Fact]
     public async Task ALaunchWhoseMessagesAreTakenInTime_StallsNothing_HoweverLongItRuns()
     {
         using var kit = new Kit();
-        kit.Script([new JsonObject { ["slowMs"] = 3500, ["text"] = "first" }, new JsonObject { ["slowMs"] = 1500, ["text"] = "second" }]);
-        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: 2) };
-        var sink = new Sink(@event =>
-        {
-            if (@event is TurnStarted { Turn: 1 })
-            {
-                run.Messages.Post("Also say second.");
-            }
-        });
+        var (play, take, playNext) = (kit.Temp.Combine("play"), kit.Temp.Combine("take"), kit.Temp.Combine("play-next"));
+        kit.Script([new JsonObject { ["playOnceFile"] = play, ["text"] = "first" }, new JsonObject { ["takeOnceFile"] = take, ["playOnceFile"] = playNext, ["text"] = "second" }]);
+        var clock = new TimerClock([Stall]);
+        kit.Clock = clock;
+        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: (int)Stall.TotalSeconds) };
+        var steps = new Reaching();
+        var running = kit.Client().RunAsync(run, new Sink(steps.Told), Token);
 
-        var result = await kit.Client().RunAsync(run, sink, Token);
+        // The prompt was taken, and its turn runs on past the prompt's bound.
+        await steps.UntilAsync(running, @event => @event is TurnStarted { Turn: 1 });
+        await clock.AdvanceAsync(Stall * 2);
+        run.Messages.Post("Also say second.");
+        await steps.UntilAsync(running, @event => @event is MessageSent { Which: AgentMessageKind.PlanUpdate });
+        await clock.AdvanceAsync(Stall * 2);
+        File.WriteAllText(play, "go");
+
+        // The turn ended, the message's bound begins, and it alone: the message is taken just short of its end.
+        await steps.UntilAsync(running, @event => @event is TurnFinished);
+        await Reaching.Before(running, clock.WaitingAsync());
+        Assert.Equal(1, clock.Waiting);
+        await clock.AdvanceAsync(Stall - JustShort);
+        File.WriteAllText(take, "go");
+        await steps.UntilAsync(running, @event => @event is TurnStarted { Turn: 2 });
+        await clock.AdvanceAsync(Stall);
+        File.WriteAllText(playNext, "go");
+
+        var result = await running;
 
         Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
         Assert.Equal(("second", 2), (result.FinalText, result.Turns));
@@ -2927,17 +3035,39 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
     /// <summary>
     /// A bound started for a message the launch has since taken ends nothing, though another message waits when it passes:
-    /// that message's bound is its own, from when it was written.
+    /// that message's bound is its own, from when it was written, and holds to just short of its end. The test holds the
+    /// clock, and moves it once what comes before is known.
     /// </summary>
     [Fact]
     public async Task ABoundForAMessageTaken_EndsNothing_ThoughAnotherWaits()
     {
         using var kit = new Kit();
-        kit.Script([new JsonObject { ["slowMs"] = 4000, ["answer"] = Envelopes.Of(new JsonObject { ["answers"] = "a" }) }, new JsonObject { ["takeAfterMs"] = 5000 }]);
-        var run = kit.Run(new AgentOutput("o", Schema)) with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: 7) };
-        var sink = new Sink();
+        var (play, take, playNext) = (kit.Temp.Combine("play"), kit.Temp.Combine("take"), kit.Temp.Combine("play-next"));
+        kit.Script([new JsonObject { ["playOnceFile"] = play, ["answer"] = Envelopes.Of(new JsonObject { ["answers"] = "a" }) }, new JsonObject { ["takeOnceFile"] = take, ["playOnceFile"] = playNext }]);
+        var clock = new TimerClock([Stall]);
+        kit.Clock = clock;
+        var run = kit.Run(new AgentOutput("o", Schema)) with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: (int)Stall.TotalSeconds) };
+        var steps = new Reaching();
+        var sink = new Sink(steps.Told);
+        var running = kit.Client().RunAsync(run, sink, Token);
 
-        var result = await kit.Client().RunAsync(run, sink, Token);
+        // The prompt was taken, and its bound is just short of its end as its turn ends and the repair is written.
+        await steps.UntilAsync(running, @event => @event is TurnStarted { Turn: 1 });
+        await clock.AdvanceAsync(Stall - JustShort);
+        File.WriteAllText(play, "go");
+        await Reaching.Before(running, clock.WaitingAsync(2));
+
+        // The prompt's bound passes as the repair waits; the repair is taken just short of its own.
+        await clock.AdvanceAsync(JustShort);
+        Assert.Equal(1, clock.Waiting);
+        await clock.AdvanceAsync(Stall - (JustShort * 2));
+        Assert.Equal(1, clock.Waiting);
+        File.WriteAllText(take, "go");
+        await steps.UntilAsync(running, @event => @event is TurnStarted { Turn: 2 });
+        await clock.AdvanceAsync(Stall);
+        File.WriteAllText(playNext, "go");
+
+        var result = await running;
 
         Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
 
@@ -2947,29 +3077,37 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
     /// <summary>
     /// A message written while a call is asked is taken into the turn under way, as Claude Code takes it: that turn's result
-    /// answers both, and is the step's answer.
+    /// answers both, and is the step's answer - however long the message waits for it, for the turn runs: no bound of its own
+    /// begins. The test holds the clock, and moves it once the message is written.
     /// </summary>
     [Fact]
     public async Task AMessageTakenIntoTheTurnUnderWay_IsAnsweredByThatTurnsResult()
     {
         using var kit = new Kit();
-        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }), ["waitForMessage"] = true, ["text"] = "Read it, and second." }]);
-        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: 2) };
-        var sink = new Sink(@event =>
-        {
-            if (@event is ToolCallFinished)
-            {
-                run.Messages.Post("Also say second.");
-            }
-        });
+        var take = kit.Temp.Combine("take");
+        kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }), ["waitForMessage"] = true, ["takeIntoOnceFile"] = take, ["text"] = "Read it, and second." }]);
+        var clock = new TimerClock([Stall]);
+        kit.Clock = clock;
+        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: (int)Stall.TotalSeconds) };
+        var steps = new Reaching();
+        var sink = new Sink(steps.Told);
+        var running = kit.Client().RunAsync(run, sink, Token);
 
-        var result = await kit.Client().RunAsync(run, sink, Token);
+        await steps.UntilAsync(running, @event => @event is ToolCallFinished);
+        await clock.AdvanceAsync(Stall * 2);
+        run.Messages.Post("Also say second.");
+        await steps.UntilAsync(running, @event => @event is MessageSent { Which: AgentMessageKind.PlanUpdate });
+        await clock.AdvanceAsync(Stall * 2);
+        File.WriteAllText(take, "go");
+
+        var result = await running;
 
         Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
 
         // One exchange of the engine's answered both messages, in two of the model's answers: the call, then the text.
         Assert.Equal(("Read it, and second.", 2), (result.FinalText, result.Turns));
         Assert.Equal([1], sink.Of<TurnStarted>().Select(started => started.Turn));
+        Assert.Equal(0, clock.Waiting);
     }
 
     /// <summary>
@@ -3495,19 +3633,47 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// The stall bound starts once the launch answered the initialize: a launch slow to start is not stalled for the time
-    /// it took.
+    /// The stall bound starts once the launch answered the initialize, and ends exactly its length after: a launch slow to
+    /// start is not stalled for the time it took, a prompt taken just short of the bound's end is in time, and one not taken
+    /// at its end stalls the step. The test holds the clock, and moves it once what comes before is known.
     /// </summary>
-    [Fact]
-    public async Task TheStallBound_StartsOnceTheLaunchAnsweredItsInitialize()
+    /// <param name="taken">Whether the launch takes its prompt just short of the bound's end; else it never does.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheStallBound_StartsOnceTheLaunchAnsweredItsInitialize(bool taken)
     {
         using var kit = new Kit();
-        kit.Script([new JsonObject { ["initializeAfterMs"] = 2500 }]);
-        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: 2) };
+        var (answer, take, play) = (kit.Temp.Combine("answer-initialize"), kit.Temp.Combine("take"), kit.Temp.Combine("play"));
+        kit.Script([new JsonObject { ["initializeOnceFile"] = answer, ["takeOnceFile"] = take, ["playOnceFile"] = play }]);
+        var clock = new TimerClock([Stall]);
+        kit.Clock = clock;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, null, StallSeconds: (int)Stall.TotalSeconds), ProcessStarted = () => started.TrySetResult() };
+        var steps = new Reaching();
+        var running = kit.Client().RunAsync(run, new Sink(steps.Told), Token);
 
-        var result = await kit.Client().RunAsync(run, new Sink(), Token);
+        // The prompt was written before the process started, which answers nothing: no bound of it stands, and time passes.
+        await Reaching.Before(running, started.Task);
+        Assert.Equal(0, clock.Waiting);
+        await clock.AdvanceAsync(Stall * 2);
+        File.WriteAllText(answer, "go");
+        await Reaching.Before(running, clock.WaitingAsync());
+        await clock.AdvanceAsync(Stall - JustShort);
+        Assert.Equal(1, clock.Waiting);
 
-        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        if (taken)
+        {
+            File.WriteAllText(take, "go");
+            await steps.UntilAsync(running, @event => @event is TurnStarted { Turn: 1 });
+        }
+
+        await clock.AdvanceAsync(JustShort);
+        File.WriteAllText(play, "go");
+
+        var result = await running;
+
+        Assert.True(result.Status == (taken ? AgentRunStatus.Completed : AgentRunStatus.Stalled), $"{result.Status}: {result.Error}");
     }
 
     /// <summary>
@@ -3541,6 +3707,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// <summary>
     /// A message of the engine's a launch took and wrote, still waiting for a turn when the launch ran past its duration, is
     /// given back to the run's messages as the launch ends: no turn took it, so the run's end names it untaken, never held.
+    /// The launch's time is the test's own, and passes once the message is written and waits, however slow the machine.
     /// Red where the launch keeps what it took (ClaudeCodeClient's GiveBackUnsaid).
     /// </summary>
     [Fact]
@@ -3548,16 +3715,22 @@ public sealed class ClaudeCodeClientTests : IDisposable
     {
         using var kit = new Kit();
         kit.Script([new JsonObject { ["hang"] = true }]);
-        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, TimeSpan.FromSeconds(3), null) };
+        var clock = kit.HoldsALaunchsTime();
+        var duration = TimeSpan.FromHours(1);
+        var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, duration, null) };
         var sink = new Sink(@event =>
         {
             if (@event is TurnStarted { Turn: 1 })
             {
                 run.Messages.Post("Also say second.");
             }
+            else if (@event is MessageSent { Which: AgentMessageKind.PlanUpdate })
+            {
+                clock.Advance(duration);
+            }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token);
 
         Assert.Equal(AgentRunStatus.TimedOut, result.Status);
         Assert.Equal(["Also say second."], sink.Of<MessageSent>().Where(sent => sent.Which == AgentMessageKind.PlanUpdate).Select(sent => sent.Text));
@@ -3899,41 +4072,54 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// An interrupt written before the launch answered its initialize request is bounded from that answer: a launch slow
-    /// to start is not taken for one that does not take the interrupt.
+    /// An interrupt written before the launch answered its initialize request is bounded from that answer, and exactly its
+    /// bound's length: a launch slow to start is not taken for one that does not take the interrupt; one that takes it just
+    /// short of the bound's end is asked for its handoff, and one that has not taken it at its end ends the handoff there -
+    /// not only when the handoff's own bound does. The test holds the clock, and moves it once what comes before is known.
     /// </summary>
-    [Fact]
-    public async Task AnInterruptWrittenBeforeTheLaunchAnswered_IsBoundedFromItsAnswer()
+    /// <param name="taken">Whether the launch takes the interrupt just short of the bound's end; else it never does.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnInterruptWrittenBeforeTheLaunchAnswered_IsBoundedFromItsAnswer(bool taken)
     {
         using var kit = new Kit();
-        kit.Script([new JsonObject { ["initializeAfterMs"] = 2500, ["untaken"] = true }, new JsonObject { ["text"] = "Nothing done yet." }]);
-        kit.Clock = new BoundsClock((ClaudeCodeClient.InterruptBound, TimeSpan.FromSeconds(1)));
-        var run = kit.Run();
+        var (answer, take) = (kit.Temp.Combine("answer-initialize"), kit.Temp.Combine("take-the-interrupt"));
+        kit.Script([new JsonObject { ["initializeOnceFile"] = answer, ["untaken"] = true, ["interruptOnceFile"] = take }, new JsonObject { ["text"] = "Nothing done yet." }]);
+        var clock = new TimerClock();
+        kit.Clock = clock;
+        var run = kit.Run() with { Handoff = new AgentHandoffSignal(TimeSpan.FromHours(1)) };
         run.Handoff.Ask();
+        var steps = new Reaching();
+        var running = kit.Client().RunAsync(run, new Sink(steps.Told), Token);
 
-        var result = await kit.Client().RunAsync(run, new Sink(), Token);
+        // The launch answers nothing, and the wait for it is told: the loop, which tells it, asked for the handoff before,
+        // so the interrupt is written. Time past its bound ends nothing.
+        await Reaching.Before(running, clock.WaitingAsync(2));
+        await clock.AdvanceAsync(DssHarness.Core.Waiting.Waits.SaidEvery);
+        await steps.UntilAsync(running, @event => @event is Notice);
+        await clock.AdvanceAsync(ClaudeCodeClient.InterruptBound * 2);
+        File.WriteAllText(answer, "go");
+        await Reaching.Before(running, clock.WaitingAsync(ClaudeCodeClient.InterruptBound));
+        await clock.AdvanceAsync(ClaudeCodeClient.InterruptBound - JustShort);
+        await Reaching.Before(running, clock.WaitingAsync(ClaudeCodeClient.InterruptBound));
+
+        if (taken)
+        {
+            File.WriteAllText(take, "go");
+            await steps.UntilAsync(running, @event => @event is MessageSent { Which: AgentMessageKind.HandoffQuestion });
+        }
+
+        await clock.AdvanceAsync(JustShort);
+
+        // The bound has passed where the launch had not taken it: that is what it is let to do now, to end by itself.
+        File.WriteAllText(take, "go");
+        var result = await running;
 
         Assert.True(result.Status == AgentRunStatus.HandedOff, $"{result.Status}: {result.Error}");
-        Assert.Equal("Nothing done yet.", result.Handoff?.Answer);
-    }
-
-    /// <summary>
-    /// An interrupt written before the launch answered its initialize request, and never taken, ends the handoff once its
-    /// own bound passes from that answer - not only when the handoff's bound does.
-    /// </summary>
-    [Fact]
-    public async Task AnInterruptWrittenBeforeTheLaunchAnswered_AndNeverTaken_EndsAtItsOwnBound()
-    {
-        using var kit = new Kit();
-        kit.Script([new JsonObject { ["initializeAfterMs"] = 500, ["untaken"] = true, ["ignoreInterrupt"] = true }]);
-        kit.Clock = new BoundsClock((ClaudeCodeClient.InterruptBound, TimeSpan.FromSeconds(1)));
-        var run = kit.Run();
-        run.Handoff.Ask();
-
-        var result = await kit.Client().RunAsync(run, new Sink(), Token);
-
-        Assert.True(result.Status == AgentRunStatus.HandedOff, $"{result.Status}: {result.Error}");
-        Assert.Equal($"the agent did not take the interrupt within {ClaudeCodeClient.InterruptBound.TotalSeconds:0} s", result.Handoff?.WhyNone);
+        Assert.Equal(
+            taken ? ("Nothing done yet.", null) : (null, $"the agent did not take the interrupt within {ClaudeCodeClient.InterruptBound.TotalSeconds:0} s"),
+            (result.Handoff?.Answer, result.Handoff?.WhyNone));
     }
 
     /// <summary>A name of Claude Code's that says only where a program is - Git's bash - reaches the launch from the tool's environment.</summary>
@@ -4453,23 +4639,31 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
     /// <summary>
     /// A handoff the agent never answers ends the run <see cref="AgentRunStatus.HandedOff"/> once the handoff's bound
-    /// passes, saying so: a pause is never turned into a wait on an agent that does not answer.
+    /// passes, saying so: a pause is never turned into a wait on an agent that does not answer. The bound is held on the
+    /// test's clock, and passes once the agent was asked, however slow the machine.
     /// </summary>
     [Fact]
     public async Task AHandoffNeverAnswered_EndsHandedOffAtTheHandoffsBound()
     {
         using var kit = new Kit();
         kit.Script([new JsonObject { ["hang"] = true }, new JsonObject { ["hang"] = true }]);
-        var run = kit.Run() with { Handoff = new AgentHandoffSignal(TimeSpan.FromSeconds(3)) };
+        var bound = TimeSpan.FromHours(1);
+        var clock = new TimerClock([bound]);
+        kit.Clock = clock;
+        var run = kit.Run() with { Handoff = new AgentHandoffSignal(bound) };
         var sink = new Sink(@event =>
         {
             if (@event is TurnStarted { Turn: 1 })
             {
                 run.Handoff.Ask();
             }
+            else if (@event is MessageSent { Which: AgentMessageKind.HandoffQuestion })
+            {
+                clock.Advance(bound);
+            }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token);
 
         const string Why = "the bound passed before the agent answered";
         Assert.Equal((AgentRunStatus.HandedOff, new AgentHandoff(WhyNone: Why)), (result.Status, result.Handoff));
@@ -5343,7 +5537,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         .. new[]
         {
             "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "git_history", "harness_read", "insert_in_file",
-            "move_path", "read_result", "replace_in_file", "search_files", "view_file", "web_fetch",
+            "move_path", "read_result", "replace_in_file", "search_files", "view_file", "web_download", "web_fetch",
         }.Select(tool => "mcp__dssharness__" + tool),
     ];
 
@@ -5391,6 +5585,9 @@ public sealed class ClaudeCodeClientTests : IDisposable
     {
         private readonly ProcessRunner _inner = new(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram);
 
+        /// <summary>The runner the launches run on: the machine's, unless a test holds a launch's time (<see cref="Kit.HoldsALaunchsTime"/>).</summary>
+        private ProcessRunner Launching => kit.LaunchClock is { } clock ? new(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram) { Clock = clock } : _inner;
+
         public List<ProcessRequest> Requests { get; } = [];
 
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
@@ -5409,7 +5606,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
                 environment.TryAdd(name, value);
             }
 
-            return _inner.RunAsync(request with { Environment = environment }, cancellationToken);
+            return Launching.RunAsync(request with { Environment = environment }, cancellationToken);
         }
 
         public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => _inner.Locate(command);
@@ -5586,22 +5783,58 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// The machine's clock, but for the bounds a test gives others: a wait of a bound named here waits its other span
-    /// instead, so the interrupt's bound of 10 s is reached in one.
+    /// What a launch under way has told, for a test that acts once a thing before is known: each step it waits for is
+    /// reached, or the launch ended without it, which fails the test - never a wait on a clock.
     /// </summary>
-    private sealed class BoundsClock(params (TimeSpan Bound, TimeSpan Instead)[] bounds) : TimeProvider
+    private sealed class Reaching
     {
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        private readonly Lock _gate = new();
+        private readonly List<AgentEvent> _told = [];
+        private readonly List<(Func<AgentEvent, bool> Of, TaskCompletionSource Reached)> _waits = [];
+
+        /// <summary>Takes one event, as the launch's sink is told it.</summary>
+        /// <param name="event">The event.</param>
+        public void Told(AgentEvent @event)
         {
-            foreach (var (bound, instead) in bounds)
+            lock (_gate)
             {
-                if (bound == dueTime)
+                _told.Add(@event);
+                _waits.Where(wait => wait.Of(@event)).ToList().ForEach(wait => wait.Reached.TrySetResult());
+            }
+        }
+
+        /// <summary>Completes once the launch told an event <paramref name="of"/> chooses, whenever it did.</summary>
+        /// <param name="running">The launch.</param>
+        /// <param name="of">Chooses the event.</param>
+        /// <param name="said">What is waited for, as the test wrote it.</param>
+        public Task UntilAsync(Task<AgentRunResult> running, Func<AgentEvent, bool> of, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(of))] string said = "")
+        {
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            lock (_gate)
+            {
+                if (_told.Any(of))
                 {
-                    return TimeProvider.System.CreateTimer(callback, state, instead, period);
+                    reached.SetResult();
                 }
+
+                _waits.Add((of, reached));
             }
 
-            return TimeProvider.System.CreateTimer(callback, state, dueTime, period);
+            return Before(running, reached.Task, said);
+        }
+
+        /// <summary>Completes once <paramref name="step"/> does, and fails where <paramref name="running"/> ends without it.</summary>
+        /// <param name="running">The launch.</param>
+        /// <param name="step">What is waited for.</param>
+        /// <param name="said">It, as the test wrote it.</param>
+        public static async Task Before(Task<AgentRunResult> running, Task step, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(step))] string said = "")
+        {
+            if (await Task.WhenAny(step, running) != step && !step.IsCompleted)
+            {
+                var ended = await running;
+                Assert.Fail($"the launch ended {ended.Status} ({ended.Error}) before {said}");
+            }
         }
     }
 
@@ -5712,6 +5945,21 @@ public sealed class ClaudeCodeClientTests : IDisposable
         /// </summary>
         public TimeProvider Clock { get; set; } = TimeProvider.System;
 
+        /// <summary>The clock a launch's own time runs on, where a test holds it (<see cref="HoldsALaunchsTime"/>); null for the machine's.</summary>
+        public TimerClock? LaunchClock { get; private set; }
+
+        /// <summary>
+        /// Has the test hold the time a launch may take, for the client and for the runner that ends the launch past it: it
+        /// passes only as the test moves the clock answered. The runner arms that time alone on a wait with no end yet, which
+        /// is what the clock holds; every other wait runs on the machine's.
+        /// </summary>
+        public TimerClock HoldsALaunchsTime()
+        {
+            LaunchClock = new TimerClock([Timeout.InfiniteTimeSpan]);
+            Clock = LaunchClock;
+            return LaunchClock;
+        }
+
         /// <summary>The file system the client runs on: the machine's, unless a test gives it one that fails.</summary>
         public DssHarness.Core.FileSystem.IFileSystem? FileSystem { get; set; }
 
@@ -5770,7 +6018,10 @@ public sealed class ClaudeCodeClientTests : IDisposable
             => PolicyGrounds.Of(Worktree, [Worktree, WorkDirectory, Temp.Path], [Worktree, WorkDirectory], [], [], []);
 
         public AgentWorkspace Workspace()
-            => new(Worktree, WorkDirectory, Temp.Path, [], Worktree, Path.Combine(Temp.Path, ".orchestrators", "r1"));
+            => new(Worktree, WorkDirectory, Temp.Path, [], Worktree, Path.Combine(Temp.Path, ".orchestrators", "r1"))
+            {
+                Downloads = DssHarness.Core.Repository.RunDownloads.OfRun(Temp.Path, "r1", new DateTimeOffset(2026, 12, 25, 12, 30, 5, TimeSpan.Zero)),
+            };
 
         public AgentRun Run(AgentOutput? output = null, AgentCredential? credential = null)
             => new(

@@ -100,6 +100,91 @@ public sealed partial class AgentToolRuntimeTests
     }
 
     /// <summary>
+    /// How far a call is stands beside the step's stream while it runs, its secrets masked, and is gone once it is answered: no
+    /// part of its answer, which is what a model reads, nor of its stream. Red where the runtime keeps none, or leaves it.
+    /// </summary>
+    [Fact]
+    public async Task ACallUnderWay_KeepsHowFarItIsBesideTheStream_AndNothingOfItInItsAnswer()
+    {
+        ToolCallProgressed? seen = null;
+        var legs = new AgentLegs
+        {
+            Legs = ["windows"],
+            Build = async (_, token) =>
+            {
+                using var part = CallProgress.Current!.Begin(new WorkUnderWay("build", "win-s3cr3t-value", "step", 12, 400));
+
+                while (seen is null)
+                {
+                    seen = CallProgressFile.Read(_harness.FileSystem, _step, "call_1");
+                    await Task.Delay(5, token);
+                }
+
+                return new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null);
+            },
+        };
+        var runtime = Open(mask: new Masking("s3cr3t-value", "***"), legs: legs);
+
+        var answer = await Call(runtime, AgentLegCalls.BuildToolName, ("legs", new[] { "windows" }));
+
+        Assert.True(answer.Ok, answer.Text);
+        Assert.Equal(("call_1", AgentLegCalls.BuildToolName, "win-*** build: 12 of 400 steps"), (seen!.Id, seen.Tool, seen.Said()));
+
+        // The whole answer, never a number sought in it: its records' path holds digits of its own.
+        Assert.Equal(
+            new JsonObject { ["legs"] = new JsonArray("windows"), ["keepGoing"] = false, ["passed"] = true, ["records"] = AgentLegCalls.RecordsOf(_step, AgentLegCalls.BuildToolName, "call_1") }.ToJsonString(),
+            JsonNode.Parse(answer.Text)!.ToJsonString());
+        Assert.Empty(Directory.EnumerateFiles(_step, CallProgressFile.Prefix + "*"));
+        Assert.Empty(_events.All.OfType<ToolCallProgressed>());
+        Assert.Null(CallProgress.Current);
+    }
+
+    /// <summary>A search says how many of the files listed it has looked at, of how many.</summary>
+    [Fact]
+    public async Task ASearch_SaysHowManyFilesItHasLookedAt()
+    {
+        Write("many/a.txt", "a\n");
+        Write("many/b.txt", "b\n");
+        Write("many/c.txt", "a\n");
+        var shown = new List<string>();
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var progress = new CallProgress("c", AgentTools.SearchFiles, mask: null, TimeProvider.System, (state, _) =>
+        {
+            shown.Add(state.Said());
+
+            if (shown[^1] == "searching: 3 of 3 files")
+            {
+                second.TrySetResult();
+            }
+
+            return Task.CompletedTask;
+        });
+
+        using (progress.Enter())
+        {
+            await new AgentFiles(_harness.GitClient, _harness.FileSystem).SearchAsync(
+                Path.Combine(_worktree, "many"),
+                line => line == "a",
+                take: null,
+                0,
+                _ => true,
+                _ => true,
+                async (hit, token) =>
+                {
+                    if (hit.Path == "c.txt")
+                    {
+                        await second.Task.WaitAsync(token);
+                    }
+                },
+                read: null,
+                Token);
+        }
+
+        await progress.EndAsync();
+        Assert.Contains("searching: 3 of 3 files", shown);
+    }
+
+    /// <summary>
     /// A step that reads no file - given run alone - is told where a red leg's log is by the id its read_result reads it by,
     /// never by its path, which it cannot open: a leg tool's call names the log as the step is told where a file is, and
     /// the id reads the log back from the step's own conversation. A step that reads files is told its path; a log its

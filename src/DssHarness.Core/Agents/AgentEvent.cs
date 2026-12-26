@@ -27,6 +27,7 @@ namespace DssHarness.Core.Agents;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(SessionStarted), "sessionStarted")]
 [JsonDerivedType(typeof(MessageSent), "messageSent")]
+[JsonDerivedType(typeof(MessageTaken), "messageTaken")]
 [JsonDerivedType(typeof(MessagesDropped), "messagesDropped")]
 [JsonDerivedType(typeof(TurnStarted), "turnStarted")]
 [JsonDerivedType(typeof(TurnFinished), "turnFinished")]
@@ -35,6 +36,7 @@ namespace DssHarness.Core.Agents;
 [JsonDerivedType(typeof(AssistantMessage), "assistantMessage")]
 [JsonDerivedType(typeof(ToolCallStarted), "toolCallStarted")]
 [JsonDerivedType(typeof(ToolCallInputDelta), "toolCallInputDelta")]
+[JsonDerivedType(typeof(ToolCallProgressed), "toolCallProgressed")]
 [JsonDerivedType(typeof(ToolCallFinished), "toolCallFinished")]
 [JsonDerivedType(typeof(PermissionDenied), "permissionDenied")]
 [JsonDerivedType(typeof(WebRequested), "webRequested")]
@@ -95,6 +97,9 @@ public enum AgentMessageKind
 
     /// <summary>What a plan update changes for its work.</summary>
     PlanUpdate,
+
+    /// <summary>A note about the code the agent works on: another work item's agent's, or a person's.</summary>
+    Note,
 
     /// <summary>A nudge to go on with an answer the provider cut off at its length.</summary>
     Continue,
@@ -495,7 +500,19 @@ public sealed record SessionStarted(
 /// <summary>A message the engine gave the agent, whole: which of them it is beside it.</summary>
 /// <param name="Text">The message.</param>
 /// <param name="Which">Which of the messages the engine gives an agent while it works.</param>
-public sealed record MessageSent(string Text, AgentMessageKind Which) : AgentEvent;
+public sealed record MessageSent(string Text, AgentMessageKind Which) : AgentEvent
+{
+    /// <summary>What its poster names it by (<see cref="AgentMessage.Id"/>), where it is a message posted to the run; null for every other, and in a stream an earlier release wrote.</summary>
+    public string? Id { get; init; }
+}
+
+/// <summary>
+/// A message posted to the run reached its agent: Claude Code took the line it was written in, or the model answered the
+/// request that carried it. <see cref="MessageSent"/> says only that it was written, which Claude Code may never take: it
+/// holds a line written while an answer is under way until that answer ends.
+/// </summary>
+/// <param name="Id">What its poster names it by (<see cref="MessageSent.Id"/>).</param>
+public sealed record MessageTaken(string Id) : AgentEvent;
 
 /// <summary>An interrupt dropped messages written to the agent that it had not taken: no turn takes them.</summary>
 /// <param name="Count">How many it dropped.</param>
@@ -552,6 +569,22 @@ public sealed record ToolCallStarted(string Id, string Tool, AgentToolRunner Run
 /// <param name="Id">The call's id.</param>
 /// <param name="Fragment">The fragment.</param>
 public sealed record ToolCallInputDelta(string Id, string Fragment) : AgentEvent;
+
+/// <summary>
+/// How far a tool call under way is, whole: every state of it stands by itself, and a newer one takes the place of the one
+/// before. For a person who watches, never a line of the stored stream nor of the call's answer: a step keeps the newest
+/// beside its stream while the call runs (<see cref="Runtime.CallProgressFile"/>). Its <see cref="AgentEvent.Seq"/> is given by the
+/// call's progress (<see cref="Runtime.CallProgress"/>): how many changes were told by then, so it grows from one state to the next, by more
+/// than one where states between were not given.
+/// </summary>
+/// <param name="Id">The call's id.</param>
+/// <param name="Tool">The tool, as the runtime names it.</param>
+/// <param name="Work">What the call does now, each thing of it with how far it is, in the order they began; none where what was told of has ended and the call goes on.</param>
+public sealed record ToolCallProgressed(string Id, string Tool, IReadOnlyList<Runtime.WorkUnderWay> Work) : AgentEvent
+{
+    /// <summary>It as a person reads it, on one line.</summary>
+    public string Said() => Work.Count == 0 ? "goes on" : string.Join("; ", Work.Select(work => work.Said()));
+}
 
 /// <summary>A tool call ended.</summary>
 /// <param name="Id">The call's id.</param>

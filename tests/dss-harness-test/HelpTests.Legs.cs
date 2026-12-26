@@ -1079,6 +1079,18 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
+            "DssHarness runs on .NET 11, and is installed and updated by its SDK or a newer one. The first dotnet that has one makes the update - on the "
+            + "PATH, then in each directory an installer puts one - run in the home directory, so no repository's global.json chooses it; with none "
+            + $"new enough the update is refused, naming the SDKs there are ({HarnessExit.ToolMissing}). Before the installed tool is replaced, the new "
+            + "release is put in a directory of its own, started there and taken away:",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"where it does not start, nothing is replaced and .NET's own words are said ({HarnessExit.ToolMissing}). A host is updated the same way, or "
+            + $"its legs are refused ({HarnessExit.HostUnavailable}) with its old DssHarness left as it was.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "Where nuget.org does not say which release is the newest it says why - no route to it, a refusal, an answer it cannot read - "
             + "and changes nothing, unless the copy asking is itself a release newer than the installed one, which it then moves to, saying so.",
             prose,
@@ -1090,7 +1102,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "  dotnet tool exec DssHarness --yes --source https://api.nuget.org/v3/index.json -- update-tool --wait",
+            "  dotnet tool exec DssHarness --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool --wait",
             result.StandardOutput,
             StringComparison.Ordinal);
     }

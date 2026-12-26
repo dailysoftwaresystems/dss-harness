@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
@@ -72,6 +73,19 @@ public interface IFlowService : IUseCase
     /// <param name="item">The work item the person disagrees with, as <see cref="FlowNamedItems"/> reads it; null where the amendment is said of the whole request.</param>
     /// <param name="cancellationToken">A hard stop of the command.</param>
     Task<CommandOutcome> AmendAsync(string startDirectory, string run, string? text, string? textFile, bool json, string? item = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends the agent at work on one work item of the run a hint in a person's words: kept in the run's notes, which its
+    /// engine gives between the agent's turns, or as the item's next step begins. It changes nothing of the plan, and starts
+    /// nothing; the same note is not sent twice, and one for a work item that is over is refused.
+    /// </summary>
+    /// <param name="startDirectory">The directory the command acts on.</param>
+    /// <param name="run">The run.</param>
+    /// <param name="item">The work item, as <see cref="FlowNamedItems"/> reads it.</param>
+    /// <param name="text">The note.</param>
+    /// <param name="json">Whether to answer with the run's document.</param>
+    /// <param name="cancellationToken">A hard stop of the command.</param>
+    Task<CommandOutcome> NoteAsync(string startDirectory, string run, string item, string text, bool json, CancellationToken cancellationToken = default);
 
     /// <summary>The safe pause, asked of the engine running the run: waits until the pause is complete, names each handoff and each machine step still in progress.</summary>
     Task<CommandOutcome> PauseAsync(string startDirectory, string run, bool all, bool json, CancellationToken cancellationToken = default);
@@ -172,7 +186,8 @@ public sealed record FlowTimings(TimeSpan PollEvery, TimeSpan WatchEvery, TimeSp
 /// <param name="reached">Told the run the command reached, as soon as its record is there for it; null where nothing reads it.</param>
 /// <param name="engineLooks">What looks at each engine the service makes, where the registrations give it (<see cref="Looks"/>); null for nothing.</param>
 /// <param name="states">What each step running is doing, for the facts of a run's status; null where they say the run's own records alone.</param>
-public sealed class FlowService(
+/// <param name="treeRooms">Reads and claims the room on the disk the worktrees of the run's agents need; null where none is asked for.</param>
+public sealed partial class FlowService(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
     IFileSystem fileSystem,
@@ -195,7 +210,8 @@ public sealed class FlowService(
     Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null,
     FlowRunReached? reached = null,
     FlowServiceLooks? engineLooks = null,
-    FlowStepStates? states = null) : IFlowService
+    FlowStepStates? states = null,
+    AgentTreeRooms? treeRooms = null) : IFlowService
 {
     /// <summary>
     /// Makes what looks at each engine this service makes - at its snapshots, at what its schedule does, at each write of
@@ -228,6 +244,7 @@ public sealed class FlowService(
     /// <param name="layout">The run's layout.</param>
     /// <param name="agent">The agent's name.</param>
     /// <param name="cancellationToken">Stops the deletion.</param>
+    /// <param name="keepsChanged">Whether a change of its own keeps it, refused (<see cref="DeleteAgentRequest.KeepsChanged"/>), as at the run's done end.</param>
     /// <exception cref="UntoldPathException">Its deletion raised a place the walk could not see past.</exception>
     /// <exception cref="HarnessException">
     /// Its deletion raised a refusal that carries such a place, or answered one it stopped part way at, in its own words
@@ -242,19 +259,21 @@ public sealed class FlowService(
         string mainCheckoutRoot,
         OrchestratorLayout layout,
         string agent,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool keepsChanged = false)
     {
         CommandOutcome outcome;
 
         try
         {
-            if (store.ReadAgent(layout, agent) is null)
+            // One an earlier session of the run deleted among them: its record says so once its tree is gone.
+            if (store.ReadAgent(layout, agent) is null or { State: AgentStates.Deleted })
             {
                 return CommandOutcome.Ok($"agent '{agent}' of '{layout.Name}' is deleted already");
             }
 
             outcome = (await agents.DeleteAsync(
-                new DeleteAgentRequest(mainCheckoutRoot, layout.Name, agent, new FoldAllowances(), Apply: true, DiscardUncommitted: false) { ByRun = true },
+                new DeleteAgentRequest(mainCheckoutRoot, layout.Name, agent, new FoldAllowances(), Apply: true, DiscardUncommitted: false) { ByRun = true, KeepsChanged = keepsChanged },
                 cancellationToken).ConfigureAwait(false)).Outcome;
         }
         catch (HarnessException refused) when (KnownCauses.Answerable(refused) && refused.Untold is null)
@@ -296,6 +315,62 @@ public sealed class FlowService(
         }
 
         return outcome;
+    }
+
+    /// <summary>
+    /// Deletes <paramref name="agents"/>, the read-only agents a run left there, once its records say it is done, and says each
+    /// that is left, with why: no session goes on past a done end, so nothing goes on with their work or deletes them after. A
+    /// run whose records say anything else - paused among them, an answer still owed to the disk - keeps each. One after
+    /// another, so the end of a long run starts no more git than one deletion does.
+    /// </summary>
+    /// <remarks>
+    /// Never the run's end: a tree that stays, whatever kept it, is left for a person, and the run is as done as its records
+    /// say. A run killed between its last record and this keeps them too, as its orchestrator's deletion finds them.
+    /// </remarks>
+    /// <param name="status">How the run stands, as its records on the disk say.</param>
+    /// <param name="agents">The agents.</param>
+    /// <param name="delete">Deletes one, refused where its tree holds a change of its own.</param>
+    /// <param name="line">The command that deletes one.</param>
+    /// <param name="cancellationToken">Leaves those not begun: a deletion begun is seen to its end.</param>
+    internal static async Task<IReadOnlyList<string>> DeleteReadOnlyAgentsAsync(
+        string status,
+        IReadOnlyList<string> agents,
+        Func<string, Task<CommandOutcome>> delete,
+        Func<string, string> line,
+        CancellationToken cancellationToken)
+    {
+        if (status != nameof(FlowRunStatus.Done))
+        {
+            return [];
+        }
+
+        var left = new List<string>();
+
+        foreach (var agent in agents)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                left.Add(Left(agent, $"the command was stopped before its deletion. {line(agent)} deletes it."));
+                continue;
+            }
+
+            try
+            {
+                if (await delete(agent).ConfigureAwait(false) is { Succeeded: false } refused)
+                {
+                    // Its words name what is in the way and the command that deletes it then.
+                    left.Add(Left(agent, refused.Message));
+                }
+            }
+            catch (Exception met) when (KnownCauses.Meaning(met) is { Defect: false, Untold: not null })
+            {
+                left.Add(Left(agent, $"{ReportText.Sentence(met.Message)} Once that place can be looked at, {line(agent)} deletes it."));
+            }
+        }
+
+        return left;
+
+        static string Left(string agent, string why) => $"agent '{agent}', which only read, was not deleted as the run ended: {why}";
     }
 
     /// <summary>The command that starts a run.</summary>
@@ -599,8 +674,9 @@ public sealed class FlowService(
         text = text is null || masked is null ? text : masked(text);
 
         // The run's questions, and its updates where a changed answer reads them, held to the run read: one that does not
-        // read over a run gone since is refused as gone, through the one refusal end (OrchestrationStore.OfTheRun).
-        var (questionsRead, questionsGone) = _store.OfTheRun(layout, () => _store.ReadFlowQuestions(layout));
+        // read over a run gone since is refused as gone, through the one refusal end (OrchestrationStore.OfTheRun). Each
+        // record a command weighs what it is asked against is read once no other program holds it, as the run's record is.
+        var (questionsRead, questionsGone) = _store.OfTheRun(layout, () => _store.ReadToChange(() => _store.ReadFlowQuestions(layout)));
 
         if (questionsGone is not null)
         {
@@ -634,7 +710,7 @@ public sealed class FlowService(
             }
 
             var changes = FlowAnswerRules.TextOf(text);
-            var (updates, updatesGone) = _store.OfTheRun(layout, () => _store.ReadFlowUpdates(layout));
+            var (updates, updatesGone) = _store.OfTheRun(layout, () => _store.ReadToChange(() => _store.ReadFlowUpdates(layout)));
 
             if (updatesGone is not null)
             {
@@ -968,16 +1044,21 @@ public sealed class FlowService(
         // A place the read of what the run made of the entry meets is kept (Weigh), and ends the wait: the command answers
         // by it, its answer staying in the inbox (UnreadHanded). The latest read decides: a place an earlier read met is
         // dropped once a read gets past it.
+        // What the wait's look weighed is kept too, and answers: read again after it, the questions may be held by a scanner
+        // the write of that very answer drew, and an entry the run refused would be told as handed over. Read again only where
+        // it weighed nothing, once no other program holds them.
         PlaceMet? unread = null;
-        (FlowQuestionEntry? Took, FlowRefusedAnswer? Refused) Weighed()
+        (FlowQuestionEntry? Took, FlowRefusedAnswer? Refused) looked = (null, null);
+        (FlowQuestionEntry? Took, FlowRefusedAnswer? Refused) Weighed(bool onceFree)
         {
             unread = null;
-            return Weigh(layout, entry, ref unread);
+            return Weigh(layout, entry, ref unread, onceFree);
         }
 
         // A place the reads of the run's owner meet - as the wait asks whether the engine lives, or as the command looks
-        // whether it went - and a failure no place made there - a record that does not read, a file another process holds
-        // - end the wait: where the entry is unweighed they keep what becomes of it unread as well, and are answered so.
+        // whether it went - and a failure no place made there - a record that does not read, or a file this process may not
+        // read - end the wait: where the entry is unweighed they keep what becomes of it unread as well, and are answered so. A
+        // file another program holds that moment ends nothing: the wait looks again (FlowRunOwner.HolderOrHold).
         PlaceMet? owner = null;
         Exception? ownerUnread = null;
         var cancelledWait = false;
@@ -988,7 +1069,8 @@ public sealed class FlowService(
             // engine reads its inbox at every poll, and one busy past it is waited for, never answered for.
             var waited = await Waits.WhileHeldAsync(
                 // The look at whether the run went raises what it meets here, which ends the wait as the owner's reads do.
-                _ => Task.FromResult(Weighed() is (null, null) && unread is null && _store.Gone(layout) is null ? _owner.Holder(layout) : null),
+                // A file of the run another program holds that moment is looked at again.
+                _ => Task.FromResult(FlowRunOwner.HolderOrHold(() => (looked = Weighed(onceFree: false)) is (null, null) && unread is null && _store.Gone(layout) is null ? _owner.Holder(layout) : null)),
                 _owner.Liveness(layout),
                 new WaitWatch($"the engine running '{run}' to take {Named(answer)} for question '{asked.Id}'", told => _output.Info(AnswerCommand, told.Line()), Bound: null, _clock),
                 cancellationToken).ConfigureAwait(false);
@@ -1003,7 +1085,7 @@ public sealed class FlowService(
             ownerUnread = unseen;
         }
 
-        var weighed = Weighed();
+        var weighed = looked is (null, null) ? Weighed(onceFree: true) : looked;
 
         // A run deleted as the command waited took the entry with it, and no session of it is left to wait on or to begin. The
         // look is the answer's (Look), handed on to its end, which looks no second time: what it met keeps the entry's fate
@@ -1040,11 +1122,11 @@ public sealed class FlowService(
 
         // The owner seen gone, what became of the entry is read after it: the last poll of the engine's session may have
         // weighed it between this command's read and its look at the owner.
-        var gone = weighed is (null, null) && unread is null && owner is null && ownerUnread is null && ReadKept(() => _owner.Live(layout) is null, none: true, ref owner, ref ownerUnread);
+        var gone = weighed is (null, null) && unread is null && owner is null && ownerUnread is null && ReadKept(() => _owner.LiveToChange(layout) is null, none: true, ref owner, ref ownerUnread);
 
         if (gone)
         {
-            weighed = Weighed();
+            weighed = Weighed(onceFree: true);
         }
 
         // The run's questions are the one record of what became of the entry, and decide first: a place their latest read
@@ -1086,8 +1168,9 @@ public sealed class FlowService(
     /// <param name="layout">The run's layout.</param>
     /// <param name="entry">The inbox entry's id.</param>
     /// <param name="met">What was met so far, and the place the read met after it, where it met one.</param>
-    private (FlowQuestionEntry? Took, FlowRefusedAnswer? Refused) Weigh(OrchestratorLayout layout, string entry, ref PlaceMet? met)
-        => SafeRead(() => _store.ReadFlowQuestions(layout), ref met)?.Weighed(entry) ?? (null, null);
+    /// <param name="onceFree">Whether questions another program holds are waited for, rather than taken for unread: not in a wait's own look, which looks again.</param>
+    private (FlowQuestionEntry? Took, FlowRefusedAnswer? Refused) Weigh(OrchestratorLayout layout, string entry, ref PlaceMet? met, bool onceFree = false)
+        => SafeRead(() => onceFree ? _store.ReadToChange(() => _store.ReadFlowQuestions(layout)) : _store.ReadFlowQuestions(layout), ref met)?.Weighed(entry) ?? (null, null);
 
     /// <summary>
     /// A read a command's answer makes of the run - its owner, as a command that handed an answer over reads it, or whether
@@ -1246,13 +1329,14 @@ public sealed class FlowService(
     /// (<see cref="OrchestrationStore.ReadDefinition"/>). A definition read goes on to what holds it to the run: a refusal
     /// in its words, said through the one refusal end (<c>Ended</c>), the claim of a session (<see cref="FlowSessions.ClaimAsync"/>) or a write
     /// through the door (<see cref="OrchestrationStore.IntoStanding"/>). The read of it every command that goes on with the
-    /// run makes before its claim, where a refusal in its words is said; a read after the claim is held to the run by the
+    /// run makes before its claim, where a refusal in its words is said, made once no other program holds the file
+    /// (<see cref="OrchestrationStore.ReadToChange{T}"/>); a read after the claim is held to the run by the
     /// claim itself.
     /// </summary>
     /// <param name="layout">The run's layout, as the command read it.</param>
     /// <param name="dropped">Takes each sentence of what the read dropped; null where nothing does.</param>
     private (WorkflowDefinition? Frozen, string? Gone) DefinitionOf(OrchestratorLayout layout, Action<string>? dropped = null)
-        => _store.OfTheRun(layout, () => _store.ReadDefinition(layout, dropped));
+        => _store.OfTheRun(layout, () => _store.ReadToChange(() => _store.ReadDefinition(layout, dropped)));
 
     /// <summary>
     /// The definition the run the command read began with, or why it cannot be read (<see cref="OrchestrationStore.ReadDefinitionOrWhy"/>),
@@ -1367,14 +1451,14 @@ public sealed class FlowService(
         {
             try
             {
-                flow = _store.ReadFlow(layout);
+                flow = _store.ReadToChange(() => _store.ReadFlow(layout));
             }
             catch (Exception unread) when (KnownCauses.Unplaced(unread))
             {
                 throw FlowStateFailedException.Raised(unread);
             }
 
-            updates = flow is null ? null : _store.ReadFlowUpdates(layout);
+            updates = flow is null ? null : _store.ReadToChange(() => _store.ReadFlowUpdates(layout));
         }
         catch (HarnessException unread) when (KnownCauses.Answerable(unread))
         {
@@ -1553,61 +1637,21 @@ public sealed class FlowService(
             return notAsked;
         }
 
+        // Each look read whole, or the wait answered by what kept it from reading (PauseLooked). A file of the run another
+        // program holds that moment is one more state to look at again, at this wait's own cadence, said as it is met and while it
+        // lasts, naming the file: nothing is known of the pause until it is read.
+        var holds = new HoldsSaid(new WaitWatch($"the pause of run '{run}'", told => _output.Info(PauseCommand, told.Line()), Bound: null, _clock));
+
         while (true)
         {
-            // What each look reads of the run - its facts, whether the pause was taken, whether its engine lives - read whole,
-            // or the wait answered by what kept it from reading (WaitUnread): never raised past what became of the pause. The
-            // facts alone, at every look: no step of the run is read for a pause still to come. They are handed on to the
-            // answer, which reads them no second time (StateRead) - nor does the answer of an engine that left, which reads
-            // them once for itself (EngineLeft).
-            FlowState? flow;
-            bool paused;
-            bool left;
+            var (answer, heldFile) = PauseLooked(layout, mine, asked, json);
 
-            // A run deleted as the command waited is no run to read, nor another made since by its name: what became of the
-            // pause is said at once (EngineLeft). A look that met something could not tell how the run stands, as a read that
-            // meets something cannot, and is answered so (WaitUnread).
-            var look = Look(layout);
-
-            if (look.Gone is not null)
+            if (answer is not null)
             {
-                return EngineLeft(layout, PauseCommand, mine, json);
+                return answer;
             }
 
-            if (look.Unseen is { } unlooked)
-            {
-                return WaitUnread(layout, PauseCommand, mine, unlooked, json, state: null);
-            }
-
-            try
-            {
-                flow = _store.ReadFlowState(layout);
-            }
-            catch (Exception unread) when (KnownCauses.UnplacedOrPlace(unread))
-            {
-                return WaitUnread(layout, PauseCommand, mine, unread, json, StateRead.Said);
-            }
-
-            try
-            {
-                paused = _fileSystem.KindOf(layout.StopFile) == PathKind.None
-                    && flow?.Pause is { CompletedAt: not null } pause && (pause.At >= asked || flow.Status == nameof(FlowRunStatus.Running));
-                left = !paused && _owner.Live(layout) is null;
-            }
-            catch (Exception unread) when (KnownCauses.UnplacedOrPlace(unread))
-            {
-                return WaitUnread(layout, PauseCommand, mine, unread, json, StateRead.Read(flow));
-            }
-
-            if (paused)
-            {
-                return Paused(layout, flow!, json, said: []);
-            }
-
-            if (left)
-            {
-                return EngineLeft(layout, PauseCommand, mine, json);
-            }
+            holds.Looked(heldFile);
 
             try
             {
@@ -1622,12 +1666,74 @@ public sealed class FlowService(
                 PlaceMet? met = null;
                 StateRead? state = null;
                 var cancelLook = Look(layout);
-                var holds = StopAskedHolds(layout, "the pause", mine, left: false, untaken: null, cancelLook, ref met, ref state).Explained;
-                var cancelled = CommandOutcome.Failed(HarnessExit.Cancelled, $"waiting for the pause of '{run}' was cancelled; {holds}");
+                var stands = StopAskedHolds(layout, "the pause", mine, left: false, untaken: null, cancelLook, ref met, ref state).Explained;
+                var cancelled = CommandOutcome.Failed(HarnessExit.Cancelled, $"waiting for the pause of '{run}' was cancelled; {stands}");
 
                 return Ended(layout, PauseCommand, cancelled, json, met: met, state: state, records: [new FlowRecordPath("stop", layout.StopFile)], looked: cancelLook);
             }
         }
+    }
+
+    /// <summary>
+    /// One look of a pause's wait at how the run stands - its facts, whether the pause was taken, whether its engine lives - and
+    /// the command's answer where the look ends the wait: the pause complete, the engine gone, the run gone, or what kept the look
+    /// from reading, never raised past what became of the pause (<see cref="WaitUnread"/>). The facts alone, at every look: no
+    /// step of the run is read for a pause still to come. They are handed on to the answer, which reads them no second time
+    /// (<see cref="StateRead"/>) - nor does the answer of an engine that left, which reads them once for itself
+    /// (<see cref="EngineLeft"/>). A look kept from reading by another program's hold on a file, and by nothing else
+    /// (<see cref="FileHeld.Among"/>), ends nothing: the file is handed back for the wait to say, and to look at again.
+    /// </summary>
+    /// <param name="layout">The run's layout.</param>
+    /// <param name="mine">The pause the command asked.</param>
+    /// <param name="asked">When it was asked: a pause recorded before - the last session's, still in the state a new session has not written yet - is not this one's.</param>
+    /// <param name="json">Whether the command answers in its own JSON shape.</param>
+    /// <returns>The answer, and else the file another program holds; neither where the pause is still to come.</returns>
+    private (CommandOutcome? Answer, FileHeld? Held) PauseLooked(OrchestratorLayout layout, FlowStopFile mine, DateTimeOffset asked, bool json)
+    {
+        // A run deleted as the command waited is no run to read, nor another made since by its name: what became of the pause is
+        // said at once (EngineLeft). A look that met something could not tell how the run stands, as a read that meets something
+        // cannot, and is answered so (WaitUnread).
+        var look = Look(layout);
+
+        if (look.Gone is not null)
+        {
+            return (EngineLeft(layout, PauseCommand, mine, json), null);
+        }
+
+        if (look.Unseen is { } unlooked)
+        {
+            return Kept(unlooked, null);
+        }
+
+        FlowState? flow;
+
+        try
+        {
+            flow = _store.ReadFlowState(layout);
+        }
+        catch (Exception unread) when (KnownCauses.UnplacedOrPlace(unread))
+        {
+            return Kept(unread, StateRead.Said);
+        }
+
+        bool paused;
+        bool left;
+
+        try
+        {
+            paused = _fileSystem.KindOf(layout.StopFile) == PathKind.None
+                && flow?.Pause is { CompletedAt: not null } pause && (pause.At >= asked || flow.Status == nameof(FlowRunStatus.Running));
+            left = !paused && _owner.Live(layout) is null;
+        }
+        catch (Exception unread) when (KnownCauses.UnplacedOrPlace(unread))
+        {
+            return Kept(unread, StateRead.Read(flow));
+        }
+
+        return (paused ? Paused(layout, flow!, json, said: []) : left ? EngineLeft(layout, PauseCommand, mine, json) : null, null);
+
+        (CommandOutcome? Answer, FileHeld? Held) Kept(Exception unread, StateRead? state)
+            => FileHeld.Among(unread) is { } held ? (null, held) : (WaitUnread(layout, PauseCommand, mine, unread, json, state), null);
     }
 
     /// <inheritdoc/>
@@ -1673,7 +1779,8 @@ public sealed class FlowService(
         {
             waited = await Waits.WhileHeldAsync(
                 // The look at whether the run went raises what it meets here, which ends the wait as the owner's reads do.
-                _ => Task.FromResult(_store.Gone(layout) is not null ? null : _owner.Holder(layout)),
+                // A file of the run another program holds that moment is looked at again, the wait saying so.
+                _ => Task.FromResult(FlowRunOwner.HolderOrHold(() => _store.Gone(layout) is not null ? null : _owner.Holder(layout))),
                 _owner.Liveness(layout),
                 new WaitWatch($"run '{run}' to stop", told => _output.Info(StopCommand, told.Line()), Bound: null, _clock),
                 cancellationToken).ConfigureAwait(false);
@@ -1730,9 +1837,9 @@ public sealed class FlowService(
     }
 
     /// <summary>
-    /// The run's live engine, as a command looks before it asks, answers or hands anything (<paramref name="held"/>): where
-    /// its owner could not be read, the command refused for it before anything is done, through the one end of it
-    /// (<see cref="OwnerRefused"/>).
+    /// The run's live engine, as a command looks before it asks, answers or hands anything (<paramref name="held"/>), once no
+    /// other program holds its owner's file (<see cref="FlowRunOwner.LiveToChange"/>): where its owner could not be read, the
+    /// command refused for it before anything is done, through the one end of it (<see cref="OwnerRefused"/>).
     /// </summary>
     /// <param name="layout">The run's layout.</param>
     /// <param name="command">The command looking.</param>
@@ -1744,7 +1851,7 @@ public sealed class FlowService(
     {
         try
         {
-            held = _owner.Live(layout);
+            held = _owner.LiveToChange(layout);
             return null;
         }
         catch (Exception unseen) when (KnownCauses.UnplacedOrPlace(unseen))
@@ -2008,7 +2115,10 @@ public sealed class FlowService(
             Proofs: proofs,
             ProofsUnread: proofsUnread,
             LedgersUnread: ledgersUnread,
-            ProofsBehind: proofsBehind);
+            ProofsBehind: proofsBehind)
+        {
+            Notes = _store.NotesOf(layout, flow),
+        };
     }
 
     /// <inheritdoc/>
@@ -2068,7 +2178,7 @@ public sealed class FlowService(
         }
 
         var report = FlowRunReport.Of(source!);
-        var said = report.ToJsonString(ReportJson.Options);
+        var said = report.ToText(ReportJson.Options);
         var hash = FileContentHash.OfText(said);
 
         var at = _clock.GetUtcNow();
@@ -2394,7 +2504,9 @@ public sealed class FlowService(
         var (questionsHeld, questionsGone) = _store.OfTheRun(layout, () => _store.ReadFlowQuestions(layout));
         var (updatesHeld, updatesGone) = questionsGone is null ? _store.OfTheRun(layout, () => _store.ReadFlowUpdates(layout)) : (null, null);
 
-        if ((questionsGone ?? updatesGone) is { } factsGone)
+        var (notesHeld, notesGone) = (questionsGone ?? updatesGone) is null ? _store.OfTheRun(layout, () => _store.NotesOf(layout, flow)) : (null, null);
+
+        if ((questionsGone ?? updatesGone ?? notesGone) is { } factsGone)
         {
             return CommandOutcome.Refused(factsGone);
         }
@@ -2409,7 +2521,7 @@ public sealed class FlowService(
             return CommandOutcome.Refused(runningGone);
         }
 
-        var facts = FlowStatus.Facts(FlowPlaced.Of(flow, definition, layout), questionsHeld, updatesHeld, engine, asOf, running);
+        var facts = FlowStatus.Facts(FlowPlaced.Of(flow, definition, layout), questionsHeld, updatesHeld, engine, asOf, running, notesHeld);
 
         // The facts as the person reads them, as they are kept and as --json answers them: no key. The reporter is given
         // them with the directory each step is kept in after them, with its name (FlowReporterCall.Given), for a step's own
@@ -2863,14 +2975,16 @@ public sealed class FlowService(
         // name (OrchestrationStore.IntoStanding).
         var named = OrchestratorLayout.Of(context.Layout, run);
 
-        if (_store.ReadStanding(named) is not { Layout: var layout } read)
+        // Every command loaded here changes the run or asks something of it, so its record and its deletion's mark are read once no
+        // other program holds them: a scanner at either that moment refuses no command.
+        if (_store.ReadToChange(() => _store.ReadStanding(named)) is not { Layout: var layout } read)
         {
             return (CommandOutcome.Refused(OrchestrationReports.NoOrchestrator(run)), context, named);
         }
 
         // A run whose deletion has begun reads as gone, by the one owner of it (OrchestrationStore.Gone), over the record
         // just read: refused as no run is, before its definition or anything else of it is read and with nothing swept or written.
-        if (_store.GoneAsRead(named, read.Record) is { } gone)
+        if (_store.ReadToChange(() => _store.GoneAsRead(named, read.Record)) is { } gone)
         {
             return (CommandOutcome.Refused(gone), context, layout);
         }
@@ -3316,6 +3430,11 @@ public sealed class FlowService(
                 warn(unread);
             }
 
+            // The room its agents' worktrees need, read once: what the main checkout's HEAD holds as the session begins.
+            var treeRoom = treeRooms is null || !FlowScope.Of(definition).All.Any(placed => placed.Step.Type == "create-agent" || (placed.Step.Type == "reason" && WorkflowStepTypes.MakesAgent(placed.Step)))
+                ? null
+                : await treeRooms.OfAsync(context, layout.Name, command, warn, cancellationToken).ConfigureAwait(false);
+
             // Every step is handed the run it belongs to, and each create-agent step the model its agent is made for,
             // resolved from the configuration as the definition's check resolves it; a run step claims its tree as the
             // configuration's runners say a run of it writes there. The inputs are what the run's steps read - a file
@@ -3325,7 +3444,7 @@ public sealed class FlowService(
             var coordinator = new FlowCoordinator(
                 definition,
                 looks.Runner?.Invoke(_runner) ?? _runner,
-                new ConfiguredRunnerFacts(context.Config, new FlowEarlierIssues(_store, _fileSystem, context.Layout, layout.Name)),
+                new ConfiguredRunnerFacts(context.Config, new FlowEarlierIssues(_store, _fileSystem, context.Layout, layout.Name), treeRoom),
                 _clock,
                 FlowInputs.AsRead(definition, runContext.Inputs, layout),
                 looks.Records?.Invoke(records) ?? records,
@@ -3477,6 +3596,14 @@ public sealed class FlowService(
             var flow = _store.ReadFlow(layout)
                 ?? throw new HarnessException(HarnessExit.Refused, $"'{layout.FlowFile}' is not there after the session of run '{layout.Name}', which writes it at every change");
 
+            // Before the run's report is made, which says how each of its agents stands.
+            var kept = await DeleteReadOnlyAgentsAsync(
+                flow.Status,
+                end.ReadOnlyAgents,
+                agent => DeleteReadingAgentAsync(_store, _agents, _log, warn, context.Layout.MainCheckoutRoot, layout, agent, CancellationToken.None, keepsChanged: true),
+                agent => OrchestrationReports.DeleteAgentLine(layout.Name, agent),
+                cancellationToken).ConfigureAwait(false);
+
             FlowStepGraph.PutAwayRunPages(_fileSystem, _output, layout, flow);
             // The session is leaving the run: its report names each open question's next step as no engine running it
             // would, whatever owner the records still name as it is written.
@@ -3485,8 +3612,12 @@ public sealed class FlowService(
             // The session's end in its code and words, a place met once its work was whole said after them: 13 where the
             // session ended done or the place ended it, its own code otherwise (KnownCauses.AfterTheEnd).
             var ending = new CommandOutcome(ExitOf(end, flow), end.Summary);
+
             CommandOutcome Closing() => met is null ? ending : KnownCauses.AfterTheEnd(ending, met.Met, byThePlace);
             var (left, unwritten) = WriteReport(source, Closing());
+
+            // The report is of the run's records, which hold nothing of a tree its end could not delete: said with the rest.
+            left = [.. left, .. kept];
 
             // The report's write is the end's last step on its way out, never answered as an end of its own: a place it meets,
             // bare or carried by a refusal, is met as every other on the way is (PlaceMet.With, kept after every one met
@@ -3846,7 +3977,7 @@ public sealed class FlowService(
     /// <summary>
     /// One poll: the request taken and handed on, what the loop has settled emptied from the inbox, and each answer, change
     /// of an answer and amendment not yet offered offered under its entry's id - which the loop weighs once, never again
-    /// where the run's records already hold it. A request the take could not take for a failure no place made - a
+    /// where the run's records already hold it - and the run's notes handed on, where some came since. A request the take could not take for a failure no place made - a
     /// <c>stop.json</c> that does not read or could not be read, or a state that could not be written to take it - is handed
     /// to <paramref name="untaken"/> and stays where it is, apart from the inbox: it never keeps an answer handed to the
     /// engine from being offered, nor what the loop settled from being emptied.
@@ -3889,6 +4020,14 @@ public sealed class FlowService(
                 offered[entry.Id] = coordinator.OfferAmendmentAsync(entry.Text, entry.Through ?? AmendCommand, entry.Id, entry.At, entry.Disagreement);
                 _ = offered.Amendments.Add(entry.Id);
             }
+        }
+
+        // The notes sent to the work items' agents, by an agent of the run or by a person: the whole record, where it holds
+        // more than the engine was handed. It is the engine that gives each, to a step that can take it.
+        if (_store.ReadNotes(layout) is { } notes && notes.Notes.Count > offered.Notes)
+        {
+            offered.Notes = notes.Notes.Count;
+            coordinator.TakeNotes(notes);
         }
     }
 
@@ -4476,6 +4615,9 @@ public sealed class FlowService(
 
         /// <summary>The ids of the entries that are amendments of the request; every other is an answer.</summary>
         public HashSet<string> Amendments { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>How many of the run's notes the engine was handed.</summary>
+        public int Notes { get; set; }
 
         /// <summary>
         /// What the session settled each entry it no longer holds with, by its id: kept as the entry is forgotten once the

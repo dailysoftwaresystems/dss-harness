@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
@@ -40,6 +41,10 @@ internal sealed class CodebaseAffectedIndex
 
     /// <summary>What imports a file.</summary>
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Importers = [(GraphSide.In, CodeEdgeKinds.Imports)];
+
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Imported = [(GraphSide.Out, CodeEdgeKinds.Imports)];
+
+    private static readonly IReadOnlyList<(GraphSide Side, string Kind)> BuiltBy = [(GraphSide.In, CodeEdgeKinds.ProjectReference)];
 
     private readonly CodebaseGraphQueries _queries;
     private readonly ConcurrentDictionary<string, bool> _code = new(StringComparer.Ordinal);
@@ -105,6 +110,20 @@ internal sealed class CodebaseAffectedIndex
         _codeSaid = new(CodeSaid);
         _making = new(Making);
         _unbound = new(UnboundFiles);
+        _unseen = new(UnseenByKind);
+        _builtOn = new(BuiltOnBeside);
+        _lacks = new(() => new CodebaseAffectedLacks(_queries, this, Lacking));
+        _ofProject = new(() => Work.Each(_queries.Files.Keys).SelectMany(path => ProjectsOf(path).Select(project => (project, path))).ToLookup(one => one.project, one => one.path, StringComparer.Ordinal));
+        _lacking = new(() =>
+        [
+            .. Work.Each(_queries.Answering(GraphFileAnswers.Lacking))
+                .SelectMany(path => _queries.ExtractOf(path) is { } extract ? new[] { extract.Lack, extract.Built?.Lack }.OfType<ExtractLack>().Distinct().Select(lack => (Path: path, Lack: lack)) : [])
+                .GroupBy(file => file.Lack, file => file.Path)
+                .OrderBy(lack => lack.Key.Language, StringComparer.Ordinal)
+                .ThenBy(lack => lack.Key.Project, StringComparer.Ordinal)
+                .ThenBy(lack => lack.Key.Why, StringComparer.Ordinal)
+                .Select(lack => new GraphLacking(lack.Key, [.. lack])),
+        ]);
     }
 
     /// <summary>The definitions of one name that several files each hold, a program's own each.</summary>
@@ -142,6 +161,16 @@ internal sealed class CodebaseAffectedIndex
     /// </summary>
     public IReadOnlyList<(string Path, ExtractDynamic Mark)> Unbound => _unbound.Value;
 
+    /// <summary>What a language's resolver lacked to bind a project of the view, each once, in order, with the files it left bound to nothing (<see cref="FileExtract.Lack"/>) and the project's own that says so (<see cref="ExtractBuilt.Lack"/>): one read of each such file.</summary>
+    public IReadOnlyList<GraphLacking> Lacking => _lacking.Value;
+
+    /// <summary>Each file its language's tool failed on alone (<see cref="ExtractDynamic.ToolFailed"/>), by path.</summary>
+    public IReadOnlySet<string> Failed => _failed ??= Unbound.Where(file => file.Mark.ToolFailed).Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+
+    private IReadOnlySet<string>? _failed;
+
+    private readonly Lazy<IReadOnlyList<GraphLacking>> _lacking;
+
     private List<(string Path, ExtractDynamic Mark)> UnboundFiles()
         =>
         [
@@ -170,6 +199,143 @@ internal sealed class CodebaseAffectedIndex
     /// <param name="id">A declaration's id.</param>
     public static string LanguageOf(string id) => id[..Math.Max(id.IndexOf(':', StringComparison.Ordinal), 0)];
 
+    // ---- Projects whose language's tool was lacking ----
+
+    /// <summary>The projects the view's own lacks left bound to nothing (<see cref="Lacking"/>).</summary>
+    public CodebaseAffectedLacks Lacks => _lacks.Value;
+
+    private readonly Lazy<CodebaseAffectedLacks> _lacks;
+
+    /// <summary>Each file of the view a project is built of (<see cref="ProjectsOf(string)"/>), by the project's id: each file's projects asked once.</summary>
+    /// <param name="id">A project's id, the view's.</param>
+    public IEnumerable<string> FilesOfProject(string id) => _ofProject.Value[id];
+
+    /// <summary>Whether a change of the file at <paramref name="path"/> may be one of what a project's code does: not of a document, whose links lead nowhere from what they name.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    public bool IsBuiltOf(string path) => !LinksAlone(path);
+
+    /// <summary>
+    /// The projects something says are built on the project <paramref name="id"/>, by id, each once: by a reference a project file writes to it, or to the project of
+    /// another kind that holds its files too - an npm package beside a tsconfig (<see cref="Beside"/>); by a dependency a project file
+    /// writes by its name in any spelling its tools take for one (<see cref="ProjectKey"/>); by what the build tool resolved
+    /// (<see cref="ExtractBuilt.References"/>); by the directory a file it is built with installs it from (<see cref="FileExtract.ProjectsAt"/>); and by code of one of a kind of them that imports a file of it, as its text says. For
+    /// running tests alone, never a link.
+    /// </summary>
+    /// <param name="id">A project's id, the view's.</param>
+    public IEnumerable<string> BuiltOn(string id)
+    {
+        IReadOnlyList<string> its = [id, .. Beside(id)];
+        var kinds = its.Select(LanguageOf).ToHashSet(StringComparer.Ordinal);
+
+        return its.SelectMany(project => Sure(project, BuiltBy).Select(step => step.To).Concat(_builtOn.Value[project]))
+            .Concat(Work.Each(FilesOfProject(id)).SelectMany(file => _queries.Steps(CodeGraphIds.FileId(file), Importers)).Select(step => CodeGraphIds.PathOf(step.To)).OfType<string>().Where(IsCode).SelectMany(ProjectsOf).Where(project => kinds.Contains(LanguageOf(project))))
+            .Where(project => !IsSolution(project) && !its.Contains(project, StringComparer.Ordinal))
+            .Distinct(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// The projects of another kind the files of the project <paramref name="id"/> are of too, by where they stand: of each kind that
+    /// builds a language its own does, the nearest at its folder or above it.
+    /// </summary>
+    private IEnumerable<string> Beside(string id)
+        => FoldersOf(id).SelectMany(folder => _above.GetOrAdd(folder, Above)).Select(project => project.Id)
+            .Where(project => LanguageOf(project) != LanguageOf(id) && BuildAlike(LanguageOf(project), LanguageOf(id)))
+            .Distinct(StringComparer.Ordinal);
+
+    /// <summary>Whether two kinds of project build one language by standing above its files (<see cref="ICodeGraphExtractor.BuiltBy"/>).</summary>
+    private static bool BuildAlike(string one, string other)
+        => CodeGraphExtractors.OfThisBuild.All.Any(reader => reader.BuiltBy is { } kinds && kinds.Contains(one, StringComparer.Ordinal) && kinds.Contains(other, StringComparer.Ordinal));
+
+    /// <summary>
+    /// The projects of <paramref name="kind"/> whose files do not tell the whole of what they are built on, by id: one whose file,
+    /// or a file it imports at any remove, says so (<see cref="FileExtract.ProjectsUnseen"/>), is not read whole, names a project by
+    /// a value a build computes, or stands beside a file whose code says it (<see cref="ICodeGraphExtractor.ProjectsSaidBeside"/>) - but one whose build tool told it
+    /// (<see cref="ExtractBuilt.References"/>). Each may be built on any project of its kind.
+    /// </summary>
+    /// <param name="kind">The name of the implementation that reads a kind of project.</param>
+    public IReadOnlyList<string> Unseen(string kind) => _unseen.Value.GetValueOrDefault(kind) ?? [];
+
+    private Dictionary<string, List<string>> UnseenByKind()
+    {
+        // A file that is no project, and says that of each project that imports it.
+        var said = Walk.Visit(
+                Work.Each(_queries.Answering(GraphFileAnswers.ProjectsUnseen)).Where(path => !_queries.IsKeptOut(path) && !_queries.InFile(path).Any(id => _queries.KindOfNode(id) == CodeNodeKinds.Project)).Select(CodeGraphIds.FileId),
+                id => id,
+                id => Sure(id, Importers).Select(step => step.To),
+                comparer: StringComparer.Ordinal)
+            .ToHashSet(StringComparer.Ordinal);
+
+        return Work.Each(_projects.Value.Values.SelectMany(ids => ids).Distinct(StringComparer.Ordinal))
+            .Where(id => _queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal).Any(path => _queries.ExtractOf(path) is { } extract
+                && extract.Built?.References is null
+                && (extract.ProjectsUnseen
+                    || extract.Dynamic.Any(mark => mark.Unread)
+                    || said.Contains(CodeGraphIds.FileId(path))
+                    || extract.References.Any(reference => reference.Kind == CodeEdgeKinds.ProjectReference && ProjectKey(LanguageOf(id), reference.Name) is null)
+                    || (Kinds.TryGetValue(LanguageOf(id), out var reader) && reader.ProjectsSaidBeside.Any(name => _queries.Files.ContainsKey(CodeGraphIds.In(CodeGraphIds.DirectoryOf(path), name)))))))
+            .GroupBy(LanguageOf, StringComparer.Ordinal)
+            .ToDictionary(kind => kind.Key, kind => kind.Order(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
+    }
+
+    /// <summary>The implementation that reads each kind of project, by its name.</summary>
+    private static readonly FrozenDictionary<string, ICodeGraphExtractor> Kinds = CodeGraphExtractors.OfThisBuild.All.ToFrozenDictionary(reader => reader.Language, StringComparer.Ordinal);
+
+    /// <summary>What <paramref name="name"/> names in a project of <paramref name="kind"/>, however it is spelled there (<see cref="ICodeGraphExtractor.ProjectKey"/>); null where a build computes it.</summary>
+    private static string? ProjectKey(string kind, string name) => Kinds.TryGetValue(kind, out var reader) ? reader.ProjectKey(name) : name;
+
+    /// <summary>
+    /// The projects built on each project, by its id, that no link of the graph says: each its build tool says references it, each of its
+    /// kind that names it by another spelling its tools take for the same name (<see cref="ProjectKey"/>), and each of its kind built with a file
+    /// that installs it from its directory (<see cref="FileExtract.ProjectsAt"/>).
+    /// </summary>
+    private ILookup<string, string> BuiltOnBeside()
+    {
+        var named = _queries.NodesOf(CodeNodeKinds.Project)
+            .SelectMany(id => _queries.PartsOf(id).Select(part => (Kind: LanguageOf(id), Key: ProjectKey(LanguageOf(id), part.Node.Name), part.Node.Name, Id: id)))
+            .Where(project => project.Key is not null)
+            .ToLookup(project => (project.Kind, project.Key), project => (project.Name, project.Id));
+
+        var standing = _queries.NodesOf(CodeNodeKinds.Project)
+            .SelectMany(id => _queries.PartsOf(id).Select(part => (Kind: LanguageOf(id), Directory: CodeGraphIds.DirectoryOf(part.Path), Id: id)).Distinct())
+            .ToLookup(project => (project.Kind, project.Directory), project => project.Id);
+        var installs = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
+        // The directories a file that is no project, read by the implementation of the project it is built with, installs projects from, each file read once.
+        IReadOnlyList<string> Installed(string file, string kind)
+        {
+            if (_queries.Files.GetValueOrDefault(file)?.Language != kind)
+            {
+                return [];
+            }
+
+            if (!installs.TryGetValue(file, out var directories))
+            {
+                installs[file] = directories = [.. (_queries.ExtractOf(file)?.ProjectsAt ?? []).Select(written => CodeGraphIds.Beside(file, written)).OfType<string>()];
+            }
+
+            return directories;
+        }
+
+        // The file, with each it takes in that says such directories, at any remove.
+        IEnumerable<string> Installing(string file, string kind)
+            => _queries.Files.GetValueOrDefault(file)?.Language != kind || _queries.InFile(file).Any(id => _queries.KindOfNode(id) == CodeNodeKinds.Project) ? []
+                : Walk.Visit([file], one => one, one => Sure(CodeGraphIds.FileId(one), Imported).Select(step => CodeGraphIds.PathOf(step.To)).OfType<string>().Where(next => _queries.Files.GetValueOrDefault(next)?.Language == kind), comparer: StringComparer.Ordinal);
+
+        return Work.Each(_queries.NodesOf(CodeNodeKinds.Project))
+            .SelectMany(id => _queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal).Select(path => (Id: id, Kind: LanguageOf(id), Path: path, Extract: _queries.ExtractOf(path))))
+            .SelectMany(project => (project.Extract?.Built?.References ?? []).SelectMany(_queries.InFile).Where(on => _queries.KindOfNode(on) == CodeNodeKinds.Project)
+                .Concat((project.Extract?.References ?? []).Where(reference => reference.Kind == CodeEdgeKinds.ProjectReference && ProjectKey(project.Kind, reference.Name) is not null)
+                    .SelectMany(reference => named[(project.Kind, ProjectKey(project.Kind, reference.Name))].Where(on => on.Name != reference.Name).Select(on => on.Id)))
+                .Concat(Sure(CodeGraphIds.FileId(project.Path), Imported).Select(step => CodeGraphIds.PathOf(step.To)).OfType<string>()
+                    .SelectMany(file => Installing(file, project.Kind)).Distinct(StringComparer.Ordinal).SelectMany(file => Installed(file, project.Kind)).SelectMany(directory => standing[(project.Kind, directory)]))
+                .Select(on => (On: on, project.Id)))
+            .ToLookup(one => one.On, one => one.Id, StringComparer.Ordinal);
+    }
+
+    private readonly Lazy<Dictionary<string, List<string>>> _unseen;
+    private readonly Lazy<ILookup<string, string>> _builtOn;
+    private readonly Lazy<ILookup<string, string>> _ofProject;
+
     // ---- Projects and folders ----
 
     /// <summary>
@@ -181,6 +347,14 @@ internal sealed class CodebaseAffectedIndex
     /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
     public IReadOnlyList<string> ProjectsOf(string path)
         => [.. Nearest(path, ReadersOf(path)).Concat(Takes(path)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Those of <see cref="ProjectsOf(string)"/> that build a file of its language (<see cref="ICodeGraphExtractor.BuiltBy"/>): none that only takes the file in as data, as a C# project
+    /// that embeds a script does, whose own code is bound whether or not the script's is.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators, whether or not the view holds it.</param>
+    public IReadOnlyList<string> BuildersOf(string path)
+        => ReadersOf(path) is var readers ? [.. ProjectsOf(path).Where(project => Builds(readers, LanguageOf(project)))] : [];
 
     /// <summary>
     /// Of each kind of project that builds files of the language of the file at <paramref name="path"/>, read by
@@ -382,7 +556,7 @@ internal sealed class CodebaseAffectedIndex
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _erases = new(StringComparer.Ordinal);
 
     /// <summary>The implementation that read the file at <paramref name="path"/>; of one the view does not hold, or holds unread, each that may read its name.</summary>
-    private IReadOnlyList<ICodeGraphExtractor> ReadersOf(string path)
+    internal IReadOnlyList<ICodeGraphExtractor> ReadersOf(string path)
         => _queries.Files.GetValueOrDefault(path)?.Language is { } language
             ? [.. CodeGraphExtractors.OfThisBuild.All.Where(extractor => extractor.Language == language)]
             : [.. CodeGraphExtractors.OfThisBuild.ClaimantsOf(path).Select(claimed => claimed.Extractor)];
@@ -561,14 +735,21 @@ internal sealed class CodebaseAffectedIndex
     /// tests or groups to run where it is called (<see cref="CalledIn"/>) is reached - such a function, or one that calls such
     /// a function in turn - by id, each once: none where it calls none. What each makes is its own place of the walk of what
     /// changes affect, so each function is gone through once however many call it, and a caller steps to the functions it
-    /// calls alone (<see cref="MadeBy"/>).
+    /// calls alone (<see cref="MadeBy"/>). Never the function a test or a group is itself made by (<see cref="ExtractNode.MadeBy"/>): what that makes
+    /// for this call is this one.
     /// </summary>
     /// <param name="id">A declaration's id, the view's: a group, a test, a file's top or such a function.</param>
     public IEnumerable<string> MakingCalled(string id)
     {
         var making = _making.Value;
 
-        return making.Count == 0 ? [] : Sure(id, Called).Select(step => step.To).Where(making.Contains).Distinct(StringComparer.Ordinal);
+        if (making.Count == 0)
+        {
+            return [];
+        }
+
+        var by = _queries.PartsOf(id).Select(part => part.Node.MadeBy).OfType<string>().FirstOrDefault();
+        return Sure(id, Called).Select(step => step.To).Where(to => to != by && making.Contains(to)).Distinct(StringComparer.Ordinal);
     }
 
     /// <summary>

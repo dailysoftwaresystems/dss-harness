@@ -32,6 +32,37 @@ public sealed record GitHistoryWanted(string? Commit, bool Whole, string ObjectF
 
     /// <summary>How much is asked for, as a request spells it.</summary>
     public string Depth => Whole ? Full : HeadOnly;
+
+    /// <summary>
+    /// Whether it is of a repository in the tree's own, a submodule's: its configuration may be another's, so git asked there
+    /// of its history fetches nothing it lacks (<see cref="GitOwnSettings.FetchNothing"/>). Never sent: it is for the side
+    /// that packs.
+    /// </summary>
+    public bool OfASubmodule { get; init; }
+
+    /// <summary>
+    /// Every tag of the repository, where every commit is asked for: each a place in its history a build names. None where
+    /// the commit alone is.
+    /// </summary>
+    public IReadOnlyList<GitTag> Tags { get; init; } = [];
+
+    /// <summary>
+    /// Whether more than the commit alone was to be asked for, and is not: the repository is a clone made with a filter and
+    /// lacks objects its history names, so no copy could be given a history that is whole. Of the side that packs, to be said.
+    /// </summary>
+    public bool Filtered { get; init; }
+}
+
+/// <summary>A tag of a repository.</summary>
+/// <param name="Name">
+/// Its name, without <c>refs/tags/</c>, each byte of it one character: git holds a name as bytes and nothing makes them
+/// UTF-8, and read as text two names could be one.
+/// </param>
+/// <param name="Id">The object it names: a tag object's, or what it tags where it has none.</param>
+public sealed record GitTag(string Name, string Id)
+{
+    /// <summary>The name as git means it to be read.</summary>
+    internal GitName Read => GitName.FromBytes(Name);
 }
 
 /// <summary>What a repository holds of the history another asks it to hold.</summary>
@@ -56,6 +87,12 @@ public sealed record GitHistoryHeld(string ObjectFormat)
     /// was asked for, and every commit behind it, as far as the asker's own history goes, where they all were.
     /// </summary>
     public bool HeadHeld { get; init; }
+
+    /// <summary>Whether its tags are as the taking of what is asked leaves them.</summary>
+    public bool TagsStand { get; init; }
+
+    /// <summary>What the tags asked for name that its own name too, with all behind each: what it is sent may leave them out as well.</summary>
+    public IReadOnlyList<string> TagsHeld { get; init; } = [];
 }
 
 /// <summary>A pack of git objects written for a repository that lacks them.</summary>
@@ -99,6 +136,12 @@ public sealed record GitHeadMoved(string? From, string? Branch, bool Moved)
     /// <see langword="null"/> where it was one already, held no commit, or was given the commit's parents.
     /// </summary>
     public string? CutShort { get; init; }
+
+    /// <summary>
+    /// The tags asked for that the system there cannot hold, each as a person reads its name: one its file system takes for
+    /// another's, or holds for no file, and one git there could not set, with what git said.
+    /// </summary>
+    public IReadOnlyList<string> TagsLeftOut { get; init; } = [];
 }
 
 /// <summary>The name git gives an object, as it crosses between two machines.</summary>

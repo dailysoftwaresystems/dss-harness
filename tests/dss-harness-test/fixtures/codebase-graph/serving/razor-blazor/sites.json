@@ -10,7 +10,7 @@
   {
     "data": "AddTea",
     "sites": [
-      { "place": "src/Cart.razor:12", "how": "calls" },
+      { "place": "src/Cart.razor:12", "how": "uses" },
       { "place": "src/Cart.razor:16", "how": "defines" }
     ]
   },

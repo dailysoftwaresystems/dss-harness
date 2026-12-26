@@ -251,21 +251,22 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        return input.Units.Count == 0
-            ? Read(Language, input)
-            : Read(input, [.. input.Units.Distinct(StringComparer.Ordinal).Select(unit => (Func<CSharpIds>)(() => CSharpIds.Assembly(unit)))]);
+        return Read(Language, input);
     }
 
     /// <summary>
     /// Reads C# text as another implementation's extract - a Razor file's code blocks among them - every id prefixed by
-    /// <paramref name="language"/>: the one walker every implementation's C# is read by.
+    /// <paramref name="language"/>, or named under the units it is read under, as a C# file's are: the one walker every
+    /// implementation's C# is read by.
     /// </summary>
     /// <param name="language">The implementation the extract is part of: the prefix of every id.</param>
     /// <param name="input">The C# text, at the lines it stands on in its own file.</param>
     internal static FileExtract Read(string language, CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        return Read(input, [() => CSharpIds.Unbound(language)]);
+        return Read(input, input.Units.Count == 0
+            ? [() => CSharpIds.Unbound(language)]
+            : [.. input.Units.Distinct(StringComparer.Ordinal).Select(unit => (Func<CSharpIds>)(() => CSharpIds.Assembly(unit)))]);
     }
 
     /// <summary>

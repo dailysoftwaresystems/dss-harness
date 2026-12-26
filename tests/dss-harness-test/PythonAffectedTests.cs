@@ -979,21 +979,16 @@ public sealed class PythonAffectedTests
                 def test_in_class(self, request):
                     request.getfixturevalue("user")
             """;
-        var linked = Link(("tests/conftest.py", Fixtures("db", "cache", "user")), ("tests/test_shop.py", test));
 
         Assert.Equal(
             [
-                Needs("pytestmark", "conftest.db", 4), Needs("test_marked", "conftest.cache", 7), Needs("test_marked", "conftest.user", 7),
-                Needs("test_asked", "conftest.cache", 13), Needs("test_lazy", "conftest.user", 17), Needs("TestShop", "test_shop.TestShop.user", 22),
-                Needs("TestShop.test_own", "test_shop.TestShop.user", 28), Needs("TestShop.test_in_class", "test_shop.TestShop.user", 32),
+                ("pytestmark", "db", 4), ("test_marked", "cache", 7), ("test_marked", "user", 7), ("test_asked", "name", 12), ("test_asked", "request", 12), ("test_asked", "cache", 13), ("test_lazy", "user", 17), ("TestShop", "user", 22),
+                ("TestShop.test_own", "user", 28), ("TestShop.test_in_class", "request", 31), ("TestShop.test_in_class", "user", 32),
             ],
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.References).OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
+            Read("tests/test_shop.py", test).References.Where(PythonFixtures.Asks).Select(reference => (reference.From.Whole()["python:tests.test_shop.".Length..], reference.Name, reference.Line)).OrderBy(needed => needed.Line).ThenBy(needed => needed.Name, StringComparer.Ordinal));
         Assert.Equal(
             [(14, PythonReading.FoundDeclarations)],
             Read("tests/test_shop.py", test).Dynamic.Select(mark => (mark.Line, mark.Kind)));
-
-        static CodeEdge Needs(string from, string to, int line)
-            => new($"python:tests.test_shop.{from}", $"python:tests.{to}", CodeEdgeKinds.References, line, CodeConfidences.Exact);
     }
 
     /// <summary>
@@ -1016,82 +1011,6 @@ public sealed class PythonAffectedTests
         Assert.Equal(
             [("python:tests.test_mixin.Mixin.test_shared", "db", true), ("python:tests.test_mixin.TestCart.test_total", "db", false)],
             extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Fixture).Select(reference => (reference.From.Whole(), reference.Name, reference.Probe)));
-    }
-
-    /// <summary>
-    /// A fixture a test's parameter names that the test's file imports from another module, by its name or by <c>*</c>, is
-    /// used by the test, as pytest finds it in the file.
-    /// </summary>
-    [Fact]
-    public void AFixtureATestsFileImports_IsUsedByTheTest()
-    {
-        var linked = Link(
-            ("tests/fixtures.py", Fixtures("db", "cache")),
-            ("tests/test_named.py", "from .fixtures import db\n\n\ndef test_named(db, cache):\n    pass\n"),
-            ("tests/test_starred.py", "from .fixtures import *\n\n\ndef test_starred(cache, tmp_path):\n    pass\n"));
-
-        Assert.Equal(
-            [
-                new CodeEdge("python:tests.test_named.test_named", "python:tests.fixtures.db", CodeEdgeKinds.Uses, 4, CodeConfidences.Unique),
-                new CodeEdge("python:tests.test_starred.test_starred", "python:tests.fixtures.cache", CodeEdgeKinds.Uses, 4, CodeConfidences.Unique),
-            ],
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses).OrderBy(edge => edge.From, StringComparer.Ordinal));
-    }
-
-    /// <summary>
-    /// A <c>conftest.py</c> gives every test under its directory the fixtures it takes from another module - all of them by
-    /// <c>*</c> or by <c>pytest_plugins</c>, those it names alone by their names - and none to a test elsewhere; a fixture it
-    /// does not name is still the one of the <c>conftest.py</c> above it.
-    /// </summary>
-    [Fact]
-    public void AConftestsImports_GiveTheTestsUnderItTheFixturesItTakes()
-    {
-        var linked = Link(
-            ("conftest.py", Fixtures("other")),
-            ("tests/conftest.py", "from .shared import *\nfrom support.named import token\n\npytest_plugins = [\"support.plugin\"]\n"),
-            ("tests/shared.py", Fixtures("db")),
-            ("support/named.py", Fixtures("token", "other")),
-            ("support/plugin.py", Fixtures("clock")),
-            ("tests/api/test_api.py", "def test_api(db, token, other, clock):\n    pass\n"),
-            ("outside/test_outside.py", "def test_outside(db, token, clock):\n    pass\n"));
-
-        Assert.Equal(
-            [Given("conftest.other"), Given("support.named.token"), Given("support.plugin.clock"), Given("tests.shared.db")],
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.References).OrderBy(edge => edge.To, StringComparer.Ordinal));
-        Assert.Contains(("file:tests/conftest.py", "file:support/plugin.py", 4), linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)));
-
-        static CodeEdge Given(string fixture) => new("python:tests.api.test_api.test_api", $"python:{fixture}", CodeEdgeKinds.References, 1, CodeConfidences.Exact);
-    }
-
-    /// <summary>
-    /// The scopes a <c>conftest.py</c>'s imports may give fixtures from are the module's in each directory from its own up to
-    /// the tree's root, a relative import's beside it alone, with the names it takes without another name; a module it
-    /// imports by its name alone gives none, and neither does any import of another file.
-    /// </summary>
-    [Fact]
-    public void AConftestsImport_ServesTheModulesScope_AsItsImportIsLookedFor()
-    {
-        const string text = """
-            from .near import a, b as c
-            from ..up import *
-            from shop.fixtures import d
-            import shop.other
-            pytest_plugins = "shop.plugin"
-            def local():
-                from .inner import *
-            """;
-
-        Assert.Equal(
-            [
-                ("tests.api.conftest", null), ("tests.api.near", "a"), ("tests.up", null), ("tests.api.shop.fixtures", "d"), ("tests.shop.fixtures", "d"),
-                ("shop.fixtures", "d"), ("tests.api.shop.plugin", null), ("tests.shop.plugin", null), ("shop.plugin", null),
-            ],
-            Serving("tests/api/conftest.py"));
-        Assert.Empty(Serving("tests/api/helpers.py"));
-
-        static List<(string Scope, string? Show)> Serving(string path)
-            => [.. Read(path, text).Imports.Where(import => import is { Form: CodeImportForms.Directory, Serves: CodeQualifierKinds.Fixture })
-                .Select(import => (import.Target, import.Show is { } show ? string.Join(' ', show) : null))];
     }
 
     /// <summary>
@@ -1204,19 +1123,19 @@ public sealed class PythonAffectedTests
 
         Assert.Equal(
             [
-                "computed-attributes", "dynamic-imports", "found-declarations", "named-by-strings", "unseen-roots", "ambiguous-imports", "monkey-patching",
-                "plain-decorators", "bound-tests", "exec-eval", "duck-typing", "capital-functions", "computed-all", "unclosed", "refused-escapes", "unreadable-heads",
-                "module-getattr", "unbound-names", "outside-fixtures", "lambdas", "test-helpers", "test-cases", "lowercase-annotations", "outside-attributes",
+                "computed-attributes", "dynamic-imports", "found-declarations", "named-by-strings", "unseen-roots", "monkey-patching",
+                "plain-decorators", "bound-tests", "exec-eval", "untyped-values", "unchecked-projects", "unplaced-names", "computed-all", "unclosed", "refused-escapes", "unreadable-heads",
+                "module-getattr", "unnamed-fixtures", "lambdas", "test-helpers", "test-cases", "lowercase-annotations", "outside-attributes",
                 "computed-paths", "other-patterns", "package-files", "plugin-files", "manifests",
             ],
             limits.Select(limit => limit.Name));
         Assert.Equal(
             [
                 ("computed-attributes", PythonReading.ComputedAttribute), ("dynamic-imports", PythonReading.DynamicImport), ("found-declarations", PythonReading.FoundDeclarations),
-                ("unseen-roots", CodeGraphLimit.OutsideImport), ("ambiguous-imports", CodeGraphLimit.CandidateImports), ("bound-tests", PythonReading.BoundTest), ("exec-eval", PythonReading.ComputedCode),
-                ("duck-typing", CodeGraphLimit.Candidates), ("duck-typing", PythonReading.FunctionValue), ("computed-all", PythonReading.ComputedExports),
+                ("unseen-roots", CodeGraphLimit.OutsideImport), ("bound-tests", PythonReading.BoundTest), ("exec-eval", PythonReading.ComputedCode),
+                ("untyped-values", MypyBinder.Untyped), ("untyped-values", PythonReading.FunctionValue), ("unchecked-projects", CodeGraphResolverMarks.Unbound), ("unplaced-names", CodeGraphResolverMarks.Unplaced), ("computed-all", PythonReading.ComputedExports),
                 ("unclosed", PythonReading.Unclosed), ("refused-escapes", PythonReading.RefusedEscape), ("unreadable-heads", PythonReading.UnreadHead),
-                ("unbound-names", CodeGraphLimit.Unbound), ("outside-fixtures", CodeGraphLimit.UnprovidedFixture),
+                ("unnamed-fixtures", PythonFixtures.Unbound),
             ],
             limits.SelectMany(limit => limit.Signs.Select(sign => (limit.Name, sign))));
     }

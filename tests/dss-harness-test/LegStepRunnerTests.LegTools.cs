@@ -50,11 +50,15 @@ public sealed partial class LegStepRunnerTests
         var tools = Tools(harness, legs, new TestIsolation());
 
         Assert.Null(await tools.OfAsync(at with { Ground = Ground(repository.Path, [AgentCapability.Read, AgentCapability.Write]) }, Token));
-        Assert.Null(await tools.OfAsync(at with { Context = context with { Config = new HarnessConfig() } }, Token));
+
+        // Where the repository declares no leg there is nothing to build on, and a program to run all the same.
+        var legless = (await tools.OfAsync(at with { Context = context with { Config = new HarnessConfig() } }, Token))!;
+        Assert.Equal((null, null, null, null), (legless.Measure, legless.ListTests, legless.Build, legless.RunRunner));
+        Assert.NotNull(legless.Programs);
 
         // Each leg tool is built exactly where the runtime offers it, on every ground - every set of capabilities, and the
         // run's reporter's: one rule, its row of the registry.
-        var offer = new AgentToolOffer { Measure = true, ListTests = true, BuildLeg = true, Runners = ["probe", "writer"] };
+        var offer = new AgentToolOffer { Measure = true, ListTests = true, BuildLeg = true, Runners = ["probe", "writer"], Programs = true };
         var grounds = Enumerable.Range(0, 1 << AgentPolicyGround.EveryCapability.Count)
             .Select(set => Ground(repository.Path, [.. AgentPolicyGround.EveryCapability.Where((_, index) => (set & (1 << index)) != 0)]))
             .Append(Ground(repository.Path) with { ReporterRoot = repository.Path });
@@ -65,8 +69,8 @@ public sealed partial class LegStepRunnerTests
             var offered = AgentTools.Offered(ground, offer).Select(tool => tool.Name).ToList();
 
             Assert.Equal(
-                (offered.Contains(AgentMeasureSupport.ToolName), offered.Contains(AgentLegCalls.ListTestsToolName), offered.Contains(AgentLegCalls.BuildToolName), offered.Contains(AgentLegCalls.RunRunnerToolName)),
-                (built?.Measure is not null, built?.ListTests is not null, built?.Build is not null, built?.RunRunner is not null));
+                (offered.Contains(AgentMeasureSupport.ToolName), offered.Contains(AgentLegCalls.ListTestsToolName), offered.Contains(AgentLegCalls.BuildToolName), offered.Contains(AgentLegCalls.RunRunnerToolName), offered.Contains(AgentProgramCalls.ToolName)),
+                (built?.Measure is not null, built?.ListTests is not null, built?.Build is not null, built?.RunRunner is not null, built?.Programs is not null));
         }
 
         var given = (await tools.OfAsync(at, Token))!;
@@ -221,6 +225,55 @@ public sealed partial class LegStepRunnerTests
                 ("run_runner", (await given.RunRunner!(new AgentRunnerCall("r", "probe", [], ActionKit.ByAnAgent(new Dictionary<string, string>()), Records("r")), Token)).Output!),
             ];
         }
+    }
+
+    /// <summary>Every leg tool's call tells where its legs stand as its progress, where someone is shown it. Red where a call's legs are run with no watch of it.</summary>
+    [Fact]
+    public async Task EveryLegToolsCall_TellsWhereItsLegsStand_AsItsProgress()
+    {
+        using var seen = new SemaphoreSlim(0);
+        var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var legs = new FakeLegs
+        {
+            WhileItRuns = watch =>
+            {
+                watch.Placed([new LegPlace("native", InACopy: false)]);
+                Assert.True(seen.Wait(TimeSpan.FromSeconds(30), Token));
+            },
+        };
+        var step = repository.Combine("step");
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: false, Ground(repository.Path), step, repository.Combine(CommittedHarness.DirectoryName), "'implement'", "reason", RedLogs: false);
+        var given = (await Tools(harness, legs, new TestIsolation()).OfAsync(at, Token))!;
+        string Records(string tool) => Path.Combine(step, tool);
+
+        foreach (var call in new Func<Task>[]
+        {
+            () => given.Measure!(new AgentMeasureCall("m", "native", [], "the cell", Records("m")), Token),
+            () => given.ListTests!(new AgentListTestsCall("l", "native", Records("l")), Token),
+            () => given.Build!(new AgentBuildCall("b", ["native"], KeepGoing: false, Records("b")), Token),
+            () => given.RunRunner!(new AgentRunnerCall("r", "probe", [], ActionKit.ByAnAgent(new Dictionary<string, string>()), Records("r")), Token),
+        })
+        {
+            var progress = new CallProgress("c", "measure", mask: null, TimeProvider.System, (state, _) =>
+            {
+                if (state.Said() == "ended: 0 of 1 leg; native begins")
+                {
+                    seen.Release();
+                }
+
+                return Task.CompletedTask;
+            });
+
+            using (progress.Enter())
+            {
+                await call();
+            }
+
+            await progress.EndAsync();
+        }
+
+        Assert.Equal((4, 0), (legs.Asked.Count, seen.CurrentCount));
     }
 
     /// <summary>

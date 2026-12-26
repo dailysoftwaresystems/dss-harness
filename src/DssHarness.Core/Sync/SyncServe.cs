@@ -109,12 +109,18 @@ public static class SyncServe
 
     /// <summary>
     /// What a request says of the history asked of a copy: the commit, how much behind it, how the tree's repository
-    /// names its objects, then each commit that repository's own history stops at; <see cref="Nothing"/> for the commit
+    /// names its objects, how many commits its own history stops at and each, then each tag's
+    /// name and what it names; <see cref="Nothing"/> for the commit
     /// where the tree has none yet, and nothing at all where what is synced is no repository's tree.
     /// </summary>
     /// <param name="wanted">What is asked, or <see langword="null"/> where nothing is.</param>
     public static IReadOnlyList<string> Asking(GitHistoryWanted? wanted)
-        => wanted is null ? [] : [wanted.Commit ?? Nothing, wanted.Depth, wanted.ObjectFormat, .. wanted.Boundary];
+        => wanted is null ? [] : 
+        [
+            wanted.Commit ?? Nothing, wanted.Depth, wanted.ObjectFormat,
+            wanted.Boundary.Count.ToString(CultureInfo.InvariantCulture), .. wanted.Boundary,
+            .. wanted.Tags.SelectMany(tag => (string[])[tag.Name, tag.Id]),
+        ];
 
     /// <summary>The history a request asks of a copy, as <see cref="Asking"/> spelled it from <paramref name="at"/> on.</summary>
     /// <param name="arguments">The request's arguments, the copy's root first.</param>
@@ -136,17 +142,25 @@ public static class SyncServe
             return null;
         }
 
-        if (arguments.Count < at + 3 || arguments[at + 1] is not (GitHistoryWanted.HeadOnly or GitHistoryWanted.Full))
+        if (arguments.Count < at + 4
+            || arguments[at + 1] is not (GitHistoryWanted.HeadOnly or GitHistoryWanted.Full)
+            || !int.TryParse(arguments[at + 3], NumberStyles.None, CultureInfo.InvariantCulture, out var stops)
+            || stops > arguments.Count - at - 4
+            || (arguments.Count - at - 4 - stops) % 2 != 0)
         {
             throw DifferentBuilds("The history asked of the copy arrived in a shape this build cannot read: a commit, then "
-                + $"'{GitHistoryWanted.HeadOnly}' or '{GitHistoryWanted.Full}', then how its objects are named. The two ends are different builds.");
+                + $"'{GitHistoryWanted.HeadOnly}' or '{GitHistoryWanted.Full}', then how its objects are named, "
+                + "how many commits its history stops at and each, then each tag and what it names. The two ends are different builds.");
         }
 
         return new GitHistoryWanted(
             Given(arguments, at, Inspect),
             arguments[at + 1] == GitHistoryWanted.Full,
             arguments[at + 2],
-            [.. arguments.Skip(at + 3)]);
+            [.. arguments.Skip(at + 4).Take(stops)])
+        {
+            Tags = [.. arguments.Skip(at + 4 + stops).Chunk(2).Select(tag => new GitTag(tag[0], tag[1]))],
+        };
     }
 
     /// <summary>The value at <paramref name="index"/> of a request, or <see langword="null"/> where it is <see cref="Nothing"/>.</summary>
@@ -338,9 +352,38 @@ public static class SyncServe
 
     /// <summary>
     /// Makes the copy's git index hold exactly the files the sync placed there: <c>index &lt;root&gt;</c>, then for each whether
-    /// it can be run and its path (<see cref="Indexing"/>, <see cref="Indexed"/>).
+    /// it can be run and its path, and for each submodule the commit it is at and its path (<see cref="Indexing"/>,
+    /// <see cref="Indexed"/>).
     /// </summary>
     public const string Index = "index";
+
+    /// <summary>
+    /// Reports what the copy holds at each directory asked about as a submodule's: <c>inspect-submodules &lt;root&gt;</c>, then
+    /// for each its path, how many words follow, and what <see cref="Asking"/> spells of what is asked of it, answered with a
+    /// <see cref="SubmodulesAnswer"/>.
+    /// </summary>
+    public const string InspectSubmodules = "inspect-submodules";
+
+    /// <summary>
+    /// Keeps pieces of the packs a copy's submodules lack, each in its submodule's own repository, made where there is none:
+    /// <c>submodule-history &lt;root&gt;</c>, then for each its submodule's path, how that names its objects, the pack, the
+    /// bytes before the piece, its hash and its content.
+    /// </summary>
+    public const string SubmoduleHistory = "submodule-history";
+
+    /// <summary>
+    /// Makes each submodule of the copy a repository of its own at its commit, its index holding its files:
+    /// <c>place-submodules &lt;root&gt;</c>, then for each its path, how it names its objects, the pack to take and the commit
+    /// it leaves out, or <see cref="Nothing"/>, and - each after how many words it is - what <see cref="Asking"/> spells of the
+    /// history to take and what <see cref="Indexing"/> spells of its index; answered with a <see cref="SubmodulesPlacedAnswer"/>.
+    /// </summary>
+    public const string PlaceSubmodules = "place-submodules";
+
+    /// <summary>
+    /// Removes the repository a sync made for each submodule the tree no longer has: <c>remove-submodules &lt;root&gt;</c>,
+    /// then each one's path.
+    /// </summary>
+    public const string RemoveSubmodules = "remove-submodules";
 
     /// <summary>What says a file a request carries is one that can be run.</summary>
     public const string Runs = "runs";
@@ -894,24 +937,24 @@ public static class SyncServe
         return [HostArgument.Of(file.Path), HostArgument.Of(FileContentHash.Of(file.Contents)), HostArgument.Of(RunsWord(file.Executable)), HostArgument.Carrying(file.Contents)];
     }
 
-    /// <summary>The words an <see cref="Index"/> request carries after the copy's root for <paramref name="paths"/>, in order.</summary>
-    /// <param name="paths">The files the index is to hold.</param>
-    /// <param name="executable">Those of them that can be run.</param>
-    public static IEnumerable<string> Indexing(IReadOnlyList<string> paths, IReadOnlySet<string> executable)
+    /// <summary>The words an <see cref="Index"/> request carries after the copy's root: each file after whether it can be run, then each submodule after its commit.</summary>
+    /// <param name="holds">What the index is to hold.</param>
+    public static IEnumerable<string> Indexing(IndexHolds holds)
     {
-        ArgumentNullException.ThrowIfNull(paths);
-        ArgumentNullException.ThrowIfNull(executable);
+        ArgumentNullException.ThrowIfNull(holds);
 
-        return paths.SelectMany(path => new[] { RunsWord(executable.Contains(path)), path });
+        return holds.Paths.SelectMany(path => new[] { RunsWord(holds.Executable.Contains(path)), path })
+            .Concat(holds.Submodules.SelectMany(submodule => new[] { submodule.Value, submodule.Key }));
     }
 
     /// <summary>
-    /// The files an <see cref="Index"/> request carries after the copy's root (<see cref="Indexing"/>), and those of them that
-    /// can be run, each path one <see cref="CarriedPaths"/> admits.
+    /// What an <see cref="Index"/> request carries after the copy's root (<see cref="Indexing"/>), each path one
+    /// <see cref="CarriedPaths"/> admits: what stands before a submodule's is a commit's whole name, which is none of the
+    /// words that stand before a file's.
     /// </summary>
     /// <param name="arguments">The request's arguments, the copy's root first.</param>
     /// <exception cref="HarnessException">They are in another shape, or a path is no way of names: the two ends are different builds.</exception>
-    public static (IReadOnlyList<string> Paths, IReadOnlySet<string> Executable) Indexed(IReadOnlyList<string> arguments)
+    public static IndexHolds Indexed(IReadOnlyList<string> arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -921,10 +964,19 @@ public static class SyncServe
                 + "after the copy's root, where each is whether it can be run then its path. The two ends are different builds.");
         }
 
-        var files = arguments.Skip(1).Chunk(2).ToList();
+        var submodules = arguments.Skip(1).Chunk(2).ToLookup(entry => GitObjectId.IsWhole(entry[0]));
+        var files = submodules[false].ToList();
         var paths = CarriedPaths([arguments[0], .. files.Select(file => file[1])], "The files to index");
+        var recorded = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        return (paths, files.Where(file => RunsIn(file[0], file[1]) is true).Select(file => file[1]).ToHashSet(StringComparer.Ordinal));
+        _ = CarriedPaths([arguments[0], .. submodules[true].Select(submodule => submodule[1])], "The submodules to index");
+
+        foreach (var submodule in submodules[true])
+        {
+            recorded[submodule[1]] = submodule[0];
+        }
+
+        return new(paths, files.Where(file => RunsIn(file[0], file[1]) is true).Select(file => file[1]).ToHashSet(StringComparer.Ordinal), recorded);
     }
 
     /// <summary>The words a <see cref="Respell"/> request carries after the copy's root for <paramref name="directories"/>, in order.</summary>
@@ -1267,6 +1319,7 @@ public sealed record SyncManifestAnswer(IReadOnlyList<SyncEntry> Entries)
     private readonly IReadOnlyList<string> _links = [];
     private readonly IReadOnlyList<string> _hollow = [];
     private readonly IReadOnlyList<string> _withholding = [];
+    private readonly IReadOnlyList<string> _repositories = [];
 
     /// <summary>Every transferable file in the copy, each by a way of names below its root, none twice.</summary>
     /// <exception cref="ArgumentException">It is none, or an entry is none, by no way of names, or named twice.</exception>
@@ -1316,6 +1369,17 @@ public sealed record SyncManifestAnswer(IReadOnlyList<SyncEntry> Entries)
     {
         get => _withholding;
         init => _withholding = PrunedDirectory.WaysBelowTheRoot(value, Answered, "withholding", path => path);
+    }
+
+    /// <summary>
+    /// Every directory the far side's walk went into, below the root, that holds a <c>.git</c> of its own
+    /// (<see cref="SyncManifest.Repositories"/>), by relative path: where a submodule the tree no longer has stood.
+    /// </summary>
+    /// <exception cref="ArgumentException">It is none, or a directory in it is none, or by no way of names.</exception>
+    public IReadOnlyList<string> Repositories
+    {
+        get => _repositories;
+        init => _repositories = PrunedDirectory.WaysBelowTheRoot(value, Answered, "repositories", path => path);
     }
 
     /// <summary>

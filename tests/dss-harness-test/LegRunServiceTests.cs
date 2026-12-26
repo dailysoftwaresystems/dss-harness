@@ -3111,7 +3111,7 @@ public sealed partial class LegRunServiceTests
             harness.StandardError.ToString(),
             StringComparison.Ordinal);
         Assert.False(File.Exists(RunStops.FileOf(asked!)), "the request the run took stayed asked");
-        Assert.True(stops.TakenBack(asked!, "test"), "the run's records did not say it took the stop");
+        Assert.True(stops.TakenBack(asked!, "test", TestContext.Current.CancellationToken), "the run's records did not say it took the stop");
         Assert.False(File.Exists(LogOwnership.OwnerFile(asked!)), "the run's claim was left behind it");
     }
 
@@ -3145,7 +3145,7 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.True(File.Exists(RunStops.FileOf(runDirectory!)), "a stop asked as the run gave its directory up was removed after the giving up");
-        Assert.False(stops.TakenBack(runDirectory!, "test"), "a stop asked as the run gave its directory up was taken by the run that ended");
+        Assert.False(stops.TakenBack(runDirectory!, "test", TestContext.Current.CancellationToken), "a stop asked as the run gave its directory up was taken by the run that ended");
         Assert.False(File.Exists(RunStops.FileOf(runDirectory!)), "the process that asked left its untaken stop behind the run");
     }
 

@@ -170,7 +170,7 @@ public sealed record CSharpIndexedUnits(string Full, bool Reads, IReadOnlyList<C
 
 /// <summary>A build of a project's record as its units are told (<see cref="CSharpIndexedUnits"/>).</summary>
 /// <param name="Assembly">The assembly it compiles where it tells a unit (<see cref="CSharpUnits.AssemblyTold"/>); null where it tells none.</param>
-/// <param name="Sources">Each file its command line compiles, by its full path, in order.</param>
+/// <param name="Sources">Each file its command line compiles, by its full path, in order, then each Razor file it compiles by what its generator wrote of it.</param>
 /// <param name="Writes">Each file it writes, by its full path (as <see cref="CSharpWriters"/> says it).</param>
 /// <param name="References">Each assembly its command line references that one project's build writes (<see cref="CSharpWriters.ReferencesOf"/>), with that project.</param>
 public sealed record CSharpIndexedBuild(string? Assembly, IReadOnlyList<string> Sources, IReadOnlyList<string> Writes, IReadOnlyList<CSharpIndexedReference> References)

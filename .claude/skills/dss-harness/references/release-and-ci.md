@@ -29,7 +29,7 @@ disagree, it wins and this file is fixed.
 | Workflow | Fires on | Does |
 |---|---|---|
 | [`pipeline-pr.yml`](../../../../.github/workflows/pipeline-pr.yml) ("Pipeline") | pull request to `main`, push to `main` | Runs `test.yml`, packs, installs and runs the packed tool, posts the required status |
-| [`test.yml`](../../../../.github/workflows/test.yml) ("Test") | called by `pipeline-pr.yml` | Builds and runs the suite on every runner of the matrix |
+| [`test.yml`](../../../../.github/workflows/test.yml) ("Test") | called by `pipeline-pr.yml` | Builds once on every runner of the matrix, and runs the suite there in shards |
 | [`deploy.yml`](../../../../.github/workflows/deploy.yml) ("Deploy") | by hand: `channel` beta or stable, optional `version` for beta | `plan` pins the commit, `promote` checks, bumps (beta), pushes atomically and starts Package Pipeline naming the commit. Runs no test suite |
 | [`pipeline-pkg.yml`](../../../../.github/workflows/pipeline-pkg.yml) ("Package Pipeline") | started by Deploy, or by hand for a release branch | `package` builds, packs and verifies read-only; `tag`; `nuget` for stable; `release` last. Runs no test suite |
 | [`cleanup-cache.yml`](../../../../.github/workflows/cleanup-cache.yml) | pull request closed | Deletes that pull request's caches |
@@ -43,13 +43,25 @@ program, [`.github/scripts/version.cs`](../../../../.github/scripts/version.cs) 
 ## 3. The test matrix
 
 `test.yml` runs on Linux, Windows and macOS, each on x86_64 and arm64, all on native runners: .NET under full
-emulation is unsupported, so no leg is emulated. Each leg restores, builds the solution in Release (warnings are
-errors and the NuGet audit is on, from [`Directory.Build.props`](../../../../Directory.Build.props)), installs `ninja`
-if the runner lacks it, and runs the test binary directly, not through `dotnet test`, with
+emulation is unsupported, so no leg is emulated. The `build` job restores and builds the solution in Release once on each
+runner (warnings are errors and the NuGet audit is on, from
+[`Directory.Build.props`](../../../../Directory.Build.props)) and hands on the suite, the CLI and the solution as it is
+restored (what the restore wrote, and its packages) in tars, which keep the programs' modes; the deal and every shard take them by
+[`.github/actions/take-test-build`](../../../../.github/actions/take-test-build/action.yml). Every
+artifact of `test.yml` is taken by [`.github/actions/take-artifact`](../../../../.github/actions/take-artifact/action.yml),
+never by `actions/download-artifact` itself, which gives up at once where it finds no connection: it tries three times, and fails
+at once where the run holds no such artifact. A shard builds and
+restores nothing - a test that builds a project of other packages restores them itself, and fails where that fails -, installs
+`ninja` if the runner lacks it, and runs the test binary directly, not through `dotnet test`, with
 `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1` so a test that needs a real build fails where a tool is missing instead of
 skipping green. `ubuntu-latest` also installs every test runner whose tests the harness splits (its Test runners step:
 each at one version, held to its publisher's checksum where it is not Ubuntu's own package) and sets
-`DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing.
+`DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing. The same step installs mypy and pytest
+([`.github/test-runners/python.txt`](../../../../.github/test-runners/python.txt)), named in `DSSHARNESS_TESTS_PYTHON`. The
+Packages of npm step ([`.github/test-runners/npm.txt`](../../../../.github/test-runners/npm.txt)) gives it pyright
+(`DSSHARNESS_TESTS_PYRIGHT`), Vue with its tools (`DSSHARNESS_VUE`), those of 2.2 (`DSSHARNESS_VUE_TSC_2`) and what mounts a component (`DSSHARNESS_VUE_TEST_UTILS`), and it and `windows-latest` TypeScript 6 and 7
+(`DSSHARNESS_TYPESCRIPT_6`, `DSSHARNESS_TYPESCRIPT_7`: set where no compiler is, they fail its tests). `windows-latest` alone is
+given a real libclang (its libclang step: LLVM's own release, held to its checksum), named in `DSSHARNESS_TESTS_LIBCLANG`.
 
 Where one runner would take too long over the suite it runs in shards of whole test classes. The `deal` job deals
 every runner's shards once for the run, before any shard starts (its Deal step's `RUNNERS` says how many each runner
@@ -113,14 +125,15 @@ released. Never add a suite back to either; a slow runner is met by more shards 
 
 ## 7. Changing a workflow
 
-1. The tests embed `test.yml`, `pipeline-pkg.yml` and `deploy.yml` (`EmbeddedResource` in
+1. The tests embed `test.yml`, the action its jobs take a build by, `pipeline-pkg.yml` and `deploy.yml` (`EmbeddedResource` in
    [`tests/dss-harness-test/dss-harness-test.csproj`](../../../../tests/dss-harness-test/dss-harness-test.csproj)) and
    hold steps and jobs to what they must say through
    [`WorkflowFiles`](../../../../tests/dss-harness-test/WorkflowFiles.cs) (`Lines`, `Job`, `StepNamed`,
    `StepRunning`). Find the tests a step is pinned by with `git grep -n "WorkflowFiles\." tests`, and change them in the
    same commit: `PackagePipelineTests` pins that neither Deploy nor the package pipeline runs a suite and that
    what Deploy starts publishes the commit it pinned and promoted; `BuildToolsTests` pins the build-tools variable on the step that runs the suite;
-   `TestMatrixTests` pins the runners the suite is dealt to, each with its file of times, the one deal a run's
+   `TestMatrixTests` pins the runners the suite is dealt to, each with its file of times and built on once, that a build
+   packed keeps its programs' modes and names no place it was built at, the 44 shards of macOS at most, the one deal a run's
    shards run by, who reads and keeps the times, and that no awk is handed a value through `-v`.
 2. A workflow that newly runs the suite sets `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS: "1"` on that step, among its
    variables, and joins the `BuildToolsTests` theory with the job that runs it. A test that needs a tool no runner holds

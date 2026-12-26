@@ -68,7 +68,7 @@ public sealed class ZaiApiProvider(ApiConnection connection, string api, ZaiApiS
             },
         })]);
 
-        return list.ToJsonString(ApiBody.Json);
+        return list.ToText(ApiBody.Json);
     }
 
     /// <inheritdoc/>
@@ -76,7 +76,7 @@ public sealed class ZaiApiProvider(ApiConnection connection, string api, ZaiApiS
     {
         ArgumentNullException.ThrowIfNull(text);
 
-        return new JsonObject { ["role"] = "user", ["content"] = text }.ToJsonString(ApiBody.Json);
+        return new JsonObject { ["role"] = "user", ["content"] = text }.ToText(ApiBody.Json);
     }
 
     /// <inheritdoc/>
@@ -89,7 +89,7 @@ public sealed class ZaiApiProvider(ApiConnection connection, string api, ZaiApiS
         // A refused or failed call is answered with the text that says why: a tool message holds no mark of its own for it.
         return
         [
-            .. answers.Select(answer => new JsonObject { ["role"] = "tool", ["tool_call_id"] = answer.Id, ["content"] = answer.Text }.ToJsonString(ApiBody.Json)),
+            .. answers.Select(answer => new JsonObject { ["role"] = "tool", ["tool_call_id"] = answer.Id, ["content"] = answer.Text }.ToText(ApiBody.Json)),
             .. messages.Select(UserMessage),
         ];
     }
@@ -156,12 +156,12 @@ public sealed class ZaiApiProvider(ApiConnection connection, string api, ZaiApiS
                 return [Ended()];
             }
 
-            JsonElement data;
+            JsonPart data;
 
             try
             {
-                using var document = JsonDepth.ParseDocument(item.Data);
-                data = document.RootElement.Clone();
+                var document = JsonDepth.ParseDocument(item.Data);
+                data = document.RootElement;
             }
             catch (JsonException ex)
             {
@@ -205,7 +205,7 @@ public sealed class ZaiApiProvider(ApiConnection connection, string api, ZaiApiS
         }
 
         /// <summary>Takes a delta's pieces, adding the parts they come to; a failure where it holds a call this tool cannot put back together.</summary>
-        private ChatPart.Failed? Delta(JsonElement delta, List<ChatPart> parts)
+        private ChatPart.Failed? Delta(JsonPart delta, List<ChatPart> parts)
         {
             if (ApiAnswers.Text(delta, "reasoning_content") is { Length: > 0 } reasoning)
             {
@@ -305,7 +305,7 @@ public sealed class ZaiApiProvider(ApiConnection connection, string api, ZaiApiS
 
             return ApiAnswers.Settled(new ChatTurn(
                 ended,
-                message.ToJsonString(ApiBody.Json),
+                message.ToText(ApiBody.Json),
                 model,
                 _text.ToString(),
                 _reasoning.Length == 0 ? null : _reasoning.ToString(),

@@ -285,7 +285,7 @@ public sealed class MochaShards : ITestShardStrategy
     {
         try
         {
-            if (JsonDepth.ParseNode(text) is not JsonObject document || document["tests"] is not JsonArray tests)
+            if (JsonDepth.ParseNode(text, JsonDepth.LastStands) is not JsonObject document || document["tests"] is not JsonArray tests)
             {
                 return null;
             }

@@ -979,29 +979,20 @@ internal static class Containment
 
     /// <summary>
     /// When the process <paramref name="id"/> names was made, on Windows, as the walk orders a creator and its child, where
-    /// it is the very process a reading listed as created at <paramref name="created"/>: its sequence number, read from a
-    /// handle opened to ask it, whose own creation time is the listed one to the microsecond - all a creation date WMI
-    /// gives holds -; its creation time alone where none could be opened, or the id is another's since. The one reading of
-    /// a listed process's order: the walk's chain of parents and the process table's relation of which process started
-    /// which (<see cref="Platform.ProcessTable"/>) both make it.
+    /// it is the very process the list holds as created at <paramref name="created"/>: its sequence number, read from a
+    /// handle opened to ask it, whose own creation time is the listed one; its creation time alone where none could be
+    /// opened, or the id is another's since. The process table orders the two by the same rule, from the one handle it
+    /// reads each process through (<see cref="Platform.WindowsProcesses"/>).
     /// </summary>
     /// <param name="id">The process's id.</param>
-    /// <param name="created">When the reading listed it created, as a file time.</param>
-    internal static CreationOrder OrderOf(int id, long created) => OrderOf(id, created, ProcessEnds.Machine.Made);
-
-    /// <summary>
-    /// <see cref="OrderOf(int, long)"/>, the opened process's own order read by <paramref name="made"/>: the machine's, or
-    /// a test's standing in for a clock that stepped (<see cref="ProcessEnds.Made"/>).
-    /// </summary>
+    /// <param name="created">When the list holds it created, as a file time.</param>
+    /// <param name="made">Reads the opened process's own order: the machine's, or a test's standing in for a clock that stepped (<see cref="ProcessEnds.Made"/>).</param>
     private static CreationOrder OrderOf(int id, long created, Func<int, SafeProcessHandle, CreationOrder> made)
     {
         using var read = Opened(id, Windows.ReadCreation, out _);
 
-        return new CreationOrder(created, read is not null && made(id, read) is var order && order.Created / FileTimeMicrosecond == created / FileTimeMicrosecond ? order.Sequence : null);
+        return new CreationOrder(created, read is not null && made(id, read) is var order && order.Created == created ? order.Sequence : null);
     }
-
-    /// <summary>A microsecond, in a file time's hundreds of nanoseconds.</summary>
-    private const long FileTimeMicrosecond = 10;
 
     /// <summary>
     /// The sequence number Windows gave the process <paramref name="handle"/> holds as it created it (ProcessSequenceNumber):

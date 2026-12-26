@@ -38,7 +38,8 @@ internal sealed record CodeComparedSides(string Path, FileExtract? Then, FileExt
 /// a namespace written another way are no change; a member's code or signature, an attribute, an initializer and a type's head
 /// are. A <c>using</c>, an import and a namespace change each declaration a reference of whose code binds to another
 /// declaration by it, in whichever file, and no other. What a condition leaves to a build is told build by build
-/// (<see cref="FileExtract.Builds"/>), and the order of the members of a type given a value by those whose value may be
+/// (<see cref="FileExtract.Builds"/>); a file its compiler bound to nothing, before the change or after it, is a change itself where it writes otherwise
+/// than what lays it out and nothing else of it is told, for no reference of it says what a <c>using</c> moved; and the order of the members of a type given a value by those whose value may be
 /// another by it (<see cref="CodeOrder"/>). The work is linear in what the compared files declare, and in the references of
 /// the files whose binding the change moved.
 /// </summary>
@@ -102,6 +103,7 @@ internal static class CodebaseCodeChanges
         }
 
         Rebound();
+        Unbound();
 
         var order = files.Select((file, at) => (file.Path, at)).ToDictionary(file => file.Path, file => file.at, StringComparer.Ordinal);
         return [.. changes.OrderBy(change => order.GetValueOrDefault(change.Path, files.Count)).ThenBy(change => change.Path, StringComparer.Ordinal).ThenBy(change => change.Id, StringComparer.Ordinal)];
@@ -213,6 +215,31 @@ internal static class CodebaseCodeChanges
         bool RunsOtherwise(CodeComparedSides file)
             => file is { ImportsRun: true, Then: { } was, Now: { } made }
                 && !new CodeImportedNames(was, then, file.Path).Run().Select(moved.Now).ToHashSet(StringComparer.Ordinal).SetEquals(new CodeImportedNames(made, now, file.Path).Run());
+
+        // Each file no other change is told of that writes otherwise what only its binding tells.
+        void Unbound()
+        {
+            var said = told.Select(change => change.Path).ToHashSet(StringComparer.Ordinal);
+
+            foreach (var file in files.Where(file => !said.Contains(file.Path)))
+            {
+                Work.Step();
+
+                if (WritesUnbound(file))
+                {
+                    Tell(new GraphAffecting(file.Path));
+                }
+            }
+        }
+
+        // Whether a file a compiler binds writes otherwise what only its binding tells - a using, an import, code no build compiles - where a side of it is bound to
+        // nothing: no reference says what that moves, so the file is what changed, and what is lacking of its project is said of it.
+        bool WritesUnbound(CodeComparedSides file)
+            => file.Compiled && Written(file.Then) != Written(file.Now) && (IsUnbound(then, file.Path) || IsUnbound(now, file.Path));
+
+        static string Written(FileExtract? extract) => extract?.CodeWritten ?? NothingWritten;
+
+        static bool IsUnbound(CodebaseGraphQueries view, string path) => view.ExtractOf(path)?.Unbound is not null;
 
         // Whether a build compiles it: one neither view holds, of a file its compiler reads, is under a condition no build meets.
         bool Held(string id, OwnCode own) => Holds(then, moved.Was(id)) || Holds(now, id) || !(Read(then, own.Path) || Read(now, own.Path));
@@ -371,6 +398,9 @@ internal static class CodebaseCodeChanges
 
         static string Of(IEnumerable<string>? ids, Func<string, string> named) => ids is null ? "-" : string.Join('\u0001', ids.Select(named).Order(StringComparer.Ordinal));
     }
+
+    /// <summary>What a file that writes nothing writes (<see cref="FileExtract.CodeWritten"/>).</summary>
+    private static readonly string NothingWritten = CodeOwnCode.Piece(CodeOwnCode.Says, []);
 
     /// <summary>What a reference no code writes, made for a type, begins what it is counted by with: its base's constructor, run as a value is made.</summary>
     private const char Implied = 'i';

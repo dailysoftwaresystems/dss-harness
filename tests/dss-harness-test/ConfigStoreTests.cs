@@ -4104,7 +4104,7 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, for no agent runs a command: a
+    /// agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, for no agent runs a command line: a
     /// configuration that names either is refused, each said - one never hides the other - naming what bounds a leg tool's
     /// run, and nothing of it is read.
     /// </summary>
@@ -4116,20 +4116,20 @@ public sealed class ConfigStoreTests
         foreach (var key in new[] { "commandTimeoutSeconds", "maxCommandTimeoutSeconds" })
         {
             Assert.Contains(
-                $"agentPolicy.{key} is no longer read: no agent runs a command. A leg tool's run is bounded as a leg step's is - its "
-                    + "legs' own bounds, the step's stallSeconds, timeoutMinutes and budget",
+                $"agentPolicy.{key} is no longer read: no agent runs a command line. A leg tool's run is bounded as a leg step's is - its "
+                    + "legs' own bounds, the step's stallSeconds, timeoutMinutes and budget - and a program an agent runs by the step's alone",
                 both.Message,
                 StringComparison.Ordinal);
         }
 
         var one = LoadInvalid("""{ "agentPolicy": { "commandTimeoutSeconds": 60 } }""");
 
-        Assert.Contains("agentPolicy.commandTimeoutSeconds is no longer read: no agent runs a command.", one.Message, StringComparison.Ordinal);
+        Assert.Contains("agentPolicy.commandTimeoutSeconds is no longer read: no agent runs a command line.", one.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("maxCommandTimeoutSeconds", one.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// A Run(...) rule is retired, for no agent runs a command: one the configuration declares is refused by its index,
+    /// A Run(...) rule is retired, for no agent runs a command line: one the configuration declares is refused by its index,
     /// whatever its pattern says, saying to delete it - and a rule of another verb beside it reads.
     /// </summary>
     [Fact]
@@ -4140,8 +4140,8 @@ public sealed class ConfigStoreTests
         foreach (var (at, rule) in new[] { (1, "Run(git push *)"), (2, "Run(a*b)") })
         {
             Assert.Contains(
-                $"agentPolicy.restrictions[{at}] '{rule}' is no longer read: no agent runs a command - the leg tools run only what "
-                    + "config.json declares; delete the rule",
+                $"agentPolicy.restrictions[{at}] '{rule}' is no longer read: no agent runs a command line, and no rule narrows which program "
+                    + "its run capability runs; delete the rule",
                 exception.Message,
                 StringComparison.Ordinal);
         }
@@ -4483,7 +4483,7 @@ public sealed class ConfigStoreTests
 
         var extras = CreateStore().Load(temp.WriteFile("extras.json", $$"""{ "agentClients": { "claude-api": { "requestExtras": {{deep}} } } }"""))
             .AgentClients["claude-api"].RequestExtras!.Value;
-        var places = DssHarness.Core.Json.JsonWalk.Descendants(extras).ToList();
+        var places = DssHarness.Core.Json.JsonWalk.Descendants(DssHarness.Core.Json.JsonText.Of(extras)).ToList();
 
         var refused = Assert.Throws<ConfigException>(() => CreateStore().Load(temp.WriteFile("typed.json", $$"""{ "sync": { "maxDeleteFraction": {{deep}} } }"""))).Message;
         var shape = refused.Contains("$.sync.maxDeleteFraction", StringComparison.Ordinal) && !refused.Contains("depth", StringComparison.OrdinalIgnoreCase)

@@ -470,12 +470,35 @@ public sealed class HeldDirectory : IDisposable
         => new FileStream(_native.OpenFile(_handle, name, Child(name)), FileAccess.Read, 4096);
 
     /// <summary>
+    /// Makes the file <paramref name="name"/> in this directory, new, and opens it to write, with the mode the system gives a
+    /// new file: written where it lies, for a caller that takes away the whole of what it was making where it ends early.
+    /// </summary>
+    /// <param name="name">One name.</param>
+    /// <exception cref="IOException">Something is there (<see cref="FileHolds.MadeAlready"/>), or it could not be made.</exception>
+    internal FileStream CreateNew(string name)
+        => new(_native.CreateFile(_handle, Checked(name), Child(name), ownersAlone: false), FileAccess.Write, 1);
+
+    /// <summary>
     /// Opens the regular file <paramref name="name"/> of this directory as itself to hold a lock on, made where nothing is
     /// there (<see cref="IHeldNative.OpenLock"/>): what a mirror's lock is held by (<see cref="MirrorLock"/>).
     /// </summary>
     /// <param name="name">One name.</param>
     /// <exception cref="IOException">It could not be opened or made, or what stands there is no regular file.</exception>
     internal SafeFileHandle OpenLock(string name) => _native.OpenLock(_handle, name, Child(name));
+
+    /// <summary>Takes the lock of a file of this directory opened by <see cref="OpenLock"/> (<see cref="IHeldNative.Lock"/>); false where one holds it so and it is not waited for.</summary>
+    /// <param name="file">The file, opened.</param>
+    /// <param name="name">Its name, for a refusal.</param>
+    /// <param name="shared">Whether to hold it beside other shared holds, or alone.</param>
+    /// <param name="wait">Whether to wait for those it cannot be held beside.</param>
+    /// <exception cref="IOException">The system could not take the lock.</exception>
+    internal bool Lock(SafeFileHandle file, string name, bool shared, bool wait) => _native.Lock(file, shared, wait, Child(name));
+
+    /// <summary>Lets go of the lock <see cref="Lock"/> took (<see cref="IHeldNative.Unlock"/>).</summary>
+    /// <param name="file">The file, opened.</param>
+    /// <param name="name">Its name, for a refusal.</param>
+    /// <exception cref="IOException">The system could not let it go.</exception>
+    internal void Unlock(SafeFileHandle file, string name) => _native.Unlock(file, Child(name));
 
     /// <summary>
     /// Writes the file <paramref name="name"/> of this directory whole: <paramref name="write"/> writes a file made new
@@ -612,6 +635,73 @@ public sealed class HeldDirectory : IDisposable
         finally
         {
             stream.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Writes a file whose name is known only once it is written - one named by what it holds - whole and atomically: made
+    /// new beside where it goes, written, then renamed into place under the name <paramref name="write"/> answers. A file
+    /// that is at that name already is never written over: where it holds the very bytes written it is the answer, and the
+    /// one begun goes; anything else there is refused. Whatever ends the write before its file is in place leaves nothing of
+    /// it, as <see cref="Write"/> says. The file is data: made with no right to be run, on a system that keeps one.
+    /// </summary>
+    /// <param name="begun">The name the file begun is made beside, which the file never has.</param>
+    /// <param name="write">Writes what the file is to hold, and answers its name with the hash of what was written (<see cref="FileContentHash"/>).</param>
+    /// <param name="cancellationToken">Ends a wait for another program at the name.</param>
+    /// <returns>The name the file is kept by, as this directory spells it.</returns>
+    /// <exception cref="IOException">It could not be written, or what is at its name does not hold what was written.</exception>
+    internal async Task<string> WriteNamedAsync(string begun, Func<Stream, Task<(string Name, string Content)>> write, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+
+        var temporary = TemporaryBeside.For(Checked(begun));
+        var goesTo = Child(begun);
+        var stream = new FileStream(_native.CreateFile(_handle, temporary, Child(temporary), ownersAlone: false), FileAccess.Write, 4096);
+        var ended = false;
+
+        try
+        {
+            var (name, content) = await write(stream).ConfigureAwait(false);
+
+            goesTo = Child(name);
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+            if (KindOf(name) == PathKind.None)
+            {
+                // Put there by the one rename every whole write makes: another put of the very same bytes, made meanwhile,
+                // is the only file it can meet, for the name says what the file holds.
+                PutInPlace(name, goesTo, temporary, stream.SafeFileHandle, cancellationToken, decided: null, waits: true);
+                ended = true;
+
+                return name;
+            }
+
+            if (KindOf(name) != PathKind.File || !Holds(name, content))
+            {
+                throw new IOException($"'{goesTo}' is there and does not hold what was written, and nothing is written over it");
+            }
+
+            TakenBack(stream, temporary);
+            ended = true;
+
+            // The name it is kept by, which on a file system that folds case may be spelt in another.
+            return KeptNameOf(name, Walked(name));
+        }
+        catch (Exception ex) when (!ended)
+        {
+            TemporaryBeside.TakeBack(ex, Child(temporary), goesTo, () => TakenBack(stream, temporary));
+            throw;
+        }
+        finally
+        {
+            stream.Dispose();
+        }
+
+        bool Holds(string name, string content)
+        {
+            using var there = OpenRead(name);
+
+            return FileContentHash.OfStream(there) == content;
         }
     }
 

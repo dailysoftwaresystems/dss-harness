@@ -145,11 +145,55 @@ public sealed class RemoteSyncTransport(
     }
 
     /// <inheritdoc/>
-    public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default)
+    public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
 
-        return AskAsync<object>(SyncServe.Index, root, [.. SyncServe.Indexing(paths, executable).Select(HostArgument.Of)], cancellationToken);
+        var holds = new IndexHolds(paths, executable, submodules ?? new Dictionary<string, string>());
+
+        return AskAsync<object>(SyncServe.Index, root, [.. SyncServe.Indexing(holds).Select(HostArgument.Of)], cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<SubmoduleHeld>> InspectSubmodulesAsync(string root, IReadOnlyList<SubmoduleAsked> asked, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(asked);
+
+        var answer = await AskAsync<SubmodulesAnswer>(SyncServe.InspectSubmodules, root, [.. SubmoduleWords.Asking(asked).Select(HostArgument.Of)], cancellationToken).ConfigureAwait(false)
+            ?? throw Unanswered($"what the submodules of '{root}' hold");
+
+        return answer.Submodules.Count == asked.Count
+            ? answer.Submodules
+            : throw SyncServe.DifferentBuilds($"{Host} answered {answer.Submodules.Count} of the {asked.Count} submodules asked about in '{root}'. The two ends are different builds.");
+    }
+
+    /// <inheritdoc/>
+    public Task SendSubmoduleHistoryAsync(string root, IReadOnlyList<SubmodulePiece> pieces, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pieces);
+
+        return AskAsync<object>(SyncServe.SubmoduleHistory, root, [.. SubmoduleWords.Carrying(pieces)], cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<GitHeadMoved?>> PlaceSubmodulesAsync(string root, IReadOnlyList<SubmodulePlaced> submodules, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(submodules);
+
+        var answer = await AskAsync<SubmodulesPlacedAnswer>(SyncServe.PlaceSubmodules, root, [.. SubmoduleWords.Placing(submodules).Select(HostArgument.Of)], cancellationToken).ConfigureAwait(false)
+            ?? throw Unanswered($"whether the submodules of '{root}' are in place");
+
+        return answer.Moved.Count == submodules.Count
+            ? answer.Moved
+            : throw SyncServe.DifferentBuilds($"{Host} answered {answer.Moved.Count} of the {submodules.Count} submodules placed in '{root}'. The two ends are different builds.");
+    }
+
+    /// <inheritdoc/>
+    public Task RemoveSubmodulesAsync(string root, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+
+        return AskAsync<object>(SyncServe.RemoveSubmodules, root, [.. paths.Select(HostArgument.Of)], cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -266,6 +310,7 @@ public sealed class RemoteSyncTransport(
             Hollow = answer.Hollow,
             Withholding = answer.Withholding,
             NamesIgnoreCase = answer.NamesIgnoreCase,
+            Repositories = answer.Repositories,
         };
     }
 

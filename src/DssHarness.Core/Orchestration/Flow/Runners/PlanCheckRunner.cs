@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -56,8 +57,8 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                 {
                     ["ok"] = found.Problems.Count == 0,
                     ["problems"] = new JsonArray([.. found.Problems.Select(problem => (JsonNode)problem)]),
-                    ["items"] = found.Items!.DeepClone(),
-                    ["existingTests"] = new JsonArray([.. PlanValidator.ExistingTests(found.Items).Select(unit => (JsonNode)unit)]),
+                    ["items"] = found.Items.Copy(),
+                    ["existingTests"] = new JsonArray([.. PlanValidator.ExistingTests(found.Items!).Select(unit => (JsonNode)unit)]),
                 });
     }
 
@@ -156,8 +157,8 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
             checkedItems = new JsonArray(
                 [.. items
                     .Where(item => FlowWorkItems.NameOf(item) is not { } named || !owedNames.Contains(named, StringComparer.Ordinal) && !withdrawn.Holds(named))
-                    .Select(item => item?.DeepClone()),
-                 .. owed!.Select(item => item?.DeepClone())]);
+                    .Select(item => item?.Copy()),
+                 .. owed!.Select(item => item?.Copy())]);
 
             // An owed item may bear the name of one an earlier round carries: a changed or a removed piece names the item
             // it changes or takes back. The round's own items may not, where the round builds them: a round that carries
@@ -256,7 +257,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
         {
             checkedItems = new JsonArray(
                 [.. checkedItems
-                    .Select(item => item?.DeepClone())
+                    .Select(item => item?.Copy())
                     .OrderBy(item => item is JsonObject held && Settling(held) is { Length: > 0 } ? 0 : 1)]);
         }
 

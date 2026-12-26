@@ -55,6 +55,19 @@ public sealed record AffectedAnswer(
     /// <summary>Each file whose text changed, once, whatever reads it: a unit whose command names one by its path runs what changed.</summary>
     public IReadOnlyList<string> Edited { get; init; } = [];
 
+    /// <summary>
+    /// What a language's resolver lacked to bind a project the changes come to (<see cref="Codebase.CodebaseAffected.Lacking"/>): each
+    /// test the graph knows of each project taken whole for it is in <see cref="Tests"/>, and that is one of <see cref="Doubts"/>
+    /// with why; the units that may run one it does not know are chosen by this (<see cref="AffectedTests.Units"/>).
+    /// </summary>
+    public IReadOnlyList<AffectedLack> Lacking { get; init; } = [];
+
+    /// <summary>
+    /// What a language's resolver lacked where no project the graph reads builds changed files of it (<see cref="Codebase.CodebaseAffected.Unstated"/>):
+    /// which legs run whole for it, the configuration says of each (<see cref="AffectedRunners.OnLeg"/>).
+    /// </summary>
+    public IReadOnlyList<AffectedUnstated> Unstated { get; init; } = [];
+
     /// <summary>Those of <see cref="Doubts"/> each of which leaves every leg whole.</summary>
     [JsonIgnore]
     public IEnumerable<AffectedDoubt> Unbounded => Doubts.Where(doubt => doubt.Unbounded);
@@ -76,6 +89,9 @@ public sealed record AffectedAnswer(
                 || Files.Any(file => file.Ends is null || file.Ends.Any(end => end is null || end.At < 0 || end.At >= Places.Count))
                 ? "it says not by which places its changes come to the files they end in"
             : Tests.Select(reach => reach.Test).Concat(Known).Select(test => test.Problem()).FirstOrDefault(problem => problem is not null) is { } test ? test
+            : Lacking is null ? "it says not what was lacking to tell which tests its changes reach"
+            : Lacking.Select(lack => lack is null ? "it holds a lack it says nothing of" : lack.Problem()).FirstOrDefault(problem => problem is not null) is { } lacking ? lacking
+            : Unstated is null || Unstated.Any(one => one is not { Files.Count: > 0, Languages: not null } || one.Doubt < 0 || one.Doubt >= Doubts.Count) ? "it says not which changed files are of no project"
             : Doubts.Select(one => one.Problem()).FirstOrDefault(problem => problem is not null) is { } doubt ? doubt
             : Tests.GroupBy(reach => (reach.Test.Id, reach.Test.RunBy)).FirstOrDefault(twice => twice.Count() > 1) is { } same
                 ? $"it holds the test '{same.Key.Id}'{(same.Key.RunBy is { } type ? $" run by '{type}'" : string.Empty)} twice"
@@ -138,7 +154,8 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
     /// all of whose legs are such, is skipped by, before it is built: the graph selects nothing
     /// (<see cref="SelectsNothing"/>), and either nothing changed, or one strategy serves the leg's runner and that says all
     /// there is to say - never where it starts programs (<see cref="ITestShardStrategy.StartsPrograms"/>): which of its units
-    /// starts one made of what changed, or names a changed file in its command, only the leg's own build tells. A leg no
+    /// starts one made of what changed, or names a changed file in its command, only the leg's own build tells - nor where a
+    /// project is taken whole whose tests it may run, one the graph does not know among them. A leg no
     /// one strategy serves can choose nothing, so it is asked, and runs whole, saying why.
     /// </summary>
     /// <param name="serving">The strategies that serve the leg's runner (<see cref="TestShardStrategies.Serving"/>).</param>
@@ -146,7 +163,7 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
     {
         ArgumentNullException.ThrowIfNull(serving);
 
-        return SelectsNothing && (Answer.Changes.Count == 0 || serving is [{ StartsPrograms: false }]);
+        return SelectsNothing && (Answer.Changes.Count == 0 || (serving is [{ StartsPrograms: false } one] && !Answer.Lacking.Any(lack => AffectedTests.MayRun(one, lack))));
     }
 
     /// <summary>What a step whose ask selects nothing read none of (<see cref="SelectsNothingOf"/>), as the clause its skip begins with.</summary>

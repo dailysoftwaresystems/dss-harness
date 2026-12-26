@@ -88,7 +88,7 @@ public static partial class HelpTopics
             + "reaches Claude Code as JSON, escaped, inside its answer's envelope, and a token is never less than one character, "
             + "so Claude Code never cuts an answer the engine paged. The run's reporter is given "
             + $"{string.Join(", ", Agents.ClaudeCode.ClaudeCodeTools.Reporter)} alone. A step with the web takes the harness's own "
-            + $"{Agents.Runtime.AgentTools.WebFetch} - and {Agents.Runtime.AgentTools.WebSearch}, where it has a source to search - from the engine's tool server, and a step that has "
+            + $"{Agents.Runtime.AgentTools.WebFetch} and {Agents.Runtime.AgentTools.WebDownload} - and {Agents.Runtime.AgentTools.WebSearch}, where it has a source to search - from the engine's tool server, and a step that has "
             + $"a codebase graph (graph: tools) takes its one tool, {Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentGraphSupport.ToolName)}, from the same: the one MCP "
             + $"server, of type sdk, named {Agents.ClaudeCode.ClaudeCodeTools.Server}, that the launch's --mcp-config names beside --strict-mcp-config (the step's "
             + $"{Agents.ClaudeCode.ClaudeLaunch.McpFileName}), served in the engine's own process over the launch's control channel - its initialize, "

@@ -1,0 +1,88 @@
+using System.Globalization;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
+
+namespace DssHarness.Tests;
+
+public sealed partial class ImplementationFlowTests
+{
+    /// <summary>How many times a whole run of the shipped flow starts git.</summary>
+    public sealed class GitStarts
+    {
+        /// <summary>How many times a whole run of one item starts git, at most, the deletion of the read-only agents its done end finds among them.</summary>
+        private const int OfOneItem = 215;
+
+        /// <summary>How many times each item more starts git, at most: its agent's tree and its reviewers', its folds and its commit.</summary>
+        private const int OfEachMore = 110;
+
+        /// <summary>
+        /// A whole run of the shipped flow - each item built in its agent's tree, folded, committed, reviewed and its trees
+        /// deleted, by the engine's own steps - starts git no more often than its work needs, and each item more costs the
+        /// same again: what is asked of a state nothing can have changed is asked once, what one git tells together is asked
+        /// together, and nothing is asked for each agent the run already holds. Counted, never timed.
+        /// </summary>
+        [Fact]
+        public async Task AWholeRun_StartsGitNoOftenerThanItsWorkNeeds_AndEachItemMoreCostsTheSame()
+        {
+            var one = await CountedAsync(1);
+            var three = await CountedAsync(3);
+
+            Assert.True(one.Count <= OfOneItem, $"a run of one item started git {Said(one)}");
+            Assert.True(three.Count - one.Count <= 2 * OfEachMore, $"a run of one item started git {Said(one)}\na run of three started it {Said(three)}");
+
+            // Where a tree is, and what its making proved of it, is asked once: by the making itself, for every agent's tree.
+            foreach (var tree in three.Where(git => git.WorkingDirectory?.Contains(".worktrees", StringComparison.Ordinal) == true).GroupBy(git => git.WorkingDirectory, StringComparer.OrdinalIgnoreCase))
+            {
+                Assert.Equal((1, 1), (tree.Count(git => git.Arguments.Contains("--absolute-git-dir")), tree.Count(git => git.Arguments.Contains("count-objects"))));
+            }
+
+            static string Said(IReadOnlyList<ProcessRequest> gits)
+                => $"{gits.Count.ToString(CultureInfo.InvariantCulture)} times: {string.Join(", ", gits.GroupBy(CountingProcesses.Named, StringComparer.Ordinal).OrderByDescending(asked => asked.Count()).Select(asked => $"{asked.Key} {asked.Count().ToString(CultureInfo.InvariantCulture)}"))}";
+        }
+
+        /// <summary>
+        /// Every git a whole run of <paramref name="count"/> items starts, less the two questions only some systems need: a
+        /// commit's files, listed where the machine holds a path to a limit or finds a name in any case, and the index's names,
+        /// where it finds one only as it is spelt.
+        /// </summary>
+        private static async Task<IReadOnlyList<ProcessRequest>> CountedAsync(int count)
+        {
+            using var temp = new TempDirectory();
+            CountingProcesses counted = null!;
+            var items = Enumerable.Range(1, count).Select(item => $"i{item.ToString(CultureInfo.InvariantCulture)}").ToList();
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: NoLegs.One,
+                processes: inner => counted = new CountingProcesses(inner),
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan([.. items.Select(item => One(item, $"src/{item}/**"))])));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition == "implementer" && step.Workspace.Worktree is { } tree)
+                        {
+                            foreach (var item in items.Where(item => step.Prompt.Contains($"src/{item}/**", StringComparison.Ordinal)))
+                            {
+                                OrchestrationKit.Write(tree, Path.Combine("src", item, "work.cs"), $"namespace Tool.{item};\n");
+                            }
+                        }
+
+                        return null;
+                    };
+                });
+            var from = counted.Started.Count;
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            var gits = counted.Started.Skip(from).Where(started => started.FileName == "git").ToList();
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            // Each item's work was folded and committed, by the engine's own steps.
+            Assert.All(items, item => Assert.True(File.Exists(Path.Combine(temp.Path, "src", item, "work.cs"))));
+            Assert.Equal(count, gits.Count(git => CountingProcesses.Named(git) == "git commit"));
+
+            return [.. gits.Where(git => CountingProcesses.Named(git) != "git ls-tree" && !(git.Arguments.Contains("ls-files") && git.Arguments.Contains("--cached")))];
+        }
+    }
+}

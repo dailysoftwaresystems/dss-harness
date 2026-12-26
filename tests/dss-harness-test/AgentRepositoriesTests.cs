@@ -108,6 +108,7 @@ public sealed class AgentRepositoriesTests
             [
                 $"include.path={Path.Join(common, "config")}",
                 .. (await harness.RunGitAsync(probe, ["config", "--file", Path.Combine(probe, ".git", "config"), "--list"], Token)).OutputLines,
+                "core.logallrefupdates=true",
                 "gc.auto=0",
                 "maintenance.auto=false",
                 "fetch.writecommitgraph=false",
@@ -728,6 +729,348 @@ public sealed class AgentRepositoriesTests
             + "--force to delete it anyway.",
             refused.Outcome.Message);
         Assert.True(Directory.Exists(Path.Combine(path, ".git")));
+    }
+
+    /// <summary>
+    /// A commit made inside that HEAD no longer reaches is counted whatever HEAD is - on a branch with no commit yet, back
+    /// where the tree was made, on a commit of its own beside it - by the log the repository keeps though the main checkout's
+    /// configuration, which it includes, keeps none; and the refusal says how to see and keep it, which does.
+    /// </summary>
+    [Theory]
+    [InlineData("unborn", false)]
+    [InlineData("unborn", true)]
+    [InlineData("back", false)]
+    [InlineData("beside", false)]
+    public async Task ACommitItsHeadWasMovedOff_IsCounted_WhateverHeadIs(string head, bool onABranch)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeHarnessAsync(temp.Path, Token, new Core.Configuration.HarnessConfig { Worktrees = OrchestrationKit.Settings });
+        await harness.RunGitAsync(temp.Path, ["config", "core.logAllRefUpdates", "false"], Token);
+        var main = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, Token))!.Path;
+        var path = await MakeBelowRootAsync(harness, main);
+        var based = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+
+        if (onABranch)
+        {
+            await harness.RunGitAsync(path, ["switch", "--quiet", "-c", "work"], Token);
+        }
+
+        await harness.RunGitAsync(path, ["commit", "--quiet", "--allow-empty", "-m", "inside"], Token);
+        var inside = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+        await harness.RunGitAsync(path, head == "unborn" ? ["switch", "--quiet", "--orphan", "fresh"] : ["checkout", "--quiet", "--detach", based], Token);
+        var own = string.Empty;
+
+        if (head == "beside")
+        {
+            await harness.RunGitAsync(path, ["commit", "--quiet", "--allow-empty", "-m", "beside"], Token);
+            var beside = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+            own = $"1 commit(s) up to {beside} were made in its own repository, and no ref of the main checkout's reaches them "
+                + $"(run 'git -C {main} fetch {path} HEAD' and branch FETCH_HEAD there, or push them); ";
+        }
+
+        Assert.Empty(await harness.GitClient.GetStatusAsync(path, Token));
+
+        var refused = await harness.WorktreeService.DeleteAsync(main, "o1/a", force: false, deleteEvidence: false, cancellationToken: Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.Outcome.ExitCode);
+        Assert.Contains(
+            $"because {own}1 commit(s) its HEAD does not reach were made in its own repository, and no ref of the main checkout's reaches them "
+            + $"(run 'git -C {path} log --all --reflog --not --alternate-refs' to see them, then 'git -C {path} branch <name> <commit>' and "
+            + $"'git -C {main} fetch {path} <name>:<name>' for each to keep)",
+            refused.Outcome.Message,
+            StringComparison.Ordinal);
+
+        // What it says to do does: the commit is seen, and kept by the main checkout's own ref.
+        Assert.Contains(inside, (await harness.RunGitAsync(path, ["log", "--format=%H", "--all", "--reflog", "--not", "--alternate-refs"], Token)).OutputLines);
+        await harness.RunGitAsync(path, ["branch", "kept", inside], Token);
+        await harness.RunGitAsync(main, ["fetch", "--quiet", path, "kept:kept"], Token);
+
+        if (head != "beside")
+        {
+            Assert.Equal(HarnessExit.Success, (await harness.WorktreeService.DeleteAsync(main, "o1/a", force: false, deleteEvidence: false, cancellationToken: Token)).Outcome.ExitCode);
+        }
+
+        Assert.Equal(inside, await harness.GitClient.ResolveCommitAsync(main, "refs/heads/kept", Token));
+    }
+
+    /// <summary>
+    /// A commit HEAD was moved off whose work stands elsewhere, or was put in another's place on purpose, keeps nothing from
+    /// the deletion: one an amend, a reset or a rebase replaced; one gone away from whose files the main checkout holds as it
+    /// left them, folded and not committed, or committed among others and changed since, a part of them so and a part so; and
+    /// one whose patch it took, however the person's configuration has git write one.
+    /// </summary>
+    [Theory]
+    [InlineData("amended")]
+    [InlineData("reset to its base, its changes folded otherwise")]
+    [InlineData("rebased")]
+    [InlineData("folded and not committed")]
+    [InlineData("folded, committed and changed since")]
+    [InlineData("its patch taken")]
+    [InlineData("two of them, folded as one")]
+    [InlineData("a part committed and a part not")]
+    public async Task ACommitLeftOnPurpose_OrWhoseWorkStandsElsewhere_KeepsNothingFromTheDeletion(string how)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeHarnessAsync(temp.Path, Token, new Core.Configuration.HarnessConfig { Worktrees = OrchestrationKit.Settings });
+        var main = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, Token))!.Path;
+        File.WriteAllText(Path.Combine(main, "shared.txt"), string.Concat(Enumerable.Range(1, 30).Select(line => $"{line}\n")));
+        await harness.CommitAllAsync(main, "shared", Token);
+        var path = await MakeBelowRootAsync(harness, main);
+        var based = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+        Task GitAsync(string directory, params string[] arguments) => harness.RunGitAsync(directory, arguments, Token);
+        void Write(string root, string name, string text) => File.WriteAllText(Path.Combine(root, name), text);
+
+        var changed = string.Concat(Enumerable.Range(1, 30).Select(line => line == 25 ? "the agent's\n" : $"{line}\n"));
+        Write(path, "shared.txt", changed);
+        Write(path, "made.txt", "made\n");
+        await harness.CommitAllAsync(path, "inside", Token);
+        var inside = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+
+        switch (how)
+        {
+            case "amended":
+                Write(path, "made.txt", "made better\n");
+                await GitAsync(path, "commit", "--quiet", "--amend", "--all", "--message", "better");
+                await GitAsync(path, "reset", "--quiet", "--hard", based);
+                break;
+            case "reset to its base, its changes folded otherwise":
+                await GitAsync(path, "reset", "--quiet", "--soft", based);
+                Write(path, "made.txt", "made better\n");
+                Write(main, "made.txt", "made better\n");
+                await GitAsync(path, "reset", "--quiet", "--hard", based);
+                break;
+            case "rebased":
+                await GitAsync(main, "commit", "--quiet", "--allow-empty", "--message", "since");
+                var since = (await harness.GitClient.ResolveCommitAsync(main, "HEAD", Token))!;
+                await GitAsync(path, "rebase", "--quiet", since);
+                await GitAsync(main, "fetch", "--quiet", path, "HEAD:refs/heads/kept");
+                break;
+            case "folded and not committed":
+                Write(main, "shared.txt", changed);
+                Write(main, "made.txt", "made\n");
+                await GitAsync(path, "checkout", "--quiet", "--detach", based);
+                break;
+            case "folded, committed and changed since":
+                Write(main, "shared.txt", changed);
+                Write(main, "made.txt", "made\n");
+                Write(main, "another.txt", "another agent's\n");
+                await harness.CommitAllAsync(main, "folds of two", Token);
+                Write(main, "made.txt", "changed since\n");
+                await harness.CommitAllAsync(main, "since", Token);
+                await GitAsync(path, "checkout", "--quiet", "--detach", based);
+                break;
+            case "its patch taken":
+                // Beside another change of the same file, so no version of it is the agent's.
+                Write(main, "shared.txt", string.Concat(Enumerable.Range(1, 30).Select(line => line == 3 ? "the main tree's\n" : $"{line}\n")));
+                await harness.CommitAllAsync(main, "beside it", Token);
+                await GitAsync(main, "fetch", "--quiet", path, "HEAD");
+                await GitAsync(main, "cherry-pick", "FETCH_HEAD");
+                await GitAsync(path, "checkout", "--quiet", "--detach", based);
+                break;
+            case "two of them, folded as one":
+                Write(path, "made.txt", "made better\n");
+                await harness.CommitAllAsync(path, "inside again", Token);
+                Write(main, "shared.txt", changed);
+                Write(main, "made.txt", "made better\n");
+                await harness.CommitAllAsync(main, "fold", Token);
+                await GitAsync(path, "checkout", "--quiet", "--detach", based);
+                break;
+            case "a part committed and a part not":
+                Write(main, "shared.txt", changed);
+                await harness.CommitAllAsync(main, "a part", Token);
+                Write(main, "made.txt", "made\n");
+                await GitAsync(path, "checkout", "--quiet", "--detach", based);
+                break;
+        }
+
+        Assert.NotEqual(inside, await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token));
+
+        var deleted = await harness.WorktreeService.DeleteAsync(main, "o1/a", force: false, deleteEvidence: false, cancellationToken: Token);
+
+        Assert.True(HarnessExit.Success == deleted.Outcome.ExitCode, deleted.Outcome.Message);
+        Assert.False(Directory.Exists(path));
+    }
+
+    /// <summary>
+    /// A commit gone away from whose work the main checkout did not take is counted, whatever else there looks like it: a
+    /// version its history held before they parted, which the commit took the file back to, or the same change made there and
+    /// undone before; the same lines but for their spaces; the object in its store that no ref reaches, fetched, or its own
+    /// and amended away.
+    /// </summary>
+    [Theory]
+    [InlineData("a file taken back to an older version")]
+    [InlineData("the same change made and undone before")]
+    [InlineData("the same lines with other spaces")]
+    [InlineData("fetched, and kept by no ref")]
+    [InlineData("the main checkout's own, kept by no ref")]
+    public async Task ACommitWhoseWorkTheMainCheckoutDidNotTake_IsCounted(string how)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeHarnessAsync(temp.Path, Token, new Core.Configuration.HarnessConfig { Worktrees = OrchestrationKit.Settings });
+        var main = (await harness.GitClient.GetMainWorktreeAsync(temp.Path, Token))!.Path;
+
+        async Task CommitAsync(string root, string text)
+        {
+            File.WriteAllText(Path.Combine(root, "shared.txt"), text);
+            await harness.CommitAllAsync(root, "shared", Token);
+        }
+
+        await CommitAsync(main, "one\n");
+        await CommitAsync(main, "two\n");
+
+        if (how == "the same change made and undone before")
+        {
+            await CommitAsync(main, "one\n");
+            await CommitAsync(main, "two\n");
+        }
+
+        var path = await MakeBelowRootAsync(harness, main);
+        var based = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+
+        if (how == "the main checkout's own, kept by no ref")
+        {
+            File.WriteAllText(Path.Combine(main, "shared.txt"), "amended\n");
+            await harness.RunGitAsync(main, ["commit", "--quiet", "--amend", "--all", "--message", "amended"], Token);
+            var now = (await harness.GitClient.ResolveCommitAsync(main, "HEAD", Token))!;
+            await harness.RunGitAsync(path, ["checkout", "--quiet", "--detach", now], Token);
+            await harness.RunGitAsync(main, ["update-ref", "refs/harness/worktree-base/o1/a", now], Token);
+        }
+        else
+        {
+            await CommitAsync(path, how.StartsWith("the same lines", StringComparison.Ordinal) ? "if\n    two\n" : how.StartsWith("fetched", StringComparison.Ordinal) ? "three\n" : "one\n");
+
+            if (how == "the same lines with other spaces")
+            {
+                await CommitAsync(main, "if\n\ttwo\n");
+            }
+            else if (how == "fetched, and kept by no ref")
+            {
+                await harness.RunGitAsync(main, ["fetch", "--quiet", "--no-write-fetch-head", path, "HEAD"], Token);
+            }
+
+            await harness.RunGitAsync(path, ["checkout", "--quiet", "--detach", based], Token);
+        }
+
+        var refused = await harness.WorktreeService.DeleteAsync(main, "o1/a", force: false, deleteEvidence: false, cancellationToken: Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.Outcome.ExitCode);
+        Assert.Contains("because 1 commit(s) its HEAD does not reach were made in its own repository", refused.Outcome.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(path));
+    }
+
+    /// <summary>A commit made in an agent's repository while its commits are counted is counted: with those left asked for first, HEAD reaches it as the rest are.</summary>
+    [Fact]
+    public async Task ACommitMadeWhileThoseLeftAreLookedFor_IsCounted()
+    {
+        using var temp = new TempDirectory();
+        var (harness, main, path) = await InitializedAsync(temp);
+        var based = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+        File.WriteAllText(Path.Combine(path, "left.txt"), "left\n");
+        await harness.CommitAllAsync(path, "left", Token);
+        await harness.RunGitAsync(path, ["checkout", "--quiet", "--detach", based], Token);
+        var made = false;
+        var git = new InterceptingGitClient(harness.GitClient)
+        {
+            BeforeListBeyondEveryRef = directory =>
+            {
+                if (!made)
+                {
+                    made = true;
+                    File.WriteAllText(Path.Combine(directory, "since.txt"), "since\n");
+                    harness.CommitAllAsync(directory, "since", Token).GetAwaiter().GetResult();
+                }
+            },
+        };
+
+        var refused = await WorktreeRemovalTests.Service(harness, git).DeleteAsync(main, "o1/a", force: false, deleteEvidence: false, cancellationToken: Token);
+
+        Assert.True(made);
+        Assert.Equal(HarnessExit.Refused, refused.Outcome.ExitCode);
+        Assert.Contains("because 2 commit(s) its HEAD does not reach were made in its own repository", refused.Outcome.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>However many commits were left, git is asked the same few times, and of those the main checkout took one by one, or as one, none is told.</summary>
+    [Fact]
+    public async Task HoweverManyWereLeft_GitIsAskedAsOften()
+    {
+        using var temp = new TempDirectory();
+        var (harness, main, path) = await InitializedAsync(temp);
+        var based = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+        var asked = 0;
+        var git = new InterceptingGitClient(harness.GitClient) { BeforeEveryCall = () => asked++ };
+        var counts = new List<int>();
+
+        async Task<IReadOnlySet<string>> LeftAsync()
+        {
+            asked = 0;
+            var left = await new LeftCommits(git, harness.FileSystem).FindAsync(main, path, based, Token);
+            counts.Add(asked);
+            return left;
+        }
+
+        for (var at = 1; at <= 4; at++)
+        {
+            File.WriteAllText(Path.Combine(path, $"{at}.txt"), $"{at}\n");
+            await harness.CommitAllAsync(path, $"{at}", Token);
+            await harness.RunGitAsync(path, ["checkout", "--quiet", "--detach", based], Token);
+
+            Assert.Equal(at, (await LeftAsync()).Count);
+        }
+
+        for (var at = 1; at <= 3; at++)
+        {
+            File.WriteAllText(Path.Combine(main, $"{at}.txt"), $"{at}\n");
+        }
+
+        await harness.CommitAllAsync(main, "three as one", Token);
+
+        Assert.Single(await LeftAsync());
+        Assert.Single(counts.Distinct());
+    }
+
+    /// <summary>A commit gone away from of whose files the main checkout holds one and not the other is counted: part of its work stands nowhere else.</summary>
+    [Fact]
+    public async Task ACommitGoneAwayFrom_OfWhichTheMainCheckoutHoldsAPart_IsCounted()
+    {
+        using var temp = new TempDirectory();
+        var (harness, main, path) = await InitializedAsync(temp);
+        var based = (await harness.GitClient.ResolveCommitAsync(path, "HEAD", Token))!;
+        File.WriteAllText(Path.Combine(path, "one.txt"), "one\n");
+        File.WriteAllText(Path.Combine(path, "two.txt"), "two\n");
+        await harness.CommitAllAsync(path, "inside", Token);
+        await harness.RunGitAsync(path, ["checkout", "--quiet", "--detach", based], Token);
+        File.WriteAllText(Path.Combine(main, "one.txt"), "one\n");
+
+        var refused = await harness.WorktreeService.DeleteAsync(main, "o1/a", force: false, deleteEvidence: false, cancellationToken: Token);
+
+        Assert.Equal(HarnessExit.Refused, refused.Outcome.ExitCode);
+        Assert.Contains("because 1 commit(s) its HEAD does not reach were made in its own repository", refused.Outcome.Message, StringComparison.Ordinal);
+        Assert.True(Directory.Exists(path));
+    }
+
+    /// <summary>
+    /// HEAD's log read as the moves it tells: a commit gone away from is left, until HEAD comes back to it and an amend or a
+    /// reset replaces it, by whoever's name holds a tab; one HEAD was at that the next line does not begin at is left by a branch begun with no commit.
+    /// </summary>
+    [Fact]
+    public void WhatHeadsLogSaysWasLeft()
+    {
+        static string Id(char digit) => new(digit, 40);
+        static string Line(char from, char to, string why) => $"{Id(from)} {Id(to)} A\tB <a@example.com> 1700000000 +0000\t{why}\n";
+        static string Away(char from, char to) => Line(from, to, $"checkout: moving from {Id(from)} to {Id(to)}");
+        var made = Line('0', '1', $"checkout: moving from main to {Id('1')}") + Line('1', 'a', "commit: a");
+
+        Assert.Empty(LeftCommits.LeftBy(string.Empty, Id('1')));
+        Assert.Empty(LeftCommits.LeftBy(made, Id('a')));
+        Assert.Equal([Id('a')], LeftCommits.LeftBy(made, null));
+        Assert.Equal([Id('a')], LeftCommits.LeftBy(made + Away('a', '1'), Id('1')));
+        Assert.Empty(LeftCommits.LeftBy(made + Line('a', '1', $"reset: moving to {Id('1')}"), Id('1')));
+        Assert.Empty(LeftCommits.LeftBy(made + Line('a', 'b', "commit (amend): b"), Id('b')));
+        Assert.Empty(LeftCommits.LeftBy(made + Away('a', '1') + Away('1', 'a') + Line('a', '1', $"reset: moving to {Id('1')}"), Id('1')));
+        Assert.Equal([Id('a')], LeftCommits.LeftBy(made + Line('0', 'b', "commit (initial): b"), Id('b')));
     }
 
     /// <summary>

@@ -214,7 +214,7 @@ public static class RunStateReports
         {
             "memory" => "for its machine's memory in use to fall",
             "room" => "for the room its build needs on its machine's disk",
-            _ when wait["ahead"] is JsonArray { Count: > 0 } ahead => $"in its machine's queue, behind {ReportText.Listed(ahead.Select(tenant => tenant!.ToString()), "and")}",
+            _ when wait["ahead"] is JsonArray { Count: > 0 } ahead => $"in its machine's queue, behind {ReportText.Listed(ahead.Select(tenant => tenant!.ToWords()), "and")}",
             _ => "in its machine's queue",
         };
 
@@ -230,7 +230,7 @@ public static class RunStateReports
 
         // How long a test has run is said where the test is.
         var untold = Each(tests, "untold")
-            .Select(group => (Of: (group["of"] as JsonArray ?? []).Select(name => name!.ToString()).Where(name => name != "seconds").ToList(), Why: Text(group, "why")))
+            .Select(group => (Of: (group["of"] as JsonArray ?? []).Select(name => name!.ToWords()).Where(name => name != "seconds").ToList(), Why: Text(group, "why")))
             .Where(group => group.Of.Count > 0)
             .Select(group => $"{ReportText.Listed(group.Of, "and")} untold: {group.Why}");
 
@@ -242,16 +242,16 @@ public static class RunStateReports
     private static string Said(double seconds) => LedgerReport.SaidDuration(TimeSpan.FromSeconds(seconds));
 
     /// <summary>The member as the text or the number it is; <see langword="null"/> where it is not there.</summary>
-    private static string? Text(JsonObject node, string name) => node[name] is JsonValue value ? value.ToString() : null;
+    private static string? Text(JsonObject node, string name) => node[name] is JsonValue value ? value.ToWords() : null;
 
     private static double? Seconds(JsonObject node, string name)
-        => node[name] is JsonValue value && double.TryParse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) ? seconds : null;
+        => node[name] is JsonValue value && double.TryParse(value.ToText(), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds) ? seconds : null;
 
     private static IEnumerable<JsonObject> Each(JsonObject node, string name) => (node[name] as JsonArray ?? []).OfType<JsonObject>();
 
     /// <summary>Why the member <paramref name="of"/> names is not told; <see langword="null"/> where nothing says.</summary>
     private static string? Why(JsonObject node, string of)
-        => Each(node, "untold").Where(group => group["of"] is JsonArray names && names.Any(name => name?.ToString() == of)).Select(group => Text(group, "why")).ToList() is { Count: > 0 } whys
+        => Each(node, "untold").Where(group => group["of"] is JsonArray names && names.Any(name => name?.ToWords() == of)).Select(group => Text(group, "why")).ToList() is { Count: > 0 } whys
             ? ReportText.Apart(whys)
             : null;
 
@@ -291,7 +291,7 @@ public static class RunStateReports
             node["phases"] = new JsonArray([.. leg.Phases.Select(phase => (JsonNode)PhaseNode(phase, apart, shown))]);
         }
 
-        Put(node, "there", leg.There?.Document?["run"]?.DeepClone());
+        Put(node, "there", leg.There?.Document?["run"]?.Copy());
         PutUntold(node, leg.Untold.Select(why => ("phases", (string?)why)));
 
         return node;

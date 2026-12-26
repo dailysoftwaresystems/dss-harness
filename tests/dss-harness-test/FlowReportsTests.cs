@@ -397,7 +397,12 @@ public sealed class FlowReportsTests
 
         _ = FlowReports.Write(harness.FileSystem, new FlowRunReportSource(layout, file), "paused: plan handed off", 3, ended);
 
-        var session = JsonNode.Parse(harness.FileSystem.ReadAllText(layout.ReportJsonFile))!["session"]!;
+        var report = harness.FileSystem.ReadAllText(layout.ReportJsonFile);
+        var session = JsonNode.Parse(report)!["session"]!;
+
+        // A person reads the report by its lines: it is indented whole, where a record's own values each stand on one.
+        Assert.Equal(JsonNode.Parse(report)!.ToJsonString(DssHarness.Core.FileSystem.JsonStateFile.Options) + "\n", report);
+        Assert.Contains("\n  \"session\": {\n    \"summary\": ", report, StringComparison.Ordinal);
 
         Assert.True(
             JsonNode.DeepEquals(

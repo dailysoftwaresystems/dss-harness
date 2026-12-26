@@ -27,6 +27,12 @@ internal enum GraphFileAnswers
 
     /// <summary>A declaration a program begins at (<see cref="ExtractNode.Entry"/>).</summary>
     Entries = 32,
+
+    /// <summary>What its resolver lacked to bind its project (<see cref="FileExtract.Lack"/>), or the project it declares (<see cref="ExtractBuilt.Lack"/>).</summary>
+    Lacking = 64,
+
+    /// <summary>That what a project is built on may be more than its files tell (<see cref="FileExtract.ProjectsUnseen"/>).</summary>
+    ProjectsUnseen = 128,
 }
 
 /// <summary>The one reading of what an extract answers (<see cref="GraphFileAnswers"/>).</summary>
@@ -43,5 +49,7 @@ internal static class GraphFileAnswersOf
                 | (Work.Each(extract.Nodes).Any(node => node.Listed is not null || (node.WithHolder && (node.Test || node.TestByMacro))) ? GraphFileAnswers.Tests : GraphFileAnswers.None)
                 | (extract.Dynamic.Any(mark => mark.Kind == CodeGraphResolverMarks.Unbound) ? GraphFileAnswers.Unbound : GraphFileAnswers.None)
                 | (extract.Nodes.Any(node => node.Entry) ? GraphFileAnswers.Entries : GraphFileAnswers.None)
+                | (extract.Lack is null && extract.Built?.Lack is null ? GraphFileAnswers.None : GraphFileAnswers.Lacking)
+                | (extract.ProjectsUnseen ? GraphFileAnswers.ProjectsUnseen : GraphFileAnswers.None)
                 | (extract.SaysOfCode ? GraphFileAnswers.SaysOfCode : GraphFileAnswers.None);
 }

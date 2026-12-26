@@ -371,7 +371,7 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task Sites_ReachWhatOverridesAndIsOverridden_AndWhatImplements_ByEachEdgeThatSaysSo()
         {
-            using var tree = await TreeAsync(
+            using var tree = await ByNamesAsync("python", 
                 ("src/Animals.cs", "namespace Demo.Animals;\n\npublic class Animal\n{\n    public virtual string Sound()\n    {\n        return \"...\";\n    }\n}\n\npublic sealed class Dog : Animal\n{\n    public override string Sound()\n    {\n        return \"woof\";\n    }\n}\n"),
                 ("zoo/animals.py", "class Animal:\n    def sound(self):\n        return \"...\"\n\n\nclass Dog(Animal):\n    def sound(self):\n        return \"woof\"\n"));
             var queries = await QueriesAsync(tree);
@@ -409,9 +409,9 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task Sites_EndWithOneLineNamingWhatTheLanguagesTheyShowDoNotSee()
         {
-            // A file holding a mark of one kind; a file the linker left candidates in and holds no mark.
-            using var marked = await TreeAsync(("shop/total.py", "def total(cart):\n    \"\"\"The cart's total.\"\"\"\n    return sum(getattr(line, name) for line in cart.lines)\n"));
-            using var typed = await TreeAsync(("shop/total.py", "class Tea:\n    def cents(self):\n        return 350\n\n\nclass Cake:\n    def cents(self):\n        return 500\n\n\ndef total(cart):\n    return cart.cents()\n"));
+            // A file holding a mark of one kind, and one holding a mark of another.
+            using var marked = await ByNamesAsync("python", ("shop/total.py", "def total(cart):\n    \"\"\"The cart's total.\"\"\"\n    return sum(getattr(line, name) for line in cart.lines)\n"));
+            using var typed = await ByNamesAsync("python", ("shop/total.py", "def total(make):\n    return make()\n"));
 
             var computed = (await AskAsync(Tool(marked, await QueriesAsync(marked)), """{"op":"sites","data":"total"}""")).Text.Split('\n');
             var duck = (await AskAsync(Tool(typed, await QueriesAsync(typed)), """{"op":"sites","data":"total"}""")).Text.Split('\n');
@@ -429,13 +429,13 @@ public sealed partial class CodebaseGraphToolTests
             }
 
             Assert.Equal([LimitsOf("python", [PythonReading.ComputedAttribute])], Tail(computed));
-            Assert.Equal([LimitsOf("python", [CodeGraphLimit.Candidates])], Tail(duck));
+            Assert.Equal([LimitsOf("python", [PythonReading.FunctionValue])], Tail(duck));
             Assert.Equal("coverage: 2 file(s) the graph is unsure of, searched by text too - 2 hit(s)", computed.Single(line => line.Contains("unsure of", StringComparison.Ordinal)));
 
             // The line itself, as the answer writes it: a limit some file shows by its name and how many show it, how many others there are, and
             // where each is said in full - never its words, the same in every answer.
-            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python computed-attributes (1 file(s)), none of its 28 other kinds"], Tail(computed));
-            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python duck-typing (1 file(s)), none of its 28 other kinds"], Tail(duck));
+            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python computed-attributes (1 file(s)), none of its 27 other kinds"], Tail(computed));
+            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python untyped-values (1 file(s)), none of its 27 other kinds"], Tail(duck));
 
             // A language the tree holds files of - C#'s - and the answer shows no place in: nothing of it is said.
             Assert.All(new[] { computed, duck }, answer => Assert.DoesNotContain(Tail(answer), line => line.Contains("csharp ", StringComparison.Ordinal)));
@@ -443,29 +443,21 @@ public sealed partial class CodebaseGraphToolTests
                 CodeGraphExtractors.OfThisBuild.Find("python")!.Help.DoesNotSee.Where(limit => !limit.Says.StartsWith("computed attribute access", StringComparison.Ordinal)),
                 limit => Assert.Contains($"    {limit.Name}: does not see", HelpTopics.Render(DssHarness.Core.Output.HelpTopicNames.CodebaseGraphLanguages), StringComparison.Ordinal));
 
-            // What makes each shown: the signs the limits name - the kind of the mark the one file holds, candidates the other is left.
+            // What makes each shown: the signs the limits name - the kind of the mark each file holds.
             var limits = CodeGraphExtractors.OfThisBuild.Find("python")!.Help.DoesNotSee;
 
             Assert.Equal([PythonReading.ComputedAttribute], Assert.Single(limits, limit => limit.Says.StartsWith("computed attribute access", StringComparison.Ordinal)).Signs);
-            Assert.Equal([CodeGraphLimit.Candidates, PythonReading.FunctionValue], Assert.Single(limits, limit => limit.Says.StartsWith("a duck-typed receiver", StringComparison.Ordinal)).Signs);
+            Assert.Equal([MypyBinder.Untyped, PythonReading.FunctionValue], Assert.Single(limits, limit => limit.Says.StartsWith("a member reached through a value whose type", StringComparison.Ordinal)).Signs);
 
             // Every limit whose sign the code can give: the two above, and the others the reader marks or the linker finds.
             Assert.Equal(14, limits.Count(limit => limit.Signs.Count > 0));
 
-            // A file whose bracket never closes; one whose call reaches through an import that names no file of the tree; one whose
-            // call names what nothing the file says binds; a test given a fixture no conftest.py provides; a script whose bare import
-            // stands at two places, its call through it a candidate of each though one place alone declares it - each holding the
-            // literal the answer shows it by - and a page another template engine writes, which holds no place of the data. Each file
-            // the answer shows shows the limits its own sign names, of its own language, and no other: a library's call shows no name
-            // nothing binds and no fixture, and a call through an import of two places no duck-typed receiver.
-            using var signed = await TreeAsync(
+            // A file whose bracket never closes; one whose call reaches through an import that names no file of the tree - each holding
+            // the literal the answer shows it by - and a page another template engine writes, which holds no place of the data. Each file
+            // the answer shows shows the limits its own sign names, of its own language, and no other.
+            using var signed = await ByNamesAsync("python",
                 ("shop/total.py", "def total(cart):\n    return sum(\n"),
                 ("shop/rates.py", "from vendor.rates import convert\n\n\ndef rate():\n    name = \"total\"\n    return convert(1)\n"),
-                ("shop/tally.py", "def tally():\n    name = \"total\"\n    return undeclared_total()\n"),
-                ("tests/test_rates.py", "def test_rate(tmp_path):\n    name = \"total\"\n    assert tmp_path\n"),
-                ("tools/run.py", "import helper\n\n\ndef run():\n    name = \"total\"\n    return helper.pack()\n"),
-                ("tools/helper.py", "def pack():\n    return 1\n"),
-                ("helper.py", "def other():\n    return 2\n"),
                 ("web/page.html", "<main>\n  <p>{% if user %}Hello{% endif %}</p>\n</main>\n"));
             var signedQueries = await QueriesAsync(signed);
             var shown = Tail((await AskAsync(Tool(signed, signedQueries), """{"op":"sites","data":"total"}""")).Text.Split('\n'));
@@ -473,16 +465,11 @@ public sealed partial class CodebaseGraphToolTests
             // Each file's own signs, as the view reads them: the kind of its mark, and what the linker found of its references and imports.
             Assert.Equal([PythonReading.Unclosed], signedQueries.SignsOf("shop/total.py"));
             Assert.Equal([CodeGraphLimit.OutsideImport], signedQueries.SignsOf("shop/rates.py"));
-            Assert.Equal([CodeGraphLimit.Unbound], signedQueries.SignsOf("shop/tally.py"));
-            Assert.Equal([CodeGraphLimit.UnprovidedFixture], signedQueries.SignsOf("tests/test_rates.py"));
-            Assert.Equal([CodeGraphLimit.CandidateImports], signedQueries.SignsOf("tools/run.py"));
-            Assert.Empty(signedQueries.SignsOf("tools/helper.py"));
-            Assert.Empty(signedQueries.SignsOf("helper.py"));
             Assert.Equal([HtmlExtractor.OtherEngine], signedQueries.SignsOf("web/page.html"));
 
             Assert.Equal(
                 [
-                    "cannot be followed in these files ('help codebase-graph-languages' says each kind): python unseen-roots (1 file(s)), ambiguous-imports (1 file(s)), unclosed (1 file(s)), unbound-names (1 file(s)), outside-fixtures (1 file(s)), none of its 24 other kinds",
+                    "cannot be followed in these files ('help codebase-graph-languages' says each kind): python unseen-roots (1 file(s)), unclosed (1 file(s)), none of its 26 other kinds",
                 ],
                 shown);
             Assert.DoesNotContain(shown, line => line.Contains("html ", StringComparison.Ordinal));
@@ -491,10 +478,8 @@ public sealed partial class CodebaseGraphToolTests
             string[] Named(string sign) => [.. limits.Where(limit => limit.Signs.Contains(sign)).Select(limit => limit.Name)];
 
             Assert.Equal(["unseen-roots"], Named(CodeGraphLimit.OutsideImport));
-            Assert.Equal(["unbound-names"], Named(CodeGraphLimit.Unbound));
-            Assert.Equal(["outside-fixtures"], Named(CodeGraphLimit.UnprovidedFixture));
-            Assert.Equal(["ambiguous-imports"], Named(CodeGraphLimit.CandidateImports));
-            Assert.Equal(["duck-typing"], Named(CodeGraphLimit.Candidates));
+            Assert.Equal(["untyped-values"], Named(MypyBinder.Untyped));
+            Assert.Equal(["unchecked-projects"], Named(CodeGraphResolverMarks.Unbound));
             Assert.Equal(["unclosed"], Named(PythonReading.Unclosed));
             Assert.Equal(["refused-escapes"], Named(PythonReading.RefusedEscape));
         }
@@ -703,7 +688,7 @@ public sealed partial class CodebaseGraphToolTests
 
             Assert.Equal("landmark", queries.AtLine("web/page.html", 2)!.SubKind);
             Assert.Equal(("vue:src/Cart.vue", CodeNodeKinds.Type), (queries.AtLine("src/Cart.vue", 2)!.Id, queries.AtLine("src/Cart.vue", 2)!.Kind));
-            Assert.Equal(["razor:src.Pages._Total", "razor:src.Pages._Total"], new[] { 1, 2 }.Select(line => queries.AtLine("src/Pages/_Total.cshtml", line)!.Id));
+            Assert.Equal(["csharp:/Demo/AspNetCoreGeneratedDocument.src_Pages__Total", "csharp:/Demo/AspNetCoreGeneratedDocument.src_Pages__Total"], new[] { 1, 2 }.Select(line => queries.AtLine("src/Pages/_Total.cshtml", line)!.Id));
             Assert.Equal(["python:tools/run.py.(module)", "python:tools.run.go", "python:tools/run.py.(module)"], new[] { 1, 4, 6 }.Select(line => queries.AtLine("tools/run.py", line)!.Id));
             Assert.Equal("Demo", Qualified("src/One.cs", 1));
 
@@ -1033,7 +1018,7 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task Sites_ReachWhatNamesTheDefinerByItsKind_AndWhatInheritsIt()
         {
-            using var tree = await TreeAsync(
+            using var tree = await ByNamesAsync("python", 
                 ("src/Shipments.cs", "namespace Demo.Shipping;\n\npublic class Shipment\n{\n}\n\npublic sealed class ExpressShipment : Shipment\n{\n}\n\npublic static class Days\n{\n    public static int Of(Shipment shipment) => shipment is ExpressShipment ? 1 : 5;\n}\n"),
                 ("shop/__init__.py", ""),
                 ("shop/orders.py", "class Order:\n    pass\n\n\nclass ExpressOrder(Order):\n    pass\n"),
@@ -1459,7 +1444,7 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task Sites_OfAMemberNamedNewInAnotherLanguage_SearchItByItsOwnName()
         {
-            using var tree = await TreeAsync(("app/cart.py", "class Cart:\n    @classmethod\n    def new(cls):\n        return cls()\n"));
+            using var tree = await ByNamesAsync("python", ("app/cart.py", "class Cart:\n    @classmethod\n    def new(cls):\n        return cls()\n"));
             var queries = await QueriesAsync(tree);
             var made = CardOf(queries, "Cart.new");
 
@@ -1483,7 +1468,7 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task ANameADefinerIsFoundByAsItIsWritten_IsSearchedAsThatName_NeverAsTheKeyPathItWouldSpell()
         {
-            using var tree = await TreeAsync(
+            using var tree = await ByNamesAsync("python", 
                 ("src/Retry.cs", "namespace Demo;\n\npublic static class Retry\n{\n    public const int RETRY__LIMIT = 3;\n\n    public static string Name() => \"RETRY__LIMIT\";\n}\n"),
                 ("src/JwtSettings.cs", "namespace Api;\n\npublic sealed class JwtSettings\n{\n    public string Secret { get; set; } = \"\";\n}\n"),
                 ("app/foo.py", "class Foo:\n    def __validate(self):\n        return True\n\n    def run(self):\n        return self.__validate()\n"),

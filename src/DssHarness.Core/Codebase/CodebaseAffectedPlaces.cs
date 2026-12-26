@@ -85,6 +85,38 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>A project as it is built.</summary>
     public const string Project = "project";
 
+    /// <summary>
+    /// A project something of which changed, asked only where a language's tool was lacking (<see cref="Lacked"/>):
+    /// it leads to nothing but each project built on it (<see cref="CodebaseAffectedIndex.BuiltOn"/>), or that may be
+    /// (<see cref="MayDepend"/>), at any remove, and, of one of them that is bound to nothing, to all its tests (<see cref="Every"/>).
+    /// </summary>
+    public const string Depended = "depended";
+
+    /// <summary>
+    /// Every project of a kind whose files do not tell the whole of what it is built on (<see cref="CodebaseAffectedIndex.Unseen"/>), by
+    /// the kind's name: where each project something of which changed leads, as each of them may be built on it.
+    /// </summary>
+    public const string MayDepend = "mayDepend";
+
+    /// <summary>The same of a project taken whole (<see cref="Every"/>), each of them taken whole as well.</summary>
+    public const string EveryUnseen = "everyUnseen";
+
+    /// <summary>
+    /// A project taken whole, as it or one it is built on is bound to nothing and something of it, or of what it is built on,
+    /// changed: every test of the files it is built of (<see cref="CodebaseAffectedIndex.FilesOfProject"/>), and each project built on it as whole.
+    /// </summary>
+    public const string Every = "every";
+
+    /// <summary>
+    /// A file that changed, or that imports one that did at any remove, asked only where a language's tool failed on a file alone
+    /// (<see cref="CodebaseAffectedIndex.Failed"/>): it leads to nothing but each file that imports it, and, of one the tool failed on, to
+    /// what may be reached through that (<see cref="Beyond"/>).
+    /// </summary>
+    public const string Imported = "imported";
+
+    /// <summary>A file its language's tool failed on, or that imports one at any remove, where a change may be reached through that one: the tests of the file, and each file that imports it.</summary>
+    public const string Beyond = "beyond";
+
     /// <summary>The tests below a folder, by its path.</summary>
     public const string Under = "under";
 
@@ -129,7 +161,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// The kinds of place that are of no node and that every view holds, whatever it holds: what a walk's own folders, tests
     /// and languages are - the one list <see cref="NodeOf"/> and <see cref="IsHere"/> read.
     /// </summary>
-    private static readonly FrozenSet<string> OfNoNode = new[] { Under, Tested, Below }.ToFrozenSet(StringComparer.Ordinal);
+    private static readonly FrozenSet<string> OfNoNode = new[] { Under, Tested, Below, MayDepend, EveryUnseen }.ToFrozenSet(StringComparer.Ordinal);
 
     // ---- How a step no edge is leads from one place to another: what the one reached does to the one before ----
 
@@ -138,6 +170,18 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>It is declared in it, or stands in it.</summary>
     private const string Held = "held";
+
+    /// <summary>It is bound to nothing, and what changed is of it, or of what it is built on.</summary>
+    private const string Lacks = "lacks";
+
+    /// <summary>It is a file its language's tool failed on, and what changed is in it, or in what it imports.</summary>
+    private const string Fails = "fails";
+
+    /// <summary>It is a project something says is built on it (<see cref="CodebaseAffectedIndex.BuiltOn"/>).</summary>
+    private const string BuildsOn = "buildsOn";
+
+    /// <summary>It is a project that may be, as its files do not tell.</summary>
+    private const string MayBuildOn = "mayBuildOn";
 
     /// <summary>It runs it with itself, though nothing calls it.</summary>
     private const string RunsIt = "runs";
@@ -201,6 +245,18 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     private static readonly IReadOnlyList<(GraphSide Side, string Kind)> Built = [(GraphSide.Out, CodeEdgeKinds.ProjectReference)];
 
     private readonly CodebaseAffectedIndex _index = queries.Affecting;
+
+    private readonly Lazy<CodebaseAffectedLacks> _lacks = new(() => LacksOf(queries, before));
+
+    /// <summary>What languages' resolvers lacked of the view, and of the sides the changes were compared by (<see cref="GraphBefore.Lacking"/>).</summary>
+    public CodebaseAffectedLacks Lacked => _lacks.Value;
+
+    private static CodebaseAffectedLacks LacksOf(CodebaseGraphQueries queries, IReadOnlyList<GraphBefore> before)
+    {
+        var sides = GraphLacking.Together(before.SelectMany(one => one.Lacking ?? []));
+
+        return sides.Count == 0 ? queries.Affecting.Lacks : new CodebaseAffectedLacks(queries, queries.Affecting, [.. queries.Affecting.Lacking, .. sides]);
+    }
 
     private readonly ILookup<GraphAffecting, GraphWas> _was = before.SelectMany(was => was.Changes).ToLookup(was => was.Change);
 
@@ -338,6 +394,10 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         Held => $"is in {from}",
         RunsIt => $"runs {from} with it",
         RunBy => $"is run by {from}",
+        BuildsOn => $"is built on {from}",
+        MayBuildOn => $"may be built on {from}, as its project files do not tell the whole of what it is built on",
+        Lacks => $"is bound to nothing here, so what of it reaches {from} is not known",
+        Fails => $"is a file its language's tool failed on, so what of it reaches {from} is not known",
         Answers => $"declares {from}, which a call of what it answers for comes to on a value of it",
         AnsweredBy => $"is answered by {from}, which a call of it comes to on a value of a type that declares {from}",
         PastGate => $"calls what {from} answers for and makes a value of a type that declares {from}, itself or by what it runs",
@@ -364,6 +424,13 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             Loaded => OfLoaded(of),
             Content => OfContent(of),
             Project => OfProject(of),
+            Depended => OfBuiltOn(of, MayDepend, DependedAt),
+            MayDepend => _index.Unseen(of).Select(project => Step(DependedAt(project), MayBuildOn)),
+            EveryUnseen => _index.Unseen(of).Select(project => Step(Key(Every, project), MayBuildOn)),
+            Every => OfEvery(of),
+            Imported => (CodeGraphIds.PathOf(of) is { } file && _index.Failed.Contains(file) ? [Step(Key(Beyond, of), Fails)] : Enumerable.Empty<GraphStep>())
+                .Concat(Follow(of, Importing, step => Key(Imported, step.To))),
+            Beyond => Follow(of, Importing, step => Key(Beyond, step.To)).Prepend(Step(Key(Runs, of), Held)),
             Under => OfFolder(of),
             Tested when Parsed(of) is var (what, by) => OfTested(what, by),
             Below when Parsed(of) is var (what, by) => OfLanguage(what, by),
@@ -380,6 +447,24 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>The steps of <paramref name="change"/>, once each, each told a counted step (<see cref="Work.Each{T}"/>).</summary>
     /// <param name="change">A change.</param>
     public IReadOnlyList<GraphStep> Began(GraphAffecting change) => [.. Work.Each(OfChange(change)).Distinct()];
+
+    /// <summary>
+    /// What <paramref name="change"/> begins at besides (<see cref="Began"/>) where a language's tool was lacking: each project the
+    /// file is of, whole where that project is bound to nothing (<see cref="Every"/>), else as what is built on it may be
+    /// (<see cref="Depended"/>). Nothing where none was, for a change whose own file did not change, and for a document's.
+    /// </summary>
+    /// <param name="change">A change.</param>
+    public IEnumerable<GraphStep> BeganLacked(GraphAffecting change)
+        => Lacked.Lacking.Count == 0 || change.Rebound || !_index.IsBuiltOf(change.Path) ? []
+            : _index.ProjectsOf(change.Path).Select(project => Lacked.IsLacked(project) ? Step(Key(Every, project), Lacks) : Step(Key(Depended, project), Holds));
+
+    /// <summary>
+    /// What <paramref name="change"/> begins at besides (<see cref="Began"/>) where a language's tool failed on a file alone: the file changed, as what
+    /// imports it finds it (<see cref="Imported"/>). Nothing where none failed, and for a change whose own file did not change.
+    /// </summary>
+    /// <param name="change">A change.</param>
+    public IEnumerable<GraphStep> BeganFailed(GraphAffecting change)
+        => _index.Failed.Count > 0 && !change.Rebound && CodeGraphIds.FileId(change.Path) is var file && queries.Holds(file) ? [Step(Key(Imported, file), Holds)] : [];
 
     /// <summary>The step to every test the tree holds: those below its root (<see cref="Under"/>), as each test's that is in no project.</summary>
     public static GraphStep OfEveryTest() => Step(Key(Under, string.Empty), Holds);
@@ -962,17 +1047,33 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// to its own tests by where they stand (<see cref="CodebaseAffectedIndex.TestsHeldBy"/>) - those below the folder of each
     /// file that declares it of a language its kind builds, by the folder and the kind, or, where the file says which of the
     /// code below it is its own, those its code holds, files below a project being no project's code by where they stand
-    /// alone - to the tests of each file it takes in, and to those each type only its own code declares runs.
+    /// alone - to the tests of each file it takes in, and to those each type only its own code declares runs. One bound to nothing
+    /// is taken whole (<see cref="Every"/>).
     /// </summary>
     private IEnumerable<GraphStep> OfProject(string id)
         => _index.IsSolution(id)
             ? Follow(id, Built, step => Key(Project, step.To))
-            : Follow(id, Building, step => _index.IsSolution(step.To) ? null : Key(Project, step.To))
+            : (Lacked.IsLacked(id) ? [Step(Key(Every, id), Lacks)] : Enumerable.Empty<GraphStep>())
+                .Concat(Follow(id, Building, step => _index.IsSolution(step.To) ? null : Key(Project, step.To)))
                 .Concat(_index.TestsHeldBy(id).SelectMany(own => own.Held is { } held
                     ? held.Select(path => Step(Key(Runs, CodeGraphIds.FileId(path)), Held))
                     : [Step(Key(Tested, $"{CodebaseAffectedIndex.LanguageOf(id)} {own.Folder}"), Held)]))
                 .Concat(Follow(id, Takes, to => queries.IsSet(to.To) || _index.HasTests(CodeGraphIds.PathOf(to.To)!) ? Key(Runs, to.To) : null).Select(step => Step(step.To, Held)))
                 .Concat(queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal).SelectMany(_index.GeneratedRunnersOf).Select(type => Step(Key(Runs, type), Held)));
+
+    /// <summary>The place of a project built on one something of which changed: whole where it is bound to nothing.</summary>
+    private string DependedAt(string project) => Key(Lacked.IsLacked(project) ? Every : Depended, project);
+
+    /// <summary>Each project built on the project <paramref name="id"/>, at the place <paramref name="at"/> gives it, and all that may be, at <paramref name="unseen"/>.</summary>
+    private IEnumerable<GraphStep> OfBuiltOn(string id, string unseen, Func<string, string> at)
+        => _index.BuiltOn(id).Select(project => Step(at(project), BuildsOn))
+            .Concat(_index.Unseen(CodebaseAffectedIndex.LanguageOf(id)).Count == 0 ? [] : [Step(Key(unseen, CodebaseAffectedIndex.LanguageOf(id)), Holds)]);
+
+    /// <summary>What a project taken whole leads to (<see cref="Every"/>).</summary>
+    private IEnumerable<GraphStep> OfEvery(string id)
+        => OfBuiltOn(id, EveryUnseen, project => Key(Every, project))
+            .Concat(_index.FilesOfProject(id).Where(_index.HasTests).Select(path => Step(Key(Runs, CodeGraphIds.FileId(path)), Held)))
+            .Concat(queries.PartsOf(id).Select(part => part.Path).Distinct(StringComparer.Ordinal).SelectMany(_index.GeneratedRunnersOf).Select(type => Step(Key(Runs, type), Held)));
 
     private IEnumerable<GraphStep> OfTested(string kind, string folder)
     {

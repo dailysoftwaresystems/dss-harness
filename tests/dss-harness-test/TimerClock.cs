@@ -17,7 +17,7 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
 {
     private readonly Lock _gate = new();
     private readonly List<Pending> _timers = [];
-    private readonly List<(int Count, TaskCompletionSource Armed)> _watchers = [];
+    private readonly List<(int Count, TimeSpan? Of, TaskCompletionSource Armed)> _watchers = [];
 
     /// <summary>The waits the clock holds, by their length; null where it holds every one.</summary>
     private readonly HashSet<TimeSpan>? _holds = holds is null ? null : [.. holds];
@@ -41,31 +41,37 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
     /// Completes once at least <paramref name="count"/> timers wait on the clock at once: the signal that the code under
     /// test has begun its wait, so a test moves the clock past a wait that stands, never one not yet begun.
     /// </summary>
-    public Task WaitingAsync(int count = 1)
+    public Task WaitingAsync(int count = 1) => WaitingAsync(of: null, count);
+
+    /// <summary>
+    /// Completes once at least <paramref name="count"/> timers made to wait <paramref name="of"/> wait on the clock at once:
+    /// the signal that one bound among others has begun, told from the others by its length.
+    /// </summary>
+    /// <param name="of">How long each was made to wait; null for any.</param>
+    /// <param name="count">How many.</param>
+    public Task WaitingAsync(TimeSpan? of, int count = 1)
     {
         lock (_gate)
         {
-            if (ArmedLocked() >= count)
+            if (ArmedLocked(of) >= count)
             {
                 return Task.CompletedTask;
             }
 
             var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _watchers.Add((count, armed));
+            _watchers.Add((count, of, armed));
             return armed.Task;
         }
     }
 
-    /// <summary>How many timers are armed, counted under the lock the caller holds.</summary>
-    private int ArmedLocked()
-        => _timers.Count(timer => timer.Due is not null);
+    /// <summary>How many timers are armed, of those made to wait <paramref name="of"/> where it is given, counted under the lock the caller holds.</summary>
+    private int ArmedLocked(TimeSpan? of = null)
+        => _timers.Count(timer => timer.Due is not null && (of is null || timer.Length == of));
 
     /// <summary>Completes every watcher whose count the armed timers now reach, under the lock the caller holds.</summary>
     private void SignalLocked()
     {
-        var armed = ArmedLocked();
-
-        foreach (var watcher in _watchers.Where(watcher => watcher.Count <= armed).ToList())
+        foreach (var watcher in _watchers.Where(watcher => watcher.Count <= ArmedLocked(watcher.Of)).ToList())
         {
             _ = _watchers.Remove(watcher);
             watcher.Armed.TrySetResult();
@@ -147,7 +153,7 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
             return TimeProvider.System.CreateTimer(callback, state, dueTime, period);
         }
 
-        var timer = new Pending(this, callback, state);
+        var timer = new Pending(this, callback, state, dueTime);
 
         lock (_gate)
         {
@@ -159,8 +165,11 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
     }
 
     /// <summary>One timer of the clock: when it fires next, if armed.</summary>
-    private sealed class Pending(TimerClock clock, TimerCallback callback, object? state) : ITimer
+    private sealed class Pending(TimerClock clock, TimerCallback callback, object? state, TimeSpan length) : ITimer
     {
+        /// <summary>How long it was made to wait.</summary>
+        public TimeSpan Length { get; } = length;
+
         public TimerCallback Callback { get; } = callback;
 
         public object? State { get; } = state;

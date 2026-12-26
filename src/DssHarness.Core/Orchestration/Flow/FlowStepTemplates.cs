@@ -168,7 +168,7 @@ public static class FlowStepTemplates
         }
 
         // A class two placeholders show is one class: each once, where it was first shown.
-        return shown.Distinct(JsonWalk.BySaid).Select(one => one?.DeepClone()).ToArray() is { Length: > 0 } classes ? new JsonArray(classes) : null;
+        return shown.Distinct(JsonWalk.BySaid).Select(one => one?.Copy()).ToArray() is { Length: > 0 } classes ? new JsonArray(classes) : null;
     }
 
     /// <summary>Whether <paramref name="path"/> reads the classes of a work item, whole or one of them.</summary>

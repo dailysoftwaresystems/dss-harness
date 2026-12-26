@@ -86,6 +86,22 @@ public sealed class CSharpNamedTests
         private Assembly At(string from, string name) => _loaded.GetOrAdd(name, one => new Lazy<Assembly>(() => LoadFromAssemblyPath(Path.Combine(from, one + ".dll")))).Value;
     }
 
+    /// <summary>Where each row writes its tree, one directory each.</summary>
+    private static readonly string Trees = Path.Combine(TestHost.TemporaryRoot, "named-" + Guid.NewGuid().ToString("N")[..12]);
+
+    /// <summary>
+    /// The compilations every row's tree is made by, one for each compiler this code is loaded beside: each reads the
+    /// framework's assemblies once for all rows, where a row of its own read all of them again. A row's sources and its
+    /// build's command line are its own.
+    /// </summary>
+    private static readonly CSharpCompilations Compilations = Made();
+
+    private static CSharpCompilations Made()
+    {
+        Directory.CreateDirectory(Trees);
+        return new CSharpCompilations(CSharpTrees.Files, PathCase.In(CSharpTrees.Files, Trees), Trees, CSharpTrees.PlaceOf(Trees));
+    }
+
     /// <summary>
     /// Asserts that each name in <paramref name="code"/>, in a file of a build that has nullable reference types, is told as the
     /// compiler tells the name itself, following each value for whether it may be null as a build does - its symbol, why none,
@@ -96,14 +112,12 @@ public sealed class CSharpNamedTests
     private static void Same(string kind, string code, bool fails)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        using var temp = new TempDirectory();
-        var root = temp.Combine("tree");
-        Directory.CreateDirectory(root);
+        using var temp = new TempDirectory(Trees, "tree-");
+        var root = temp.Path;
         File.WriteAllText(Path.Combine(root, "Finds.cs"), $"{Usings}class Finds : Based\n{{\n{Members}\n    public async Task<object?> All(string? text, List<string?> items, dynamic late)\n    {{\n        await Task.Yield();\n        {code}\n        return null;\n    }}\n}}\n");
         File.WriteAllText(Path.Combine(root, "Others.cs"), Usings + Others);
         string[] names = ["Finds.cs", "Others.cs"];
-        var compilations = new CSharpCompilations(CSharpTrees.Files, PathCase.In(CSharpTrees.Files, root), root, CSharpTrees.PlaceOf(root));
-        var (_, compiled, assemblies) = CSharpTrees.Compile(compilations, root, [CSharpTrees.Project(Path.Combine(root, "Tree.csproj"), [CSharpTrees.Library("net10.0", ["/nullable:enable", "/langversion:preview", "/unsafe", "/warnaserror:nullable", .. names])])]);
+        var (_, compiled, assemblies) = CSharpTrees.Compile(Compilations, root, [CSharpTrees.Project(Path.Combine(root, "Tree.csproj"), [CSharpTrees.Library("net10.0", ["/nullable:enable", "/langversion:preview", "/unsafe", "/warnaserror:nullable", .. names])])]);
         var now = Assert.Single(compiled);
         var following = now with { Compilation = Following(now.Compilation!, cancellationToken) };
 

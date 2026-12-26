@@ -213,7 +213,7 @@ public sealed class ConfinedPaths
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        if (Misspelled(path) is { } why)
+        if (Misspelled(path, _platform.Current == PlatformId.Windows) is { } why)
         {
             return ConfinedPath.Refused(SpellingRule, $"'{path}' {why}");
         }
@@ -276,8 +276,10 @@ public sealed class ConfinedPaths
             : LinkPaths.LeadsElsewhere(_fileSystem, start, root.Real, Path.GetRelativePath(start, full), root.Comparison);
     }
 
-    /// <summary>Why <paramref name="path"/>'s spelling is refused on this platform; null where it is not.</summary>
-    private string? Misspelled(string path)
+    /// <summary>Why <paramref name="path"/>'s spelling is refused; null where it is not. The one reading of it, for an agent's path and the program its call names alike.</summary>
+    /// <param name="path">The path as the agent spells it.</param>
+    /// <param name="windows">Whether Windows opens it.</param>
+    internal static string? Misspelled(string path, bool windows)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -294,7 +296,7 @@ public sealed class ConfinedPaths
             return "begins with ~, which no shell expands here: give the path within the agent's roots";
         }
 
-        if (_platform.Current is not PlatformId.Windows)
+        if (!windows)
         {
             return null;
         }

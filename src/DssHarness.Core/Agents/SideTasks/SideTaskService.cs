@@ -196,6 +196,7 @@ public sealed class SideTaskService(
 
     private readonly IHarnessContextLoader _contextLoader = contextLoader ?? throw new ArgumentNullException(nameof(contextLoader));
     private readonly IAgentRunner _runner = runner ?? throw new ArgumentNullException(nameof(runner));
+    private readonly AgentsWork _work = new(fileSystem, git, store, identity);
     private readonly IReadOnlyList<IAgentClient> _clients = [.. (clients ?? throw new ArgumentNullException(nameof(clients)))];
     private readonly IProcessIdentity _identity = identity ?? throw new ArgumentNullException(nameof(identity));
     private readonly OrchestrationStore _store = store ?? throw new ArgumentNullException(nameof(store));
@@ -631,6 +632,8 @@ public sealed class SideTaskService(
                 // with why - in its chat or its one shot's answer, and in its graph's record. A place met there, bare or carried
                 // by a refusal, passes by, to refuse the side-task in the place's own words (13).
                 string? withoutGraph = null;
+                // From here on the checkout may hold the agent's work: said before its toolchain is asked anything for it.
+                await _work.BeginAsync(common.Context.Layout, layout.Name, cancellationToken).ConfigureAwait(false);
                 own = new SideTaskGraph(
                     graph,
                     _fileSystem,
@@ -640,7 +643,7 @@ public sealed class SideTaskService(
                     _clock,
                     common.Context.Layout,
                     layout,
-                    common.Context.Config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot,
+                    common.Context.Config,
                     common.Mask);
 
                 if (!call.NoGraph)
@@ -696,6 +699,8 @@ public sealed class SideTaskService(
                 ended = prompt is null
                     ? new SideTaskAnswer(await working.ChatAsync(cancellationToken, command).ConfigureAwait(false))
                     : await working.OneShotAsync(prompt, call.Json, cancellationToken).ConfigureAwait(false);
+
+                await LeftAsync(common.Context.Layout, layout).ConfigureAwait(false);
             }
             catch (Exception raised) when (KnownCauses.UnplacedOrPlace(raised))
             {
@@ -733,6 +738,21 @@ public sealed class SideTaskService(
         }
 
         return Left(ended, leaving);
+    }
+
+    /// <summary>
+    /// Records what the side-task left in the checkout, once nothing of it writes there any more. One that cannot be told now, or that ends another way, stays recorded as open, and is
+    /// ended by the next that asks, its process gone (<see cref="AgentsWork.StandsAsync"/>).
+    /// </summary>
+    private async Task LeftAsync(Repository.HarnessLayout repository, SideTaskLayout layout)
+    {
+        try
+        {
+            await _work.EndAsync(repository, layout.Name, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
+        {
+        }
     }
 
     /// <summary>

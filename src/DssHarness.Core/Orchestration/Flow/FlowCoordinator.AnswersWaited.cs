@@ -87,6 +87,7 @@ public sealed partial class FlowCoordinator
 
         if (said)
         {
+            _saidAnewAtStart |= _starting;
             WriteQuestions();
         }
 

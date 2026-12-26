@@ -733,8 +733,8 @@ public sealed record ResultDigest
 
     /// <summary>What <paramref name="handed"/> costs a model in bytes: its lines and its root, each written as a model reads it.</summary>
     private static long CostOf(HandedToAModel handed)
-        => System.Text.Encoding.UTF8.GetByteCount(new JsonArray([.. handed.Lines.Select(line => (JsonNode?)line)]).ToJsonString(Agents.AgentEnvelope.Written))
-            + (handed.Digest is { } root ? System.Text.Encoding.UTF8.GetByteCount(root.ToJsonString(Agents.AgentEnvelope.Written)) : 0);
+        => System.Text.Encoding.UTF8.GetByteCount(new JsonArray([.. handed.Lines.Select(line => (JsonNode?)line)]).ToText(Agents.AgentEnvelope.Written))
+            + (handed.Digest is { } root ? System.Text.Encoding.UTF8.GetByteCount(root.ToText(Agents.AgentEnvelope.Written)) : 0);
 
     /// <summary>The digest's root with the tail whole beside it, its rows of lines no parser held those the tail does not say (<see cref="Handed"/>).</summary>
     private static HandedToAModel WithTail(ResultDigest digest, IReadOnlyList<string> tail, Func<string, string> asRead)
@@ -1658,13 +1658,13 @@ public sealed record ResultDigest
         private const string ModuleDirective = "module";
 
         /// <summary>The directory, beside a Dart package's <c>pubspec.yaml</c>, that holds what its tools made of it.</summary>
-        private const string DartToolDirectory = ".dart_tool";
+        private const string DartToolDirectory = Projects.DartPackageFile.ToolDirectory;
 
         /// <summary>The file in <see cref="DartToolDirectory"/> that names the root of every package the package resolves.</summary>
-        private const string DartPackageConfig = "package_config.json";
+        private const string DartPackagesFile = Projects.DartPackageFile.FileName;
 
         /// <summary>The scheme a Dart URI names a package's file with: <c>package:name/path</c>.</summary>
-        private const string DartScheme = "package:";
+        private const string DartScheme = Projects.DartPackageFile.Scheme;
 
         /// <summary>The directory git keeps a repository's own records in, never a declaration of the tree's.</summary>
         private const string GitDirectory = ".git";
@@ -1740,7 +1740,7 @@ public sealed record ResultDigest
             foreach (var directory in Enclosing())
             {
                 var tools = Path.Combine(directory, DartToolDirectory);
-                var config = Path.Combine(tools, DartPackageConfig);
+                var config = Path.Combine(tools, DartPackagesFile);
 
                 if (!tree.FileSystem.IsFileOrUnlooked(config))
                 {
@@ -1751,7 +1751,7 @@ public sealed record ResultDigest
                 {
                     using var read = tree.FileSystem.OpenRead(config);
 
-                    return PackagesOf(JsonDepth.ParseStream(read), tools);
+                    return PackagesOf(JsonDepth.ParseStream(read, JsonDepth.LastStands), tools);
                 }
                 catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is System.Text.Json.JsonException)
                 {
@@ -1774,27 +1774,19 @@ public sealed record ResultDigest
         {
             var packages = new Dictionary<string, string>(StringComparer.Ordinal);
 
-            foreach (var package in (config?["packages"] as JsonArray ?? []).OfType<JsonObject>())
+            foreach (var (name, rootUri, library) in Projects.DartPackageFile.Listed(config))
             {
-                if (Text(package["name"]) is not { Length: > 0 } name || Text(package["rootUri"]) is not { Length: > 0 } rootUri)
-                {
-                    continue;
-                }
-
                 var root = PlatformPaths.AsAPath(rootUri) is not { } path ? null
                     : string.Equals(path, rootUri, StringComparison.Ordinal) ? $"{tools.TrimEnd('/', '\\')}/{Uri.UnescapeDataString(rootUri)}"
                     : path;
 
                 if (root is not null)
                 {
-                    packages.TryAdd(name, $"{root.TrimEnd('/', '\\')}/{Uri.UnescapeDataString(Text(package["packageUri"]) ?? string.Empty)}");
+                    packages.TryAdd(name, $"{root.TrimEnd('/', '\\')}/{Uri.UnescapeDataString(library ?? string.Empty)}");
                 }
             }
 
             return packages;
-
-            static string? Text(JsonNode? node)
-                => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
         }
 
         /// <summary>

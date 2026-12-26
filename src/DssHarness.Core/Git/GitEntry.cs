@@ -15,6 +15,9 @@ public sealed record GitEntry(string Mode, string Type, string ObjectId)
     /// <summary>The mode of a symbolic link, which git holds as a blob of its target's name.</summary>
     public const string LinkMode = "120000";
 
+    /// <summary>The mode of a submodule's entry, which names a commit of the submodule's own repository.</summary>
+    public const string SubmoduleMode = "160000";
+
     /// <summary>
     /// Whether the entry is a blob - a file, or a symbolic link, its text the path it points at - rather than a directory,
     /// or a submodule's entry, which names a commit in another repository.

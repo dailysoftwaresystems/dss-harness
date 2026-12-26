@@ -51,14 +51,28 @@ public static class GitTreeFiles
         CancellationToken cancellationToken = default,
         NestedRepository? nested = null)
     {
+        // A directory left out whole is listed as itself, and a separator after it says so.
+        return [.. (await gitClient.ListIgnoredAsync(directory, cancellationToken, nested).ConfigureAwait(false)).Where(name => !name.Text.EndsWith('/'))];
+    }
+
+    /// <summary>
+    /// What git's ignore rules leave out of <see cref="ListTreeFilesAsync"/>, relative to <paramref name="directory"/>: each
+    /// file, and each directory they leave out whole as itself, with a separator after it.
+    /// </summary>
+    /// <param name="gitClient">Git.</param>
+    /// <param name="directory">The directory git lists, inside a work tree.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <param name="nested">The repository in its work tree whose files are listed instead, by its own root and its own rules.</param>
+    /// <exception cref="Results.HarnessException">git could not list them.</exception>
+    public static Task<IReadOnlyList<GitName>> ListIgnoredAsync(
+        this IGitClient gitClient,
+        string directory,
+        CancellationToken cancellationToken = default,
+        NestedRepository? nested = null)
+    {
         ArgumentNullException.ThrowIfNull(gitClient);
 
-        var listed = await gitClient
-            .ListNamesAsync(directory, ["ls-files", "-z", "--others", "--ignored", .. Rules(nested), "--directory"], cancellationToken, nested)
-            .ConfigureAwait(false);
-
-        // A directory left out whole is listed as itself, and a separator after it says so.
-        return [.. listed.Where(name => !name.Text.EndsWith('/'))];
+        return gitClient.ListNamesAsync(directory, ["ls-files", "-z", "--others", "--ignored", .. Rules(nested), "--directory"], cancellationToken, nested);
     }
 
     /// <summary>

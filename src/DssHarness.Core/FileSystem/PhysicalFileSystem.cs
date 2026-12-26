@@ -101,11 +101,30 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// <param name="directory">The directory.</param>
     /// <param name="making">What the directory is made for, which the place's removal names as not made - a whole write's file (<see cref="Beside"/>); null for the directory itself.</param>
     /// <exception cref="PlaceRemovedException">The place held made once it lies at or beneath was removed: nothing was made.</exception>
+    /// <exception cref="IOException">
+    /// The directory, or one on its way, is being deleted: Windows keeps its name until the last program at it lets go, so
+    /// nothing stands there and nothing can be made there until then. Raised as another program's hold
+    /// (<see cref="FileHolds.HeldElsewhere"/>), which it is, so whoever waits for one waits for it.
+    /// </exception>
     private void Made(string directory, string? making = null)
     {
         if (HeldPlaceOf(directory) is not { } place)
         {
-            Directory.CreateDirectory(directory);
+            try
+            {
+                Directory.CreateDirectory(directory);
+            }
+            catch (Exception met) when (KnownCauses.FileFailure(met) && FileHolds.BeingDeletedOnTheWay(directory))
+            {
+                throw FileHolds.StillGoing(directory);
+            }
+
+            // The runtime takes a name that is listed for a directory that stands, and one being deleted is listed still.
+            if (FileHolds.BeingDeleted(directory))
+            {
+                throw FileHolds.StillGoing(directory);
+            }
+
             return;
         }
 
@@ -217,6 +236,11 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         try
         {
             File.Delete(path);
+        }
+        catch (UnauthorizedAccessException denied) when (FileHolds.DeniedAsItWent(denied, path))
+        {
+            // Another's deletion of it goes on: it is gone as this one was to make it, though Windows keeps its name until the
+            // last handle to it is closed.
         }
         catch (UnauthorizedAccessException) when ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
         {
@@ -784,31 +808,31 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     /// inside a tree leads either out of it, to files that tree does not contain, or back into it,
     /// which a walk follows until the stack goes. One walk for the files and for the links it passed
     /// over, so the links a caller is told about are exactly the directories it did not see.
+    /// A directory being deleted is not there to be listed, as on every system (<see cref="FileHolds.OrNotThere"/>), nor is
+    /// one beneath it the walk comes to: the walk is opened as it is made.
     /// </remarks>
-    private static FileSystemEnumerable<T> Walk<T>(
+    private static IEnumerable<T> Walk<T>(
         string path,
         bool recursive,
         FileSystemEnumerable<T>.FindPredicate include,
         FileSystemEnumerable<T>.FindTransform transform,
         bool ignoreInaccessible = false)
-        => new(
+        => FileHolds.OrNotThere(path, () => new DirectoryWalk<T>(
             path,
+            include,
             transform,
+            static (ref FileSystemEntry entry) => !IsLink(ref entry),
             new EnumerationOptions
             {
                 RecurseSubdirectories = recursive,
                 AttributesToSkip = 0,
                 IgnoreInaccessible = ignoreInaccessible,
                 MatchType = MatchType.Win32,
-            })
-        {
-            ShouldIncludePredicate = include,
-            ShouldRecursePredicate = (ref FileSystemEntry entry) => !IsLink(ref entry),
-        };
+            }), directory: true, followed: true);
 
     private static bool IsLink(ref FileSystemEntry entry) => (entry.Attributes & FileAttributes.ReparsePoint) != 0;
 
-    public IEnumerable<string> EnumerateDirectories(string path) => Directory.EnumerateDirectories(path);
+    public IEnumerable<string> EnumerateDirectories(string path) => FileHolds.OrNotThere(path, () => Directory.EnumerateDirectories(path), directory: true, followed: true);
 
     /// <inheritdoc/>
     public IEnumerable<string> EnumerateNames(string path)
@@ -969,7 +993,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             return info.LastWriteTimeUtc;
         }
 
-        _ = info.LastWriteTimeUtc;
+        _ = FileHolds.OrNotThere(path, () => info.LastWriteTimeUtc, directory: false, followed: false);
 
         throw new FileNotFoundException($"'{path}' is not there to be asked when it was last written.", path);
     }
@@ -988,7 +1012,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             return info.LastWriteTimeUtc;
         }
 
-        _ = info.LastWriteTimeUtc;
+        _ = FileHolds.OrNotThere(path, () => info.LastWriteTimeUtc, directory: true, followed: false);
 
         throw new DirectoryNotFoundException($"'{path}' is no directory to be asked when it was last written.");
     }
@@ -1025,7 +1049,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             return info.CreationTimeUtc;
         }
 
-        _ = info.CreationTimeUtc;
+        _ = FileHolds.OrNotThere(path, () => info.CreationTimeUtc, directory: false, followed: false);
 
         throw new FileNotFoundException($"'{path}' is not there to be asked when it was created.", path);
     }
@@ -1081,10 +1105,11 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         catch (UnauthorizedAccessException)
         {
             // Windows denies every open of a file being deleted that moment, or in a directory that is, in the words of a right this
-            // user lacks; elsewhere such a file is not there. So the name is asked once what became of it: one that is gone is not
+            // user lacks, by a link to it too; elsewhere such a file is not there. So the name is asked once what became of it,
+            // followed as this open follows it: one that is gone is not
             // found, one that opens now - a file put there since - is opened, once, and what still refuses is raised as the system
             // said it.
-            switch (WindowsHolds.AfterADenial(Path.GetFullPath(path)))
+            switch (WindowsHolds.AfterADenial(Path.GetFullPath(path), followed: true))
             {
                 case DeniedName.Gone:
                     throw Win32Files.Failed(WindowsHolds.FileNotFound, path, CancellationToken.None);
@@ -1395,7 +1420,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         catch (Exception met) when (KnownCauses.FileFailure(met))
         {
             // One being deleted is there for nobody any more, as a read of it says (OpenRead).
-            if (met is not (FileNotFoundException or DirectoryNotFoundException) && !FileHolds.DeniedAsItWent(met, path))
+            if (met is not (FileNotFoundException or DirectoryNotFoundException) && !FileHolds.DeniedAsItWent(met, path, followed: true))
             {
                 instead = FileHolds.HeldWhy(met) is null ? new UnheldRemoval(UnheldEnd.Untold, ReportText.Sentence(met.Message)) : new UnheldRemoval(UnheldEnd.Held);
             }

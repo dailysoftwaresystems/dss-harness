@@ -40,7 +40,8 @@ internal sealed class CSharpSurface
     private static readonly string[] Looped = ["GetEnumerator", "GetAsyncEnumerator", "MoveNext", "MoveNextAsync", "Current", .. Disposed];
     private static readonly string[] Indexed = [Indexer, "Length", "Count", "Slice"];
     private static readonly string[] Queried = ["Select", "SelectMany", "Where", "Join", "GroupJoin", "GroupBy", "OrderBy", "OrderByDescending", "ThenBy", "ThenByDescending", "Cast"];
-    private static readonly string[] Interpolated = ["AppendLiteral", "AppendFormatted", "ToStringAndClear", "ToString"];
+    private static readonly string[] Interpolated = ["AppendLiteral", "AppendFormatted", "ToStringAndClear", WellKnownMemberNames.ObjectToString];
+    private static readonly string[] Printed = [WellKnownMemberNames.ObjectToString];
     private static readonly string[] Collected = ["Add", "AddRange", "ToArray", "CopyTo", Builder, "Length", "Count", .. Looped];
 
     /// <summary>
@@ -72,6 +73,8 @@ internal sealed class CSharpSurface
         [SyntaxKind.PositionalPatternClause] = [Deconstruct],
         [SyntaxKind.ParenthesizedVariableDesignation] = [Deconstruct],
         [SyntaxKind.InterpolatedStringExpression] = Interpolated,
+        [SyntaxKind.AddExpression] = Printed,
+        [SyntaxKind.AddAssignmentExpression] = Printed,
         [SyntaxKind.ImplicitObjectCreationExpression] = [Constructor],
         [SyntaxKind.BaseConstructorInitializer] = [Constructor],
         [SyntaxKind.ThisConstructorInitializer] = [Constructor],
@@ -92,19 +95,24 @@ internal sealed class CSharpSurface
     private readonly HashSet<string> _builders = new(StringComparer.Ordinal);
     private readonly SyntaxTree _tree;
     private readonly CSharpMeaning? _meaning;
+    private readonly Func<int, int>? _placed;
     private readonly HashSet<string> _texts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _tried = new(StringComparer.Ordinal);
     private readonly HashSet<string> _triedAlone = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CSharpQuestions> _putting = new(StringComparer.Ordinal);
     private CSharpQuestions _puts;
+    private bool _cites;
     private HashSet<string>? _written;
 
     /// <summary>Reads what <paramref name="root"/> shows.</summary>
     /// <param name="root">The file as the compiler's parser read it for one build.</param>
     /// <param name="meaning">What its names mean to that build's compiler, by which each declaration is shown with that: so its rows are those a graph holds. Null where the names it writes are asked for alone.</param>
-    public CSharpSurface(CompilationUnitSyntax root, CSharpMeaning? meaning = null)
+    /// <param name="placed">Where in its file what begins at a place of the root is, of a tree a generator wrote of another file (<see cref="CSharpSourced.KeysOf"/>); null where the tree is the file's own text.</param>
+    public CSharpSurface(CompilationUnitSyntax root, CSharpMeaning? meaning = null, Func<int, int>? placed = null)
     {
         ArgumentNullException.ThrowIfNull(root);
+
+        _placed = placed;
 
         _tree = root.SyntaxTree;
         _meaning = meaning;
@@ -192,7 +200,7 @@ internal sealed class CSharpSurface
     public IReadOnlyList<Declared> Declarations => _declared;
 
     /// <summary>Each declaration as a row of the file's surface.</summary>
-    public IReadOnlyList<ExtractSurfaceRow> Rows => [.. _declared.Select(one => new ExtractSurfaceRow(one.Kind, one.In, one.Name, one.Shown.Digest, one.At) { But = one.But?.Digest })];
+    public IReadOnlyList<ExtractSurfaceRow> Rows => [.. _declared.Select(one => new ExtractSurfaceRow(one.Kind, one.In, one.Name, one.Shown.Digest, _placed?.Invoke(one.At) ?? one.At) { But = one.But?.Digest })];
 
     /// <summary>The names the file's own using directives write, whose namespaces and types every name of it may be met in.</summary>
     public IReadOnlySet<string> UsingNames => _usings;
@@ -220,6 +228,16 @@ internal sealed class CSharpSurface
         {
             _written ??= Writes();
             return _texts;
+        }
+    }
+
+    /// <summary>Whether an attribute's argument is written by a name, which may stand for a text of another file: of what <see cref="Texts"/> does not say.</summary>
+    public bool Cites
+    {
+        get
+        {
+            _written ??= Writes();
+            return _cites;
         }
     }
 
@@ -272,6 +290,15 @@ internal sealed class CSharpSurface
 
     /// <summary>Whether C# looks a member of the name <paramref name="name"/> up where the code writes none (<see cref="Implied"/>).</summary>
     internal static bool IsLookedUp(string name) => LookedUp.Contains(name);
+
+    /// <summary>
+    /// Whether each place that has C# look a member of the name <paramref name="name"/> up writes the name, takes a value apart, puts one in a text or is a query's clause: the compiler says of each what it is bound to
+    /// (<see cref="CSharpUntouched"/>).
+    /// </summary>
+    internal static bool IsToldByPlaces(string name) => name is not (Constructor or StaticConstructor or Indexer or Operator) && (name is Deconstruct or WellKnownMemberNames.ObjectToString || IsQueried(name) || (!IsLookedUp(name) && !IsCollecting(name)));
+
+    /// <summary>Whether a query's clause has C# look a member of the name <paramref name="name"/> up.</summary>
+    internal static bool IsQueried(string name) => Queried.Contains(name, StringComparer.Ordinal);
 
     /// <summary>Whether C# looks a member of the name <paramref name="name"/> up to make a collection.</summary>
     internal static bool IsCollecting(string name) => Collected.Contains(name, StringComparer.Ordinal);
@@ -708,6 +735,11 @@ internal sealed class CSharpSurface
                 {
                     names.Add(child.AsToken().ValueText);
 
+                    if (CSharpBases.IsPrinting(child.AsToken().ValueText))
+                    {
+                        names.Add(WellKnownMemberNames.ObjectToString);
+                    }
+
                     if (child.SpanStart < tried)
                     {
                         (IsAlone(child.AsToken()) ? _triedAlone : _tried).Add(child.AsToken().ValueText);
@@ -775,6 +807,8 @@ internal sealed class CSharpSurface
                 case AttributeSyntax attribute:
                     names.UnionWith(AttributeNames(LastOf(attribute.Name)));
 
+                    _cites |= attribute.ArgumentList?.Arguments.Any(argument => argument.Expression is not (LiteralExpressionSyntax or TypeOfExpressionSyntax or InvocationExpressionSyntax)) == true;
+
                     foreach (var token in (attribute.ArgumentList?.DescendantTokens() ?? []).Where(token => token.Value is string))
                     {
                         _texts.UnionWith(Words(token.ValueText));
@@ -833,7 +867,7 @@ internal sealed class CSharpSurface
     };
 
     /// <summary>Each run of a name's characters of <paramref name="text"/>.</summary>
-    private static IEnumerable<string> Words(string text)
+    internal static IEnumerable<string> Words(string text)
     {
         for (var at = 0; at < text.Length; at++)
         {

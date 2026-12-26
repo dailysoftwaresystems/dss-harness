@@ -224,28 +224,50 @@ public static class FileContentHash
     /// </summary>
     public static RunningHash Running() => new();
 
-    /// <summary>A stream that only takes bytes, each into the hash.</summary>
-    private sealed class Hashing(RunningHash hash) : Stream
+    /// <summary>
+    /// A stream over <paramref name="inner"/> whose bytes, as they are read of it or written to it, are taken into <paramref name="hash"/> too: the one way to
+    /// know what a file holds of the same bytes that are parsed or written, never of a second read of it. It leaves <paramref name="inner"/> open.
+    /// </summary>
+    /// <param name="inner">Where the bytes are read from, or written to.</param>
+    /// <param name="hash">What they are taken into.</param>
+    public static Stream Through(Stream inner, RunningHash hash)
     {
-        public override bool CanRead => false;
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(hash);
+        return new Hashing(hash, inner);
+    }
+
+    /// <summary>A stream that takes each byte into the hash, and on to the stream it stands before where there is one: read only through that one.</summary>
+    private sealed class Hashing(RunningHash hash, Stream? inner = null) : Stream
+    {
+        public override bool CanRead => inner?.CanRead ?? false;
 
         public override bool CanSeek => false;
 
-        public override bool CanWrite => true;
+        public override bool CanWrite => inner?.CanWrite ?? true;
 
         public override long Length => throw new NotSupportedException();
 
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
-        public override void Write(byte[] buffer, int offset, int count) => hash.Append(buffer.AsSpan(offset, count));
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
 
-        public override void Write(ReadOnlySpan<byte> buffer) => hash.Append(buffer);
-
-        public override void Flush()
+        public override void Write(ReadOnlySpan<byte> buffer)
         {
+            inner?.Write(buffer);
+            hash.Append(buffer);
         }
 
-        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() => inner?.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            var read = (inner ?? throw new NotSupportedException()).Read(buffer);
+            hash.Append(buffer[..read]);
+            return read;
+        }
 
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
 

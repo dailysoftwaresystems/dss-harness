@@ -868,6 +868,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             : run.WaitsForTheIssues(step) && run.IssuesUndecidedAnew ? [FlowWaits.IssuesDecided]
             : run.WaitsForTheDisagreements(step) && run.DisagreementsOpenAnew is { Count: > 0 } asked ? [.. asked.Select(FlowWaits.Answer)]
             : HeldByAFix(scope) is { Count: > 0 } fixes ? fixes
+            : run.WaitsForTheDisk(step) is { } shortOf ? [shortOf]
             : run.NeedsASeat(step) ? [FlowWaits.OpenAgents]
             : [];
     }

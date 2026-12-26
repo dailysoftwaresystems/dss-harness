@@ -38,7 +38,7 @@ internal sealed class LinkPatcher
     private readonly LinkPatchTree _now;
     private readonly IReadOnlyList<string> _keyNaming;
 
-    /// <summary>The files the change touched, or whose extract is read otherwise for one it touched (<see cref="CodeGraphLinker.ScopeNamedBy"/>).</summary>
+    /// <summary>The files the change touched.</summary>
     private readonly HashSet<string> _changed = new(StringComparer.Ordinal);
 
     /// <summary>The files whose references and passes are found.</summary>
@@ -153,7 +153,6 @@ internal sealed class LinkPatcher
     private LinkPatch? Make(IEnumerable<string> changed, long? whole, CancellationToken cancellationToken)
     {
         _changed.UnionWith(changed);
-        Rescoped();
         Find(_changed);
         _always.UnionWith(_kept.Holding(LinkKeyHash.Always));
 
@@ -250,9 +249,7 @@ internal sealed class LinkPatcher
         public Chain(LinkPatchTree tree, CodeGraphLinker.LinkKeys keys)
         {
             (Tree, Hashes) = (tree, LinkKeyHashes.Following(keys));
-
-            // What names a directory's scope stands from the first link on, and a file is held by what a link read.
-            Reader = new(tree.Root, () => Link?.Memory!.Tree);
+            Reader = new(tree.Root);
         }
 
         /// <summary>The tree.</summary>
@@ -358,30 +355,6 @@ internal sealed class LinkPatcher
     {
         /// <summary>Whether what the change made otherwise of the bases and the macros of tests is still to be told.</summary>
         public bool Tests { get; set; } = true;
-    }
-
-    /// <summary>Takes each file of a language beneath a directory whose scope for it a changed file names otherwise as changed: it is read otherwise, though its own bytes stand.</summary>
-    private void Rescoped()
-    {
-        var moved = new HashSet<(string Directory, string Language)>();
-
-        foreach (var path in _changed)
-        {
-            var before = CodeGraphLinker.ScopeNamedBy(_was.File(path));
-            var after = CodeGraphLinker.ScopeNamedBy(_now.File(path));
-
-            if (before != after)
-            {
-                moved.UnionWith(new[] { before, after }.OfType<(string Directory, string Language, string Scope)>().Select(scope => (scope.Directory, scope.Language)));
-            }
-        }
-
-        foreach (var (directory, language) in moved)
-        {
-            _changed.UnionWith(Work.Each(_was.Paths.Concat(_now.Paths))
-                .Where(file => file.Value == language && (directory.Length == 0 || file.Key.StartsWith(directory + "/", StringComparison.Ordinal)))
-                .Select(file => file.Key));
-        }
     }
 
     /// <summary>Whether two files' items name the same files.</summary>

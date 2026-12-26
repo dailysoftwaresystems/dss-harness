@@ -152,8 +152,8 @@ public static class ClaudeApiRequest
     /// <summary>The words of the bounds of a number <paramref name="schema"/> says, each taken out of it, written as the schema writes it; null where it says none.</summary>
     private static string? ValueMoved(JsonObject schema)
     {
-        var least = schema["minimum"]?.ToJsonString();
-        var most = schema["maximum"]?.ToJsonString();
+        var least = schema["minimum"]?.ToText();
+        var most = schema["maximum"]?.ToText();
 
         if (least is null && most is null)
         {
@@ -183,7 +183,7 @@ public static class ClaudeApiRequest
             ["model"] = request.Model,
             ["max_tokens"] = request.MaxOutputTokens,
             ["stream"] = true,
-            ["system"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = request.System, ["cache_control"] = cache.DeepClone() }),
+            ["system"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = request.System, ["cache_control"] = cache.Copy() }),
         };
 
         // A conversation with no tools sends none; one with tools sends them as it began with them, as stored.

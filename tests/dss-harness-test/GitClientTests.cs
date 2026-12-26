@@ -3403,6 +3403,106 @@ public sealed class GitClientTests
         Assert.Equal(["<<<<<<< the main tree", "ours 799", "||||||| what both held", "line 799", "=======", "theirs 799", ">>>>>>> the agent"], merge.Shown.TakeLast(7));
     }
 
+    /// <summary>
+    /// The change a commit made to a file is told the same by a comparison and by a history's walk, however the person's
+    /// configuration has git write one: of a text by its lines, wherever they stand; of a binary file by its blobs; of a file
+    /// whose name is no plain text, whose type changed or whose mode did, and of an empty one.
+    /// </summary>
+    [Fact]
+    public async Task TheChangesOfACommit_AreToldAsItsHistorysAre_WhateverTheConfiguration()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, cancellationToken);
+        async Task GitAsync(params string[] arguments) => await harness.RunGitAsync(temp.Path, arguments, cancellationToken);
+        async Task<string> HeadAsync() => (await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", cancellationToken))!;
+
+        temp.WriteFile("a.txt", "1\n\n3\n4\n5\n6\n7\n8\n");
+        temp.WriteFile("run.sh", "run\n");
+        temp.WriteFile("type", "a.txt");
+        await harness.CommitAllAsync(temp.Path, "before", cancellationToken);
+        var before = await HeadAsync();
+
+        temp.WriteFile("a.txt", "1\n\n3\n4\n5 more\n6\n7\n8\n");
+        temp.WriteFile("\u0061\u00e7\u00e3o b.txt", "named\n");
+        temp.WriteFile("empty", string.Empty);
+        File.WriteAllBytes(Path.Combine(temp.Path, "binary"), [0, 1, 2]);
+        await GitAsync("add", ".");
+        await GitAsync("update-index", "--chmod=+x", "run.sh");
+        var link = (await harness.RunGitAsync(temp.Path, ["rev-parse", ":type"], cancellationToken)).StandardOutput.Trim();
+        await GitAsync("update-index", "--cacheinfo", $"120000,{link},type");
+        await GitAsync("commit", "--quiet", "--message", "after");
+        var after = await HeadAsync();
+
+        foreach (var (key, value) in new[] { ("diff.context", "0"), ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.algorithm", "patience"), ("diff.renames", "copies"), ("diff.suppressBlankEmpty", "true"), ("log.showSignature", "true"), ("color.ui", "always") })
+        {
+            await GitAsync("config", key, value);
+        }
+
+        var changed = await harness.GitClient.ListFilePatchesAsync(temp.Path, [(after, null), (after, before), (before, after)], cancellationToken);
+        string[] names = ["a.txt", "\u0061\u00e7\u00e3o b.txt", "binary", "empty", "run.sh", "type"];
+
+        Assert.Equal(names.Order(StringComparer.Ordinal), changed[0].Select(file => file.Path.Text).Order(StringComparer.Ordinal));
+        Assert.Equal(changed[0].SelectMany(file => file.Patches), changed[1].SelectMany(file => file.Patches));
+        Assert.Equal(2, Assert.Single(changed[0], file => file.Kind == 'T').Patches.Count);
+        Assert.Equal(("100644", "100755"), changed[0].Where(file => file.Path.Text == "run.sh").Select(file => (file.ModeBefore, file.ModeAfter)).Single());
+
+        var walked = await harness.GitClient.ListPatchesAsync(temp.Path, after, [before], names, cancellationToken);
+
+        Assert.Equal(changed[0].SelectMany(file => file.Patches).Order(StringComparer.Ordinal), walked.Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(changed[2].SelectMany(file => file.Patches), walked.Contains);
+        Assert.Single(await harness.GitClient.ListPatchesAsync(temp.Path, after, [before], ["binary"], cancellationToken));
+        Assert.Empty(await harness.GitClient.ListPatchesAsync(temp.Path, after, [after], names, cancellationToken));
+
+        // Asked of one git with the commit compared with another first, each is told against its own.
+        await GitAsync("commit", "--quiet", "--allow-empty", "--message", "empty");
+        var empty = await HeadAsync();
+        var mixed = await harness.GitClient.ListFilePatchesAsync(temp.Path, [(empty, before), (empty, null), (after, empty), (after, null)], cancellationToken);
+
+        Assert.Equal([names.Length, 0, 0, names.Length], mixed.Select(files => files.Count));
+
+        // The same lines changed lower in the file are the same change; another binary file is another.
+        await GitAsync("checkout", "--quiet", "--force", "--detach", before);
+        temp.WriteFile("a.txt", "0\n0\n0\n0\n0\n1\n\n3\n4\n5\n6\n7\n8\n");
+        await harness.CommitAllAsync(temp.Path, "above", cancellationToken);
+        var above = await HeadAsync();
+        temp.WriteFile("a.txt", "0\n0\n0\n0\n0\n1\n\n3\n4\n5 more\n6\n7\n8\n");
+        File.WriteAllBytes(Path.Combine(temp.Path, "binary"), [0, 1, 3]);
+        await harness.CommitAllAsync(temp.Path, "beside", cancellationToken);
+        var beside = await harness.GitClient.ListPatchesAsync(temp.Path, await HeadAsync(), [above], names, cancellationToken);
+
+        Assert.Equal(["a.txt"], changed[0].Where(file => file.Patches.All(beside.Contains)).Select(file => file.Path.Text));
+    }
+
+    /// <summary>
+    /// The commits no ref reaches are told with what they were made on, however many are asked for: more ids than any command
+    /// line holds, most of them of no object there.
+    /// </summary>
+    [Fact]
+    public async Task TheCommitsBeyondEveryRef_AreListed_HoweverManyAreAskedFor()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, cancellationToken);
+        temp.WriteFile("a.txt", "a");
+        await harness.CommitAllAsync(temp.Path, "kept", cancellationToken);
+        var kept = (await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", cancellationToken))!;
+        temp.WriteFile("a.txt", "b");
+        await harness.CommitAllAsync(temp.Path, "left", cancellationToken);
+        var left = (await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", cancellationToken))!;
+        await harness.RunGitAsync(temp.Path, ["reset", "--quiet", "--hard", kept], cancellationToken);
+
+        var listed = await harness.GitClient.ListBeyondEveryRefAsync(
+            temp.Path,
+            [.. Enumerable.Range(1, 2000).Select(at => at.ToString("x40", System.Globalization.CultureInfo.InvariantCulture)), left, kept],
+            cancellationToken);
+
+        var only = Assert.Single(listed);
+        Assert.Equal((left, kept), (only.Id, Assert.Single(only.Parents)));
+    }
+
     /// <summary>A conflict of any length is shown whole: fifty lines of one side, every one of them. Red where its lines are cut.</summary>
     [Fact]
     public async Task AConflictOfFiftyLines_IsShownWhole()

@@ -394,6 +394,12 @@ public sealed partial class GitClient(
     public Task<IReadOnlyList<GitStatusEntry>> ReadStatusAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default)
         => StatusAsync(directory, "all", cancellationToken, LeftOut(directory, leftOut));
 
+    public Task<GitStatusAtHead> GetStatusAtHeadAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken = default)
+        => StatusAtHeadAsync(directory, "normal", LeftOut(directory, leftOut), cancellationToken);
+
+    public Task<GitStatusAtHead> ReadStatusAtHeadAsync(string directory, CancellationToken cancellationToken = default)
+        => StatusAtHeadAsync(directory, "all", [], cancellationToken);
+
     public async Task<IReadOnlySet<string>> ListChangedSinceAsync(string directory, string commit, CancellationToken cancellationToken = default)
         => GitName.PathsOf(await ListNamesChangedSinceAsync(directory, commit, cancellationToken).ConfigureAwait(false));
 
@@ -470,7 +476,32 @@ public sealed partial class GitClient(
         // proceeds over uncommitted work.
         Ensure(result, "read the repository status");
 
-        var entries = ParseStatus(result.StandardOutput);
+        return await SpeltAsIndexedAsync(directory, ParseStatus(result.StandardOutput), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The status question of <see cref="StatusAsync"/>, asked in the form that names the commit HEAD names beside the
+    /// changes (<c>--porcelain=v2 --branch</c>), and answered as the other form answers it: the same entries, in the same
+    /// order. How far the branch is from the one it tracks is not counted, which would walk both histories.
+    /// </summary>
+    private async Task<GitStatusAtHead> StatusAtHeadAsync(string directory, string untracked, IReadOnlyList<string> pathspecs, CancellationToken cancellationToken)
+    {
+        var result = await RunForBytesAsync(
+            directory,
+            [NoOptionalLocks, .. StatusNamingHead, $"--untracked-files={untracked}", GitOwnSettings.SubmoduleCommits, .. pathspecs.Count > 0 ? ["--", .. pathspecs] : (IEnumerable<string>)[]],
+            cancellationToken).ConfigureAwait(false);
+
+        const string What = "read the repository status";
+        Ensure(result, What);
+
+        var records = RecordsAtHead(result.StandardOutput, What, out var head);
+
+        return new GitStatusAtHead(await SpeltAsIndexedAsync(directory, ParseStatusOfHead(records), cancellationToken).ConfigureAwait(false), head);
+    }
+
+    /// <summary><paramref name="entries"/>, as git listed them, less each untracked file that is a tracked one the disk spells otherwise (<see cref="IndexedInAnotherCaseAsync"/>).</summary>
+    private async Task<IReadOnlyList<GitStatusEntry>> SpeltAsIndexedAsync(string directory, List<GitStatusEntry> entries, CancellationToken cancellationToken)
+    {
         var indexed = await IndexedInAnotherCaseAsync(
                 directory,
                 [.. entries.Where(entry => entry is { Index: '?', WorkTree: '?', Path.IsUtf8: true }).Select(entry => entry.Path.Text)],
@@ -746,7 +777,7 @@ public sealed partial class GitClient(
     {
         var result = await RunQueryAsync(
             directory,
-            ["rev-parse", "--show-prefix", "--absolute-git-dir"],
+            LocationAsked,
             cancellationToken).ConfigureAwait(false);
 
         if (!result.Succeeded)
@@ -763,14 +794,36 @@ public sealed partial class GitClient(
                 $"git did not report where '{directory}' sits in its repository.");
         }
 
-        return new GitLocation(prefix, Placed(gitDirectory, $"for the git directory of '{directory}'", GitPlaceRemedy.Moving("that git directory")));
+        return LocationOf(directory, prefix, gitDirectory);
     }
+
+    public async Task<(GitLocation? Location, string? Head)> GetLocationAtHeadAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        var result = await RunQueryAsync(directory, [.. LocationAsked, "HEAD^{commit}"], cancellationToken).ConfigureAwait(false);
+
+        if (result.Succeeded && GitLines.Of(result.StandardOutput) is [var prefix, { Length: > 0 } gitDirectory, var head] && GitObjectId.IsWhole(head))
+        {
+            return (LocationOf(directory, prefix, gitDirectory), head);
+        }
+
+        // git ends the whole question where HEAD names no commit yet, or the directory is in no repository: each is asked
+        // alone, and answers or fails in its own words.
+        return (await GetLocationAsync(directory, cancellationToken).ConfigureAwait(false), await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>The question of where a directory sits in its repository, and its git directory.</summary>
+    private static readonly string[] LocationAsked = ["rev-parse", "--show-prefix", "--absolute-git-dir"];
+
+    /// <summary>The location git printed of <paramref name="directory"/>, its git directory made whole.</summary>
+    private static GitLocation LocationOf(string directory, string prefix, string gitDirectory)
+        => new(prefix, Placed(gitDirectory, $"for the git directory of '{directory}'", GitPlaceRemedy.Moving("that git directory")));
 
     public async Task IndexExactlyAsync(
         string directory,
         IReadOnlyCollection<string> paths,
         IReadOnlySet<string> executable,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? submodules = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentNullException.ThrowIfNull(paths);
@@ -847,7 +900,7 @@ public sealed partial class GitClient(
 
         Ensure(emptied, "start the index afresh");
 
-        if (wanted.Count > 0)
+        if (wanted.Count > 0 || submodules is { Count: > 0 })
         {
             // The paths travel on standard input, NUL-separated, so no list of them outgrows a command
             // line and no name is read as an option or a pathspec.
@@ -858,6 +911,12 @@ public sealed partial class GitClient(
                 var runs = trusts ? _filePermissions.IsRecordedExecutable(Path.Combine(directory, wanted[at])) : executable.Contains(wanted[at]);
 
                 entries.Append(runs ? GitEntry.ExecutableMode : GitEntry.FileMode).Append(' ').Append(ids[at]).Append(" 0\t").Append(wanted[at]).Append('\0');
+            }
+
+            // A submodule as git records one: the commit it is at, whatever its own repository holds.
+            foreach (var (path, commit) in (submodules ?? new Dictionary<string, string>()).OrderBy(each => each.Key, StringComparer.Ordinal))
+            {
+                entries.Append(GitEntry.SubmoduleMode).Append(' ').Append(GitObjectId.Require(commit, "recorded as a submodule's")).Append(" 0\t").Append(path).Append('\0');
             }
 
             var written = await RunWithIndexAsync(
@@ -1277,9 +1336,11 @@ public sealed partial class GitClient(
         string path,
         CancellationToken cancellationToken = default)
     {
+        // Its separators '/' as git writes a path: a '.git' file's own path is read from what stands before the last of those
+        // alone, so one spelt with some of each was read from a directory above the one it is in.
         var result = await RunQueryAsync(
             directory,
-            ["rev-parse", "--resolve-git-dir", path],
+            ["rev-parse", "--resolve-git-dir", FileSystem.PathContainment.Forward(path)],
             cancellationToken).ConfigureAwait(false);
 
         if (result.Succeeded)
@@ -1642,19 +1703,30 @@ public sealed partial class GitClient(
         return decisions;
     }
 
-    public async Task<string?> ResolveCommitAsync(
+    public Task<string?> ResolveCommitAsync(
         string directory,
         string reference,
         CancellationToken cancellationToken = default)
+        => ResolveCommitAsync(directory, reference, fetches: true, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ResolveCommitAsync(string, string, CancellationToken)"/>, git fetching nothing it lacks where
+    /// <paramref name="fetches"/> is false.
+    /// </summary>
+    private async Task<string?> ResolveCommitAsync(string directory, string reference, bool fetches, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reference);
 
         // --end-of-options keeps a reference that starts with a dash from being read as an option,
         // and ^{commit} refuses a tag or tree that is not a commit.
-        var result = await RunAsync(
+        var result = await RunCoreAsync(
             directory,
             ["rev-parse", "--verify", "--quiet", "--end-of-options", reference + "^{commit}"],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            echoOutput: false,
+            indexFile: null,
+            standardInput: null,
+            cancellationToken,
+            fetches: fetches).ConfigureAwait(false);
 
         if (result.Succeeded)
         {
@@ -1670,6 +1742,69 @@ public sealed partial class GitClient(
 
         throw GitFailure.Of(
             $"Could not resolve '{reference}': {result.FailureSentence}");
+    }
+
+    public async Task<IReadOnlyList<string?>> ResolveCommitsAsync(string directory, IReadOnlyList<string> references, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+
+        if (references.Count == 0)
+        {
+            return [];
+        }
+
+        var result = await RunCoreAsync(
+                directory,
+                ["cat-file", "--batch-check=%(objecttype) %(objectname)"],
+                echoOutput: false,
+                indexFile: null,
+                string.Concat(references.Select(reference => reference + "^{commit}\n")),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        Ensure(result, "read which commits the references name");
+
+        // An answer is the commit's type and id; anything else is git's word that the reference names none.
+        return result.OutputLines is { } lines && lines.Count == references.Count
+            ? [.. lines.Select(line => line.Split(' ') is ["commit", var id] ? id : null)]
+            : throw GitFailure.Of($"git answered {ReportText.Counted(result.OutputLines.Count, "line")} for the {references.Count} references it was asked about, so which commits they name cannot be told.");
+    }
+
+    public async Task<IReadOnlyList<(string Ref, string Why)>> DeleteRefsAsync(string directory, IReadOnlyList<string> references, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+
+        if (references.Count > 1)
+        {
+            // Each ref ends with a NUL, and names no value it is held to, which a NUL ends too.
+            var deleted = await RunCoreAsync(
+                    directory,
+                    ["update-ref", "-z", "--stdin"],
+                    echoOutput: false,
+                    indexFile: null,
+                    string.Concat(references.Select(reference => $"delete {reference}\0\0")),
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            if (deleted.Succeeded)
+            {
+                return [];
+            }
+        }
+
+        var left = new List<(string Ref, string Why)>();
+
+        foreach (var reference in references)
+        {
+            var deleted = await RunAsync(directory, ["update-ref", "-d", reference], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            if (!deleted.Succeeded)
+            {
+                left.Add((reference, deleted.FailureMessage));
+            }
+        }
+
+        return left;
     }
 
     public async Task<IReadOnlyList<string>> ParentsOfAsync(
@@ -1994,11 +2129,12 @@ public sealed partial class GitClient(
     private async Task<IReadOnlyList<TreeEntry>> ListTreeAsync(
         string directory,
         string commit,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool fetches = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
 
-        var result = await RunForBytesAsync(directory, ["ls-tree", "-r", "-z", "--full-tree", commit], cancellationToken)
+        var result = await RunForBytesAsync(directory, ["ls-tree", "-r", "-z", "--full-tree", commit], cancellationToken, fetches: fetches)
             .ConfigureAwait(false);
 
         Ensure(result, $"list the files at {commit}");
@@ -2051,7 +2187,8 @@ public sealed partial class GitClient(
         CancellationToken cancellationToken,
         ChildInput? standardInput = null,
         ObjectStore? objects = null,
-        NestedRepository? nested = null)
+        NestedRepository? nested = null,
+        bool fetches = true)
         => RunCoreAsync(
             directory,
             arguments,
@@ -2061,7 +2198,8 @@ public sealed partial class GitClient(
             cancellationToken,
             Encoding.Latin1,
             objects,
-            nested: nested);
+            nested: nested,
+            fetches: fetches);
 
     /// <summary>
     /// The objects <paramref name="objects"/> names, in order, read by one <c>git cat-file --batch</c>:
@@ -2097,19 +2235,21 @@ public sealed partial class GitClient(
     /// <param name="what">What was being read, for the failure.</param>
     /// <param name="store">An object directory of the question's own to read from besides; the repository's alone where null.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <param name="fetches">Whether a partial clone may fetch one it lacks.</param>
     private async Task<IReadOnlyList<(string Type, string Content)?>> ReadBatchAsync(
         string directory,
         IReadOnlyList<string> names,
         string what,
         ObjectStore? store,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool fetches = true)
     {
         if (names.Count == 0)
         {
             return [];
         }
 
-        var result = await RunForBytesAsync(directory, ["cat-file", "--batch"], cancellationToken, string.Join('\n', names) + '\n', store)
+        var result = await RunForBytesAsync(directory, ["cat-file", "--batch"], cancellationToken, string.Join('\n', names) + '\n', store, fetches: fetches)
             .ConfigureAwait(false);
 
         Ensure(result, what);
@@ -3003,6 +3143,83 @@ public sealed partial class GitClient(
         }
 
         return entries;
+    }
+
+    /// <summary>The status question whose answer names the commit HEAD names, before every option of what it lists.</summary>
+    private static readonly string[] StatusNamingHead = ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z"];
+
+    /// <summary>
+    /// The records of a status asked with <see cref="StatusNamingHead"/> that name changes, and the commit its headers say
+    /// HEAD names: null where git says there is none yet.
+    /// </summary>
+    /// <param name="output">What git printed.</param>
+    /// <param name="what">What was asked, for the failure.</param>
+    /// <param name="head">The commit's full id; null where HEAD names none yet.</param>
+    /// <exception cref="HarnessException">No header names a commit, nor says there is none.</exception>
+    private static List<string> RecordsAtHead(string output, string what, out string? head)
+    {
+        const string Commit = "# branch.oid ";
+        var records = Records(output);
+        var named = records.FirstOrDefault(record => record.StartsWith(Commit, StringComparison.Ordinal))?[Commit.Length..];
+
+        head = named switch
+        {
+            "(initial)" => null,
+            not null when GitObjectId.IsWhole(named) => named,
+            _ => throw GitFailure.Of($"Could not {what}: git named no commit HEAD stands on, nor said there is none"),
+        };
+
+        return [.. records.Where(record => record[0] != '#')];
+    }
+
+    /// <summary>
+    /// The changes <paramref name="records"/> name, in the form <c>--porcelain=v2</c> prints them, as <see cref="ParseStatus"/>
+    /// reads the other form's: that one lists the tracked paths in the order of their bytes, a conflicted one among them,
+    /// where this one lists the conflicted ones after the others.
+    /// </summary>
+    /// <exception cref="HarnessException">A record is in a form this build cannot read.</exception>
+    private static List<GitStatusEntry> ParseStatusOfHead(List<string> records)
+    {
+        var tracked = new List<(string Bytes, GitStatusEntry Entry)>();
+        var untracked = new List<GitStatusEntry>();
+
+        for (var index = 0; index < records.Count; index++)
+        {
+            var record = records[index];
+
+            // How many fields a record names before its path: an ordinary change eight, a rename or a copy one more, its
+            // score, and its source in a record of its own, and a conflicted path ten.
+            var fields = record[0] switch { '1' => 8, '2' => 9, 'u' => 10, '?' => 1, _ => 0 };
+            var parts = fields == 0 ? [] : record.Split(' ', fields + 1);
+
+            if (parts.Length != fields + 1 || (record[0] != '?' && parts[1].Length != 2))
+            {
+                throw GitFailure.Of($"git named a changed path in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
+            }
+
+            var path = GitName.FromBytes(parts[^1]);
+
+            if (record[0] == '?')
+            {
+                untracked.Add(new GitStatusEntry('?', '?', path, Source: null));
+                continue;
+            }
+
+            GitName? source = null;
+
+            if (record[0] == '2')
+            {
+                source = ++index < records.Count
+                    ? GitName.FromBytes(records[index])
+                    : throw GitFailure.Of($"git named a rename of '{path.Quoted}' with no path it was renamed from.");
+            }
+
+            tracked.Add((parts[^1], new GitStatusEntry(Column(parts[1][0]), Column(parts[1][1]), path, source)));
+        }
+
+        return [.. tracked.OrderBy(change => change.Bytes, StringComparer.Ordinal).Select(change => change.Entry), .. untracked];
+
+        static char Column(char printed) => printed == '.' ? ' ' : printed;
     }
 
     /// <summary>

@@ -58,6 +58,16 @@ public interface ICodeGraphExtractor
     IReadOnlyList<string>? BuiltBy => null;
 
     /// <summary>
+    /// What every spelling of a project's name comes to in a kind of project it reads, so two that are one name to its tools are found alike;
+    /// <see langword="null"/> where <paramref name="name"/>, as a project file names another, is a value a build computes, which names none by itself.
+    /// </summary>
+    /// <param name="name">A project's name, or how a project file names another.</param>
+    string? ProjectKey(string name) => name;
+
+    /// <summary>The files beside a project file it reads, by name, whose code may say what the project is built on, which no reading of it tells.</summary>
+    IReadOnlyList<string> ProjectsSaidBeside => [];
+
+    /// <summary>
     /// The other implementations, by name, whose declarations the code of a file it reads names by a name alone as it names
     /// its own - the languages of one module system or one compiler: a name nothing binds otherwise links to a declaration of
     /// its own language or of one of these, either side saying so, never of another language, which names it in other code.
@@ -119,6 +129,13 @@ public interface ICodeGraphExtractor
     /// </summary>
     /// <param name="id">The declaration's id.</param>
     string? UnitOf(string id) => null;
+
+    /// <summary>
+    /// The language whose compiler binds what its files declare, where that is another than its own: a file of it that a build
+    /// compiles names its declarations as that language's do, so a type a file of each declares a part of is one node - a Razor
+    /// component and its C#. Null where its files' declarations are named by its own name alone.
+    /// </summary>
+    string? CompiledTo => null;
 
     /// <summary>
     /// Whether a declaration its code keeps private is named only from code written in what holds it - a type, each part of it
@@ -273,6 +290,12 @@ public sealed record CodeFileInput(string Path, CodeText Text)
     public IReadOnlyList<string> Units { get; init; } = [];
 
     /// <summary>
+    /// The whole name of the type its build compiles the file into, where the file's own text does not say it and its resolver
+    /// tells it (<see cref="CodeGraphUnits.Type"/>); null where neither. Part of what its extract is of, as <see cref="Units"/> are.
+    /// </summary>
+    public string? Type { get; init; }
+
+    /// <summary>
     /// Whether it is read as a side of a change, to be compared: each declaration's own code is told then too
     /// (<see cref="FileExtract.Codes"/>). No part of what its extract is of, for no record keeps it.
     /// </summary>
@@ -369,6 +392,13 @@ public sealed record CodeGraphLimit(string Name, string Says)
     public const string Unbound = "unbound";
 
     /// <summary>
+    /// The sign of a file a reference of which is to a member of a value whose type no declaration says, where its code is bound by
+    /// its declarations alone (<see cref="FileExtract.ByDeclaration"/>): bound to nothing, counted external
+    /// (<see cref="CodeGraphLinked.Signs"/>).
+    /// </summary>
+    public const string Untyped = "untyped";
+
+    /// <summary>
     /// The sign of a file a fixture a test is given by its parameter's name (<see cref="CodeQualifierKinds.Fixture"/>) in which no
     /// scope of the test declares and no import serving fixtures holds: bound to nothing, counted external
     /// (<see cref="CodeGraphLinked.Signs"/>).
@@ -385,7 +415,7 @@ public sealed record CodeGraphLimit(string Name, string Says)
 
     /// <summary>
     /// The signs a file gives that the limit applies to it: what the linker found of its references - <see cref="Candidates"/>,
-    /// <see cref="CandidateImports"/>, <see cref="OutsideImport"/>, <see cref="Unbound"/>, <see cref="UnprovidedFixture"/>, <see cref="Generator"/>, each
+    /// <see cref="CandidateImports"/>, <see cref="OutsideImport"/>, <see cref="Unbound"/>, <see cref="Untyped"/>, <see cref="UnprovidedFixture"/>, <see cref="Generator"/>, each
     /// one thing it knows, no language named - or the kind of a dynamic mark its reading made (<see cref="ExtractDynamic.Kind"/>),
     /// which every mark has. A sign names one limit as another may name it, where both tell of that one thing; a limit that says
     /// what a reader marks names the kind of the mark. None where no sign of it is named: the limit is said of every file of its

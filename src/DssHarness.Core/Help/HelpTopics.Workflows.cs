@@ -345,6 +345,14 @@ public static partial class HelpTopics
             + $"{WorkflowStep.DefaultWaitMinutes}); a group and a pause step take none, running nothing of their own; a type whose step "
             + "has a limit of its own where it says none says so beside its name below.");
         builder.AppendLine();
+        builder.AppendLine("Before a run makes a worktree for an agent it reads the free disk: where what git would write of the");
+        builder.AppendLine("main checkout's commit (what a sparse checkout keeps, a Git LFS file by its own size) does not fit, beside");
+        builder.AppendLine("the room other runs and builds of the machine claimed and the minFreeGiB a build leaves free where");
+        builder.AppendLine("admission is declared, the step waits in no seat of maxOpenAgents, its wait saying what is needed,");
+        builder.AppendLine($"what is free, who holds the rest and what frees it. It is asked again as anything of the run ends and every {Execution.RoomFloorWatch.Every.TotalSeconds:0} seconds,");
+        builder.AppendLine("while anything of the run is at work or another run or build of the machine holds the room; where none is");
+        builder.AppendLine("left that could free it, the step fails saying so, its onFailure deciding.");
+        builder.AppendLine();
         builder.AppendLine("An issue a reasoning step meets that was there before the run, it reports in its answer");
         builder.AppendLine($"(preExisting) and never fixes itself; onPreExisting names the step of the flow's top level");
         builder.AppendLine($"that triages each one. That step says raised: {WorkflowStep.RaisedByPreExisting} - it is raised once per issue: a");
@@ -821,7 +829,7 @@ public static partial class HelpTopics
             + "removal begun - its removal is finished; that, or deleted, the name is spent and the step fails, its next attempt "
             + "named anew. reason works the step's agent: the one its in names or the work it goes on with (resume), or - where it "
             + "names neither - the engine's own read-only agent, made before the step runs and deleted once no step can go on with "
-            + "its work, its tree removed and nothing folded: a tree of its own, made as every agent's is, which the start of every "
+            + "its work, and at the latest as the run ends done, but for one whose tree then holds a commit or an uncommitted file, which is kept and named among what is left for a person, the run's exit code its own - a run that failed, paused or was stopped keeps it - its tree removed and nothing folded: a tree of its own, made as every agent's is, which the start of every "
             + "step that works as it - each attempt of its first, and of each that goes on with its work - brings to the main "
             + "checkout's HEAD then, or to the commit the step's commit names - a template filled as the step starts, whose value "
             + "names a commit of the repository or fails the step with nothing changed, and a step that writes or works in an "
@@ -1425,7 +1433,7 @@ public static partial class HelpTopics
             + $"can tell and a base that is its own branch each refuse it ({HarnessExit.Refused}), nothing opened; gh not there fails "
             + $"it {HarnessExit.ToolMissing}, and gh saying no {HarnessExit.CommandFailed}. The run never merges a pull request: "
             + "each one it opened or found is left for a person, by its address, in what the run's end says (leftForAPerson), "
-            + "as is each path its folds changed that git ignores, never committed. The commands commit, push and pull-request run are a "
+            + "as is each path its folds changed that git ignores, never committed, and each read-only agent whose tree a done end could not delete, with why. The commands commit, push and pull-request run are a "
             + $"closed list - {string.Join("; ", PublisherCommands.All.Select(command => $"{command.Shown} ({ReportText.Limit(command.Limit)})"))} - "
             + "each given the step's timeoutMinutes where it says one, else its own; one past it is not done "
             + $"({HarnessExit.Incomplete}), and the step runs again, a commit's set left staged settled by its next attempt.");

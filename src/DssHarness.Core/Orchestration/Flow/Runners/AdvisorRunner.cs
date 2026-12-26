@@ -174,7 +174,7 @@ public sealed class AdvisorRunner(
         var agentRecord = working is null ? null : store.ReadAgent(layout, working);
 
         var directory = call.Left.Make(fileSystem, advices, new FlowAdviceAsked(1, call.QuestionId, call.Idea?.Place), made, cancellationToken);
-        var workspace = launch.Workspace(agentRecord, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout.Directory);
+        var workspace = launch.Workspace(agentRecord, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout, store.MadeAt(layout));
         var ground = AgentStepGround.Of(
             context.Config,
             definition,
@@ -524,7 +524,7 @@ public sealed class AdvisorRunner(
     /// <summary>The output the advice is held to: the engine's own schema (<see cref="FlowAdviceWords.SchemaOf"/>), and what that cannot say of it (<see cref="FlowAdviceWords.Problems"/>), sent back alike.</summary>
     /// <param name="call">The asking.</param>
     private static AgentOutput OutputOf(FlowAdvisorCall call)
-        => new(call.QuestionId, FlowAdviceWords.SchemaOf(call).ToJsonString(JsonStateFile.LineOptions)) { Holds = said => FlowAdviceWords.Problems(call, said) };
+        => new(call.QuestionId, FlowAdviceWords.SchemaOf(call).ToText(JsonStateFile.LineOptions)) { Holds = said => FlowAdviceWords.Problems(call, said) };
 
     /// <summary>
     /// The advisor's prompt, as the asking read it where the question was raised (<see cref="FlowAdvisorCall.Prompt"/>),

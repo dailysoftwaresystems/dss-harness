@@ -86,6 +86,16 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     public string Language => Name;
 
     /// <inheritdoc/>
+    /// <remarks>A property's value, an item list's and a metadatum's are computed.</remarks>
+    public string? ProjectKey(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        return Computed.Any(sign => name.Contains(sign, StringComparison.Ordinal)) ? null : name;
+    }
+
+    private static readonly string[] Computed = ["$(", "@(", "%("];
+
+    /// <inheritdoc/>
     /// <remarks>A project's <c>Using</c> item's names, read as C# reads a using directive's (<see cref="MsbuildItems"/>); a solution writes none.</remarks>
     public IReadOnlyList<string> NamesReadBy(string path) => IsSolution(path) ? [] : [UsingNames.CSharp.Language];
 

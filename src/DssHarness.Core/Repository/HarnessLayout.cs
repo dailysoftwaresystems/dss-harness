@@ -129,6 +129,9 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// <summary>Name of the directory holding the record of which hosts hold a copy of which worktree.</summary>
     public const string HostCopiesDirectoryName = "host-copies";
 
+    /// <summary>The directory, in the main checkout's harness directory, that records what agents left there and no commit took (<see cref="Orchestration.AgentsWork"/>).</summary>
+    public const string AgentsWorkDirectoryName = "agents-work";
+
     /// <summary>Name of the directory holding each leg's recorded verdicts of its mutation arms.</summary>
     public const string MutationRecordDirectoryName = "mutation-record";
 
@@ -276,10 +279,17 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     public const string SideTasksDirectoryName = ".side-tasks";
 
     /// <summary>
+    /// The directory at the root of the main checkout where every file an agent downloads is kept, a directory for each run
+    /// and each side-task (<see cref="RunDownloads"/>). It outlives the worktree of the agent that asked, and the
+    /// run: deleting a run leaves its downloads, which a person may want.
+    /// </summary>
+    public const string DownloadsDirectoryName = ".downloads";
+
+    /// <summary>
     /// The directories at the root of a tree whose contents git ignores while a <see cref="GitKeepFileName"/> keeps
     /// each in git, relative to the root with forward separators: where worktrees are made, where orchestrators keep
-    /// what they hold, where its side-tasks keep their records, and where the tree's own copies are kept - its mutation
-    /// workers, and the copies its legs work in. A clone then arrives with each in place, and nothing made in them is
+    /// what they hold, where its side-tasks keep their records, where what agents download is kept, and where the tree's own
+    /// copies are kept - its mutation workers, and the copies its legs work in. A clone then arrives with each in place, and nothing made in them is
     /// ever committed.
     /// </summary>
     /// <param name="worktreesRoot">The configured worktrees root.</param>
@@ -292,11 +302,11 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>
     /// The root slots (<see cref="RootSlots"/>) the layout names itself - every one but the worktrees root, which the
-    /// configuration places: what orchestrators and side-tasks keep, and the tree's own copies. The one list each reader
+    /// configuration places: what orchestrators and side-tasks keep, what agents download, and the tree's own copies. The one list each reader
     /// of them is made from, so a slot the layout gains joins every one of them - the never-transfer floor among them -
     /// the day it is added.
     /// </summary>
-    public static IReadOnlyList<string> NamedRootSlots { get; } = [OrchestratorsDirectoryName, MutationsDirectoryName, LegsDirectoryName, SideTasksDirectoryName];
+    public static IReadOnlyList<string> NamedRootSlots { get; } = [OrchestratorsDirectoryName, MutationsDirectoryName, LegsDirectoryName, SideTasksDirectoryName, DownloadsDirectoryName];
 
     /// <summary>
     /// The directories at the root of a tree an earlier version of this tool kept copies in, under a name the layout no
@@ -369,6 +379,7 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
             .. FormerRootSlots,
             RunsDirectoryRelative,
             HostCopiesDirectoryRelative,
+            AgentsWorkDirectoryRelative,
             MutationRecordDirectoryRelative,
             DependencySourcesDirectoryRelative,
             SyncPiecesDirectoryRelative,
@@ -686,6 +697,9 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// <summary>The host copies' record directory, relative to the main checkout's root, with forward separators.</summary>
     public const string HostCopiesDirectoryRelative = DirectoryName + "/" + HostCopiesDirectoryName;
 
+    /// <summary>The records of agents' work in the main checkout, relative to its root, with forward separators.</summary>
+    public const string AgentsWorkDirectoryRelative = DirectoryName + "/" + AgentsWorkDirectoryName;
+
     /// <summary>The record of mutation verdicts, relative to the main checkout's root, with forward separators.</summary>
     public const string MutationRecordDirectoryRelative = DirectoryName + "/" + MutationRecordDirectoryName;
 
@@ -771,6 +785,12 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>The ignore file <see cref="HostCopiesDirectory"/> holds for itself: <see cref="SelfIgnoreRule"/>.</summary>
     public string HostCopiesIgnoreFile => Path.Combine(HostCopiesDirectory, ".gitignore");
+
+    /// <summary>Where what agents left in the main checkout is recorded until a commit takes it (<see cref="Orchestration.AgentsWork"/>): in that checkout, ignoring itself, and never synced.</summary>
+    public string AgentsWorkDirectory => Path.Combine(MainHarnessDirectory, AgentsWorkDirectoryName);
+
+    /// <summary>The ignore file <see cref="AgentsWorkDirectory"/> holds for itself: <see cref="SelfIgnoreRule"/>.</summary>
+    public string AgentsWorkIgnoreFile => Path.Combine(AgentsWorkDirectory, ".gitignore");
 
     /// <summary>
     /// Where each leg's verdicts of its mutation arms are recorded, with what each was judged on: in the main checkout, as

@@ -38,12 +38,14 @@ public static partial class CSharpBinder
     /// </summary>
     /// <param name="input">The file.</param>
     /// <param name="why">Why no compilation binds it, in the build tool's or the restore's own words where they said it.</param>
-    public static FileExtract UnboundOf(CodeFileInput input, string why)
+    /// <param name="lack">What its whole project lacked to be bound (<see cref="FileExtract.Lack"/>); null where it is not of a project none of whose builds compiles.</param>
+    public static FileExtract UnboundOf(CodeFileInput input, string why, ExtractLack? lack = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrEmpty(why);
 
-        return CSharpExtractor.Read(CSharpExtractor.Name, input).UnboundBy(why).WithDigests(input.Text);
+        var read = CSharpRazor.Is(input.Path) ? RazorExtractor.Read(input, null).Whole : CSharpExtractor.Read(CSharpExtractor.Name, input);
+        return (lack is null ? read.UnboundBy(why) : read.UnboundBy(lack)).WithDigests(input.Text);
     }
 
     /// <summary>
@@ -79,7 +81,7 @@ public static partial class CSharpBinder
     /// <param name="root">The tree's root, which <paramref name="repository"/>'s paths are from.</param>
     /// <param name="repository">
     /// The files of the repository whose declarations the graph links, by their paths from <paramref name="root"/>: what its
-    /// listing holds and reads (<see cref="CodeGraphTree.Linked"/>), as the listing spells them, under the comparer the bind
+    /// listing holds and reads (<see cref="CodeGraphTree.Linked(string)"/>), as the listing spells them, under the comparer the bind
     /// compares paths by (<see cref="FileSystem.PathCase"/>). Any other source a build compiles - what a build or a generator wrote,
     /// below the root or not - declares no node: what it declares is reached through, and what it reaches itself is its project's.
     /// </param>
@@ -116,6 +118,9 @@ public static partial class CSharpBinder
         var attributes = new CSharpAttributeClasses();
         var models = new TreeModels(compiled);
         var arguments = new CSharpFixtureArguments(models.Of, bases);
+        var sourced = new CSharpSourced(compiled, root, repository, assemblies.Paths);
+        var razors = new ConcurrentDictionary<(string Path, string Unit), Lazy<CSharpRazorFile>>();
+        var parameters = new CSharpRazorParameters();
 
         foreach (var path in known.Paths)
         {
@@ -193,7 +198,7 @@ public static partial class CSharpBinder
             {
                 Work.Step();
 
-                if (PathOf(root, repository, tree.FilePath, assemblies.Paths) is not { } path)
+                if (sourced.PathOf(tree) is not { } path)
                 {
                     unwritten.Add((own, compilation, tree, without));
                     continue;
@@ -206,7 +211,7 @@ public static partial class CSharpBinder
                     continue;
                 }
 
-                written.Add(new Heading(path, build, compilation, tree, partly, without, own));
+                written.Add(new Heading(path, build, compilation, tree, partly, without, own) { Razor = sourced.RazorAt(tree) });
             }
         }
 
@@ -220,7 +225,7 @@ public static partial class CSharpBinder
             {
                 var heads = Sites(file.Compilation, file.Tree);
                 CSharpExtractor.Heads(new CodeFileInput(file.Path, CodeText.Of(file.Tree.GetText().ToString())), file.Tree.GetCompilationUnitRoot(), heads);
-                return (Declared: heads.Declarations.Select(one => (one.Key.SpanStart, one.Value.Whole())).ToList(), heads.Collections);
+                return (Declared: DeclaredIn(file, heads).ToList(), heads.Collections);
             },
             cancellationToken,
             together);
@@ -275,36 +280,9 @@ public static partial class CSharpBinder
             fixtures.Add(fixture.Whole());
         }
 
-        // The classes each compilation declares: where a test framework finds a data source's member, a class that runs a test
-        // a class it is built on declares among them.
-        var types = new List<(Compilation Compilation, INamedTypeSymbol Type)>();
-
-        foreach (var compilation in once.Keys)
-        {
-            foreach (var tree in compilation.SyntaxTrees)
-            {
-                Work.Step();
-
-                if (PathOf(root, repository, tree.FilePath, assemblies.Paths) is null)
-                {
-                    continue;
-                }
-
-                SemanticModel? model = null;
-
-                foreach (var syntax in CSharpReach.TypesOf(tree))
-                {
-                    Work.Step();
-
-                    if ((model ??= compilation.GetSemanticModel(tree)).GetDeclaredSymbol(syntax) is INamedTypeSymbol type)
-                    {
-                        types.Add((compilation, type));
-                    }
-                }
-            }
-        }
-
-        var sources = new CSharpDataSources(types, bases);
+        // Where a test framework finds a data source's member: the classes a compilation declares, a class that runs a test a class it
+        // is built on declares among them, gone through once and only where a file bound asks it of that compilation.
+        var sources = new CSharpDataSources(ClassesOf, tree => sourced.PathOf(tree) is not null, bases);
 
         // Each file read and bound by one model, let go as its binding ends, as its text is: what the compiler bound of a file,
         // and the lines of it, are held while that file is bound alone (CSharpReadSites.LetGo). The files are bound side by
@@ -333,6 +311,32 @@ public static partial class CSharpBinder
             owns.ToDictionary(project => project.Key, project => project.Value.Built(), assemblies.Paths),
             builds.ToDictionary(project => project.Key, project => (IReadOnlyList<CompilerBuild>)project.Value, assemblies.Paths));
 
+        // The types a compilation of the bind declares in files of the repository's, each part of one, in the order of its files.
+        IEnumerable<INamedTypeSymbol> ClassesOf(Compilation compilation)
+        {
+            foreach (var tree in once.ContainsKey(compilation) ? compilation.SyntaxTrees : [])
+            {
+                Work.Step();
+
+                if (sourced.PathOf(tree) is null)
+                {
+                    continue;
+                }
+
+                SemanticModel? model = null;
+
+                foreach (var syntax in CSharpReach.TypesOf(tree))
+                {
+                    Work.Step();
+
+                    if ((model ??= compilation.GetSemanticModel(tree)).GetDeclaredSymbol(syntax) is INamedTypeSymbol type)
+                    {
+                        yield return type;
+                    }
+                }
+            }
+        }
+
         // One file as each of its builds binds it, joined in the builds' order.
         Made BoundIn(IEnumerable<Heading> builds)
         {
@@ -344,7 +348,7 @@ public static partial class CSharpBinder
                 var text = CodeText.Of(file.Tree.GetText().ToString());
                 var made = BoundOf(file, text);
                 made = joined is null ? made : Joined(joined, made);
-                joined = made with { Extract = made.Extract.WithDigests(text) };
+                joined = made with { Extract = made.Extract.WithDigests(file.Razor?.Source.Text ?? text) };
             }
 
             return joined!;
@@ -354,11 +358,63 @@ public static partial class CSharpBinder
         {
             var sites = Sites(file.Compilation, file.Tree);
             var each = new Read(file.Path, Extracted(file.Path, file.Build, file.Tree, file.Partly, text, sites), sites, file.Without, null);
-            Declare(file.Path, sites.Declarations.Select(one => (one.Key.SpanStart, one.Value.Whole())));
-            var binding = new Binding(each, text, root, repository, assemblies, declared, collections, sources, once[file.Compilation], across);
-            var made = new Made(binding.Bound(), binding.Sites());
+            Declare(file.Path, DeclaredIn(file, sites));
+            var binding = new Binding(each, text, root, sourced, assemblies, declared, collections, sources, once[file.Compilation], across);
+            var made = new Made(binding.Bound(file.Razor?.Set ?? [], parameters), binding.Sites());
+
+            if (file.Razor is { } razor)
+            {
+                var (extract, at) = RazorOf(file, sites).Placed(razor, made.Extract, [.. made.Sites.Select(site => site?.Start)], RazorOf(file, sites).Folded(sites.Declarations), ImportsOf(file));
+                made = new Made(extract, [.. at.Select(place => place is { } there ? new MadeAt(there, 0, 0) : (MadeAt?)null)]);
+            }
+
             sites.LetGo();
             return made;
+        }
+
+        // What the file's reading declares, each by where the file writes it: of a Razor file, what its generator wrote is
+        // the file's own by the file's node it is, and the class it is compiled to begins it.
+        IEnumerable<(int At, string Id)> DeclaredIn(Heading file, CSharpReadSites sites)
+        {
+            if (file.Razor is not { } razor)
+            {
+                return sites.Declarations.Select(one => (one.Key.SpanStart, one.Value.Whole()));
+            }
+
+            var its = RazorOf(file, sites);
+            var folded = its.Folded(sites.Declarations);
+            return sites.Declarations.Select(one => (razor.KeyOf(one.Key.SpanStart), folded[one.Value].Whole())).Prepend((0, its.Class.Whole()));
+        }
+
+        // The Razor file as its build's unit compiles it, read once however many trees its generator wrote of it.
+        CSharpRazorFile RazorOf(Heading file, CSharpReadSites sites)
+        {
+            var unit = units.Of(file.Compilation.Assembly);
+            return razors.GetOrAdd((file.Path, unit), at => new Lazy<CSharpRazorFile>(() => new CSharpRazorFile(at.Path, file.Razor!.Source, at.Unit, CSharpRazorFile.TypeOf(file.Tree, sites.Model) ?? CodeGraphIds.FileName(at.Path)))).Value;
+        }
+
+        // The class of each file whose directives reach the Razor file, from its project's folder down to its own, by its name.
+        IReadOnlyList<(string Name, string Id)> ImportsOf(Heading file)
+        {
+            var name = CSharpRazor.ImportsOf(file.Path);
+            var above = CodeGraphIds.DirectoryOf(PathOf(root, file.Build.Project, assemblies.Paths) ?? string.Empty);
+            var imports = new List<(string Name, string Id)>();
+
+            for (var folder = CodeGraphIds.DirectoryOf(file.Path); ; folder = CodeGraphIds.DirectoryOf(folder))
+            {
+                Work.Step();
+                var path = folder.Length == 0 ? name : $"{folder}/{name}";
+
+                if (!string.Equals(path, file.Path, StringComparison.Ordinal) && declared.Of(CSharpIds.AssemblyOf(CSharpIds.Assembly(units.Of(file.Compilation.Assembly)).Keyed(QualifiedName.Of(name), space: false).Whole()), path, 0) is { } id)
+                {
+                    imports.Add((name[..name.IndexOf('.', StringComparison.Ordinal)], id));
+                }
+
+                if (folder.Length <= above.Length)
+                {
+                    return imports;
+                }
+            }
         }
 
         // What the own code of a project says by one source of it that is no file of the repository's.
@@ -370,7 +426,7 @@ public static partial class CSharpBinder
             var sites = Sites(source.Compilation, source.Tree);
             var said = new OwnCode();
             var each = new Read(name, CSharpExtractor.Read(new CodeFileInput(name, text), source.Tree.GetCompilationUnitRoot(), sites), sites, source.Without, said);
-            new Binding(each, text, root, repository, assemblies, declared, collections, sources, once[source.Compilation], across, owning: true).AddOwn();
+            new Binding(each, text, root, sourced, assemblies, declared, collections, sources, once[source.Compilation], across, owning: true).AddOwn();
             sites.LetGo();
             return said;
         }
@@ -412,7 +468,7 @@ public static partial class CSharpBinder
             return extract with
             {
                 Nodes = [.. extract.Nodes.Select(node => at.TryGetValue(node.Id, out var start) ? node with { At = start } : node)],
-                Surface = new ExtractSurface([BuildOf(build, root, assemblies.Paths)], new CSharpSurface(tree.GetCompilationUnitRoot(), new CSharpMeaning(sites.Model, attributes)).Rows) { Also = also.Count == 0 ? null : also },
+                Surface = new ExtractSurface([BuildOf(build, root, assemblies.Paths)], new CSharpSurface(tree.GetCompilationUnitRoot(), new CSharpMeaning(sites.Model, attributes), sourced.KeysOf(tree)).Rows) { Also = also.Count == 0 ? null : also },
             };
         }
 
@@ -839,7 +895,11 @@ public static partial class CSharpBinder
     }
 
     /// <summary>A file of the repository's a build compiles that the bind binds, its heads read: what its reading and its binding are made with.</summary>
-    private sealed record Heading(string Path, CSharpCompiled Build, Compilation Compilation, SyntaxTree Tree, IReadOnlyList<ExtractDynamic> Partly, string? Without, OwnCode Owner);
+    private sealed record Heading(string Path, CSharpCompiled Build, Compilation Compilation, SyntaxTree Tree, IReadOnlyList<ExtractDynamic> Partly, string? Without, OwnCode Owner)
+    {
+        /// <summary>What the tree is of the Razor file at the path, where its build's Razor generator wrote it; null of a C# file.</summary>
+        public CSharpRazorTree? Razor { get; init; }
+    }
 
     /// <summary>
     /// One build's read of one file of the repository's, and what its build is compiled without, said after a reference's error,; null where nothing.
@@ -1090,7 +1150,7 @@ public static partial class CSharpBinder
     /// (<paramref name="owning"/>), what it reaches is added to its project's own code, the read's
     /// (<see cref="Read.Owner"/>, <see cref="AddOwn"/>); false for one that is.
     /// </summary>
-    private sealed partial class Binding(Read read, CodeText text, string root, HashSet<string> repository, CSharpAssemblies assemblies, CompilerIds declared, IReadOnlyDictionary<(Compilation Compilation, CollectionKey Key), List<string>> collections, CSharpDataSources sources, CompilationReads once, Dictionary<IAssemblySymbol, CSharpAcross> across, bool owning = false)
+    private sealed partial class Binding(Read read, CodeText text, string root, CSharpSourced sourced, CSharpAssemblies assemblies, CompilerIds declared, IReadOnlyDictionary<(Compilation Compilation, CollectionKey Key), List<string>> collections, CSharpDataSources sources, CompilationReads once, Dictionary<IAssemblySymbol, CSharpAcross> across, bool owning = false)
     {
         /// <summary>Each tree's path from the root, once asked; null for one below no root.</summary>
         private readonly Dictionary<SyntaxTree, string?> _paths = [];
@@ -1135,9 +1195,22 @@ public static partial class CSharpBinder
         private readonly HashSet<(int Line, string Kind, QualifiedName? Node)> _doubted = [.. read.Extract.Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Node))];
 
         /// <summary>The bound extract of the read: a file of the repository's.</summary>
-        public FileExtract Bound()
+        /// <param name="set">Each parameter a generator's code sets on a component by its name's text, of a Razor file: a use of it, though no name is bound to it.</param>
+        /// <param name="parameters">The parameters of the bind's components.</param>
+        public FileExtract Bound(IReadOnlyList<CSharpRazorSet> set, CSharpRazorParameters parameters)
         {
             BindAll();
+
+            foreach (var given in set)
+            {
+                Work.Step();
+
+                if (FromOf(given.At) is { } from && parameters.Of(_model.GetTypeInfo(given.Component).Type, given.Name) is { } parameter && OwnTargetsOf(parameter).ToList() is { Count: > 0 } targets)
+                {
+                    _madeAt[_references.Count] = given.At;
+                    _references.Add(new ExtractReference(from, CodeEdgeKinds.Uses, NameOf(parameter), LineOf(given.At)) { Targets = targets });
+                }
+            }
 
             return read.Extract with
             {
@@ -1541,7 +1614,7 @@ public static partial class CSharpBinder
                     case { IsImplicitlyDeclared: true } and not ITypeSymbol:
                         Say(its, id, CodeEdgeKinds.References);
 
-                        foreach (var to in at is IMethodSymbol of ? RecordReads(of).SelectMany(RunAs) : [])
+                        foreach (var to in at is IMethodSymbol of ? RecordReads(of) : [])
                         {
                             Work.Step();
                             Say(its, to, CodeEdgeKinds.Calls);
@@ -1549,6 +1622,13 @@ public static partial class CSharpBinder
 
                         break;
                 }
+            }
+
+            foreach (var (from, to) in StructureReads(type))
+            {
+                Work.Step();
+                read.Owner.Declares(from, open: false);
+                Say(from, to, CodeEdgeKinds.Calls);
             }
 
             // Says of from, an id, that it makes a value of each written base and each interface the type is built on.
@@ -2088,6 +2168,8 @@ public static partial class CSharpBinder
 
                 case IInvocationOperation invocation:
                     Reaches(operation, CodeEdgeKinds.Calls, invocation.TargetMethod, CopiedBy(invocation.TargetMethod));
+                    Compares(invocation);
+                    Writes(invocation);
                     Raised(invocation);
                     Handed(invocation, invocation.TargetMethod, invocation.TargetMethod, invocation.Arguments);
                     Finds(invocation, invocation.TargetMethod, invocation.Instance, invocation.Arguments);
@@ -2139,6 +2221,25 @@ public static partial class CSharpBinder
                         BinaryOperatorKind.ConditionalOr => AskedBeside(called, WellKnownMemberNames.TrueOperatorName),
                         _ => null,
                     });
+                    break;
+
+                // A text and a value put together, and a value a text is written of.
+                case IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null, Type.SpecialType: SpecialType.System_String } put:
+                    Prints(operation, Taken(put.LeftOperand), formatted: false);
+                    Prints(operation, Taken(put.RightOperand), formatted: false);
+                    break;
+
+                case ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null, Type.SpecialType: SpecialType.System_String } put:
+                    Prints(operation, Taken(put.Value), formatted: false);
+                    break;
+
+                case IInterpolationOperation written:
+                    Prints(operation, Taken(written.Expression), formatted: true);
+                    break;
+
+                // The type that takes an interpolated string's parts is code of its own, but a library's prints them.
+                case IInterpolatedStringAppendOperation { AppendCall: IInvocationOperation { TargetMethod: var appends, Arguments: [var given, ..] } } when Outside(appends):
+                    Prints(operation, Taken(given.Value), formatted: true);
                     break;
 
                 case ITupleBinaryOperation compared:
@@ -2194,6 +2295,21 @@ public static partial class CSharpBinder
                     if (loop is ForEachVariableStatementSyntax taken)
                     {
                         Deconstructions(operation, _model.GetDeconstructionInfo(taken), taken.Variable, each.ElementType);
+                    }
+
+                    break;
+
+                // No operation nor question of the compiler's says what a fixed statement pins a value by: it is asked to bind the call it is.
+                case { Kind: OperationKind.None, Syntax: FixedStatementSyntax pinned }:
+                    foreach (var value in pinned.Declaration.Variables.Select(variable => variable.Initializer?.Value).OfType<ExpressionSyntax>().Where(value => !value.IsKind(SyntaxKind.AddressOfExpression)))
+                    {
+                        Work.Step();
+
+                        if (_model.GetTypeInfo(value).Type is { TypeKind: TypeKind.Class or TypeKind.Struct or TypeKind.Interface or TypeKind.TypeParameter } type
+                            && _model.GetSpeculativeSymbolInfo(value.SpanStart, SyntaxFactory.ParseExpression($"default({type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}).GetPinnableReference()"), SpeculativeBindingOption.BindAsExpression).Symbol is IMethodSymbol pins)
+                        {
+                            Reaches(operation, CodeEdgeKinds.Calls, pins.ReducedFrom ?? pins);
+                        }
                     }
 
                     break;
@@ -2524,12 +2640,19 @@ public static partial class CSharpBinder
                 {
                     foreach (var made in Work.Each(type.GetMembers()).OfType<IMethodSymbol>().Where(made => IsOfARecord(made) && !MadeNodes(made, type).Any()))
                     {
-                        foreach (var to in RecordReads(made).SelectMany(RunAs).Distinct(StringComparer.Ordinal))
+                        foreach (var to in RecordReads(made).Distinct(StringComparer.Ordinal))
                         {
                             Work.Step();
                             _edges.Add(new ExtractEdge(IdOf(made), to, CodeEdgeKinds.Calls, LineOf(declaration)));
                         }
                     }
+                }
+
+                // And what the runtime compares a structure by that says nothing of it.
+                foreach (var (from, to) in StructureReads(type))
+                {
+                    Work.Step();
+                    _edges.Add(new ExtractEdge(from, to, CodeEdgeKinds.Calls, LineOf(declaration)));
                 }
 
                 foreach (var from in OwnTargetsOf(type))
@@ -3126,9 +3249,9 @@ public static partial class CSharpBinder
         /// <see cref="EqualityComparer{T}.Default"/> does (<see cref="CSharpBases.EqualsOf"/>), and runs its base's, as
         /// <c>GetHashCode</c> does, each of them the <c>EqualityContract</c> of a record that is a class, where the record writes its own;
         /// <c>Deconstruct</c> reads the property of each parameter, a base's where the record makes none (<see cref="ValueOf"/>). None of any
-        /// other member. The one owner of it.
+        /// other member. The one owner of it. Each is the ids it runs by (<see cref="RunAs"/>, <see cref="RunOn"/>).
         /// </summary>
-        private IEnumerable<ISymbol> RecordReads(IMethodSymbol made)
+        private IEnumerable<string> RecordReads(IMethodSymbol made)
         {
             if (!IsOfARecord(made))
             {
@@ -3140,41 +3263,17 @@ public static partial class CSharpBinder
 
             return made.Name switch
             {
-                WellKnownMemberNames.ObjectToString => Named(type, Printing),
-                Printing => type.GetMembers().Where(IsPrinted).SelectMany(value => With(value, of => read.Sites.Bases.OverrideOf(of, WellKnownMemberNames.ObjectToString))).Concat(Named(on, Printing)),
-                WellKnownMemberNames.InequalityOperatorName or WellKnownMemberNames.EqualityOperatorName => OwnEquals(type),
-                WellKnownMemberNames.ObjectEquals when !SymbolEqualityComparer.Default.Equals(made.Parameters[0].Type, type) => OwnEquals(type),
-                WellKnownMemberNames.ObjectEquals => Compared(read.Sites.Bases.EqualsOf).Concat(Contract()).Concat(OwnEquals(on)),
-                WellKnownMemberNames.ObjectGetHashCode => Compared(of => read.Sites.Bases.OverrideOf(of, WellKnownMemberNames.ObjectGetHashCode)).Concat(Contract()).Concat(Named(on, WellKnownMemberNames.ObjectGetHashCode)),
-                _ => made.Parameters.SelectMany(parameter => ValueOf(type, parameter.Name)),
+                WellKnownMemberNames.ObjectToString => Named(type, Printing).SelectMany(RunAs),
+                Printing => type.GetMembers().Where(IsPrinted).SelectMany(value => With(value, WellKnownMemberNames.ObjectToString, comparer: false)).Concat(Named(on, Printing).SelectMany(RunAs)),
+                WellKnownMemberNames.InequalityOperatorName or WellKnownMemberNames.EqualityOperatorName => OwnEquals(type).SelectMany(RunAs),
+                WellKnownMemberNames.ObjectEquals when !SymbolEqualityComparer.Default.Equals(made.Parameters[0].Type, type) => OwnEquals(type).SelectMany(RunAs),
+                WellKnownMemberNames.ObjectEquals => Compared(type, made.Name, comparer: true).Concat(Contract().Concat(OwnEquals(on)).SelectMany(RunAs)),
+                WellKnownMemberNames.ObjectGetHashCode => Compared(type, made.Name, comparer: true).Concat(Contract().Concat(Named(on, made.Name)).SelectMany(RunAs)),
+                _ => made.Parameters.SelectMany(parameter => ValueOf(type, parameter.Name)).SelectMany(RunAs),
             };
 
             // The type a record that is a class says its values are compared as: one it writes is its code, and one its compiler makes is none.
             IEnumerable<ISymbol> Contract() => type.GetMembers("EqualityContract").Where(contract => contract is IPropertySymbol { IsImplicitlyDeclared: false });
-
-            // A field its compiler makes for anything but a property or an event is no declaration.
-            IEnumerable<ISymbol> Compared(Func<INamedTypeSymbol, ISymbol?> runs)
-                => type.GetMembers().OfType<IFieldSymbol>().Where(field => !field.IsStatic && (!field.IsImplicitlyDeclared || field.AssociatedSymbol is not null))
-                    .SelectMany(field => With(field.AssociatedSymbol ?? field, runs));
-
-            // A value, and what is run on what it holds: of a nullable, of what that is one of.
-            static IEnumerable<ISymbol> With(ISymbol value, Func<INamedTypeSymbol, ISymbol?> runs)
-            {
-                Work.Step();
-                yield return value;
-
-                var held = value is IPropertySymbol property ? property.Type : (value as IFieldSymbol)?.Type;
-
-                if (held is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments: [var one] })
-                {
-                    held = one;
-                }
-
-                if (held is INamedTypeSymbol of && !Outside(of) && runs(of) is { } ran && !Outside(ran))
-                {
-                    yield return ran;
-                }
-            }
 
             static IEnumerable<ISymbol> Named(INamedTypeSymbol? record, string name) => record?.GetMembers(name).OfType<IMethodSymbol>().Where(method => !method.IsStatic) ?? [];
 
@@ -3184,6 +3283,211 @@ public static partial class CSharpBinder
             static bool IsPrinted(ISymbol member)
                 => member is { IsStatic: false, DeclaredAccessibility: Accessibility.Public }
                     and (IFieldSymbol { IsImplicitlyDeclared: false } or IPropertySymbol { IsIndexer: false, IsOverride: false, GetMethod: not null });
+        }
+
+        /// <summary>What <c>Equals</c> or <c>GetHashCode</c>, <paramref name="name"/>, made of <paramref name="type"/> reads and runs: each value one of the type holds (<see cref="CSharpBases.HeldBy"/>), and what is run on it, by a comparer or not (<see cref="RunOn"/>).</summary>
+        private IEnumerable<string> Compared(INamedTypeSymbol type, string name, bool comparer) => CSharpBases.HeldBy(type).SelectMany(value => With(value, name, comparer));
+
+        /// <summary>The ids of <paramref name="value"/>, a property or a field, and of what the member <paramref name="name"/> of what it holds runs.</summary>
+        private IEnumerable<string> With(ISymbol value, string name, bool comparer)
+            => RunAs(value).Concat(((value as IPropertySymbol)?.Type ?? (value as IFieldSymbol)?.Type) is { } held ? RunOn(held, name, comparer) : []);
+
+        /// <summary>
+        /// What <paramref name="name"/> - <c>Equals</c>, <c>GetHashCode</c> or <c>ToString</c> - runs on a value of <paramref name="held"/>, wherever a member no code writes runs it, by its ids: the type's own, by a comparer as
+        /// <see cref="EqualityComparer{T}.Default"/> finds it (<see cref="CSharpBases.EqualsOf"/>) - as a record, a tuple and an anonymous type compare what they hold -, and else the override of <see cref="object"/>'s, which a structure that says nothing of it, and a nullable, call; of a structure that has none, what stands in for it (<see cref="CodeGraphGeneratedMember.Standing"/>), which leads
+        /// to what each value it holds runs (<see cref="StructureReads"/>); of a nullable, of what that is one of; and of a tuple or an anonymous type, of each of its parts, at any depth. None where that is code outside the
+        /// repository, for the repository declares nothing it runs. The one owner of it.
+        /// </summary>
+        /// <param name="held">The type.</param>
+        /// <param name="name">The member's name.</param>
+        /// <param name="comparer">Whether <see cref="EqualityComparer{T}.Default"/> compares the value, and not a call of <see cref="object.Equals(object)"/>.</param>
+        private IEnumerable<string> RunOn(ITypeSymbol held, string name, bool comparer)
+        {
+            var open = new Stack<(ITypeSymbol At, bool Comparer)>([(held, comparer)]);
+            var met = new HashSet<(ISymbol, bool)>();
+
+            while (open.TryPop(out var asked))
+            {
+                var at = asked.At;
+                Work.Step();
+
+                if (!met.Add((at.WithNullableAnnotation(NullableAnnotation.None), asked.Comparer)))
+                {
+                    continue;
+                }
+
+                if (CSharpBases.PartsOf(at) is { } parts)
+                {
+                    foreach (var part in parts)
+                    {
+                        // What a nullable is one of is compared as the nullable is; the parts of the others, by a comparer.
+                        open.Push((part, asked.Comparer || at.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T));
+                    }
+                }
+                else if (at is INamedTypeSymbol of && !Outside(of))
+                {
+                    if ((asked.Comparer && name == WellKnownMemberNames.ObjectEquals ? read.Sites.Bases.EqualsOf(of) : read.Sites.Bases.OverrideOf(of, name)) is { } ran && !Outside(ran))
+                    {
+                        foreach (var id in RunAs(ran))
+                        {
+                            yield return id;
+                        }
+                    }
+                    else if (CSharpBases.IsComparedByWhatItHolds(of, name))
+                    {
+                        yield return CodeGraphGeneratedMember.Standing(IdOf(of), name);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Each edge from what stands in for the <c>Equals</c> and the <c>GetHashCode</c> of the structure <paramref name="type"/>, where it has none, to each value it holds and to what is run on that; none of any other type.</summary>
+        private IEnumerable<(string From, string To)> StructureReads(INamedTypeSymbol type)
+        {
+            foreach (var name in new[] { WellKnownMemberNames.ObjectEquals, WellKnownMemberNames.ObjectGetHashCode })
+            {
+                if (!CSharpBases.IsComparedByWhatItHolds(type, name) || read.Sites.Bases.OverrideOf(type, name) is { } written && !Outside(written))
+                {
+                    continue;
+                }
+
+                var from = CodeGraphGeneratedMember.Standing(IdOf(type), name);
+
+                foreach (var to in Compared(type, name, comparer: false).Distinct(StringComparer.Ordinal))
+                {
+                    yield return (from, to);
+                }
+            }
+        }
+
+        /// <summary>
+        /// What <paramref name="invocation"/> runs where it calls the <c>Equals</c>, the <c>GetHashCode</c> or the <c>ToString</c> of a tuple, of an anonymous type or of a structure that has none of its own (<see cref="RunOn"/>):
+        /// each reached by a reference of its own, for what the call is bound to is code outside the repository.
+        /// </summary>
+        private void Compares(IInvocationOperation invocation)
+        {
+            if (invocation is not { TargetMethod: { IsStatic: false, Name: WellKnownMemberNames.ObjectEquals or WellKnownMemberNames.ObjectGetHashCode or WellKnownMemberNames.ObjectToString } called, Instance: { } on })
+            {
+                return;
+            }
+
+            while (on is IConversionOperation { IsImplicit: true } converted)
+            {
+                Work.Step();
+                on = converted.Operand;
+            }
+
+            // A nullable's own is its value's; what a type writes of its own is what the call is bound to.
+            if (on.Type is not { } type || !(CSharpBases.PartsOf(type) is not null || (type is INamedTypeSymbol of && !Outside(of) && CSharpBases.IsComparedByWhatItHolds(of, called.Name) && Outside(called))))
+            {
+                return;
+            }
+
+            Runs(invocation, called.Name, RunOn(type, called.Name, comparer: false));
+        }
+
+        /// <summary>
+        /// What <paramref name="invocation"/> prints, a call of a library's that makes a text of the values it is given (<see cref="CSharpBases.IsPrinting"/>): each argument, each value listed for one that takes many, and each
+        /// element of a sequence one takes.
+        /// </summary>
+        private void Writes(IInvocationOperation invocation)
+        {
+            if (!CSharpBases.IsPrinting(invocation.TargetMethod.Name) || !CSharpBases.Prints(invocation.TargetMethod, out var formatted) || !Outside(invocation.TargetMethod))
+            {
+                return;
+            }
+
+            // Who formats is asked, and never printed.
+            foreach (var argument in invocation.Arguments.Where(argument => argument.Parameter?.Type is not { Name: "IFormatProvider" }))
+            {
+                Work.Step();
+                var value = argument.Value;
+
+                while (value is IConversionOperation { IsImplicit: true, OperatorMethod: null } converted)
+                {
+                    Work.Step();
+                    value = converted.Operand;
+                }
+
+                var listed = (value as IArrayCreationOperation)?.Initializer?.ElementValues ?? (value as ICollectionExpressionOperation)?.Elements;
+
+                foreach (var one in listed is { IsDefault: false } those ? those : [])
+                {
+                    Work.Step();
+                    Prints(invocation, one is ISpreadOperation spread ? spread.ElementType : Taken(one), formatted);
+                }
+
+                if (listed is null)
+                {
+                    Prints(invocation, value.Type, formatted);
+
+                    if (argument.Parameter?.Type is { SpecialType: not (SpecialType.System_String or SpecialType.System_Object) })
+                    {
+                        Prints(invocation, CSharpBases.ElementOf(value.Type), formatted);
+                    }
+                }
+            }
+        }
+
+        /// <summary>The type of <paramref name="value"/> as the code has it, before it is taken for another; one a conversion of its type's own makes is what that gives.</summary>
+        private static ITypeSymbol? Taken(IOperation value)
+        {
+            while (value is IConversionOperation { IsImplicit: true, OperatorMethod: null } converted)
+            {
+                Work.Step();
+                value = converted.Operand;
+            }
+
+            return value.Type;
+        }
+
+        /// <summary>
+        /// What <paramref name="operation"/> runs to print a value of <paramref name="type"/>, which it takes for a text with no word that says so - a part of an interpolated string, a side of a concatenation, what a library's
+        /// call writes: what the type says it is formatted by, where it is <paramref name="formatted"/> and code of the repository says so, and else its <c>ToString</c> (<see cref="RunOn"/>).
+        /// </summary>
+        private void Prints(IOperation operation, ITypeSymbol? type, bool formatted)
+        {
+            if (type is null)
+            {
+                return;
+            }
+
+            var one = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T, TypeArguments: [var of] } ? of : type;
+
+            // One a library's formats is printed by what that calls, its ToString for all that is known.
+            if (formatted && one is INamedTypeSymbol named && !Outside(named)
+                && named.AllInterfaces.Where(face => Outside(face) && face is { Name: "IFormattable" or "ISpanFormattable", ContainingNamespace: { Name: nameof(System), ContainingNamespace.IsGlobalNamespace: true } })
+                    .SelectMany(face => face.GetMembers()).Select(named.FindImplementationForInterfaceMember).Where(ran => ran is not null && !Outside(ran)).ToList() is { Count: > 0 } formats)
+            {
+                Reads(operation, [.. formats]);
+                return;
+            }
+
+            Runs(operation, WellKnownMemberNames.ObjectToString, RunOn(type, WellKnownMemberNames.ObjectToString, comparer: false));
+        }
+
+        /// <summary>A reference of the node whose code <paramref name="operation"/> is to each of <paramref name="ids"/>, what it runs of the name <paramref name="name"/> with no symbol it is bound to that says so, that no reference of that node already reaches.</summary>
+        private void Runs(IOperation operation, string name, IEnumerable<string> ids)
+        {
+            if (FromOf(operation.Syntax) is not { } from)
+            {
+                return;
+            }
+
+            List<string> run = [.. ids.Distinct(StringComparer.Ordinal)];
+
+            if (run.Count > 0 && from == _initializer)
+            {
+                (_initializes.TryGetValue(from, out var known) ? known : _initializes[from] = new SortedSet<string>(StringComparer.Ordinal)).UnionWith(run);
+            }
+
+            var targets = run.Where(target => _reached.Add((from.Whole(), target))).ToList();
+
+            if (targets.Count > 0)
+            {
+                _madeAt[_references.Count] = operation.Syntax;
+                _references.Add(new ExtractReference(from, CodeEdgeKinds.Calls, name, LineOf(operation.Syntax)) { Targets = targets });
+            }
         }
 
         /// <summary>The property or the field a parameter <paramref name="name"/> of <paramref name="record"/> gives a value to: the record's own, else the nearest base's that declares one, for its compiler makes none then.</summary>
@@ -3222,7 +3526,7 @@ public static partial class CSharpBinder
         {
             foreach (var (tree, start) in DeconstructedBy(at))
             {
-                if (TreePath(tree) is { } path && declared.Of(read.Sites.Units.Of(holder), path, start) is { } id)
+                if (TreePath(tree) is { } path && declared.Of(read.Sites.Units.Of(holder), path, sourced.KeyOf(tree, start)) is { } id)
                 {
                     yield return id;
                 }
@@ -3253,7 +3557,7 @@ public static partial class CSharpBinder
             {
                 Work.Step();
 
-                if (PathOf(root, repository, file, assemblies.Paths) is { } path && declared.Of(read.Sites.Units.Of(at), path, start) is { } id)
+                if (PathOf(root, sourced.Repository, file, assemblies.Paths) is { } path && declared.Of(read.Sites.Units.Of(at), path, start) is { } id)
                 {
                     nodes.Add(id);
                 }
@@ -3443,7 +3747,7 @@ public static partial class CSharpBinder
                     {
                         Work.Step();
 
-                        if (TreePath(reference.SyntaxTree) is { } path && declared.Of(read.Sites.Units.Of(part), path, reference.Span.Start) is { } id && held.Add(id))
+                        if (TreePath(reference.SyntaxTree) is { } path && declared.Of(read.Sites.Units.Of(part), path, sourced.KeyOf(reference.SyntaxTree, reference.Span.Start)) is { } id && held.Add(id))
                         {
                             ids.Add(id);
                         }
@@ -3454,12 +3758,12 @@ public static partial class CSharpBinder
             }
         }
 
-        /// <summary>The path of <paramref name="tree"/>'s file from the root; null where it is below none.</summary>
+        /// <summary>The path from the root of the file of the repository's <paramref name="tree"/> is of (<see cref="CSharpSourced"/>); null where it is of none.</summary>
         private string? TreePath(SyntaxTree tree)
         {
             if (!_paths.TryGetValue(tree, out var path))
             {
-                _paths[tree] = path = PathOf(root, repository, tree.FilePath, assemblies.Paths);
+                _paths[tree] = path = sourced.PathOf(tree);
             }
 
             return path;

@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Agents;
 
@@ -172,6 +173,12 @@ public sealed record AgentWorkspace(
     string WorkingDirectory,
     string RunDirectory)
 {
+    /// <summary>Where what its run's agents, or its side-task, download is kept; null for a run whose record says no start of its own, which downloads nothing.</summary>
+    public Repository.RunDownloads? Downloads { get; init; }
+
+    /// <summary>Whether the folder of <see cref="Downloads"/> is no root the agent reads, for it was another's as the launch was made (<see cref="Repository.RunDownloads.IsReadable"/>).</summary>
+    public bool DownloadsUnread { get; init; }
+
     /// <summary>
     /// Whether its agent only reads: its worktree is its own scratch, the main checkout's HEAD as its step started, which it
     /// writes - nothing of it is ever folded - and the main checkout is a root it reads, the run's records and logs among
@@ -326,12 +333,14 @@ public sealed class AgentHandoffSignal(TimeSpan Bound, int MaxAnswers = 3)
     {
         var answer = structured is System.Text.Json.Nodes.JsonObject held && held[AgentEnvelope.Notes] is System.Text.Json.Nodes.JsonValue notes && notes.TryGetValue<string>(out var said)
             ? said
-            : structured?.ToJsonString(AgentEnvelope.Written) ?? text;
+            : structured?.ToText(AgentEnvelope.Written) ?? text;
 
         return string.IsNullOrWhiteSpace(answer) ? null : answer;
     }
 
     private readonly TaskCompletionSource<AgentHandoffAsked> _asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private readonly CancellationTokenSource _raised = new();
 
     /// <summary>How long the agent has to answer once asked.</summary>
     public TimeSpan Bound { get; } = Bound;
@@ -345,7 +354,23 @@ public sealed class AgentHandoffSignal(TimeSpan Bound, int MaxAnswers = 3)
     /// <summary>Completes once the engine raises the handoff, with why and what is told before the question.</summary>
     public Task<AgentHandoffAsked> WhenAsked => _asked.Task;
 
-    /// <summary>Raises the handoff: the run is pausing, and the agent is asked what it leaves. The first asking stands.</summary>
+    /// <summary>
+    /// Runs <paramref name="asked"/> as the handoff is raised, on the thread that raises it, before <see cref="Ask"/> returns -
+    /// at once, on this one, where it was raised already: for a client whose loop orders the asking among what its launch
+    /// says, so nothing said after the asking is read before it.
+    /// </summary>
+    /// <param name="asked">What the client does with the asking; it must not throw.</param>
+    /// <returns>The registration, disposed once the client no longer serves the run: its disposal waits for a call under way.</returns>
+    public CancellationTokenRegistration OnAsked(Action<AgentHandoffAsked> asked)
+    {
+        ArgumentNullException.ThrowIfNull(asked);
+        return _raised.Token.Register(() => asked(_asked.Task.Result));
+    }
+
+    /// <summary>
+    /// Raises the handoff: the run is pausing, and the agent is asked what it leaves. The first asking stands, and what
+    /// <see cref="OnAsked"/> was given runs with it on this thread.
+    /// </summary>
     /// <param name="why">Why the run is pausing, as the record says it.</param>
     /// <param name="lead">
     /// What the agent is told before it is asked - a plan update that changes or withdraws its work item, whole - or
@@ -354,7 +379,11 @@ public sealed class AgentHandoffSignal(TimeSpan Bound, int MaxAnswers = 3)
     public void Ask(string why = "the run is pausing", string? lead = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(why);
-        _asked.TrySetResult(new AgentHandoffAsked(why, lead));
+
+        if (_asked.TrySetResult(new AgentHandoffAsked(why, lead)))
+        {
+            _raised.Cancel();
+        }
     }
 }
 
@@ -373,8 +402,8 @@ public enum AgentCapability
     Write,
 
     /// <summary>
-    /// Build, test and run what the repository declares, through the harness's leg tools: no agent runs a command of its
-    /// own.
+    /// Build, test and run what the repository declares, through the harness's leg tools, and one program with its
+    /// words (<see cref="AgentProgramCalls"/>): no agent runs a command line.
     /// </summary>
     Run,
 
@@ -468,8 +497,12 @@ public sealed record AgentKey(string Name, string Value)
 
 /// <summary>A message posted to a run (<see cref="AgentMessages.Post"/>): its text, whole, and the id its poster names it by.</summary>
 /// <param name="Text">The message, whole.</param>
-/// <param name="Id">What its poster names it by - the plan update it tells - so what was never taken is matched to it by id alone; null where the poster names none.</param>
-public sealed record AgentMessage(string Text, string? Id = null);
+/// <param name="Id">What its poster names it by - the plan update or the note it tells - so what was never taken is matched to it by id alone; null where the poster names none.</param>
+public sealed record AgentMessage(string Text, string? Id = null)
+{
+    /// <summary>What the message is, as the event that says it was sent names it.</summary>
+    public AgentMessageKind Kind { get; init; } = AgentMessageKind.PlanUpdate;
+}
 
 /// <summary>
 /// What the engine has to tell the agent while it works: a further message, a note that no tool runs now, what a plan
@@ -512,14 +545,15 @@ public sealed class AgentMessages
     /// <summary>Tells the agent <paramref name="message"/>.</summary>
     /// <param name="message">The message, whole.</param>
     /// <param name="id">What the poster names it by, kept with it to the end (<see cref="Untaken"/>); null where it names none.</param>
+    /// <param name="kind">What the message is.</param>
     /// <returns>Whether the channel holds it for the agent: false where the run's messages were ended, so nothing posted to an ended run is lost unsaid.</returns>
-    public bool Post(string message, string? id = null)
+    public bool Post(string message, string? id = null, AgentMessageKind kind = AgentMessageKind.PlanUpdate)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
 
         lock (_gate)
         {
-            return _messages.Writer.TryWrite(new AgentMessage(message, id));
+            return _messages.Writer.TryWrite(new AgentMessage(message, id) { Kind = kind });
         }
     }
 
@@ -796,14 +830,18 @@ public sealed class AgentMessageTaking(AgentMessages messages)
     /// whoever takes it next, so one echoed since is not also said to have reached the agent, and is given back once.
     /// </summary>
     /// <param name="line">What the line is named by.</param>
-    public void Given(string line)
+    /// <returns>The message given now; null where the line carried none, or none is given.</returns>
+    public AgentMessage? Given(string line)
     {
         lock (_gate)
         {
-            if (!_handedBack && _carriedBy.TryGetValue(line, out var taken) && _given.Add(taken))
+            if (_handedBack || !_carriedBy.TryGetValue(line, out var taken) || !_given.Add(taken))
             {
-                _givenInOrder.Add(taken);
+                return null;
             }
+
+            _givenInOrder.Add(taken);
+            return _took[taken];
         }
     }
 
@@ -1076,11 +1114,29 @@ public sealed record AgentStepRequest(
     public Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? Issues { get; init; }
 
     /// <summary>
+    /// Looks at the other slices of the run at work, as lines (<see cref="Runtime.AgentTools.ListSlices"/>): given a reason
+    /// step that stands in a work item, read as its agent asks and never pushed into its prompt. Null where none is given.
+    /// </summary>
+    public Func<CancellationToken, Task<IReadOnlyList<string>>>? Slices { get; init; }
+
+    /// <summary>
     /// The issues the repository keeps for later, which the agent files, changes and closes (<c>file_issue</c>,
     /// <c>amend_issue</c>, <c>close_issue</c>): given a reason step that says <c>filesIssues</c>, or goes on with one that
     /// does, where the repository keeps them. Null where none is given.
     /// </summary>
     public IAgentIssues? KeptIssues { get; init; }
+
+    /// <summary>
+    /// Sends the agent's notes to the other work items of its run (<c>note_slice</c>): given a step that writes a work item's
+    /// code, where the run has another. Null where none is given.
+    /// </summary>
+    public IAgentNotes? Notes { get; init; }
+
+    /// <summary>
+    /// The notes this agent's work was given before, the <c>&lt;notes&gt;</c> part of the first message of each launch that
+    /// begins a conversation of its own: one that goes on holds them already. Null where it was given none.
+    /// </summary>
+    public string? NotesBefore { get; init; }
 
     /// <summary>
     /// Numbers the answers of the agent's calls and keeps what each asked and found (<see cref="AgentCallLog"/>), so what the
@@ -1396,11 +1452,29 @@ public sealed record AgentRun(
     public Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? Issues { get; init; }
 
     /// <summary>
+    /// Looks at the other slices of the run at work, as lines (<see cref="Runtime.AgentTools.ListSlices"/>): given a reason
+    /// step that stands in a work item, read as its agent asks and never pushed into its prompt. Null where none is given.
+    /// </summary>
+    public Func<CancellationToken, Task<IReadOnlyList<string>>>? Slices { get; init; }
+
+    /// <summary>
     /// The issues the repository keeps for later, which the agent files, changes and closes (<c>file_issue</c>,
     /// <c>amend_issue</c>, <c>close_issue</c>): given a reason step that says <c>filesIssues</c>, or goes on with one that
     /// does, where the repository keeps them. Null where none is given.
     /// </summary>
     public IAgentIssues? KeptIssues { get; init; }
+
+    /// <summary>
+    /// Sends the agent's notes to the other work items of its run (<c>note_slice</c>): given a step that writes a work item's
+    /// code, where the run has another. Null where none is given.
+    /// </summary>
+    public IAgentNotes? Notes { get; init; }
+
+    /// <summary>
+    /// The notes this agent's work was given before, the <c>&lt;notes&gt;</c> part of the first message of each launch that
+    /// begins a conversation of its own: one that goes on holds them already. Null where it was given none.
+    /// </summary>
+    public string? NotesBefore { get; init; }
 
     /// <summary>
     /// Numbers the answers of the agent's calls and keeps what each asked and found (<see cref="AgentCallLog"/>), so what the
@@ -1654,7 +1728,7 @@ public static class AgentMeasureSupport
                 },
                 ["cell"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string", ["description"] = "The cell of the universe being measured. Where the tests show several, any one of them: this one run shows each." },
             },
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>
@@ -1772,12 +1846,12 @@ public static class AgentMeasureSupport
 
         if (run.Red is { } red)
         {
-            said["red"] = red.DeepClone();
+            said["red"] = red.Copy();
         }
 
         if (run.Unpassed is { } unpassed)
         {
-            said["unpassed"] = unpassed.DeepClone();
+            said["unpassed"] = unpassed.Copy();
         }
 
         run.Waited.SaidIn(said);

@@ -83,6 +83,19 @@ internal static class Work
     public static bool CountsCopies => Volatile.Read(ref _open) > 0 && Current.Value is { Copies: true };
 
     /// <summary>
+    /// One token of a JSON text made a node, or one place of a JSON value walked: a step (<see cref="Step"/>) in a count that
+    /// takes them (<see cref="Counted"/>), and none in any other - a schema or a table the build holds is read by whichever call
+    /// first needs it, which would otherwise be counted for it.
+    /// </summary>
+    public static void Json()
+    {
+        if (Volatile.Read(ref _open) > 0 && Current.Value is { Json: true })
+        {
+            Step();
+        }
+    }
+
+    /// <summary>
     /// <paramref name="items"/>, a step each as it is gone through (<see cref="Step"/>): where a pipeline of queries is the
     /// loop an algorithm's cost is made of.
     /// </summary>
@@ -137,12 +150,13 @@ internal static class Work
     /// (<see cref="Down"/>): for a row that claims a count of operations.
     /// </param>
     /// <param name="copies">Whether each node of a value copied whole is a step (<see cref="CountsCopies"/>): for a row that claims a walk copies nothing it passes.</param>
-    public static long Counted(Action action, long? most = null, bool operations = false, bool copies = false)
+    /// <param name="json">Whether each token of a JSON text read and each place of a JSON value walked is a step (<see cref="Json"/>): for a row of JSON's own reading.</param>
+    public static long Counted(Action action, long? most = null, bool operations = false, bool copies = false, bool json = false)
     {
         ArgumentNullException.ThrowIfNull(action);
         ArgumentOutOfRangeException.ThrowIfNegative(most ?? 0, nameof(most));
 
-        var tally = new Tally { Most = most ?? long.MaxValue, Operations = operations, Copies = copies };
+        var tally = new Tally { Most = most ?? long.MaxValue, Operations = operations, Copies = copies, Json = json };
         var outer = Current.Value;
         Interlocked.Increment(ref _open);
         Current.Value = tally;
@@ -235,6 +249,8 @@ internal static class Work
         public bool Operations;
 
         public bool Copies;
+
+        public bool Json;
     }
 
     /// <summary>A list each read of which is a step (<see cref="Looked{T}"/>).</summary>

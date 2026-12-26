@@ -95,7 +95,7 @@ public static class CodeEdgeKinds
     /// <summary>A member to a member it calls.</summary>
     public const string Calls = "calls";
 
-    /// <summary>An interface's member to each member that implements it: derived when linking.</summary>
+    /// <summary>An interface's member to each member that implements it, and a base's or a mixin's to the one that stands in its place for a type that takes both: derived when linking.</summary>
     public const string Dispatches = "dispatches";
 
     /// <summary>A member to a type it makes: a call that names a type.</summary>
@@ -119,8 +119,7 @@ public static class CodeEdgeKinds
     public const string Spells = "spells";
 
     /// <summary>
-    /// One part of a declaration to another: a XAML view and the C# type its <c>x:Class</c> names, a Blazor component and
-    /// its code-behind partial - derived when linking, never asked for by an extract.
+    /// One part of a declaration to another: a XAML view and the C# type its <c>x:Class</c> names - derived when linking, never asked for by an extract.
     /// </summary>
     public const string PartOf = "partOf";
 
@@ -160,12 +159,12 @@ public static class CodeEdgeKinds
         (MixesIn, "a type to a mixin it takes"),
         (Overrides, "a member to the base type's member it overrides"),
         (Calls, "a member to a member it calls"),
-        (Dispatches, "an interface's member to each member that answers it for a type"),
+        (Dispatches, "an interface's member, or one a type's mixins give or stand in the place of, to each member that answers it for a type"),
         (Instantiates, "a member to a type it makes"),
         (References, "a member or a type to a type it names"),
         (Uses, "a declaration to what it reads, writes or names without calling it: a member, a style rule its markup names, a configuration key its code names"),
         (Spells, "a declaration to what a nameof of its code names, which runs none of it"),
-        (PartOf, "one part of a declaration to another: a view and the type its x:Class names, a component and its code-behind"),
+        (PartOf, "one part of a declaration to another: a view and the type its x:Class names"),
         (Declares, "a declaration with no body to the one with a body"),
         (Tests, "a test to a member it calls directly"),
         (ProjectReference, "a project to a project it names"),
@@ -679,23 +678,8 @@ public static class CodeGraphIds
     /// <param name="end">The last line, inclusive.</param>
     public static string Digest(IReadOnlyList<string> lines, int start, int end)
     {
-        ArgumentNullException.ThrowIfNull(lines);
-        ArgumentOutOfRangeException.ThrowIfLessThan(start, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(end, start);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(end, lines.Count);
-
-        return FileContentHash.Of(into =>
-        {
-            var joined = new JoinedLines(into);
-
-            for (var at = start - 1; at < end; at++)
-            {
-                joined.Line();
-                joined.Write(lines[at]);
-            }
-
-            joined.End();
-        });
+        using var digests = new LineDigests();
+        return digests.Of(lines, start, end);
     }
 
     /// <summary>
@@ -709,80 +693,8 @@ public static class CodeGraphIds
     /// <param name="end">The last line, inclusive.</param>
     public static string Digest(CodeText text, int start, int end)
     {
-        ArgumentNullException.ThrowIfNull(text);
-
-        var lines = text.LineIndex;
-        ArgumentOutOfRangeException.ThrowIfLessThan(start, 1);
-        ArgumentOutOfRangeException.ThrowIfLessThan(end, start);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(end, lines.Count);
-
-        return FileContentHash.Of(into =>
-        {
-            var joined = new JoinedLines(into);
-            var piece = new char[DigestPiece];
-
-            for (var line = start; line <= end; line++)
-            {
-                joined.Line();
-                var (from, to) = lines.Span(text, line);
-
-                for (var at = from; at < to;)
-                {
-                    var count = (int)Math.Min(piece.Length, to - at);
-                    text.CopyTo(at, piece.AsSpan(0, count));
-                    joined.Write(piece.AsSpan(0, count));
-                    at += count;
-                }
-            }
-
-            joined.End();
-        });
-    }
-
-    /// <summary>How many characters of a line <see cref="Digest(CodeText, int, int)"/> reads at a time.</summary>
-    private const int DigestPiece = 4096;
-
-    /// <summary>
-    /// Lines written into a stream as the UTF-8 bytes of their join by a line feed - what a digest hashes - through one
-    /// encoder, so a line given in pieces is written as it would be whole and the bytes are those of the joined string's.
-    /// </summary>
-    private sealed class JoinedLines(Stream into)
-    {
-        private readonly Encoder _encoder = Encoding.UTF8.GetEncoder();
-        private readonly byte[] _bytes = new byte[16 * 1024];
-        private bool _begun;
-
-        /// <summary>A line begins: the line feed that parts it from the one before, where there is one.</summary>
-        public void Line()
-        {
-            if (_begun)
-            {
-                Write("\n");
-            }
-
-            _begun = true;
-        }
-
-        /// <summary>Characters of the line, in order.</summary>
-        public void Write(ReadOnlySpan<char> characters) => Encode(characters, flush: false);
-
-        /// <summary>The lines end: what the encoder holds is written.</summary>
-        public void End() => Encode([], flush: true);
-
-        private void Encode(ReadOnlySpan<char> characters, bool flush)
-        {
-            while (true)
-            {
-                _encoder.Convert(characters, _bytes, flush, out var used, out var written, out var completed);
-                into.Write(_bytes, 0, written);
-                characters = characters[used..];
-
-                if (characters.IsEmpty && (!flush || completed))
-                {
-                    return;
-                }
-            }
-        }
+        using var digests = new LineDigests();
+        return digests.Of(text, start, end);
     }
 
     /// <summary>

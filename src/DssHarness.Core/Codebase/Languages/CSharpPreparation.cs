@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using DssHarness.Core.Build;
 using DssHarness.Core.Codebase.MSBuild;
 using DssHarness.Core.FileSystem;
@@ -239,12 +240,15 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
 
     /// <summary>
     /// <paramref name="graph"/>, a dependency graph a restore writes or the build gives, without where each of its projects takes
-    /// its packages from (<see cref="SourceFields"/>): what a restore must be run again for when it moves.
+    /// its packages from (<see cref="SourceFields"/>), and without which projects the run that wrote it was asked to restore (<c>restore</c>): a restore
+    /// writes beside each project's assets that project alone, and the build gives it with every project it refers to, all of them among the graph's projects either way. What a restore must be run again for when it moves.
     /// </summary>
     private static JsonNode Inputs(JsonNode graph)
     {
         if (graph is JsonObject { } whole && whole["projects"] is JsonObject projects)
         {
+            whole.Remove("restore");
+
             foreach (var (_, project) in projects)
             {
                 Work.Step();
@@ -273,7 +277,7 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
         try
         {
             using var stream = fileSystem.OpenRead(path);
-            return JsonDepth.ParseStream(stream);
+            return JsonDepth.ParseStream(stream, JsonDepth.LastStands);
         }
         catch (JsonException)
         {
@@ -295,25 +299,106 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     public Task<ResolverCommand> PrepareAsync(string project, string root, CancellationToken cancellationToken = default)
         => Task.FromResult(Prepared(project, root));
 
+    /// <inheritdoc/>
+    /// <remarks>Those whose own restores are given the same and run by the same SDK - the <c>global.json</c> nearest each the same file -, as nearly always every project of a repository.</remarks>
+    public Task<IReadOnlyList<IReadOnlyList<string>>> TogetherAsync(IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(projects);
+
+        return Task.FromResult<IReadOnlyList<IReadOnlyList<string>>>([.. Work.Each(projects)
+            .GroupBy(
+                project => Given(project, root) is { Arguments: { } given } ? string.Join('\0', [SdkFolder(project), .. given]) : $"alone\0{project}",
+                StringComparer.Ordinal)
+            .Select(part => (IReadOnlyList<string>)[.. part])]);
+
+        // The folder of the global.json that says which SDK a restore started beside the project runs; none where none does.
+        string SdkFolder(string project) => UpwardLookups.FoldersFrom(Path.GetDirectoryName(Path.GetFullPath(project))!)
+            .FirstOrDefault(folder => fileSystem.IsFileOrUnlooked(Path.Combine(folder, UpwardLookups.GlobalJson))) ?? string.Empty;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// One restore of a project of the graph's own that names them all to NuGet's targets (<c>RestoreGraphProjectInputItems</c>), as those targets
+    /// restore a solution, and none of what a solution gives its projects beside: each is evaluated, and written beside, as by its own restore.
+    /// </remarks>
+    public Task<ResolverTogether> PrepareAllAsync(IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(projects);
+
+        var naming = Path.Combine(GraphToolchain.AskedIn(fileSystem), $"dssharness-restore-{Guid.NewGuid():N}.proj");
+        var given = Given(projects[0], root).Arguments ?? throw new InvalidOperationException("the restore of several projects was asked of one whose own cannot be told");
+
+        fileSystem.WriteAllTextAtomic(naming, Naming(projects), cancellationToken);
+        return Task.FromResult(new ResolverTogether(new ResolverCommand.Told(CSharpProjects.Dotnet, Restore(naming, given)), Path.GetDirectoryName(projects[0])!, () => fileSystem.DeleteFile(naming)));
+    }
+
+    /// <summary>The project that names <paramref name="projects"/> to the restore of NuGet's targets, and does nothing else.</summary>
+    /// <param name="projects">Each project file's full path.</param>
+    internal static string Naming(IEnumerable<string> projects) => new XElement(
+        "Project",
+        new XElement("ItemGroup", Work.Each(projects).Select(project => new XElement("RestoreGraphProjectInputItems", new XAttribute("Include", MSBuildArguments.Escaped(project))))),
+        new XElement("PropertyGroup", new XElement("NuGetRestoreTargets", new XAttribute("Condition", "'$(NuGetRestoreTargets)' == ''"), "$(MSBuildToolsPath)/NuGet.targets")),
+        new XElement("Import", new XAttribute("Project", "$(NuGetRestoreTargets)"))).ToString();
+
     /// <summary>The restore that prepares <paramref name="project"/> (<see cref="PrepareAsync"/>).</summary>
     /// <param name="project">The project file's full path.</param>
     /// <param name="root">The tree's root.</param>
     private ResolverCommand Prepared(string project, string root)
+        => Given(project, root) switch
+        {
+            { Arguments: { } given } => new ResolverCommand.Told(CSharpProjects.Dotnet, Restore(project, given)),
+            var (_, why) => new ResolverCommand.Untold(CSharpProjects.Dotnet, Restore(project, []), $"the folder its restore keeps its packages in, which it would restore from alone, cannot be told: {why}"),
+        };
+
+    /// <summary>
+    /// The arguments of a restore of <paramref name="project"/> given <paramref name="given"/>: of what it names alone, the projects those refer to read and none of
+    /// their restores written (<c>RestoreRecursive</c>), so one that holds is left as it is; each that needs one is restored for itself.
+    /// </summary>
+    private static string[] Restore(string project, IReadOnlyList<string> given)
+        => ["restore", project, "--nologo", "-noAutoResponse", .. given, MSBuildResponseFiles.Set("RestoreRecursive", "false"), MSBuildResponseFiles.Set("RestoreRecursive", "false", restore: true)];
+
+    /// <summary>What the restore of <paramref name="project"/> is given beside it: what its response files give it, and where its packages come from; or why that cannot be told.</summary>
+    /// <param name="project">The project file's full path.</param>
+    /// <param name="root">The tree's root.</param>
+    private (IReadOnlyList<string>? Arguments, string? Why) Given(string project, string root)
     {
         var responded = asker.Responded(project);
-        string[] restore = ["restore", project, "--nologo", "-noAutoResponse"];
 
         if (Configuration(project, root) is { } configuration)
         {
-            return new ResolverCommand.Told(CSharpProjects.Dotnet, [.. restore, .. responded.Restore("RestoreConfigFile", configuration)]);
+            return (responded.Restore("RestoreConfigFile", configuration), null);
         }
 
         var (folder, why) = packages is null ? asker.PackagesOf(project) : (packages, null);
 
-        return folder is null
-            ? new ResolverCommand.Untold(CSharpProjects.Dotnet, restore, $"the folder its restore keeps its packages in, which it would restore from alone, cannot be told: {why}")
-            : new ResolverCommand.Told(CSharpProjects.Dotnet, [.. restore, .. responded.Restore("RestoreSources", folder)]);
+        // Inside the isolation its restore keeps them in a cache of the isolation's own, which may hold none yet: it takes each
+        // from the user's own, read and never written.
+        if (GraphToolchain.Current?.Packages is { } held && folder is not null && PathContainment.AreSame(held.Isolated, folder, PathCase.ComparisonOf(PathCase.Comparer)))
+        {
+            folder = held.Own;
+        }
+
+        return folder is null ? (null, why) : (responded.Restore("RestoreSources", folder), null);
     }
+
+    /// <summary>
+    /// How a person has what the restore <paramref name="ready"/> ran for <paramref name="project"/> did not find, which its
+    /// error names (<see cref="Unfound"/>), after that error; empty where it failed otherwise, or did not. An SDK is among what
+    /// asks for one: it takes the targeting packs of an older framework from beside itself only where the very version it asks for is.
+    /// </summary>
+    /// <param name="ready">What the project's preparation did.</param>
+    /// <param name="project">The project's path from the tree's root.</param>
+    internal static string ToHaveIt(ResolverPrepared ready, string project)
+        => ready is not ResolverPrepared.Ran { Failed: { } failed } || !Unfound.Any(code => failed.Contains(code, StringComparison.Ordinal)) ? string.Empty
+            : ready.Command.Contains("RestoreSources=", StringComparison.Ordinal)
+                ? $" - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run 'dotnet restore {project}' once where its packages can be had, which keeps what it lacks there"
+                : " - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it";
+
+    /// <summary>
+    /// The codes NuGet says a package it did not find in the sources it asked by: none that satisfies a dependency (NU1100), no
+    /// package of the id (NU1101), and none of the version (NU1102, NU1103).
+    /// </summary>
+    private static readonly string[] Unfound = ["NU1100", "NU1101", "NU1102", "NU1103"];
 
     /// <summary>The nearest NuGet configuration of the repository's at <paramref name="project"/>'s folder or above it, not above <paramref name="root"/>; null where there is none.</summary>
     private string? Configuration(string project, string root)

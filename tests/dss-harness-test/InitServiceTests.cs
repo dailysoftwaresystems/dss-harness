@@ -1,6 +1,7 @@
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using DssHarness.Core.Anchors;
+using DssHarness.Core.Codebase;
 using DssHarness.Core.Commands;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
@@ -198,6 +199,7 @@ public sealed class InitServiceTests
                 "/.m/*", "!/.m/.gitkeep",
                 "/.legs/*", "!/.legs/.gitkeep",
                 "/.side-tasks/*", "!/.side-tasks/.gitkeep",
+                "/.downloads/*", "!/.downloads/.gitkeep",
                 "/.mutations/",
                 "/.harness-config/sshItems/*", "!/.harness-config/sshItems/.gitkeep",
                 "/.harness-config/wslDistros/*", "!/.harness-config/wslDistros/.gitkeep",
@@ -635,7 +637,8 @@ public sealed class InitServiceTests
             new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
             harness.Platform,
             harness.PathBudget,
-            harness.ShippedCopiesUpdate);
+            harness.ShippedCopiesUpdate,
+            new([], harness.ProcessRunner));
 
         var refused = await init.InitializeAsync(temp.Path, token);
 
@@ -644,6 +647,52 @@ public sealed class InitServiceTests
                 + "found none (Executable 'git' was not found on PATH)."),
             (refused.ExitCode, refused.Message));
         Assert.Empty(Directory.GetFileSystemEntries(temp.Path));
+    }
+
+    /// <summary>
+    /// init names what this machine lacks for the codebase graph to bind a language the tree holds code of, and what to do about
+    /// it, told of the files git lists, a new one among them - and is no failure for it; a language it lacks nothing for is not named.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_NamesTheToolALanguageOfTheTreeIsBoundBy_WhereItIsNotHere()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        temp.WriteFile("lib/a.toy", "class A\n");
+        var here = Substitute.For<ICodeGraphResolver>();
+        here.Language.Returns("other");
+        here.Languages.Returns(["other"]);
+        here.LackingAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns([]);
+        var toy = Substitute.For<ICodeGraphResolver>();
+        toy.Language.Returns("toy");
+        toy.Languages.Returns(["toy"]);
+        toy.LackingAsync(Arg.Any<string>(), Arg.Is<IReadOnlyList<string>>(files => files.Contains("lib/a.toy")), Arg.Any<CancellationToken>())
+            .Returns([new ExtractLack("toy", "the toy SDK is not installed here: install it")]);
+
+        var init = new InitService(
+            harness.FileSystem,
+            harness.RepositoryLocator,
+            harness.ConfigStore,
+            harness.GitIgnoreManager,
+            harness.ProjectDetector,
+            harness.VerifyGitService,
+            harness.AnchorRegistryLocator,
+            harness.ToolProvisionService,
+            harness.GitClient,
+            new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
+            harness.Platform,
+            harness.PathBudget,
+            harness.ShippedCopiesUpdate,
+            new([here, toy], harness.ProcessRunner));
+
+        var outcome = await init.InitializeAsync(temp.Path, token);
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.Equal(
+            ["note    toy is bound to nothing here: the toy SDK is not installed here: install it; the codebase graph follows none of its code: in a run's test step a change that comes to a project of it runs every test of that project, and of each built on it, and a change of a file of it that no project builds runs whole each leg whose project builds the language, or, where the project's type names none, whose project's folder holds the file"],
+            outcome.Details!.Where(line => line.Contains("is bound to nothing here", StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -674,7 +723,8 @@ public sealed class InitServiceTests
             new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
             harness.Platform,
             harness.PathBudget,
-            harness.ShippedCopiesUpdate);
+            harness.ShippedCopiesUpdate,
+            new([], harness.ProcessRunner));
 
         var refused = await init.InitializeAsync(temp.Path, token);
 
@@ -826,7 +876,8 @@ public sealed class InitServiceTests
             new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
             harness.Platform,
             harness.PathBudget,
-            harness.ShippedCopiesUpdate);
+            harness.ShippedCopiesUpdate,
+            new([], harness.ProcessRunner));
 
         var outcome = await init.InitializeAsync(temp.Path, token);
         var lines = outcome.Details!.SkipWhile(line => !line.StartsWith("created .harness-config/config.json", StringComparison.Ordinal)).Take(2).ToList();
@@ -1104,7 +1155,8 @@ public sealed class InitServiceTests
             new ManagedIgnoreCheck(git, harness.FileSystem, harness.Platform, harness.Output),
             harness.Platform,
             harness.PathBudget,
-            harness.ShippedCopiesUpdate);
+            harness.ShippedCopiesUpdate,
+            new([], harness.ProcessRunner));
 
         var outcome = await init.InitializeAsync(temp.Path, token);
 
@@ -1297,6 +1349,7 @@ public sealed class InitServiceTests
             "/.m/*", "!/.m/.gitkeep",
             "/.legs/*", "!/.legs/.gitkeep",
             "/.side-tasks/*", "!/.side-tasks/.gitkeep",
+            "/.downloads/*", "!/.downloads/.gitkeep",
             "/.mutations/",
             "/.harness-config/sshItems/*", "!/.harness-config/sshItems/.gitkeep",
             "/.harness-config/wslDistros/*", "!/.harness-config/wslDistros/.gitkeep",
