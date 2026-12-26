@@ -1232,7 +1232,7 @@ public sealed partial class CSharpResolverKeysTests
 
         var bound = await tree.BindAsync();
 
-        Assert.Single(tree.Build.Started, request => request.Arguments[0] == "exec");
+        Assert.Single(tree.Build.Started, request => MsbuildDouble.Verb(request) == "exec");
         Assert.Empty(bound["App/App.cs"].Extract.Dynamic);
         Assert.Empty(bound["App/Two Words.cs"].Extract.Dynamic);
     }
@@ -1466,7 +1466,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -1501,7 +1501,7 @@ public sealed partial class CSharpResolverKeysTests
         Assert.Equal([temp.Combine("App", "App.csproj")], Listed());
 
         // The projects whose item types the build tool was asked to list since the last clear, in order.
-        IReadOnlyList<string> Listed() => [.. tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal)];
+        IReadOnlyList<string> Listed() => [.. tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>
@@ -1560,7 +1560,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -1586,7 +1586,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -1596,7 +1596,7 @@ public sealed partial class CSharpResolverKeysTests
         Directory.Delete(beside);
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -1634,7 +1634,7 @@ public sealed partial class CSharpResolverKeysTests
             tree.Build.Started.Clear();
             await tree.BindAsync();
 
-            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
             tree.Build.Started.Clear();
             await tree.BindAsync();
@@ -1667,7 +1667,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -1883,7 +1883,7 @@ public sealed partial class CSharpResolverKeysTests
         {
             tree.Build.Started.Clear();
             await tree.BindAsync();
-            return [.. tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal)];
+            return [.. tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal)];
         }
     }
 
@@ -1930,7 +1930,7 @@ public sealed partial class CSharpResolverKeysTests
         {
             tree.Build.Started.Clear();
             await tree.BindAsync();
-            return [.. tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal)];
+            return [.. tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal)];
         }
     }
 
@@ -1980,14 +1980,14 @@ public sealed partial class CSharpResolverKeysTests
             tree.Build.Started.Clear();
             await tree.BindAsync();
 
-            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
         }
 
         tree.Files.Unlistable.Clear();
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -2012,7 +2012,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Put("sdks/Local.Sdk/Sdk/Sdk.props", "<Project>\n  <PropertyGroup />\n</Project>\n");
         tree.Build.Started.Clear();
@@ -2052,11 +2052,11 @@ public sealed partial class CSharpResolverKeysTests
         await tree.BindAsync();
 
         Assert.DoesNotContain(tree.Build.Started, Preprocesses);
-        Assert.Equal(projects, tree.Build.Started.Where(Readies).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
-        Assert.All(tree.Build.Started.Where(Readies), request => Assert.Equal("-Property:_Restoring=1", request.Arguments[5]));
+        Assert.Equal(projects, tree.Build.Started.Where(Readies).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
+        Assert.All(tree.Build.Started.Where(Readies), request => Assert.Equal("-Property:_Restoring=1", MsbuildDouble.Given(request)[6]));
         Assert.Equal(
             projects,
-            tree.Build.Started.Where(request => request.Arguments[^1] == "-getProperty:RoslynTargetsPath" && !Readies(request) && request.Arguments[5] == "-Property:_Row=1").Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+            tree.Build.Started.Where(request => request.Arguments[^1] == "-getProperty:RoslynTargetsPath" && !Readies(request) && MsbuildDouble.Given(request)[6] == "-Property:_Row=1").Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -2082,8 +2082,8 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("repo", "App", "App.csproj"), temp.Combine("repo", "Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
-        Assert.All(tree.Build.Started.Where(request => request.Arguments[0] == "msbuild"), request => Assert.Equal("-Property:_Row=2", request.Arguments[5]));
+        Assert.Equal([temp.Combine("repo", "App", "App.csproj"), temp.Combine("repo", "Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
+        Assert.All(tree.Build.Started.Where(request => MsbuildDouble.Verb(request) == "msbuild"), request => Assert.Equal("-Property:_Row=2", MsbuildDouble.Given(request)[6]));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -2112,18 +2112,18 @@ public sealed partial class CSharpResolverKeysTests
 
         Assert.Equal(marked, refused["App/App.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
         Assert.Equal(marked, refused["Other/Other.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
-        Assert.All(tree.Build.Started.Where(request => request.Arguments[0] == "msbuild"), request => Assert.Equal("-Property:_Row=1", request.Arguments[5]));
+        Assert.All(tree.Build.Started.Where(request => MsbuildDouble.Verb(request) == "msbuild"), request => Assert.Equal("-Property:_Row=1", MsbuildDouble.Given(request)[6]));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Put("Directory.Build.rsp", "-p:_Row=2 -frobnicated -v:q\n");
         tree.Build.Started.Clear();
         var moved = await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
         Assert.Equal(
             [marked[0] with { Why = marked[0].Why.Replace("'-frobnicate'", "'-frobnicated'", StringComparison.Ordinal) }],
             moved["App/App.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
@@ -2146,7 +2146,7 @@ public sealed partial class CSharpResolverKeysTests
     /// it runs or a log it writes in the tree, and is given, before what it asks, what they give its evaluation - a global
     /// property, the toolset, whether the build is interactive, a graph build as the property each project of one is
     /// evaluated with, but of a restore's, which MSBuild never restores as one - and nothing else of them: no logger, no
-    /// log, no target, no restore, no verbosity. A run that writes the dependency graph a restore restores from is given what
+    /// log, no target, no restore, no verbosity, no count of nodes and no node kept: each run about a project works in its own process alone. A run that writes the dependency graph a restore restores from is given what
     /// a restore is; what it read of the project is then not the build's, which is read again. The plain project of calls of
     /// the machine is given none, each property a call reads given it.
     /// </summary>
@@ -2158,14 +2158,14 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.SdkTargetsMore = Asking;
         tree.Build.Machine[OnWindows] = "True";
         tree.Build.Machine[SdkOf(string.Empty)] = string.Empty;
-        tree.Put("Directory.Build.rsp", "-p:_Row=1 -bl -fl -t:Pack -v:q -restore -m:1\n-tv:Current -interactive:false -graph\n");
+        tree.Put("Directory.Build.rsp", "-p:_Row=1 -bl -fl -t:Pack -v:q -restore -m:8 -nr:true\n-tv:Current -interactive:false -graph\n");
         string[] restored = ["-Property:_Row=1", "-ToolsVersion:Current", "-Interactive:false"];
         string[] carried = ["-Property:IsGraphBuild=true", .. restored];
         string[] projects = [temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")];
 
         await tree.BindAsync();
 
-        var runs = tree.Build.Started.Where(request => request.Arguments[0] == "msbuild").ToList();
+        var runs = tree.Build.Started.Where(request => MsbuildDouble.Verb(request) == "msbuild").ToList();
         var restores = tree.Build.Started.Where(Restores).ToList();
         Assert.Contains(runs, Machines);
         Assert.Contains(runs, Passes);
@@ -2173,21 +2173,22 @@ public sealed partial class CSharpResolverKeysTests
         Assert.Contains(runs, Compiles);
         Assert.Single(restores);
         Assert.Equal(projects, tree.Build.RestoresOf.Order(StringComparer.Ordinal));
-        Assert.All(restores, request => Assert.Equal(["--nologo", "-noAutoResponse", .. restored], request.Arguments.Skip(2).Take(restored.Length + 2)));
-        Assert.All(restores, request => Assert.Equal(["-RestoreProperty:_Row=1"], request.Arguments.Skip(restored.Length + 4).Take(1)));
+        Assert.All(restores, request => Assert.Equal(["-nologo", "-noAutoResponse", "-t:Restore", .. restored], request.Arguments.Skip(2).Take(restored.Length + 3)));
+        Assert.All(restores, request => Assert.Equal(["-RestoreProperty:_Row=1"], request.Arguments.Skip(restored.Length + 5).Take(1)));
         Assert.All(restores, request =>
         {
-            var (global, own) = (request.Arguments[^4], request.Arguments[^3]);
-            Assert.Equal(["-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], request.Arguments.TakeLast(2));
-            Assert.Equal(restored.Length + 9, request.Arguments.Count);
+            var (global, own) = (request.Arguments[^5], request.Arguments[^4]);
+            Assert.Equal(["-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false", "-getProperty:MSBuildProjectFullPath"], request.Arguments.TakeLast(3));
+            Assert.Equal(restored.Length + 11, request.Arguments.Count);
             Assert.StartsWith("-Property:RestoreSources=", global, StringComparison.Ordinal);
             Assert.Equal($"-RestoreProperty:{global["-Property:".Length..]}", own);
         });
-        Assert.All(runs, request => Assert.Equal("-noAutoResponse", request.Arguments[4]));
-        Assert.Equal(projects, runs.Where(Readies).Select(request => request.Arguments[1]).Distinct().Order(StringComparer.Ordinal));
-        Assert.All(runs.Where(Readies), request => Assert.Equal([.. restored, "-t:GenerateRestoreGraphFile"], request.Arguments.Skip(5).Take(restored.Length + 1)));
-        Assert.All(runs.Where(request => !Machines(request) && !Readies(request)), request => Assert.Equal(carried, request.Arguments.Skip(5).Take(carried.Length)));
-        Assert.Equal(projects, runs.Where(request => request.Arguments[^1] == "-getProperty:RoslynTargetsPath" && !Readies(request)).Select(request => request.Arguments[1]).Distinct().Order(StringComparer.Ordinal));
+        Assert.All(runs, request => Assert.Equal(["-nologo", "-nodeReuse:false", "-maxcpucount:1", "-noAutoResponse"], MsbuildDouble.Given(request).Skip(2).Take(4)));
+        Assert.All(runs, request => Assert.DoesNotContain(MsbuildDouble.Given(request).Skip(6), argument => argument.StartsWith("-m:", StringComparison.OrdinalIgnoreCase) || argument.StartsWith("-maxcpucount", StringComparison.OrdinalIgnoreCase) || argument.StartsWith("-n", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal(projects, runs.Where(Readies).Select(request => MsbuildDouble.Given(request)[1]).Distinct().Order(StringComparer.Ordinal));
+        Assert.All(runs.Where(Readies), request => Assert.Equal([.. restored, "-t:GenerateRestoreGraphFile"], MsbuildDouble.Given(request).Skip(6).Take(restored.Length + 1)));
+        Assert.All(runs.Where(request => !Machines(request) && !Readies(request)), request => Assert.Equal(carried, MsbuildDouble.Given(request).Skip(6).Take(carried.Length)));
+        Assert.Equal(projects, runs.Where(request => request.Arguments[^1] == "-getProperty:RoslynTargetsPath" && !Readies(request)).Select(request => MsbuildDouble.Given(request)[1]).Distinct().Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -2212,25 +2213,25 @@ public sealed partial class CSharpResolverKeysTests
         var restores = tree.Build.Started.Where(Restores).ToList();
         Assert.Single(restores);
         Assert.Equal(projects, tree.Build.RestoresOf.Order(StringComparer.Ordinal));
-        Assert.All(restores, request => Assert.Equal(["--nologo", "-noAutoResponse", .. restored], request.Arguments.Skip(2).Take(restored.Length + 2)));
+        Assert.All(restores, request => Assert.Equal(["-nologo", "-noAutoResponse", "-t:Restore", .. restored], request.Arguments.Skip(2).Take(restored.Length + 3)));
         Assert.All(restores, request =>
         {
-            var (global, own) = (request.Arguments[^4], request.Arguments[^3]);
-            Assert.Equal(["-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], request.Arguments.TakeLast(2));
-            Assert.Equal(restored.Length + 8, request.Arguments.Count);
+            var (global, own) = (request.Arguments[^5], request.Arguments[^4]);
+            Assert.Equal(["-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false", "-getProperty:MSBuildProjectFullPath"], request.Arguments.TakeLast(3));
+            Assert.Equal(restored.Length + 10, request.Arguments.Count);
             Assert.StartsWith("-Property:RestoreSources=", global, StringComparison.Ordinal);
             Assert.NotEqual("-Property:RestoreSources=elsewhere", global);
             Assert.Equal($"-RestoreProperty:{global["-Property:".Length..]}", own);
         });
-        Assert.All(tree.Build.Started.Where(Readies), request => Assert.Equal(["-Property:_Restoring=1", "-t:GenerateRestoreGraphFile"], request.Arguments.Skip(5).Take(2)));
+        Assert.All(tree.Build.Started.Where(Readies), request => Assert.Equal(["-Property:_Restoring=1", "-t:GenerateRestoreGraphFile"], MsbuildDouble.Given(request).Skip(6).Take(2)));
         Assert.All(
-            tree.Build.Started.Where(request => request.Arguments[0] == "msbuild" && !Machines(request) && !Readies(request)),
-            request => Assert.Equal(carried, request.Arguments.Skip(5).Take(carried.Length)));
+            tree.Build.Started.Where(request => MsbuildDouble.Verb(request) == "msbuild" && !Machines(request) && !Readies(request)),
+            request => Assert.Equal(carried, MsbuildDouble.Given(request).Skip(6).Take(carried.Length)));
         // The restore and each run that writes its dependency graph (its readiness, above) take its own properties; no other.
         Assert.DoesNotContain(tree.Build.Started.Where(request => !Restores(request) && !Readies(request)), request => request.Arguments.Any(argument => argument.Contains("_Restoring", StringComparison.Ordinal)));
         Assert.Contains(tree.Build.Started, Compiles);
         Assert.Contains(tree.Build.Started, Preprocesses);
-        Assert.All(tree.Build.Started.Where(request => Compiles(request) || Preprocesses(request)), request => Assert.Equal("-Property:TargetFramework=net10.0", request.Arguments[carried.Length + 6]));
+        Assert.All(tree.Build.Started.Where(request => Compiles(request) || Preprocesses(request)), request => Assert.Equal("-Property:TargetFramework=net10.0", MsbuildDouble.Given(request)[carried.Length + 7]));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -2257,7 +2258,7 @@ public sealed partial class CSharpResolverKeysTests
         await tree.BindAsync();
 
         Assert.Empty(Asked(tree, asked));
-        Assert.Equal([temp.Combine("App")], tree.Build.Started.Skip(asked).Where(request => request.Arguments[0] == "exec").Select(request => request.WorkingDirectory));
+        Assert.Equal([temp.Combine("App")], tree.Build.Started.Skip(asked).Where(request => MsbuildDouble.Verb(request) == "exec").Select(request => request.WorkingDirectory));
     }
 
     /// <summary>
@@ -2285,7 +2286,7 @@ public sealed partial class CSharpResolverKeysTests
         var bound = await tree.BindAsync();
         var written = Directory.GetFiles(temp.Combine("resolved", "generated"), "*", SearchOption.AllDirectories).Where(file => file.EndsWith(".cs", StringComparison.Ordinal)).ToList();
 
-        Assert.Equal([temp.Combine("App"), temp.Combine("Other")], tree.Build.Started.Where(request => request.Arguments[0] == "exec").Select(request => request.WorkingDirectory));
+        Assert.Equal([temp.Combine("App"), temp.Combine("Other")], tree.Build.Started.Where(request => MsbuildDouble.Verb(request) == "exec").Select(request => request.WorkingDirectory));
         Assert.DoesNotContain(bound["App/App.cs"].Extract.Dynamic, doubt => doubt.Kind == CodeGraphResolverMarks.PartlyBound);
         Assert.Equal(["csharp:/App/App.Use.As()"], Targets(bound["App/App.cs"].Extract, "csharp:/App/App.Use.Has(string)", "As"));
 
@@ -2529,7 +2530,7 @@ public sealed partial class CSharpResolverKeysTests
         // The metadata of Lib the last run of App's generators was given, as its command line names it.
         string Metadata()
         {
-            var run = tree.Build.Started.Last(request => request.Arguments[0] == "exec" && request.WorkingDirectory == temp.Combine("App"));
+            var run = tree.Build.Started.Last(request => MsbuildDouble.Verb(request) == "exec" && request.WorkingDirectory == temp.Combine("App"));
             var line = Assert.Single(File.ReadAllLines(run.Arguments[^1].TrimStart('@')), line => line.Contains($"{Path.DirectorySeparatorChar}metadata{Path.DirectorySeparatorChar}", StringComparison.Ordinal));
             return line[(line.IndexOf(':', StringComparison.Ordinal) + 1)..].Trim('"');
         }
@@ -2862,13 +2863,13 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Put("Data/shipped.json", "{\"rows\":1}\n");
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Compiles).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Compiles).Select(request => MsbuildDouble.Given(request)[1]));
     }
 
     /// <summary>
@@ -2897,7 +2898,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([app], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([app], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -2950,7 +2951,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("repo", "App", "App.csproj")], tree.Build.Started.Where(Compiles).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("repo", "App", "App.csproj")], tree.Build.Started.Where(Compiles).Select(request => MsbuildDouble.Given(request)[1]));
     }
 
     /// <summary>
@@ -2971,8 +2972,8 @@ public sealed partial class CSharpResolverKeysTests
         await tree.BindAsync();
 
         var app = temp.Combine("repo", "App", "App.csproj");
-        Assert.Equal([app], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
-        Assert.Equal([app], tree.Build.Started.Where(Compiles).Select(request => request.Arguments[1]));
+        Assert.Equal([app], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
+        Assert.Equal([app], tree.Build.Started.Where(Compiles).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -3001,14 +3002,14 @@ public sealed partial class CSharpResolverKeysTests
 
         var app = temp.Combine("repo", "App", "App.csproj");
         Assert.DoesNotContain(tree.Build.Started, Preprocesses);
-        Assert.Equal([app], tree.Build.Started.Where(Compiles).Select(request => request.Arguments[1]));
+        Assert.Equal([app], tree.Build.Started.Where(Compiles).Select(request => MsbuildDouble.Given(request)[1]));
 
         File.WriteAllText(temp.Combine("Gone.cfg"), "root = true\n");
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
         Assert.DoesNotContain(tree.Build.Started, Preprocesses);
-        Assert.Equal([app], tree.Build.Started.Where(Compiles).Select(request => request.Arguments[1]));
+        Assert.Equal([app], tree.Build.Started.Where(Compiles).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Build.Started.Clear();
         await tree.BindAsync();
@@ -3038,7 +3039,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Compiles).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Compiles).Select(request => MsbuildDouble.Given(request)[1]));
     }
 
     /// <summary>
@@ -3064,7 +3065,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
     }
 
     /// <summary>
@@ -3102,7 +3103,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Compiles).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Compiles).Select(request => MsbuildDouble.Given(request)[1]));
         Assert.DoesNotContain(tree.Build.Started, Preprocesses);
 
         tree.Put("App/App.csproj", new MsbuildProject { BuildWrites = false }.Text.Replace("  </PropertyGroup>\n", "    <SharedProps>../shared.props</SharedProps>\n  </PropertyGroup>\n", StringComparison.Ordinal));
@@ -3183,7 +3184,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal([temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3230,7 +3231,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
         Assert.Equal([kept], Directory.GetFiles(toolsets));
 
         tree.Build.Variables[chooser] = "on";
@@ -3238,14 +3239,14 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
 
         tree.Build.Variables[gate] = "on";
         tree.Put("App/notes.txt", "three\n");
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3315,7 +3316,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3346,7 +3347,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3380,7 +3381,7 @@ public sealed partial class CSharpResolverKeysTests
             tree.Build.Started.Clear();
             await tree.BindAsync();
 
-            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+            Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
         }
 
         answer = RegistryRead.Unreadable("access is denied");
@@ -3388,7 +3389,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         var denied = await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
         Assert.Equal([new ExtractDynamic(1, why, CodeGraphResolverMarks.PartlyBound)], denied["App/App.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
         Assert.Equal([new ExtractDynamic(1, why, CodeGraphResolverMarks.PartlyBound)], denied["Other/Other.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
 
@@ -3396,7 +3397,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3421,7 +3422,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         var again = await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
         Assert.Equal(
             [new ExtractDynamic(1, $"its build for net10.0 depends on what is at a path the tool cannot watch - its evaluation reads the registry at '{GateKey}@Gate': access is denied - so what comes or goes there is not watched", CodeGraphResolverMarks.PartlyBound)],
             again["App/App.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
@@ -3450,7 +3451,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
         Assert.Null(Unkeyed());
 
         tree.Build.Started.Clear();
@@ -3534,13 +3535,13 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([projects[0]], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([projects[0]], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Build.Machine[OnWindows] = "False";
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3581,7 +3582,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3613,7 +3614,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("App", "App.csproj")], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
     }
 
     /// <summary>
@@ -3692,7 +3693,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         var answered = await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
         Assert.DoesNotContain(answered["App/App.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
         Assert.DoesNotContain(answered["Other/Other.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
         Assert.Single(Directory.GetFiles(toolsets));
@@ -3702,7 +3703,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         var judged = await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
         Assert.Equal(3, tree.Build.Started.Count(Machines));
         Assert.Equal(marked, judged["App/App.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
     }
@@ -3755,13 +3756,13 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal([projects[1]], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([projects[1]], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Build.Machine[SdkOfVersion(string.Empty)] = "sdk-b";
         tree.Build.Started.Clear();
         await tree.BindAsync();
 
-        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]).Order(StringComparer.Ordinal));
+        Assert.Equal(projects, tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -3802,7 +3803,7 @@ public sealed partial class CSharpResolverKeysTests
 
         // By the element's name: the copy holds the project's properties, TargetFramework among them.
         Assert.All(tree.Build.Passed, pass => Assert.DoesNotContain(System.Xml.Linq.XDocument.Parse(pass.Text).Descendants(), element => element.Name.LocalName is "Target" or "ItemGroup"));
-        Assert.All(tree.Build.Started.Where(Passes), request => Assert.False(File.Exists(request.Arguments[1]) || File.Exists(request.Arguments[^1][1..])));
+        Assert.All(tree.Build.Started.Where(Passes), request => Assert.False(File.Exists(MsbuildDouble.Given(request)[1]) || File.Exists(request.Arguments[^1][1..])));
     }
 
     /// <summary>
@@ -3861,14 +3862,14 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Started.Clear();
         var unsaid = await tree.BindAsync();
 
-        Assert.Equal([app], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([app], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
         Assert.Equal([Untold("its answer gives no value of '_DssHarnessAt0'")], unsaid["App/App.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound));
 
         tree.Build.Unanswer(app, MsbuildStep.PropertyPass);
         tree.Build.Started.Clear();
         var answered = await tree.BindAsync();
 
-        Assert.Equal([app], tree.Build.Started.Where(Preprocesses).Select(request => request.Arguments[1]));
+        Assert.Equal([app], tree.Build.Started.Where(Preprocesses).Select(request => MsbuildDouble.Given(request)[1]));
         Assert.DoesNotContain(answered["App/App.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
         Assert.False(await tree.MovedAsync());
 
@@ -4201,7 +4202,7 @@ public sealed partial class CSharpResolverKeysTests
         var arguments = Assert.IsType<ResolverCommand.Told>(await new CSharpPreparation(files, new CSharpProjects(build, files, TestHost.System, []), "offline").PrepareAsync(temp.Combine("TREE", "App", "App.csproj"), root, TestContext.Current.CancellationToken)).Arguments;
         var given = folded ? "RestoreSources=offline" : $"RestoreConfigFile={MSBuildArguments.Switched(temp.Combine("nuget.config"))}";
 
-        Assert.Equal(["restore", temp.Combine("TREE", "App", "App.csproj"), "--nologo", "-noAutoResponse", $"-Property:{given}", $"-RestoreProperty:{given}", "-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false"], arguments);
+        Assert.Equal(["msbuild", temp.Combine("TREE", "App", "App.csproj"), "-nologo", "-noAutoResponse", "-t:Restore", $"-Property:{given}", $"-RestoreProperty:{given}", "-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false", "-getProperty:MSBuildProjectFullPath"], arguments);
     }
 
     /// <summary>
@@ -4240,8 +4241,8 @@ public sealed partial class CSharpResolverKeysTests
         var unprepared = await new ResolverPreparation(build).PrepareAsync(entry, project, temp.Path, TestContext.Current.CancellationToken);
 
         // Nothing ran, so nothing failed: the doubt says the restore as far as it is told, where it would run, and why it was not.
-        Assert.StartsWith($"'dotnet restore {project} --nologo -noAutoResponse -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false' in '{temp.Combine("App")}' was not run: the folder its restore keeps its packages in, which it would restore from alone, cannot be told: its build tool did not write the dependency graph its restore restores from: ", Assert.IsType<ResolverPrepared.Unrun>(unprepared).Doubt, StringComparison.Ordinal);
-        Assert.DoesNotContain(build.Started, request => request.Arguments[0] == "restore");
+        Assert.StartsWith($"'dotnet msbuild {project} -nologo -noAutoResponse -t:Restore -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false -getProperty:MSBuildProjectFullPath' in '{temp.Combine("App")}' was not run: the folder its restore keeps its packages in, which it would restore from alone, cannot be told: its build tool did not write the dependency graph its restore restores from: ", Assert.IsType<ResolverPrepared.Unrun>(unprepared).Doubt, StringComparison.Ordinal);
+        Assert.DoesNotContain(build.Started, request => MsbuildDouble.Verb(request) == "restore");
 
         // The source a restore of the folder is given, as the graph's restore gives it.
         static string Source(string folder) => $"-Property:RestoreSources={MSBuildArguments.Switched(folder)}";
@@ -4505,14 +4506,14 @@ public sealed partial class CSharpResolverKeysTests
 
     /// <summary>Each project the build tool was asked of since its <paramref name="from"/>th start, by its full path, in order.</summary>
     private static IReadOnlyList<string> Asked(Tree tree, int from)
-        => [.. tree.Build.Started.Skip(from).Where(request => request.Arguments[0] == "msbuild").Select(request => request.Arguments[1]).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        => [.. tree.Build.Started.Skip(from).Where(request => MsbuildDouble.Verb(request) == "msbuild").Select(request => MsbuildDouble.Given(request)[1]).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     /// <summary>
     /// Each command started since the <paramref name="from"/>th, in order: its verb, and what it is of - the project the build
     /// tool was asked of, the folder of the project whose generators the build's compiler ran for (<c>exec</c>).
     /// </summary>
     private static IReadOnlyList<(string Verb, string? Of)> Started(Tree tree, int from)
-        => [.. tree.Build.Started.Skip(from).Select(request => (request.Arguments[0], request.Arguments[0] == "exec" ? request.WorkingDirectory : request.Arguments[1]))];
+        => [.. tree.Build.Started.Skip(from).Select(request => (MsbuildDouble.Verb(request), MsbuildDouble.Verb(request) == "exec" ? request.WorkingDirectory : MsbuildDouble.Given(request)[1]))];
 
 
     /// <summary>The targets of the reference from <paramref name="from"/> by the name <paramref name="name"/> in <paramref name="extract"/>.</summary>
@@ -4557,7 +4558,7 @@ public sealed partial class CSharpResolverKeysTests
     private static bool Preprocesses(ProcessRequest request) => request.Arguments.Any(argument => argument.StartsWith("-pp:", StringComparison.Ordinal));
 
     /// <summary>Whether <paramref name="request"/> is a restore.</summary>
-    private static bool Restores(ProcessRequest request) => request.Arguments[0] == "restore";
+    private static bool Restores(ProcessRequest request) => MsbuildDouble.Verb(request) == "restore";
 
     /// <summary>Whether <paramref name="request"/> writes the dependency graph a restore restores from, as whether a project is ready is asked.</summary>
     private static bool Readies(ProcessRequest request) => request.Arguments.Contains("-t:GenerateRestoreGraphFile");
@@ -4567,10 +4568,10 @@ public sealed partial class CSharpResolverKeysTests
 
     /// <summary>How many design-time builds of the project at <paramref name="project"/> the build tool of <paramref name="tree"/> was asked since its <paramref name="before"/>th run.</summary>
     private static int DesignTimeBuilds(Tree tree, int before, string project)
-        => tree.Build.Started.Skip(before).Count(request => request.Arguments is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(project), StringComparison.Ordinal) && Compiles(request));
+        => tree.Build.Started.Skip(before).Count(request => MsbuildDouble.Given(request) is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(project), StringComparison.Ordinal) && Compiles(request));
 
     /// <summary>Whether <paramref name="request"/> asks the plain project of calls of the machine.</summary>
-    private static bool Machines(ProcessRequest request) => request.Arguments.Count == 6 && request.Arguments[4] == "-noAutoResponse" && request.Arguments[5].StartsWith('@');
+    private static bool Machines(ProcessRequest request) => request.Arguments.Count == 7 && request.Arguments[5] == "-noAutoResponse" && MsbuildDouble.Given(request)[6].StartsWith('@');
 
     /// <summary>Whether <paramref name="request"/> asks the copy of a project's property pass.</summary>
     private static bool Passes(ProcessRequest request) => request.Arguments.Count > 6 && request.Arguments[^1].StartsWith('@') && !Compiles(request);
@@ -4641,6 +4642,15 @@ public sealed partial class CSharpResolverKeysTests
                 ? new CSharpResolver(Build, Files, Store, TestHost.System, [], _registry, CSharpBinding.Of(MsbuildDouble.SdkVersion, Path.GetDirectoryName(Build.Compiler)!)) { Compilers = new CSharpCompilers(Build, CompilersGone ? new WithoutCompilers(Files) : Files, TestHost.System) }
                 : new CSharpResolver(Build, Files, Store, TestHost.System, [], _registry)],
             Build);
+
+        /// <summary>Each file nothing bound, with why.</summary>
+        public IEnumerable<string> Unbound()
+            => _held.SelectMany(file => file.Value.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.Unbound).Select(mark => $"{file.Key}: {mark.Why}")).Order(StringComparer.Ordinal);
+
+        /// <summary>The text of each file the resolver keeps of the tree now, by its path from the place it keeps them in.</summary>
+        public IReadOnlyDictionary<string, string> Kept()
+            => Directory.EnumerateFiles(_temp.Combine("resolved"), "*", SearchOption.AllDirectories).Where(file => Path.GetExtension(file) is not (".dll" or ".pdb"))
+                .ToDictionary(file => PathContainment.Forward(Path.GetRelativePath(_temp.Combine("resolved"), file)), File.ReadAllText, StringComparer.Ordinal);
 
         /// <summary>The resolver the tree is bound by now.</summary>
         public CSharpResolver Resolver => (CSharpResolver)_resolvers.All[0];
@@ -5152,7 +5162,7 @@ public sealed partial class CSharpResolverKeysTests
         var again = await new ResolverPreparation(build).PrepareAsync(entry, project, temp.Path, TestContext.Current.CancellationToken);
         string[] ran = byTheGraph ? ["msbuild", "restore", "msbuild"] : ["msbuild", "msbuild"];
 
-        Assert.Equal(ran, build.Started.Select(request => request.Arguments[0]));
+        Assert.Equal(ran, build.Started.Select(request => MsbuildDouble.Verb(request)));
         Assert.Null(again);
 
         if (byTheGraph)
@@ -5188,7 +5198,7 @@ public sealed partial class CSharpResolverKeysTests
         Assert.Null(await preparation.PrepareAsync(entry, project, temp.Path, TestContext.Current.CancellationToken));
 
         // Its readiness asked at both: the project file held throughout, the second never answered from the first.
-        Assert.Equal(["msbuild", "msbuild"], build.Started.Select(request => request.Arguments[0]));
+        Assert.Equal(["msbuild", "msbuild"], build.Started.Select(request => MsbuildDouble.Verb(request)));
     }
 
     /// <summary>
@@ -5961,7 +5971,7 @@ public sealed partial class CSharpResolverKeysTests
 
         // Each project the tree's build tool was asked to ready since its asked-th start, by its path from the root, in order.
         static IReadOnlyList<string> Readied(Tree tree, TempDirectory temp, int asked)
-            => [.. tree.Build.Started.Skip(asked).Where(Readies).Select(request => Path.GetRelativePath(temp.Path, request.Arguments[1]).Replace('\\', '/')).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+            => [.. tree.Build.Started.Skip(asked).Where(Readies).Select(request => Path.GetRelativePath(temp.Path, MsbuildDouble.Given(request)[1]).Replace('\\', '/')).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
         // What a whole sync of the same tree, bound once, readies in a process begun again with no record.
         static async Task<IReadOnlyList<string>> WholeReadiesAsync()
@@ -6421,7 +6431,7 @@ public sealed partial class CSharpResolverKeysTests
 
         List<(string What, string Why)> wholes = byChange ? [("bound", CSharpResolver.WholeOtherTree)] : [];
         Assert.Equal(wholes, tree.Wholes);
-        Assert.Equal([temp.Combine("Other", "Other.csproj")], tree.Build.Started.Skip(started).Where(Restores).Select(request => request.Arguments[1]));
+        Assert.Equal([temp.Combine("Other", "Other.csproj")], tree.Build.Started.Skip(started).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
         Assert.DoesNotContain("Extra.cs", File.ReadAllText(record), StringComparison.Ordinal);
 
         tree.Restart();
@@ -6538,7 +6548,7 @@ public sealed partial class CSharpResolverKeysTests
         {
             binding = tree.BindAsync();
             Assert.Same(waits, await Task.WhenAny(waits, binding));
-            Assert.Equal([other], tree.Build.Started.Skip(before).Where(Restores).Select(request => request.Arguments[1]));
+            Assert.Equal([other], tree.Build.Started.Skip(before).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
 
             // Another process restores Other for its own project file, which references no package, while this process's bind
             // waits for the place; this process's project file stands again after it.
@@ -6551,7 +6561,7 @@ public sealed partial class CSharpResolverKeysTests
 
         await binding;
 
-        Assert.Equal([other], tree.Build.Started.Skip(started).Where(Restores).Select(request => request.Arguments[1]));
+        Assert.Equal([other], tree.Build.Started.Skip(started).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Restart();
 
@@ -6592,7 +6602,7 @@ public sealed partial class CSharpResolverKeysTests
         {
             binding = tree.BindAsync();
             Assert.Same(waits, await Task.WhenAny(waits, binding));
-            Assert.Equal(restored, tree.Build.Started.Skip(before).Where(Restores).Select(request => request.Arguments[1]));
+            Assert.Equal(restored, tree.Build.Started.Skip(before).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
 
             // Another process restores Other as its project file stands while this process's bind waits for the place: what
             // the assets hold resolved anew, the project ready.
@@ -6646,7 +6656,7 @@ public sealed partial class CSharpResolverKeysTests
         {
             binding = tree.BindAsync();
             Assert.Same(waits, await Task.WhenAny(waits, binding));
-            Assert.Equal([other], tree.Build.Started.Skip(before).Where(Restores).Select(request => request.Arguments[1]));
+            Assert.Equal([other], tree.Build.Started.Skip(before).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
 
             // Another process restores Other, its feed answering it, while this process's bind waits for the place.
             tree.Build.Unanswer(other, MsbuildStep.Restore);
@@ -6805,7 +6815,7 @@ public sealed partial class CSharpResolverKeysTests
 
         // The premise: the bind came to Other only as it fell back to every project, and restored it there.
         Assert.Contains(("bound", CSharpResolver.WholeUnread), tree.Wholes);
-        Assert.Equal([other], tree.Build.Started.Skip(before).Where(Restores).Select(request => request.Arguments[1]));
+        Assert.Equal([other], tree.Build.Started.Skip(before).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Restart();
 
@@ -6888,7 +6898,7 @@ public sealed partial class CSharpResolverKeysTests
         await tree.BindAsync(preparation, changed: changed);
 
         // The premise: the bind asked Other's design-time build once, and restored nothing.
-        Assert.Single(tree.Build.Started.Skip(before), request => request.Arguments is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(other), StringComparison.Ordinal) && request.Arguments.Contains("-t:Compile"));
+        Assert.Single(tree.Build.Started.Skip(before), request => MsbuildDouble.Given(request) is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(other), StringComparison.Ordinal) && request.Arguments.Contains("-t:Compile"));
         Assert.DoesNotContain(tree.Build.Started.Skip(before), Restores);
 
         tree.Restart();
@@ -6942,7 +6952,7 @@ public sealed partial class CSharpResolverKeysTests
         await tree.BindAsync(preparation);
 
         // The premise: the bind asked each project's design-time build once.
-        int Compiled(string project) => tree.Build.Started.Skip(before).Count(request => request.Arguments is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(project), StringComparison.Ordinal) && request.Arguments.Contains("-t:Compile"));
+        int Compiled(string project) => tree.Build.Started.Skip(before).Count(request => MsbuildDouble.Given(request) is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(project), StringComparison.Ordinal) && request.Arguments.Contains("-t:Compile"));
         Assert.Equal((1, 1), (Compiled(other), Compiled(second)));
 
         Assert.Equal(0, opened);
@@ -6995,7 +7005,7 @@ public sealed partial class CSharpResolverKeysTests
         // The premise: the bind fell back to every project as the first came to write elsewhere, and restored the second
         // alone, there.
         Assert.Equal([("bound", CSharpResolver.WholeWriters)], tree.Wholes);
-        Assert.Equal([two], tree.Build.Started.Skip(before).Where(Restores).Select(request => request.Arguments[1]));
+        Assert.Equal([two], tree.Build.Started.Skip(before).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Restart();
 
@@ -7245,7 +7255,7 @@ public sealed partial class CSharpResolverKeysTests
 
         await tree.BindAsync();
 
-        Assert.Equal(2, tree.Build.Started.Skip(before).Count(request => request.Arguments is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(other), StringComparison.Ordinal) && request.Arguments.Contains("-t:Compile")));
+        Assert.Equal(2, tree.Build.Started.Skip(before).Count(request => MsbuildDouble.Given(request) is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(other), StringComparison.Ordinal) && request.Arguments.Contains("-t:Compile")));
         Assert.Null(tree.Store.ReadGraphResolved<CSharpProjectRecord>(CSharpResolver.RecordFile(place, "Other/Other.csproj"), CSharpProjectRecord.What)!.Read.Why);
 
         tree.Restart();
@@ -7283,7 +7293,7 @@ public sealed partial class CSharpResolverKeysTests
         await tree.BindAsync();
 
         // The premise: the project was asked twice, its second answer kept.
-        Assert.Equal(2, tree.Build.Started.Skip(before).Count(request => request.Arguments is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(other), StringComparison.Ordinal) && request.Arguments.Contains("-t:Compile")));
+        Assert.Equal(2, tree.Build.Started.Skip(before).Count(request => MsbuildDouble.Given(request) is ["msbuild", var path, ..] && string.Equals(Path.GetFullPath(path), Path.GetFullPath(other), StringComparison.Ordinal) && request.Arguments.Contains("-t:Compile")));
         Assert.Null(tree.Store.ReadGraphResolved<CSharpProjectRecord>(CSharpResolver.RecordFile(place, "Other/Other.csproj"), CSharpProjectRecord.What)!.Read.Why);
 
         tree.Restart();
@@ -7327,7 +7337,7 @@ public sealed partial class CSharpResolverKeysTests
         {
             binding = tree.BindAsync();
             Assert.Same(waits, await Task.WhenAny(waits, binding));
-            Assert.Equal([other], tree.Build.Started.Skip(before).Where(Restores).Select(request => request.Arguments[1]));
+            Assert.Equal([other], tree.Build.Started.Skip(before).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
             var were = File.ReadAllBytes(assets);
 
             switch (moved)
@@ -7361,7 +7371,7 @@ public sealed partial class CSharpResolverKeysTests
 
         await binding;
 
-        Assert.Equal([other], tree.Build.Started.Skip(started).Where(Restores).Select(request => request.Arguments[1]));
+        Assert.Equal([other], tree.Build.Started.Skip(started).Where(Restores).Select(request => MsbuildDouble.Given(request)[1]));
 
         tree.Restart();
 
@@ -7679,7 +7689,7 @@ public sealed partial class CSharpResolverKeysTests
 
         Assert.Equal(["csharp:/Lib/Lib.Order", "csharp:/Lib/Lib.Order.Go()"], bound["contracts/Placed.cs"].Extract.Nodes.Select(node => node.Id.Whole()).Where(id => id.StartsWith("csharp:/Lib/Lib.Order", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
         Assert.Equal(before, Keys());
-        Assert.Equal([temp.Combine("Lib")], tree.Build.Started.Skip(asked).Where(request => request.Arguments[0] == "exec").Select(request => request.WorkingDirectory));
+        Assert.Equal([temp.Combine("Lib")], tree.Build.Started.Skip(asked).Where(request => MsbuildDouble.Verb(request) == "exec").Select(request => request.WorkingDirectory));
 
         string Keys() => string.Join('\n', tree.Index().Projects.OrderBy(entry => entry.Project, StringComparer.Ordinal).Select(entry => $"{entry.Project} {entry.Bind.Key}"));
     }

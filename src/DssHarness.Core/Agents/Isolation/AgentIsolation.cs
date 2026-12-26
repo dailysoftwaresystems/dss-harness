@@ -522,6 +522,18 @@ public sealed record ExecutionIsolation(
     public IReadOnlyList<string> HiddenOnADrive { get; init; } = [];
 
     /// <summary>
+    /// What is said as its work starts of each .NET SDK a tree of it is built by that has run no command in the user's account and could not be made to before
+    /// (<see cref="DotnetFirstCommand"/>): why, and what puts it right. Empty where each has, and where it runs under no mechanism.
+    /// </summary>
+    public IReadOnlyList<string> UnreadiedSdks { get; init; } = [];
+
+    /// <summary>
+    /// What the refusal of a git whose hooks ran inside ends with, a sentence each: what keeps a <c>dotnet</c> of theirs from running there (<see cref="UnreadiedSdks"/>), which
+    /// git's own words for the hook do not say; empty where nothing does.
+    /// </summary>
+    public string BesideTheHooksWords => string.Concat(UnreadiedSdks.Select(said => $" {ReportText.Sentence(said)}"));
+
+    /// <summary>
     /// Whether it may not run: it needs the isolation, there is no mechanism to hold it, and the mode is anything but
     /// <see cref="AgentIsolationMode.Preferred"/> - the one word that lets it - or no mode lets it
     /// (<see cref="IsolationDecision.EveryMode"/>).
@@ -764,6 +776,7 @@ public interface IAgentIsolation
 /// <param name="pins">Keeps each tree's git directories, as git named them, for every later git of this tool's in it; none where left out.</param>
 /// <param name="hidden">The one owner of every Claude Code directory and every place the user keeps credentials in on this machine, which an execution and a pull hide as a launch does: always given, never made here, for one made here could not read the slot, whose Claude Code directory would then be left reached. It carries the one environment the isolation reads (<see cref="HiddenGroundReader.Variables"/>) - for where the isolation's own directory (<see cref="UserState.IsolationDirectory"/>), the places the user keeps credentials in and the user's SSH agent are - the only way an isolation is given one, so the two never differ.</param>
 /// <param name="clock">What a wait of the look once the work has run is measured and told on; the system's where left out.</param>
+/// <param name="dotnet">Runs the first command of a .NET SDK before work that would start it inside; none is run where left out.</param>
 public sealed class AgentIsolation(
     IIsolationPlatform platform,
     IGitClient git,
@@ -772,7 +785,8 @@ public sealed class AgentIsolation(
     IWindowsPlaces windows,
     HiddenGroundReader hidden,
     GitDirectoryPins? pins = null,
-    TimeProvider? clock = null) : IAgentIsolation
+    TimeProvider? clock = null,
+    DotnetFirstCommand? dotnet = null) : IAgentIsolation
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
@@ -918,31 +932,69 @@ public sealed class AgentIsolation(
 
         // A leg's set-ups start outside the isolation, in a directory of the execution's own beside its caches and temporary
         // directories, which no child writes.
-        var outside = ground.Kind == IsolatedExecution.Legs && held.Mechanism is not null
-            ? Path.Combine(UserState.IsolationDirectory(host.HomeDirectory, host.Current, _hidden.Variables), IsolationCaches.OutsideDirectory, Guid.NewGuid().ToString("N")[..12])
-            : null;
+        var outside = ground.Kind == IsolatedExecution.Legs && held.Mechanism is not null ? OutsideOfItsOwn() : null;
 
-        if (outside is not null)
+        var release = outside is null ? held.Release : () =>
         {
-            fileSystem.CreateDirectory(outside);
-        }
+            held.Release?.Invoke();
+            Removed(outside);
+        };
+        IReadOnlyList<string> unreadied;
 
-        var release = held.Release;
+        // Until the decision is handed over nobody else can let go of what it holds: a stop, or a failure, does so here.
+        try
+        {
+            if (outside is not null)
+            {
+                fileSystem.CreateDirectory(outside);
+            }
+
+            unreadied = await UnreadiedAsync(ground, held, mainCheckout, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            release?.Invoke();
+            throw;
+        }
 
         return new ExecutionIsolation(ground.Kind, held.Mode, held.Mechanism, held.Profile, held.Without, held.Remedy)
         {
+            UnreadiedSdks = unreadied,
             Unplaced = held.Unplaced,
-            Release = outside is null ? release : () =>
-            {
-                release?.Invoke();
-                Removed(outside);
-            },
+            Release = release,
             After = held.After,
             Outside = outside,
             LegacyWorktrees = held.Legacy,
             HiddenOnADrive = held.HiddenOnADrive,
             Readable = held.Readable,
         };
+    }
+
+    /// <summary>A directory of an execution's own beside its caches and temporary directories, which no child writes, by a name of its own.</summary>
+    private string OutsideOfItsOwn()
+        => Path.Combine(UserState.IsolationDirectory(host.HomeDirectory, host.Current, _hidden.Variables), IsolationCaches.OutsideDirectory, Guid.NewGuid().ToString("N")[..12]);
+
+    /// <summary>
+    /// Runs the first command of each .NET SDK the trees of <paramref name="ground"/> are built by, where the account holds no sign of one, outside the isolation and before its
+    /// work starts inside: what is said of each that could not be. None for a tree's toolchain, whose <c>dotnet</c> leaves no mark, nor where nothing isolates the work, which makes its own.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> UnreadiedAsync(ExecutionGround ground, Held held, string mainCheckout, CancellationToken cancellationToken)
+    {
+        if (dotnet is null || held.Mechanism is null || ground.Kind == IsolatedExecution.Toolchain)
+        {
+            return [];
+        }
+
+        var empty = OutsideOfItsOwn();
+
+        try
+        {
+            return await dotnet.ReadyAsync(ground.Trees, [mainCheckout, .. ground.WritableRoots], empty, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Removed(empty);
+        }
     }
 
     /// <summary>
@@ -2068,7 +2120,7 @@ public sealed class AgentIsolation(
         {
             Reads = [.. ground.Trees.Concat(ground.ReadRoots).Select(Real).Distinct(comparer)],
             Temp = open.Temp,
-            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _hidden.Variables, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
+            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. DotnetFirstRun.Settings, .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _hidden.Variables, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
             Sockets = socket is null ? [] : [socket],
         };
         string? OnWindows(WindowsMountTable mounts, string path) => TreeMachines.PlaceOnWindows(fileSystem, mounts, path, () => ground.Hidden.WindowsUser.Told ?? new WindowsHostTold(null, null, null));

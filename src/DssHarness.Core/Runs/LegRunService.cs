@@ -2697,6 +2697,11 @@ public sealed class LegRunService(
             ledger.Transition(leg.Name, hidden);
         }
 
+        foreach (var sdk in held.UnreadiedSdks)
+        {
+            ledger.Transition(leg.Name, sdk);
+        }
+
         // What a phase's own command line leaves read, said as that phase starts.
         held.Told = said => ledger.Transition(leg.Name, said);
 

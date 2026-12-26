@@ -48,10 +48,45 @@ internal sealed class TypeScriptTests(TypeScriptFiles files, Func<TypeScriptFile
         }
 
         var made = Made();
+        Lead(candidates.Select(candidate => candidate.At));
         return candidates
             .Select(candidate => (candidate.At, Made: made.GetValueOrDefault(candidate.At) ?? Untold(candidate.At, candidate.Candidate)))
             .Where(candidate => candidate.Made is not null)
             .ToLookup(candidate => candidate.At.Path, candidate => (candidate.At.At, candidate.Made!), StringComparer.Ordinal);
+    }
+
+    /// <summary>Each other file whose code was read to tell what the calls of one make, by that one's path, in ordinal order; none of one whose calls lead to no other.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Through => _through;
+
+    private readonly Dictionary<string, IReadOnlyList<string>> _through = new(StringComparer.Ordinal);
+
+    /// <summary>Tells the files the calls at <paramref name="candidates"/> were followed through: a step each step of each file's.</summary>
+    private void Lead(IEnumerable<Step> candidates)
+    {
+        var onward = _from.SelectMany(to => to.Value.Select(from => (from.From, To: to.Key))).ToLookup(step => step.From, step => step.To);
+
+        foreach (var file in candidates.GroupBy(at => at.Path, StringComparer.Ordinal))
+        {
+            var (met, open) = (new HashSet<Step>(file), new Queue<Step>(file));
+
+            while (open.TryDequeue(out var at))
+            {
+                foreach (var to in onward[at])
+                {
+                    Work.Step();
+
+                    if (met.Add(to))
+                    {
+                        open.Enqueue(to);
+                    }
+                }
+            }
+
+            if (met.Select(at => at.Path).Where(path => path != file.Key).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } through)
+            {
+                _through[file.Key] = through;
+            }
+        }
     }
 
     /// <summary>What a candidate that leads to no framework's word makes, where nothing says it makes no test: one with no title told; null where it makes none.</summary>

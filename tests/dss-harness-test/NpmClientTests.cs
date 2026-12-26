@@ -59,6 +59,9 @@ public sealed class NpmClientTests
         Assert.Equal(dance.Node, found.Npm!.Program);
         Assert.Equal([dance.InstalledCli], found.Npm.Leading);
         Assert.Equal([$"{dance.Node} {dance.PrefixScript}"], runner.Ran);
+
+        // Asked where npm.cmd lies: where the tool was started, an .npmrc of the project's would name another prefix.
+        Assert.Equal([Path.GetDirectoryName(dance.Cmd)], runner.Directories);
     }
 
     /// <summary>
@@ -312,7 +315,7 @@ public sealed class NpmClientTests
         return (new NpmClient(
             runs?.Invoke(runner) ?? runner,
             new PassThroughFileSystem(new PhysicalFileSystem(files)),
-            files,
+            files.IsExecutable,
             HostDoubles.Platform(system),
             variable => variable == "PATH" ? path : null), runner);
     }
@@ -358,6 +361,8 @@ public sealed class NpmClientTests
 
         public string Prefix { get; set; } = string.Empty;
 
+        public List<string?> Directories { get; } = [];
+
         public int Looked { get; private set; }
 
         public DssHarness.Core.Hosts.ProgramLocation Locate(string command)
@@ -373,6 +378,7 @@ public sealed class NpmClientTests
         {
             var line = string.Join(' ', [request.FileName, .. request.Arguments]);
             Ran.Add(line);
+            Directories.Add(request.WorkingDirectory);
 
             return Task.FromResult(new ProcessResult(
                 0,

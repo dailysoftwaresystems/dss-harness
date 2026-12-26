@@ -75,14 +75,15 @@ internal sealed class TestIsolation(
     /// <summary>An execution's answer under a mechanism of the test's: <paramref name="mechanism"/>, and a profile that names each of the ground's writable roots.</summary>
     /// <param name="mechanism">The mechanism.</param>
     /// <param name="after">What it answers once it has run (<see cref="IsolationDecision.AfterwardAsync(CancellationToken)"/>); nothing where left out.</param>
-    public static TestIsolation Under(IIsolationMechanism mechanism, Func<string?>? after = null)
+    /// <param name="unreadied">What it says of a .NET SDK whose first command could not be run (<see cref="ExecutionIsolation.UnreadiedSdks"/>); nothing where left out.</param>
+    public static TestIsolation Under(IIsolationMechanism mechanism, Func<string?>? after = null, params string[] unreadied)
         => new(execution: (config, ground) => new ExecutionIsolation(
             ground.Kind,
             AgentIsolationMode.Of(config),
             mechanism,
             new IsolationProfile([], [.. ground.WritableRoots.Select(root => new IsolatedWrite(root, Directory: true, Writable: true))]),
             null,
-            null) { After = after is null ? null : (_, _) => Task.FromResult(after()) });
+            null) { After = after is null ? null : (_, _) => Task.FromResult(after()), UnreadiedSdks = unreadied });
 
     /// <summary>An execution's answer where this machine has no mechanism: refused under required, run outside under preferred.</summary>
     /// <param name="why">Why there is none.</param>

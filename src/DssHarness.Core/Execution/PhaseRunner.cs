@@ -259,6 +259,9 @@ public sealed class PhaseRunner(
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private readonly IProcessRunner _processRunner = processRunner;
+
+    /// <summary>What runs each phase's program, for a question of a program that is no phase.</summary>
+    internal IProcessRunner Processes => _processRunner;
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IHarnessOutput _output = output;
 

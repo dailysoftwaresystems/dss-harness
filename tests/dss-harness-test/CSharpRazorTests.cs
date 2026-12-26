@@ -180,77 +180,108 @@ public sealed class CSharpRazorTests
         }
     }
 
+    private const string CounterFile = "App/Shared/Counter.razor", ComeFile = "App/Pages/{Come}.razor";
+
+    /// <summary>The rows' files and one more, and the texts of a version of them: a component's text another, a page come.</summary>
+    private static readonly (string Path, string Text)[] Files = [.. App, (ComeFile, "<p>none yet</p>\n")];
+    private static readonly (string Path, string Text)[] Texts =
+    [
+        (CounterFile, App.Single(file => file.Path == CounterFile).Text.Replace("<h1>", "\n<h1>", StringComparison.Ordinal).Replace("n.ToString()", "new Other().Total().ToString()", StringComparison.Ordinal)),
+        (ComeFile, "@inject ICart Goods\n<p>@Goods.Total()</p>\n<Counter Count=\"2\" />\n"),
+    ];
+
+    /// <summary>What the double's generator binds of the files, and of the version: asked once however many SDKs are held to it.</summary>
+    private static readonly Lazy<Task<(IReadOnlyDictionary<string, CodeGraphBoundFile> Files, IReadOnlyDictionary<string, CodeGraphBoundFile> Then)>> Doubled = new(async () =>
+        (await BoundAsync(Files), await BoundAsync([.. Files.Where(file => Texts.All(text => text.Path != file.Path)), .. Texts])));
+
+    /// <summary>The oldest SDK 8 of this machine, whose generator says less than each one's after it, binds the rows' files as the double's does (<see cref="SdkBindsAsync"/>).</summary>
+    [Fact]
+    public Task TheOldestSdk8OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(8, oldest: true);
+
+    /// <summary>The newest SDK 8 of this machine does (<see cref="SdkBindsAsync"/>).</summary>
+    [Fact]
+    public Task TheNewestSdk8OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(8);
+
+    /// <summary>The newest SDK 9 of this machine does (<see cref="SdkBindsAsync"/>).</summary>
+    [Fact]
+    public Task TheNewestSdk9OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(9);
+
+    /// <summary>The newest SDK 10 of this machine does (<see cref="SdkBindsAsync"/>).</summary>
+    [Fact]
+    public Task TheNewestSdk10OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(10);
+
+    /// <summary>The newest SDK 11 of this machine does (<see cref="SdkBindsAsync"/>).</summary>
+    [Fact]
+    public Task TheNewestSdk11OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(11);
+
     /// <summary>
-    /// Each SDK of this machine whose compiler the tool binds through - an older one's lacks what the binding calls, so a tree whose build runs it is
-    /// said unread (<see cref="CSharpCompilersTests"/>) - writes the C# of the rows' files with its own Razor generator, and binds them as the double's
+    /// An SDK of this machine writes the C# of the rows' files with its own Razor generator, and binds them by its own compiler as the double's
     /// does: each file's declarations and each reference of the repository's alike, on the same lines. And a version of them no
     /// disk holds - a component's text another, a page come - binds as a tree of those texts does, by its generator run over
-    /// copies. Needs the targeting packs of ASP.NET Core, which each SDK holds; no package.
+    /// copies. Needs the targeting packs of ASP.NET Core, which each SDK holds; no package. Each SDK asked has a row of its own, for each starts its own builds; the
+    /// compiler of one not asked is held to by the binder's rows through the older compilers (<see cref="OlderCompilers"/>).
     /// </summary>
-    [Fact]
-    public async Task EachSdkOfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes_AndAVersionOfThemAsATreeOfIt()
+    /// <param name="major">The SDK's major version.</param>
+    /// <param name="oldest">Whether the oldest of the machine's of it is asked, not the newest.</param>
+    private static async Task SdkBindsAsync(int major, bool oldest = false)
     {
         var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
-        const string Counter = "App/Shared/Counter.razor", Come = "App/Pages/{Come}.razor";
-        var changed = App.Single(file => file.Path == Counter).Text.Replace("<h1>", "\n<h1>", StringComparison.Ordinal).Replace("n.ToString()", "new Other().Total().ToString()", StringComparison.Ordinal);
-        (string Path, string Text)[] texts = [(Counter, changed), (Come, "@inject ICart Goods\n<p>@Goods.Total()</p>\n<Counter Count=\"2\" />\n")];
-        (string Path, string Text)[] files = [.. App, (Come, "<p>none yet</p>\n")];
-        var (doubled, doubledThen) = (await BoundAsync(files), await BoundAsync([.. files.Where(file => texts.All(text => text.Path != file.Path)), .. texts]));
+        var sdks = (await SdksAsync(machine)).Where(sdk => sdk.Major == major).OrderBy(sdk => Version.Parse(sdk.Version.Split('-')[0])).ToList();
+        Assert.SkipUnless(sdks.Count > (oldest ? 1 : 0), oldest ? $"This machine holds no two SDKs of .NET {major}." : $"This machine holds no SDK of .NET {major}.");
 
+        var found = oldest ? sdks[0] : sdks[^1];
+        var sdk = found.Version;
+        var compiler = new CSharpCompilers(machine, CSharpTrees.Files, TestHost.System).Of(new DotnetSdk(sdk, Path.Combine(found.Location, sdk)));
+        Assert.Null(compiler.Unbound);
+
+        var (doubled, doubledThen) = await Doubled.Value;
         var otherwise = new List<string>();
-        var sdks = await SdksAsync(machine);
-        Assert.SkipUnless(sdks.Count > 0, "No SDK on this machine holds a compiler the tool binds through.");
+        var framework = $"net{major}.0";
+        using var temp = new TempDirectory();
+        var entries = CSharpTrees.Write(temp,
+        [
+            ("global.json", $"{{ \"sdk\": {{ \"version\": \"{sdk}\", \"rollForward\": \"disable\" }} }}\n"),
+            .. Files.Select(file => file.Path switch
+            {
+                "App/App.csproj" => (file.Path, $"<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>{framework}</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AddRazorSupportForMvc>true</AddRazorSupportForMvc></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup></Project>\n"),
+                "Lib/Lib.csproj" => (file.Path, new MsbuildProject { Frameworks = [framework] }.Text),
+                _ => file,
+            }),
+        ]);
+        var resolver = compiler.Make!(machine, CSharpTrees.Files, new HarnessFactory().OrchestrationStore);
+        var real = await CSharpTrees.BoundByAsync(resolver, machine, temp, entries);
 
-        foreach (var (sdk, make) in sdks)
+        Assert.Equal(doubled.Keys.Order(StringComparer.Ordinal), real.Keys.Order(StringComparer.Ordinal));
+        otherwise.AddRange(real.SelectMany(file => Otherwise($"{sdk}, {file.Key}", doubled[file.Key].Extract, file.Value.Extract)));
+
+        // The tree as a sync leaves it, each file under the tag it was bound with.
+        foreach (var (path, bound) in real)
         {
-            var framework = $"net{sdk[..sdk.IndexOf('.', sdk.IndexOf('.', StringComparison.Ordinal) + 1)]}";
-            using var temp = new TempDirectory();
-            var entries = CSharpTrees.Write(temp,
-            [
-                ("global.json", $"{{ \"sdk\": {{ \"version\": \"{sdk}\", \"rollForward\": \"disable\" }} }}\n"),
-                .. files.Select(file => file.Path switch
-                {
-                    "App/App.csproj" => (file.Path, $"<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>{framework}</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AddRazorSupportForMvc>true</AddRazorSupportForMvc></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup></Project>\n"),
-                    "Lib/Lib.csproj" => (file.Path, new MsbuildProject { Frameworks = [framework] }.Text),
-                    _ => file,
-                }),
-            ]);
-            var resolver = make(machine, CSharpTrees.Files, new HarnessFactory().OrchestrationStore);
-            var real = await CSharpTrees.BoundByAsync(resolver, machine, temp, entries);
-
-            Assert.Equal(doubled.Keys.Order(StringComparer.Ordinal), real.Keys.Order(StringComparer.Ordinal));
-            otherwise.AddRange(real.SelectMany(file => Otherwise($"{sdk}, {file.Key}", doubled[file.Key].Extract, file.Value.Extract)));
-
-            // The tree as a sync leaves it, each file under the tag it was bound with.
-            foreach (var (path, bound) in real)
-            {
-                entries[path] = entries[path] with { Settings = bound.Tag };
-            }
-
-            var tree = new CodeGraphTree(temp.Path, temp.Combine(".resolved"), entries);
-
-            // Its side holds each file of the version as the version does, its lines among that.
-            var side = new Dictionary<string, CodeGraphFileEntry>(entries, StringComparer.Ordinal);
-
-            foreach (var (path, text) in texts)
-            {
-                side[path] = side[path] with { Lines = CodeText.Of(text).Lines.Count };
-            }
-
-            var version = await CodeGraphResolvers.BindVersionAsync(
-                resolver,
-                new CodeGraphVersion(tree, tree with { Entries = side, LinkedFiles = null }, texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), path => real.GetValueOrDefault(path)?.Extract)
-                {
-                    Was = path => real.GetValueOrDefault(path)?.Extract,
-                },
-                TestContext.Current.CancellationToken);
-
-            otherwise.AddRange(texts.SelectMany(text => Otherwise($"{sdk}, a version of {text.Path}", doubledThen[text.Path].Extract, version[text.Path])));
+            entries[path] = entries[path] with { Settings = bound.Tag };
         }
 
-        // Every SDK's, so one run says what each of them writes otherwise.
+        var tree = new CodeGraphTree(temp.Path, temp.Combine(".resolved"), entries);
+
+        // Its side holds each file of the version as the version does, its lines among that.
+        var side = new Dictionary<string, CodeGraphFileEntry>(entries, StringComparer.Ordinal);
+
+        foreach (var (path, text) in Texts)
+        {
+            side[path] = side[path] with { Lines = CodeText.Of(text).Lines.Count };
+        }
+
+        var version = await CodeGraphResolvers.BindVersionAsync(
+            resolver,
+            new CodeGraphVersion(tree, tree with { Entries = side, LinkedFiles = null }, Texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), path => real.GetValueOrDefault(path)?.Extract)
+            {
+                Was = path => real.GetValueOrDefault(path)?.Extract,
+            },
+            TestContext.Current.CancellationToken);
+
+        otherwise.AddRange(Texts.SelectMany(text => Otherwise($"{sdk}, a version of {text.Path}", doubledThen[text.Path].Extract, version[text.Path])));
+
         Assert.True(otherwise.Count == 0, string.Join('\n', otherwise));
     }
 
@@ -289,26 +320,12 @@ public sealed class CSharpRazorTests
         static IReadOnlyList<string> Told(FileExtract extract) => [.. extract.Nodes.Select(node => $"{node.Id} {node.Start}-{node.End}"), .. Said(extract)];
     }
 
-    /// <summary>Each SDK of this machine whose compiler the tool binds through, as <paramref name="machine"/>'s build tool lists them: its version, and what makes the resolver that runs through it.</summary>
-    private static async Task<IReadOnlyList<(string Version, Func<IProcessRunner, IFileSystem, OrchestrationStore, ICodeGraphResolver> Make)>> SdksAsync(ProcessRunner machine)
+    /// <summary>Each SDK of this machine, as <paramref name="machine"/>'s build tool lists them.</summary>
+    private static async Task<IReadOnlyList<SdkListing>> SdksAsync(ProcessRunner machine)
     {
         var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"], WorkingDirectory = Path.GetTempPath() }, TestContext.Current.CancellationToken);
         Assert.True(listed.Succeeded, listed.StandardError);
-        var compilers = new CSharpCompilers(machine, CSharpTrees.Files, TestHost.System);
-        var sdks = new List<(string Version, Func<IProcessRunner, IFileSystem, OrchestrationStore, ICodeGraphResolver> Make)>();
-
-        foreach (var sdk in HostProbes.ReadSdks(listed.StandardOutput))
-        {
-            var compiler = compilers.Of(new DotnetSdk(sdk.Version, Path.Combine(sdk.Location, sdk.Version)));
-            TestContext.Current.TestOutputHelper?.WriteLine($"{sdk.Version}: {compiler.Unbound ?? "binds"}");
-
-            if (compiler.Make is { } make)
-            {
-                sdks.Add((sdk.Version, make));
-            }
-        }
-
-        return sdks;
+        return HostProbes.ReadSdks(listed.StandardOutput);
     }
 
     /// <summary>

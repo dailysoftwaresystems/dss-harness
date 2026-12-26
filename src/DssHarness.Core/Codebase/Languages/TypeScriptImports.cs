@@ -1,9 +1,9 @@
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
-/// How a tree's TypeScript and JavaScript files import each other, as the compiler resolved it: what a change is followed by.
-/// What a name is bound to may turn on every file its own reaches - a type inferred through several - so each file that
-/// reaches a changed one, at any remove, is asked again, and no other.
+/// How a tree's TypeScript and JavaScript files see each other, as the compiler resolved it - by an import, or by a name bound into another file that none imports: a component
+/// registered for every template, a declaration to the program -: what a change is followed by. What a name is bound to may turn on every file its own reaches - a type inferred
+/// through several - so each file that reaches a changed one, at any remove, is asked again, and no other.
 /// </summary>
 internal sealed class TypeScriptImports
 {
@@ -11,6 +11,8 @@ internal sealed class TypeScriptImports
     public const string Unfound = "unfound-module";
 
     private readonly Dictionary<string, File> _files = new(StringComparer.Ordinal);
+
+    /// <summary>Each file that sees another, by that one's path; and by the id of a declaration whose id tells no file, one a file that is no module makes to the program.</summary>
     private readonly Dictionary<string, HashSet<string>> _importers = new(StringComparer.Ordinal);
 
     /// <summary>The projects of that tree; null where the bind that left them told none.</summary>
@@ -42,7 +44,17 @@ internal sealed class TypeScriptImports
             Take(path);
 
             var targets = file.Extract.Imports.Where(import => import.Form == CodeImportForms.Relative).Select(import => CodeGraphIds.Clean(CodeGraphIds.In(TypeScriptProjects.FolderOf(path), import.Target))).ToHashSet(StringComparer.Ordinal);
-            _files[path] = new(targets, IsModule(path, file.Extract));
+
+            // A name none of the file's imports brings is bound into another file all the same.
+            foreach (var target in file.Extract.References.SelectMany(reference => reference.Targets ?? []))
+            {
+                targets.Add(FileOf(target, linked.Contains) ?? target);
+            }
+
+            targets.Remove(path);
+            var module = IsModule(path, file.Extract);
+            _files[path] = new(targets, module, module ? [] : [.. Work.Each(file.Extract.Nodes).Select(node => node.Id.Whole()).Where(id => FileOf(id, linked.Contains) is null)],
+                [.. (file.Extract.Shape?.Modules ?? new Dictionary<string, string>()).Where(named => named.Key[0] is not ('.' or '/' or '#'))]);
 
             // One found in a file nothing leads to a source from may be led there by a file that comes.
             if (file.Extract.Dynamic.Any(mark => mark.Kind is Unfound or CodeGraphResolverMarks.Unplaced))
@@ -64,6 +76,39 @@ internal sealed class TypeScriptImports
         Tree = tree;
     }
 
+    /// <summary>By each file of the tree a file the graph does not link names, the files of the tree that come to that one: an import as much as one written.</summary>
+    private ILookup<string, string> _behind = Array.Empty<string>().ToLookup(path => path);
+
+    /// <summary>Holds what the files the graph does not link name, <paramref name="outside"/>, in place of what it held of them.</summary>
+    /// <param name="outside">Each such file, by it, with who names it; one may name another of them.</param>
+    public void Behind(IReadOnlyDictionary<string, TypeScriptOutside> outside)
+    {
+        var behind = new HashSet<(string Path, string By)>();
+
+        foreach (var held in outside.Values.Where(held => held.Names is { Count: > 0 }))
+        {
+            var (met, open) = (new HashSet<string>(held.By.Keys, StringComparer.Ordinal), new Stack<string>(held.By.Keys));
+
+            while (open.TryPop(out var one))
+            {
+                Work.Step();
+
+                if (!outside.TryGetValue(one, out var next))
+                {
+                    behind.UnionWith(held.Names!.Select(path => (path, one)));
+                    continue;
+                }
+
+                foreach (var by in next.By.Keys.Where(met.Add))
+                {
+                    open.Push(by);
+                }
+            }
+        }
+
+        _behind = behind.ToLookup(one => one.Path, one => one.By, StringComparer.Ordinal);
+    }
+
     /// <summary>
     /// The files to ask again of <paramref name="linked"/> for <paramref name="changed"/>; null where every one is: a configuration or a
     /// manifest moved, or a file whose declarations every other sees with no import. A file come or gone may be what a module's
@@ -77,7 +122,8 @@ internal sealed class TypeScriptImports
     /// <param name="isConfiguration">Whether a JSON of the tree may say how files are compiled, by its path; null where each file is compiled as the last bind left it, whatever a JSON says.</param>
     /// <param name="boundWhole">Told why every one is asked, where every one is.</param>
     /// <param name="cancellationToken">Stops the reads.</param>
-    public async Task<IReadOnlyCollection<string>?> ReachedAsync(
+    /// <returns>The files it names or asks at once, and all that reach one of those, themselves among them.</returns>
+    public async Task<(IReadOnlySet<string> Direct, IReadOnlyCollection<string> All)?> ReachedAsync(
         IReadOnlySet<string> linked,
         IReadOnlySet<string> changed,
         IReadOnlySet<string> moved,
@@ -140,16 +186,18 @@ internal sealed class TypeScriptImports
             }
         }
 
+        var direct = reached.Where(linked.Contains).ToHashSet(StringComparer.Ordinal);
+
         while (open.TryDequeue(out var path))
         {
-            foreach (var importer in _importers.GetValueOrDefault(path) ?? [])
+            foreach (var importer in (_files.GetValueOrDefault(path)?.Declares ?? []).Prepend(path).SelectMany(seen => _importers.GetValueOrDefault(seen) ?? []).Concat(_behind[path]))
             {
                 Work.Step();
                 Reach(importer);
             }
         }
 
-        return [.. reached.Where(linked.Contains)];
+        return (direct, [.. reached.Where(linked.Contains)]);
 
         void Reach(string path)
         {
@@ -159,20 +207,49 @@ internal sealed class TypeScriptImports
             }
         }
 
-        IReadOnlyCollection<string>? Whole(string why)
+        (IReadOnlySet<string>, IReadOnlyCollection<string>)? Whole(string why)
         {
             boundWhole(why);
             return null;
         }
     }
 
+    /// <summary>Each name a file of the tree declares to every file, with that file's path.</summary>
+    public IEnumerable<(string Name, string Path)> Everywhere()
+        => Work.Each(_files).SelectMany(file => file.Value.Declares.Select(id => (id[(id.IndexOf(':', StringComparison.Ordinal) + 1)..].Split(IdParts)[0], file.Key))).Distinct();
+
+    /// <summary>Each name <paramref name="extract"/>, of a file that is no module or declares in another's name, declares to every file.</summary>
+    /// <param name="extract">What the file holds.</param>
+    public static IEnumerable<string> DeclaredEverywhere(FileExtract extract)
+        => Work.Each(extract.Nodes).Where(node => node.Parent is null && node.Scope is null).Select(node => node.Name).Distinct(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether <paramref name="extract"/>, of a file that is no module or declares in another's name, adds to what others declare: in a module's name (<c>declare module './cart'</c>), or by an interface or
+    /// a namespace every file sees, each of which another of its name is one with.
+    /// </summary>
+    /// <param name="extract">What the file holds.</param>
+    public static bool AddsToOthers(FileExtract extract)
+        => Work.Each(extract.Nodes).Any(node => node.Parent is null && (node.Kind == CodeNodeKinds.Namespace ? node.Scope is null || node.SubKind == "module" : node is { Scope: null, SubKind: "interface" }));
+
+    /// <summary>Each module a file named by no path that is a file of the tree, with that file, once: a step each such name, and nothing read of any file again.</summary>
+    /// <param name="but">The files whose names are left out.</param>
+    public IEnumerable<KeyValuePair<string, string>> NamedModules(IReadOnlySet<string> but) => Work.Each(_files).Where(file => !but.Contains(file.Key)).SelectMany(file => file.Value.Named).Distinct();
+
+    /// <summary>Each file a name of which was bound to nothing: what another gains may give it.</summary>
+    public IReadOnlySet<string> Unbound => _unbound;
+
+    private static readonly char[] IdParts = ['.', '#', '~', '('];
+
     /// <summary>
     /// Whether what the file at <paramref name="path"/> declares is seen through its imports alone: not of one that is no module, nor of a module that declares
     /// in another's name (<c>declare module './cart'</c>) or to the program (<c>declare global</c>), which every file sees that sees that one.
+    /// The code at a module's top, a node of its own, declares nothing.
     /// </summary>
-    private static bool IsModule(string path, FileExtract extract)
-        => extract.Scopes.Any(scope => scope.Open && scope.Name.Whole() == path)
-            && !Work.Each(extract.Nodes).Any(node => node.Parent is null && (node.Scope is null || node.SubKind == "module"));
+    /// <param name="path">The file's path from the root.</param>
+    /// <param name="extract">What it holds.</param>
+    public static bool IsModule(string path, FileExtract extract)
+        => VueExtractor.IsComponent(path) || extract.Scopes.Any(scope => scope.Open && scope.Name.Whole() == path)
+            && !Work.Each(extract.Nodes).Any(node => node.Parent is null && (node.Scope is null || node is { Kind: CodeNodeKinds.Namespace, SubKind: "module" }));
 
     /// <summary>What a module's name may find <paramref name="path"/> by, whatever it ends with: its path with no extension, a folder's for its index.</summary>
     private static string StemOf(string path)
@@ -207,6 +284,24 @@ internal sealed class TypeScriptImports
         }
     }
 
-    /// <summary>One file: what it imports, and whether it is a module itself.</summary>
-    private sealed record File(IReadOnlySet<string> Targets, bool Module);
+    /// <summary>
+    /// The file <paramref name="linked"/> tells to be of the tree the declaration of <paramref name="id"/> is of, as the id of one a module makes begins with its path; null of any other. The longest path of
+    /// one that begins another's: a step each part of it.
+    /// </summary>
+    public static string? FileOf(string id, Func<string, bool> linked)
+    {
+        var start = id.IndexOf(':', StringComparison.Ordinal) + 1;
+        var file = linked(id[start..]) ? id[start..] : null;
+
+        for (var end = id.LastIndexOfAny(['.', '#', '~']); file is null && end > start; end = id.LastIndexOfAny(['.', '#', '~'], end - 1))
+        {
+            Work.Step();
+            file = linked(id[start..end]) ? id[start..end] : null;
+        }
+
+        return file;
+    }
+
+    /// <summary>One file: what it sees - each file, and each declaration whose id tells no file -, whether it is a module itself, the ids it declares that tell no file, and each module it names by no path that is a file of the tree, with that file.</summary>
+    private sealed record File(IReadOnlySet<string> Targets, bool Module, IReadOnlyList<string> Declares, IReadOnlyList<KeyValuePair<string, string>> Named);
 }

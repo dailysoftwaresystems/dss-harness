@@ -15,6 +15,9 @@ internal abstract class OlderSide
     /// <summary>The language of the file that changes, by its implementation's name.</summary>
     public abstract string Language { get; }
 
+    /// <summary>What its rows are named by: its language, and what else tells it where a language has several.</summary>
+    public virtual string Name => Language;
+
     /// <summary>Every file as the older side holds it, the test's and the one that changes among them.</summary>
     public abstract IReadOnlyList<(string Path, string Text)> Files { get; }
 
@@ -105,9 +108,9 @@ public sealed class OlderSideTests
 
         foreach (var side in OlderSide.All)
         {
-            changes.Add(side.Language, nameof(OlderSide.Newer.Removed));
-            changes.Add(side.Language, nameof(OlderSide.Newer.Renamed));
-            changes.Add(side.Language, nameof(OlderSide.Newer.Retyped));
+            changes.Add(side.Name, nameof(OlderSide.Newer.Removed));
+            changes.Add(side.Name, nameof(OlderSide.Newer.Renamed));
+            changes.Add(side.Name, nameof(OlderSide.Newer.Retyped));
         }
 
         return changes;
@@ -119,9 +122,9 @@ public sealed class OlderSideTests
     /// </summary>
     [Theory]
     [MemberData(nameof(Changes))]
-    public async Task ADeclarationAChangeTookAway_ChoosesTheUnchangedTestThatReachedIt_AndNoOther(string language, string change)
+    public async Task ADeclarationAChangeTookAway_ChoosesTheUnchangedTestThatReachedIt_AndNoOther(string name, string change)
     {
-        var side = OlderSide.All.Single(side => side.Language == language);
+        var side = OlderSide.All.Single(side => side.Name == name);
 
         if (side.Missing is { } missing)
         {
@@ -291,12 +294,12 @@ public sealed class OlderSideTests
     internal static async Task<AffectedAsk> AskAsync(CodebaseGraphTree tree, string path)
     {
         var file = Path.Combine(tree.Tree, path.Replace('/', Path.DirectorySeparatorChar));
-        var sides = new CodeFileSides(path, new CodeFileSide.Blob((await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim()), new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))));
+        var sides = new CodeFileSides(path, new CodeFileSide.Blob((await tree.RunGitAsync("rev-parse", $"HEAD:{path}")).Trim()), File.Exists(file) ? new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))) : CodeFileSide.Nothing);
         return await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", [sides], [], programs: false, Token);
     }
 
     /// <summary><paramref name="inner"/>, but its older side bound by none, which the contract's own answer says.</summary>
-    private class OneSided(ICodeGraphResolver inner) : ICodeGraphResolver
+    internal class OneSided(ICodeGraphResolver inner) : ICodeGraphResolver
     {
         protected ICodeGraphResolver Inner => inner;
 

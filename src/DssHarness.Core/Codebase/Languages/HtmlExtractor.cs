@@ -14,19 +14,17 @@ namespace DssHarness.Core.Codebase.Languages;
 /// relative address (<see cref="MarkupAddresses"/>) - one that climbs among them - an import of it, what a script or a
 /// style sheet declares the page's to name and what any other declares none of it; each file of the tree an import map
 /// names an import, and each bare name it maps the address of one for the scripts of the page's folder and below it, asked
-/// before any project's path mappings, which name nothing for the page's own code; an
-/// <c>on*=</c> handler the body of the function HTML makes of it, given <c>event</c>, read by the JavaScript
-/// reader (<see cref="EmbeddedCode.Script"/>) - what it calls and uses its section's; each inline <c>&lt;script&gt;</c>
+/// before any project's path mappings, which name nothing for the page's own code; each inline <c>&lt;script&gt;</c>
 /// of JavaScript read by the JavaScript reader as its own program - a module where its type says - and each
 /// <c>&lt;style&gt;</c> by the style sheet's, in the syntax its <c>lang</c> or <c>type</c> names (<c>text/less</c>,
 /// <c>text/x-scss</c>), each embedded as every markup embeds code (<see cref="EmbeddedCode"/>), so its declarations carry
-/// the lines they stand on and nothing its reader saw is lost.
+/// the lines they stand on. No tsconfig compiles a page, so what its scripts and its <c>on*=</c> handlers name is marked and linked to
+/// nothing (<see cref="EmbeddedCode.Unlinked"/>).
 /// A file whose content is an Angular template - an element's <c>(click)</c>, <c>[x]</c>, <c>*ngFor</c> or <c>#x</c>, a <c>{{ }}</c>
 /// or a control-flow block in its text - is read as one, its elements closing as Angular closes them (<see cref="MarkupDialect.Angular"/>,
 /// <see cref="MarkupTemplates"/>): its component tags - the selectors of the components declared elsewhere - instantiates, each
-/// pipe its expressions name an instantiates of the pipe by its name, each attribute's and text's code read by the JavaScript reader
-/// as Angular's compiler writes it, each name it reads by itself a member of the component that names this file its template by
-/// <c>templateUrl</c> (<see cref="ExtractNode.Templates"/>), which the linker joins. A file whose texts or attribute values write a
+/// pipe its expressions name an instantiates of the pipe by its name; what its code names is marked and linked to nothing, for no
+/// compiler here reads it. A file whose texts or attribute values write a
 /// tag of a template engine the graph does not read - Jinja's <c>{% %}</c>, Handlebars' <c>{{# }}</c> - is read as a page, each
 /// of the engine's tags marked dynamic (<see cref="OtherEngine"/>).
 /// </summary>
@@ -59,7 +57,7 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
     public int Version => ReadingVersions.Holding(OwnVersion, JavaScriptExtractor.Current, CssExtractor.Current);
 
     /// <summary>The version of its own reading of a page (<see cref="Version"/>).</summary>
-    internal const int OwnVersion = 7;
+    internal const int OwnVersion = 8;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["javascript", "typescript", "vue"];
@@ -75,7 +73,7 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "HTML documents (.html, .htm): each landmark and each element with an id as a section from its start tag to its end tag, a template's content among them, each class and id as a use of the rule that styles it - a class a template's tag is written into, a {{ }}, a {% %} or a {# #}, none - a custom element as an instantiates of a component of that name, each file an attribute names by a relative address as an import of it - a script's src, a link's href and its imagesrcset, an img's and a source's src and srcset, the src of an audio, a video, a track, an input, an embed, an iframe and a frame, a video's poster, an object's data, a background, an a's and an area's href, SVG's href and xlink:href, and each url() and image-set() of a style attribute - an address's query and fragment taken off and its percent-escapes read, and where an a, an area, an embed, an object or a frame names a folder, every file in it, but what a script's and a link's file alone declares the page's to name; one that begins with / and has an extension as a path, looked for anywhere, since only its server knows its root; an import map's files, each an import, and the bare names it maps (not a scope's) the addresses the page's own scripts import them by, and the scripts of its folder and below it, before a tsconfig's paths are asked - each file a candidate where pages of one folder map a name apart; an on*= handler as the body of the function HTML makes of it, given event, read by the JavaScript reader - return validate(this) a call of validate, go alone a use - each inline script of JavaScript read by the JavaScript reader as a program of its own - a module where its type says, what it imports mapped by no tsconfig's paths, for no project holds a page - and each style element by the style sheet's reader, in the syntax its lang or type names (CSS where it names none, text/less, text/scss, text/x-scss, text/sass), on the lines they stand on; a file whose content is an Angular template - an element's (click), [x], *ngFor or #x, a {{ }} or a control-flow block in its text, no script's or style's text among them - read as one, a component's self-closing tag closed as Angular closes it: its component tags, the selectors of components declared elsewhere, as instantiates, but ng-container, ng-template and ng-content, and each attribute's, mustache's and block's code read by the JavaScript reader as Angular compiles it - (click)=\"save()\" statements its event runs, [x], bind-x and {{ }} what their expressions read, a {{ }} in an attribute's value among them, [class.x] a use of the rule .x besides, each pipe - {{ total | money: 'USD' }} - an instantiates of the pipe whose @Pipe name it is, its operand and its arguments code, the pipes Angular's common package declares (date, async, currency and the rest) none; a structural directive's microsyntax - *ngFor's let item of items, index as i and trackBy: trackItem, *ngIf's user$ | async as user and else, any *x - its expressions code and its let and as names its own; @if with its as, @for with its track, its let names and $index and the rest of its context, @switch, @case, @defer's when conditions, @placeholder, @loading, @error, and @let, whose name is the view's; #x and ref-x a name declared over the whole view its element stands in - the template, an ng-template's content, an element a structural directive is written on, a block's body - and let-x one over what its ng-template holds - each name read by itself a member of the component whose templateUrl names the file, joined where a TypeScript file declares it; a file whose texts or attribute values write a tag of a template engine the graph does not read - {% %} and {# #} (Jinja, Django, Liquid, Twig), {{# }}, {{/ }}, {{^ }}, {{> }} and {{!-- --}} (Handlebars, Mustache) - read as a page, every tag of the engine, its {{ }} among them, marked dynamic",
+        "HTML documents (.html, .htm): each landmark and each element with an id as a section from its start tag to its end tag, a template's content among them, each class and id as a use of the rule that styles it - a class a template's tag is written into, a {{ }}, a {% %} or a {# #}, none - a custom element as an instantiates of a component of that name, each file an attribute names by a relative address as an import of it - a script's src, a link's href and its imagesrcset, an img's and a source's src and srcset, the src of an audio, a video, a track, an input, an embed, an iframe and a frame, a video's poster, an object's data, a background, an a's and an area's href, SVG's href and xlink:href, and each url() and image-set() of a style attribute - an address's query and fragment taken off and its percent-escapes read, and where an a, an area, an embed, an object or a frame names a folder, every file in it, but what a script's and a link's file alone declares the page's to name; one that begins with / and has an extension as a path, looked for anywhere, since only its server knows its root; an import map's files, each an import, and the bare names it maps (not a scope's) the addresses the page's own scripts import them by, and the scripts of its folder and below it, before a tsconfig's paths are asked - each file a candidate where pages of one folder map a name apart; each inline script of JavaScript read by the JavaScript reader as a program of its own - a module where its type says, what it imports mapped by no tsconfig's paths, for no project holds a page - its names and a handler's marked and linked to nothing, for no tsconfig compiles them - and each style element by the style sheet's reader, in the syntax its lang or type names (CSS where it names none, text/less, text/scss, text/x-scss, text/sass), on the lines they stand on; a file whose content is an Angular template - an element's (click), [x], *ngFor or #x, a {{ }} or a control-flow block in its text, no script's or style's text among them - read as one, a component's self-closing tag closed as Angular closes it: its component tags, the selectors of components declared elsewhere, as instantiates, but ng-container, ng-template and ng-content, [class.x] a use of the rule .x, each pipe its expressions name - {{ total | money: 'USD' }} - an instantiates of the pipe whose @Pipe name it is, the pipes Angular's common package declares (date, async, currency and the rest) none, and the literals of its code its section's, whose names are marked and linked to nothing; a file whose texts or attribute values write a tag of a template engine the graph does not read - {% %} and {# #} (Jinja, Django, Liquid, Twig), {{# }}, {{/ }}, {{^ }}, {{> }} and {{!-- --}} (Handlebars, Mustache) - read as a page, every tag of the engine, its {{ }} among them, marked dynamic",
         [
             ("style-attributes", "a style attribute's declarations: no rule of their own, though the files their addresses name are read"),
             ("other-scripts", "a script of another type - a JSON block, speculation rules, a template a framework reads: its text read as no code"),
@@ -84,11 +82,11 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
             ("external-links", "an address that names no file of the tree - another site's, an anchor, data: - and a route, which begins with / and whose last name has no extension: no import of it"),
             ("served-addresses", "an address the browser loads nothing from by itself - a form's action and a button's formaction, a cite, a ping, a longdesc, a meta element's refresh or image - which names what a server answers: no import of it; the folder a base element moves the page's addresses to, which are read from the page's own; and the page a server picks of a folder: every file in it is read"),
             ("written-addresses", "an address that code or a template's tag writes, one a framework reads from an attribute of its own (data-src, [src]), one in a srcdoc's page, and a url() in an SVG presentation attribute (fill, filter, mask): no import of it"),
-            ("unbound-templates", "an Angular template no component names by templateUrl, and one written in a file of another extension: its names are bound to no component, so a call or a read its code makes by itself reaches nothing; a template of another engine that writes no tag but {{ }}: read as Angular's, bound to no component alike"),
-            ("defer-triggers", "an Angular @defer's on triggers, which name an event and a template's element, and a structural directive's context keys (index in index as i): no code read"),
+            ("unnamed-templates", "an Angular template no component names by templateUrl, and one written in a file of another extension: the template of none; a template of another engine that writes no tag but {{ }}: read as Angular's, the template of none alike"),
             new CodeGraphLimit("template-engine", "a template of another engine in an .html file - Jinja, Django, Liquid, Twig, Handlebars, Mustache - as a tag only such an engine writes tells it: read as a page, its sections, classes and ids a page's - a class one of its tags is written into none - its engine's tags read as no code - each marked dynamic, the names it writes bound to nothing") { Signs = [OtherEngine] },
             new CodeGraphLimit("huge-files", "a file of more than 2,147,483,647 characters, past the Int32 the HTML tokenizer (AngleSharp) counts a position in: nothing in it read, the line its count ends on marked dynamic, with why") { Signs = [MarkupText.HugeFile] },
-            .. JsHelp.Unseen,
+            new CodeGraphLimit("unasked-scripts", "what a page's own script and its on*= handlers name, and what an Angular template's code does - (click)=\"save()\", {{ total }}: no tsconfig compiles the one and no compiler here reads the other, so each line that writes one is marked and its names are linked to nothing; a script a page loads from a file is bound as that file is") { Signs = [Unasked] },
+            .. JsHelp.Unread,
             .. CssExtractor.SheetUnseen,
         ])
     {
@@ -218,7 +216,7 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
             // a template's where a page mixed one in.
             foreach (var handler in element.Attributes.Where(attribute => MarkupDialect.Html.Role(attribute) == MarkupRole.Handler && !string.IsNullOrWhiteSpace(attribute.Value)))
             {
-                handlers.Add(new CodeRegion(from, "event", handler.ValueAt, handler.Value));
+                handlers.Add(new CodeRegion(from, handler.ValueAt, handler.Value));
             }
 
             foreach (var written in MarkupAddresses.Of(element))
@@ -242,7 +240,7 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
 
         if (handlers.Count > 0)
         {
-            embedded.Add(EmbeddedCode.Script(Language, input.Path, markup.Text, markup.Lines, handlers, typescript: false, page: true));
+            embedded.Add(EmbeddedCode.Script(Language, input.Path, markup.Text, markup.Lines, handlers, typescript: false, page: true, PageScript));
         }
 
         // An Angular template, told by its content: its elements and its code read by the template's one reader, as a Vue
@@ -250,7 +248,7 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
         // each element's references its own section's.
         if (angular && MarkupTemplates.Read(markup, MarkupDialect.Angular, body.Id, references, null, element => holders[element]) is { Count: > 0 } regions)
         {
-            embedded.Add(MarkupTemplates.Members(EmbeddedCode.Script(Language, input.Path, markup.Text, markup.Lines, regions, typescript: false, page: true), MarkupDialect.Angular));
+            embedded.Add(EmbeddedCode.Script(Language, input.Path, markup.Text, markup.Lines, regions, typescript: false, page: true, Template));
         }
 
         return EmbeddedCode.Merged(new FileExtract([.. nodes]) { References = references, Imports = links.Imports, AddressRoots = roots, Paths = links.Paths, Dynamic = engine }, embedded);
@@ -268,6 +266,12 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
         => markup.Elements.Any(element => element.Attributes.Any(attribute => MarkupDialect.Angular.Role(attribute) != MarkupRole.None))
             || markup.Texts.Any(text => markup.Text.Find("{{", text.Start, text.End) >= 0)
             || MarkupDialect.Angular.Blocks(markup).Any();
+
+    /// <summary>The kind of the marks on a page's own script and handlers, and on an Angular template's code, whose names nothing binds.</summary>
+    internal const string Unasked = "unasked-script";
+
+    private static readonly (string Kind, string Why) PageScript = (Unasked, "a page's own script is compiled by no tsconfig: what its names are is bound to nothing");
+    private static readonly (string Kind, string Why) Template = (Unasked, "a template's code is read by no compiler here: what its names are is bound to nothing");
 
     /// <summary>The kind of the marks a template of another engine's tags make: the sign of the limit that says such a file is not read as a template.</summary>
     internal const string OtherEngine = "template-engine";
@@ -351,7 +355,7 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
 
         if (element.Name == "script" && element.Attribute("src") is null && JavaScriptTypes.Contains(ScriptType(element)))
         {
-            return new JsReading(Language, path, kept, typescript: false, module: string.Equals(ScriptType(element), "module", StringComparison.OrdinalIgnoreCase), page: true).Read();
+            return EmbeddedCode.Unlinked(new JsReading(Language, path, kept, typescript: false, module: string.Equals(ScriptType(element), "module", StringComparison.OrdinalIgnoreCase), page: true).Read(), PageScript);
         }
 
         return element.Name == "style" ? CssExtractor.Read(Language, new CodeFileInput(path, kept), element.Attribute("lang"), element.Attribute("type")) : null;

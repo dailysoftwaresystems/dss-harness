@@ -92,7 +92,7 @@ public sealed class CodebaseAffected
         var lacked = changes.Count > 0 && _places.Lacked.Lacking.Count > 0;
         Lacking = lacked ? LackingOf(began) : [];
         Unstated = lacked ? UnstatedOf() : [];
-        Doubts = [.. Unstated.Select(UnstatedDoubt).Concat(Lacking.Select(LackingDoubt)).Concat(changes.SelectMany(change => Unheld(change).Concat(MetBy(queries, change, _lacking.Contains(change.Path))))).Concat(untold).Concat(changes.Count == 0 ? [] : Unreferenced()).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id))];
+        Doubts = [.. Unstated.Select(UnstatedDoubt).Concat(Lacking.Select(LackingDoubt)).Concat(changes.SelectMany(change => Unheld(change).Concat(MetBy(queries, change, _lacking.Contains(change.Path))))).Concat(untold).Concat(changes.Count == 0 ? [] : Unreferenced().Concat(UnboundNames())).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id))];
         Unbounded = [.. Doubts.Where(doubt => doubt.Path.Length == 0)];
 
         var reached = _walk.Reached.Where(IsListed).ToList();
@@ -228,7 +228,8 @@ public sealed class CodebaseAffected
     /// </summary>
     /// <remarks>
     /// Each declaration a change names is asked of with all it declares, and each file one names with all its declarations,
-    /// for a type's own lines and a file's decide what reaches those; each once, however many changes it is of.
+    /// for a type's own lines and a file's decide what reaches those; each once, however many changes it is of. A declaration only a toolchain
+    /// makes (<see cref="CodeGraphGeneratedMember"/>) is told with what came to it, up to the code written.
     /// </remarks>
     /// <param name="before">The view of the tree without the changes.</param>
     /// <param name="after">The view of the tree with them.</param>
@@ -242,11 +243,12 @@ public sealed class CodebaseAffected
         var (then, now) = (new CodebaseAffectedPlaces(before, []), new CodebaseAffectedPlaces(after, []));
         var steps = new Dictionary<string, IReadOnlyList<GraphStep>>(StringComparer.Ordinal);
 
-        // What reads a set of files is told by the set, which none of them may be in any more, nor any file at all; and who may be given a fixture, by what stands between.
+        // What reads a set of files is told by the set, which none of them may be in any more, nor any file at all; and what comes to a declaration only a
+        // toolchain makes, by that one, for the changes may have it made otherwise, or what came to it come to another: it stands no more then, or for others alone.
         var places = Walk.Visit(
             before.Affecting.ChangedBy(changes).SelectMany(then.Of),
             place => place,
-            place => then.Steps(place).Select(step => step.To).Where(to => before.IsSet(OfPlace(to)) || CodeGraphGeneratedMember.IsGiven(OfPlace(to))),
+            place => then.Steps(place).Select(step => step.To).Where(to => before.IsSet(OfPlace(to)) || CodeGraphGeneratedMember.Is(OfPlace(to))),
             comparer: StringComparer.Ordinal);
 
         foreach (var place in places)
@@ -584,6 +586,37 @@ public sealed class CodebaseAffected
         return Work.Each(_queries.Unheld).Select(path => new GraphAffectedDoubt(GraphAffectedDoubts.NotRead, path, NotReadBack))
             .Concat(Work.Each(_queries.Untold).Select(path => new GraphAffectedDoubt(GraphAffectedDoubts.NotRead, path, UnreadWhy(_queries.Files[path]))))
             .Concat(Work.Each(unbound).Where(file => !_lacking.Contains(file.Path)).Select(file => UnboundDoubt(file.Path, file.Mark)));
+    }
+
+    /// <summary>
+    /// The doubt of each changed file that declares what a place of its language, or of one that shares names with it, may be of: one that
+    /// writes the name of a declaration changed there and is bound to nothing. Said once a file, with how many there are; nothing is said of
+    /// a place that writes no name of what changed.
+    /// </summary>
+    private IEnumerable<GraphAffectedDoubt> UnboundNames()
+    {
+        foreach (var file in Work.Each(Changes).Where(change => change.Id is not null && !change.Rebound).GroupBy(change => change.Path, StringComparer.Ordinal))
+        {
+            if (!_queries.Files.TryGetValue(file.Key, out var entry) || entry.Language is not { } language)
+            {
+                continue;
+            }
+
+            var naming = CodeGraphExtractors.OfThisBuild.Naming(language);
+            var named = file.SelectMany(change => _queries.PartsOf(change.Id!)).Select(part => part.Node.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                .Select(name => (Name: name, Files: _queries.Affecting.UnboundNames[name].Where(at => _queries.Files[at.Path].Language is { } of && naming.Contains(of)).ToList()))
+                .Where(name => name.Files.Count > 0).ToList();
+
+            if (named.Count > 0)
+            {
+                var files = named.SelectMany(name => name.Files.Select(at => at.Path)).Distinct(StringComparer.Ordinal).Count();
+
+                yield return new(
+                    GraphAffectedDoubts.UnboundName,
+                    file.Key,
+                    $"{ReportText.Listed([.. named.Select(name => $"'{name.Name}'")], "and")} changed in it, and {ReportText.Counted(named.Sum(name => name.Files.Sum(at => at.Places)), "place")} in {ReportText.Counted(files, "file")} that nothing binds may mean {(named.Count == 1 ? "it" : "them")} by that name, so a test that reaches the change through those alone is not chosen");
+            }
+        }
     }
 
     /// <summary>
@@ -1049,6 +1082,12 @@ public static class GraphAffectedDoubts
     public const string Unbound = "unbound";
 
     /// <summary>
+    /// Places of the tree write the name of a changed declaration and are bound to nothing - a template's parameter, or a value, says there what
+    /// is meant (<see cref="ExtractDynamic.Unbound"/>): said once a changed file, with how many.
+    /// </summary>
+    public const string UnboundName = "unboundName";
+
+    /// <summary>
     /// A language's resolver lacked what binds a project the changes come to - its tool is not installed here, or failed, or could
     /// not be isolated -, so nothing says which tests they reach through it: every test of it and of each project built on it is
     /// reached (<see cref="CodebaseAffected.Lacking"/>), and a leg runs whole, where no project says what is built on it (<see cref="CodebaseAffected.Unstated"/>). The one
@@ -1057,7 +1096,7 @@ public static class GraphAffectedDoubts
     public const string Lacking = "lacking";
 
     /// <summary>Every kind.</summary>
-    public static IReadOnlyList<string> All { get; } = [Unheld, NotRead, UnreadLanguage, UnreadCode, Untold, Unbound, Lacking];
+    public static IReadOnlyList<string> All { get; } = [Unheld, NotRead, UnreadLanguage, UnreadCode, Untold, Unbound, UnboundName, Lacking];
 }
 
 /// <summary>One thing that could not be told of what a change affects.</summary>

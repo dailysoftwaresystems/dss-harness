@@ -545,6 +545,84 @@ public sealed class StepStartsTests
     public void TheReadingOfTheRowsOfTheStarts_SaysEachFormHeldWithNeitherAHandNorABound(bool refused, params string[] lines)
         => Assert.Equal(refused ? [lines[^1]] : [], Unheld(lines));
 
+    /// <summary>
+    /// Every row that watches its records for what comes after its watch begins, begins it before it lets go what that comes of:
+    /// a call of its runner it holds, the session, an answer, a stop. Begun after, the run may have written it already, on a
+    /// thread of its own, and a run with nothing left to do goes quiet without writing it again: a watch no run ends. Read of
+    /// the sources, but <see cref="FlowResumeTests"/>', whose watches are answered by what was written before them too.
+    /// </summary>
+    [Fact]
+    public void AWatchOfWhatIsWrittenAfterIt_IsBegunBeforeWhatItWatchesForIsLetGo()
+        => Assert.Empty(RowsOfTheStarts()
+            .Where(file => file.Name != $"{nameof(FlowResumeTests)}.cs")
+            .SelectMany(file => BegunLate(file.Lines).Select(line => $"{file.Name}: {line}")));
+
+    /// <summary>
+    /// The reading of <see cref="AWatchOfWhatIsWrittenAfterIt_IsBegunBeforeWhatItWatchesForIsLetGo"/> says a watch begun after a
+    /// call is let go, with nothing awaited between, and none begun before it, after an await, or beside a call another flow
+    /// lets go.
+    /// </summary>
+    /// <param name="late">Whether the last of the lines begins its watch late.</param>
+    /// <param name="lines">The lines of a source.</param>
+    [Theory]
+    [InlineData(true, "held.SetResult(done);", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "held.SetResult(done);", "Assert.Empty(asked);", "await records.SeenAsync(Holds);")]
+    [InlineData(true, "gate.Done();", "var said = records.SaidAsync(kind, \"q1\");")]
+    [InlineData(true, "gate.Fail(1);", "using (records)", "{", "    var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "var session = coordinator.RunAsync(Token);", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "Assert.True(coordinator.TryAnswer(\"q1\", \"skip\", out _));", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "_ = await coordinator.Weighed(coordinator.OfferAnswerAsync(\"q1\", \"retry\"));", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "coordinator.RequestStop();", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(false, "var seen = records.SeenAsync(Holds);", "held.SetResult(done);")]
+    [InlineData(false, "gate.Done();", "await first;", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(false, "scheduled: turn =>", "{", "    _ = walked.TrySetResult();", "});", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(false, "    gate.Done();", "}", "", "private static async Task OtherAsync()", "{", "    var seen = records.SeenAsync(Holds);")]
+    public void TheReadingOfTheRowsOfTheStarts_SaysAWatchBegunLate(bool late, params string[] lines)
+        => Assert.Equal(late ? [lines[^1].Trim()] : [], BegunLate(lines));
+
+    /// <summary>
+    /// Each of <paramref name="lines"/>, trimmed, that begins a watch of what a run writes from then on, where a line before it
+    /// in the same block or one around it let go of what the run waited on, and none between awaited anything.
+    /// </summary>
+    private static IEnumerable<string> BegunLate(IEnumerable<string> lines)
+    {
+        var watches = Reading(@"\w\.(?:SeenAsync|SaidAsync|FlushedIn)\(");
+        var letsGo = Reading(
+            $@"\.(?:{nameof(TaskCompletionSource.SetResult)}|{nameof(TaskCompletionSource.TrySetResult)}|{nameof(TaskCompletionSource.SetException)}|Done|End|Fail|Ask|Release"
+            + $@"|{nameof(FlowCoordinator.RunAsync)}|{nameof(FlowCoordinator.TryAnswer)}|{nameof(FlowCoordinator.OfferAnswerAsync)}|{nameof(FlowCoordinator.OfferAmendmentAsync)}"
+            + $@"|{nameof(FlowCoordinator.AmendmentHandedOver)}|{nameof(FlowCoordinator.RequestStop)})\(");
+
+        // The blocks around the line that let go since they last awaited, the innermost on top, by how far each is indented.
+        var let = new Stack<int>();
+
+        foreach (var line in lines.Where(line => line.Trim() is [_, ..] said && !said.StartsWith("//", StringComparison.Ordinal)))
+        {
+            var indent = line.Length - line.TrimStart().Length;
+            var said = line.Trim();
+
+            // A line less indented ended every block deeper than it: what one let go, another flow or an earlier member did.
+            while (let.TryPeek(out var deeper) && deeper > indent)
+            {
+                _ = let.Pop();
+            }
+
+            if (let.Count > 0 && watches.IsMatch(line))
+            {
+                yield return said;
+            }
+
+            if (said.Contains("await ", StringComparison.Ordinal))
+            {
+                let.Clear();
+            }
+
+            if (letsGo.IsMatch(line))
+            {
+                let.Push(indent);
+            }
+        }
+    }
+
     /// <summary>The sources of the rows whose runners hold their starts, by name: each file that names the starts or a holder of them, and every other part of a class it declares.</summary>
     private static List<(string Name, string[] Lines)> RowsOfTheStarts()
     {

@@ -237,7 +237,7 @@ public sealed class CodebaseAffectedTests
     /// is a test the graph holds, and what it calls reaches it; a method each build compiles that only one build's defines
     /// make a test is a test; whichever framework's build is bound first. Red where the first build's nodes alone are kept -
     /// one of the tests only one build declares is none - or the first's facts of a node both declare: one of the methods
-    /// only one build makes a test is none.
+    /// only one build makes a test is none. A test every framework's build compiles is picked once, not once a framework.
     /// </summary>
     [Fact]
     public void ATestOnlyOneFrameworksBuildCompiles_IsReached_ThroughThatBuildsBind()
@@ -247,6 +247,7 @@ public sealed class CodebaseAffectedTests
 
             public class PricesTests
             {
+                [Fact] public void Each() => Prices.Of();
             #if NET8_0
                 [Fact] public void Older() => Prices.Of();
             #endif
@@ -271,13 +272,13 @@ public sealed class CodebaseAffectedTests
             ("src/Shop/PricesTests.cs", Tests));
 
         Assert.Equal(
-            ["csharp:/Shop/Shop.PricesTests.Older()", "csharp:/Shop/Shop.PricesTests.OlderOnly()"],
+            ["csharp:/Shop/Shop.PricesTests.Each()", "csharp:/Shop/Shop.PricesTests.Older()", "csharp:/Shop/Shop.PricesTests.OlderOnly()"],
             AffectedTree.Named(tree.Affected("src/Shop/Prices.cs", "csharp:/Shop/Shop.Prices.Of()").Tests));
         Assert.Equal(
             ["csharp:/Shop/Shop.PricesTests.Newer()", "csharp:/Shop/Shop.PricesTests.NewerOnly()"],
             AffectedTree.Named(tree.Affected("src/Shop/Prices.cs", "csharp:/Shop/Shop.Prices.Twice()").Tests));
         Assert.Equal(
-            ["csharp:/Shop/Shop.PricesTests.Newer()", "csharp:/Shop/Shop.PricesTests.NewerOnly()", "csharp:/Shop/Shop.PricesTests.Older()", "csharp:/Shop/Shop.PricesTests.OlderOnly()"],
+            ["csharp:/Shop/Shop.PricesTests.Each()", "csharp:/Shop/Shop.PricesTests.Newer()", "csharp:/Shop/Shop.PricesTests.NewerOnly()", "csharp:/Shop/Shop.PricesTests.Older()", "csharp:/Shop/Shop.PricesTests.OlderOnly()"],
             tree.Queries.ExtractOf("src/Shop/PricesTests.cs")!.Nodes.Where(node => node.Test).Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
     }
 
@@ -1128,6 +1129,38 @@ public sealed class CodebaseAffectedTests
     }
 
     // ---- What was there before ----
+
+    /// <summary>
+    /// What a declaration only a compiler makes came to is followed through it where it is made otherwise now, and so is another: through each such, up to the code
+    /// written, whichever of those between still stands, for the one that came to it or for another alone; and what another such came to is none of it.
+    /// </summary>
+    [Fact]
+    public void WhatIsTakenOut_IsFollowedThroughWhatOnlyACompilerMade_ThoughThatIsMadeNoMore()
+    {
+        const string Shop = "src/Shop.cs";
+        const string Till = "src/Till.cs";
+        const string Kept = "    public static int Kept() => 1;\n";
+
+        static ExtractEdge Runs(string from, string to) => new(from.StartsWith("csharp:", StringComparison.Ordinal) ? from : Made(from), to.StartsWith("csharp:", StringComparison.Ordinal) ? to : Made(to), CodeEdgeKinds.Calls, 1);
+        static string Made(string name) => CodeGraphGeneratedMember.Of("till", name);
+
+        var written = AffectedTree.Bound(
+            (Shop, $"public static class Shop\n{{\n    public static int Price() => 2;\n{Kept}}}\n"),
+            (Till, "public static class Till { public static int Sells() => 1; public static int Returns() => 1; public static int Keeps() => 1; }\n"),
+            ("tests/TillTests.cs", "using Xunit;\npublic class TillTests { [Fact] public void Sells() => Till.Sells(); [Fact] public void Returns() => Till.Returns(); [Fact] public void Keeps() => Till.Keeps(); }\n"));
+        var before = written.Rebound(Till, extract => extract with { Edges = [Runs("csharp:/Tree/Till.Sells()", "outer 1"), Runs("csharp:/Tree/Till.Returns()", "outer 1"), Runs("outer 1", "inner 1"), Runs("inner 1", "csharp:/Tree/Shop.Price()"), Runs("csharp:/Tree/Till.Keeps()", "kept"), Runs("kept", "csharp:/Tree/Shop.Kept()")] });
+        var taken = written.BoundWith((Shop, $"public static class Shop\n{{\n{Kept}}}\n"));
+        var price = new GraphAffecting(Shop) { Id = "csharp:/Tree/Shop.Price()" };
+
+        Assert.Equal(["csharp:/Tree/TillTests.Returns()", "csharp:/Tree/TillTests.Sells()"], AffectedTree.Named(before.Affected(Shop, price.Id).Tests));
+
+        foreach (var (sells, returns) in new[] { ("outer 1", "outer 1"), ("outer 2", "outer 2"), ("outer 2", "outer 1"), ("outer 1", "outer 2") })
+        {
+            var after = taken.Rebound(Till, extract => extract with { Edges = [Runs("csharp:/Tree/Till.Sells()", sells), Runs("csharp:/Tree/Till.Returns()", returns), Runs(sells, "inner 2"), Runs(returns, "inner 2"), Runs("inner 2", "csharp:/Tree/Shop.Kept()"), Runs("csharp:/Tree/Till.Keeps()", "kept"), Runs("kept", "csharp:/Tree/Shop.Kept()")] });
+
+            Assert.Equal(["csharp:/Tree/TillTests.Returns()", "csharp:/Tree/TillTests.Sells()"], AffectedTree.Named(after.AffectedSince(before, price).Tests));
+        }
+    }
 
     /// <summary>
     /// What a change takes out is followed from what reached it before: its callers, what it answered for where a value of
@@ -2200,7 +2233,7 @@ public sealed class CodebaseAffectedTests
         var tree = AffectedTree.Of(
             ("tests/cart_test.h", "#pragma once\n#include <gtest/gtest.h>\n#define CART_TEST(name) TEST(Cart, name)\n"),
             ("tests/cart.h", "void add();\n"),
-            ("tests/cart_test.cpp", "#include \"cart_test.h\"\n#include \"cart.h\"\nCART_TEST(Adds)\n{\n    add();\n}\nBENCH_CASE(Speed)\n{\n    add();\n}\n"),
+            ("tests/cart_test.cpp", "#include \"cart_test.h\"\n#include \"cart.h\"\n#include <bench/bench.h>\nCART_TEST(Adds)\n{\n    add();\n}\nBENCH_CASE(Speed)\n{\n    add();\n}\n"),
             ("tests/base_test.h", "#pragma once\n#include <gtest/gtest.h>\n#define BASE_TEST(name) TEST(Base, name)\n"),
             ("tests/shop_test.h", "#pragma once\n#include \"base_test.h\"\n#define SHOP_TEST(name) BASE_TEST(name)\n"),
             ("tests/shop_test.cpp", "#include \"shop_test.h\"\n#include \"cart.h\"\nSHOP_TEST(Pays)\n{\n    add();\n}\n"));

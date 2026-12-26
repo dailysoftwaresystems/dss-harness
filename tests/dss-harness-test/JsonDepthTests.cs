@@ -13,6 +13,13 @@ namespace DssHarness.Tests;
 /// <summary>JSON is read and written at any depth through the one owner of the options: no document is refused for its nesting alone.</summary>
 public sealed class JsonDepthTests
 {
+    /// <summary>Each value that is a string is written as it is told, however it was escaped, and nothing else of the text is another.</summary>
+    [Fact]
+    public void EachStringOfAText_IsWrittenAsItIsTold()
+        => Assert.Equal(
+            """{"a":"A\u0022","b":[1.50,true,null,{"a":"B"}],"c":{}}""",
+            JsonDepth.WithTexts("""{ "a": "\u0061\"", "b": [ 1.50, true, null, { "a": "b" } ], "c": { } }""", text => text.ToUpperInvariant()));
+
     /// <summary>How deep the deep document nests.</summary>
     private const int Deep = 100_000;
 

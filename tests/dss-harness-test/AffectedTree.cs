@@ -339,6 +339,12 @@ internal sealed class AffectedTree
     /// </summary>
     private static Dictionary<string, File> Settled(Dictionary<string, File> files)
     {
+        // C and C++ are bound together by clang, as a sync binds them: once more wherever one of them came, went or changed.
+        if (files.Any(file => ClangTrees.Is(file.Key) && file.Value is { Bound: false, Text: not null }))
+        {
+            files = WithClang(files);
+        }
+
         var settings = CodeGraphSettings.Of(files.Select(file => (file.Key, file.Value.Extract)), []);
 
         return files.ToDictionary(
@@ -351,6 +357,19 @@ internal sealed class AffectedTree
 
         // A file read again keeps what its project's own code reaches, which its text does not say.
         static File Again(File was, File now) => was.Extract?.Built is { } built ? WithBuilt(now, built) : now;
+    }
+
+    /// <summary><paramref name="files"/> with each C and C++ file bound by clang with the others (<see cref="ClangTrees.Extracts"/>).</summary>
+    private static Dictionary<string, File> WithClang(Dictionary<string, File> files)
+    {
+        var held = files.Where(file => file.Value.Text is not null).Select(file => (file.Key, file.Value.Text!)).ToList();
+        var read = held.Where(file => ClangTrees.Is(file.Key)).ToDictionary(file => file.Key, file => Made(file.Key, file.Item2), StringComparer.Ordinal);
+        var bound = ClangTrees.Extracts(held, path => read[path].Extract!);
+
+        return files.ToDictionary(
+            file => file.Key,
+            file => bound.TryGetValue(file.Key, out var extract) ? read[file.Key] with { Linked = file.Value.Linked with { Extract = extract }, Extract = extract, Bound = true } : file.Value,
+            StringComparer.Ordinal);
     }
 
     private static File Made(string path, string text, ICodeGraphExtractor? reader = null, GivenSettings? settings = null)

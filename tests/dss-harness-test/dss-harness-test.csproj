@@ -22,6 +22,25 @@
     <PackageReference Include="NSubstitute" Version="6.2.0" />
   </ItemGroup>
 
+  <!-- The compilers of the oldest SDKs a repository's C# is bound through: Roslyn 4.8, which SDK 8.0.1xx holds, and 4.14,
+       which 9.0.3xx holds. KEPT AT THESE VERSIONS ON PURPOSE, the one exception to the rule of the latest stable: a later one
+       is another SDK's compiler, and what these two lack is what the rows prove the C# part never asks (OlderCompilers).
+       Fetched and never referenced, so the suite compiles and runs with the compiler the tool ships with; never shipped. Each
+       is laid beside the suite as an SDK lays its compiler, so a machine that takes the built suite needs no package. -->
+  <ItemGroup>
+    <OlderCompiler Include="4.8.0" Framework="net7.0" />
+    <OlderCompiler Include="4.14.0" Framework="net9.0" />
+    <PackageDownload Include="Microsoft.CodeAnalysis.Common" Version="[4.8.0];[4.14.0]" />
+    <PackageDownload Include="Microsoft.CodeAnalysis.CSharp" Version="[4.8.0];[4.14.0]" />
+  </ItemGroup>
+
+  <Target Name="LayOlderCompilers" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <None Include="$(NuGetPackageRoot)microsoft.codeanalysis.common/%(OlderCompiler.Identity)/lib/%(OlderCompiler.Framework)/Microsoft.CodeAnalysis.dll" Link="compilers/%(OlderCompiler.Identity)/Roslyn/bincore/Microsoft.CodeAnalysis.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+      <None Include="$(NuGetPackageRoot)microsoft.codeanalysis.csharp/%(OlderCompiler.Identity)/lib/%(OlderCompiler.Framework)/Microsoft.CodeAnalysis.CSharp.dll" Link="compilers/%(OlderCompiler.Identity)/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    </ItemGroup>
+  </Target>
+
   <ItemGroup>
     <ProjectReference Include="../../src/DssHarness.Core/DssHarness.Core.csproj" />
     <ProjectReference Include="../../src/DssHarness.CSharp/DssHarness.CSharp.csproj" />

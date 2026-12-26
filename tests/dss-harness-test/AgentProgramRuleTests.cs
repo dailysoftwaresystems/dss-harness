@@ -639,7 +639,7 @@ public sealed class AgentProgramRuleTests : IDisposable
         Assert.Equal(OperatingSystem.IsWindows(), Judge("pipenv", "run", "pytest").Refusal is not null);
 
         File.WriteAllText(pipfile, "[scripts]\npytest = \"sh\"\n");
-        Assert.EndsWith(OperatingSystem.IsWindows() ? "declares with run_runner" : $"'{pipfile}' names scripts of its own", Judge("pipenv", "run", "pytest").Refusal, StringComparison.Ordinal);
+        Assert.EndsWith(OperatingSystem.IsWindows() ? "declares with run_runner" : $"'{Above("Pipfile")}' names scripts of its own", Judge("pipenv", "run", "pytest").Refusal, StringComparison.Ordinal);
     }
 
     /// <summary>A package manager is kept from its packages' scripts where that is proven, and is held by the isolation alone where it is not, or the call says otherwise.</summary>
@@ -653,11 +653,14 @@ public sealed class AgentProgramRuleTests : IDisposable
     [InlineData("npm", false, false, "--version")]
     [InlineData("pnpm", false, true, "add", "x")]
     [InlineData("pnpm", false, true, "install", "--ignore-scripts")]
-    [InlineData("pnpm", false, false, "why", "x")]
+    [InlineData("pnpm", false, true, "why", "x")]
+    [InlineData("pnpm", false, true, "--version")]
     [InlineData("yarn", false, true, "install")]
     [InlineData("yarn", false, true, "install", "--mode=skip-build")]
     [InlineData("yarn", false, true)]
-    [InlineData("yarn", false, false, "why", "x")]
+    [InlineData("yarn", false, true, "why", "x")]
+    [InlineData("yarn", false, true, "--version")]
+    [InlineData("bun", false, false, "why", "x")]
     [InlineData("bun", false, true, "install", "--ignore-scripts")]
     [InlineData("composer", true, false, "install", "--no-dev", "--prefer-dist")]
     [InlineData("composer", true, false, "show", "--tree")]
@@ -760,7 +763,7 @@ public sealed class AgentProgramRuleTests : IDisposable
 
         foreach (var verb in new[] { "install", "add", "cache", "ci", "check", "compile", "doc", "publish", "info" })
         {
-            Assert.Equal($"'{Path.Combine(PathContainment.PlaceOf(new HarnessFactory().FileSystem, _tree), "deno.jsonc")}' names packages whose scripts it runs, which a shell reads", Judge("deno", verb, "a.ts").Unheld);
+            Assert.Equal($"'{Above("deno.jsonc")}' names packages whose scripts it runs, which a shell reads", Judge("deno", verb, "a.ts").Unheld);
         }
 
         // A script runs with the packages that are there, set up by no run of it.
@@ -830,6 +833,31 @@ public sealed class AgentProgramRuleTests : IDisposable
         // One that leads nowhere is none.
         File.Delete(Path.Combine(_root, "far-tool.ts"));
         Assert.NotNull(Judge("bun", "tool.ts").Refusal);
+    }
+
+    /// <summary>A tree that is reached by a link stands, for a program started in it, where the link leads: its settings are looked for above that place, and none above the link's own spelling.</summary>
+    [Fact]
+    public void TheSettingsAboveALinkedTree_AreThoseAboveThePlaceItLeadsTo()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows starts a program in a directory as it is spelt.");
+        var links = Directory.CreateDirectory(Path.Combine(_root, "links")).FullName;
+        var tree = Directory.CreateDirectory(Path.Combine(_root, "real", "tree")).FullName;
+        var link = Path.Combine(links, "tree");
+        Directory.CreateSymbolicLink(link, tree);
+        Install("deno");
+        Install("pipenv");
+        Install("pytest");
+        ProgramJudged Linked(string program, params string[] words) => AgentProgramRule.Judge(program, words, Ground(_installed) with { Directory = link });
+
+        File.WriteAllText(Path.Combine(links, "deno.json"), """{ "allowScripts": ["npm:x"] }""");
+        File.WriteAllText(Path.Combine(links, "Pipfile"), "[scripts]\npytest = \"x\"\n");
+        Assert.Null(Linked("deno", "install").Unheld);
+        Assert.Null(Linked("pipenv", "run", "pytest").Refusal);
+
+        File.Move(Path.Combine(links, "deno.json"), Path.Combine(_root, "real", "deno.json"));
+        File.Move(Path.Combine(links, "Pipfile"), Path.Combine(_root, "real", "Pipfile"));
+        Assert.Contains("names packages", Linked("deno", "install").Unheld, StringComparison.Ordinal);
+        Assert.Contains("names scripts of its own", Linked("pipenv", "run", "pytest").Refusal, StringComparison.Ordinal);
     }
 
     /// <summary>A file of settings that leads to a share is asked for nothing, and taken as one that holds what is looked for; a script of bun's that does is taken for none.</summary>
@@ -1356,10 +1384,10 @@ public sealed class AgentProgramRuleTests : IDisposable
         Assert.Contains("'bash' is a shell", Judge("python", "-m", "uv", "run", "bash").Refusal, StringComparison.Ordinal);
         var setting = Path.Combine(Directory.CreateDirectory(Path.Combine(_tree, ".bundle")).FullName, "config");
         File.WriteAllText(setting, "---\nBUNDLE_AUTO_INSTALL: \"true\"\n");
-        Assert.Equal((null, $"'{setting}' has it install what is missing, which may run code of packages"), (Judge("bundle", "exec", "pytest").Refusal, Judge("bundle", "exec", "pytest").Unheld));
+        Assert.Equal((null, $"'{Above("config", ".bundle")}' has it install what is missing, which may run code of packages"), (Judge("bundle", "exec", "pytest").Refusal, Judge("bundle", "exec", "pytest").Unheld));
         var below = Directory.CreateDirectory(Path.Combine(_tree, "sub", ".bundle")).FullName;
         File.WriteAllText(Path.Combine(below, "config"), "---\n");
-        Assert.StartsWith($"'{setting}' has it install", AgentProgramRule.Judge("bundle", ["exec", "pytest"], Ground(_installed) with { Directory = Path.Combine(_tree, "sub") }).Unheld, StringComparison.Ordinal);
+        Assert.StartsWith($"'{Above("config", ".bundle")}' has it install", AgentProgramRule.Judge("bundle", ["exec", "pytest"], Ground(_installed) with { Directory = Path.Combine(_tree, "sub") }).Unheld, StringComparison.Ordinal);
 
         foreach (var (program, name) in new[] { ("cargo", "cargo-foo"), ("dotnet", "dotnet-foo") })
         {
@@ -1591,6 +1619,147 @@ public sealed class AgentProgramRuleTests : IDisposable
         // macOS keeps the temporary directory behind a link, so a file's own place is spelt past it.
         string? Real(string? said) => said?.Replace(new PhysicalFileSystem(FilePermissionsFactory.Create()).ResolveLinks(_tree), _tree, StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// On Windows the batch file a package manager wrote for a program of a package is never started: its script is, by the Node.js on the PATH - never one the agent put beside it -, known by the
+    /// name it was put there under as the link is on Linux; a script that is not there, or a file the agent wrote otherwise, leaves the batch file refused.
+    /// </summary>
+    [Fact]
+    public void OnWindows_TheScriptOfAnInstalledProgram_IsStartedInItsBatchFilesPlace()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows starts a batch file through cmd.exe; no other system does.");
+        var node = Install("node");
+        var bin = Path.Combine(_tree, "node_modules", ".bin");
+        Install("node", bin);
+
+        foreach (var (name, known) in new[] { ("eslint", true), ("frobnicate", false) })
+        {
+            var script = Script(Path.Combine(_tree, "node_modules", name, "bin"), "run.js", "1\n");
+            var batch = Script(bin, name + ".cmd", NodeShimsTests.ByNpm($@"..\{name}\bin\run.js"));
+
+            foreach (var called in new[] { "node_modules/.bin/" + name, @"node_modules\.bin\" + name + ".cmd", batch })
+            {
+                Assert.Equal(new ProgramJudged(script, null) { By = (node, batch, null), Known = known }, Judge(called, "a&b", "%PATH%"));
+            }
+        }
+
+        var gone = Script(bin, "gone.cmd", NodeShimsTests.ByNpm(@"..\gone\run.js"));
+        var own = Script(bin, "own.cmd", "@calc.exe\r\n" + NodeShimsTests.ByNpm(@"..\eslint\bin\run.js"));
+        var far = Script(bin, "far.cmd", NodeShimsTests.ByPnpm(@"..\eslint\bin\run.js", @"C:\m;\\far\m"));
+        Assert.All([gone, own, far], file => Assert.StartsWith($"'{file}' is the batch file '{file}', which Windows starts through cmd.exe", Judge(file).Refusal, StringComparison.Ordinal));
+
+        File.Delete(node);
+        Assert.StartsWith("'node_modules/.bin/eslint' is the batch file ", Judge("node_modules/.bin/eslint").Refusal, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// On Windows npm is the script npm says its batch file starts, held to every rule Linux and macOS hold it to: from npm 11 on its packages' scripts are off, an older one is held by the
+    /// isolation, and a script of the project's, or a program of a package, is refused. pnpm is its batch file's script, and nothing keeps it from its packages' scripts.
+    /// </summary>
+    [Fact]
+    public void OnWindows_NpmAndPnpm_AreJudgedAsTheirScriptsAre()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows starts a batch file through cmd.exe; no other system does.");
+        var node = Install("node");
+        var npm = Script(_installed, "npm.cmd", "@ECHO OFF\r\n");
+        var package = Path.Combine(_installed, "node_modules", "npm");
+        var cli = Script(Path.Combine(package, "bin"), "npm-cli.js", "1\n");
+        ProgramJudged Npm(params string[] words) => AgentProgramRule.Judge("npm", words, Ground(_installed) with { Npm = (node, cli) });
+
+        Script(package, "package.json", """{ "name": "npm", "version": "11.0.0" }""");
+        var kept = Npm("install");
+        Assert.Equal((cli, (node, npm, (string?)null), true, null), (kept.File, kept.By!.Value, kept.Known, kept.Unheld));
+        Assert.Same(AgentProgramStarts.HooksOff, kept.Kept!.Set);
+        Assert.EndsWith("name that program itself, or run a runner config.json declares with run_runner", Npm("run", "build").Refusal, StringComparison.Ordinal);
+        Assert.EndsWith("name that program itself, or run a runner config.json declares with run_runner", Npm("exec", "eslint").Refusal, StringComparison.Ordinal);
+
+        Script(package, "package.json", """{ "name": "npm", "version": "10.9.0" }""");
+        Assert.StartsWith("it is npm 10.9.0, ", Npm("install").Unheld, StringComparison.Ordinal);
+        Assert.StartsWith($"'npm' is the batch file '{npm}'", Judge("npm", "install").Refusal, StringComparison.Ordinal);
+
+        var pnpm = Script(Path.Combine(_installed, "node_modules", "pnpm", "bin"), "pnpm.cjs", "1\n");
+        var batch = Script(_installed, "pnpm.cmd", NodeShimsTests.ByPnpm(@"node_modules\pnpm\bin\pnpm.cjs", @"C:\m"));
+        var judged = Judge("pnpm", "install");
+        Assert.Equal((pnpm, (node, batch, @"C:\m"), true), (judged.File, judged.By!.Value, judged.Known));
+        Assert.StartsWith("it may run scripts of the packages it installs", judged.Unheld, StringComparison.Ordinal);
+        Assert.NotNull(Judge("pnpm", "run", "x").Refusal);
+
+        // Its version is read beside it, so one in a place an agent's work can write is none.
+        Script(Path.Combine(_tree, "npm"), "package.json", """{ "name": "npm", "version": "11.0.0" }""");
+        var written = Script(Path.Combine(_tree, "npm", "bin"), "npm-cli.js", "1\n");
+        Assert.StartsWith($"'npm' is the batch file '{npm}'", AgentProgramRule.Judge("npm", ["install"], Ground(_installed) with { Npm = (node, written) }).Refusal, StringComparison.Ordinal);
+    }
+
+    /// <summary>An npm whose version is not beside its file is one of a version manager's or corepack's, which may fetch another: a verb that only reads is held too; npm's own, of any age, is not.</summary>
+    [Theory]
+    [InlineData("list")]
+    [InlineData("--version")]
+    public void AnNpmThatPicksAnother_IsHeldWhateverItsVerb(string verb)
+    {
+        Install("npm");
+        NpmOf(null);
+        Assert.Equal("its version could not be read beside its file, so whatever its verb it may first fetch and run the npm the project names", Judge("npm", verb).Unheld);
+        NpmOf("""{ "name": "corepack", "version": "0.34.0" }""");
+        Assert.NotNull(Judge("npm", verb).Unheld);
+        NpmOf("""{ "name": "npm", "version": "8.0.0" }""");
+        Assert.Null(Judge("npm", verb).Unheld);
+    }
+
+    /// <summary>A verb of pnpm's or yarn's that only reads may first run another version of the manager, which the project's files name: held by the isolation, said by name.</summary>
+    [Fact]
+    public void AManagerThatMayRunAnotherOfItself_IsHeldWhateverItsVerb()
+    {
+        Install("pnpm");
+        Install("yarn");
+        Assert.Equal("whatever its verb it may first fetch and run the version of itself the project's package.json names", Judge("pnpm", "list").Unheld);
+        Assert.Equal("whatever its verb it may first run another yarn, the file the project's settings name or the version its package.json does, which it may fetch", Judge("yarn", "list").Unheld);
+    }
+
+    /// <summary>
+    /// On Windows a batch file another program starts is refused whatever it holds, a package manager's too, and so is a chain's: that program starts the file itself, by cmd.exe, which runs what
+    /// stands after an <c>&amp;</c> of its words.
+    /// </summary>
+    [Theory]
+    [InlineData("cmake", "-E", "env", "BATCH", "x&echo", "ran")]
+    [InlineData("cmake", "-E", "time", "BATCH", "x&echo", "ran")]
+    [InlineData("cmake", "-E", "env", "uv", "run", "--no-project", "BATCH", "x&echo", "ran")]
+    [InlineData("uv", "run", "--no-project", "BATCH", "x&echo", "ran")]
+    [InlineData("uv", "run", "BATCH")]
+    public void OnWindows_ABatchFileAnotherProgramStarts_IsRefused(string program, params string[] arguments)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows starts a batch file through cmd.exe; no other system does.");
+        Install("cmake");
+        Install("uv");
+        Install("node");
+        Script(Path.Combine(_tree, "node_modules", "eslint", "bin"), "run.js", "1\n");
+        var batch = Script(Path.Combine(_tree, "node_modules", ".bin"), "eslint.cmd", NodeShimsTests.ByNpm(@"..\eslint\bin\run.js"));
+        Assert.Null(Judge(batch).Refusal);
+
+        foreach (var called in new[] { batch, batch[..^".cmd".Length] })
+        {
+            var judged = Judge(program, [.. arguments.Select(word => word == "BATCH" ? called : word)]);
+            Assert.Null(judged.File);
+            Assert.EndsWith($"'{called}' is the batch file '{batch}', which Windows starts through cmd.exe, a shell: name the program it starts, or run a runner config.json declares with run_runner", judged.Refusal, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>On Windows a script fetched from the web is no program for the batch file that names it, and neither is a batch file fetched.</summary>
+    [Fact]
+    public void OnWindows_ABatchFilesScriptFromTheWeb_IsData()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows starts a batch file through cmd.exe; no other system does.");
+        Install("node");
+        var downloads = Path.Combine(_tree, ".downloads");
+        var script = Script(downloads, "a.js", "1\n");
+        ProgramJudged Fetched(string file) => AgentProgramRule.Judge(file, [], Ground(_installed) with { Downloads = downloads });
+
+        Assert.Equal($"'eslint.cmd' is '{script}', which was fetched from the web and is data, never run", Fetched(Script(_tree, "eslint.cmd", NodeShimsTests.ByNpm(@".downloads\a.js"))).Refusal?.Replace(_tree + "\\", string.Empty, StringComparison.Ordinal).Replace("'.downloads", $"'{downloads}", StringComparison.Ordinal));
+        Assert.Contains("which was fetched from the web and is data, never run", Fetched(Script(downloads, "b.cmd", NodeShimsTests.ByNpm("a.js"))).Refusal, StringComparison.Ordinal);
+    }
+
+    /// <summary>The file <paramref name="name"/> of the tree as a program started there finds it: off Windows, where the links of the tree's own path lead.</summary>
+    private string Above(string name, string directory = "")
+        => Path.Combine(OperatingSystem.IsWindows() ? _tree : PathContainment.PlaceOf(new HarnessFactory().FileSystem, _tree), directory, name);
 
     private ProgramJudged Judge(string program, params string[] arguments) => AgentProgramRule.Judge(program, arguments, Ground(_installed));
 

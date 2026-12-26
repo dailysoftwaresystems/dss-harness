@@ -8,6 +8,9 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class SpelledRootSyncTests
 {
+    /// <summary>The framework this process runs on, whose targeting packs the machine's SDK holds; before <see cref="Files"/>, which are written with it.</summary>
+    private static readonly string Framework = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
+
     /// <summary>The files, by the language that binds them, and an edit of one that moves a link of another.</summary>
     private static readonly Dictionary<string, (string Path, string Text)[]> Files = new(StringComparer.Ordinal)
     {
@@ -20,6 +23,17 @@ public sealed class SpelledRootSyncTests
             ("src/cart.ts", "export class Cart { total() { return 1; } }\nexport class Order { total() { return 2; } }\n"),
             ("src/make.ts", "import { Cart, Order } from './cart.js';\nexport function make() { return new Cart(); }\nexport const kept = Order;\n"),
             ("src/use.ts", "import { make } from './make.js';\nexport function used() { return make().total(); }\n"),
+        ],
+        // Bound by the machine's own build tool, what names a file to it above the tree's root beside: a Razor file's C# names the file by its own path, and a project writes where the folder's properties say.
+        ["csharp"] =
+        [
+            ("Directory.Build.props", "<Project><PropertyGroup><ImplicitUsings>enable</ImplicitUsings><PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap></PropertyGroup></Project>\n"),
+            ("Lib/Lib.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{Framework}</TargetFramework></PropertyGroup></Project>\n"),
+            ("Lib/Cart.cs", "namespace Lib;\npublic class Cart { public int total() => 1; }\npublic class Order { public int total() => 2; }\n"),
+            ("Lib/Make.cs", "namespace Lib;\npublic static class Makes { public static Cart make() => new Cart(); public static Order Kept = new(); }\n"),
+            ("App/App.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk.Razor\"><PropertyGroup><TargetFramework>{Framework}</TargetFramework></PropertyGroup><ItemGroup><FrameworkReference Include=\"Microsoft.AspNetCore.App\" /><ProjectReference Include=\"../Lib/Lib.csproj\" /></ItemGroup></Project>\n"),
+            ("App/Page.razor", "<Part Size=\"3\" />\n<p>@used()</p>\n@code {\n    public int used() => Lib.Makes.make().total();\n}\n"),
+            ("App/Part.razor", "<b>@Size</b>\n@code { [Microsoft.AspNetCore.Components.Parameter] public int Size { get; set; } }\n"),
         ],
         ["dart"] =
         [
@@ -36,6 +50,9 @@ public sealed class SpelledRootSyncTests
     };
 
     [Theory]
+    [InlineData("csharp", "", "short")]
+    [InlineData("csharp", "", "link")]
+    [InlineData("csharp", "whole", "link")]
     [InlineData("typescript", "6", "short")]
     [InlineData("typescript", "7", "short")]
     [InlineData("typescript", "6", "link")]
@@ -52,11 +69,31 @@ public sealed class SpelledRootSyncTests
         graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
         graph.Exclude("node_modules/");
         using var beside = new TempDirectory();
+        var own = graph.Tree;
         var root = spelling == "short" ? ShortOf(graph.Tree) : LinkTo(graph.Tree);
 
         if (language == "dart")
         {
             graph.WithDart("shop");
+        }
+        else if (language == "csharp")
+        {
+            graph.Exclude("obj/");
+            graph.WithBuildTool();
+
+            // A build that makes its paths whole itself, as its evaluation and its targets do from where the system says the project's folder is.
+            if (tool == "whole")
+            {
+                graph.Write("Directory.Build.targets", """
+                    <Project>
+                      <PropertyGroup><OutDir>$([System.IO.Path]::GetFullPath('out'))/</OutDir></PropertyGroup>
+                      <Target Name="WholePaths" BeforeTargets="GenerateMSBuildEditorConfigFileCore">
+                        <ConvertToAbsolutePath Paths="@(AdditionalFiles)"><Output TaskParameter="AbsolutePaths" ItemName="WholeFile" /></ConvertToAbsolutePath>
+                        <ItemGroup><AdditionalFiles Remove="@(AdditionalFiles)" /><AdditionalFiles Include="@(WholeFile)" /></ItemGroup>
+                      </Target>
+                    </Project>
+                    """);
+            }
         }
         else if (language == "python")
         {
@@ -77,17 +114,35 @@ public sealed class SpelledRootSyncTests
         await graph.CommitAsync();
         await graph.SyncAsync();
         var edges = graph.Symbols().Edges;
-        Assert.Contains(edges, edge => edge.To.EndsWith("Cart.total", StringComparison.Ordinal) && edge.From.EndsWith("used", StringComparison.Ordinal));
+        Assert.Contains(edges, edge => Links(edge, "used", "Cart.total"));
 
         graph.GivenAs(root);
         await graph.SyncAsync(rebuild: true);
+        var read = (await graph.ReadOnlyAsync())!;
+        Assert.Empty(Files[language].SelectMany(file => read.Extract(file.Path)?.Dynamic ?? []).Where(mark => mark.Kind == CodeGraphResolverMarks.Unbound).Select(mark => mark.Why));
         Assert.Equal(edges, graph.Symbols().Edges);
 
-        var made = Files[language].Single(file => Path.GetFileNameWithoutExtension(file.Path) == "make");
+        var made = Files[language].Single(file => string.Equals(Path.GetFileNameWithoutExtension(file.Path), "make", StringComparison.OrdinalIgnoreCase));
         graph.Write(made.Path, made.Text.Replace("Cart make", "Order make", StringComparison.Ordinal).Replace("=> Cart()", "=> Order()", StringComparison.Ordinal).Replace("new Cart", "new Order", StringComparison.Ordinal)
             .Replace("-> Cart", "-> Order", StringComparison.Ordinal).Replace("return Cart", "return Order", StringComparison.Ordinal));
         await graph.SyncAsync();
-        Assert.Contains(graph.Symbols().Edges, edge => edge.To.EndsWith("Order.total", StringComparison.Ordinal) && edge.From.EndsWith("used", StringComparison.Ordinal));
+
+        // And back by its own path, what was kept by the other read there.
+        Assert.Contains(graph.Symbols().Edges, edge => Links(edge, "used", "Order.total"));
+        graph.GivenAs(own);
+        graph.Write(made.Path, made.Text);
+        await graph.SyncAsync();
+        Assert.Equal(edges, graph.Symbols().Edges);
+
+        // A Razor file's own names are links by any path: its page uses the part it holds.
+        if (language == "csharp")
+        {
+            Assert.Contains(graph.Symbols().Edges, edge => Links(edge, "App.Page", "App.Part"));
+        }
+
+        // A C# method's key says its parameters too, and these take none.
+        static bool Links(CodeEdge edge, string from, string to)
+            => edge.From.Replace("()", string.Empty, StringComparison.Ordinal).EndsWith(from, StringComparison.Ordinal) && edge.To.Replace("()", string.Empty, StringComparison.Ordinal).EndsWith(to, StringComparison.Ordinal);
 
         string LinkTo(string folder)
         {

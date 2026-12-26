@@ -172,8 +172,8 @@ internal sealed class CSharpMakers
 
                     break;
 
-                case ICollectionExpressionOperation held:
-                    foreach (var one in held.Elements)
+                case not null when CSharpLater.IsCollection(at):
+                    foreach (var one in CSharpLater.ElementsOf(at))
                     {
                         open.Push(one);
                     }
@@ -826,7 +826,7 @@ internal sealed class CSharpMakers
         var at = model.GetOperation(described)?.Parent;
 
         while (at is IConversionOperation or IParenthesizedOperation or IConditionalOperation or ICoalesceOperation or ISwitchExpressionArmOperation or ISwitchExpressionOperation
-            or IArrayInitializerOperation or IArrayCreationOperation or ICollectionExpressionOperation)
+            or IArrayInitializerOperation or IArrayCreationOperation || CSharpLater.IsCollection(at))
         {
             Work.Step();
             at = at.Parent;

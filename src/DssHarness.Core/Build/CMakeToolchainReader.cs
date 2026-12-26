@@ -300,7 +300,7 @@ public static class CompilerFacts
 /// date would tell it apart only on a clock that holds, which no verdict can rest on.
 /// </para>
 /// </remarks>
-public sealed class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform platform)
+public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform platform)
 {
     /// <summary>What CMake calls the question of which compilers it resolved, and its answer.</summary>
     private const string Toolchains = "toolchains-v1";

@@ -76,7 +76,7 @@ internal sealed class CFamilyPaths
     /// parenthesis after <c>return</c> is part of a value. A name that a program may declare in one of them is an operand
     /// of no path in the other.
     /// </summary>
-    private static readonly HashSet<string> Keywords = Words();
+    internal static readonly HashSet<string> Keywords = Words();
 
     /// <summary>How C makes a path, but for what <c>__FILE__</c> is and what a call means.</summary>
     private static readonly ScanPathRules OfC = new(_ => null, _ => null, (_, _) => null)

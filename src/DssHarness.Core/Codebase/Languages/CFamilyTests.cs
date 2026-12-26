@@ -69,15 +69,6 @@ internal sealed record CFamilyTestMacro(CFamilyTestForm Form, IReadOnlyList<stri
     /// <summary>The argument that is the function a test runs.</summary>
     public int Function { get; init; } = -1;
 
-    /// <summary>The argument that declares the names the body is compiled with, once for each type it is given.</summary>
-    public int Types { get; init; } = -1;
-
-    /// <summary>The name the framework itself gives each of those types; <see langword="null"/> where it gives none.</summary>
-    public string? TypeName { get; init; }
-
-    /// <summary>The first of the arguments that each name a value the body is given.</summary>
-    public int Values { get; init; } = -1;
-
     /// <summary>Whether a runner makes several cases of it.</summary>
     public bool Cases { get; init; }
 
@@ -90,7 +81,7 @@ internal sealed record CFamilyTestMacro(CFamilyTestForm Form, IReadOnlyList<stri
     /// <summary>Whether the argument at <paramref name="place"/> is code to read.</summary>
     /// <param name="place">Its place among the macro's arguments.</param>
     public bool Reads(int place)
-        => place >= Code && place != Fixture && place != Function && place != Types && place != Shared && (Values < 0 || place < Values);
+        => place >= Code && place != Fixture && place != Function && place != Shared;
 }
 
 /// <summary>
@@ -220,8 +211,8 @@ internal static class CFamilyTests
         yield return ("TEST_F", test with { Fixture = 0 });
         yield return ("GTEST_TEST_F", test with { Fixture = 0 });
         yield return ("TEST_P", test with { Fixture = 0, Cases = true, Shared = 0 });
-        yield return ("TYPED_TEST", test with { Fixture = 0, Cases = true, Shared = 0, TypeName = "TypeParam" });
-        yield return ("TYPED_TEST_P", test with { Fixture = 0, Cases = true, Shared = 0, TypeName = "TypeParam" });
+        yield return ("TYPED_TEST", test with { Fixture = 0, Cases = true, Shared = 0 });
+        yield return ("TYPED_TEST_P", test with { Fixture = 0, Cases = true, Shared = 0 });
         yield return ("FRIEND_TEST", nothing);
         yield return ("GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST", nothing);
 
@@ -255,14 +246,14 @@ internal static class CFamilyTests
 
         foreach (var kind in new[] { "", "PRODUCT_", "LIST_" })
         {
-            yield return ($"TEMPLATE_{kind}TEST_CASE", test with { Cases = true, TypeName = "TestType" });
-            yield return ($"TEMPLATE_{kind}TEST_CASE_METHOD", method with { Cases = true, TypeName = "TestType" });
+            yield return ($"TEMPLATE_{kind}TEST_CASE", test with { Cases = true });
+            yield return ($"TEMPLATE_{kind}TEST_CASE_METHOD", method with { Cases = true });
 
             // The signature after the tags declares the names the body is compiled with.
             if (kind != "LIST_")
             {
-                yield return ($"TEMPLATE_{kind}TEST_CASE_SIG", test with { Cases = true, TypeName = "TestType", Types = 2 });
-                yield return ($"TEMPLATE_{kind}TEST_CASE_METHOD_SIG", method with { Cases = true, TypeName = "TestType", Types = 3 });
+                yield return ($"TEMPLATE_{kind}TEST_CASE_SIG", test with { Cases = true });
+                yield return ($"TEMPLATE_{kind}TEST_CASE_METHOD_SIG", method with { Cases = true });
             }
         }
     }
@@ -280,8 +271,8 @@ internal static class CFamilyTests
 
             yield return (kind, named);
             yield return ($"{kind}_CLASS", named);
-            yield return ($"{kind}_TEMPLATE", named with { Cases = true, Types = 1 });
-            yield return ($"{kind}_TEMPLATE_DEFINE", named with { Cases = true, Types = 1, Shared = 2 });
+            yield return ($"{kind}_TEMPLATE", named with { Cases = true });
+            yield return ($"{kind}_TEMPLATE_DEFINE", named with { Cases = true, Shared = 2 });
         }
 
         yield return ("TEST_CASE_FIXTURE", test with { Fixture = 0, Name = 1 });
@@ -307,10 +298,10 @@ internal static class CFamilyTests
 
         yield return ("BOOST_AUTO_TEST_CASE", test);
         yield return ("BOOST_FIXTURE_TEST_CASE", test with { Fixture = 1 });
-        yield return ("BOOST_AUTO_TEST_CASE_TEMPLATE", test with { Cases = true, Types = 1 });
-        yield return ("BOOST_FIXTURE_TEST_CASE_TEMPLATE", test with { Cases = true, Types = 1, Fixture = 3 });
-        yield return ("BOOST_DATA_TEST_CASE", test with { Cases = true, Values = 2 });
-        yield return ("BOOST_DATA_TEST_CASE_F", test with { Cases = true, Fixture = 0, Name = 1, Code = 2, Values = 3 });
+        yield return ("BOOST_AUTO_TEST_CASE_TEMPLATE", test with { Cases = true });
+        yield return ("BOOST_FIXTURE_TEST_CASE_TEMPLATE", test with { Cases = true, Fixture = 3 });
+        yield return ("BOOST_DATA_TEST_CASE", test with { Cases = true });
+        yield return ("BOOST_DATA_TEST_CASE_F", test with { Cases = true, Fixture = 0, Name = 1, Code = 2 });
         yield return ("BOOST_AUTO_TEST_SUITE", test with { Form = CFamilyTestForm.Begins });
         yield return ("BOOST_FIXTURE_TEST_SUITE", test with { Form = CFamilyTestForm.Begins, Fixture = 1 });
         yield return ("BOOST_AUTO_TEST_SUITE_END", new CFamilyTestMacro(CFamilyTestForm.Ends, frameworks));
@@ -320,7 +311,7 @@ internal static class CFamilyTests
 
         // One more argument than the function: the list of the types it is run with, each a case.
         yield return ("BOOST_TEST_CASE_TEMPLATE", registers with { Cases = true });
-        yield return ("BOOST_TEST_CASE_TEMPLATE_FUNCTION", new CFamilyTestMacro(CFamilyTestForm.Defines, frameworks) { Name = 0, Types = 1 });
+        yield return ("BOOST_TEST_CASE_TEMPLATE_FUNCTION", new CFamilyTestMacro(CFamilyTestForm.Defines, frameworks) { Name = 0 });
         yield return ("BOOST_CLASS_TEST_CASE", registers);
         yield return ("BOOST_PARAM_TEST_CASE", registers with { Cases = true });
         yield return ("BOOST_PARAM_CLASS_TEST_CASE", registers with { Cases = true });

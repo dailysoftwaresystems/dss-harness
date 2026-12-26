@@ -85,7 +85,7 @@ internal static class JsHelp
         + "the snapshots an assertion of a test file compares with, where its framework keeps them by default: __snapshots__/<file>.snap, <file>-snapshots, __screenshots__/<file>, __image_snapshots__ and <file>.snapshot";
 
     /// <summary>What the reading sees of neither language, whatever then binds its names.</summary>
-    private static IReadOnlyList<CodeGraphLimit> Unread { get; } =
+    public static IReadOnlyList<CodeGraphLimit> Unread { get; } =
     [
         ("wrapper-scope", "a declaration in a function other than a wrapper - one a wrapper's code calls among them - is that function's code, and a wrapper's parameters and the imports its dependencies make are its file's; an AMD dependency is tried as an import's specifier is, by a path where it begins ./ or ../ and as a package's otherwise, the baseUrl and paths require.config sets not read"),
         ("inline-angular", "an Angular component's inline template and styles (template: ..., styles: [...]): read as no markup and no style sheet; a selector naming a class, an attribute or a pseudo-class, or an element with no dash - .cart, div[appCart], app-cart:hover, cart: no element reaches the component by it; a decorator named Component, Directive or Pipe that no import of @angular/core binds is a call of what it names, and no metadata"),
@@ -101,22 +101,6 @@ internal static class JsHelp
         ("snapshot-files", "a snapshot kept anywhere else: by Jest's snapshotResolver, Vitest's resolveSnapshotPath, Playwright's snapshotPathTemplate or snapshotDir, or a plugin's own directory (a Cypress image snapshot's); and one an assertion in another file's function compares with"),
         ("automatic-mocks", "a mock in __mocks__ that a runner takes with no call that names its module: a package's, kept beside node_modules, and every module's where Jest's automock is set"),
         ("line-breaks", "a statement that relies on a line break ending it where JavaScript would not - a line beginning with ( or [ goes on with the line before, as JavaScript reads it"),
-    ];
-
-    /// <summary>What is not seen where the names it reads are looked for by what they are - an HTML page's scripts, a Vue component's.</summary>
-    public static IReadOnlyList<CodeGraphLimit> Unseen { get; } =
-    [
-        new CodeGraphLimit("inferred-types", "types inferred: a call on a value whose type the file does not write or make with new - a local given a call's result, a parameter with no type, a property another module declares, a chain on this through a member its type declares nowhere - is bound by its name alone") { Signs = [CodeGraphLimit.Candidates] },
-        ("runtime-members", "members added at run time - Object.assign, this.x = ... in a function no type the file declares holds, a prototype member given a value and not a function (X.prototype.y = value): not nodes, so no call reaches them, but X.prototype.y = function () {} is a member of X, and this.x = ... in a constructor, a method or an accessor of a type the file declares a field of it where the type declares nothing of that name, of the type its new makes where it is one"),
-        ("backbone-values", "a type Backbone builds by a call of extend, given to an assignment, an export default or a return rather than a declaration - window.V = Backbone.View.extend({...}), return Backbone.View.extend({...}): the call it is, and its objects' functions no members; an events hash's handler a function writes is the type's code, and a selector its key writes past a class's and an id's names no rule"),
-        ("bundler-aliases", "a module a bundler's own configuration aliases (resolve.alias)"),
-        new CodeGraphLimit("package-conditions", "which condition of a package's exports or imports (import, require, node, browser and the rest) a run takes: each file they may give a name that the repository holds is a candidate") { Signs = [CodeGraphLimit.CandidateImports] },
-        ("namespace-reexports", "a module re-exported by a name - export * as ns from './x', import * as ns from './x' with export { ns }: the file is imported, and what is reached through the name is bound by its name alone"),
-        ("inner-requires", "a local bound to a module a function loads - const cart = await import('./cart'), cart = require('./cart'): a member read of it is bound by its name alone, and a type made of it (new cart.Line()) not at all, though what it takes of the module where it loads it is used; which of its exports code uses of a module it hands on, or of a namespace it reads whole (Object.values(handlers)); module.exports = { a: require('./a') } and exports.a = require('./a'): the file imported, and no name of it bound; what a call's result exports - module.exports = factory(), a UMD wrapper's: nothing the reader names, though a change of it is one of its file"),
-        ("local-functions", "local functions, closures and the functions an object literal holds: not nodes - what they call is the calls of the declaration they are written in - but module.exports = { f() {} }, whose functions are, and the object a call of extend is given, whose functions are members of the type it builds"),
-        ("jsx-expressions", "a JSX attribute's class or id written by an expression - className={classes} - a use of no rule: className=\"a b\" is a use of .a and of .b, id=\"main\" of #main"),
-        ("test-helpers", "a test or a group that something else makes - a helper of the project's or of a library (cases(...).it(...)), Gherkin's steps, a framework's word given to a file of another name with no import of it: not seen as a test; a test made in a function is listed by the titles written around it there and one code makes, and by none of those around where the function is called; a title code makes - a template's hole, a variable - is none; and a test of a framework not told here (Bun's, AVA's, TAP's) by no framework, where nothing else says one"),
-        .. Unread,
     ];
 
     /// <summary>What is not linked where the project's own compiler binds the names (<see cref="TypeScriptResolver"/>).</summary>

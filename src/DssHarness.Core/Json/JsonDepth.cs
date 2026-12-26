@@ -230,6 +230,57 @@ public static partial class JsonDepth
         }
     }
 
+    /// <summary>
+    /// The JSON text <paramref name="json"/> with each string that is a value of it - a member's, an item's, never a member's name - as <paramref name="told"/> says it, on one line; read and written
+    /// once, at any depth.
+    /// </summary>
+    /// <param name="json">The JSON text.</param>
+    /// <param name="told">What a string is written as.</param>
+    /// <exception cref="JsonException"><paramref name="json"/> is no JSON.</exception>
+    public static string WithTexts(string json, Func<string, string> told)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        ArgumentNullException.ThrowIfNull(told);
+
+        var reader = new Utf8JsonReader(Utf8Of(json), Reader);
+        var made = new ArrayBufferWriter<byte>();
+
+        using (var writer = new Utf8JsonWriter(made, Writer))
+        {
+            while (reader.Read())
+            {
+                Work.Json();
+
+                switch (reader.TokenType)
+                {
+                    case JsonTokenType.StartObject:
+                        writer.WriteStartObject();
+                        break;
+                    case JsonTokenType.EndObject:
+                        writer.WriteEndObject();
+                        break;
+                    case JsonTokenType.StartArray:
+                        writer.WriteStartArray();
+                        break;
+                    case JsonTokenType.EndArray:
+                        writer.WriteEndArray();
+                        break;
+                    case JsonTokenType.PropertyName:
+                        writer.WritePropertyName(TextOf(ref reader)!);
+                        break;
+                    case JsonTokenType.String:
+                        writer.WriteStringValue(told(TextOf(ref reader)!));
+                        break;
+                    default:
+                        writer.WriteRawValue(reader.ValueSpan);
+                        break;
+                }
+            }
+        }
+
+        return Encoding.UTF8.GetString(made.WrittenSpan);
+    }
+
     /// <summary>The document <paramref name="json"/> is, read at any depth, every string of it Unicode text (<see cref="TextOf"/>).</summary>
     /// <param name="json">The JSON text.</param>
     /// <param name="options">

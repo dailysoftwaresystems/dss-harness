@@ -42,7 +42,7 @@ public sealed class CSharpRestoreTests : IDisposable
             ("nuget.config", "<configuration><packageSources><clear /></packageSources></configuration>\n"),
             ("Shop.slnx", "<Solution><Project Path=\"One/One.csproj\" /><Project Path=\"Two/Two.csproj\" /><Project Path=\"A b;c%/A b;c%.csproj\" /></Solution>\n"));
         string[] projects = [.. new[] { "One", "Two", "A b;c%" }.Select(name => _temp.Combine(name, name + ".csproj"))];
-        var machine = new Started(new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create()));
+        var machine = new Started(new HarnessFactory().ProcessRunner);
 
         if (restored is not null)
         {
@@ -73,23 +73,31 @@ public sealed class CSharpRestoreTests : IDisposable
     }
 
     /// <summary>
-    /// Where one of several cannot be restored, it alone is said to have failed, in its own restore's words, and it alone is restored again by itself. Red where the others carry its
-    /// failure, or each is run anew.
+    /// Where one of several cannot be restored, it alone is said to have failed, in the words the one start said of it, and none is started again: a source that is not reached is waited for once. One
+    /// that start said nothing of is restored by itself, which says why. Red where the others carry its failure, or each is run anew.
     /// </summary>
-    [Fact]
-    public async Task OneOfSeveralThatCannotBeRestored_FailsAlone_InItsOwnWords()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneOfSeveralThatCannotBeRestored_FailsAlone_InItsOwnWords(bool named)
     {
         using var build = new MsbuildDouble();
         var projects = Shops(new MsbuildProject(), new MsbuildProject { Packages = ["Gone"] }, new MsbuildProject());
 
+        if (!named)
+        {
+            build.Fail(projects[1], MsbuildStep.Restore, "error : Unable to find package Gone");
+        }
+
         var prepared = await PrepareAsync(build, projects);
 
-        Assert.Equal(["dssharness-restore", "S1.csproj"], Restores(build.Started).Select(request => Path.GetFileName(request.Arguments[1])).Select(name => name.StartsWith("dssharness-restore-", StringComparison.Ordinal) ? "dssharness-restore" : name));
+        Assert.DoesNotContain("dssharness-restore-", prepared[projects[1]]!.Doubt, StringComparison.Ordinal);
+        Assert.Equal(named ? ["dssharness-restore"] : ["dssharness-restore", "S1.csproj"], Restores(build.Started).Select(request => Path.GetFileName(MsbuildDouble.Given(request)[1])).Select(name => name.StartsWith("dssharness-restore-", StringComparison.Ordinal) ? "dssharness-restore" : name));
         Assert.Contains("Unable to find package Gone", prepared[projects[1]]!.Doubt, StringComparison.Ordinal);
         Assert.All([projects[0], projects[2]], one => Assert.Null(Assert.IsType<ResolverPrepared.Ran>(prepared[one]).Failed));
 
         // Each is said by its own command, whichever others were restored with it.
-        Assert.All(projects, one => Assert.StartsWith($"dotnet restore {one} ", prepared[one]!.Command, StringComparison.Ordinal));
+        Assert.All(projects, one => Assert.StartsWith($"dotnet msbuild {one} ", prepared[one]!.Command, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -119,7 +127,115 @@ public sealed class CSharpRestoreTests : IDisposable
     private string[] Shops(params MsbuildProject[] projects)
         => [.. projects.Select((project, at) => CSharpTrees.Write(_temp, ($"S{at}/S{at}.csproj", project.Text)) is not null ? _temp.Combine($"S{at}", $"S{at}.csproj") : string.Empty)];
 
-    private static List<ProcessRequest> Restores(IEnumerable<ProcessRequest> started) => [.. started.Where(request => request.Arguments[0] == "restore")];
+    /// <summary>
+    /// In an account no command of this SDK has run in, one of another having made NuGet's own configuration there, where nothing can be written - as inside the isolation, its account read-only -, a project is restored, read and listed whole, and
+    /// the account is left as it was. Red where any command the graph starts does the SDK's first-run work: its mark cannot be made there, and the command fails.
+    /// </summary>
+    [Fact]
+    public async Task InAnAccountTheSdkHasNotRunIn_ThatNothingWrites_AProjectIsRestoredAndRead()
+    {
+        _ = CSharpTrees.Write(
+            _temp,
+            ("tree/One/One.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net{Environment.Version.Major}.{Environment.Version.Minor}</TargetFramework></PropertyGroup></Project>\n"),
+            ("tree/One/One.cs", "public class One;\n"),
+            ("tree/Directory.Build.props", "<Project />\n"),
+            ("tree/Directory.Build.targets", "<Project />\n"),
+            ("tree/Directory.Packages.props", "<Project />\n"),
+            ("tree/nuget.config", "<configuration><packageSources><clear /></packageSources></configuration>\n"),
+            ("account/.nuget/NuGet/NuGet.Config", "<configuration />\n"),
+            ("account/.dotnet", "a file, where the marks' folder would be made"));
+        var project = _temp.Combine("tree", "One", "One.csproj");
+
+        // Where the system can say so of a folder, nothing at all is written there; elsewhere the marks' folder alone cannot be made.
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(_temp.Combine("account"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+
+        var machine = new Started(new HarnessFactory().ProcessRunner) { Account = _temp.Combine("account") };
+        var projects = new CSharpProjects(machine, CSharpTrees.Files, TestHost.System, []);
+
+        var prepared = await new ResolverPreparation(machine, []).PrepareAllAsync(new CSharpPreparation(CSharpTrees.Files, projects), [project], _temp.Combine("tree"), Token);
+        var read = await projects.AskAsync(project, CSharpProjectsTests.Intermediate(project), root: _temp.Combine("tree"), cancellationToken: Token);
+
+        Assert.True(prepared[project] is ResolverPrepared.Ran { Failed: null }, prepared[project]?.Doubt);
+        Assert.Null(read.Why);
+        Assert.Null(Assert.Single(read.Builds).Why);
+        Assert.Equal([".dotnet", ".nuget"], Directory.EnumerateFileSystemEntries(_temp.Combine("account")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(_temp.Combine("account"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        // The build tool started by its own assembly is given what dotnet's command gives it.
+        var listing = Assert.Single(machine.Requests, request => request.Arguments.Any(argument => argument.StartsWith("-pp:", StringComparison.Ordinal)));
+        var sdk = Path.GetDirectoryName(listing.Arguments[1])!;
+        Assert.Equal(sdk, Path.TrimEndingDirectorySeparator(listing.Environment["MSBuildExtensionsPath"]!));
+        Assert.Equal(Path.Combine(sdk, "Sdks"), listing.Environment["MSBuildSDKsPath"]);
+        Assert.True(File.Exists(listing.Environment["DOTNET_HOST_PATH"]));
+    }
+
+    /// <summary>
+    /// A project that builds for several frameworks is restored and read by the machine's own SDK, each framework's build with the compiler command line it gives, though its own evaluation, which imports no language's
+    /// targets, names no language; and its file is bound with the links of every framework's build, joined: what one framework's defines alone take in is called there, beside what all of them
+    /// compile, each link once; and code is marked unread only where no framework's build takes it. Red where such a project is said to be no C# project: none of its files is bound.
+    /// </summary>
+    [Fact]
+    public async Task AProjectOfSeveralFrameworks_WhoseOwnEvaluationNamesNoLanguage_IsReadForEach()
+    {
+        var framework = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
+        var entries = CSharpTrees.Write(
+            _temp,
+            ("One/One.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFrameworks>{framework};netstandard2.1</TargetFrameworks></PropertyGroup>{CSharpTrees.WithoutItsPack(framework)}</Project>\n"),
+            ("One/One.cs", """
+                public static class One
+                {
+                    public static void Go()
+                    {
+                        Each();
+                #if NETSTANDARD
+                        Older();
+                #else
+                        Newer();
+                #endif
+                #if NO_BUILD_DEFINES_IT
+                        Never();
+                #endif
+                    }
+
+                    public static void Each() { }
+                    public static void Older() { }
+                    public static void Newer() { }
+                }
+
+                """),
+            ("Directory.Build.props", "<Project />\n"),
+            ("Directory.Build.targets", "<Project />\n"),
+            ("Directory.Packages.props", "<Project />\n"),
+            ("nuget.config", "<configuration><packageSources><clear /></packageSources></configuration>\n"));
+        var project = _temp.Combine("One", "One.csproj");
+        var machine = new HarnessFactory().ProcessRunner;
+        var projects = new CSharpProjects(machine, CSharpTrees.Files, TestHost.System);
+
+        var prepared = await new ResolverPreparation(machine, []).PrepareAllAsync(new CSharpPreparation(CSharpTrees.Files, projects), [project], _temp.Path, Token);
+        var read = await projects.AskAsync(project, CSharpProjectsTests.Intermediate(project), root: _temp.Path, cancellationToken: Token);
+
+        Assert.True(prepared[project] is ResolverPrepared.Ran { Failed: null }, prepared[project] is ResolverPrepared.Ran ran ? ran.Failed : prepared[project]?.Doubt);
+        Assert.Null(read.Why);
+        Assert.Equal([(framework, null), ("netstandard2.1", null)], read.Builds.Select(build => (build.TargetFramework, build.Why)));
+        Assert.All(read.Builds, build => Assert.Contains(build.Arguments, argument => argument.EndsWith("One.cs", StringComparison.Ordinal)));
+
+        var front = new CSharpSdkResolver(machine, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
+        var bound = await CSharpTrees.BoundByAsync(front, machine, _temp, entries);
+
+        Assert.Equal([(12, true)], bound["One/One.cs"].Extract.Dynamic.Select(mark => (mark.Line, mark.Unread)));
+        Assert.Equal(
+            ["csharp:/One/One.Each()", "csharp:/One/One.Newer()", "csharp:/One/One.Older()"],
+            bound["One/One.cs"].Extract.References.Where(reference => reference.From.Whole() == "csharp:/One/One.Go()").SelectMany(reference => reference.Targets!).Order(StringComparer.Ordinal));
+    }
+
+    private static List<ProcessRequest> Restores(IEnumerable<ProcessRequest> started) => [.. started.Where(request => MsbuildDouble.Verb(request) == "restore")];
 
     /// <summary>Every file a restore wrote below the tree, by its path, with its bytes and when it was written.</summary>
     private Dictionary<string, (string Bytes, DateTime At)> Written()
@@ -131,9 +247,21 @@ public sealed class CSharpRestoreTests : IDisposable
     {
         public List<ProcessRequest> Requests { get; } = [];
 
+        /// <summary>The account folder its programs are given as <c>dotnet</c>'s; the machine's own where none is.</summary>
+        public string? Account { get; init; }
+
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
+
+            if (Account is not null)
+            {
+                // Asserted before it starts: a command not told so would write the account's PATH and make it a certificate.
+                Assert.All(DotnetFirstRun.Settings, set => Assert.Equal(set.Value, request.Environment[set.Key]));
+                var packages = Environment.GetEnvironmentVariable("NUGET_PACKAGES") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+                request = request with { Environment = new Dictionary<string, string?>(request.Environment) { ["DOTNET_CLI_HOME"] = Account, ["NUGET_PACKAGES"] = packages } };
+            }
+
             return inner.RunAsync(request, cancellationToken);
         }
 

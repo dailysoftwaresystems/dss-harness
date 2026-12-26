@@ -41,6 +41,9 @@ internal sealed class TypeScriptCompilers(IFileSystem fileSystem, PlatformId sys
     /// <summary>The first version whose package holds its compiler as a program of each system's own.</summary>
     private const int Native = 7;
 
+    /// <summary>Finds the Vue tools a project has installed beside its compiler.</summary>
+    public VueToolsFinder Vue => field ??= new(fileSystem, this);
+
     /// <summary>The TypeScript of the project in <paramref name="folder"/> of the tree at <paramref name="root"/>.</summary>
     /// <param name="root">The tree's root, full.</param>
     /// <param name="folder">The project's folder from the root, with forward separators; empty for the root itself.</param>

@@ -1404,6 +1404,27 @@ public sealed class CommitStepTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// git refusing the commit whose hooks a <c>dotnet</c> could not run in fails the step with that beside git's words, whether what it staged was unstaged or not: the hook's own words do not say it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "; what it staged was unstaged: fix what git reported, then resume. .NET SDK 1 has run nothing.")]
+    [InlineData(true, ": fix what git reported, then resume, which settles it. .NET SDK 1 has run nothing.")]
+    public async Task ARefusedCommit_SaysWhatKeptItsHooksDotnetFromRunning(bool late, string end)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        var publisher = Substitute.For<IGitPublisher>();
+        publisher.CommitAsync(default!, default!, default, default, default, Token).ReturnsForAnyArgs(Task.FromException<string>(new HarnessException(HarnessExit.CommandFailed, "git did not commit: the hook says no")));
+        publisher.UnstageAsync(default!, default!, default, Token).ReturnsForAnyArgs(late ? Task.FromException(new HarnessException(HarnessExit.Incomplete, "git reset did not finish")) : Task.CompletedTask);
+
+        var refused = await Runner(kit, publisher: publisher, isolation: TestIsolation.Under(new PassThroughMechanism(), unreadied: ".NET SDK 1 has run nothing")).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.Exit);
+        Assert.EndsWith(end, refused.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// git refusing the commit for a cause its words cannot say - one the refusal carries - fails the step with the step's
     /// own words and that cause kept in the attempt's record, as every refusal a step hands on keeps its own
     /// (<c>FlowStepResult.Refused</c>): never the words alone, the cause dropped.

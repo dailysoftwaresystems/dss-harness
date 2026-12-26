@@ -255,12 +255,12 @@ public sealed class CommitStepRunner(
             {
                 return FlowStepResult.Refused(
                     refused,
-                    $"'{run.Spelling}': " + ReportText.Clauses([refused.Message, $"what it staged could not be unstaged ({unstaging.Message}): fix what git reported, then resume, which settles it."]),
+                    $"'{run.Spelling}': " + ReportText.Clauses([refused.Message, $"what it staged could not be unstaged ({unstaging.Message}): fix what git reported, then resume, which settles it."]) + hooks.BesideTheHooksWords,
                     Isolated(hooks));
             }
 
             ledger.Unstaged(layout, id);
-            return FlowStepResult.Refused(refused, $"'{run.Spelling}': {ReportText.Clause(refused.Message)}; what it staged was unstaged: fix what git reported, then resume.", Isolated(hooks));
+            return FlowStepResult.Refused(refused, $"'{run.Spelling}': {ReportText.Clause(refused.Message)}; what it staged was unstaged: fix what git reported, then resume.{hooks.BesideTheHooksWords}", Isolated(hooks));
         }
 
         var sha = made.Sha!;

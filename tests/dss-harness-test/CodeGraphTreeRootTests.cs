@@ -36,6 +36,57 @@ public sealed class CodeGraphTreeRootTests
     }
 
     /// <summary>
+    /// What a tool wrote of the tree by another path that leads to its root is written by the path it was given by, in a path alone and in a command line, each place of it; a folder beside it whose name
+    /// goes on, and what names no such place, are as they were.
+    /// </summary>
+    [Fact]
+    public void WhatAToolWroteByAnotherPathOfTheRoot_IsWrittenAsTheRootIsGiven()
+    {
+        var files = Substitute.For<IFileSystem>();
+        var root = Path.GetFullPath(OperatingSystem.IsWindows() ? "X:\\shop" : "/x/shop");
+        var (linked, named) = OperatingSystem.IsWindows() ? ("D:\\linked\\shop", "D:\\code\\a shop") : ("/linked/shop", "/code/a shop");
+        files.ResolveLinks(root).Returns(linked);
+        files.FinalPathAt(root).Returns(named);
+        var tree = CodeGraphTreeRoot.Of(files, root);
+        var cart = Path.Combine("src", "cart.cs");
+
+        Assert.Equal(root, tree.AsGiven(linked));
+        Assert.Equal(Path.Combine(root, cart), tree.AsGiven(Path.Combine(linked, cart)));
+        Assert.Equal($"/additionalfile:\"{Path.Combine(root, cart)}\"", tree.AsGiven($"/additionalfile:\"{Path.Combine(named, cart)}\""));
+        Assert.Equal($"/pathmap:{root}=/_/,{root}=/b/", tree.AsGiven($"/pathmap:{linked}=/_/,{linked}=/b/"));
+
+        foreach (var text in new[] { Path.Combine(root, cart), Path.Combine(linked + "s", cart), cart, "/nologo", string.Empty })
+        {
+            Assert.Equal(text, tree.AsGiven(text));
+        }
+
+        // A root given by a link that stands in the tree it leads to: what is written by it already stays so.
+        var inner = Path.Combine(linked, "now");
+        files.ResolveLinks(inner).Returns(linked);
+        files.FinalPathAt(inner).Returns(linked);
+        var within = CodeGraphTreeRoot.Of(files, inner);
+        Assert.Equal($"{Path.Combine(inner, cart)};{Path.Combine(inner, cart)}", within.AsGiven($"{Path.Combine(inner, cart)};{Path.Combine(linked, cart)}"));
+    }
+
+    /// <summary>A root that is a disk's own, given by one or led to by one, is written with one separator after it.</summary>
+    [Fact]
+    public void WhatAToolWroteOfARootOfADisk_IsWrittenWithOneSeparator()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has disks by a letter.");
+        var files = Substitute.For<IFileSystem>();
+
+        foreach (var (given, named) in new[] { ("X:\\", "D:\\code"), ("C:\\linked", "D:\\") })
+        {
+            files.ResolveLinks(given).Returns(named);
+            files.FinalPathAt(given).Returns(named);
+            var tree = CodeGraphTreeRoot.Of(files, given);
+            Assert.Equal(Path.Combine(given, "a.cs"), tree.AsGiven(Path.Combine(named, "a.cs")));
+            Assert.Equal(Path.Combine(given, "a.cs"), tree.AsGiven(Path.Combine(given, "a.cs")));
+            Assert.Equal(Path.TrimEndingDirectorySeparator(given), Path.TrimEndingDirectorySeparator(tree.AsGiven(named)));
+        }
+    }
+
+    /// <summary>
     /// An absolute path of the machine is one a separator begins, or a disk's letter, a colon and a separator - either
     /// separator - and no other: a disk's path with no separator after its colon is relative to that disk's own directory.
     /// </summary>

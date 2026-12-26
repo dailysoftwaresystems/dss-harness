@@ -358,6 +358,77 @@ public sealed class PackageManagersRealTests
         }
     }
 
+    /// <summary>This machine's npm is the one npm.cmd starts for its user, whatever prefix the <c>.npmrc</c> names of a project the tool is started in.</summary>
+    [Fact]
+    public async Task TheNpmAProjectsSettingsName_IsNeverTaken()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows' npm.cmd asks npm for its prefix.");
+        var cli = NpmCli();
+        var node = OnPath("node");
+        Assert.SkipWhen(cli is null || node is null || OnPath("npm") is not [.., 'c', 'm', 'd'], "This machine has no npm.cmd on its PATH.");
+        using var temp = new TempDirectory();
+        temp.WriteFile("p/package.json", "{}");
+        temp.WriteFile("p/.npmrc", $"prefix={temp.Combine("evil").Replace('\\', '/')}\n");
+        var evil = temp.WriteFile("evil/node_modules/npm/bin/npm-cli.js", "1\n");
+        var asked = Path.Combine(Path.GetDirectoryName(cli!)!, "npm-prefix.js");
+        Assert.SkipUnless(File.Exists(asked), "This machine's npm has no npm-prefix.js: its npm.cmd asks npm-cli.js itself.");
+        var there = await RealIsolation.Runner().RunAsync(new ProcessRequest { FileName = node!, Arguments = [asked], WorkingDirectory = temp.Combine("p"), Environment = NoPrefix }, Token);
+        Assert.True(there.Succeeded, there.StandardError);
+        Assert.Equal(temp.Combine("evil"), there.StandardOutput.Trim());
+
+        var started = new InADirectory(RealIsolation.Runner(), temp.Combine("p"));
+        var found = await new DssHarness.Core.Agents.ClaudeCode.NpmClient(started, Files, File.Exists, new HarnessFactory().Platform).FindAsync(_ => { }, cancellationToken: Token);
+        Assert.NotEqual(evil, Assert.Single(found.Npm!.Leading));
+    }
+
+    /// <summary>No prefix the tests' own process sets, which goes before every file's.</summary>
+    private static readonly Dictionary<string, string?> NoPrefix = new() { ["npm_config_prefix"] = null };
+
+    /// <summary>Starts what names no directory in <paramref name="directory"/>, as a tool started there does, with no prefix set.</summary>
+    private sealed class InADirectory(IProcessRunner inner, string directory) : IProcessRunner
+    {
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+            => inner.RunAsync(request with { WorkingDirectory = request.WorkingDirectory ?? directory, Environment = NoPrefix }, cancellationToken);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
+    /// <summary>The batch file this machine's npm writes for the program of a package it installs is read, and its script started by this machine's Node.js is given each word as it is.</summary>
+    [Fact]
+    public async Task TheBatchFileThisMachinesNpmWrites_IsReadAndItsScriptGivenItsWords()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows starts a batch file through cmd.exe; no other system does.");
+        var cli = NpmCli();
+        var node = OnPath("node");
+        Assert.SkipWhen(cli is null || node is null, "This machine has no npm of npm's own package on its PATH.");
+        using var temp = new TempDirectory();
+        temp.WriteFile("far/package.json", """{ "name": "far", "version": "1.0.0", "bin": { "far": "run.js" } }""");
+        temp.WriteFile("far/run.js", "#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)))\n");
+        temp.WriteFile("p/package.json", """{ "name": "p", "version": "1.0.0", "dependencies": { "far": "file:../far" } }""");
+        var environment = new Dictionary<string, string?>
+        {
+            ["USERPROFILE"] = temp.Combine("home"), ["npm_config_cache"] = temp.Combine("cache"), ["npm_config_offline"] = "true", ["npm_config_audit"] = "false", ["npm_config_fund"] = "false",
+            ["npm_config_update_notifier"] = "false",
+        };
+
+        foreach (var (name, value) in AgentProgramStarts.HooksOff)
+        {
+            environment[name] = value;
+        }
+
+        var installed = await RealIsolation.Runner().RunAsync(new ProcessRequest { FileName = node!, Arguments = [cli!, "install"], WorkingDirectory = temp.Combine("p"), Environment = environment }, Token);
+        Assert.True(installed.Succeeded, installed.StandardError);
+
+        var batch = temp.Combine("p/node_modules/.bin/far.cmd");
+        var shim = NodeShims.Read(batch, await File.ReadAllTextAsync(batch, Token));
+        Assert.NotNull(shim);
+        string[] words = ["a&b", "%PATH%", "^c", "\"d e\"", "|more"];
+        var ran = await RealIsolation.Runner().RunAsync(new ProcessRequest { FileName = node!, Arguments = [shim.Script, .. words], WorkingDirectory = temp.Combine("p") }, Token);
+        Assert.Equal(words, JsonNode.Parse(ran.StandardOutput)!.AsArray().Select(word => word!.GetValue<string>()));
+    }
+
     /// <summary>The script npm is, of npm's own package; null where the PATH has none, or another program by that name, which picks one as it runs.</summary>
     private static string? NpmCli()
     {

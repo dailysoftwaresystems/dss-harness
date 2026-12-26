@@ -481,7 +481,7 @@ internal sealed class CodebaseGraphTree : IDisposable
     /// </summary>
     private CodeGraphResolvers Resolvers(IFileSystem files, OrchestrationStore store)
     {
-        var machine = new Machine(Tree, Own ?? Harness.ProcessRunner, _dart, (CSharpProjects.Dotnet, Msbuild), (ToyToolchain.Program, ToyToolchain));
+        var machine = new Machine(Tree, Own ?? Harness.ProcessRunner, _dart, (CSharpProjects.Dotnet, _buildTool ?? Msbuild), (ToyToolchain.Program, ToyToolchain));
         return _resolvers is { } chosen
             ? new CodeGraphResolvers(chosen, machine)
             : new CodeGraphResolvers([.. CodeGraphResolvers.OfThisBuild(machine, files, store, TestHost.System).All.Where(resolver => _registry.Find(resolver.Language) is not null && resolver.Language != _named)], machine);
@@ -503,6 +503,19 @@ internal sealed class CodebaseGraphTree : IDisposable
     }
 
     private IProcessRunner? _dart;
+
+    /// <summary>
+    /// The tree with this machine's own .NET SDK, whose build tool and compiler bind its C#, in place of the double. Skips the row where the machine has none.
+    /// </summary>
+    public CodebaseGraphTree WithBuildTool()
+    {
+        Assert.SkipUnless(Harness.ProcessRunner.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
+        _buildTool = Harness.ProcessRunner;
+        _service = Made();
+        return this;
+    }
+
+    private IProcessRunner? _buildTool;
 
     /// <summary>What runs the programs the tree itself holds, from the next service made on; this machine's own unless a row gives one.</summary>
     public IProcessRunner? Own { get; set; }

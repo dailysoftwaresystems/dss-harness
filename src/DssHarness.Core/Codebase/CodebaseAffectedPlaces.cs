@@ -625,7 +625,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         {
             foreach (var step in _index.SureAt(one, Naming))
             {
-                foreach (var file in _index.Definitions.FilesMaking(step.To, step.Lines, SimpleNameOf(one)))
+                foreach (var file in _index.Definitions.FilesMaking(step.To, step.Lines, one, SimpleNameOf(one)))
                 {
                     Work.Step();
 
@@ -778,8 +778,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             yield return Step(Key(Making, type), RunsIt);
         }
 
-        // A static constructor its compiler binds is run by what it says runs it: what it stores to, or its type.
-        if (node.WithHolder && !(IsBoundConstructor(path, node) && IsTypes(node)))
+        // A static constructor its compiler binds is run by what it says runs it: what it stores to, or its type; an operator, by each expression it binds to it.
+        if (node.WithHolder && !(IsBoundConstructor(path, node) && IsTypes(node)) && !(node.Unwritten && IsBoundFile(path)))
         {
             // What a type's own code, and no value's, does is done before any of its members is reached. What answers code
             // outside the repository, and what a test framework runs with its class, runs where a value of the type is made.
@@ -1162,7 +1162,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
         IEnumerable<string> Places(GraphStep step, string at)
             => step.Side == GraphSide.In && _index.Definitions.SeveralOf(step.To) is not null && at == Key(Declaration, step.To)
-                ? _index.Definitions.FilesMaking(step.To, [.. lines.Value[(step.To, step.Side, step.Kind)]], SimpleNameOf(id)).Select(path => DoesIn(path, step.To)).OfType<string>()
+                ? _index.Definitions.FilesMaking(step.To, [.. lines.Value[(step.To, step.Side, step.Kind)]], id, SimpleNameOf(id)).Select(path => DoesIn(path, step.To)).OfType<string>()
                 : [at];
     }
 

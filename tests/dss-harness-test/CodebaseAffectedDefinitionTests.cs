@@ -95,7 +95,7 @@ public sealed class CodebaseAffectedDefinitionTests
     /// <summary>A definition that is weak, or stands under a condition, may give way to another file's: its own file's call is any definition's.</summary>
     [Theory]
     [InlineData("__attribute__((weak)) int check(void) { return 1; }\n")]
-    [InlineData("#ifdef OWN_CHECK\nint check(void) { return 1; }\n#endif\n")]
+    [InlineData("int check(void);\n#ifdef OWN_CHECK\nint check(void) { return 1; }\n#endif\n")]
     public void ADefinitionThatMayGiveWay_LeavesItsOwnFilesCallAnyDefinitions(string definition)
     {
         var tree = AffectedTree.Of((One, definition + "int main(void) { return check(); }\n"), (Two, "int check(void) { return 2; }\nint main(void) { return check(); }\n"));

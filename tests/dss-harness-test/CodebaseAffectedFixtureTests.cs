@@ -45,7 +45,7 @@ public sealed class CodebaseAffectedFixtureTests
             Assert.Equal((fixture.Language, string.Join(' ', ways)), (fixture.Language, string.Join(' ', ways.Where(held.Contains))));
         }
 
-        Assert.Equal(["c", "cpp", "csharp", "dart", "javascript", "msbuild", "razor", "typescript", "vue"], With(AffectedBy.Embedded));
+        Assert.Equal(["c", "cpp", "csharp", "dart", "javascript", "msbuild", "razor", "typescript"], With(AffectedBy.Embedded));
         Assert.Equal(["msbuild"], With(AffectedBy.Copied));
 
         static HashSet<string> Ways(AffectedFixture fixture) => fixture.Changes.Where(change => change.Test is not null).Select(change => change.By).ToHashSet(StringComparer.Ordinal);

@@ -92,6 +92,14 @@ internal static class CSharpTrees
         return resolvers.BindAsync(resolvers.All[0], new CodeGraphTree(temp.Path, temp.Combine(".resolved"), entries), held, new ResolverPreparation(build, RowEnvironment()), TestContext.Current.CancellationToken);
     }
 
+    /// <summary>
+    /// What a project that builds for <paramref name="framework"/> and <c>netstandard2.1</c> says of the second, so it is compiled against the assemblies of the first: an SDK carries the pack of
+    /// its own release, and not every machine's the older one, which a restore would download.
+    /// </summary>
+    public static string WithoutItsPack(string framework)
+        => "<PropertyGroup Condition=\"'$(TargetFramework)' == 'netstandard2.1'\"><DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences></PropertyGroup>"
+            + $"<ItemGroup Condition=\"'$(TargetFramework)' == 'netstandard2.1'\"><Reference Include=\"$(NetCoreTargetingPackRoot)/Microsoft.NETCore.App.Ref/*/ref/{framework}/*.dll\" /></ItemGroup>";
+
     /// <summary>A strong name's key file as the SDK's <c>sn -k</c> writes one: a new pair of keys, the private one with it.</summary>
     public static byte[] StrongNameKey()
     {

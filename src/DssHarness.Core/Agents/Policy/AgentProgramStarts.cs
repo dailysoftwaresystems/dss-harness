@@ -99,7 +99,8 @@ internal static class AgentProgramStarts
     /// <paramref name="Fetched"/>: the word of an address or a package it would fetch and run, null where its words hold none;
     /// <paramref name="External"/>: how a verb that is none of its own starts another program;
     /// <paramref name="FilesOfWords"/>: one that reads its words of a file named after an <c>@</c>, and the verbs after which such a file is a build's;
-    /// <paramref name="Commands"/>: the word that is itself a command, or names a program it starts, null where its words, on Windows or not, hold none.
+    /// <paramref name="Commands"/>: the word that is itself a command, or names a program it starts, null where its words, on Windows or not, hold none;
+    /// <paramref name="Another"/>: why any call of it, one that only reads too, may first run another version of itself; null where none does.
     /// </summary>
     private sealed record Starting(
         IReadOnlyList<Launch>? Launches = null,
@@ -116,7 +117,8 @@ internal static class AgentProgramStarts
         Func<IReadOnlyList<string>, string?>? Fetched = null,
         Externals? External = null,
         IReadOnlyList<string>? FilesOfWords = null,
-        Func<IReadOnlyList<string>, bool, string?>? Commands = null);
+        Func<IReadOnlyList<string>, bool, string?>? Commands = null,
+        string? Another = null);
 
     /// <summary>Verbs of a program that no work of an agent's holds, each alone or with one of <paramref name="Options"/>: <paramref name="Runs"/>, it fetches a package and runs it; <paramref name="Settings"/>, it writes settings of the user's; else it installs for the whole machine.</summary>
     private sealed record Outside(IReadOnlyList<string> Verbs, IReadOnlyList<string>? Options = null, bool Runs = false, bool Settings = false);
@@ -149,8 +151,8 @@ internal static class AgentProgramStarts
     private static readonly Starting None = new();
     private static readonly Starting Make = new(Commands: AgentCommandWords.OfMake);
     private static readonly Starting Npx = new([Npm(string.Empty)], Packages: PackageManager.Npm, Commands: static (words, _) => AgentCommandWords.OfNpx(words));
-    private static readonly Starting Pnpm = new([Npm("exec"), Npm("dlx")], Only: KeepsPackages, Packages: PackageManager.Unproven, Commands: static (words, _) => AgentCommandWords.OfNpmKind(words));
-    private static readonly Starting Yarn = new([Npm("dlx")], Only: KeepsPackages, Packages: PackageManager.Unproven, Commands: static (words, _) => AgentCommandWords.OfNpmKind(words));
+    private static readonly Starting Pnpm = new([Npm("exec"), Npm("dlx")], Only: KeepsPackages, Packages: PackageManager.Unproven, Commands: static (words, _) => AgentCommandWords.OfNpmKind(words), Another: "whatever its verb it may first fetch and run the version of itself the project's package.json names");
+    private static readonly Starting Yarn = new([Npm("dlx")], Only: KeepsPackages, Packages: PackageManager.Unproven, Commands: static (words, _) => AgentCommandWords.OfNpmKind(words), Another: "whatever its verb it may first run another yarn, the file the project's settings name or the version its package.json does, which it may fetch");
     private static readonly Starting Composer = new(
         Only:
         [
@@ -452,7 +454,10 @@ internal static class AgentProgramStarts
 
         if (verb is not null && (ReadsPackages.Contains(verb) || (words.Count == 2 && verb is "--version" or "-v") || (starts.Files && verb == "build")))
         {
-            return null;
+            // One that is no npm's own file is a version manager's or corepack's, which picks one as it runs.
+            return starts.Another is { } another ? new(another)
+                : starts.Packages == PackageManager.Npm && version() is null ? new("its version could not be read beside its file, so whatever its verb it may first fetch and run the npm the project names")
+                : null;
         }
 
         if (starts.Files && verb is not null && (verb == "test" || IsSourceFile(verb)))

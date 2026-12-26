@@ -142,8 +142,7 @@ internal sealed class CssReading
     /// <param name="scope">Whose its names are: the page's, a module's, a scoped component's.</param>
     /// <param name="kept">
     /// The scope a module's or a component's own nodes are kept to, closed, which every declaration of the file is written
-    /// in: the file's own where none is given; a module block's of its own, which a binding of the block names
-    /// (<see cref="CodeQualifierKinds.Module"/>).
+    /// in: the file's own where none is given; a module block's of its own.
     /// </param>
     public CssReading(string language, string path, CodeText text, StyleSyntax syntax, StyleScope scope, QualifiedName? kept = null)
     {

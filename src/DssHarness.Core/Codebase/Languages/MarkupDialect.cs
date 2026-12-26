@@ -20,14 +20,6 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </summary>
 internal sealed class MarkupDialect
 {
-    /// <summary>The globals Vue's template compiler leaves to themselves, as its own list has them: no member of the component.</summary>
-    private static readonly HashSet<string> VueGlobals = new(StringComparer.Ordinal)
-    {
-        "Infinity", "undefined", "NaN", "isFinite", "isNaN", "parseFloat", "parseInt", "decodeURI", "decodeURIComponent", "encodeURI",
-        "encodeURIComponent", "Math", "Number", "Date", "Array", "Object", "Boolean", "String", "RegExp", "Map", "Set", "JSON", "Intl", "BigInt",
-        "console", "Error", "Symbol",
-    };
-
     /// <summary>The elements Angular builds in, which instantiate no component: what structures a template.</summary>
     private static readonly HashSet<string> AngularBuiltIns = new(StringComparer.Ordinal) { "ng-container", "ng-template", "ng-content" };
 
@@ -56,23 +48,15 @@ internal sealed class MarkupDialect
     };
 
     /// <summary>
-    /// A Vue template's: a component's tag - PascalCase as written, or with a dash, which names the component its
-    /// PascalCase form does, as Vue resolves <c>&lt;foo-bar&gt;</c> and <c>&lt;FooBar&gt;</c> alike - an instantiates;
-    /// a <c>v-on:x</c> or <c>@x</c> attribute, its modifiers among them (<c>@click.prevent</c>), a handler - a member path a
-    /// call of it with what the event gives; a <c>v-bind:x</c>, <c>:x</c> or <c>.x</c> attribute a binding, as is every
-    /// other directive whose value is an expression - <c>v-model</c>, <c>v-if</c>, <c>v-show</c>, a <c>v-bind</c> or
-    /// <c>v-on</c> of an object, a directive of the component's own; a directive's dynamic argument - <c>:[key]</c> - code;
-    /// a <c>v-for</c> a loop over the list its expression names, its aliases names of its own; a <c>v-slot</c> or <c>#x</c>
-    /// one that declares the names its value writes for what its element holds, the value read as a function's parameters;
-    /// Vue's globals (<c>Math</c>, <c>JSON</c>) no member of the component; its tags matched as written.
+    /// A Vue template's: which component a tag is, and what each name of its code is, its project's compiler says and no name does;
+    /// a <c>v-on:x</c> or <c>@x</c> attribute, its modifiers among them (<c>@click.prevent</c>), a handler; a <c>v-bind:x</c>, <c>:x</c>
+    /// or <c>.x</c> attribute a binding, as is every other directive whose value is an expression - <c>v-model</c>, <c>v-if</c>,
+    /// <c>v-show</c>, a <c>v-bind</c> or <c>v-on</c> of an object, a directive of the component's own; a <c>v-for</c> a loop over the list its
+    /// expression names; its tags matched as written.
     /// </summary>
-    public static MarkupDialect Vue { get; } = new(closesAsHtml: false, element => Named(element.Tag) ?? (element.Name.Contains('-', StringComparison.Ordinal) ? (Pascal(element.Name), null) : null), VueRole)
+    public static MarkupDialect Vue { get; } = new(closesAsHtml: false, _ => null, VueRole)
     {
         BoundBy = VueLoop,
-        HandledBy = VueHandler,
-        DeclaredBy = VueSlot,
-        DynamicArguments = true,
-        Globals = VueGlobals,
     };
 
     /// <summary>
@@ -108,9 +92,6 @@ internal sealed class MarkupDialect
         BoundBy = AngularStructural,
         BlocksBy = AngularBlocks,
         ExpressionBy = AngularExpression,
-        DeclaredBy = AngularDeclared,
-        OpensViewBy = element => element.Attributes.Any(attribute => attribute.Name.Length > 1 && attribute.Name[0] == '*'),
-        HoldsViewBy = element => element.Name == "ng-template",
         ClassBound = AngularClassBound,
         Tags = MarkupTemplates.Mustaches,
         InterpolatesAttributes = true,
@@ -145,12 +126,6 @@ internal sealed class MarkupDialect
     /// <summary>Whether each <c>{{ }}</c> an attribute's value writes is code its framework reads - Angular's <c>title="{{ name }}"</c>.</summary>
     public bool InterpolatesAttributes { get; private init; }
 
-    /// <summary>Whether a directive's dynamic argument - <c>:[key]</c>, <c>@[event]</c>, <c>#[slot]</c> - is code, as Vue's compiler reads it.</summary>
-    public bool DynamicArguments { get; private init; }
-
-    /// <summary>The names its template compiler leaves to themselves, no member of the component: Vue's globals; none of Angular's.</summary>
-    public IReadOnlySet<string> Globals { get; private init; } = new HashSet<string>(StringComparer.Ordinal);
-
     private Func<string, bool>? ClosesSelfBy { get; init; }
 
     private Func<string, MarkupBinding?>? BoundBy { get; init; }
@@ -158,14 +133,6 @@ internal sealed class MarkupDialect
     private Func<MarkupText, IEnumerable<MarkupBlock>>? BlocksBy { get; init; }
 
     private Func<string, MarkupExpression>? ExpressionBy { get; init; }
-
-    private Func<string, string> HandledBy { get; init; } = Statements;
-
-    private Func<MarkupAttribute, MarkupDeclaration?>? DeclaredBy { get; init; }
-
-    private Func<MarkupElement, bool>? OpensViewBy { get; init; }
-
-    private Func<MarkupElement, bool>? HoldsViewBy { get; init; }
 
     private Func<string, string?>? ClassBound { get; init; }
 
@@ -190,22 +157,6 @@ internal sealed class MarkupDialect
 
     /// <summary>An expression the markup writes - a binding's, a <c>{{ }}</c>'s - as its framework compiles it: the code, and each pipe it names.</summary>
     public MarkupExpression Expression(string written) => ExpressionBy?.Invoke(written) ?? new MarkupExpression(written, []);
-
-    /// <summary>The JavaScript an event attribute's value <paramref name="value"/> is compiled to, as this kind's compiler writes it.</summary>
-    public string Handler(string value) => HandledBy(value);
-
-    /// <summary>The names the declaring attribute <paramref name="attribute"/> (<see cref="MarkupRole.Declares"/>) declares, and over what; <see langword="null"/> where it declares none.</summary>
-    public MarkupDeclaration? Declaration(MarkupAttribute attribute)
-    {
-        ArgumentNullException.ThrowIfNull(attribute);
-        return DeclaredBy?.Invoke(attribute);
-    }
-
-    /// <summary>Whether <paramref name="element"/> is a view of its own, itself and what it holds - Angular's element a structural directive is written on.</summary>
-    public bool OpensView(MarkupElement element) => OpensViewBy?.Invoke(element) == true;
-
-    /// <summary>Whether what <paramref name="element"/> holds is a view of its own, the element itself the one around - Angular's <c>ng-template</c>.</summary>
-    public bool HoldsView(MarkupElement element) => HoldsViewBy?.Invoke(element) == true;
 
     /// <summary>
     /// What <paramref name="element"/> itself says, each a reference made from <paramref name="from"/>: the component its
@@ -339,46 +290,14 @@ internal sealed class MarkupDialect
     internal static string Pascal(string tag)
         => string.Concat(tag.Split('-', StringSplitOptions.RemoveEmptyEntries).Select(part => char.ToUpperInvariant(part[0]) + part[1..]));
 
-    /// <summary>Statements an event runs, its value <c>$event</c>: how Angular compiles every event's value, and Vue one that is no member path or function.</summary>
-    private static string Statements(string value) => $"(function ($event) {{ {value} }});";
-
     // ---- Vue ----
 
     /// <summary>
-    /// A loop's value as Vue reads a <c>v-for</c>'s: its aliases - the parentheses around them taken off, as Vue's compiler
-    /// takes them off - and the expression of the list it walks, read around the element; <see langword="null"/> where the
+    /// The code of a loop's value as Vue reads a <c>v-for</c>'s: the expression of the list it walks; <see langword="null"/> where the
     /// value is no loop.
     /// </summary>
     private static MarkupBinding? VueLoop(string value)
-    {
-        if (Looped.Match(value) is not { Success: true } loop)
-        {
-            return null;
-        }
-
-        var aliases = loop.Groups["alias"].Value.Trim();
-
-        if (aliases.Length > 1 && aliases[0] == '(' && aliases[^1] == ')')
-        {
-            aliases = aliases[1..^1];
-        }
-
-        return new MarkupBinding([.. JsReading.Binds(aliases)], [new MarkupCode(loop.Groups["list"].Index, loop.Groups["list"].Value)], []);
-    }
-
-    /// <summary>
-    /// The JavaScript a Vue event attribute's value is compiled to, as Vue's compiler writes it: a member path - <c>pay</c>,
-    /// <c>cart.add</c> - the handler it names, called with what the event gives; a function expression the handler itself;
-    /// anything else statements the event runs, its value <c>$event</c>.
-    /// </summary>
-    private static string VueHandler(string value)
-        => MemberPath.IsMatch(value) ? $"((...args) => {value}(...args));"
-            : FunctionExpression.IsMatch(value) ? $"({value});"
-            : Statements(value);
-
-    /// <summary>A Vue slot's names: what its value's pattern binds, over what its element holds, the pattern read as a function's parameters so its defaults are code.</summary>
-    private static MarkupDeclaration? VueSlot(MarkupAttribute attribute)
-        => string.IsNullOrWhiteSpace(attribute.Value) ? null : new MarkupDeclaration([.. JsReading.Binds(attribute.Value)], View: false, Pattern: attribute.Value);
+        => Looped.Match(value) is { Success: true } loop ? new MarkupBinding([new MarkupCode(loop.Groups["list"].Index, loop.Groups["list"].Value)]) : null;
 
     /// <summary>What a Vue attribute is: a directive by its name, its argument and modifiers past it (<c>v-model:title.trim</c> a <c>v-model</c>).</summary>
     private static MarkupRole VueRole(MarkupAttribute attribute)
@@ -413,14 +332,8 @@ internal sealed class MarkupDialect
         };
     }
 
-    /// <summary>A loop's value as Vue's compiler reads it: its aliases, <c>in</c> or <c>of</c>, and the expression of the list it walks.</summary>
-    private static readonly Regex Looped = LinearRegex.Compile(@"^\s*(?<alias>[\s\S]*?)\s+(?:in|of)\s+(?<list>\S[\s\S]*)$");
-
-    /// <summary>A member path, as a framework's compiler tells a handler an event attribute names from code it runs: names, each after a dot, an optional chain's <c>?.</c> or between brackets.</summary>
-    private static readonly Regex MemberPath = LinearRegex.Compile(@"^\s*[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*|\['[^']*?'\]|\[""[^""]*?""\]|\[\d+\]|\[[A-Za-z_$][\w$]*\])*\s*$");
-
-    /// <summary>A function expression, as a framework's compiler tells one an event attribute gives: an arrow's head, or a <c>function</c>'s.</summary>
-    private static readonly Regex FunctionExpression = LinearRegex.Compile(@"^\s*(?:async\s*)?(?:\([^)]*?\)|[\w$]+)\s*(?::[^=]+)?=>|^\s*(?:async\s+)?function(?:\s+[\w$]+)?\s*\(");
+    /// <summary>A loop's value as Vue's compiler reads it: the names it declares, <c>in</c> or <c>of</c>, and the expression of the list it walks.</summary>
+    private static readonly Regex Looped = LinearRegex.Compile(@"^\s*[\s\S]*?\s+(?:in|of)\s+(?<list>\S[\s\S]*)$");
 
     // ---- Razor ----
 
@@ -459,9 +372,6 @@ internal sealed class MarkupDialect
         "async", "currency", "date", "number", "i18nPlural", "i18nSelect", "json", "keyvalue", "lowercase", "percent", "slice", "titlecase", "uppercase",
     };
 
-    /// <summary>The names a <c>@for</c>'s body is given whatever its header declares, as Angular gives them.</summary>
-    private static readonly string[] AngularForContext = ["$index", "$first", "$last", "$even", "$odd", "$count"];
-
     /// <summary>
     /// What an Angular attribute is, by its name as HTML names it, in lower case so a directive's is read alike however it is
     /// cased: an event's - <c>(click)</c>, <c>on-click</c>; a binding's - <c>[x]</c>, <c>bind-x</c>, <c>[(x)]</c>, and a bare
@@ -493,22 +403,6 @@ internal sealed class MarkupDialect
         }
 
         return name.Length > 1 && (name[0] == '#' || name.StartsWith("ref-", StringComparison.Ordinal) || name.StartsWith("let-", StringComparison.Ordinal)) ? MarkupRole.Declares : MarkupRole.None;
-    }
-
-    /// <summary>
-    /// The name an Angular attribute declares in its own name, as the text writes it, in its case: a <c>#x</c> or <c>ref-x</c> -
-    /// a template reference - over the whole view its element stands in, as Angular sees one from anywhere in it; a <c>let-x</c>
-    /// over what its element, an <c>ng-template</c>, holds. Its value names what it refers to, no code.
-    /// </summary>
-    private static MarkupDeclaration? AngularDeclared(MarkupAttribute attribute)
-    {
-        var written = attribute.Written;
-        var (name, view) = written.StartsWith("ref-", StringComparison.Ordinal) ? (written[4..], true)
-            : written.StartsWith("let-", StringComparison.Ordinal) ? (written[4..], false)
-            : written.Length > 0 && written[0] == '#' ? (written[1..], true)
-            : (string.Empty, false);
-
-        return IsIdentifier(name) ? new MarkupDeclaration([name], view, Pattern: null) : null;
     }
 
     /// <summary>The class a <c>[class.x]</c> binding sets, as the text writes it; <see langword="null"/> for any other attribute.</summary>
@@ -635,8 +529,7 @@ internal sealed class MarkupDialect
     /// </summary>
     private static MarkupBinding? AngularStructural(string value)
     {
-        var aliases = new List<string>();
-        var outer = new List<MarkupCode>();
+        var codes = new List<MarkupCode>();
         var first = true;
         var at = 0;
 
@@ -662,7 +555,6 @@ internal sealed class MarkupDialect
                     continue;
                 }
 
-                aliases.Add(name);
                 at = Blank(value, past);
 
                 if (at < value.Length && value[at] == '=')
@@ -677,9 +569,7 @@ internal sealed class MarkupDialect
             if (WordAt(value, at, "as"))
             {
                 // A name the expression before it is given, written after a separator: @if (cond; as alias).
-                var (alias, past) = Identifier(value, Blank(value, at + 2));
-                aliases.AddRange(alias is null ? [] : [alias]);
-                at = Math.Max(past, at + 2);
+                at = Math.Max(Identifier(value, Blank(value, at + 2)).Past, at + 2);
                 continue;
             }
 
@@ -691,9 +581,7 @@ internal sealed class MarkupDialect
 
                 if (WordAt(value, at, "as"))
                 {
-                    var (alias, past) = Identifier(value, Blank(value, at + 2));
-                    aliases.AddRange(alias is null ? [] : [alias]);
-                    at = Math.Max(past, at + 2);
+                    at = Math.Max(Identifier(value, Blank(value, at + 2)).Past, at + 2);
                     continue;
                 }
 
@@ -707,20 +595,19 @@ internal sealed class MarkupDialect
 
             if (!string.IsNullOrWhiteSpace(value[at..end]))
             {
-                outer.Add(new MarkupCode(at, value[at..end]));
+                codes.Add(new MarkupCode(at, value[at..end]));
             }
 
             at = end;
             first = false;
         }
 
-        return aliases.Count == 0 && outer.Count == 0 ? null : new MarkupBinding(aliases, outer, []);
+        return codes.Count == 0 ? null : new MarkupBinding(codes);
     }
 
     /// <summary>
-    /// A <c>@for</c>'s header as Angular reads it - <c>item of items; track item.id; let i = $index, e = $even</c>: its alias and the
-    /// names each <c>let</c> declares the body's, with the context's own (<c>$index</c> and the rest); the list's expression code
-    /// read around the block, and the <c>track</c> expression code read where its alias is declared.
+    /// A <c>@for</c>'s header as Angular reads it - <c>item of items; track item.id; let i = $index, e = $even</c>: the list's
+    /// expression and the <c>track</c> expression.
     /// </summary>
     private static MarkupBinding? AngularFor(string value)
     {
@@ -732,13 +619,11 @@ internal sealed class MarkupDialect
             return null;
         }
 
-        var aliases = new List<string> { alias };
-        var outer = new List<MarkupCode>();
-        var inner = new List<MarkupCode>();
+        var codes = new List<MarkupCode>();
         var at = Blank(value, of + 2);
         var end = ExpressionEnd(value, at);
 
-        outer.AddRange(string.IsNullOrWhiteSpace(value[at..end]) ? [] : [new MarkupCode(at, value[at..end])]);
+        codes.AddRange(string.IsNullOrWhiteSpace(value[at..end]) ? [] : [new MarkupCode(at, value[at..end])]);
         at = end;
 
         while (at < value.Length)
@@ -751,7 +636,7 @@ internal sealed class MarkupDialect
             {
                 var from = Blank(value, at + 5);
                 end = ExpressionEnd(value, from);
-                inner.AddRange(string.IsNullOrWhiteSpace(value[from..end]) ? [] : [new MarkupCode(from, value[from..end])]);
+                codes.AddRange(string.IsNullOrWhiteSpace(value[from..end]) ? [] : [new MarkupCode(from, value[from..end])]);
                 at = Math.Max(end, from);
                 continue;
             }
@@ -763,8 +648,7 @@ internal sealed class MarkupDialect
 
                 while (Identifier(value, Blank(value, at)) is ({ } name, var named))
                 {
-                    aliases.Add(name);
-                    at = Blank(value, named);
+                        at = Blank(value, named);
                     at = at < value.Length && value[at] == '=' ? Identifier(value, Blank(value, at + 1)).Past : at;
                     at = Blank(value, at);
 
@@ -785,8 +669,7 @@ internal sealed class MarkupDialect
             }
         }
 
-        aliases.AddRange(AngularForContext);
-        return new MarkupBinding(aliases, outer, inner);
+        return new MarkupBinding(codes);
     }
 
     /// <summary>
@@ -796,7 +679,7 @@ internal sealed class MarkupDialect
     /// </summary>
     private static MarkupBinding? AngularDefer(string value)
     {
-        var outer = new List<MarkupCode>();
+        var codes = new List<MarkupCode>();
         var at = 0;
 
         while (at < value.Length)
@@ -811,7 +694,7 @@ internal sealed class MarkupDialect
             {
                 var from = Blank(value, at + 4);
                 var end = ExpressionEnd(value, from);
-                outer.AddRange(string.IsNullOrWhiteSpace(value[from..end]) ? [] : [new MarkupCode(from, value[from..end])]);
+                codes.AddRange(string.IsNullOrWhiteSpace(value[from..end]) ? [] : [new MarkupCode(from, value[from..end])]);
                 at = Math.Max(end, from);
                 continue;
             }
@@ -820,7 +703,7 @@ internal sealed class MarkupDialect
             at = stop < 0 ? value.Length : stop + 1;
         }
 
-        return outer.Count == 0 ? null : new MarkupBinding([], outer, []);
+        return codes.Count == 0 ? null : new MarkupBinding(codes);
     }
 
     /// <summary>
@@ -838,7 +721,7 @@ internal sealed class MarkupDialect
         }
 
         var from = Blank(value, equals + 1);
-        return new MarkupBinding([name], string.IsNullOrWhiteSpace(value[from..]) ? [] : [new MarkupCode(from, value[from..])], []);
+        return string.IsNullOrWhiteSpace(value[from..]) ? null : new MarkupBinding([new MarkupCode(from, value[from..])]);
     }
 
     /// <summary>
@@ -956,9 +839,6 @@ internal sealed class MarkupDialect
     private static bool IsIdentifierStart(char character) => char.IsAsciiLetter(character) || character is '_' or '$';
 
     private static bool IsIdentifierPart(char character) => char.IsAsciiLetterOrDigit(character) || character is '_' or '$';
-
-    /// <summary>Whether <paramref name="name"/> is a name a template declares: a JavaScript identifier of ASCII.</summary>
-    private static bool IsIdentifier(string name) => name.Length > 0 && IsIdentifierStart(name[0]) && name.All(IsIdentifierPart);
 
     /// <summary>The words a control-flow block Angular's template writes begins with.</summary>
     private static readonly HashSet<string> BlocksOf = new(StringComparer.Ordinal)
@@ -1178,7 +1058,7 @@ internal enum MarkupRole
     /// <summary>A loop or a structural directive: the code it writes, read around the element, and the names it declares for the element (<see cref="MarkupDialect.Bound"/>).</summary>
     Loop,
 
-    /// <summary>A declaring attribute's: the names it declares, over what its dialect says (<see cref="MarkupDialect.Declaration"/>).</summary>
+    /// <summary>A declaring attribute's: the names it declares for what its element holds.</summary>
     Declares,
 }
 
@@ -1187,15 +1067,9 @@ internal enum MarkupRole
 /// <param name="Code">The code, as written.</param>
 internal sealed record MarkupCode(int At, string Code);
 
-/// <summary>
-/// What a loop, a structural directive or a block's header writes: the names it declares for what it stands over, the code it
-/// writes that is read around it - a list's expression, a condition - and the code read where its names are declared - a
-/// <c>@for</c>'s <c>track</c>.
-/// </summary>
-/// <param name="Aliases">The names it declares.</param>
-/// <param name="Outer">The code read around it, where its names are not declared.</param>
-/// <param name="Inner">The code read where its names are declared.</param>
-internal sealed record MarkupBinding(IReadOnlyList<string> Aliases, IReadOnlyList<MarkupCode> Outer, IReadOnlyList<MarkupCode> Inner);
+/// <summary>The code a loop, a structural directive or a block's header writes: a list's expression, a condition, a <c>@for</c>'s <c>track</c>.</summary>
+/// <param name="Codes">Each piece, in the order it is written.</param>
+internal sealed record MarkupBinding(IReadOnlyList<MarkupCode> Codes);
 
 /// <summary>A pipe an expression names, by its name, and where its name begins in the expression.</summary>
 /// <param name="Name">The pipe's name, as a <c>@Pipe</c>'s <c>name</c> gives it.</param>
@@ -1206,12 +1080,6 @@ internal sealed record MarkupPipe(string Name, int At);
 /// <param name="Code">The code the language's reader reads.</param>
 /// <param name="Pipes">The pipes it names.</param>
 internal sealed record MarkupExpression(string Code, IReadOnlyList<MarkupPipe> Pipes);
-
-/// <summary>The names a declaring attribute declares, and over what.</summary>
-/// <param name="Names">The names.</param>
-/// <param name="View">Whether they are seen over the whole view the element stands in - Angular's template reference - rather than over what the element holds.</param>
-/// <param name="Pattern">The value read as a function's parameters where it is a pattern of code - a Vue slot's, whose defaults are code; <see langword="null"/> where it is none.</param>
-internal sealed record MarkupDeclaration(IReadOnlyList<string> Names, bool View, string? Pattern);
 
 /// <summary>
 /// One control-flow block an Angular template writes in its text - <c>@if</c>, an <c>@else if</c> read as an <c>if</c>, <c>@for</c>,

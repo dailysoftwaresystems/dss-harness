@@ -484,6 +484,30 @@ public sealed class LinkPatcherTests
     }
 
     /// <summary>
+    /// A file that stands beside a change for what the changed one calls is gone through once for the edges its compiler says, and stands with those asked of it alone,
+    /// however many it says: the one the changed file said first, and says no more, is that file's to give now.
+    /// </summary>
+    [Fact]
+    public void AFileBesideAChange_StandsWithTheSaidEdgesAskedOfItAlone()
+    {
+        long[] steps = [.. new[] { 100, 1100 }.Select(edges =>
+        {
+            var shared = new ExtractEdge("t:Run", "t:Stop", CodeEdgeKinds.Calls, 1);
+            CodeGraphFile Calling(int line, params ExtractEdge[] says) => Holding("a.t", "Go", 1, new ExtractReference("t:Go", CodeEdgeKinds.Calls, "Run", line)) is var file ? file with { Extract = file.Extract! with { Edges = says } } : null!;
+            var called = File("b.t", [new ExtractNode("t:Run", CodeNodeKinds.Member, "Run", "Run", 1, 1, "Run") { MinArity = 0, MaxArity = 0 }, new ExtractNode("t:Stop", CodeNodeKinds.Member, "Stop", "Stop", 1, 1, "Stop") { MinArity = 0, MaxArity = 0 }]);
+            called = called with { Extract = called.Extract! with { Edges = [shared, .. Enumerable.Range(0, edges).Select(at => new ExtractEdge("t:Run", CodeGraphGeneratedMember.Of("b", $"made{at}"), CodeEdgeKinds.Calls, 1))] } };
+            CodeGraphFile[] was = [Calling(2, shared), called];
+            CodeGraphFile[] line = [Calling(3, shared), called];
+
+            Assert.Equal(1, Patched(new LinkKeptHeld(CodeGraphLinker.Link(was, TreeRoots.Any)), was, line, "a line moved")!.Reached.Found);
+            Assert.NotNull(Patched(new LinkKeptHeld(CodeGraphLinker.Link(was, TreeRoots.Any)), was, [Calling(2), called], "an edge said no more"));
+            return Core.Work.Counted(Patching(was, line, patch => Assert.Equal(1, patch.Reached.Found)));
+        })];
+
+        Assert.Equal(1000, steps[1] - steps[0]);
+    }
+
+    /// <summary>
     /// What a change of each of more files costs is as much more as the files are more: each renames what files of its own call, so each is found with those, once.
     /// </summary>
     [Fact]

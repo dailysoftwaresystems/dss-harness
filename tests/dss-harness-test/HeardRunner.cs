@@ -18,13 +18,13 @@ internal sealed class HeardRunner(IProcessRunner inner) : IProcessRunner
 
     public System.Text.StringBuilder Said { get; } = new();
 
-    /// <summary>The arguments the last child was started with.</summary>
+    /// <summary>The arguments the last child that is written to, a server, was started with.</summary>
     public IReadOnlyList<string> Started { get; private set; } = [];
 
     public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
     {
         Starts++;
-        Started = request.Arguments;
+        Started = request.StandardInput is null ? Started : request.Arguments;
         return inner.RunAsync(request.StandardInput is not { } input ? request : request with { StandardInput = ChildInput.WrittenBy((stream, exited) => input.WriteTo(new Kept(stream, Said), exited)) }, cancellationToken);
     }
 

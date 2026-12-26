@@ -349,7 +349,11 @@ public static class ServiceRegistration
                     provider.GetRequiredService<IFileSystem>(),
                     provider.GetRequiredService<IHostPlatform>(),
                     provider.GetRequiredService<IWindowsHost>())),
-            clock: provider.GetRequiredService<TimeProvider>()));
+            clock: provider.GetRequiredService<TimeProvider>(),
+            dotnet: new DotnetFirstCommand(
+                provider.GetRequiredService<IProcessRunner>(),
+                provider.GetRequiredService<IFileSystem>(),
+                provider.GetRequiredService<IHostPlatform>())));
 
         // The one rule a command tells it runs under an agent by - the agent's mark, or a process of this tool's above it
         // in the process tree - which run-side-task refuses itself by and the fetch of a remote workflow reads the cache

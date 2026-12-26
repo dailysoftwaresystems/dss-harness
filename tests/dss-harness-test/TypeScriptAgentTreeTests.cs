@@ -67,4 +67,37 @@ public sealed class TypeScriptAgentTreeTests
 
         static string Testing(string name, string calls) => $"import {{ {calls} }} from '@acme/core';\nit('{name}', () => {{ {calls}(); }});\n";
     }
+
+    /// <summary>
+    /// The components of an agent's tree are made and bound by the main checkout's Vue tools, and from what was made there: the template it changes in its own copy chooses the test
+    /// that mounts it, and no other.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsOwnCopyOfAComponent_IsBoundByTheMainCheckoutsVueTools()
+    {
+        const string Cart = "src/Cart.vue";
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        TypeScriptTrees.InstallVueIn(kit.Main);
+        OrchestrationKit.Write(kit.Main, "package.json", """{ "name": "shop", "type": "module" }""");
+        OrchestrationKit.Write(kit.Main, "tsconfig.json", VueResolverTests.Configuration);
+        OrchestrationKit.Write(kit.Main, Cart, "<script setup lang=\"ts\">\nconst total = 1;\n</script>\n<template><b>{{ total }}</b></template>\n");
+        OrchestrationKit.Write(kit.Main, "src/Other.vue", "<template><b /></template>\n");
+        OrchestrationKit.Write(kit.Main, "src/runner.d.ts", "declare function it(name: string, run: () => void): void;\ndeclare function mount(component: object): void;\n");
+        OrchestrationKit.Write(kit.Main, "src/cart.test.ts", "import Cart from './Cart.vue';\nit('mounts', () => { mount(Cart); });\n");
+        OrchestrationKit.Write(kit.Main, "src/other.test.ts", "import Other from './Other.vue';\nit('is apart', () => { mount(Other); });\n");
+        await File.AppendAllTextAsync(Path.Combine(kit.Main, ".gitignore"), "\nnode_modules\n", Token);
+        await kit.Harness.CommitAllAsync(kit.Main, "shop", Token);
+        await kit.Harness.CodebaseGraph.SyncAsync(new CodebaseGraphSync(new HarnessLayout(kit.Main, kit.Main), kit.Layout, CodebaseGraphShape.Default, OrchestrationKit.Settings.Root!, false, "test"), Token);
+
+        var tree = await kit.CreateAgentAsync("a1");
+        OrchestrationKit.Write(tree, Cart, "<script setup lang=\"ts\">\nconst total = 1;\n</script>\n<template><i>{{ total }}</i></template>\n");
+
+        var ask = (await new CheckoutAffected(kit.Harness.ContextLoader, kit.Harness.CodebaseGraph, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform, kit.Harness.Output)
+            .AskAsync(tree, new AffectedSince("HEAD"), programs: false, Token)).Ask;
+
+        Assert.Empty(ask.Answer.Lacking);
+        Assert.Empty(ask.Answer.Doubts);
+        Assert.Equal(["src/cart.test.ts.'mounts'"], ask.Answer.Tests.Select(reached => reached.Test.Qualified));
+    }
 }

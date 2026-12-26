@@ -329,7 +329,25 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
         var given = Given(projects[0], root).Arguments ?? throw new InvalidOperationException("the restore of several projects was asked of one whose own cannot be told");
 
         fileSystem.WriteAllTextAtomic(naming, Naming(projects), cancellationToken);
-        return Task.FromResult(new ResolverTogether(new ResolverCommand.Told(CSharpProjects.Dotnet, Restore(naming, given)), Path.GetDirectoryName(projects[0])!, () => fileSystem.DeleteFile(naming)));
+        return Task.FromResult(new ResolverTogether(new ResolverCommand.Told(CSharpProjects.Dotnet, Restore(naming, given)), Path.GetDirectoryName(projects[0])!, failed => Said(failed.StandardOutput + "\n" + failed.StandardError, projects, naming), () => fileSystem.DeleteFile(naming)));
+    }
+
+    /// <summary>
+    /// The errors a restore of several said of each of them alone, by its path as it was asked: each line NuGet begins with the project's path, without the project of the graph's own MSBuild ends
+    /// it with. None of one it said none of: an error of an evaluation names the file it is in, whichever projects it kept from being restored.
+    /// </summary>
+    /// <param name="output">What the restore wrote, on both its streams.</param>
+    /// <param name="projects">Each project file's full path.</param>
+    /// <param name="naming">The project that named them all.</param>
+    private static Dictionary<string, string> Said(string output, IReadOnlyList<string> projects, string naming)
+    {
+        const string Error = " : error ";
+        var asked = projects.ToDictionary(project => project, project => project, PathCase.Comparer);
+
+        return Work.Each(output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Where(line => line.IndexOf(Error, StringComparison.Ordinal) is > 0 and var at && asked.ContainsKey(line[..at]))
+            .GroupBy(line => asked[line[..line.IndexOf(Error, StringComparison.Ordinal)]], line => line.Replace($" [{naming}]", string.Empty, PathCase.ComparisonOf(PathCase.Comparer)), StringComparer.Ordinal)
+            .ToDictionary(of => of.Key, of => ResolverChildren.SaidIn(string.Join('\n', of), string.Empty)!, StringComparer.Ordinal);
     }
 
     /// <summary>The project that names <paramref name="projects"/> to the restore of NuGet's targets, and does nothing else.</summary>
@@ -352,10 +370,14 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
 
     /// <summary>
     /// The arguments of a restore of <paramref name="project"/> given <paramref name="given"/>: of what it names alone, the projects those refer to read and none of
-    /// their restores written (<c>RestoreRecursive</c>), so one that holds is left as it is; each that needs one is restored for itself.
+    /// their restores written (<c>RestoreRecursive</c>), so one that holds is left as it is; each that needs one is restored for itself. A property is asked beside, so
+    /// <c>dotnet</c> does no first-run work before it (<see cref="Processes.DotnetFirstRun"/>).
     /// </summary>
     private static string[] Restore(string project, IReadOnlyList<string> given)
-        => ["restore", project, "--nologo", "-noAutoResponse", .. given, MSBuildResponseFiles.Set("RestoreRecursive", "false"), MSBuildResponseFiles.Set("RestoreRecursive", "false", restore: true)];
+        => ["msbuild", project, "-nologo", "-noAutoResponse", RestoreTarget, .. given, MSBuildResponseFiles.Set("RestoreRecursive", "false"), MSBuildResponseFiles.Set("RestoreRecursive", "false", restore: true), "-getProperty:MSBuildProjectFullPath"];
+
+    /// <summary>The target a restore runs.</summary>
+    internal const string RestoreTarget = "-t:Restore";
 
     /// <summary>What the restore of <paramref name="project"/> is given beside it: what its response files give it, and where its packages come from; or why that cannot be told.</summary>
     /// <param name="project">The project file's full path.</param>
@@ -389,10 +411,21 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     /// <param name="ready">What the project's preparation did.</param>
     /// <param name="project">The project's path from the tree's root.</param>
     internal static string ToHaveIt(ResolverPrepared ready, string project)
-        => ready is not ResolverPrepared.Ran { Failed: { } failed } || !Unfound.Any(code => failed.Contains(code, StringComparison.Ordinal)) ? string.Empty
+        => ready is not ResolverPrepared.Ran { Failed: { } failed } ? string.Empty
+            : failed.Contains(Unreached, StringComparison.Ordinal)
+                ? $" - a package source the repository's NuGet configuration names was not reached, or asks for a sign-in: run 'dotnet restore {project} --interactive' once, which signs in where the source asks for it"
+            : failed.Contains(Unaudited, StringComparison.Ordinal)
+                ? $" - a package source was not reached, or asks for a sign-in, so nothing told whether the packages have known vulnerabilities, a warning this project takes for an error: run 'dotnet restore {project} --interactive' once, which signs in where the source asks for it, or name {Unaudited} in the project's WarningsNotAsErrors"
+            : !Unfound.Any(code => failed.Contains(code, StringComparison.Ordinal)) ? string.Empty
             : ready.Command.Contains("RestoreSources=", StringComparison.Ordinal)
                 ? $" - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run 'dotnet restore {project}' once where its packages can be had, which keeps what it lacks there"
                 : " - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it";
+
+    /// <summary>The code NuGet says a source it could not read by: not reached, or not signed in to.</summary>
+    private const string Unreached = "NU1301";
+
+    /// <summary>The code NuGet says by that a source could not be asked which packages have known vulnerabilities: a warning, but where the project takes warnings for errors.</summary>
+    private const string Unaudited = "NU1900";
 
     /// <summary>
     /// The codes NuGet says a package it did not find in the sources it asked by: none that satisfies a dependency (NU1100), no

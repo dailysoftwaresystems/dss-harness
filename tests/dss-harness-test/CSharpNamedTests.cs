@@ -1,6 +1,4 @@
-using System.Collections.Concurrent;
 using System.Reflection;
-using System.Runtime.Loader;
 using System.Text.Json;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.FileSystem;
@@ -60,30 +58,10 @@ public sealed class CSharpNamedTests
 
         foreach (var folder in folders)
         {
-            var same = Beside.Of(folder).LoadFromAssemblyName(typeof(CSharpNamedTests).Assembly.GetName()).GetType(typeof(CSharpNamedTests).FullName!, throwOnError: true)!
+            var same = BesideCompiler.Of(folder, typeof(CSharpNamedTests))
                 .GetMethod(nameof(Same), BindingFlags.NonPublic | BindingFlags.Static)!;
             _ = same.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [kind, code, fails], null);
         }
-    }
-
-    /// <summary>One SDK's compiler with this assembly and the part that binds loaded beside it, each once a process; every other assembly the process's own.</summary>
-    private sealed class Beside(string folder) : AssemblyLoadContext($"rows beside {folder}")
-    {
-        private static readonly ConcurrentDictionary<string, Beside> Made = new(StringComparer.Ordinal);
-
-        private readonly ConcurrentDictionary<string, Lazy<Assembly>> _loaded = new(StringComparer.Ordinal);
-
-        public static Beside Of(string folder) => Made.GetOrAdd(folder, at => new Beside(at));
-
-        protected override Assembly? Load(AssemblyName assemblyName)
-            => assemblyName.Name switch
-            {
-                "Microsoft.CodeAnalysis" or "Microsoft.CodeAnalysis.CSharp" => At(folder, assemblyName.Name),
-                { } name when name == typeof(CSharpBinder).Assembly.GetName().Name || name == typeof(CSharpNamedTests).Assembly.GetName().Name => At(AppContext.BaseDirectory, name),
-                _ => null,
-            };
-
-        private Assembly At(string from, string name) => _loaded.GetOrAdd(name, one => new Lazy<Assembly>(() => LoadFromAssemblyPath(Path.Combine(from, one + ".dll")))).Value;
     }
 
     /// <summary>Where each row writes its tree, one directory each.</summary>

@@ -326,7 +326,7 @@ public sealed class CSharpCompilersTests
         var bound = await AcrossAsync(build, temp, "Lib/Lib.csproj", entries);
 
         // The premise: the compiler ran for the one project's generators, given the metadata of what it references.
-        var ran = Assert.Single(build.Started, request => request.Arguments[0] == "exec" && string.Equals(request.WorkingDirectory, temp.Combine("App"), StringComparison.Ordinal));
+        var ran = Assert.Single(build.Started, request => MsbuildDouble.Verb(request) == "exec" && string.Equals(request.WorkingDirectory, temp.Combine("App"), StringComparison.Ordinal));
         Assert.Contains(File.ReadAllLines(ran.Arguments[^1].TrimStart('@')), line => line.Contains($"{Path.DirectorySeparatorChar}metadata{Path.DirectorySeparatorChar}", StringComparison.Ordinal) && line.Contains("Lib.dll", StringComparison.Ordinal));
         Assert.Equal(["csharp:/Lib/Lib.Answer.Of()"], CSharpTrees.Targets(bound["App/Use.cs"].Extract, "csharp:/App/App.Use.Go()", "Of"));
         Assert.Equal([AcrossMark("Lib/Lib.csproj")], MarksOf(bound["App/Use.cs"].Extract));
@@ -893,8 +893,8 @@ public sealed class CSharpCompilersTests
     }
 
     /// <summary>
-    /// The compiler of every SDK on this machine loads into this process, whichever .NET it is made for: one of the SDK this
-    /// tool is built with or of the one before it binds, and an older one binds or is said to lack what the binding calls.
+    /// The compiler of every SDK on this machine loads into this process, whichever .NET it is made for: each of an SDK
+    /// from 8 on binds, and an older one binds or is said to lack what the binding calls.
     /// </summary>
     [Fact]
     public async Task TheCompilerOfEachSdkOfThisMachine_LoadsHere_AndBinds_OrIsSaidToLackWhatTheBindingCalls()
@@ -914,7 +914,7 @@ public sealed class CSharpCompilersTests
 
             TestContext.Current.TestOutputHelper?.WriteLine($"{sdk.Version}: {compiler.Unbound ?? "binds"}");
             Assert.True(
-                compiler.Unbound is null || (sdk.Major < 10 && compiler.Unbound.Contains(" lacks what the binding calls of it: ", StringComparison.Ordinal)),
+                compiler.Unbound is null || (sdk.Major < 8 && compiler.Unbound.Contains(" lacks what the binding calls of it: ", StringComparison.Ordinal)),
                 $"{sdk.Version}: {compiler.Unbound}");
         }
     }

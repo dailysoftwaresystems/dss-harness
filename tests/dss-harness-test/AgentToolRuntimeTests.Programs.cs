@@ -436,6 +436,35 @@ public sealed partial class AgentToolRuntimeTests
         }
     }
 
+    /// <summary>
+    /// On Windows this machine's npm is started as its Node.js with npm's own script, asked of npm first, and the script of an installed program with what its batch file puts before
+    /// <c>NODE_PATH</c>: no batch file is started, and each word, one cmd.exe would read among them, reaches the script as given.
+    /// </summary>
+    [Fact]
+    public async Task RunProgram_OnWindows_StartsNodeWithTheScriptOfABatchFile()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows starts a batch file through cmd.exe; no other system does.");
+        var directories = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries).Where(Path.IsPathFullyQualified).ToList();
+        var nodes = directories.FirstOrDefault(each => File.Exists(Path.Combine(each, "npm.cmd")));
+        Assert.SkipWhen(nodes is null || !File.Exists(Path.Combine(nodes, "node.exe")) || directories.Any(each => File.Exists(Path.Combine(each, "npm.exe"))), "This machine has no npm.cmd beside its Node.js on its PATH.");
+        var script = Path.Combine(Directory.CreateDirectory(Path.Combine(_worktree, "node_modules", "eslint", "bin")).FullName, "eslint.js");
+        await File.WriteAllTextAsync(script, "1\n", Token);
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(_worktree, "node_modules", ".bin")).FullName, "eslint.cmd"), NodeShimsTests.ByPnpm(@"..\eslint\bin\eslint.js", @"C:\m"), Token);
+        var runner = new AsAChild(_harness.ProcessRunner, "echo-args");
+        async Task<(bool Ok, string Text)> Run(string program, params string[] words)
+            => Said(await Call(Open(legs: Programs(), processes: runner), AgentProgramCalls.ToolName, ("program", program), ("args", words)));
+
+        // The double answers npm's question with no directory, so the npm beside is the one started.
+        var node = Path.Combine(nodes, "node.exe");
+        var cli = Path.Combine(nodes, "node_modules", "npm", "bin", "npm-cli.js");
+        Assert.Equal((true, $"exit 0:\n[{cli}]\n[install]"), await Run("npm", "install"));
+        Assert.Equal([node, node], runner.Started.Select(each => each.FileName));
+        Assert.Equal([Path.Combine(nodes, "node_modules", "npm", "bin", "npm-prefix.js")], runner.Started[0].Arguments);
+
+        Assert.Equal((true, $"exit 0:\n[{script}]\n[a&b]\n[%PATH%]\n[\"c\"]"), await Run("node_modules/.bin/eslint", "a&b", "%PATH%", "\"c\""));
+        Assert.Equal((node, Environment.GetEnvironmentVariable("NODE_PATH") is { Length: > 0 } before ? @"C:\m;" + before : @"C:\m"), (runner.Started[2].FileName, runner.Started[2].Environment["NODE_PATH"]));
+    }
+
     /// <summary>The place an agent of a run works in, whose downloads are kept in the main checkout, beside its worktree.</summary>
     private AgentWorkspace Fetching() => new(_worktree, _worktree, _main, [], _worktree, _worktree) { Downloads = DssHarness.Core.Repository.RunDownloads.OfRun(_main, "r1", new DateTimeOffset(2026, 12, 25, 2, 0, 0, TimeSpan.Zero)) };
 

@@ -5235,8 +5235,9 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal([FlowWaits.Claim], waiting.WaitsOn);
         Assert.Equal(["audit", "other"], runner.Started);
 
-        outlived.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        // Watched for before the old runner answers: the retry's end may be written before this goes on.
         var done = records.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance == "audit" && step.State == FlowInstanceState.Done));
+        outlived.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
         _ = await done;
         other.Done();
         var end = await coordinator.Ends(session);

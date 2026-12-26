@@ -62,7 +62,12 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
     /// base names no place of the main checkout. A step each character.
     /// </summary>
     /// <param name="why">The reason, as it was made.</param>
-    internal string Said(string why) => PathsInText.FromRoot(why, Root, Place, Paths);
+    internal string Said(string why) => PathsInText.FromRoot(AsGiven?.Invoke(why) ?? why, Root, Place, Paths);
+
+    /// <summary>What writes a text's paths of the tree, and of the place the resolver keeps of it, as each is given here (<see cref="CodeGraphTreeRoot.Spelling"/>): a tool names them by where their links lead too. Null where that is the same.</summary>
+    internal Func<string, string>? AsGiven => _asGiven.Value;
+
+    private readonly Lazy<Func<string, string>?> _asGiven = new(() => CodeGraphTreeRoot.Spelling(fileSystem, root, place));
 
     /// <summary>
     /// The other compilers' shares of each bind its projects are compiled in (<see cref="ICompilerBinds"/>), which compile each

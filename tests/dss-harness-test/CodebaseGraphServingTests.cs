@@ -5,7 +5,9 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
+using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 
 namespace DssHarness.Tests;
 
@@ -44,14 +46,14 @@ public sealed partial class CodebaseGraphServingTests
     private sealed record FixturePlace(string Place, string How);
 
     /// <summary>
-    /// For every task of the fixture repositories of C# and C: the pack made from the task's text holds every declaration the
+    /// For every task of the fixture repository of C#: the pack made from the task's text holds every declaration the
     /// task needs, the bodies of those declarations cost under half the bytes of the whole files that hold them, the pack
     /// stays within its cap, and the bytes the pack and the bodies serve together are a pinned share of the whole files'.
     /// </summary>
     [Fact]
-    public async Task EveryTaskOfTheFixtureRepositoriesOfCSharpAndC_IsServedItsDeclarationsForAPinnedShareOfTheWholeFiles()
+    public async Task EveryTaskOfTheFixtureRepositoryOfCSharp_IsServedItsDeclarationsForAPinnedShareOfTheWholeFiles()
     {
-        var ratios = await TasksServedAsync(["csharp", "c"]);
+        var ratios = await TasksServedAsync(["csharp"]);
 
         // A type's line says how many reach it since a type is reached by what makes it and what calls its members (15 bytes a type): the shares
         // that rose rose by it, each by less than two in a hundred of what it was.
@@ -59,14 +61,12 @@ public sealed partial class CodebaseGraphServingTests
             [
                 ("csharp", "Sum the areas of every shape in an order and report the largest of them", 146.1),
                 ("csharp", "Describe each shape for the report table", 159.2),
-                ("c", "Compute the total and the largest of the shapes' areas", 155.0),
-                ("c", "Describe each circle for the report table", 131.6),
             ],
             ratios);
     }
 
     /// <summary>
-    /// The fixture repositories of TypeScript - a page and its scripts, a Vue component's and an Angular one's - are served as the others are, bound by a
+    /// The fixture repositories of TypeScript - a page and its scripts, and an Angular component's - are served as the others are, bound by a
     /// real compiler; skipped where the machine names none. An answer's line names the kinds its files show a sign of, what a framework's
     /// and a runner's own packages declare, not installed here, among them, which leaves a file unsure and so searched by text too.
     /// </summary>
@@ -76,30 +76,85 @@ public sealed partial class CodebaseGraphServingTests
         AssertPinned(
             [
                 ("web", "Print a cart's receipt with its total in money", 133.2),
-                ("web", "Add lines to a cart and count them", 274.6),
-                ("vue", "Show a cart's lines with a button that adds one and its total", 153.7),
-                ("vue", "Change what a line of the cart shows", 766.6),
-                ("angular", "Show a cart's lines with a button that adds one and its total", 217.9),
-                ("angular", "Change what a line of the cart shows", 672.3),
+                ("web", "Add lines to a cart and count them", 275.1),
+                ("angular", "Show a cart's lines with a button that adds one and its total", 206.6),
+                ("angular", "Change what a line of the cart shows", 650.1),
             ],
             await TasksServedAsync(Scripts));
 
         AssertPinned(
             [
-                ("web", "money", 27.6),
-                ("web", "total", 26.6),
-                ("web", ".btn-primary", 27.7),
-                ("web", "\"Your receipt\"", 14.8),
-                ("vue", "total", 28.9),
-                ("vue", "add", 39.2),
-                ("vue", ".btn-primary", 58.3),
-                ("vue", "lineText", 25.8),
-                ("angular", "total", 50.8),
-                ("angular", "app-line", 39.4),
-                ("angular", ".btn-primary", 74.6),
-                ("angular", "lineText", 37.6),
+                ("web", "money", 27.5),
+                ("web", "total", 26.5),
+                ("web", ".btn-primary", 28.3),
+                ("web", "\"Your receipt\"", 14.6),
+                ("angular", "total", 49.4),
+                ("angular", "app-line", 39.8),
+                ("angular", ".btn-primary", 74.5),
+                ("angular", "lineText", 36.8),
             ],
             await SitesServedAsync(Scripts));
+    }
+
+    /// <summary>The fixture repository of Vue is served as the others are, its components bound by Vue's own tools; skipped where the machine names none.</summary>
+    [Fact]
+    public async Task VuesFixtureRepository_IsServedAsTheOthersAre_ForPinnedShares()
+    {
+        AssertPinned(
+            [
+                ("vue", "Show a cart's lines with a button that adds one and its total", 152.2),
+                ("vue", "Change what a line of the cart shows", 769.7),
+            ],
+            await TasksServedAsync(["vue"]));
+        AssertPinned(
+            [
+                ("vue", "total", 28.9),
+                ("vue", "add", 54.9),
+                ("vue", ".btn-primary", 57.1),
+                ("vue", "lineText", 33.9),
+            ],
+            await SitesServedAsync(["vue"]));
+    }
+
+    /// <summary>
+    /// The fixture repository of C, whose sources a build compiles, is bound by the real clang and served as the others are: the pack and the bodies hold what each task needs,
+    /// and the sites answer every place that decides, a call as a call; skipped where the machine has no libclang.
+    /// </summary>
+    [Fact]
+    public async Task CsFixtureRepository_IsServedAsTheOthersAre_ForPinnedShares()
+    {
+        AssertPinned(
+            [
+                ("c", "Compute the total and the largest of the shapes' areas", 153.6),
+                ("c", "Describe each circle for the report table", 129.7),
+            ],
+            await TasksServedAsync(["c"]));
+
+        var sites = await SitesServedAsync(["c"]);
+
+        Assert.All(sites, site => Assert.DoesNotContain("c unbound-files (", site.Served, StringComparison.Ordinal));
+        AssertPinned([("c", "largest_area", 8.4), ("c", "area_circle", 25.0)], sites);
+    }
+
+    /// <summary>
+    /// The same repository on a machine with no clang, where nothing says what its code calls: each task is served what it needs still, and every place a call stands at is answered,
+    /// by its line and as no more than a line that holds the name, with the files left unbound said.
+    /// </summary>
+    [Fact]
+    public async Task CsFixtureRepositoryBoundByNothing_IsAnsweredWithEveryPlaceByItsLine_AndSaysItIsUnbound()
+    {
+        AssertPinned(
+            [
+                (UnboundC, "Compute the total and the largest of the shapes' areas", 140.6),
+                (UnboundC, "Describe each circle for the report table", 117.0),
+            ],
+            await TasksServedAsync([UnboundC]));
+
+        var sites = await SitesServedAsync([UnboundC]);
+
+        Assert.All(sites, site => Assert.Contains("c unbound-files (", site.Served, StringComparison.Ordinal));
+        Assert.All(sites, site => Assert.DoesNotContain($"| {GraphSiteHows.Calls}", site.Served, StringComparison.Ordinal));
+        AssertPinned([(UnboundC, "largest_area", 12.5), (UnboundC, "area_circle", 33.2)], sites);
     }
 
     /// <summary>
@@ -163,7 +218,7 @@ public sealed partial class CodebaseGraphServingTests
     }
 
     /// <summary>
-    /// For every site task of every fixture repository: the <c>sites</c> answer, read page by page to its last, holds every place
+    /// For every site task of the fixture repositories of C#, of markup and of data: the <c>sites</c> answer, read page by page to its last, holds every place
     /// the task says decides its datum, as the task says it decides - recall of 100%, a declaration, a call, a read, an
     /// instantiation, an override, a literal, a key and a line of markup alike, across every language the fixture holds, each
     /// place held by the card of the node at its line saying that way, or by its literal's or its hit's line, never by a card
@@ -177,7 +232,7 @@ public sealed partial class CodebaseGraphServingTests
     [Fact]
     public async Task EverySiteTask_IsAnsweredWithEveryPlaceThatDecides_AtFullRecall_ForAPinnedShareOfTheWholeFiles()
     {
-        var ratios = await SitesServedAsync(["csharp", "c", .. MarkupAndData]);
+        var ratios = await SitesServedAsync(["csharp", .. MarkupAndData]);
 
         // Measured on the run this change was built for. Of C# and C the answers are shorter by the README's line, which no
         // answer shows a place in (170 bytes a fixture tree's markdown adds), and 'Items' also by the two limits said in full
@@ -202,8 +257,6 @@ public sealed partial class CodebaseGraphServingTests
                 ("csharp", "Largest", 14.8),
                 ("csharp", "Describe", 16.4),
                 ("csharp", "Items", 15.5),
-                ("c", "largest_area", 8.7),
-                ("c", "area_circle", 26.1),
                 ("razor-blazor", "Total", 62.5),
                 ("razor-blazor", "AddTea", 50.8),
                 ("razor-blazor", "Add", 77.0),
@@ -296,7 +349,7 @@ public sealed partial class CodebaseGraphServingTests
                 }
 
                 var lines = answer.ToString().Split('\n');
-                var missed = site.Sites.Where(place => !Covers(lines, queries, place)).Select(place => $"{place.Place} {place.How}").ToList();
+                var missed = site.Sites.Select(place => language == UnboundC && place.How == GraphSiteHows.Calls ? place with { How = GraphSiteHows.Text } : place).Where(place => !Covers(lines, queries, place)).Select(place => $"{place.Place} {place.How}").ToList();
 
                 Assert.True(missed.Count == 0, $"{language} '{site.Data}': the sites answer held {site.Sites.Length - missed.Count} of {site.Sites.Length} places ({string.Join(", ", missed)}):\n{answer}");
 
@@ -358,8 +411,11 @@ public sealed partial class CodebaseGraphServingTests
     /// <summary>The fixture repositories of Razor and configuration files, beside those of C#, C, Dart, Python and TypeScript.</summary>
     private static readonly string[] MarkupAndData = ["razor-blazor", "config"];
 
+    /// <summary>The fixture repository of C on a machine that has no clang to bind it.</summary>
+    private const string UnboundC = "c, bound by nothing";
+
     /// <summary>The repositories that hold TypeScript, bound by the one the machine names (<see cref="TypeScriptTrees.InstallIn"/>).</summary>
-    private static readonly string[] Scripts = ["web", "vue", "angular"];
+    private static readonly string[] Scripts = ["web", "angular"];
 
     /// <summary>
     /// Whether the answer's <paramref name="lines"/> hold <paramref name="site"/> as it decides: a literal by the line the
@@ -405,7 +461,7 @@ public sealed partial class CodebaseGraphServingTests
     /// </summary>
     private static async Task<(CodebaseGraphQueries Queries, CodebaseGraphTool Tool, IReadOnlyList<FixtureTask> Tasks, IReadOnlyDictionary<string, string> Files, IReadOnlyList<FixtureSite> Sites)> RepositoryAsync(string language)
     {
-        var root = Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test", "fixtures", "codebase-graph", "serving", language);
+        var root = Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test", "fixtures", "codebase-graph", "serving", language == UnboundC ? "c" : language);
         var tree = await CodebaseGraphTree.CreateAsync();
         tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
 
@@ -453,12 +509,26 @@ public sealed partial class CodebaseGraphServingTests
             tree.Resolving(new PythonTools.Machine(await PythonTools.WithAsync("mypy"), null).Resolver(tree));
         }
 
+        // C is bound by the real clang, as the list a build writes of its compiles says.
+        if (language is "c" or UnboundC)
+        {
+            tree.Resolving(ClangTrees.Resolver(language == UnboundC ? null : await ClangReadersTests.ClangAsync()));
+            tree.Exclude($"{VariantKey.BuildRootName}/");
+            tree.Write($"{ClangTrees.Build}/{ClangCompiles.FileName}", ClangTrees.CompilesOf(tree.Tree, files.Keys.Where(ClangTrees.IsCompiled).Order(StringComparer.Ordinal).Select(file => (file, (string[])["-I", tree.Tree]))));
+        }
+
         await tree.CommitAsync();
         // A project's packages are installed beside its sources and are none of them, as its .gitignore says.
         if (Scripts.Contains(language))
         {
             tree.Exclude("node_modules/");
             TypeScriptTrees.InstallIn(tree.Tree, "7");
+        }
+
+        if (language == "vue")
+        {
+            tree.Exclude("node_modules/");
+            TypeScriptTrees.InstallVueIn(tree.Tree);
         }
 
         await tree.SyncAsync();

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Results;
 
@@ -76,7 +77,8 @@ public sealed partial class CliEndToEndTests
     /// loop adds, one that begins in a library's <c>main</c> and one that begins in a header its source includes: a change of
     /// one function runs each entry whose program calls it, and no other - told by CMake's own answer of what each program is
     /// compiled from and links and by what ninja kept of each compile, and why a short line a step. A change of a document
-    /// chooses none, and one of a script an entry's command names runs that.
+    /// chooses none, and one of a script an entry's command names runs that. On a machine with no clang installed, whose calls
+    /// nothing says, every test runs and the reason is said.
     /// Skipped where this machine lacks one of the tools - and failed there instead, where it says it is meant to hold every
     /// build tool (<see cref="BuildTools"/>).
     /// </summary>
@@ -145,6 +147,16 @@ public sealed partial class CliEndToEndTests
             var chose = tested.Leg.GetProperty("affected");
 
             Assert.Equal("passed", tested.Leg.GetProperty("verdict").GetString());
+
+            // With no clang installed nothing says what calls what: every test runs, and why is said.
+            if (await ClangReadersTests.InstalledAsync() is null)
+            {
+                Assert.True(chose.GetProperty("whole").GetBoolean());
+                Assert.EndsWith(ClangInstalls.Missing(platform.Current), chose.GetProperty("wholeBecause").GetString(), StringComparison.Ordinal);
+                return;
+            }
+
+            Assert.True(!chose.GetProperty("whole").GetBoolean(), chose.GetRawText());
             Assert.Equal((5, false), (chose.GetProperty("listed").GetInt32(), chose.GetProperty("whole").GetBoolean()));
             Assert.Equal(["clamp", "suite", "entry"], Names(chose));
 

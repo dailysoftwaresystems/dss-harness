@@ -430,7 +430,7 @@ public sealed class AgentIsolationTests
         var downloaded = RunDownloads.OfRun(kit.Main, kit.Layout.Name, DateTimeOffset.UnixEpoch).Directory;
         Assert.Equal([worktree, kit.Main, work, kit.Layout.InputsDirectory, downloaded], claudeCode.Reads);
         Assert.False(claudeCode.Writable(downloaded));
-        Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(caches), .. AgentIsolation.GitVariables], claudeCode.Environment);
+        Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(caches), .. DotnetFirstRun.Settings, .. AgentIsolation.GitVariables], claudeCode.Environment);
         Assert.Empty(claudeCode.Reopened);
         Assert.True(Directory.Exists(Path.Combine(own, "modules")) && Directory.Exists(Path.Combine(own, "refs", "replace")) && Directory.Exists(Path.Combine(own, "worktrees")) && Directory.Exists(caches));
         Assert.False(Directory.Exists(claudeTemp), "the isolation made Claude Code's temporary directory, which is its client's to make");
@@ -656,7 +656,7 @@ public sealed class AgentIsolationTests
         Assert.Same(mechanism, whole.Mechanism);
         Assert.Equal((directory, AgentIsolation.ClaudeCodeTempDirectory), (Path.GetDirectoryName(claudeTemp), Path.GetFileName(claudeTemp)));
         Assert.Equal((false, false), (Directory.Exists(claudeTemp), Directory.Exists(Path.Combine(root, IsolationCaches.TempDirectory))));
-        Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(Path.Combine(caches, scope)), .. AgentIsolation.GitVariables], whole.Profile.Environment);
+        Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(Path.Combine(caches, scope)), .. DotnetFirstRun.Settings, .. AgentIsolation.GitVariables], whole.Profile.Environment);
         Assert.Equal([.. slots, .. mirror], whole.Profile.Hidden);
         Assert.Equal(own, whole.Profile.Writes.Where(own.Contains).OrderBy(write => write.Path == claudeTemp ? 0 : 1).ThenBy(write => write.Path, StringComparer.Ordinal));
         Assert.Empty(whole.Profile.Reopened);

@@ -130,8 +130,9 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
     /// shares with others that one command prepares them all by (<see cref="IResolverPreparationEntry.UnitOf"/>), called the
     /// project from here on, prepared once: nothing where it is ready; those that are not, by one command for as many as one prepares
     /// (<see cref="IResolverPreparationEntry.TogetherAsync"/>), and one no other shares a command with by its own, from the project's
-    /// folder - or, where what that command needs cannot be told, nothing run. Where a command of several failed, each of them is asked
-    /// again and prepared by its own where it is still not ready, so what is said of one is what its own said. Each answer is kept with
+    /// folder - or, where what that command needs cannot be told, nothing run. Where a command of several failed, each it said something of failed with that
+    /// (<see cref="ResolverTogether.Said"/>), nothing more run of it - a source not reached is waited for once -, and each other is asked
+    /// again and prepared by its own where it is still not ready. Each answer is kept with
     /// what the project's readiness stands on then (<see cref="IResolverPreparationEntry.StandingAsync"/>), so a project asked
     /// again is not prepared again while that holds; one whose files moved since - another process's preparation of it among
     /// them, which no hold of this sync's keeps out - is asked again as a project first asked is, and kept anew: prepared again
@@ -168,20 +169,23 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
             }
         }
 
-        foreach (var together in lacking.Count > 1 ? await entry.TogetherAsync(lacking, root, cancellationToken).ConfigureAwait(false) : [lacking])
+        foreach (var together in lacking.Count > 1 ? await entry.TogetherAsync(lacking, root, cancellationToken).ConfigureAwait(false) : [.. lacking.Select(one => (IReadOnlyList<string>)[one])])
         {
-            var failed = false;
-
-            if (together.Count > 1)
+            if (together.Count == 1)
             {
-                using var all = await entry.PrepareAllAsync(together, root, cancellationToken).ConfigureAwait(false);
-                failed = (await RunAsync(entry, all.Command, all.Directory, cancellationToken).ConfigureAwait(false)).Failed is not null;
+                answers[together[0]] = await PreparedAsync(entry, together[0], root, ran: null, cancellationToken).ConfigureAwait(false);
+                continue;
             }
+
+            using var all = await entry.PrepareAllAsync(together, root, cancellationToken).ConfigureAwait(false);
+            var (result, failed) = await RunAsync(entry, all.Command, all.Directory, cancellationToken).ConfigureAwait(false);
+            var each = failed is null || result is null ? null : all.Said(result);
 
             foreach (var unit in together)
             {
-                var ran = together.Count > 1 && (!failed || await entry.IsReadyAsync(unit, cancellationToken).ConfigureAwait(false));
-                answers[unit] = await PreparedAsync(entry, unit, root, ran, cancellationToken).ConfigureAwait(false);
+                var said = each?.GetValueOrDefault(unit);
+                var ran = failed is null || said is not null || await entry.IsReadyAsync(unit, cancellationToken).ConfigureAwait(false);
+                answers[unit] = await PreparedAsync(entry, unit, root, ran ? new(said) : null, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -219,10 +223,10 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
     }
 
     /// <summary>
-    /// Prepares <paramref name="project"/>, which is not ready, by its own command, or says it of one a command of several prepared
-    /// (<paramref name="ran"/>), its answer kept with what its readiness stands on now.
+    /// Prepares <paramref name="project"/>, which is not ready, by its own command, or, where a command of several ran for it, says what that said
+    /// of it (<paramref name="ran"/>), its answer kept with what its readiness stands on now.
     /// </summary>
-    private async Task<ResolverPrepared> PreparedAsync(IResolverPreparationEntry entry, string project, string root, bool ran, CancellationToken cancellationToken)
+    private async Task<ResolverPrepared> PreparedAsync(IResolverPreparationEntry entry, string project, string root, RanTogether? ran, CancellationToken cancellationToken)
     {
         var command = await entry.PrepareAsync(project, root, cancellationToken).ConfigureAwait(false);
         var directory = Path.GetDirectoryName(project)!;
@@ -230,8 +234,8 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
 
         if (command is ResolverCommand.Told told)
         {
-            var (failed, withheld) = ran ? (null, Withheld(entry)) : await RunAsync(entry, told, directory, cancellationToken).ConfigureAwait(false);
-            prepared = new ResolverPrepared.Ran(entry.Language, project, told.Shown, directory, failed, withheld);
+            var failed = ran is { } together ? together.Failed : (await RunAsync(entry, told, directory, cancellationToken).ConfigureAwait(false)).Failed;
+            prepared = new ResolverPrepared.Ran(entry.Language, project, told.Shown, directory, failed, Withheld(entry));
         }
         else
         {
@@ -244,16 +248,16 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
         return prepared;
     }
 
-    /// <summary>Runs <paramref name="command"/> in <paramref name="directory"/>: what it said where it failed, and the names its child ran without.</summary>
-    private async Task<(string? Failed, IReadOnlyList<string> Withheld)> RunAsync(IResolverPreparationEntry entry, ResolverCommand.Told command, string directory, CancellationToken cancellationToken)
-    {
-        var (_, failed) = await ResolverChildren.RunAsync(
+    /// <summary>What a command of several did for one project of them.</summary>
+    /// <param name="Failed">What it said of it where it failed for it; null where it did not.</param>
+    private readonly record struct RanTogether(string? Failed);
+
+    /// <summary>Runs <paramref name="command"/> in <paramref name="directory"/> (<see cref="ResolverChildren.RunAsync"/>).</summary>
+    private Task<(ProcessResult? Result, string? Failed)> RunAsync(IResolverPreparationEntry entry, ResolverCommand.Told command, string directory, CancellationToken cancellationToken)
+        => ResolverChildren.RunAsync(
             runner,
             new ProcessRequest { FileName = command.Program, Arguments = command.Arguments, WorkingDirectory = directory, Environment = ResolverChildren.Environment(own, entry.Environment) },
-            cancellationToken).ConfigureAwait(false);
-
-        return (failed, Withheld(entry));
-    }
+            cancellationToken);
 
     /// <summary>The names of the tool's environment a command of <paramref name="entry"/>'s runs without, in order.</summary>
     private IReadOnlyList<string> Withheld(IResolverPreparationEntry entry)
@@ -427,14 +431,19 @@ public interface IResolverPreparationEntry
 /// <summary>The one command that prepares several projects (<see cref="IResolverPreparationEntry.PrepareAllAsync"/>).</summary>
 /// <param name="command">The command.</param>
 /// <param name="directory">The folder it runs in.</param>
+/// <param name="said">What a run of it that failed said of each project alone, by its full path as it was asked; none of one it said nothing of.</param>
 /// <param name="ended">Lets go of what was written for it to read, once it ended.</param>
-public sealed class ResolverTogether(ResolverCommand.Told command, string directory, Action ended) : IDisposable
+public sealed class ResolverTogether(ResolverCommand.Told command, string directory, Func<ProcessResult, IReadOnlyDictionary<string, string>> said, Action ended) : IDisposable
 {
     /// <summary>The command.</summary>
     public ResolverCommand.Told Command => command;
 
     /// <summary>The folder it runs in.</summary>
     public string Directory => directory;
+
+    /// <summary>What <paramref name="failed"/>, a run of it that failed, said of each project alone, so that is what failed of it; none of one it said nothing of.</summary>
+    /// <param name="failed">The run.</param>
+    public IReadOnlyDictionary<string, string> Said(ProcessResult failed) => said(failed);
 
     /// <inheritdoc/>
     public void Dispose() => ended();
@@ -681,6 +690,19 @@ public static class ResolverChildren
             environment[name] = value;
         }
 
+        return environment;
+    }
+
+    /// <summary>
+    /// The environment of a child that Node runs, whichever language's tool it is: <see cref="Environment"/>'s, and Node's cache of compiled code off. A tool turns that cache on for itself, as TypeScript
+    /// 6's do, in the machine's temporary folder and by the path it stands at, where nothing ever removes it: each worktree's own tools would leave theirs. A start is a tenth of a second or so the slower.
+    /// </summary>
+    /// <param name="own">The names of the tool's environment; the process's own where none are given.</param>
+    /// <param name="settings">The language's own settings, which its provider gives; null where it has none.</param>
+    public static Dictionary<string, string?> NodeEnvironment(IEnumerable<string>? own, IReadOnlyDictionary<string, string>? settings = null)
+    {
+        var environment = Environment(own, settings ?? new Dictionary<string, string>());
+        environment["NODE_DISABLE_COMPILE_CACHE"] = "1";
         return environment;
     }
 

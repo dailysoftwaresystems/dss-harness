@@ -103,6 +103,9 @@ root.Subcommands.Add(ContainExecCommand.Create());
 // Started by the contained step in an isolated child's place on Windows, and never typed.
 root.Subcommands.Add(IsolateExecCommand.Create());
 
+// Started by the codebase graph to read a language by a library the tool's own process does not load, and never typed.
+root.Subcommands.Add(GraphReadCommand.Create());
+
 return await RunAsync(args, atTheTerminal: true, CancellationToken.None).ConfigureAwait(false);
 
 async Task<int> RunAsync(string[] arguments, bool atTheTerminal, CancellationToken cancellationToken)

@@ -185,8 +185,8 @@ public sealed class ScanPathsTests
     /// past a name of <c>path</c> through its <c>posix</c> again and again, a Dart one past <c>package:path</c>'s through
     /// its <c>context</c>, and a Python one whose every name ends the dotted name of a value. Each chain is joined to a text,
     /// as a path is read only from one, so its every name that could end a value is asked - and each name a rule looks at is
-    /// a step, however the rule is written. The whole file is read so, its calls and references too: each C++ name of the
-    /// chain qualified by the scopes before it, and a Dart chain's members never asked for a declaration's type. And what the
+    /// a step, however the rule is written. The whole file is read so, its calls and references too, but for C++'s,
+    /// which its reader leaves to clang: a Dart chain's members are never asked for a declaration's type. And what the
     /// file's extract writes grows as the chain does: no reference writes again the names of the chain before it, each a
     /// link to the one made before it where it is qualified by two names or more.
     /// </summary>
@@ -204,7 +204,16 @@ public sealed class ScanPathsTests
     public void AChainOfNames_IsReadInStepsLinearInItsLength(string path, string head, string before, string middle, string after, string tail)
     {
         LinearWork.Holds(count => () => Read(path, Code(count)), 200, path);
-        LinearWork.Grows(count => Writes(Read(path, Code(count))), 200, $"what {path}'s extract writes");
+
+        // What C++ names is clang's to bind, and its reader writes no reference of its own.
+        if (path.EndsWith(".cpp", StringComparison.Ordinal))
+        {
+            Assert.Empty(Read(path, Code(200)).References);
+        }
+        else
+        {
+            LinearWork.Grows(count => Writes(Read(path, Code(count))), 200, $"what {path}'s extract writes");
+        }
 
         string Code(int count) => head + Times(before, count) + middle + Times(after, count) + tail;
     }

@@ -110,6 +110,9 @@ internal sealed class CodebaseAffectedIndex
         _codeSaid = new(CodeSaid);
         _making = new(Making);
         _unbound = new(UnboundFiles);
+        _unboundNames = new(() => Work.Each(_queries.Answering(GraphFileAnswers.Unbound))
+            .SelectMany(path => (_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark.Unbound is not null).GroupBy(mark => mark.Unbound!, StringComparer.Ordinal).Select(name => (Name: name.Key, File: (path, name.Count()))))
+            .ToLookup(name => name.Name, name => name.File, StringComparer.Ordinal));
         _unseen = new(UnseenByKind);
         _builtOn = new(BuiltOnBeside);
         _lacks = new(() => new CodebaseAffectedLacks(_queries, this, Lacking));
@@ -160,6 +163,11 @@ internal sealed class CodebaseAffectedIndex
     /// with the first mark that says why: a step each such file, and no other read.
     /// </summary>
     public IReadOnlyList<(string Path, ExtractDynamic Mark)> Unbound => _unbound.Value;
+
+    /// <summary>By its name, how often each file's code writes a name its resolver binds to nothing (<see cref="ExtractDynamic.Unbound"/>): one read of each such file.</summary>
+    public ILookup<string, (string Path, int Places)> UnboundNames => _unboundNames.Value;
+
+    private readonly Lazy<ILookup<string, (string Path, int Places)>> _unboundNames;
 
     /// <summary>What a language's resolver lacked to bind a project of the view, each once, in order, with the files it left bound to nothing (<see cref="FileExtract.Lack"/>) and the project's own that says so (<see cref="ExtractBuilt.Lack"/>): one read of each such file.</summary>
     public IReadOnlyList<GraphLacking> Lacking => _lacking.Value;

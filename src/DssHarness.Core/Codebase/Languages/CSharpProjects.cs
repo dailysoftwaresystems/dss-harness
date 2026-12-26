@@ -42,8 +42,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// <summary>What a project whose restore has not run is said to be, before the build tool's own words.</summary>
     public const string NotRestored = "not restored";
 
-    /// <summary>The settings every child of C#'s toolchain runs with: no build server kept after it, and nothing told of it.</summary>
-    public static IReadOnlyDictionary<string, string> Settings { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
+    /// <summary>The settings every child of C#'s toolchain runs with: no build server kept after it, nothing told of it, and nothing done in the user's account at an SDK's first command (<see cref="DotnetFirstRun"/>).</summary>
+    public static IReadOnlyDictionary<string, string> Settings { get; } = new Dictionary<string, string>(DotnetFirstRun.Settings, StringComparer.Ordinal)
     {
         ["MSBUILDDISABLENODEREUSE"] = "1",
         ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
@@ -55,8 +55,14 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// <summary>The folder of a build's place what a run of its generators wrote is copied to, until it is put whole in <see cref="GeneratedFolder"/>.</summary>
     public const string TakingFolder = "taking";
 
+    /// <summary>The variables <c>dotnet msbuild</c> starts the build tool with, which an evaluation reads as properties: each told by one, never guessed, and given where the tool is started without it (<see cref="ItemTypesAsync"/>).</summary>
+    private static readonly string[] GivenByDotnet = ["MSBuildExtensionsPath", "MSBuildSDKsPath", "DOTNET_HOST_PATH", "MSBuildLoadMicrosoftTargetsReadOnly", "MSBUILDFAILONDRIVEENUMERATINGWILDCARD"];
+
     /// <summary>The properties of a project read before its compiler command line is asked.</summary>
-    private static readonly string[] Evaluated = ["Language", "TargetFramework", "TargetFrameworks", "ProjectAssetsFile", "NetCoreRoot", "RoslynTargetsPath"];
+    private static readonly string[] Evaluated = ["Language", "TargetFramework", "TargetFrameworks", "ProjectAssetsFile", "MSBuildProjectExtensionsPath", ToolsFolder, .. GivenByDotnet, "NetCoreRoot", "RoslynTargetsPath"];
+
+    /// <summary>The property MSBuild names its own folder by: the SDK's.</summary>
+    private const string ToolsFolder = "MSBuildToolsPath";
 
     /// <summary>
     /// The item types every design-time build is asked for on its command line, whatever its preprocessed project lists
@@ -212,6 +218,23 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         => _packages.TryGetValue(project, out var told) ? told : (null, "its readiness was not asked of its build tool, whose dependency graph of its restore names it");
 
     /// <summary>
+    /// Whether <paramref name="said"/>, a project's own properties, are a C# project's: its language is C#, or it builds for several frameworks and says none -
+    /// the targets that name the language are imported by each framework's evaluation alone, which its compiler command line then is asked of.
+    /// </summary>
+    private static bool IsCSharp(JsonPart said)
+        => Property(said, "Language") is { Length: > 0 } language ? language == "C#" : Property(said, "TargetFrameworks") is { Length: > 0 };
+
+    /// <summary>
+    /// The assets file the restore of the project whose own properties <paramref name="said"/> are writes, as it names it (<c>ProjectAssetsFile</c>); of one that builds for several
+    /// frameworks and names none, for each framework's evaluation alone does, the file each of those takes it to be: <c>project.assets.json</c> in the folder its restore writes to
+    /// (<c>MSBuildProjectExtensionsPath</c>). Null where neither is said.
+    /// </summary>
+    private static string? AssetsIn(JsonPart said)
+        => Property(said, "ProjectAssetsFile") is { Length: > 0 } stated ? stated
+            : Property(said, "TargetFrameworks") is { Length: > 0 } && Property(said, "MSBuildProjectExtensionsPath") is { Length: > 0 } folder ? Path.Combine(folder, "project.assets.json")
+            : null;
+
+    /// <summary>
     /// Whether the C# project at <paramref name="project"/> is ready to be asked, as its build says: its properties read, the
     /// assets file its build names (<c>ProjectAssetsFile</c>) there (<see cref="CSharpPreparation.IsRestored"/>), and its
     /// restore's own no-op check holding against the dependency graph its build gives now, written by the same call
@@ -252,7 +275,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
         var said = evaluated.Json is { } json && json.RootElement.TryGetProperty("Properties", out var named) ? named : default;
 
-        if (evaluated.Why is null && Property(said, "ProjectAssetsFile") is { Length: > 0 } stated)
+        if (evaluated.Why is null && AssetsIn(said) is { } stated)
         {
             _assets[project] = stated;
         }
@@ -262,8 +285,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         }
 
         var ready = evaluated.Why is not null
-            || Property(said, "Language") is not "C#"
-            || Property(said, "ProjectAssetsFile") is not { Length: > 0 } assets
+            || !IsCSharp(said)
+            || AssetsIn(said) is not { } assets
             || (CSharpPreparation.IsRestored(fileSystem, assets) && CSharpPreparation.IsCurrent(fileSystem, project, assets, graph));
 
         // What it read is the build's own where the restore is evaluated as the build is, and kept for the ask that follows
@@ -340,6 +363,10 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         StringComparer? paths = null;
         bool Below(string path, string folder) => Under(path, folder, paths ??= PathCase.In(fileSystem, root ?? Path.GetDirectoryName(project)!));
 
+        // What a target of a build names a file of the tree, or of the graph's own place, by is the path the system says its folder is at, and each is known here by the path it was given by.
+        // Undone where what the build tool answers is read, and nowhere after (MsbuildAsync).
+        var asGiven = CodeGraphTreeRoot.Spelling(fileSystem, new[] { root, intermediate.Path }.OfType<string>());
+
         (JsonText? Json, string? Why) handed = _evaluated.TryRemove(project, out var read) ? read : (null, null);
 
         // What the build tool's response files give the project's evaluation, carried by each run of it after it is told to
@@ -348,7 +375,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         var given = responded.Properties();
         var evaluated = !restoreRan && (handed.Json is not null || handed.Why is not null)
             ? handed
-            : await MsbuildAsync(project, responded.Carried, [.. Evaluated.Select(name => $"-getProperty:{name}")], cancellationToken).ConfigureAwait(false);
+            : await MsbuildAsync(project, responded.Carried, [.. Evaluated.Select(name => $"-getProperty:{name}")], cancellationToken, asGiven: asGiven).ConfigureAwait(false);
 
         if (evaluated.Why is { } unread)
         {
@@ -358,7 +385,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         var properties = evaluated.Json!;
         var said = properties.RootElement.TryGetProperty("Properties", out var named) ? named : default;
 
-        if (Property(said, "Language") is not "C#")
+        if (!IsCSharp(said))
         {
             return CSharpProjectRead.Unread(project, $"its build says its language is '{Property(said, "Language")}', not C#");
         }
@@ -371,7 +398,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             return CSharpProjectRead.Unread(project, "its build names no target framework");
         }
 
-        var assets = Property(said, "ProjectAssetsFile") is { Length: > 0 } assetsFile ? assetsFile : null;
+        // What its preparation read of it was read with no root known.
+        var assets = AssetsIn(said) is { } file ? asGiven?.Invoke(file) ?? file : null;
         var toolset = Property(said, "RoslynTargetsPath") is { Length: > 0 } roslyn ? roslyn : null;
         var dotnet = Property(said, "NetCoreRoot") is { Length: > 0 } netCoreRoot ? netCoreRoot : null;
         var restored = restoreRan || CSharpPreparation.IsRestored(fileSystem, assets);
@@ -388,7 +416,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             // Every item type its project and its imports declare, as its preprocessed project for the framework lists them -
             // one call more where nothing kept says them - asked whole of the design-time build by a response file: no table
             // of types the tool guesses. A listing kept from before where it writes was asked whole with it is listed again.
-            var (types, preprocessed, unlisted) = kept?.Invoke(framework, toolset) is { WritesTold: true } held ? ((CSharpItemTypes?)held, (CSharpPreprocessed?)null, (string?)null) : await ItemTypesAsync(project, framework, toolset, responded.Carried, cancellationToken).ConfigureAwait(false);
+            var (types, preprocessed, unlisted) = kept?.Invoke(framework, toolset) is { WritesTold: true } held ? ((CSharpItemTypes?)held, (CSharpPreprocessed?)null, (string?)null) : await ItemTypesAsync(project, framework, toolset, said, responded.Carried, asGiven, cancellationToken).ConfigureAwait(false);
             IReadOnlyList<CSharpProbe> probes = preprocessed?.Probes ?? [];
 
             if (types is null)
@@ -535,7 +563,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
                         .. AskedItems.Select(type => $"-getItem:{type}"),
                         $"@{response}",
                     ],
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    asGiven: asGiven).ConfigureAwait(false);
             }
             finally
             {
@@ -685,8 +714,9 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// is given in its place - the metadata of the graph's compilation of a project the reference is to - or null where it is
     /// left out; every reference as the command line says where it is null.
     /// </param>
+    /// <param name="asGiven">Writes a text's paths of the tree as the tree is given (<see cref="CSharpCompilations.AsGiven"/>), for the sections of the build's analyzer configurations; each as it stands where it is null.</param>
     /// <param name="cancellationToken">Stops the compiler.</param>
-    public async Task<CSharpGenerated> GenerateAsync(CSharpProjectRead read, CSharpBuild build, string place, ToolFolder running, IReadOnlyDictionary<string, string?>? given = null, CancellationToken cancellationToken = default)
+    public async Task<CSharpGenerated> GenerateAsync(CSharpProjectRead read, CSharpBuild build, string place, ToolFolder running, IReadOnlyDictionary<string, string?>? given = null, Func<string, string>? asGiven = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(running);
         ArgumentNullException.ThrowIfNull(read);
@@ -708,9 +738,28 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         fileSystem.CreateDirectory(place);
 
         var directory = Path.GetDirectoryName(read.Project)!;
+        var configured = 0;
+
+        // Its sections name each file as the build's targets did: a copy names them as the run is given them, under the configuration's own name, which says how it is read.
+        string Configuration(string path)
+        {
+            var at = configured++;
+
+            if (asGiven is null || CSharpCompilations.TextOf(fileSystem, path) is not { } text || Sectioned(text, Path.GetFileName(path).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase), asGiven) is not { } moved)
+            {
+                return path;
+            }
+
+            var copy = Path.Combine(place, "configurations", at.ToString(System.Globalization.CultureInfo.InvariantCulture), Path.GetFileName(path));
+            fileSystem.CreateDirectory(Path.GetDirectoryName(copy)!);
+            fileSystem.WriteAtomic(copy, stream => stream.Write(Encoding.UTF8.GetBytes(moved)), cancellationToken);
+            return copy;
+        }
+
         var lines = build.Arguments.Where(argument => !Writes.Any(write => argument.StartsWith(write, StringComparison.OrdinalIgnoreCase)))
             .Select(argument => argument.StartsWith(Documentation, StringComparison.OrdinalIgnoreCase) ? Documentation + Quoted(Path.Combine(running.Path, "generating.xml")) : argument)
             .SelectMany(argument => Given(argument, directory, given))
+            .SelectMany(argument => Whole(argument, directory, Configuration))
             .Select(Worded)
             .Append($"/out:{Quoted(Path.Combine(running.Path, CSharpCompilations.AssemblyOf(CSharpCompilations.Parse(build.Arguments, directory), read.Project) + ".dll"))}")
             .Append($"/generatedfilesout:{Quoted(generated.Path)}")
@@ -897,11 +946,23 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// design-time build's own properties (<see cref="DesignProperties"/>) and what its response files give its evaluation
     /// (<paramref name="carried"/>, <see cref="Responded"/>), so it imports what that build imports, with the files that read
     /// and <paramref name="toolset"/>, and what its evaluation looks at to decide what it imports, as written; or what the
-    /// build tool said where it gave none.
+    /// build tool said where it gave none. Its answer is a file and no property, so it is asked of the SDK's MSBuild itself, as
+    /// <paramref name="told"/>, the project's own properties, name it and what <c>dotnet msbuild</c> starts it with (<see cref="GivenByDotnet"/>).
     /// </summary>
-    private async Task<(CSharpItemTypes? Types, CSharpPreprocessed? Listed, string? Why)> ItemTypesAsync(string project, string framework, string? toolset, IReadOnlyList<string> carried, CancellationToken cancellationToken)
+    private async Task<(CSharpItemTypes? Types, CSharpPreprocessed? Listed, string? Why)> ItemTypesAsync(string project, string framework, string? toolset, JsonPart told, IReadOnlyList<string> carried, Func<string, string>? asGiven, CancellationToken cancellationToken)
     {
         using var output = new ToolOutput(fileSystem, $"dssharness-preprocessed-{Guid.NewGuid():N}.xml");
+
+        // Started past dotnet's own commands, which would do their first-run work at a new SDK's first (DotnetFirstRun), with what they give the tool.
+        var environment = new Dictionary<string, string?>(_environment, _environment.Comparer);
+
+        foreach (var name in GivenByDotnet)
+        {
+            if (Property(told, name) is { Length: > 0 } value)
+            {
+                environment[name] = value;
+            }
+        }
 
         try
         {
@@ -910,9 +971,9 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
                 new ProcessRequest
                 {
                     FileName = Dotnet,
-                    Arguments = [.. Evaluating(project, carried), $"-pp:{output.Path}", MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties],
+                    Arguments = ["exec", Path.Combine(Property(told, ToolsFolder) ?? string.Empty, "MSBuild.dll"), .. Evaluating(project, carried).Skip(1), $"-pp:{output.Path}", MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties],
                     WorkingDirectory = Path.GetDirectoryName(project),
-                    Environment = _environment,
+                    Environment = environment,
                 },
                 cancellationToken).ConfigureAwait(false);
 
@@ -933,10 +994,11 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             using (var stream = fileSystem.OpenRead(file))
             {
                 listed = Preprocessed(stream);
+                listed = asGiven is null ? listed : listed with { Imports = [.. listed.Imports.Select(asGiven).Distinct(StringComparer.Ordinal)] };
             }
 
-            listed = await CapturedAsync(project, framework, file, listed, carried, cancellationToken).ConfigureAwait(false);
-            var (written, unwritten) = await WrittenAsync(project, framework, carried, cancellationToken).ConfigureAwait(false);
+            listed = await CapturedAsync(project, framework, file, listed, carried, asGiven, cancellationToken).ConfigureAwait(false);
+            var (written, unwritten) = await WrittenAsync(project, framework, carried, asGiven, cancellationToken).ConfigureAwait(false);
 
             return unwritten is not null
                 ? (null, null, unwritten)
@@ -957,9 +1019,9 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// tool said where it told none. Asked with the listing
     /// and kept with it (<see cref="CSharpItemTypes.Written"/>): what the evaluation read is what the listing's key holds.
     /// </summary>
-    private async Task<(IReadOnlyDictionary<string, string>? Written, string? Why)> WrittenAsync(string project, string framework, IReadOnlyList<string> carried, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyDictionary<string, string>? Written, string? Why)> WrittenAsync(string project, string framework, IReadOnlyList<string> carried, Func<string, string>? asGiven, CancellationToken cancellationToken)
     {
-        var (json, why) = await MsbuildAsync(project, carried, [.. WrittenProperties.Select(name => $"-getProperty:{name}"), MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties], cancellationToken).ConfigureAwait(false);
+        var (json, why) = await MsbuildAsync(project, carried, [.. WrittenProperties.Select(name => $"-getProperty:{name}"), MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties], cancellationToken, asGiven: asGiven).ConfigureAwait(false);
 
         if (why is not null)
         {
@@ -991,7 +1053,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// no probe. Or why none is told (<see cref="CSharpPreprocessed.Uncaptured"/>). Nothing is asked where nothing is captured
     /// or read once every property is set; work linear in the text and what is asked.
     /// </summary>
-    private async Task<CSharpPreprocessed> CapturedAsync(string project, string framework, string preprocessed, CSharpPreprocessed listed, IReadOnlyList<string> carried, CancellationToken cancellationToken)
+    private async Task<CSharpPreprocessed> CapturedAsync(string project, string framework, string preprocessed, CSharpPreprocessed listed, IReadOnlyList<string> carried, Func<string, string>? asGiven, CancellationToken cancellationToken)
     {
         var captures = CSharpPropertyPass.Captures(listed.Probes);
         var finals = CSharpPropertyPass.Finals(listed.Probes, listed.Looks);
@@ -1017,7 +1079,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             fileSystem.WriteAtomic(copy, stream => stream.Write(Encoding.UTF8.GetBytes(made.Text)), cancellationToken);
             fileSystem.WriteAtomic(response, stream => stream.Write(Encoding.UTF8.GetBytes(string.Concat(asked.Append("MSBuildProjectFullPath").Select(name => $"-getProperty:{name}\n")))), cancellationToken);
 
-            var (json, why) = await MsbuildAsync(copy, carried, [MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties, $"@{response}"], cancellationToken, Path.GetDirectoryName(project)).ConfigureAwait(false);
+            var (json, why) = await MsbuildAsync(copy, carried, [MSBuildResponseFiles.Set("TargetFramework", framework), .. DesignProperties, $"@{response}"], cancellationToken, Path.GetDirectoryName(project), asGiven: asGiven).ConfigureAwait(false);
 
             if (why is not null)
             {
@@ -1712,9 +1774,11 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// The build tool's answer to <paramref name="arguments"/> about <paramref name="project"/>, given what its response files
     /// give it first (<paramref name="carried"/>, <see cref="Evaluating"/>), started from <paramref name="from"/> - the
     /// project's own folder where none is given - with <paramref name="environment"/>, the one every child of C#'s toolchain
-    /// runs with where none is given: its JSON, or what it said where it failed.
+    /// runs with where none is given: its JSON, or what it said where it failed. A target, or a property's function, that makes a path whole does so from where the system says the folder is, which is
+    /// another path than the tree is given by where that leads through a link: each text of the answer is written by the one the tree and the graph's place are given by (<paramref name="asGiven"/>,
+    /// <see cref="CodeGraphTreeRoot.Spelling"/>) here, so whoever reads one of them - an argument, a reference, where a build writes - knows the file by it; as it was answered where none is given.
     /// </summary>
-    private async Task<(JsonText? Json, string? Why)> MsbuildAsync(string project, IReadOnlyList<string> carried, IReadOnlyList<string> arguments, CancellationToken cancellationToken, string? from = null, IReadOnlyDictionary<string, string?>? environment = null)
+    private async Task<(JsonText? Json, string? Why)> MsbuildAsync(string project, IReadOnlyList<string> carried, IReadOnlyList<string> arguments, CancellationToken cancellationToken, string? from = null, IReadOnlyDictionary<string, string?>? environment = null, Func<string, string>? asGiven = null)
     {
         var (result, failed) = await ResolverChildren.RunAsync(
             runner,
@@ -1742,7 +1806,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
         try
         {
-            return (JsonDepth.ParseDocument(output.AsMemory(start).Span), null);
+            return (JsonDepth.ParseDocument(asGiven is null ? output[start..] : JsonDepth.WithTexts(output[start..], asGiven)), null);
         }
         catch (JsonException ex)
         {
@@ -1752,7 +1816,8 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
     /// <summary>
     /// What every run of the build tool the graph starts begins with: <paramref name="project"/>, no logo, no build node kept
-    /// after it, no response file read by the build tool itself (<c>-noAutoResponse</c>) - one above the tool's own place, or
+    /// after it, and none started beside it (<c>-maxcpucount:1</c>): a run asks of one project, and the build tool would start one for each project that one refers to at
+    /// once, as many as the machine has processors, each costing more than it gives; no response file read by the build tool itself (<c>-noAutoResponse</c>) - one above the tool's own place, or
     /// a switch of one that names targets, writes a log in the tree or reads nothing an evaluation gives, would - and then
     /// what the project's response files give an evaluation (<paramref name="carried"/>, <see cref="Responded"/>), before
     /// what the run asks, as the build tool reads a response file's switches before its command line's - each property the
@@ -1760,7 +1825,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// properties it reads itself ahead of every other argument, passes it after them, and it wins.
     /// </summary>
     private static string[] Evaluating(string project, IReadOnlyList<string> carried)
-        => ["msbuild", project, "-nologo", "-nodeReuse:false", "-noAutoResponse", .. carried];
+        => ["msbuild", project, "-nologo", "-nodeReuse:false", "-maxcpucount:1", "-noAutoResponse", .. carried];
 
     /// <summary>
     /// What the build tool's response files give an evaluation of the project at <paramref name="project"/>, read as the
@@ -1797,6 +1862,74 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             ? file is null ? [] : Referenced(reference, file)
             : Referenced(reference, reference.Reference));
     }
+
+    /// <summary>
+    /// <paramref name="argument"/> of a command line, each source, additional file and analyzer configuration it names named whole from the project's folder
+    /// <paramref name="directory"/>, as the tree is given; any other argument as it stands. The compiler makes a relative one whole from the folder the system says it runs in, which off Windows
+    /// is where the links of the path it was started in lead: a generator would then name a file by another path than the tree's, and the build's analyzer configuration, whose sections name
+    /// each file whole, would say nothing of it.
+    /// </summary>
+    /// <param name="argument">The argument.</param>
+    /// <param name="directory">The project's folder.</param>
+    /// <param name="configuration">The analyzer configuration the run is given for one, by its full path.</param>
+    private static IEnumerable<string> Whole(string argument, string directory, Func<string, string> configuration)
+    {
+        if (argument is ['/' or '-', ..])
+        {
+            var option = Named.FirstOrDefault(option => argument.AsSpan(1).StartsWith(option, StringComparison.OrdinalIgnoreCase));
+
+            if (option is null)
+            {
+                return [argument];
+            }
+
+            var line = CSharpCommandLineParser.Default.Parse([argument], directory, sdkDirectory: null);
+            return line.AdditionalFiles.Select(file => Path.GetFullPath(file.Path, directory)).Concat(line.AnalyzerConfigPaths.Select(path => configuration(Path.GetFullPath(path, directory))))
+                .Select(path => $"/{option}{Quoted(path)}");
+        }
+
+        return [argument is [] or ['@', ..] || argument.Contains('\0') ? argument : Path.GetFullPath(argument, directory)];
+    }
+
+    /// <summary>
+    /// The text of the analyzer configuration <paramref name="text"/> with each section that names a file of the tree by another path than the tree is given by naming it by that one, as the run for the
+    /// generators is given the file; null where it stands as it is. Only one that is global names files so: a section of any other is read from the folder it stands in. A step each line.
+    /// </summary>
+    private static string? Sectioned(string text, bool global, Func<string, string> asGiven)
+    {
+        var (lines, moved, within) = (text.Split('\n'), false, false);
+
+        for (var at = 0; at < lines.Length; at++)
+        {
+            Work.Step();
+            var line = lines[at].Trim();
+
+            if (line is ['[', .., ']'])
+            {
+                within = true;
+
+                if (!global)
+                {
+                    return null;
+                }
+
+                if (CSharpRazorVersion.Unsectioned(line[1..^1]) is var named && Path.IsPathFullyQualified(named) && Path.GetFullPath(named) is var full && asGiven(full) is var given && given != full)
+                {
+                    lines[at] = $"[{CSharpRazorVersion.Section(PathContainment.Forward(given))}]";
+                    moved = true;
+                }
+            }
+            else if (!within && line.Split('=', 2) is [var key, var value] && key.Trim().Equals("is_global", StringComparison.OrdinalIgnoreCase))
+            {
+                global = value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return moved ? string.Join('\n', lines) : null;
+    }
+
+    /// <summary>The options that name files a generator is given, each by its path (<see cref="Whole"/>).</summary>
+    private static readonly string[] Named = ["additionalfile:", "analyzerconfig:"];
 
     /// <summary>
     /// <paramref name="reference"/> written as a compiler command line's arguments, naming <paramref name="file"/>, as the build's

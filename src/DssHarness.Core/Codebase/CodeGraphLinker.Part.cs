@@ -173,14 +173,14 @@ public static partial class CodeGraphLinker
     }
 
     /// <summary>
-    /// <paramref name="held"/>'s file with the nodes alone at <paramref name="nodes"/>, which hold each key of <paramref name="asked"/> a node of it does, and of its references none but their bases: to every finding that
+    /// <paramref name="held"/>'s file with the nodes alone at <paramref name="nodes"/>, which hold each key of <paramref name="asked"/> a node of it does, of its references none but their bases, and of the edges its compiler says those at <paramref name="edges"/>: to every finding that
     /// reads no other key of it, the same file (<see cref="Relink"/>'s own rule). The file whole where what is left holds one of those keys otherwise.
     /// </summary>
-    internal static CodeGraphFile Cut(FileParts held, IReadOnlySet<uint> asked, HashSet<int> nodes, PartsReader reader)
+    internal static CodeGraphFile Cut(FileParts held, IReadOnlySet<uint> asked, HashSet<int> nodes, IReadOnlyCollection<int> edges, PartsReader reader)
     {
         var extract = held.File.Extract!;
 
-        if (nodes.Count == extract.Nodes.Count)
+        if (nodes.Count == extract.Nodes.Count && edges.Count == (extract.Edges?.Count ?? 0))
         {
             return held.File;
         }
@@ -189,7 +189,7 @@ public static partial class CodeGraphLinker
         var ids = kept.Select(node => node.Id).ToHashSet();
         var cut = held.File with
         {
-            Extract = extract with { Nodes = kept, References = [.. held.Bases.Where(reference => ids.Contains(reference.From))], Literals = [] },
+            Extract = extract with { Nodes = kept, References = [.. held.Bases.Where(reference => ids.Contains(reference.From))], Edges = edges.Count == 0 ? null : [.. edges.Select(at => extract.Edges![at])], Literals = [] },
         };
         var left = reader.Of(cut, asked).Parts;
 

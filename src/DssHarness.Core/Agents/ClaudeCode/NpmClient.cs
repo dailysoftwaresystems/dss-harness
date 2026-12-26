@@ -21,14 +21,14 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// </remarks>
 /// <param name="processRunner">Runs npm and node.</param>
 /// <param name="fileSystem">Looks at the scripts npm is made of.</param>
-/// <param name="filePermissions">Says whether a file the PATH names is one this machine starts, as the runner asks it.</param>
+/// <param name="isExecutable">Says whether a file the PATH names is one this machine starts, as the runner asks it.</param>
 /// <param name="platform">The system this is.</param>
 /// <param name="environment">Reads an environment variable - the PATH; the process's own where none is given.</param>
 /// <param name="clock">Measures each question of npm and node as it is waited for and told (<see cref="ProgramWait"/>); the system's clock where none is given.</param>
 public sealed class NpmClient(
     IProcessRunner processRunner,
     IFileSystem fileSystem,
-    IFilePermissions filePermissions,
+    Func<string, bool> isExecutable,
     IHostPlatform platform,
     Func<string, string?>? environment = null,
     TimeProvider? clock = null)
@@ -38,7 +38,7 @@ public sealed class NpmClient(
 
     private readonly IProcessRunner _processRunner = processRunner;
     private readonly IFileSystem _fileSystem = fileSystem;
-    private readonly IFilePermissions _filePermissions = filePermissions;
+    private readonly Func<string, bool> _isExecutable = isExecutable;
     private readonly IHostPlatform _platform = platform;
     private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -93,7 +93,7 @@ public sealed class NpmClient(
         if (_platform.Current != PlatformId.Windows)
         {
             // A script the system starts: found for its name and started for it.
-            var npm = ProcessRunner.Located("npm", ["npm"], path, windows: false, _filePermissions.IsExecutable);
+            var npm = ProcessRunner.Located("npm", ["npm"], path, windows: false, _isExecutable);
 
             return npm.Path is { } program
                 ? new NpmFound(new NpmProgram(program, []), null)
@@ -103,7 +103,7 @@ public sealed class NpmClient(
         // Within each directory npm.exe - a program - beats npm.cmd; the first of either the PATH names is the one taken,
         // as the system itself resolves a name. Where the PATH gives only the batch file, the tool does what that file
         // does, so the batch file is never started.
-        var located = ProcessRunner.Located("npm", ["npm.exe", "npm.cmd"], path, windows: true, _filePermissions.IsExecutable);
+        var located = ProcessRunner.Located("npm", ["npm.exe", "npm.cmd"], path, windows: true, _isExecutable);
 
         return located.Path switch
         {
@@ -136,9 +136,9 @@ public sealed class NpmClient(
         var beside = Path.GetDirectoryName(cmd) ?? ".";
         var node = Path.Combine(beside, "node.exe");
 
-        if (!_filePermissions.IsExecutable(node))
+        if (!_isExecutable(node))
         {
-            var located = ProcessRunner.Located("node", ["node"], path, windows: true, _filePermissions.IsExecutable);
+            var located = ProcessRunner.Located("node", ["node"], path, windows: true, _isExecutable);
 
             if (located.Path is not { } onPath)
             {
@@ -154,7 +154,7 @@ public sealed class NpmClient(
         }
 
         var asked = Path.Combine(beside, "node_modules", "npm", "bin", "npm-prefix.js");
-        var prefix = await AskAsync(node, [asked], say, tell, cancellationToken).ConfigureAwait(false);
+        var prefix = await AskAsync(node, [asked], beside, say, tell, cancellationToken).ConfigureAwait(false);
 
         if (prefix is { Length: > 0 })
         {
@@ -223,14 +223,15 @@ public sealed class NpmClient(
 
     /// <summary>
     /// One question of node, awaited to its end and told while it lasts, its answer trimmed; null where it would not
-    /// answer - which <c>npm.cmd</c> itself passes over for the <c>npm-cli.js</c> beside it, as this does.
+    /// answer - which <c>npm.cmd</c> itself passes over for the <c>npm-cli.js</c> beside it, as this does. Asked in <paramref name="directory"/>,
+    /// where <c>npm.cmd</c> lies: npm reads the <c>.npmrc</c> of a project it is started in, whose <c>prefix</c> would name another npm.
     /// </summary>
-    private async Task<string?> AskAsync(string program, IReadOnlyList<string> arguments, Action<string> say, Action<Waiting.WaitTold>? tell, CancellationToken cancellationToken)
+    private async Task<string?> AskAsync(string program, IReadOnlyList<string> arguments, string directory, Action<string> say, Action<Waiting.WaitTold>? tell, CancellationToken cancellationToken)
     {
         try
         {
             var asked = await ProgramWait.ToItsEndAsync(
-                    token => _processRunner.RunAsync(new ProcessRequest { FileName = program, Arguments = arguments }, token).SayingUnreached($"'{program}' saying npm's prefix", say),
+                    token => _processRunner.RunAsync(new ProcessRequest { FileName = program, Arguments = arguments, WorkingDirectory = directory }, token).SayingUnreached($"'{program}' saying npm's prefix", say),
                     $"'{program}' to say npm's prefix",
                     tell ?? (_ => { }),
                     _clock,

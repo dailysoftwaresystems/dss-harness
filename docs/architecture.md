@@ -9570,7 +9570,8 @@ browser too, for npm starts what those settings name; composer by two options ev
 (`ComposerOff`), from the version that heeds them before any script (`ComposerSince`), read in the text of its own file
 (`AgentProgramRule.ComposerVersion`). What runs a program of a package it may fetch (npx, `npm exec`, `pnpm dlx`) is held
 by the isolation alone: npm reads a package's place after its name's `@`, and takes the package and a shell's line from an
-`.npmrc`, which no environment empties. pnpm, yarn and bun, whose documentation says as much as npm 10's did, are held by the isolation alone; so is every manager
+`.npmrc`, which no environment empties. pnpm and yarn are held whatever the verb (`Another`): pnpm from 10 on and corepack's shims first fetch the version `packageManager` names,
+and yarn runs the file `yarnPath` names, which no one setting switches off in every version. So is an npm whose version is not beside its file: a version manager's, or corepack's. pnpm, yarn and bun, whose documentation says as much as npm 10's did, are held by the isolation alone; so is every manager
 whose packages run code as they are built or installed, but for its verbs that read (`Quiet`), and what fetches a package
 and runs it, installs for the machine or writes settings of the user's (`Outside`, `Fetched`), whichever program the words name. `uv run` is kept by its
 environment (`UvOff`): its no-sync alone still builds what a script's first lines name. A script `bun` or `deno` runs
@@ -9586,7 +9587,11 @@ refusal of a shell guards is an agent's word read by a shell's grammar, or a she
 installed `#!` script (pyenv's shims, `mvn`) is run, its words reaching it as an argument list, one that leads into a
 place an agent's work can write (`ProgramGround.Agents`: the main checkout, the worktrees root, the agent's roots, the
 temporary directory, the isolation's own) is refused, and a Windows batch file is refused wherever it lies, for
-`cmd.exe` reads its words. The PATH the program is found on and given leaves out each directory in such a place
+`cmd.exe` reads its words. One a package manager wrote for a script Node.js runs is not started either: `NodeShims` reads the
+script out of it, only where the file is to the letter one of the forms npm and pnpm write, and that script is judged as the
+link of its name is on the other systems and started with Node.js (`ProgramJudged.By`), with the `NODE_PATH` pnpm's form sets;
+npm's own is the one npm names (`NpmClient`), asked where `npm.cmd` lies, so that no `.npmrc` of a project names another. Only what this tool starts itself is so
+read: a program that starts another would start the batch file, so one it names is refused. `npx` and `npm exec` stay refused there, for npm starts a package's program through `cmd.exe`. The PATH the program is found on and given leaves out each directory in such a place
 (`AgentProgramRule.PathOutside`). Every row of the table is judged one way or refused, so a row added to it is refused
 until it is read here. A list of names cannot be complete - a copy of a shell under another name, or a shell a program
 starts by itself, is not told - and what holds those is the isolation. `AgentProgramPaths` reads which part of an
@@ -9638,7 +9643,12 @@ phase that names none of its own and is not left running - a set-up's commands, 
 it: under `required` (`SetUpConfinement`) each runs from an empty directory of the execution's own outside every tree
 (`ExecutionIsolation.Outside`, `outside/<id>` under the isolation's own beside `caches/` and `tmp/`, made with the
 held decision and removed with it), so a program that finds its project where it runs or above it finds none of the
-agents'. `LegSetUps` fails the leg (`failed`, a refusal of the run, never a skip) before any set-up is held where the PATH a command finds programs on by their names -
+agents'. The first command of a .NET SDK in the user's account runs there too, before a leg's work, a program of an agent's or a hook starts (`DotnetFirstCommand`): `dotnet` writes
+its first-use mark in the account and NuGet its configuration, which no setting stops and which fails inside, where the account is read-only. One command makes both,
+`dotnet nuget list source`, run once for the SDK that `dotnet --version` names for a `global.json` made of what the tree's own asks - its version, how that rolls forward, whether a preview will do, never its
+`sdk.paths`, whose SDK would be the agents' - and never by a `dotnet` that stands where agents write. An account that holds the mark of every SDK installed has nothing started. What fails is said by the
+leg's line, the program's answer (`ExecutionIsolation.UnreadiedSdks`) or, of a commit's or a push's hooks, the step's refusal where git failed (`BesideTheHooksWords`), not tried again in the process, and the work
+starts; so is an SDK that stands in a folder of the tree's `sdk.paths` and has no mark, and a file that could not be written or looked at. A `global.json` below the tree's root is not read: which folder a command will start in is not known before. `LegSetUps` fails the leg (`failed`, a refusal of the run, never a skip) before any set-up is held where the PATH a command finds programs on by their names -
 its own `env`'s, the leg's environment's or this process's, as the runner that starts it reads the environment it starts
 with (`IProcessRunner.Sees`), the host's program directories put around it as that start puts them
 (`ProcessRunner.Around`, the one putting of them there) - is read by that walk
@@ -11952,8 +11962,8 @@ be either's. A registry the agent's rows change is a change the fold brings into
 compared alike, whatever way it came: the main tree's file as the rows were weighed against that file with them
 applied (`OwnContents.WrittenAsync` gives the bytes the rows leave as a file), so the section they go in is told and
 the registry is among the changes below. What its changes changed was before them (`CodebaseAffected.Before`, a `GraphBefore`: what reached
-anything they took out of the agent's tree - its callers, what it overrode and so what answers in its place - and all
-else no later view says) is told of all of them together, the changes in the graph's words as the code itself says them
+anything they took out of the agent's tree - its callers, what it overrode and so what answers in its place, and what came to it
+through a declaration only a compiler makes, which is made otherwise now - and all else no later view says) is told of all of them together, the changes in the graph's words as the code itself says them
 (`CodebaseCodeChanges`, below), never as the lines do: what reviewers and the records read is what was edited, and what is
 tested is what of the code changed. Whether a file can be run (`CodeFileSides.Runs`) and what is no text is a change of the
 file - none is told of a file that was not compared, whose change is not known. The agent's view is synced whole for it, and made where the run had made
@@ -14212,9 +14222,8 @@ naming no file of the tree bind (`OutsideImport`), a name written alone nothing 
 it (`Unbound`), a member of a value whose type no declaration says, in a file bound by its declarations alone (`Untyped`),
 a fixture no scope or serving import provides (`UnprovidedFixture`) - so that an answer says in full of a
 file the limits it shows, and of none it does not. Every limit a reader marks names the kind of its mark, and every limit
-that says a reference is bound by its name alone - a receiver whose type the file does not say, in every language: C's
-`untyped-calls`, C++'s `overloads` and `auto-values`, C#'s `untyped-values` and `generic-extensions`, a Vue component's
-`inferred-types` and `union-types` and
+that says a reference is bound by its name alone - a receiver whose type the file does not say, in every language no compiler binds: C#'s
+`untyped-values` and `generic-extensions`, a Vue component's `inferred-types` and `union-types` and
 `any-values`, Python's `duck-typing` - names `Candidates`, what the linker gives such a reference left among several, and
 such a name links to a declaration of its own language or of one its implementation shares names with alone
 (`ICodeGraphExtractor.SharesNamesWith`: JavaScript, TypeScript, Vue and HTML; C and C++; C# and Razor), never across
@@ -14224,7 +14233,7 @@ declares it (a page's `class="btn"` a style sheet's `.btn`); the contract's kit 
 implementation whose code another reads - an HTML page's scripts and styles, a Vue component's, a Razor file's C# - says
 that reader's limits among its own (`JsHelp.Unseen`, `TypeScriptExtractor.TypesUnseen`, `CssExtractor.SheetUnseen`,
 `CSharpExtractor.CodeUnseen`). Beside the calls, every
-reader of C#, JavaScript, TypeScript, PHP, Dart, C, C++ and Python gives each member a member reads or writes without calling
+reader of C#, JavaScript, TypeScript, PHP, Dart and Python (what C and C++ name is clang's to say, below) gives each member a member reads or writes without calling
 it - a field, a property, a constant, an enum member, a `case`'s constant (Dart's pattern
 constants among them), the first name of a receiver's chain - a member's or, in JavaScript and TypeScript, an
 element's - where the reader takes it for a value (JavaScript and TypeScript by what the file says of the name: a
@@ -14232,9 +14241,7 @@ variable, a function, an import's binding but a namespace's and a type-only one'
 branches - as a `uses` reference (a name a C# `nameof` names, bound by its compiler, is a `spells` one, which runs nothing: an answer shows it and no test
 is chosen by it), qualified as its receiver is where the file says - a chain of
 any length written as links, each name's use qualified by a link to the use of the name before it
-(`ExtractQualifier.Link`, its names spelt back by `FileExtract.Written`) - a chain of C++ scopes too, each scope written
-between two `::` a use of its own, a template's name before its arguments among them, and what follows a `::` qualified
-by a link to it, the chain's first scope by its one name - but Python's, whose names past the first member
+(`ExtractQualifier.Link`, its names spelt back by `FileExtract.Written`) - but Python's, whose names past the first member
 are values by no name the file types (below) - one past a C# variable
 of a declared type its first name's use qualified by that type, so it is read through each name's
 type as one past a field is, a C# value its own expression says the type of (a literal, a `typeof`, what `GetType()`
@@ -14242,15 +14249,13 @@ gives, an `as`, a `default`: `CSharpExtractor.Inferred`) a value of that type, a
 of no said type given it - where nothing the call is written with can make what it returns a type of the repository's (no
 type arguments, on a type written with none, given nothing but values of the language's own types: `Returned`) a link to
 that call (`ExtractQualifier.Link`), read by the linker as what the call returns - and reads an enum
-member's value as the member's code - C's, C++'s and
+member's value as the member's code -
 TypeScript's as C#'s, PHP's and Dart's. A type the code writes is no use but a `references` edge, in every reader - a
-declaration's, a cast's, a `sizeof`'s, a template's or a call's type arguments (a C++ template's value argument read as
-code), a parameter's of a lambda, a closure, an arrow or a function a body writes and its return type, a PHP anonymous
-class's bases, traits and member types, an `as`'s or an `is`'s, a pattern's, a TypeScript assertion's (`<T>x`) - C and C++
-taking a bare name in parentheses for a type's where the file knows it as no value, a C# `x is State.Done` both a
+declaration's, a cast's, a `sizeof`'s, a call's type arguments, a parameter's of a lambda, a closure, an arrow or a function a body writes and its return type, a PHP anonymous
+class's bases, traits and member types, an `as`'s or an `is`'s, a pattern's, a TypeScript assertion's (`<T>x`), a C# `x is State.Done` both a
 reference and a use of `Done`, which the syntax cannot tell apart; a declaration is no use either - each declarator of
 `int a = 1, b`, read up to a name the reader's own rule says the next declaration declares where a statement leaves out
-what ends it (`ScanCalls.LaterDeclarators`), so the declarations of one level read no token twice, a pattern's variables, a macro's parameter, a function pointer's own parameters, a structured binding, a
+what ends it (`ScanCalls.LaterDeclarators`), so the declarations of one level read no token twice, a pattern's variables, a
 discard - nor is a type or a namespace a member is reached
 through, nor a label a `goto`, a `break` or a `continue` names (`ScanCalls.NamesLabel`), and a member named as a word of
 the language - PHP's `$node->parent`, `FieldType::String` - is its member's use. A use that names nothing the
@@ -14357,7 +14362,7 @@ helper makes, a Pest test a closure the file keeps makes, a Dart test outside `m
 a closure's the code keeps in a variable or hands back - a test of a Python class
 a function makes, a use of a C++ macro of the project's own that writes a framework's test - another file's, given
 arguments and a body where a declaration stands, a test where the link finds the macro it calls is one, or a macro
-whose text calls one, any number of macros up (`ExtractNode.TestByMacro`, `CodeGraphLinker.TestsByMacro`), the macro then no test itself, and the code it is where the
+whose text calls one, any number of macros up, each the macro of that name a unit clang read defines (`ExtractNode.TestByMacro`, `CodeGraphLinker.TestsByMacro`), the macro then no test itself, and the code it is where the
 macro writes none - each run in groups its caller's code makes, which every strategy that
 names a test by its groups takes for any. Such a test runs in its caller's file, never the function's: the files it is
 listed by (`GraphAffectedTest.Files`) are those of the code that calls the function - through each function that calls
@@ -14453,7 +14458,7 @@ refuses, in each; definitions whose names differ in case alone, of which v3 keep
 every member of the name on the type and its bases. A member a nearer type hides is found as reflection finds it - the
 hiding one, never the one it hides. An attribute a base bears whose usage nothing says is not taken as inherited. A
 member the code itself names - `nameof`, `typeof` - is a reference of its own and links it whatever the data source says. C++'s are GoogleTest's, Catch2's, doctest's and Boost.Test's,
-each macro's test in its fixture's scope, which it makes, using the suites it is in and - by its suite's name, whatever
+each macro's test making its fixture, using the suites it is in and - by the suite clang says both are of, whatever
 file holds it - what `INSTANTIATE_TEST_SUITE_P` and its like give it; a name several frameworks share (`TEST_CASE`) is
 told by what the file includes, then by what only one of them has, then by its arguments, and else is each's it may be,
 with no name where each prints another (a `SCENARIO`); a test registered by a call is a test of its own that calls the
@@ -14872,23 +14877,47 @@ a name of a package of the tree finds nothing, the project of the file that impo
 once it or a map beside it moved. A call in a test file of the project's own test function
 is followed the same way to a framework's (`TypeScriptTests`), and the file read again with what it makes. A member
 of a value with no type (`JsReading.AnyValue`), a name it finds no declaration of (`TypeScriptBinder.Undeclared`), a module it finds nothing of (`TypeScriptImports.Unfound`) and one a
-mock names by a string (`TypeScriptBinder.Mocked`) are marks, and links of nothing. A change asks again the files it
-names and each that reaches one of them through the imports the compiler resolved - those JavaScript's comments write its types by among them -, at any remove
-(`TypeScriptImports`), a file come or gone those that name one like it or nothing found; every file where a
+mock names by a string (`TypeScriptBinder.Mocked`) are marks, and links of nothing. Each file is kept with what it shows those that import it and what its own code takes of others (`ExtractShape`): the
+declarations its compiler writes of it, inferred types worked out (`TypeScriptServer.DeclarationsAsync` - `tsserver`'s `emit-output`, version 7's command line into a folder of the graph's own), read by
+name (`TypeScriptDeclarations`), with which node each name of them is here (`TypeScriptShapes`); where they write out a type with no name, which says nothing of where its members are from, what is made of
+it is made of the code that makes it, and of each name that code uses, of the file and of others (`TypeScriptCode`), and what is made of a name declared to every file is made of the file that declares it, whole (a file git ignores that comes to add to such a name asks each file made of the one that declares it). A file git ignores that is written again, or goes, moves whatever is made of it. One that adds to what others declare is held for that, whether or not a name was found in it. That is told of one that stands beside a file of the tree's own code: of one in a folder that holds generated files alone, as `.nuxt/types`, only the names found in it are followed, and what it adds by what a type of it extends alone is not: who uses that type keeps the link it had until its own file is asked, or the graph is made whole again. Where what moves is taken by a file that adds to what others declare (`declare module`, or an interface or a namespace every file sees), every file that reaches the change is asked, and each a name of which was bound to nothing: no name says who uses what was added. Of the files that reach a changed one through the imports the compiler resolved - those JavaScript's
+comments write its types by, and those a file git ignores writes, among them -, and through what its names were bound into with no import, a component registered for every template or a declaration to
+the program, at any remove (`TypeScriptImports`), a change asks again the files it names, and then, round by round, those whose code
+takes a name that moved, or one made of it (`TypeScriptMoves`), a file git ignores between two giving on whatever moves behind it: an edit inside a body asks its file alone. One whose declarations are not told moves whole - the compiler writes none, a type of it has no
+name to write, or, of version 7's command line, which is not shown what the server is, the project reads sources outside the repository, beside which it would write, or a build's output by where that stands, or Vue's components are made -, and so does a component of Vue's, which takes what the code its tools make of it does and each file it sees with no import, and what it shows others is not told, so that an edit of one asks whatever uses it, at any remove -, and one whose tests were told through another's code is asked where that one changed. A file
+come or gone has asked those that name one like it or nothing found; every file where a
 configuration or a manifest changed, a file that is no module did or one that declares in another's name (`declare module`, `declare global`), or what a compiler's files hold or what a package manager last
 installed is another (`TypeScriptIndex`), told by what each holds and never by where it stands. What a module's name finds that the graph does not link there - a
 generated file, a build's, one of the checkout around -, what such a file names in turn, and what a name finds nothing for, at each path the configuration maps it to, is kept with how it
 stood and who names it (`TypeScriptOutside`), as is each such file an answer ends in, though no module names it: where one stands otherwise, or another its name finds first is there, those are asked,
 and what reaches them. A file of code the graph does not hold that comes or goes beside those it does (`TypeScriptIndex.Beside`) has asked each file of its name, whatever imports one, and each file a name of
 which was bound to nothing, as does one of them that declares to every file and holds other than it did; one that declares to every file and comes where no file of the graph stands is not seen until a file it speaks to changes, and one that gives
-a member to a type which already had one of that name, bound to another's, not until the file that names it does. A view takes up the record of the tree it was made
+a member to a type which already had one of that name, bound to another's, not until the file that names it does. A component of Vue's the graph does not hold is none of
+these (`TypeScriptProjects.IsScript`): nothing is made of it, so what imports it is bound to nothing there. A view takes up the record of the tree it was made
 from (`CodeGraphTree.MadeFrom`), each such file told by the view's own at its path, but where a package's name leads to that checkout from the view too: so its first sync asks what differs from the main checkout and no more; and a sync in another process
 follows the tree's own last bind, a view its own and not the main checkout's, by the entries that bind left (`CodeGraphTree.Before`). A side of a comparison is bound with its texts shown to the compiler in
 place of the tree's, by the tree's configurations as they stand. A project with no compiler, or one that cannot be
 asked, is lacking whole (`ExtractLack`), so every test of it runs; one question the compiler refuses leaves so the project of that file. A
-project built on a lacking one is bound as any: that a change which comes to the lacking one runs its tests too is for the affected walk to say. An HTML page's scripts and a Vue component's are
-still looked up by name.
-JavaScript and TypeScript share one reader (`JsReading`, over `JsLexer`), JSX and TSX with them; how it says a name is looked for is for the code a page or a component holds. The lexer tells a
+project built on a lacking one is bound as any: that a change which comes to the lacking one runs its tests too is for the affected walk to say.
+A Vue component is bound by that compiler too, over the TypeScript the project's own Vue tools make of it - `@vue/language-core`,
+which `vue-tsc` and the editor's plugin bring (`VueToolsFinder`), from version 2.2 on -, the text `vue-tsc` has TypeScript check. The
+compiler is shown it as a file beside the component's, on no disk (`Cart.vue.ts`), where an import of `./Cart.vue` finds it; each name is asked at the
+place that text holds it, and each answer led back to where the component's file writes it, by the tools' own map (`VueMade`). What is in that text
+and in no place of the file is the component itself, where it is its module or default export, and is else marked and linked to nothing. A file that stands where a component is shown, or that is found before it (`Cart.vue.ts`), is itself, and the component lacking.
+A component registered for every template (`GlobalComponents`) is what the compiler says of the last name of each `typeof` its declaration writes (`VueRegistering`), in a file of the tree or in one a
+plugin generated and git ignores. The tools make a
+component once for what it holds: what they made is kept in the graph's place (`VueComponents`), and read from that of the graph a view's was made from, all of it made again only where a
+configuration, the packages or the tools moved, or a plugin of the project's own that a configuration names for them - any file of the tree they loaded with `require`
+(`TypeScriptIndex.Loaded`) -, and none are started where no component changed. What was made of one that is gone
+is taken out when all of it is made again: until then the older side of the change it went in is bound by the configuration that compiled it, which no tool tells of a file that is not there. A component is compiled by the configuration
+those tools say includes it, for no compiler reads a `.vue` of itself. With no such tools, or with no TypeScript up to 6 they can load, the project's
+components are lacking, with how to mend it, and its other files are bound. **The one program in another language than C# this tool holds** is
+`VueCompiler.Program`: those tools are a library with no command that writes what they make, so some twenty lines of JavaScript call them and hand out the
+text and the map, a question a line. They give those tools no way to write a file: version 2.2 would lay one of types in the project's packages, and so puts them into what it makes. They stand in that one constant, are given to Node as an argument, are written into no file, run held as every tool
+of the graph that loads the project's code (`GraphToolchain.Held`), and hold no rule: what is asked, and what an answer means, is C#'s.
+No compiler is asked of an HTML page's own scripts or an Angular template's code: each line that names something
+is marked, and linked to nothing (`EmbeddedCode.Unlinked`).
+JavaScript and TypeScript share one reader (`JsReading`, over `JsLexer`), JSX and TSX with them. The lexer tells a
 regular expression from a division by what the slash follows, keeps a template whole with each `${...}` said to be code,
 and in a JSX file reads an element - its tags, a component's type arguments (`<Table<User> />`), attributes, text and the
 elements it holds - as one token whose code and whose tags' names it says; a statement ends where JavaScript's automatic semicolons end it, and a type where
@@ -14995,13 +15024,10 @@ control-flow block or a `{{ }}` in its text - and that writes no other engine's 
 every framework's template shares (`MarkupTemplates`, which a Vue component's template block is read by too, over
 `MarkupDialect`: each kind says which tag is a component's and which closes itself, what each attribute's value is to
 it, how a loop's or a structural directive's value is read - Angular's microsyntax with its `let`, its `as` and its
-context's `$index` - which blocks its text writes and what each binds, how an expression's pipes are read, and which
-names a view declares): each attribute's, mustache's and block's code by the JavaScript reader as the framework's
-compiler writes it, a pipe's arguments its expression's and its name an `instantiates` of `|name`; a `#ref` declared over
-its whole view - the template, an `ng-template`'s content, a structural element or a block's body - and a `let-x` over
-its element; and each name it reads by itself a `this` reference, which the linker finds on the class that names the
-template's file its template, where the template declares no type of its own (the `Templates` key of a link: a
-component that names, renames or drops a template file makes that file's references found again). A template's text is
+context's `$index` - which blocks its text writes and how an expression's pipes are read): each pipe an `instantiates`
+of `|name`, and each attribute's, mustache's and block's code read by the JavaScript reader for the literals and the
+paths it holds, its names linked to nothing. A class names the template's file its template (the `Templates` key of a
+link). A template's text is
 held by the innermost section around it, as a page's is.
 
 What a project is built and tested with, and what it takes in, every project's reader says by one owner
@@ -15919,12 +15945,8 @@ engine written into a name (Angular's `{{ }}`; on a page, `{{ }}`, `{% %}` and `
 piece with it, whatever white space it holds, and no class (`MarkupDialect.Classes`) - and an id a `uses` of `#id`, looked for among rules
 alone by a qualifier of its own (`selector`); which tag is a component's, an `instantiates`; and what each attribute's
 value is (`MarkupRole`) - a handler's code, a bound expression, a loop, the names a slot declares, or nothing the graph
-reads. What that code calls, uses and declares is never the dialect's to say but its language's reader's: each
-markup's reader gives it the code as its framework compiles the value - an HTML `on*` the body of the function HTML
-makes of it, a Vue handler that names a member a call of it with what the event gives - each piece the body of a
-function of its own whose parameters are the names the markup declares where the piece stands that it names, found by
-one walk that holds each name once over the stretch it is declared for (`DeclaredNames`), so no name one piece declares
-is another's; the JavaScript reader or the C# reader reads them (`EmbeddedCode.Script`, `CSharpEmbedded.Read`) and
+reads. What that code holds is never the dialect's to say but its language's reader's: each piece is the body of a
+function of its own, the JavaScript reader or the C# reader reads them (`EmbeddedCode.Script`, `CSharpEmbedded.Read`) and
 each function is folded into the markup's node it stands for. Code a markup file holds is embedded one way
 (`EmbeddedCode`): its language's own reader is given the host's text with only the code kept, so what it declares
 carries the host's lines - or, where one piece stands inside another's, a text of its own each line of which is given
@@ -16089,31 +16111,23 @@ member the component shows whoever imports it. The options object - written alon
 `defineComponent` - declares the component's members as Vue reads them: each prop and injection its `props` and
 `inject` name (an array's strings or an object's keys), each key of its `methods` and its `computed`, each function
 it holds (`data`, `setup`, a lifecycle hook) and each property `data()` and `setup()` return a member of the component
-on its own lines, with the code it holds, so the template binds to them and a method's `this.save()` to the method;
-each `watch` key is a use of the member it watches, and its handler's code the component's. The props a
+on its own lines, with the code it holds, so what the project's tools bind the template or a method's `this.save()` to is
+that member; a `watch` handler's code is the component's. The props a
 `<script setup>`'s `defineProps` declares - an array's strings, an object's keys, the keys of the type it is given,
 one written there or an interface or object type the script declares - are members of the component too. The component
 spans its file, its template code of its own, and what a `<script setup>` does is run as the component is made
 (`WithHolder` on its `(module)` node and on each value it gives a variable), never as the file is loaded. A template
 in another language (`lang="pug"`), and a style block in one no reader reads, is marked `Unread`. A
 `<template>`, `<script>` or `<style>` that names its file by `src` is an import of it, as a page's `src` is. Its
-`<template>` is read by the markup reader, nested templates among it: a component's tag - `<FooBar>` or `<foo-bar>`,
-each naming `FooBar` - an instantiates, and each class and id a use of the rule that styles it; and its code is read
-by the JavaScript reader as Vue's compiler compiles it - a `v-on` or `@` value that names a member path a call of it
-with whatever the event gives, a function expression the handler itself, anything else statements the event runs,
-`$event` its own; a `v-bind`, `:`, `v-model`, `v-if` and every other directive's expression, a dynamic argument, a
-`v-for`'s list and `{{ }}` what their expressions read - each name it reads by itself a member of the component
-(`this`), as the template compiles it, but a global Vue's compiler leaves to itself (`Math`) and a name a `v-for`'s
-aliases or a `v-slot`'s pattern declares where it stands, the template's own and no member; a slot's pattern's
-defaults code read once where it is written. Its `<style>` blocks are read by the style sheet's reader in the syntax
+`<template>` is read by the markup reader, nested templates among it: each class and id a use of the rule that styles
+it, and each component's tag, prop, event and slot, and every name of its code - a directive's value, a dynamic argument, a
+`v-for`, a slot's pattern, `{{ }}` - asked of the project's own Vue tools, as the script's names are. Its `<style>` blocks are read by the style sheet's reader in the syntax
 each block's `lang` names - CSS where it names none, `scss`, `sass` or `less`, one of another (`stylus`) read as none -
 which the css implementation answers for another language's file as the C# reader does: a `<style scoped>` as the
 component's own (`StyleScope.Scoped`), so its rules are reached from this component's template alone, a `<style
 module>` as a CSS module (`StyleScope.Module`), and any other as the page's. A module block's classes, ids and keyframes
-are kept to a scope of the name it binds them by - `$style` where it gives none - so a member that name reads, in the
-template (`$style.red`) or the script (`this.$style.red`), is a use of what the block exports by that name
-(`CodeQualifierKinds.Module`, naming that scope: `VueExtractor.Bound`), found as an import of a module finds it - a
-suffix written onto others' by the names it writes - exact, and nothing else of that name; the template's
+are kept to a scope of the name it binds them by - `$style` where it gives none - so what Vue's tools bind `$style.red`
+to, in the template or the script (`this.$style.red`), is the rule the block writes, and the template's
 `class="red"` reaches none of it.
 
 A sync (`ICodebaseGraphService.SyncAsync`) lists the main checkout by three calls of `IGitClient` that take no lock -
@@ -17294,7 +17308,8 @@ with `Unread`); a changed file its resolver bound in part, by its first mark of 
 (`CodeGraphResolverMarks.IsWholeFile`, `unbound`); and, wherever a change is asked of, changed or not, each file of the
 view whose references are not known (`CodebaseAffected.Unreferenced`): one its resolver bound to nothing (`unbound`,
 `CodebaseAffectedIndex.Unbound`) - which chooses the tests of each file that imports it where its tool failed on it alone and a change is in it, or in what it imports -, one held as read whose extract the answer was to read and does not read back (`CodebaseGraphQueries.Unheld`), and
-one given to no implementation where one the graph uses claims it (`CodebaseGraphQueries.Untold`). What changed that
+one given to no implementation where one the graph uses claims it (`CodebaseGraphQueries.Untold`). Places that write or mean the name of what changed and that nothing binds are counted in one line of the changed file (`unboundName`, `ExtractDynamic.Unbound`), and one of no
+such name is said nowhere. What changed that
 could not be told, which no view can see (`untold`), is given with the changes (`CodebaseAffected.Of`'s fourth argument):
 one of a file is said of that file, whose declarations its caller names as changes where it knows them, and one of no
 file is in `Unbounded`, which leaves every test to run, for no change could then be asked of. An item's ask gives among
@@ -17623,7 +17638,13 @@ project of calls of the machine is given none: each property a call reads is giv
 project of the toolset.
 
 What a C# project is compiled from is asked of its build tool, never made again by hand (`CSharpProjects`): its
-properties first (`dotnet msbuild -getProperty`: its language, its target frameworks, where its restore writes, the
+properties first (`dotnet msbuild -getProperty`, as each run about a project in its own process alone, `-maxcpucount:1`, so
+`MSBuildNodeCount` is 1 to every one: the build tool would else start a node for each project that one refers to at once, which cost more than they gave. No start does in the user's account what `dotnet` does at the first command of an SDK new to it, which fails the
+command inside the isolation, where the account is read-only: two variables keep it from the PATH and the certificate (`DotnetFirstRun`), and its first-use mark, which
+no variable stops, is made by no command that asks a property (`-getProperty`), as each of these does and a restore too, nor by the SDK's MSBuild started itself, as
+the preprocessed project is asked, `dotnet exec <SDK>/MSBuild.dll`, with the variables `dotnet msbuild` gives it as the properties told them: its language - none of one that builds for several frameworks,
+whose own evaluation imports no language's targets, so each framework's command line tells whether it is one of C#'s -, its target frameworks, where its restore writes - of such a one, which names no assets file either, the folder
+(`MSBuildProjectExtensionsPath`) each framework's takes it in -, the
 dotnet root its SDK is installed in (`NetCoreRoot`) and where the build's compiler is), then for each framework the compiler command line a design-time build gives - the `Compile`
 target with the compiler not run, its `CscCommandLineArgs` and the references it resolved
 (`ReferencePathWithRefAssemblies`), each one of another project's output marked by that project, and - asked of its
@@ -17960,7 +17981,11 @@ build's own compiler (`bincore/csc.dll` of its `RoslynTargetsPath`) run over tha
 writes and the generators' sources moved to a place of the graph's - its documentation file among them, never left out,
 as `/doc:` also makes the compiler read documentation comments, which a generator may read - and its analyzers not run
 (`/skipanalyzers+`), and no method body compiled (`/refonly`, which emits the metadata alone: the generators run and write the
-same, a failure of one said the same) - but of a module, which the compiler refuses it for (CS8308) -, and are read as the files it wrote there (`CSharpProjects.GenerateAsync`) - in a folder made for
+same, a failure of one said the same) - but of a module, which the compiler refuses it for (CS8308) -, each source, additional file and analyzer
+configuration named whole from the project's folder as the tree is given (`CSharpProjects.Whole`), since the compiler makes a relative one whole from where the links of the folder it runs in lead, off Windows, and a
+repository given by a link would have a generator's files named by another path than its own; what the build tool answers by that path - a target
+made it whole, or a property's function did - is written by the one the tree is given by where its answer is read, each text of it (`CSharpProjects.MsbuildAsync`, by `CodeGraphTreeRoot.AsGiven`), and a global analyzer
+configuration whose sections name files so is given to the run as a copy that names them so too - and are read as the files it wrote there (`CSharpProjects.GenerateAsync`) - in a folder made for
 the run, as the compiler writes a generator's sources only into a folder already there, put whole after it in one named by the
 digest of what they wrote (`CSharpProjects.GeneratedFolder`), beside the one the project's record names - one of the same digest, which held the same, put in its place: what a bind
 that stopped before it kept its records wrote is taken for nothing, and goes once the project's record is kept again, the folder a run cut off wrote in with it (`CSharpResolver.Sweep`) - each argument of that command
@@ -18012,7 +18037,8 @@ a step each reference of the part's metadata), and an SDK whose compiler lacks a
 packages build one, which is said as that, naming both and the ways out of it (`CSharpCompilers.NewerRuntime`), or cannot be loaded, for any cause but a stop (which goes on as it came, no answer kept: `CSharpCompilers.Load`) -, kept so,
 loaded once a run, and again as the assemblies a load reads move - whatever made it unfit, each read as a project's key reads them, `CSharpAssemblyIds.Told`), or holds none,
 or that `dotnet` cannot name - binds nothing: the tree's C# reading is untold, so each C# and Razor file of it is unreadable with why, the
-SDK and each member it lacks named (and where the front is asked to bind all the same, it fails with that why, by the one rule of a resolver that fails); never a crash and never another compiler,
+SDK and each member it lacks named - from SDK 8 on none does, as the suite proves by running the binder's rows through SDK 8.0.1xx's compiler and 9.0.3xx's (`OlderCompilers`): what came to the compiler since is read by its kind, or in another way where that compiler has none, by one owner (`CSharpLater`: an extension
+block, a partial property, what a collection expression makes, which SDK 8.0.1xx's tells by the calls it stands for, else marks `unplaced`) - (and where the front is asked to bind all the same, it fails with that why, by the one rule of a resolver that fails); never a crash and never another compiler,
 nor a language version guessed. A project whose build runs another compiler than the tree's - a global.json nearer it
 than the tree's root, an SDK changed since it was asked - is compiled and bound by that compiler
 (`CSharpCompilations.ElsewhereOf`), loaded once a run, and again as its assemblies move, as the tree's is (`CSharpCompilers.At`: the SDK that holds it, by the
@@ -18194,7 +18220,7 @@ A file each build of one assembly compiles - one build a target framework - is o
 union of what every build's bind says of it, never the first build's alone: each build's reading of the file is joined to
 the others' through the one owner of how two readings of one text are one (`FileExtract.Joined`) - each node with what
 either says of it, each reference made at the same syntax with every target either binds it to, each other reference,
-edge and mark either holds - so code only one framework's defines take in, an `#if NET8_0` test or call, reaches its tests
+edge and mark either holds, but a mark of code left unread, a branch of an `#if`, only where every build leaves it - so code only one framework's defines take in, an `#if NET8_0` test or call, reaches its tests
 through that framework's bind.
 
 A side of a change the graph compares (`CompareAsync`, `ChangesAsync`) is read by its text alone, in memory, as a sync
@@ -18236,7 +18262,8 @@ configuration, or why no command can run - never both (`ResolverCommand`: `Told`
 for them all, whose answer is each one's), and which of several that are not ready one command prepares, with that command
 (`TogetherAsync`, `PrepareAllAsync`; each by itself where a language gives none), started once for them all
 (`ResolverPreparation.PrepareAllAsync`): what is kept of each is its own command all the same, and where the one start failed
-each still not ready is prepared by its own, so its doubt is in its own words; the owner runs a told command through the process seam
+each it said an error of failed with that (`ResolverTogether.Said`: a source not reached is waited for once a start, not once
+a project), and each other still not ready is prepared by its own; the owner runs a told command through the process seam
 (`ResolverChildren.RunAsync`: a program that cannot be started is said, never thrown; one that failed says its error lines,
 else every line of its error stream but a blank one or a web address alone, else its last line that is no web address - `ResolverChildren.Said` -,
 so a `dotnet` whose global.json names an SDK not installed says so, never the address its message ends on), in a child that loses the tool's
@@ -18300,7 +18327,7 @@ restore is restored again, never bound against what an older restore resolved, a
 or by its build's own holds alike, never restored again for where the other took its packages from; where that call
 fails, its properties are read alone and it is restored. That call is given what the project's response files give its
 restore (`MSBuildResponseFiles.Evaluated.Restoring`), so the graph it writes is the one its restore restores from.
-Prepared by `dotnet restore <project> --nologo -noAutoResponse`, of the project alone (`RestoreRecursive=false`: those it refers to are
+Prepared by `dotnet msbuild <project> -nologo -noAutoResponse -t:Restore`, of the project alone (`RestoreRecursive=false`: those it refers to are
 read, and a restore of theirs that holds is left byte for byte), given what the project's response files give a restore
 (above), then the repository's nearest `nuget.config` at or above the project alone (`-Property:RestoreConfigFile=`),
 from the sources it names, or the machine's package folder alone as its source, offline, where the repository has none
@@ -18312,7 +18339,7 @@ restore is run and why is the project's doubt) - each a restore's own property t
 files give one too where they give none of a restore's own, so the restore takes the same values whichever MSBuild
 evaluates it by, its global properties or its own alone once `dotnet` or a file gives any
 (`MSBuildResponseFiles.Evaluated.Restore`) - so no feed the repository does not name is asked. Those that need a restore, are
-given the same and have the same `global.json` nearest them are restored by one start: `dotnet restore` of a project of the
+given the same and have the same `global.json` nearest them are restored by one start: the restore of a project of the
 graph's own, deleted after, that names them to NuGet's targets (`RestoreGraphProjectInputItems`, `CSharpPreparation.Naming`), as
 those targets restore a solution, with none of the properties a solution gives its projects. A build tool that fails after a restore
 ran is said as the build tool's failure.
@@ -18530,7 +18557,7 @@ declaration that writes one, a type's by its signature and a constant's by its v
 indexer, or one looked up where no code writes it (`CSharpSurface.IsToldByPlaces`) - asks each file that writes its name but one the compiler proves untouched (`CSharpUntouched`): each place of it that writes the name is looked up on a type that is neither the member's
 own nor one built on that, or is bound to something the code has of its own, and each call that is given the code around it, as a function, is bound to one thing. What the compiler does not say so of - a name bound to nothing or to one of several, a `dynamic` value, a query, an attribute given a constant whose text names it, a kind of place not known there - is no
 proof, and the file is asked: a case nobody thought of costs a binding, and never leaves a link that is no more. Nor is a file proven that is read for a compiler other than C#'s own reading of it, or one with a text that names the member and the type. A private member that came, or is written with what moved, asks
-its type's own files alone, and a file with such a text: a test framework finds a data source whatever its access. Such a name goes on through the declarations of the files that write the type's name or that of one built on it; where an alias or a global using may say the type otherwise, its name asks and goes on wherever it is written. A property or a field that is no constant
+its type's own files alone, and a file with such a text: a test framework finds a data source whatever its access. Such a name goes on through the declarations of the files that write the name of a type it came to so far, or of one built on it - one set for them all, so each type and each file is looked at once, and what was passed over in a file is looked at after all when a type that file names is come to later; where an alias or a global using may say the type otherwise, its name asks and goes on wherever it is written. A property or a field that is no constant
 of which the type alone moved goes on through no name: whoever its new type rebinds is bound to it already, but in code the compiler tries for several types, of which the binding taken alone is held. So asked are the files whose held extract is bound to it, those that name it in an
 attribute, in a lambda whose parameters say no type or a query (before a dot on no value only where it is static), or as a member given to a value made of no type written (`new() { Member = ... }`) in any function given as a value or a query, those of the types related to its own and those left in error - by name still where its new type is a delegate, `dynamic`, a type parameter, a function pointer or none
 the compiler knows, where its type writes the member's own name, where the compiler looks its name up unwritten, or where it moved between files or builds. What a structure's values
@@ -18948,7 +18975,7 @@ other around it, whether or not it can be read (`AgentRepositoryMark.OfMet`). It
 where the file stands too, for the other checkout's text may be another, so none of its lines or places is read against the tree's.
 
 To add a language: write its resolver (`ICodeGraphResolver`) - its toolchain asked through the process seam, its
-children's environment by `ResolverChildren` with its own settings, nothing of the repository run in the tool's process,
+children's environment by `ResolverChildren` with its own settings, one Node runs with Node's cache of compiled code off (`ResolverChildren.NodeEnvironment`: TypeScript 6's tools, Vue's and pyright's; a tool turns it on for itself in the machine's temporary folder, by the path it stands at, and nothing removes what each worktree's own would leave there), nothing of the repository run in the tool's process,
 what it keeps of a project between syncs its own record (`ICodeGraphResolvedRecord`, through the store's
 `ReadGraphResolved`/`WriteGraphResolved`, which name no language) - and its preparation entry where its projects need
 one, and its registration (`ICodeGraphResolverRegistration`: its language, what shows a project ready, what help says
@@ -18957,6 +18984,127 @@ its bound limits. Code that
 finds declarations as it runs it marks with why, in the declaration it stands in (`ExtractDynamic.Node`), and chooses no
 test by it. Nothing else
 changes: the linker, the walk, the arms and the agent tools read the bound model alone.
+
+#### Reading C and C++ through clang
+
+`ClangReaders` reads C and C++ files with clang's own library, libclang, by its C interface, and `ClangResolver` binds the
+graph's files by what it says: no link of C or C++ is made of a name alone. The structural scanner says what a file
+declares, its paths, its strings and its tests' macros (`CFamilyReading`), and clang what each of them calls and names. libclang is chosen over clang's JSON tree by measurement: a file of
+five lines that includes `<vector>` and `<string>` is 166 MB of JSON, and the library answers of the tree's own files alone.
+
+- **In a child, never here.** The library is native code reading what an agent may have written, so it is loaded only by the
+  hidden `graph-read cpp` (`ClangReadExec`, found through `ICodeGraphReadingChild`, so the command and the lists of commands name no language), which this tool starts of itself, contained, and hands one file after another. A file
+  that ends the child, or that clang refuses, is left out by its name with why, and another child goes on with the rest:
+  each file is asked for once a sync. It is told which files the graph links and says nothing of any other, so a library a build
+  fetched is no more than a system's header; a file is one however a compile or an `#include` spells it (`ClangTreeFiles`). The walk of clang's tree keeps what is left of it in a list, never on the thread's stack,
+  however deep the code nests; clang's own reading of a sum of 14,000 calls ends it, and leaves that file out. What a child answers is held to its form (`ClangUnit.Read`).
+- **Options.** The compiles of a CMake build are read from its file API (`CMakeToolchainReader.Compiles`), which every
+  generator answers, Visual Studio's too; any other build's from its `compile_commands.json` (`ClangCompiles`). An option is
+  handed on only where it is known to say what the code means (`ClangOptions`); one that says only what is written is dropped;
+  what a target, a sanitizer or a thing turned off is told is let through by its form, and a profile's and a coverage's options are dropped;
+  any other - a plugin's, a file of options' - leaves the file unread, named. A child has none of the variables clang takes
+  options or directories of. Clang is never named by the path a command
+  writes, for it takes options of a file beside the program it is named as.
+- **Whose headers.** Clang is told the toolset or the gcc the build's compiler is of, and reads that one's headers. A toolset's
+  headers may refuse a clang older than they ask for: Visual Studio's 14.52 refuses one before 22, and such a file is what its project lacks. On macOS a compiler is told the SDK by what starts it, and a library by nobody: a compile that names none is read with the one beside the clang (`ClangInstall.Sdk`).
+- **Every body.** Clang is asked to read the body of a template no code uses, which it leaves unread by itself for Visual
+  Studio's targets before C++20. Code that only compiles with such bodies unread is then refused, and its file left out.
+- **What it says.** Each name by where clang says what it names is written, in the unit that reads it, and by clang's own unique
+  symbol name where another unit holds its body. An instance of a template is what the template writes, a specialization code
+  writes its own, which names nothing of the template; clang's index says which a use is of, and where only a template's
+  parameters say, the template is linked and the place marked. A name that depends on a template's
+  parameters, and a call through a value, are bound to nothing and said so. What a macro's use expands to is bound, at the
+  line the use begins on. Clang binds no macro's body; the names there that are macros of a unit that reads both are linked
+  to those, since one name is one macro to a preprocessor, and each it may be where a unit defines it again.
+- **What no word says.** Making, copying, assigning and ending a value runs what its type's bases and fields do, and libclang gives no
+  place of that: `ClangReader` tells it from the classes clang says, any number down and through a library's - an `std::array` of the tree's
+  type -, and links it where the value is made, or to the constructor that names no way to make them. A loop over a range is linked to the range's `begin` and `end` and its iterator's
+  operators, a structured binding to the fields it takes. What stays unsaid is marked at its line (`dependent-name`) or in the
+  extractor's limits (`unsaid-calls`).
+- **What a header holds is the header's to say.** A template's body in a file units take in, under a condition or apart from its
+  declaration, may not be in a unit that names it: it is kept with what that file says, once by its content, and a unit's record names that alone, whatever number of units read it.
+- **An instance of a template is a node of its own.** A template's own names are bound to nothing; those of an instance are, and its body is
+  clang's to walk, in a library's header too. So `ClangReader.Run` goes through each instance the unit's places lead to, and each its index names, once, by clang's name of it with its
+  arguments, and says what it runs of the tree's code and which instances it calls; one that comes to nothing of the tree's is left out. In the graph it is a
+  declaration only the compiler makes (`CodeNodeKinds.Generated`): a place has one edge to it, and what it runs is its own edges, so places and what an
+  instance comes to are added and never multiplied, and a ring of them is a ring of edges. `EXPECT_EQ(a, b)` leads so to the values' `operator==` and
+  `operator<<`, `std::sort` to `operator<`, and a change of one type's operator chooses no test of another's. A value of an instance of a class brings
+  what that overrides and what ends it, which no call names: so a library's own call of a typed test's body is met.
+  Each name in its body is the library's, its own, the template's to say, or linked - a constant, an enumerator, an alias, a class's own constant or
+  initializer as a call is - and one of none of these is told by its name in the file that uses it, so nothing is passed over. One a source asks for by hand for others to call
+  (`template int shown<Cart>(const Cart&);`) is led to from its template, which is what the others name, whatever of the source's uses it too.
+  Clang makes no instance of another name's template or of a concept, and what a template's head says - a parameter's default, what it requires - is in no body and
+  may be why it has no instance: each word there, in each declaration, that clang names nothing at and no instance's body means of the tree is marked by its name (`Tell`), so what is not linked is said.
+  An instance is of the source whose unit it is in (`CodeGraphGeneratedMember.InFile`): two programs of a tree may give one template a type of one name, and are two. The source says all of them, once (`ClangShares.Instances`). A header's
+  place leads, on its own line, to a node of the header's that stands for what it uses of the template (`ClangShares.UsedAt`), alike whichever source takes it in, and each source says what that comes to in its unit:
+  so what a unit says of them grows with neither the headers it takes in nor how often each uses one, a header's own share says nothing of a unit, and a source compiled no more takes its links from the header's places with it. Instances that run the same of the tree's code and lead to the same are one node, and one that runs nothing itself and leads to one is that one
+  (`ClangInstances`): a change reaches through the one what it does through the other, and a library gives its templates many more types than there are such differences.
+- **What only a library calls is met at its class.** A function that overrides one of a library's is called by that library, which no code of the tree
+  says, so its class is linked to it where it declares it: whoever makes a value of the class reaches it. An operator, and the `begin` and `end` of a
+  loop, run by no name (`ExtractNode.Unwritten`): in a file nothing binds they are run by all that makes their type, in one clang binds by the
+  expressions it links to them. A type's own `operator new`, `operator delete` and `operator co_await` clang's library names at no expression, so they stay run by all that makes the type.
+- **Clang's index says what its walk does not.** `clang_visitChildren` gives braces as they are written and a template's name as the template's;
+  `clang_indexTranslationUnit`, over the same parsed unit, gives the constructor each item of braces runs, at any depth and through a library's classes, and
+  the specialization a name is of, in a `sizeof` too. `ClangReader` takes both from it, and works out neither. It is also the closing count: each place it
+  says the meaning of that the walk neither linked nor marked is linked by it (`Close`), and each thing it says an instance means is gone through with that instance's body. What a field's own initializer
+  runs, where braces leave the field out, neither says, so the class itself is linked to it, where it writes no constructor: whoever names the class reaches it, however deep the braces.
+- **What the reader says stays the reader's.** Each reference `CFamilyReading` gives - of a test framework's macro, of a macro's text - bears a mark
+  (`ExtractReference.Probe`), so the file's next bind knows it from what clang bound, whatever the binds between made of the file.
+- **A unit is a file as one way of compiling it reads it** (`ClangResolver`): by every build directory under the tree's `build`,
+  each way once however many targets compile it so. A header is bound by every unit that includes it (`ClangBinding`), and
+  marked bound in part where clang refused one; under each unit's own defines, its links are all that any says. A
+  link leads to the body, whatever unit holds it, and to the declarations where none does; a symbol two programs define
+  under two spellings is the one of the targets the file is built for, and a doubt where neither is.
+- **What is left out, and whose fault it is** (`ClangFailure`). An error in what the tree writes - in a file of it, or in a header's
+  template by a note that names one - is the unit's own: the file is bound to nothing with clang's words, and where a change comes to it,
+  or to what it includes, every test of each file that includes it runs (`ExtractDynamic.ToolFailed`). Any other is what this machine
+  lacks to read the unit - an option not handed on, an `#include` clang found nothing for, which a build may make, headers made for another clang, one the clang does not know - and the project's
+  whole: every test of it runs, said with the clang and its words. Both are kept with what the unit was read of, the clang and its options
+  among it. A child that crashed, was ended or gave no answer is such a lack too, and is kept as standing for nothing, so its unit is asked again at the next sync.
+- **What a framework's macro writes.** The class a `TEST` declares, what registers it and the test's body stand for the
+  macro's one node (`ClangShares.MacroAt`). Its fixture, and what gives a suite its cases, are those clang bound in what
+  the macro wrote, never one of a like name.
+- **A build that does not say how it compiles.** Its files are not known, so one no other build reads is what the project lacks, and
+  each another does read is marked bound in part, with why.
+- **No build, or no clang.** A tree none of whose builds is there, or a machine with no such clang, has every test of the
+  project run and says why (`ExtractLack`), with the one command that makes a build: `dssharness build --legs <leg>`.
+- **What is read again.** Each unit has one record of its own (`ClangRecords`), with what it was read of: each file
+  of the tree by its content, each other by how it stands, and which files of the tree bear the name of one that was read,
+  since one that comes may be found first; whether the graph links each and as what language, since clang is told that and says no more; and, of an `#include` clang found nothing for, that name in the directories clang looks in.
+  So of each name a graph file it reads asks for by `__has_include` or `__has_embed`, found or not; and of one any other file asks for so, which files of the tree bear it.
+  Clang does not say that it was asked for one, so the child reads the names out of the files' own text: one in a comment or in code left out has a unit asked again for nothing, and
+  one that a macro names (`__has_include(CONFIG)`) is not seen, so a file that comes or goes by it alone has none asked again.
+  And each name it read a graph file by that is not the file's own path, as through a link in the tree, with the file it led to (`ClangUnitRecord.Links`): the link may come to lead to another, and neither file move.
+  Clang is asked of a unit again where any of those moved, and of no other. A change that leads a link of the tree elsewhere has its older side said to be unread, for what git keeps of a link is a place and no text;
+  one limit: of a link that is a folder, or one the change takes out, only that the graph follows no link is said, and no test is run for it.
+- **Which file of the tree a name is** (`ClangTreeFiles`, the one owner of it, for the child and for the parent, on either side of a change). A build and an `#include` name one file many ways - in another letter case, by
+  `..`, by a link in the tree or to it, by a short name - so no name is compared as text: the system is asked what it opens by it, once a distinct name. Clang's own answer is not taken: observed with clang 23 on
+  Windows, Linux and macOS, while anything is laid over the tree by an overlay `clang_File_tryGetRealPathName` gives back the name a file that stands was asked by, made whole, and no more the file's own. A file that is gone the system
+  opens by no name: one laid is the entry of the overlay clang found it by, its path compared as the overlay compares, and any other is where the name would lead. A place on the way that cannot be looked at is raised and said, never taken for no file.
+  A file outside the graph is kept by the name it was asked by, since a link on the way may lead elsewhere by the next sync while what it led to stands. One limit: the file a compile names is made whole by its text first
+  (`ClangCompiles`), so off Windows a build that names a source by a `..` past a link has another file read, or none.
+- **The older side of a change** (`ClangResolver.BindVersionAsync`). The older text of a file that stands is handed to libclang with the question, which
+  takes it for that file by whichever path clang comes to it, a link in the tree too, since the system says which file a path is. Of one that is gone the system says nothing, and the path alone tells: its text is
+  written beside the tree and laid over it by clang's own overlay of files (`ClangTexts`), under every path that leads to the tree (`CodeGraphTreeRoot.PathsOf`), and taken away after the bind. Where a unit
+  names it by a link in the tree, the child says by which path and which file it is (`ClangAnswer.Sought`) - the system follows a link before a `..` after it, where the overlay takes the text alone -, and the unit is read again with it laid there too. A unit is read again where it read a file of the change, and, for one that
+  comes or goes, where it read or asks for another of that name (`ClangRecords.MovedBy`).
+- **What is bound again.** What a unit says of a graph file is that file's share of it (`ClangShare`): each link of the file already told by the
+  node it leads to, since a unit is asked again when any file it reads moves. A header's share holds nothing of its unit, so it is kept once by its content however
+  many units say it, deflated, and a unit's record names its shares. The records of the units before a sync and after it say by themselves
+  which files have another share (`ClangBinding.Moved`); those are bound again, of their own shares, and nothing is read for any other: an edit of one
+  source asks one unit, reads that source's shares and writes that unit's record, whatever the tree holds. Two things cross units, and are left open in a share: the body
+  another unit holds of what the file names - told by the bodies each record lists, a file that names one bound again where that is
+  another node now -, and what gives the cases of a suite, told by the places that tell the suite. Every sync reads every unit's record, which is linear in the units and in
+  the graph's files each reads; the list of all else a unit read, its systems' headers, is kept once by its content, and told once a sync.
+- **What a stop leaves.** What a record names is written before the record, each whole. The file that says which tree is bound (`bound`) is
+  taken away before the first is written and written after the last, so a sync that stopped between leaves the next to bind every file by the
+  records there are, clang asked of none that stands. A share no record names any more is taken out by the bind that let it go; a whole
+  bind takes out any left behind. A bind holds the place across the machine's processes, and judges again what another wrote there since it judged. One that is not what its name says is no share: its units are asked again.
+- **Side by side.** As many files at once as the graph reads any (`CodebaseGraphService.ReadTogether`), a child each. The most
+  one child took of four large test sources measured was 457 MB, as the resolver's help says.
+- **Which clang.** The newest one whose library a system's own installer put in its place (`ClangInstalls`): never one of the
+  tree's, or one found by the PATH. Where the tree may hold agents' work the child runs inside the isolation, writes
+  nothing, and none is started with a library that stands where agents write (`GraphToolchain.KeptOut`).
 
 ## Anchor registries
 

@@ -20,6 +20,9 @@ internal sealed class JsShapes
 
     /// <summary>Where the name of each type alias stands that is more than the members it writes: a type the compiler works out.</summary>
     public HashSet<long> Worked { get; } = [];
+
+    /// <summary>Where the call stands that declares a component's model by no name of its own (<c>defineModel()</c>), whose prop Vue's compiler names <c>modelValue</c>; null where none does.</summary>
+    public long? Model { get; set; }
 }
 
 /// <summary>What a name is given: a function, whose code runs where the name is called, or a value.</summary>

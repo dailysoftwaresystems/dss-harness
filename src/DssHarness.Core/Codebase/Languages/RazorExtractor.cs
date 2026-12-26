@@ -257,7 +257,7 @@ public sealed class RazorExtractor : ICodeGraphExtractor
             paths,
             [.. markup.Elements.Select(element => new RazorTag(element.Tag, element.Line, [.. element.Attributes.Select(attribute => (attribute.Written, attribute.Line))]))]);
 
-        CodeRegion Region(long at, string code) => new(from, string.Empty, at, code);
+        CodeRegion Region(long at, string code) => new(from, at, code);
     }
 
     /// <summary>The whole name of the class a build compiles the file of <paramref name="extract"/> into; null where the extract says none.</summary>

@@ -38,7 +38,7 @@ internal sealed class PyrightServer : IAsyncDisposable
         var root = new Uri(folder.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar).AbsoluteUri.TrimEnd('/');
         var server = ToolServer.Start(
             runner,
-            new ProcessRequest { FileName = tool.Node, Arguments = [tool.Server, "--stdio"], WorkingDirectory = folder, Environment = ResolverChildren.Environment(null, PythonChildren.Settings) },
+            new ProcessRequest { FileName = tool.Node, Arguments = [tool.Server, "--stdio"], WorkingDirectory = folder, Environment = ResolverChildren.NodeEnvironment(null, PythonChildren.Settings) },
             new LanguageServerProtocol(),
             asked: (method, parameters) => method switch
             {

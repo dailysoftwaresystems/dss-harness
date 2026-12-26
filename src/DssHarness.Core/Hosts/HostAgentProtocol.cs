@@ -158,6 +158,7 @@ public static class HostAgentProtocol
             Execution.HoldAwakeService.CommandName,
             Processes.ContainExec.CommandName,
             Processes.MxcProcessContainer.CommandName,
+            Codebase.CodeGraphReadingChildren.CommandName,
             Orchestration.Flow.FlowService.RunCommand,
             Orchestration.Flow.FlowService.ResumeCommand,
             Orchestration.Flow.FlowService.AnswerCommand,

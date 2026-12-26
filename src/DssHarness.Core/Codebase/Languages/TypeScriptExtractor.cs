@@ -47,23 +47,10 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
         [.. JsHelp.Unbound, .. Transformed]);
 
     /// <summary>What no compiler tells of its types: what a generator, a decorator or a compiler's plug-in adds as it builds.</summary>
-    private static IReadOnlyList<CodeGraphLimit> Transformed { get; } =
+    internal static IReadOnlyList<CodeGraphLimit> Transformed { get; } =
     [
         ("augmentations", "a declaration a decorator or a code generator adds, and a module or a global another file augments (declare module, declare global): read where the augmenting file declares it, as its own"),
         ("type-transformers", "a value a compiler's plug-in makes of a type argument (ts-auto-mock's createMock<Order>()): the type is taken as erased, but one a decorator's class, member or parameter is written with, and one a Vue component's defineProps, defineEmits or defineModel is given"),
-    ];
-
-    /// <summary>
-    /// What is not seen of its types where the names read are looked for by what they are, beyond what JavaScript's are not
-    /// (<see cref="JsHelp.Unseen"/>): a Vue component's script's.
-    /// </summary>
-    internal static IReadOnlyList<CodeGraphLimit> TypesUnseen { get; } =
-    [
-        ("overloads", "an overload chosen by its argument types: a call binds each overload of its name that takes its arguments' count"),
-        new CodeGraphLimit("union-types", "a type TypeScript infers, or one a union, an intersection or a generic's argument says: a call on such a value is bound by its name alone") { Signs = [CodeGraphLimit.Candidates] },
-        new CodeGraphLimit("any-values", "a call on a value typed any - a local or a parameter declared any, a value cast as any, and each member of a chain it begins: marked dynamic, and bound by its name alone") { Signs = [CodeGraphLimit.Candidates, JsReading.AnyValue] },
-        ("conditional-type-calls", "a call whose type arguments hold a conditional type (f<T extends U ? A : B>()): not seen as a call"),
-        .. Transformed,
     ];
 
     /// <inheritdoc/>

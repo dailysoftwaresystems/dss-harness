@@ -84,7 +84,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     private readonly Dictionary<string, Seen> _seen = new(StringComparer.Ordinal);
 
     /// <summary>The revision of how a project's record and key are made: one made by another is made again.</summary>
-    public const int Revision = 16;
+    public const int Revision = 17;
 
     /// <summary>What begins the settings a bound extract is named with (<see cref="CodeGraphIds.ExtractName"/>): its projects' key follows.</summary>
     public const string Tag = "bound:";
@@ -2174,7 +2174,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var made = by.Compiling(planned, state.Writers);
             var each = new Dictionary<string, List<CSharpPlanned>>(paths);
             var wrote = new HashSet<string>(paths);
-            var writing = new CSharpRazorVersion(_asker, fileSystem, paths, texts, generating, running);
+            var writing = new CSharpRazorVersion(_asker, fileSystem, paths, texts, generating, running, by.AsGiven);
 
             foreach (var full in made.Order)
             {
@@ -4801,7 +4801,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
                     compilations.Reads.Give(input);
                 }
 
-                var run = await resolver._asker.GenerateAsync(record.Read, build, GeneratedPlace(place, project, at), resolver.GeneratingPlace(place, project, at), given, cancellationToken).ConfigureAwait(false);
+                var run = await resolver._asker.GenerateAsync(record.Read, build, GeneratedPlace(place, project, at), resolver.GeneratingPlace(place, project, at), given, compilations.AsGiven, cancellationToken).ConfigureAwait(false);
                 generated.Add(new CSharpGeneratedRecord(from, run with { Without = without, Razor = CSharpRazor.SourcesOf(run.Files, resolver.Text) }));
             }
 

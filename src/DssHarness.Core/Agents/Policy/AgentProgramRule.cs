@@ -47,6 +47,9 @@ internal sealed record ProgramGround(IFileSystem Files, bool Windows, string? Pa
     /// <summary>The file the call has the program's output written to, whole; null where its answer holds it.</summary>
     public string? Out { get; init; }
 
+    /// <summary>What Windows' <c>npm.cmd</c> on the PATH would start - Node.js, and npm's own script -, which npm itself says; null where that is not known.</summary>
+    public (string Node, string Script)? Npm { get; init; }
+
     /// <summary>The agent's own tree, as its links lead, whose programs its work built; null where it has none.</summary>
     public string? Tree { get; init; }
 
@@ -71,11 +74,17 @@ internal sealed record ProgramGround(IFileSystem Files, bool Windows, string? Pa
 }
 
 /// <summary>What a program an agent names comes to: the file it starts, or why it is not run - one or the other.</summary>
-/// <param name="File">The file, whole.</param>
+/// <param name="File">The file, whole; the script, where the call names a Windows batch file that starts one (<see cref="By"/>).</param>
 /// <param name="Refusal">Why it is not run, as a clause.</param>
 /// <param name="Missing">Whether it is refused for there being no such file, rather than for what it is.</param>
 internal readonly record struct ProgramJudged(string? File, string? Refusal, bool Missing = false)
 {
+    /// <summary>
+    /// How <see cref="File"/> is started where the call names a batch file a package manager wrote for it: Node.js, which runs it; the batch file, which is never started;
+    /// and what that puts before <c>NODE_PATH</c>. Null where the file is started itself.
+    /// </summary>
+    public (string Node, string Batch, string? Modules)? By { get; init; }
+
     /// <summary>Whether the tool knows the program, and each its words have it start: one that does its own work, by its name, or one of the agent's own tree, which its work built. One it does not know is held by the isolation alone.</summary>
     public bool Known { get; init; }
 
@@ -89,7 +98,8 @@ internal readonly record struct ProgramJudged(string? File, string? Refusal, boo
 /// <summary>
 /// The one judgment of the program an agent's <c>run_program</c> or <c>run_programs</c> call names: one program, never a
 /// shell. Read by its name, by the table of programs (<see cref="ProgramTable"/>), and by the file it is: a shell is
-/// refused; so is a batch file, which Windows starts through cmd.exe, whose grammar reads the agent's words; a script a
+/// refused; so is a batch file, which Windows starts through cmd.exe, whose grammar reads the agent's words - but one a package
+/// manager wrote for a script of Node.js's, which is started itself (<see cref="NodeShims"/>); a script a
 /// shell runs that lies where an agent's work can write, for an agent could have written it - one installed elsewhere, a
 /// version manager's <c>python</c> or <c>mvn</c>, is run, its words reaching it as they are; a file that is no program of
 /// this system's own form and has no line to say what runs it; a program
@@ -155,6 +165,7 @@ internal static class AgentProgramRule
         var called = program;
         var said = string.Empty;
         string? file = null;
+        (string Node, string Batch, string? Modules)? by = null;
         var known = true;
         var judgedBefore = new HashSet<(string Called, string? KeptIn)>();
 
@@ -175,6 +186,7 @@ internal static class AgentProgramRule
                 return judged with { Refusal = said + refused, Missing = judged.Missing && started is null };
             }
 
+            by ??= file is null ? judged.By : null;
             file ??= judged.File;
             known &= judged.Known;
 
@@ -220,7 +232,7 @@ internal static class AgentProgramRule
 
             if (next is null)
             {
-                return new(file, null) { Known = known, Unheld = unheld, Kept = unheld is null ? kept : null };
+                return new(file, null) { By = by, Known = known, Unheld = unheld, Kept = unheld is null ? kept : null };
             }
 
             started = next;
@@ -339,12 +351,18 @@ internal static class AgentProgramRule
             : null;
 
     /// <summary>
+    /// Where a program that is started finds itself, and looks above for its settings: off Windows the system tells it the directory with every link followed, so what lies above
+    /// a link's own spelling is not read and what lies above the place it leads to is.
+    /// </summary>
+    private static string Stands(ProgramGround ground) => ground.Windows ? ground.Directory : PathContainment.PlaceOf(ground.Files, ground.Directory);
+
+    /// <summary>
     /// The file <paramref name="name"/> above where the program starts that holds <paramref name="setting"/>: the nearest one alone (<paramref name="nearest"/>), as pipenv finds its
     /// Pipfile, or any, for bundler reads the one beside its Gemfile, wherever that is; null where none does.
     /// </summary>
     private static string? Configured(ProgramGround ground, string name, string setting, bool nearest)
     {
-        for (var directory = ground.Directory; directory is not null; directory = Path.GetDirectoryName(directory))
+        for (var directory = Stands(ground); directory is not null; directory = Path.GetDirectoryName(directory))
         {
             var file = Path.Combine(directory, name);
 
@@ -359,15 +377,16 @@ internal static class AgentProgramRule
 
     /// <summary>
     /// The file of deno's settings that holds <paramref name="setting"/>, above where the program starts or above a file or a directory <paramref name="words"/> name, where deno looks for
-    /// it; null where none does. One that writes a letter by its number may hold any. Each directory is looked in once.
+    /// it, as its path is spelt and where that leads; null where none does. One that writes a letter by its number may hold any. Each directory is looked in once.
     /// </summary>
     private static string? DenoSettings(ProgramGround ground, IReadOnlyList<string> words, string setting)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var stands = Stands(ground);
         var named = words.Skip(1).Select(word => word.StartsWith('-') ? word[(word.IndexOf('=', StringComparison.Ordinal) is var equals and > 0 ? equals + 1 : word.Length)..] : word)
-            .Where(word => Place(ground, word) is not null).Select(word => Path.GetFullPath(word, ground.Directory));
+            .SelectMany(word => Place(ground, word) is { } place ? new[] { Path.GetFullPath(word, stands), place } : []);
 
-        foreach (var start in named.Prepend(ground.Directory))
+        foreach (var start in named.Prepend(stands))
         {
             for (var directory = start; directory is not null && seen.Add(directory); directory = Path.GetDirectoryName(directory))
             {
@@ -420,11 +439,19 @@ internal static class AgentProgramRule
             return new(null, $"'{program}' {elsewhere}");
         }
 
-        if ((KeptFile(program, by?.KeptIn, ground) ?? FileOf(program, ground)) is not { } file)
-        {
-            // A batch file is never found by a bare name: looked for only to say why the program is not run.
-            var batch = ground.Windows && !ProcessRunner.IsPath(program) ? FileOf(program + ".cmd", ground) ?? FileOf(program + ".bat", ground) : null;
+        var there = KeptFile(program, by?.KeptIn, ground) ?? FileOf(program, ground);
 
+        // A batch file is found by no name without its end, so it is looked for by it.
+        var batch = !ground.Windows ? null : there is null ? FileOf(program + ".cmd", ground) ?? FileOf(program + ".bat", ground) : BatchFiles.Is(there) ? there : null;
+
+        // Another program would start the batch file itself, by cmd.exe: only what this tool starts is the script in its place.
+        if (batch is not null && by is null && OfNode(program, batch, words, ground) is { } script)
+        {
+            return script;
+        }
+
+        if (there is not { } file)
+        {
             return batch is not null ? new(null, $"'{program}' {Batch(batch)}")
                 : ProcessRunner.IsPath(program) ? new(null, $"there is no program at '{program}'", Missing: true)
                 : by is not null ? new(null, null) { Known = IsKnown(program) }
@@ -444,6 +471,78 @@ internal static class AgentProgramRule
             : IsKnownFile(runner, ground) && (IsKnown(real) || (ground.InTree(real) && (!AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real) || IsKnown(file))));
 
         return new(file, null) { Known = known, Unheld = unheld };
+    }
+
+    /// <summary>
+    /// The script the batch file <paramref name="batch"/> starts with Node.js, as a package manager wrote it, or why that is not run: judged as the link of the same name is on Linux and
+    /// macOS, and started by the Node.js beside the batch file, or on the PATH - never one an agent's work can write. Null where it is no such file, or what it starts is not there,
+    /// so that the batch file is judged as any is.
+    /// </summary>
+    private static ProgramJudged? OfNode(string program, string batch, IReadOnlyList<string> words, ProgramGround ground)
+    {
+        if (Elsewhere(batch, ground) is not null || ground.Places?.Leads(ground.Files.ResolveLinks(batch)) == true)
+        {
+            return null;
+        }
+
+        string? node;
+        string script;
+        string? modules = null;
+
+        if (ground.Npm is { } npm && !ProcessRunner.IsPath(program) && ProgramTable.IsNamed(program, "npm"))
+        {
+            // Its version is read beside it, so one an agent could have written is no npm.
+            if (ground.Agents(npm.Script))
+            {
+                return null;
+            }
+
+            (node, script) = npm;
+        }
+        else if (NodeShims.Read(batch, ground.Files.ReadAllText(batch)) is { } shim)
+        {
+            var beside = Path.Combine(Path.GetDirectoryName(batch)!, "node.exe");
+            node = ground.IsExecutable(beside) && !ground.Agents(beside) ? beside : FileOf("node", ground);
+            (script, modules) = shim;
+        }
+        else
+        {
+            return null;
+        }
+
+        // Where Node.js is told to look is told of no place on a share either, as no word of a call's is.
+        if (node is null || BatchFiles.Is(node) || Elsewhere(node, ground) is not null || modules?.Split(';').Any(ground.OnAShare) == true)
+        {
+            return null;
+        }
+
+        if (Elsewhere(script, ground) is { } elsewhere)
+        {
+            return new(null, $"'{program}' {elsewhere}");
+        }
+
+        if (ground.Files.KindOf(script) != PathKind.File)
+        {
+            return null;
+        }
+
+        var real = ground.Files.ResolveLinks(script);
+
+        if (ground.Places?.Leads(real) == true)
+        {
+            return new(null, $"'{program}' is '{real}', which was fetched from the web and is data, never run");
+        }
+
+        if (ByTarget(batch, real, words, ground.Windows) is { } refused)
+        {
+            return new(null, $"'{program}' is '{real}', which {refused}");
+        }
+
+        // As a link of node_modules/.bin is: known by the name it was put there under, for what runs it runs any script.
+        var known = !ground.Agents(batch) ? IsKnown(program)
+            : IsKnown(real) || (ground.InTree(real) && (!AgentProgramData.IsInstalled(ground.Files, ground.Tree!, real) || IsKnown(batch)));
+
+        return new(script, null) { By = (node, batch, modules), Known = known };
     }
 
     /// <summary>Whether the file at <paramref name="path"/> is a program that does its own work, by its name, or one the agent's work built in its tree, in this system's own form.</summary>

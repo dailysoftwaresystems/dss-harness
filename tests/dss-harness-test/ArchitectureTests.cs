@@ -998,6 +998,7 @@ public sealed partial class ArchitectureTests
         // The hidden process commands the program starts for its own machinery.
         ["DssHarness.Core.Processes.ContainExec"] = "the hidden command that places a contained child, which the program runs for itself",
         ["DssHarness.Core.Processes.IsolateExec"] = "the hidden command that starts an isolated child's place on Windows, which the program runs for itself",
+        ["DssHarness.Core.Codebase.CodeGraphReadingChildren"] = "the hidden command that reads a language by a library of its own, which the program runs for itself",
         ["DssHarness.Core.Hosts.HangUp"] = "the hang-up a held machine waits out, which the hidden hold's own wiring takes",
         ["DssHarness.Core.Hosts.HostKeeperStart"] = "the hidden keeper's start, which records what ends it before its session's services are built, so only that command's own wiring can make it",
 

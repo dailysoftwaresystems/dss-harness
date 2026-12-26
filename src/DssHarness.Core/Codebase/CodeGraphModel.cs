@@ -47,7 +47,7 @@ public static class CodeNodeKinds
     public const string Candidates = "candidates";
 
     /// <summary>
-    /// A declaration only generated code declares - a type or a member no file of the graph holds - that something names, or
+    /// A declaration only generated code declares, or the compiler alone - a type or a member no file of the graph holds, an instance of a C++ template - that something names, or
     /// whose code runs or names code of the repository: by the one id its resolver names it by wherever it is named
     /// (<see cref="CodeGraphGeneratedMember"/>). A reference to one, in whichever project, is one edge to the node; what its own
     /// code names is one edge from it each - to a node of the repository's, or to another such declaration - said by the own code

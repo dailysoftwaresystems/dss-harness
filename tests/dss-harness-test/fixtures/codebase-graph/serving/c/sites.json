@@ -2,24 +2,24 @@
   {
     "data": "largest_area",
     "sites": [
-      { "place": "src/shape.c:30", "how": "defines" },
-      { "place": "src/shape.c:109", "how": "calls" },
+      { "place": "src/shape.c:33", "how": "defines" },
+      { "place": "src/shape.c:112", "how": "calls" },
       { "place": "src/main.c:32", "how": "calls" }
     ]
   },
   {
     "data": "area_circle",
     "sites": [
-      { "place": "src/shape.c:4", "how": "defines" },
-      { "place": "src/shape.c:23", "how": "calls" },
-      { "place": "src/shape.c:37", "how": "calls" },
-      { "place": "src/shape.c:56", "how": "calls" },
-      { "place": "src/shape.c:86", "how": "calls" },
-      { "place": "src/shape.c:121", "how": "calls" },
-      { "place": "src/shape.c:201", "how": "calls" },
-      { "place": "src/shape.c:212", "how": "calls" },
-      { "place": "src/shape.c:231", "how": "calls" },
-      { "place": "src/report.c:9", "how": "calls" }
+      { "place": "src/shape.c:7", "how": "defines" },
+      { "place": "src/shape.c:26", "how": "calls" },
+      { "place": "src/shape.c:40", "how": "calls" },
+      { "place": "src/shape.c:59", "how": "calls" },
+      { "place": "src/shape.c:89", "how": "calls" },
+      { "place": "src/shape.c:124", "how": "calls" },
+      { "place": "src/shape.c:204", "how": "calls" },
+      { "place": "src/shape.c:215", "how": "calls" },
+      { "place": "src/shape.c:234", "how": "calls" },
+      { "place": "src/report.c:10", "how": "calls" }
     ]
   }
 ]

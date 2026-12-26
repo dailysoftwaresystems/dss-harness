@@ -627,7 +627,9 @@ and every member of its input.
 - **Refuses:**
   - a shell, by its name and by the file a link leads to; a script a shell runs that lies where an agent's work can write
     (`gradlew`), naming `run_runner`; on Windows every `.cmd` and `.bat`, wherever it lies, for `cmd.exe` reads their
-    words by its own grammar - on Linux and macOS an installed script a shell runs (pyenv's `python`, `mvn`) is run, for
+    words by its own grammar - but one npm or pnpm wrote for a program of a package (`node_modules/.bin/eslint`, `pnpm`) and `npm` itself:
+    the script it names is started with Node.js, as the link of that name is elsewhere, and the batch file is not, nor is one
+    another program would start (`uv run`, `cmake -E env`) let by - on Linux and macOS an installed script a shell runs (pyenv's `python`, `mvn`) is run, for
     its words reach it one by one;
   - a program that only starts another or hands its words to a shell (`env`, `xargs`, `sudo`, `busybox`, `docker`,
     `watch`, `ssh`, `arch`): the call names that program itself;
@@ -656,7 +658,8 @@ and every member of its input.
     of the project's and loads no plugin. The answer says so. An older one, one whose version cannot be read there (a
     version manager's), npm's `-g`, an option not known to leave the scripts off, and every other package manager - `pnpm`,
     `yarn`, `bun`, `pip`, `uv`, `poetry`, `pipenv`, `pdm`, `hatch`, `conda`, `pixi`, `gem`, `bundle` - are refused by name, but
-    for their verbs that only read. What is installed already runs: `python`, `pytest`, `bundle exec`, and `uv run`, which
+    for their verbs that only read - `pnpm`'s and `yarn`'s too, for either may first run another version of itself the project names, as an `npm`
+    whose version cannot be read may. What is installed already runs: `python`, `pytest`, `bundle exec`, and `uv run`, which
     runs what is installed and installs nothing. `bun <script>`, `bun test`, `deno run` and `deno test` fetch nothing a
     script imports there: the tool gives `bun` `--no-install` and `deno` `--cached-only`, what is there runs, the runtime
     says what is missing, and the answer names the word given. One started by a script's first line or by another

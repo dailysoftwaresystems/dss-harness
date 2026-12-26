@@ -139,11 +139,10 @@ public sealed class VueAffectedTests
 
     /// <summary>
     /// A line of the template, of a block that is not read and between two blocks is the component's own and nothing
-    /// else's, so a change of it is one of the component; and a test that mounts the component, in JavaScript and in
-    /// TypeScript, imports its file and uses it, so it reaches any.
+    /// else's, so a change of it is one of the component.
     /// </summary>
     [Fact]
-    public void AChangeOfATemplate_IsOneOfItsComponent_WhichATestThatMountsItUses()
+    public void AChangeOfATemplate_IsOneOfItsComponent()
     {
         const string Cart = """
             <template>
@@ -166,22 +165,6 @@ public sealed class VueAffectedTests
         {
             Assert.Equal(["vue:src/Cart.vue"], extract.Nodes.Where(node => node.Start <= line && line <= node.End).Select(node => node.Id.Whole()));
         }
-
-        const string Mounts = "import Cart from '../src/Cart.vue';\n\ntest('renders', () => { mount(Cart); });\n";
-        var linked = CodeGraphLinker.Link(
-        [
-            new CodeGraphFile("src/Cart.vue", "vue", extract),
-            new CodeGraphFile("test/cart.test.js", "javascript", new JavaScriptExtractor().Extract(new CodeFileInput("test/cart.test.js", Mounts))),
-            new CodeGraphFile("test/cart.spec.ts", "typescript", new TypeScriptExtractor().Extract(new CodeFileInput("test/cart.spec.ts", Mounts))),
-        ], TreeRoots.Any);
-
-        Assert.Equal(
-            [
-                ("file:test/cart.spec.ts", "file:src/Cart.vue", CodeEdgeKinds.Imports, 1), ("file:test/cart.test.js", "file:src/Cart.vue", CodeEdgeKinds.Imports, 1),
-                ("javascript:test/cart.test.js.'renders'", "vue:src/Cart.vue", CodeEdgeKinds.Uses, 3), ("typescript:test/cart.spec.ts.'renders'", "vue:src/Cart.vue", CodeEdgeKinds.Uses, 3),
-            ],
-            linked.Edges.Where(edge => edge.From.Contains("test/cart.", StringComparison.Ordinal) && edge.To.EndsWith(":src/Cart.vue", StringComparison.Ordinal))
-                .OrderBy(edge => edge.From, StringComparer.Ordinal).Select(edge => (edge.From, edge.To, edge.Kind, edge.Line)));
     }
 
     private static FileExtract Read(string path, string text) => new VueExtractor().Extract(new CodeFileInput(path, text));

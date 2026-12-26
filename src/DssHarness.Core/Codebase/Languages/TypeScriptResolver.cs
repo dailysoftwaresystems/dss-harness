@@ -6,11 +6,13 @@ using DssHarness.Core.Orchestration;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Json;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
-/// The resolver of TypeScript and JavaScript: every name of a file's code bound to what the project's own TypeScript, with the
+/// The resolver of TypeScript and JavaScript, a Vue component's among them, which the project's own Vue tools make TypeScript of
+/// (<see cref="VueComponents"/>): every name of a file's code bound to what the project's own TypeScript, with the
 /// configuration its own rules give the file, says it is declared as (<see cref="TypeScriptServer"/>) - and nothing by its
 /// spelling. What the compiler answers nothing of is said and linked to nothing; a project that has no TypeScript, or whose
 /// one cannot be asked, is lacking whole (<see cref="ExtractLack"/>).
@@ -22,7 +24,7 @@ namespace DssHarness.Core.Codebase.Languages;
 internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem fileSystem, OrchestrationStore store, PlatformId system) : ICodeGraphResolver
 {
     /// <summary>The languages it binds, its own first.</summary>
-    internal static readonly IReadOnlyList<string> Bound = [TypeScriptExtractor.Name, JavaScriptExtractor.Name];
+    internal static readonly IReadOnlyList<string> Bound = [TypeScriptExtractor.Name, JavaScriptExtractor.Name, VueExtractor.Name];
 
     /// <summary>What begins the tag of every file it binds, a digest of what each name of it was bound to after it.</summary>
     internal const string Tag = "typescript:";
@@ -61,10 +63,11 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         var projects = new TypeScriptProjects(_compilers, root, files);
         return Task.FromResult<IReadOnlyList<ExtractLack>>([.. files
             .Where(file => TypeScriptProjects.IsCode(file))
-            .Select(projects.OfFile)
-            .DistinctBy(project => project.Folder, StringComparer.Ordinal)
-            .Where(project => project.Found.Missing is not null)
-            .Select(project => project.Lacks(project.Found.Missing!))
+            .GroupBy(file => projects.OfFile(file).Folder, StringComparer.Ordinal)
+            .Select(files => (Project: projects.OfFolder(files.Key), Components: files.Any(VueExtractor.IsComponent)))
+            .Select(one => one.Project.Found.Missing is { } missing ? one.Project.Lacks(missing)
+                : one.Components && projects.VueOf(one.Project.Folder).Missing is { } vue ? one.Project.LacksVue(vue) : null)
+            .OfType<ExtractLack>()
             .OrderBy(lack => lack.Project, StringComparer.Ordinal)]);
     }
 
@@ -84,7 +87,7 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         var stamp = await StampAsync(tree, projects, cancellationToken).ConfigureAwait(false);
         var own = KeptOf(tree.Place);
         var kept = await TakenAsync(tree, cancellationToken).ConfigureAwait(false);
-        var anew = kept?.Index.Stamp != stamp;
+        var anew = kept?.Index.Stamp != stamp || await ReloadsAsync(tree.Root, kept.Value.Index, cancellationToken).ConfigureAwait(false);
         var beside = await BesideOfAsync(tree, linked, cancellationToken).ConfigureAwait(false);
         var again = anew ? [] : kept!.Value.Again.Where(linked.Contains).Concat(Unlike(kept.Value.Index.Beside, beside));
 
@@ -131,6 +134,12 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
 
         var beside = judged.Beside;
         var imports = ImportsOf(request, follow, linked);
+
+        if (kept is not null)
+        {
+            imports.Behind(kept.Outside);
+        }
+
         var untold = follow?.Changed.Where(path => WasLinked(follow, path) && WasOf(request, path) is null).Order(StringComparer.Ordinal).FirstOrDefault();
 
         if (untold is not null)
@@ -141,21 +150,147 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         // A file refused before is asked again at each sync; what imports it is as it was for as long as what it is told, and refused for, is.
         var still = follow is null ? []
             : kept!.Refused.Keys.Where(path => linked.Contains(path) && follow.Changed.Contains(path) && follow.Since.GetValueOrDefault(path)?.Blob is { } blob && blob == request.Tree.Entries[path].Blob).ToHashSet(StringComparer.Ordinal);
-        var asked = follow is not null && untold is null && await ReachedAsync(follow.Changed.Where(path => !still.Contains(path)).ToHashSet(StringComparer.Ordinal), taken!.Value.Again, Unlike(kept!.Beside, beside)).ConfigureAwait(false) is { } reached
-            ? [.. reached.Union(still, StringComparer.Ordinal)] : (IReadOnlyCollection<string>)[.. linked];
+        using var files = await FilesOfAsync(request.Tree, linked, null, cancellationToken).ConfigureAwait(false);
+        var reach = follow is not null && untold is null
+            ? await ReachedAsync(follow.Changed.Where(path => !still.Contains(path)).ToHashSet(StringComparer.Ordinal), taken!.Value.Again.Concat(still).Concat(await MergedAsync(Unlike(kept!.Beside, beside)).ConfigureAwait(false)).ToHashSet(StringComparer.Ordinal), Unlike(kept!.Beside, beside)).ConfigureAwait(false) : null;
+
+        // What Vue's tools made of a component holds where the files not asked are as an earlier bind left them: a configuration that moved, or the tools, has every file asked, and every component made.
+        var loaded = kept is null ? [] : await LoadedOfAsync(request.Root, kept.Loaded.Keys, cancellationToken).ConfigureAwait(false);
+        var making = reach is null || kept is null ? FileContentHash.OfText(string.Join('\n', loaded.OrderBy(file => file.Key, StringComparer.Ordinal).Select(file => $"{file.Key}\0{file.Value}").Prepend(request.Tree.Digest).Prepend(judged.Stamp))) : kept.Making;
+        var (unmade, plugins) = await MakeAsync(request.Tree, files, judged.All, new(PlacesOf(request.Tree), making, true), cancellationToken).ConfigureAwait(false);
+        loaded = await LoadedOfAsync(request.Root, kept?.Making == making ? loaded.Keys.Union(plugins, StringComparer.Ordinal) : plugins, cancellationToken).ConfigureAwait(false);
+
+        // One the tools make nothing of any more, which they did when it was last bound, is lacking, and what sees it is bound to no name of it.
+        if (reach is not null && unmade.Keys.Where(path => request.Held(path) is { Lack: null }).ToHashSet(StringComparer.Ordinal) is { Count: > 0 } lost)
+        {
+            reach = await ReachedAsync(lost, new HashSet<string>(), new HashSet<string>()).ConfigureAwait(false) is { } more
+                ? (reach.Value.Direct.Union(more.Direct, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal), [.. reach.Value.All.Union(more.All, StringComparer.Ordinal)]) : null;
+        }
+
+        // What was made of a component that is gone is kept for as long as it would be taken: which configuration compiled it, no tool says any more, and the older side of the change it went in is bound by it.
+        if (kept?.Making != making)
+        {
+            VueComponents.Forget(fileSystem, request.Place, linked.Where(VueExtractor.IsComponent));
+        }
 
         // What an earlier bind led the compiler to holds where the files not asked are as it left them.
-        var led = asked.Count == linked.Count ? null : LedOf(kept!.Outside);
-        using var files = await FilesOfAsync(request.Tree, linked, null, cancellationToken).ConfigureAwait(false);
-        var (bound, outside, refused) = await BoundAsync(request.Tree, files, judged.All, asked, led, cancellationToken).ConfigureAwait(false);
+        var led = reach is null ? null : LedOf(kept!.Outside);
+        await using var servers = new Servers();
+        var (bound, outside, refused) = (new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal), new Dictionary<string, TypeScriptOutside>(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal));
 
-        if (led is not null && still.Where(path => refused.TryGetValue(path, out var now) ? now != kept!.Refused[path] : bound[path].Extract.Lack is null).ToHashSet(StringComparer.Ordinal) is { Count: > 0 } told)
+        IReadOnlyList<(string Name, string Path)>? everywhere = null;
+
+        if (reach is not var (direct, all))
         {
-            var again = (await ReachedAsync(told, new HashSet<string>(), new HashSet<string>()).ConfigureAwait(false) ?? linked).Except(asked, StringComparer.Ordinal).ToList();
-            var (more, moreOutside, moreRefused) = await BoundAsync(request.Tree, files, judged.All, again, LedOf(outside).Concat(led).DistinctBy(file => file.Key).ToDictionary(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
-            Join(outside, moreOutside);
+            await AskAsync(linked, null).ConfigureAwait(false);
+        }
+        else
+        {
+            // Of the files that reach a change, those are asked that it names, those whose code takes what moved of another, round by round, and those of which that is not told.
+            var shown = Work.Each(all).ToDictionary(path => path, path => (follow!.Changed.Contains(path) && WasLinked(follow, path) ? WasOf(request, path) : follow.Since.ContainsKey(path) ? request.Held(path) : null)?.Shape, StringComparer.Ordinal);
+            var changed = follow!.Changed.Where(path => !still.Contains(path)).ToHashSet(StringComparer.Ordinal);
+            var behind = kept!.Outside.Concat(taken!.Value.Other).DistinctBy(file => file.Key, StringComparer.Ordinal).ToDictionary(StringComparer.Ordinal);
+            var moves = new TypeScriptMoves(
+                shown.Where(file => file.Value is not null).Concat(BehindOf(behind, files)),
+                shown.Where(file => file.Value is not null && request.Held(file.Key) is { } extract && !TypeScriptImports.IsModule(file.Key, extract) && TypeScriptImports.AddsToOthers(extract)).Select(file => file.Key)
+                    .Concat(behind.Where(file => file.Value.Adds && files.IsHere(file.Key)).Select(file => files.PathOf(file.Key)!)).ToHashSet(StringComparer.Ordinal));
+            var named = imports.NamedModules(follow!.Changed).Where(module => linked.Contains(module.Value)).ToList();
 
-            foreach (var (path, why) in moreRefused)
+            foreach (var gone in changed.Where(path => !linked.Contains(path) && WasLinked(follow, path)))
+            {
+                moves.Show(gone, WasOf(request, gone)?.Shape, null);
+            }
+
+            // One git ignores that is as it was no more may give another thing by the same name, which nothing made of it says.
+            foreach (var other in taken.Value.Other.Keys.Where(file => files.IsHere(file) && !files.IsLinked(files.PathOf(file)!)))
+            {
+                moves.Show(files.PathOf(other)!, null, null);
+            }
+
+            for (var next = all.Where(path => direct.Contains(path) || shown[path] is null || (shown[path]!.Through ?? []).Any(changed.Contains)).ToHashSet(StringComparer.Ordinal); next.Count > 0;)
+            {
+                await AskAsync(next, named).ConfigureAwait(false);
+
+                // One refused as it was tells nothing new; one bound now that declares to every file does so to each.
+                var told = next.Where(path => still.Contains(path) && (refused.TryGetValue(path, out var why) ? why != kept!.Refused[path] : bound[path].Extract.Lack is null)).ToList();
+
+                if (told.Any(path => !TypeScriptImports.IsModule(path, bound[path].Extract)))
+                {
+                    await AskAsync([.. linked.Where(path => !bound.ContainsKey(path))], named).ConfigureAwait(false);
+                    break;
+                }
+
+                foreach (var path in next.Where(path => !still.Contains(path) || told.Contains(path)))
+                {
+                    moves.Show(path, shown.GetValueOrDefault(path), bound[path].Extract.Shape);
+                }
+
+                next = [.. moves.Taking().Where(path => linked.Contains(path) && !bound.ContainsKey(path))];
+
+                if (moves.Added)
+                {
+                    // What reaches a name bound to nothing until now may be of what that is now.
+                    next.UnionWith(Work.Each(all).Concat(await ReachedAsync(new HashSet<string>(), imports.Unbound, new HashSet<string>()).ConfigureAwait(false) is { } unbound ? unbound.All : []).Where(path => !bound.ContainsKey(path)));
+                }
+            }
+        }
+
+        // One git ignores that comes, or holds otherwise, and declares to every file what another declares already adds to that one's: the files of whose code or whose declarations that one is.
+        async Task<IEnumerable<string>> MergedAsync(IEnumerable<string> come)
+        {
+            ILookup<string, string>? known = null;
+            var added = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var path in come.Where(path => beside.TryGetValue(path, out var says) && says.Length > 0 && says != Unread))
+            {
+                try
+                {
+                    if (await files.OutsideAsync(files.FullOf(path), cancellationToken).ConfigureAwait(false) is not { } read)
+                    {
+                        continue;
+                    }
+
+                    using var text = read.Text;
+                    known ??= imports.Everywhere().Concat(DeclaredBy(kept!.Outside, files)).ToLookup(one => one.Name, one => one.Path, StringComparer.Ordinal);
+                    added.UnionWith(TypeScriptImports.DeclaredEverywhere(read.Asked.Extract).SelectMany(name => known[name]).Where(by => by != path).Select(by => ExtractShape.At(by, string.Empty)));
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    // One a build writes just now: the next sync looks again, whatever it holds then.
+                    beside = new Dictionary<string, string>(beside, StringComparer.Ordinal) { [path] = Unread };
+                }
+            }
+
+            return added.Count == 0 ? [] : [.. Work.Each(linked).Where(path => request.Held(path)?.Shape is { } shape && shape.Takes.Concat((shape.Rows ?? []).SelectMany(row => row.Of)).Any(added.Contains))];
+        }
+
+        // What is declared to every file is as the last bind left it where not every file is asked: one that declares so asks them all.
+        async Task<IReadOnlyList<(string Name, string Path)>> EverywhereAsync()
+        {
+            if (led is not null)
+            {
+                return [.. imports.Everywhere()];
+            }
+
+            var declared = new List<(string Name, string Path)>();
+
+            foreach (var path in linked)
+            {
+                if (await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is { } file && !TypeScriptImports.IsModule(path, file.Asked.Extract))
+                {
+                    declared.AddRange(TypeScriptImports.DeclaredEverywhere(file.Asked.Extract).Select(name => (name, path)));
+                }
+            }
+
+            return declared;
+        }
+
+        async Task AskAsync(IReadOnlyCollection<string> asked, IReadOnlyList<KeyValuePair<string, string>>? named)
+        {
+            var (more, found, lacking) = await BoundAsync(request.Tree, files, judged.All, unmade, asked, led, servers, named ?? [], kept is not null && led is not null && TypeScriptBinder.IsLedByPath(kept.Outside), everywhere ??= await EverywhereAsync().ConfigureAwait(false), led is null ? null : kept!.Outside, cancellationToken).ConfigureAwait(false);
+            Join(outside, found);
+
+            foreach (var (path, why) in lacking)
             {
                 refused[path] = why;
             }
@@ -163,6 +298,25 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
             foreach (var (path, file) in more)
             {
                 bound[path] = file;
+            }
+        }
+
+        // One git ignores that adds to what others declare is held whoever was found in it: each at a bind of all, and each that came or holds otherwise at a later one.
+        var come = led is null ? null : Unlike(kept!.Beside, beside);
+
+        foreach (var adding in beside.Where(file => file.Value.Length > 0 && file.Value != Unread && come?.Contains(file.Key) != false).Select(file => file.Key).ToList()
+            .GroupBy(path => judged.All.OfFile(path).Found.Compiler).Where(group => group.Key is not null))
+        {
+            try
+            {
+                var binder = await BinderOfAsync(request.Tree, files, adding.Key!, led, servers, cancellationToken).ConfigureAwait(false);
+                await binder.AddAsync(adding, cancellationToken).ConfigureAwait(false);
+                Join(outside, binder.Outside);
+            }
+            catch (Exception ex) when (ex is ToolServerException || KnownCauses.FileFailure(ex))
+            {
+                // The next sync looks again.
+                beside = beside.ToDictionary(file => file.Key, file => adding.Contains(file.Key) ? Unread : file.Value, StringComparer.Ordinal);
             }
         }
 
@@ -184,8 +338,9 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         }
 
         var tree = request.Tree.DigestWith(Languages, bound);
-        store.WriteGraphResolved(IndexFile(request.Place), TypeScriptIndex.What, new TypeScriptIndex(TypeScriptIndex.CurrentSchema, tree, judged.Stamp, outside, refused, beside));
+        store.WriteGraphResolved(IndexFile(request.Place), TypeScriptIndex.What, new TypeScriptIndex(TypeScriptIndex.CurrentSchema, tree, judged.Stamp, outside, refused, beside, making, loaded));
         imports.Put(tree, linked, follow?.Changed ?? new HashSet<string>(), bound);
+        imports.Behind(outside);
         imports.Projects = judged.All;
 
         lock (_imports)
@@ -195,7 +350,7 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
 
         return bound;
 
-        Task<IReadOnlyCollection<string>?> ReachedAsync(IReadOnlySet<string> changed, IReadOnlySet<string> moved, IReadOnlySet<string> come)
+        Task<(IReadOnlySet<string> Direct, IReadOnlyCollection<string> All)?> ReachedAsync(IReadOnlySet<string> changed, IReadOnlySet<string> moved, IReadOnlySet<string> come)
             => imports.ReachedAsync(linked, changed, moved, come, request.Held, (path, token) => IsConfigurationAsync(request.Root, path, token), request.BoundWhole, cancellationToken);
     }
 
@@ -222,9 +377,12 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         imports.Put(null, before, new HashSet<string>(), Work.Each(before).Select(path => (path, Held: (version.Was ?? version.Held)(path)))
             .Where(file => file.Held is not null).ToDictionary(file => file.path, file => new CodeGraphBoundFile(file.Held!, string.Empty), StringComparer.Ordinal));
 
-        var asked = await imports.ReachedAsync(linked, texts.Keys.ToHashSet(StringComparer.Ordinal), new HashSet<string>(), new HashSet<string>(), version.Held, isConfiguration: null, _ => { }, cancellationToken).ConfigureAwait(false) ?? [.. linked];
+        var asked = await imports.ReachedAsync(linked, texts.Keys.ToHashSet(StringComparer.Ordinal), new HashSet<string>(), new HashSet<string>(), version.Held, isConfiguration: null, _ => { }, cancellationToken).ConfigureAwait(false) is { } reach ? reach.All : [.. linked];
+        await using var servers = new Servers();
         using var files = await FilesOfAsync(version.Side, linked, texts, cancellationToken).ConfigureAwait(false);
-        var (bound, _, _) = await BoundAsync(version.Side, files, new TypeScriptProjects(_compilers, version.Side.Root, version.Side.Entries.Keys), asked, KeptOf(version.Tree.Place) is { } kept ? LedOf(kept.Outside) : null, cancellationToken).ConfigureAwait(false);
+        var (projects, kept) = (new TypeScriptProjects(_compilers, version.Side.Root, version.Side.Entries.Keys), KeptOf(version.Tree.Place));
+        var (unmade, _) = await MakeAsync(version.Side, files, projects, new(PlacesOf(version.Tree), kept?.Making, false), cancellationToken).ConfigureAwait(false);
+        var (bound, _, _) = await BoundAsync(version.Side, files, projects, unmade, asked, kept is null ? null : LedOf(kept.Outside), servers, null, false, [], null, cancellationToken).ConfigureAwait(false);
 
         return bound.ToDictionary(file => file.Key, file => file.Value.Extract, StringComparer.Ordinal);
     }
@@ -311,16 +469,28 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         foreach (var path in Work.Each(linked).Select(TypeScriptProjects.FolderOf).Distinct(StringComparer.Ordinal)
             .Select(folder => (Path: folder, Full: Path.Combine(tree.Root, folder.Replace('/', Path.DirectorySeparatorChar)))).Where(folder => fileSystem.IsDirectoryOrRaise(folder.Full))
             .SelectMany(folder => fileSystem.EnumerateFiles(folder.Full, recursive: false).Select(file => CodeGraphIds.In(folder.Path, Path.GetFileName(file))))
-            .Where(path => TypeScriptProjects.IsCode(path) && !tree.Entries.ContainsKey(path) && !TypeScriptSources.IsHidden(path, tree.Entries.ContainsKey)).Order(StringComparer.Ordinal))
+            .Where(path => TypeScriptProjects.IsScript(path) && !tree.Entries.ContainsKey(path) && !TypeScriptSources.IsHidden(path, tree.Entries.ContainsKey)).Order(StringComparer.Ordinal))
         {
             Work.Step();
-            using var read = new StreamReader(fileSystem.OpenRead(Path.Combine(tree.Root, path.Replace('/', Path.DirectorySeparatorChar))));
-            var text = await read.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-            beside[path] = TypeScriptSources.SpeaksToAll(text) ? FileContentHash.OfText(text) : string.Empty;
+
+            try
+            {
+                using var read = new StreamReader(fileSystem.OpenRead(Path.Combine(tree.Root, path.Replace('/', Path.DirectorySeparatorChar))));
+                var text = await read.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+                beside[path] = TypeScriptSources.SpeaksToAll(text) ? FileContentHash.OfText(text) : string.Empty;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // One a build writes just now, or took away: it may declare to every file, and holds another thing than it did.
+                beside[path] = Unread;
+            }
         }
 
         return beside;
     }
+
+    /// <summary>What stands for what a file that could not be read holds: none of any other's.</summary>
+    private static readonly string Unread = FileContentHash.OfText("not read");
 
     /// <summary>Each file one of the two holds and the other does not, or holds otherwise.</summary>
     private static HashSet<string> Unlike(IReadOnlyDictionary<string, string> was, IReadOnlyDictionary<string, string> now)
@@ -347,12 +517,12 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         }
     }
 
-    /// <summary>Those of <paramref name="outside"/> a file that <paramref name="stays"/> names, or one of them such a file comes to, each by those alone: a step each name.</summary>
+    /// <summary>Those of <paramref name="outside"/> a file that <paramref name="stays"/> names, or that adds to what others declare, or one of them such a file comes to, each by those alone: a step each name.</summary>
     private static Dictionary<string, TypeScriptOutside> StillNamed(IReadOnlyDictionary<string, TypeScriptOutside> outside, Func<string, bool> stays)
     {
         var behind = outside.SelectMany(file => file.Value.By.Keys.Where(outside.ContainsKey).Select(from => (From: from, file.Key))).ToLookup(one => one.From, one => one.Key, StringComparer.Ordinal);
         var named = new HashSet<string>(StringComparer.Ordinal);
-        var open = new Stack<string>(outside.Where(file => file.Value.By.Keys.Any(stays)).Select(file => file.Key));
+        var open = new Stack<string>(outside.Where(file => file.Value.Adds || file.Value.By.Keys.Any(stays)).Select(file => file.Key));
 
         while (open.TryPop(out var file))
         {
@@ -370,11 +540,71 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         return named.ToDictionary(file => file, file => outside[file] with { By = outside[file].By.Where(from => named.Contains(from.Key) || stays(from.Key)).ToDictionary(StringComparer.Ordinal) }, StringComparer.Ordinal);
     }
 
+    /// <summary>The files of the tree <paramref name="file"/>, one of <paramref name="outside"/>, comes to, by its own modules' names or through others of these: a step each of them, and each that names it.</summary>
+    private static HashSet<string> ComeTo(IReadOnlyDictionary<string, TypeScriptOutside> outside, string file)
+    {
+        var behind = outside.SelectMany(one => one.Value.By.Keys.Where(outside.ContainsKey).Select(from => (From: from, one.Key))).ToLookup(one => one.From, one => one.Key, StringComparer.Ordinal);
+        var (met, open, come) = (new HashSet<string>(StringComparer.Ordinal) { file }, new Stack<string>([file]), new HashSet<string>(StringComparer.Ordinal));
+
+        while (open.TryPop(out var one))
+        {
+            Work.Step();
+            come.UnionWith(outside[one].Names ?? []);
+
+            foreach (var next in behind[one].Where(met.Add))
+            {
+                open.Push(next);
+            }
+        }
+
+        return come;
+    }
+
     /// <summary>Whether the bind <paramref name="follow"/> follows bound the file at <paramref name="path"/>: a document or a file of another language it did not.</summary>
     private bool WasLinked(Follow follow, string path) => follow.Since.GetValueOrDefault(path) is { } entry && CodeGraphTree.LinkedBy(entry) is { } language && Languages.Contains(language);
 
     /// <summary>What a changed file held when it was last bound; null where that does not read.</summary>
     private static FileExtract? WasOf(CodeGraphResolveRequest request, string path) => request.Tree.Before is { } before ? before.Extract(path) : request.Held(path);
+
+    /// <summary>
+    /// Each file of the tree among <paramref name="outside"/>, which the graph does not link, as one that shows nothing that is told and takes all of each file it names, of the tree and of these: what moves
+    /// behind it goes on to whoever takes it. A step each and each it names.
+    /// </summary>
+    private static IEnumerable<KeyValuePair<string, ExtractShape?>> BehindOf(IReadOnlyDictionary<string, TypeScriptOutside> outside, TypeScriptFiles files)
+    {
+        var paths = outside.Keys.Where(files.IsHere).ToDictionary(file => file, file => files.PathOf(file)!, StringComparer.Ordinal);
+        var names = outside.SelectMany(file => file.Value.By.Keys.Where(paths.ContainsKey).Select(by => (By: by, File: file.Key))).Where(one => paths.ContainsKey(one.File)).ToLookup(one => one.By, one => paths[one.File], StringComparer.Ordinal);
+
+        return paths.Where(file => !files.IsLinked(file.Value)).GroupBy(file => file.Value, file => file.Key, StringComparer.Ordinal).Select(file => new KeyValuePair<string, ExtractShape?>(file.Key,
+            new ExtractShape(null, [.. file.SelectMany(written => (outside[written].Names ?? []).Concat(names[written])).Distinct(StringComparer.Ordinal).Select(path => ExtractShape.At(path, string.Empty))])));
+    }
+
+    /// <summary>Those of <paramref name="outside"/> a file <paramref name="own"/> tells names, or that one of those does in turn: what a compiler's own files come to, and none another project's do. A step each and each that names it.</summary>
+    private static Dictionary<string, TypeScriptOutside> SeenBy(IReadOnlyDictionary<string, TypeScriptOutside> outside, Func<string, bool> own)
+    {
+        var named = outside.SelectMany(file => file.Value.By.Keys.Where(outside.ContainsKey).Select(by => (By: by, File: file.Key))).ToLookup(one => one.By, one => one.File, StringComparer.Ordinal);
+        var open = new Queue<string>(outside.Where(file => file.Value.By.Keys.Any(by => !outside.ContainsKey(by) && own(by))).Select(file => file.Key));
+        var seen = new Dictionary<string, TypeScriptOutside>(StringComparer.Ordinal);
+
+        while (open.TryDequeue(out var file))
+        {
+            Work.Step();
+
+            if (seen.TryAdd(file, outside[file]))
+            {
+                foreach (var next in named[file])
+                {
+                    open.Enqueue(next);
+                }
+            }
+        }
+
+        return seen;
+    }
+
+    /// <summary>Each name a file of the tree among <paramref name="outside"/> declares to every file, with that file's path.</summary>
+    private static IEnumerable<(string Name, string Path)> DeclaredBy(IReadOnlyDictionary<string, TypeScriptOutside> outside, TypeScriptFiles files)
+        => outside.Where(file => file.Value.Declares is not null && files.IsHere(file.Key)).SelectMany(file => file.Value.Declares!.Select(name => (name, files.PathOf(file.Key)!)));
 
     /// <summary>Each file led to a source among <paramref name="outside"/>, with it.</summary>
     private static Dictionary<string, string> LedOf(IEnumerable<KeyValuePair<string, TypeScriptOutside>> outside)
@@ -427,9 +657,10 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
     /// Where none did, what the last bind of the tree its graph was made from kept (<see cref="CodeGraphTree.MadeFrom"/>), told by this one's own places: what a name found in that checkout is
     /// found here at the same path of this tree, but where a package's name leads to that checkout from here too. Null where neither kept any.
     /// </summary>
-    private async Task<(TypeScriptIndex Index, IReadOnlySet<string> Again)?> TakenAsync(CodeGraphTree tree, CancellationToken cancellationToken)
+    private async Task<(TypeScriptIndex Index, IReadOnlySet<string> Again, IReadOnlyDictionary<string, TypeScriptOutside> Other)?> TakenAsync(CodeGraphTree tree, CancellationToken cancellationToken)
     {
         var again = new HashSet<string>(StringComparer.Ordinal);
+        var other = new Dictionary<string, TypeScriptOutside>(StringComparer.Ordinal);
 
         if (KeptOf(tree.Place) is { } own)
         {
@@ -443,11 +674,13 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                 }
                 else
                 {
+                    other[file] = held;
+                    again.UnionWith(held.Adds ? ComeTo(own.Outside, file) : []);
                     Name(again, own.Outside, held.By.Keys);
                 }
             }
 
-            return (own with { Outside = standing }, again);
+            return (own with { Outside = standing }, again, other);
         }
 
         if (tree.MadeFrom is not { } from)
@@ -505,10 +738,17 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                 outside[file] = held with { By = Here(led) };
             }
 
+            // One that a package's name still leads to there is as it was, whatever stands here.
+            if (!outside.ContainsKey(at) && !outside.ContainsKey(file))
+            {
+                other[at] = held with { By = Here(held.By) };
+                again.UnionWith(held.Adds ? ComeTo(theirs.Outside, file) : []);
+            }
+
             Name(again, theirs.Outside, outside.ContainsKey(at) ? [] : held.By.Keys.Where(importer => !outside.ContainsKey(file) || !led.ContainsKey(importer)));
         }
 
-        return (theirs with { Outside = outside }, again);
+        return (theirs with { Outside = outside }, again, other);
 
         // One of them that names another is known here by where it stands here, and by where it stood, whichever of the two is found.
         Dictionary<string, bool> Here(IEnumerable<KeyValuePair<string, bool>> by)
@@ -607,19 +847,128 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
     private async Task<TypeScriptFiles> FilesOfAsync(CodeGraphTree tree, IReadOnlySet<string> linked, IReadOnlyDictionary<string, string?>? texts, CancellationToken cancellationToken)
         => new(fileSystem, tree, linked, await CodeGraphCheckouts.OfAsync(fileSystem, tree.Root, cancellationToken).ConfigureAwait(false), texts);
 
+    /// <summary>The compilers a bind asks, each started once, however many rounds ask it; one that failed answers none.</summary>
+    private sealed class Servers : IAsyncDisposable
+    {
+        private readonly Dictionary<TypeScriptCompiler, (TypeScriptServer Server, TypeScriptBinder Binder)> _held = [];
+        private readonly Dictionary<TypeScriptCompiler, string> _failed = [];
+
+        /// <summary>The binder that asks <paramref name="compiler"/>, made by <paramref name="make"/> of the server <paramref name="start"/> starts where there is none yet.</summary>
+        /// <exception cref="ToolServerException">It does not start, or failed before.</exception>
+        public async Task<TypeScriptBinder> OfAsync(TypeScriptCompiler compiler, Func<Task<TypeScriptServer>> start, Func<TypeScriptServer, TypeScriptBinder> make)
+        {
+            if (_failed.TryGetValue(compiler, out var why))
+            {
+                throw new ToolServerException(why);
+            }
+
+            if (!_held.TryGetValue(compiler, out var held))
+            {
+                var server = await start().ConfigureAwait(false);
+                _held[compiler] = held = (server, make(server));
+            }
+
+            return held.Binder;
+        }
+
+        /// <summary>Has <paramref name="compiler"/> asked no more, for <paramref name="why"/>.</summary>
+        public void Fail(TypeScriptCompiler compiler, string why) => _failed.TryAdd(compiler, why);
+
+        /// <inheritdoc/>
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var (server, _) in _held.Values)
+            {
+                await server.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>Has the components of <paramref name="tree"/> made by the Vue tools of the project each is of, those made before taken as they were; answers why nothing is made of one, by its path, and the files of the repository's the tools loaded.</summary>
+    private async Task<(IReadOnlyDictionary<string, string> Unmade, IReadOnlyCollection<string> Loaded)> MakeAsync(CodeGraphTree tree, TypeScriptFiles files, TypeScriptProjects projects, VueKeeping kept, CancellationToken cancellationToken)
+    {
+        var unmade = new Dictionary<string, string>(StringComparer.Ordinal);
+        var loaded = new HashSet<string>(StringComparer.Ordinal);
+
+        // A project with no compiler is lacking for that.
+        foreach (var group in tree.Linked([VueExtractor.Name]).Where(path => projects.OfFile(path).Found.Compiler is not null).GroupBy(path => projects.VueOf(projects.OfFile(path).Folder)))
+        {
+            IReadOnlyDictionary<string, string> refused;
+
+            try
+            {
+                (refused, var plugins) = group.Key.Tools is { } tools
+                    ? await new VueComponents(runner, store, files, tree.Entries, tree.Root).MakeAsync(tools, [.. group], kept, cancellationToken).ConfigureAwait(false)
+                    : (group.ToDictionary(path => path, _ => group.Key.Missing!, StringComparer.Ordinal), []);
+                loaded.UnionWith(plugins);
+            }
+            catch (ToolServerException ex)
+            {
+                refused = group.Where(path => files.ComponentAt(path) is null).ToDictionary(path => path, _ => $"Vue's tools {group.Key.Tools!.Version} could not be asked: {ex.Message.TrimEnd('.')}", StringComparer.Ordinal);
+            }
+
+            foreach (var (path, why) in refused)
+            {
+                unmade[path] = why;
+            }
+        }
+
+        return (unmade, loaded);
+    }
+
+    /// <summary>Where what was made of the components of <paramref name="tree"/> is read from: its own place first, then that of the graph its own was made from.</summary>
+    private static IReadOnlyList<string> PlacesOf(CodeGraphTree tree) => [tree.Place, .. tree.MadeFrom is { } from ? [from.Place] : Array.Empty<string>()];
+
+    /// <summary>Each of <paramref name="paths"/> that stands in the tree at <paramref name="root"/>, with the digest of what it holds.</summary>
+    private async Task<Dictionary<string, string>> LoadedOfAsync(string root, IEnumerable<string> paths, CancellationToken cancellationToken)
+    {
+        var loaded = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var path in paths)
+        {
+            Work.Step();
+            var full = Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar));
+
+            if (fileSystem.IsFileOrRaise(full))
+            {
+                loaded[path] = (await FileContentHash.OfAsync(fileSystem, full, cancellationToken).ConfigureAwait(false)).Content;
+            }
+        }
+
+        return loaded;
+    }
+
+    /// <summary>The binder that asks <paramref name="compiler"/> of the files of <paramref name="tree"/>, one a bind.</summary>
+    private async Task<TypeScriptBinder> BinderOfAsync(CodeGraphTree tree, TypeScriptFiles files, TypeScriptCompiler compiler, IReadOnlyDictionary<string, string>? led, Servers servers, CancellationToken cancellationToken)
+    {
+        var environment = ResolverChildren.NodeEnvironment(null);
+        return await servers.OfAsync(compiler, () => TypeScriptServer.StartAsync(runner, fileSystem, compiler, tree.Root, environment, Warn, cancellationToken), server => new TypeScriptBinder(server, files, tree.Entries, led)).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether a file Vue's tools loaded for the bind <paramref name="kept"/> is of - a plugin of the project's own - holds other than it did, or is there no more: what they make of any component may be another.</summary>
+    private async Task<bool> ReloadsAsync(string root, TypeScriptIndex kept, CancellationToken cancellationToken)
+        => await LoadedOfAsync(root, kept.Loaded.Keys, cancellationToken).ConfigureAwait(false) is var now && (now.Count != kept.Loaded.Count || now.Except(kept.Loaded).Any());
+
     /// <summary>
     /// Each of <paramref name="asked"/>, files of <paramref name="tree"/>, bound by its project's compiler - each compiler started once - or lacking
     /// whole, with why; what the modules' names of those files found that the graph does not link there, and what found nothing (<see cref="TypeScriptBinder.Outside"/>); and each file
     /// lacking for what it alone names, where its project's others are bound, with the digest of what it is told and why it is refused.
     /// </summary>
     private async Task<(Dictionary<string, CodeGraphBoundFile> Bound, Dictionary<string, TypeScriptOutside> Outside, Dictionary<string, string> Refused)> BoundAsync(
-        CodeGraphTree tree, TypeScriptFiles files, TypeScriptProjects projects, IReadOnlyCollection<string> asked, IReadOnlyDictionary<string, string>? led, CancellationToken cancellationToken)
+        CodeGraphTree tree, TypeScriptFiles files, TypeScriptProjects projects, IReadOnlyDictionary<string, string> unmade, IReadOnlyCollection<string> asked, IReadOnlyDictionary<string, string>? led, Servers servers, IReadOnlyList<KeyValuePair<string, string>>? named, bool ledByPath, IEnumerable<(string Name, string Path)> everywhere, IReadOnlyDictionary<string, TypeScriptOutside>? before, CancellationToken cancellationToken)
     {
         var outside = new Dictionary<string, TypeScriptOutside>(StringComparer.Ordinal);
         var refusals = new Dictionary<string, string>(StringComparer.Ordinal);
         var bound = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
 
-        foreach (var group in asked.Order(StringComparer.Ordinal).Select(path => (Path: path, Project: projects.OfFile(path))).GroupBy(file => file.Project.Found.Compiler))
+        // A component nothing was made of is lacking for that, and asked of no compiler.
+        foreach (var path in asked.Where(unmade.ContainsKey))
+        {
+            refusals[path] = FileContentHash.OfText(unmade[path]);
+            await LackingAsync(path, projects.OfFile(path).LacksVue(unmade[path])).ConfigureAwait(false);
+        }
+
+        foreach (var group in asked.Where(path => !unmade.ContainsKey(path)).Order(StringComparer.Ordinal).Select(path => (Path: path, Project: projects.OfFile(path))).GroupBy(file => file.Project.Found.Compiler))
         {
             if (group.Key is not { } compiler)
             {
@@ -633,11 +982,11 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
 
             try
             {
-                var environment = ResolverChildren.Environment(null, new Dictionary<string, string>());
-                await using var server = await TypeScriptServer.StartAsync(runner, fileSystem, compiler, tree.Root, environment, Warn, cancellationToken).ConfigureAwait(false);
-                var binder = new TypeScriptBinder(server, files, tree.Entries, [.. group.Select(file => file.Path)], led);
+                var binder = await BinderOfAsync(tree, files, compiler, led, servers, cancellationToken).ConfigureAwait(false);
+                var answers = await binder.BindAsync([.. group.Select(file => file.Path)], cancellationToken).ConfigureAwait(false);
 
-                var answers = await binder.BindAsync(cancellationToken).ConfigureAwait(false);
+                // What each shows the others is asked where a later bind follows this one by it: a side of a comparison is followed by none.
+                var shapes = named is null ? null : await binder.ShapesAsync([.. answers.Where(answer => answer.Value.Lacks || (answer.Value.Extract is { Lack: null } bound && !bound.Dynamic.Any(mark => mark.Kind == CodeGraphResolverMarks.Unbound))).Select(answer => answer.Key)], named, ledByPath, everywhere.Concat(DeclaredBy(binder.Outside, files)).Concat(before is null ? [] : DeclaredBy(SeenBy(before, path => compiler.Equals(projects.OfFile(path).Found.Compiler)), files)).Distinct().ToLookup(one => one.Name, one => ExtractShape.At(one.Path, string.Empty), StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
                 var untold = new Dictionary<string, string>(StringComparer.Ordinal);
 
                 Join(outside, binder.Outside);
@@ -646,12 +995,18 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                 {
                     if (answer.Extract is { } extract)
                     {
-                        Put(path, extract);
+                        Put(path, extract with { Shape = shapes?.GetValueOrDefault(path) is { } shape ? Seeing(path, shape, extract) : null });
                     }
                     else if (answer.Lacks)
                     {
                         refusals[path] = binder.ToldOf(path);
                         await LackingAsync(path, projects.OfFile(path).Lacks(answer.Why!), binder.ImportsOf(path)).ConfigureAwait(false);
+
+                        // Refused, it shows nothing that is told, and is kept with what it takes: where that moves, whoever takes of it is asked.
+                        if (shapes?.GetValueOrDefault(path) is { } taking && bound.TryGetValue(path, out var lacking))
+                        {
+                            bound[path] = lacking with { Extract = lacking.Extract with { Shape = taking with { Rows = null, Stars = null } } };
+                        }
                     }
                     else if (await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is { } file && file.Asked.Extract.Nodes.Any(node => node.Test))
                     {
@@ -669,12 +1024,14 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                     }
                     else if (await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is { } file)
                     {
-                        Put(path, file.Asked.Extract.UnboundBy(why).WithDigests(file.Text));
+                        Put(path, file.Asked.Extract.UnboundBy(why).WithDigests(file.Whole));
                     }
                 }
             }
             catch (ToolServerException ex)
             {
+                servers.Fail(compiler, ex.Message);
+
                 foreach (var (path, project) in group)
                 {
                     await LackingAsync(path, project.Lacks($"TypeScript {compiler.Version} could not be asked: {ex.Message.TrimEnd('.')}")).ConfigureAwait(false);
@@ -686,12 +1043,27 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
 
         void Put(string path, FileExtract extract) => bound[path] = new CodeGraphBoundFile(extract, Tag + TypeScriptBinder.DigestOf(extract));
 
+        // A component sees each one registered for every template with no import to say so, and a block's own file by no name: it takes all of each file its names are bound into, and of each it imports
+        // none of its clauses does.
+        ExtractShape Seeing(string path, ExtractShape shape, FileExtract extract)
+        {
+            if (!VueExtractor.IsComponent(path))
+            {
+                return shape;
+            }
+
+            var named = shape.Takes.Select(ExtractShape.Read).Where(taken => taken is not null).Select(taken => taken!.Value.Path).ToHashSet(StringComparer.Ordinal);
+            var seen = Work.Each(extract.References).SelectMany(reference => reference.Targets ?? []).Select(target => TypeScriptImports.FileOf(target, files.IsLinked)).OfType<string>()
+                .Concat(extract.Imports.Where(import => import.Form == CodeImportForms.Relative).Select(import => CodeGraphIds.Clean(CodeGraphIds.In(TypeScriptProjects.FolderOf(path), import.Target))).Where(file => !named.Contains(file)));
+            return shape with { Takes = [.. shape.Takes.Concat(seen.Where(file => file != path).Select(file => ExtractShape.At(file, string.Empty))).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
+        }
+
         // What the file still imports ties its project to another's, on which it is built.
         async Task LackingAsync(string path, ExtractLack lack, IReadOnlyList<ExtractImport>? imports = null)
         {
             if (await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is { } file)
             {
-                bound[path] = CodeGraphResolvers.Lacking((file.Asked.Extract with { Imports = [.. file.Asked.Extract.Imports, .. imports ?? []] }).WithDigests(file.Text), lack);
+                bound[path] = CodeGraphResolvers.Lacking((file.Asked.Extract with { Imports = [.. file.Asked.Extract.Imports, .. imports ?? []] }).WithDigests(file.Whole), lack);
             }
         }
     }
@@ -747,8 +1119,9 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
 
         if (follow is not null)
         {
-            // A changed file is known for what it was, one gone among them: whom it spoke to is told by that.
-            imports.Put(null, linked, new HashSet<string>(), Work.Each(linked).Where(path => !follow.Changed.Contains(path)).Select(path => (path, Held: request.Held(path)))
+            // A changed file is known for what it was, one gone among them: whom it spoke to is told by that, and a name bound into it is told of its file.
+            var known = linked.Concat(Work.Each(follow.Changed).Where(path => WasLinked(follow, path))).ToHashSet(StringComparer.Ordinal);
+            imports.Put(null, known, new HashSet<string>(), Work.Each(linked).Where(path => !follow.Changed.Contains(path)).Select(path => (path, Held: request.Held(path)))
                 .Concat(follow.Changed.Where(path => WasLinked(follow, path)).Select(path => (path, Held: WasOf(request, path))))
                 .Where(file => file.Held is not null).ToDictionary(file => file.path, file => new CodeGraphBoundFile(file.Held!, string.Empty), StringComparer.Ordinal));
         }
@@ -789,6 +1162,24 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                 {
                     Work.Step();
                     Told($"{Path.GetFileName(file)}\0{(await FileContentHash.OfAsync(fileSystem, file, cancellationToken).ConfigureAwait(false)).Content}");
+                }
+            }
+        }
+
+        var tools = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var folder in projects.WithComponents)
+        {
+            var found = projects.VueOf(folder);
+            Told($"vue {folder}\0{found.Tools?.Version}\0{found.Tools?.TypeScriptVersion}");
+
+            // Read as the compiler's own files are: each once, however many projects have them.
+            if (found.Tools is { } vue && tools.Add(vue.Package))
+            {
+                foreach (var file in fileSystem.EnumerateFiles(vue.Package, recursive: true).Where(file => Path.GetExtension(file) is ".js" or ".json").Order(StringComparer.Ordinal))
+                {
+                    Work.Step();
+                    Told($"{PathContainment.Forward(Path.GetRelativePath(vue.Package, file))}\0{(await FileContentHash.OfAsync(fileSystem, file, cancellationToken).ConfigureAwait(false)).Content}");
                 }
             }
         }
@@ -904,7 +1295,9 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
 /// <param name="Outside">What a module's name of its files found that the graph does not link where it stands, as its compilers write it, and what one found nothing for looked for.</param>
 /// <param name="Refused">Each file lacking for what it alone names, whose own imports were told all the same, with the digest of what it was told and of why it lacks.</param>
 /// <param name="Beside">The files of code beside the graph's own that it does not hold, by their paths from the root, each with the digest of what it holds where it may declare to every file, and with nothing else.</param>
-internal sealed record TypeScriptIndex(int Schema, string Tree, string Stamp, IReadOnlyDictionary<string, TypeScriptOutside> Outside, IReadOnlyDictionary<string, string> Refused, IReadOnlyDictionary<string, string> Beside) : ICodeGraphResolvedRecord
+/// <param name="Making">What Vue's tools made its components by, digested (<see cref="VueKeeping.By"/>).</param>
+/// <param name="Loaded">Each file of the tree Vue's tools loaded to make them, a plugin a configuration names, by its path from the root, with the digest of what it held.</param>
+internal sealed record TypeScriptIndex(int Schema, string Tree, string Stamp, IReadOnlyDictionary<string, TypeScriptOutside> Outside, IReadOnlyDictionary<string, string> Refused, IReadOnlyDictionary<string, string> Beside, string Making, IReadOnlyDictionary<string, string> Loaded) : ICodeGraphResolvedRecord
 {
     /// <summary>The shape written now; one of another is made again.</summary>
     public const int CurrentSchema = 1;
@@ -915,9 +1308,10 @@ internal sealed record TypeScriptIndex(int Schema, string Tree, string Stamp, IR
     /// <inheritdoc/>
     public string? Problem()
         => new SchemaAlone(Schema).Problem(CurrentSchema)
-            ?? (!FileContentHash.Spells(Tree) || !FileContentHash.Spells(Stamp) ? "it names its tree or what it was bound with by no digest"
+            ?? (!FileContentHash.Spells(Tree) || !FileContentHash.Spells(Stamp) || !FileContentHash.Spells(Making) ? "it names its tree or what it was bound with by no digest"
             : Outside is null || Outside.Any(file => string.IsNullOrEmpty(file.Key) || file.Value is null || !FileContentHash.Spells(file.Value.Stand) || file.Value.By is null || file.Value.Source is { Length: 0 }) ? "it names no file that was found outside what the graph links, or how one stood by no digest"
             : Beside is null || Beside.Any(file => string.IsNullOrEmpty(file.Key) || file.Value is null || (file.Value.Length > 0 && !FileContentHash.Spells(file.Value))) ? "it holds no list of the files beside the graph's, or one with no path"
+            : Loaded is null || Loaded.Any(file => string.IsNullOrEmpty(file.Key) || !FileContentHash.Spells(file.Value)) ? "it names no file Vue's tools loaded, or what one held by no digest"
             : Refused is null || Refused.Any(file => string.IsNullOrEmpty(file.Key) || !FileContentHash.Spells(file.Value)) ? "it names no file that was refused, or what one was told by no digest"
             : null);
 }
@@ -934,6 +1328,18 @@ internal sealed record TypeScriptOutside(string Stand, IReadOnlyDictionary<strin
     /// <summary>Whether nothing was found.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Unfound { get; init; }
+
+    /// <summary>The files of the tree its own modules' names come to, by their paths from the root: whoever names it is told by those too. Null where they come to none.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Names { get; init; }
+
+    /// <summary>The names it declares to every file; null where it declares none, or was not gone behind.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Declares { get; init; }
+
+    /// <summary>Whether it adds to what others declare (<see cref="TypeScriptImports.AddsToOthers"/>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Adds { get; init; }
 }
 
 /// <summary>One project of a tree: the folder it stands at, and the TypeScript it has.</summary>
@@ -943,6 +1349,9 @@ internal sealed record TypeScriptProject(string Folder, TypeScriptFound Found)
 {
     /// <summary>What it lacks, for <paramref name="why"/>.</summary>
     public ExtractLack Lacks(string why) => new(TypeScriptExtractor.Name, why) { Project = File };
+
+    /// <summary>What its components lack, for <paramref name="why"/>.</summary>
+    public ExtractLack LacksVue(string why) => new(VueExtractor.Name, why) { Project = File };
 
     /// <summary>The file that says it stands there, a configuration before a manifest; null where none does, and it is all the tree holds that no project does.</summary>
     public string? File { get; init; }
@@ -966,6 +1375,7 @@ internal sealed class TypeScriptProjects
         (_compilers, _root, _roots) = (compilers, root, new(StringComparer.Ordinal));
         var folders = new SortedSet<string>(StringComparer.Ordinal);
         var code = new HashSet<string>(StringComparer.Ordinal);
+        var components = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var file in Work.Each(files))
         {
@@ -979,6 +1389,11 @@ internal sealed class TypeScriptProjects
             {
                 code.Add(FolderOf(file));
             }
+
+            if (VueExtractor.IsComponent(file))
+            {
+                components.Add(FolderOf(file));
+            }
         }
 
         foreach (var folder in code)
@@ -987,14 +1402,23 @@ internal sealed class TypeScriptProjects
         }
 
         Folders = [.. folders];
+        WithComponents = [.. components.Select(RootOf).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>The projects <paramref name="held"/> is of, of the same files, each compiler of theirs to be looked for again.</summary>
     public TypeScriptProjects(TypeScriptCompilers compilers, string root, TypeScriptProjects held)
-        => (_compilers, _root, _roots, Folders) = (compilers, root, held._roots, held.Folders);
+        => (_compilers, _root, _roots, Folders, WithComponents) = (compilers, root, held._roots, held.Folders, held.WithComponents);
 
     /// <summary>The folder of each project that holds code, in ordinal order.</summary>
     public IReadOnlyList<string> Folders { get; }
+
+    /// <summary>Those of them that hold a component of Vue's.</summary>
+    public IReadOnlyList<string> WithComponents { get; }
+
+    /// <summary>The Vue tools of the project at <paramref name="folder"/>, looked for once.</summary>
+    public VueFound VueOf(string folder) => _vue.TryGetValue(folder, out var held) ? held : _vue[folder] = _compilers.Vue.Find(_root, folder);
+
+    private readonly Dictionary<string, VueFound> _vue = new(StringComparer.Ordinal);
 
     /// <summary>The project of the file at <paramref name="path"/>.</summary>
     public TypeScriptProject OfFile(string path) => OfFolder(RootOf(FolderOf(path)));
@@ -1003,8 +1427,11 @@ internal sealed class TypeScriptProjects
     public TypeScriptProject OfFolder(string folder)
         => _projects.TryGetValue(folder, out var held) ? held : _projects[folder] = new(folder, _compilers.Find(_root, folder)) { File = _roots.GetValueOrDefault(folder) };
 
-    /// <summary>Whether <paramref name="path"/> is a file of TypeScript's or JavaScript's.</summary>
-    public static bool IsCode(string path) => Path.GetExtension(path).ToLowerInvariant() is ".ts" or ".mts" or ".cts" or ".tsx" or ".js" or ".mjs" or ".cjs" or ".jsx";
+    /// <summary>Whether <paramref name="path"/> is a file of TypeScript's or JavaScript's, a component of Vue's among them.</summary>
+    public static bool IsCode(string path) => VueExtractor.IsComponent(path) || IsScript(path);
+
+    /// <summary>Whether <paramref name="path"/> is a file the compiler reads itself, by its name: a component of Vue's is none, and one the graph does not hold is made nothing of.</summary>
+    public static bool IsScript(string path) => Path.GetExtension(path).ToLowerInvariant() is ".ts" or ".mts" or ".cts" or ".tsx" or ".js" or ".mjs" or ".cjs" or ".jsx";
 
     /// <summary><paramref name="folder"/> and each above it, up to the root.</summary>
     public static IEnumerable<string> UpFrom(string folder)

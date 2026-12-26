@@ -293,7 +293,7 @@ public sealed class CSharpFixtureArguments(Func<SyntaxTree, SemanticModel?> mode
             IParameterReferenceOperation { Parameter: var parameter } when SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol.OriginalDefinition, method.OriginalDefinition) => (false, parameter.Ordinal),
             IArrayCreationOperation { Initializer: { } items } => (!items.ElementValues.IsEmpty, -1),
             IArrayCreationOperation { DimensionSizes: [{ ConstantValue: { HasValue: true, Value: 0 } }] } => (false, -1),
-            ICollectionExpressionOperation { Elements.IsEmpty: true } => (false, -1),
+            not null when CSharpLater.IsCollection(value) => (value.Syntax is CollectionExpressionSyntax written ? written.Elements.Count > 0 : CSharpLater.ElementsOf(value).Any(), -1),
             _ => (true, -1),
         };
     }

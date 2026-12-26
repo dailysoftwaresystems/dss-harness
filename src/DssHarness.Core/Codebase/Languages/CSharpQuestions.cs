@@ -63,7 +63,8 @@ internal static class CSharpQuestionsAsked
     /// </summary>
     public static bool IsOfItsFile(SyntaxNode? declared)
         => declared is LocalFunctionStatementSyntax
-            || (declared is MethodDeclarationSyntax { ExplicitInterfaceSpecifier: null, Parent: TypeDeclarationSyntax and not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax) and var within } method
+            || (declared is MethodDeclarationSyntax { ExplicitInterfaceSpecifier: null, Parent: TypeDeclarationSyntax and not InterfaceDeclarationSyntax and var within } method
+                && CSharpLater.ExtensionBlock(within) is null
                 && !method.Modifiers.Any(SyntaxKind.PublicKeyword) && !method.Modifiers.Any(SyntaxKind.InternalKeyword) && !method.Modifiers.Any(SyntaxKind.ProtectedKeyword)
                 && !within.Modifiers.Any(SyntaxKind.PartialKeyword));
 
@@ -100,7 +101,7 @@ internal static class CSharpQuestionsAsked
             LocalFunctionStatementSyntax local => [(local.Identifier.ValueText, Of(local.ParameterList))],
 
             // What its receiver is given is what its members are of.
-            ExtensionBlockDeclarationSyntax block => NamesOf(block.Members).Select(name => (name, CSharpQuestions.New)),
+            TypeDeclarationSyntax type when CSharpLater.ExtensionBlock(type) is { } block => NamesOf(block.Members).Select(name => (name, CSharpQuestions.New)),
             BaseTypeDeclarationSyntax type => [(type.Identifier.ValueText, CSharpQuestions.NewOfWritten)],
             DelegateDeclarationSyntax given => [(given.Identifier.ValueText, CSharpQuestions.NewOfWritten)],
             _ => [],
@@ -143,7 +144,7 @@ internal static class CSharpQuestionsAsked
 
             // By the type's name, or by none: new(...), and what a constructor hands its making on to.
             ConstructorDeclarationSyntax constructor => [constructor.Identifier.ValueText, CSharpSurface.Constructor],
-            TypeDeclarationSyntax type and not ExtensionBlockDeclarationSyntax => [type.Identifier.ValueText, CSharpSurface.Constructor],
+            TypeDeclarationSyntax type when CSharpLater.ExtensionBlock(type) is null => [type.Identifier.ValueText, CSharpSurface.Constructor],
             IndexerDeclarationSyntax => [CSharpSurface.Indexer],
             _ => [null],
         };

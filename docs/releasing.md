@@ -344,7 +344,7 @@ directory every build writes to and git ignores.
 - **The number of shards** is a runner's number in the `Deal` step's `RUNNERS`. A shard is planned for some 35 minutes and 45
   at most, its setup among them, for one runner's machines are not alike: in one run some took a third longer than the middle one. When one nears its limit there are too few: add shards, never a longer limit.
   Windows on x86_64 has eight: dealt evenly over six, one run of December 2026 took 23 to 38 minutes a shard, and a sixth more
-  test time than the run before.
+  test time than the run before. Windows on arm64 has twelve: over ten, its longest shard went from 27 to 37 minutes within three runs, as the suite grew.
 - **macOS on Intel is macOS 15** (`macos-15-intel`); macOS 26 is tested on arm64, by `macos-latest`. In December 2026 GitHub lost
   contact with 14 of this repository's 248 `macos-26-intel` jobs, and with 14 of 1,118 jobs of other public repositories there,
   against none of 975 on `macos-15-intel` (see
@@ -361,4 +361,6 @@ directory every build writes to and git ignores.
 - **On .NET 11 the macOS shards take less than half the time they took**: the suite's first run on it had a middle shard of 13 minutes on both
   macOS runners, where the run before, on .NET 10, had 32 on Intel and 26 on arm64, and Linux took as long as before. The likely cause, not measured by itself:
   .NET 10 starts each program on macOS by `fork`, which copies the map of the whole process's memory, and .NET 11 by
-  `posix_spawn`. The shards stay as many until three runs on .NET 11 have shown how slow its slowest machine is.
+  `posix_spawn`. Over the first three runs on it no macOS shard took more than 30 minutes, and the slowest machine took 2.3 times as long as the middle
+  one on Intel and 2.2 times on arm64. The shards stay as many: with a tenth more tests on such a machine one takes about 40 minutes on Intel and 34 on
+  arm64, within the 45, and the fewest that would hold it are 25 and 14.

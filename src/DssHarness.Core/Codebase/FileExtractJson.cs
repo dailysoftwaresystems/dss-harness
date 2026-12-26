@@ -135,6 +135,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public ExtractLack? Lack { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ExtractShape? Shape { get; init; }
+
         public IReadOnlyList<StoredListed>? Groups { get; init; }
 
         public IReadOnlyList<StoredListed>? Tags { get; init; }
@@ -270,6 +273,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         : null,
                     RunsNone = node.RunsNone,
                     WithHolder = node.WithHolder,
+                    Unwritten = node.Unwritten,
                     TitledByCaller = node.TitledByCaller,
                     MadeBy = node.MadeBy,
                     Initialized = node.Initialized,
@@ -358,6 +362,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 ProjectsUnseen = extract.ProjectsUnseen,
                 Unread = extract.Unread,
                 Lack = extract.Lack,
+                Shape = extract.Shape,
                 Groups = groups.Count > 0 ? groups : null,
                 Tags = tags.Count > 0 ? tags : null,
                 Published = extract.Published,
@@ -488,6 +493,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                             : null,
                         RunsNone = stored.RunsNone,
                         WithHolder = stored.WithHolder,
+                        Unwritten = stored.Unwritten,
                         TitledByCaller = stored.TitledByCaller,
                         MadeBy = stored.MadeBy,
                         Initialized = stored.Initialized,
@@ -610,6 +616,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 ProjectsUnseen = ProjectsUnseen,
                 Unread = Unread,
                 Lack = Lack,
+                Shape = Shape,
                 Published = Published,
                 BoundWithin = BoundWithin,
                 KindsApart = KindsApart,
@@ -732,6 +739,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool WithHolder { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Unwritten { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool TitledByCaller { get; init; }
@@ -885,6 +895,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool ToolFailed { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Unbound { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public int? Node { get; init; }
 
         /// <summary>Of a mark of a project's own code, the id of the declaration only generated code declares it stands in; null of any other.</summary>
@@ -896,6 +909,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         {
             Unread = mark.Unread,
             ToolFailed = mark.ToolFailed,
+            Unbound = mark.Unbound,
             Node = node,
         };
 
@@ -903,6 +917,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public ExtractDynamic Mark(QualifiedName? node) => new(Line, Why, Kind)
         {
             ToolFailed = ToolFailed,
+            Unbound = Unbound,
             Unread = Unread,
             Node = node,
         };

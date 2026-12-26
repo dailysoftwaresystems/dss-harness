@@ -261,7 +261,7 @@ public static class HarnessReadVerbs
         Runs.CleanService.CommandName, Hosts.HostExecService.CommandName, SetUps.SetUpService.UpCommand, SetUps.SetUpService.DownCommand,
         Hosts.HostAgentProtocol.CommandName, Sync.SyncServe.CommandName, HoldAwakeService.CommandName, Hosts.HostAgentProtocol.KeeperCommandName,
         Processes.ContainExec.CommandName,
-        Processes.MxcProcessContainer.CommandName, WorkflowCacheService.CommandName,
+        Processes.MxcProcessContainer.CommandName, Codebase.CodeGraphReadingChildren.CommandName, WorkflowCacheService.CommandName,
     ];
 
     /// <summary>

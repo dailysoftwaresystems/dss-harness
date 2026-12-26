@@ -129,7 +129,7 @@ public sealed class ClaudeCodeUpdateService(
     private readonly IProcessIdentity _process = process;
     private readonly AgentKeyStore? _keys = keys;
     private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
-    private readonly NpmClient _npm = npm ?? new NpmClient(processRunner, fileSystem, filePermissions, platform, environment, clock);
+    private readonly NpmClient _npm = npm ?? new NpmClient(processRunner, fileSystem, filePermissions.IsExecutable, platform, environment, clock);
     private readonly ClaudeCodeInstall _install = install ?? new ClaudeCodeInstall(fileSystem, processRunner, clock);
     private readonly ProgramUpdate _updates = new(processRunner, platform);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;

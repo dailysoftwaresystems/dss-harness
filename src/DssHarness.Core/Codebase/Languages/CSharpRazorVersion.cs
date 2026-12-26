@@ -19,7 +19,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="texts">Each file of the version, by its full path, with its text; null of one it holds none of.</param>
 /// <param name="place">The folder the copies and what the runs wrote are kept in, which no run writes and is its maker's to take away.</param>
 /// <param name="running">The folder each run writes in, in a folder of its own.</param>
-internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem files, StringComparer paths, IReadOnlyDictionary<string, string?> texts, string place, ToolFolder running)
+/// <param name="asGiven">Writes a text's paths of the tree as the tree is given (<see cref="CSharpCompilations.AsGiven"/>).</param>
+internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem files, StringComparer paths, IReadOnlyDictionary<string, string?> texts, string place, ToolFolder running, Func<string, string>? asGiven)
 {
     private const string Additional = "/additionalfile:";
 
@@ -86,7 +87,7 @@ internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem fi
             arguments.Add($"/analyzerconfig:\"{configuration}\"");
         }
 
-        var made = await projects.GenerateAsync(read, build with { Arguments = arguments }, run, running.Below(Path.GetFileName(run)), given, cancellationToken).ConfigureAwait(false);
+        var made = await projects.GenerateAsync(read, build with { Arguments = arguments }, run, running.Below(Path.GetFileName(run)), given, asGiven, cancellationToken).ConfigureAwait(false);
 
         foreach (var file in made.Files.Where(_ => copied.Count > 0))
         {
@@ -114,7 +115,8 @@ internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem fi
                 Write(copy, texts[path]!);
             }
 
-            arguments.Add(additional ? $"{Additional}\"{copy}\"" : $"\"{copy}\"");
+            // As the build's own compiler task gives one: a source bare, the value of a switch in its quotes.
+            arguments.Add(additional ? $"{Additional}\"{copy}\"" : copy);
 
             if (additional)
             {
@@ -155,7 +157,7 @@ internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem fi
                 if (row is ['[', .., ']'])
                 {
                     var named = Unsectioned(row[1..^1]);
-                    section = Path.IsPathRooted(named) ? Path.GetFullPath(named) : null;
+                    section = Path.IsPathRooted(named) ? asGiven?.Invoke(Path.GetFullPath(named)) ?? Path.GetFullPath(named) : null;
                 }
                 else if (section is not null && row.StartsWith(TargetPath, StringComparison.OrdinalIgnoreCase) && row.IndexOf('=', StringComparison.Ordinal) is var at and > 0)
                 {

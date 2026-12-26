@@ -16,7 +16,7 @@ internal enum GraphFileAnswers
     /// <summary>A declaration a runner may list, or a test that is run with what holds it (<see cref="ExtractNode.Listed"/>, <see cref="ExtractNode.WithHolder"/>).</summary>
     Tests = 2,
 
-    /// <summary>A mark that its resolver bound it to nothing (<see cref="CodeGraphResolverMarks.Unbound"/>).</summary>
+    /// <summary>A mark that its resolver bound it to nothing (<see cref="CodeGraphResolverMarks.Unbound"/>), or a name written in it (<see cref="ExtractDynamic.Unbound"/>).</summary>
     Unbound = 4,
 
     /// <summary>What may say which of the code below a project is its own (<see cref="FileExtract.SaysOfCode"/>).</summary>
@@ -47,7 +47,7 @@ internal static class GraphFileAnswersOf
         => extract is null ? GraphFileAnswers.None
             : (extract.Built is null ? GraphFileAnswers.None : GraphFileAnswers.OwnCode)
                 | (Work.Each(extract.Nodes).Any(node => node.Listed is not null || (node.WithHolder && (node.Test || node.TestByMacro))) ? GraphFileAnswers.Tests : GraphFileAnswers.None)
-                | (extract.Dynamic.Any(mark => mark.Kind == CodeGraphResolverMarks.Unbound) ? GraphFileAnswers.Unbound : GraphFileAnswers.None)
+                | (extract.Dynamic.Any(mark => mark.Kind == CodeGraphResolverMarks.Unbound || mark.Unbound is not null) ? GraphFileAnswers.Unbound : GraphFileAnswers.None)
                 | (extract.Nodes.Any(node => node.Entry) ? GraphFileAnswers.Entries : GraphFileAnswers.None)
                 | (extract.Lack is null && extract.Built?.Lack is null ? GraphFileAnswers.None : GraphFileAnswers.Lacking)
                 | (extract.ProjectsUnseen ? GraphFileAnswers.ProjectsUnseen : GraphFileAnswers.None)

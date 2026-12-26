@@ -150,10 +150,15 @@ public sealed partial class CSharpResolverKeysTests
             using var tree = Boxed(temp, page, of, before, older);
             await tree.BindAsync();
 
+            // A file nothing bound is bound again at the next sync, whatever that changes: which, and why, is said here.
+            Assert.Empty(tree.Unbound());
+            var keptBefore = tree.Kept();
+
             var path = $"App/{of}.cs";
             var bound = Bound(await SyncAsync(tree, () => tree.Edit(path, Member(of, after)), path));
             Assert.Contains("App/Page.razor", bound);
-            Assert.DoesNotContain("App/Alone.razor", bound);
+            Assert.Equal([], Uses(tree.HeldOf("App/Alone.razor")!));
+            Assert.False(bound.Contains("App/Alone.razor"), $"Every file of the project is bound again. What the resolver keeps that is another: {Moved(keptBefore, tree.Kept())}");
 
             using var whole = new TempDirectory();
             using var made = Boxed(whole, page, of, after, older);
@@ -170,6 +175,21 @@ public sealed partial class CSharpResolverKeysTests
         }
     }
 
+    /// <summary>Each file kept that is not as it was, with where its text first differs, each side of it: what a key made of them was made anew by.</summary>
+    private static string Moved(IReadOnlyDictionary<string, string> was, IReadOnlyDictionary<string, string> now)
+        => string.Join("\n", was.Keys.Union(now.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(file => (File: file, Was: was.GetValueOrDefault(file), Now: now.GetValueOrDefault(file)))
+            .Where(each => each.Was != each.Now)
+            .Select(each =>
+            {
+                if (each is not { Was: { } before, Now: { } after })
+                {
+                    return $"{each.File}: {(each.Was is null ? "came" : "went")}";
+                }
+
+                var from = Math.Max(before.AsSpan().CommonPrefixLength(after) - 80, 0);
+                return $"{each.File}: '{before[from..Math.Min(from + 240, before.Length)]}' -> '{after[from..Math.Min(from + 240, after.Length)]}'";
+            }));
+
     private static string Member(string of, string member) => (of == "Shown" ? Shown : Part).Replace("/**/", (of == "Shown" ? Content : string.Empty) + member, StringComparison.Ordinal);
 
     /// <summary>A page of a component built on a class of the project's, <paramref name="member"/> in the file of the one <paramref name="of"/> says.</summary>
@@ -184,9 +204,9 @@ public sealed partial class CSharpResolverKeysTests
         return tree;
     }
 
-    /// <summary>What a file is bound to, each reference by its line, its kind and its name.</summary>
+    /// <summary>What a file is bound to, each reference by its line, its kind and its name, or why it is not bound.</summary>
     private static IReadOnlyList<string> Uses(FileExtract extract)
-        => [.. extract.References.Select(reference => $"{reference.Line} {reference.Kind} {reference.Name} {string.Join(' ', reference.Targets ?? [])}")];
+        => [.. extract.References.Select(reference => $"{reference.Line} {reference.Kind} {reference.Name} {string.Join(' ', reference.Targets ?? [])}"), .. extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.Unbound).Select(mark => mark.Why)];
 
     private static Tree RazorTree(TempDirectory temp)
     {

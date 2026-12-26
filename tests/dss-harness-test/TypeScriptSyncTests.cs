@@ -158,6 +158,13 @@ public sealed class TypeScriptSyncTests
         Assert.Contains("use.ts", opened);
         await AsWholeAsync();
 
+        // A change of its body alone is the package's own: what is built on it, through its name, takes nothing that moved.
+        heard.Opened();
+        await File.WriteAllTextAsync(Path.Combine(tree, "packages", "core", "src", "core.ts"), "export class Core { private kept = 3; size() { const held = this.kept; return held; } more() { return 1; } }\n", TestContext.Current.CancellationToken);
+        await graph.SyncViewAsync("a", tree);
+        Assert.Equal(["core.ts"], heard.Opened());
+        await AsWholeAsync();
+
         async Task AsWholeAsync()
         {
             var bound = Extracts();
@@ -315,6 +322,142 @@ public sealed class TypeScriptSyncTests
     }
 
     /// <summary>
+    /// A generated file git ignores that takes a file of the tree's gives on what that one is: who uses it through the generated one is asked where it moved. One a build holds while it writes it leaves
+    /// the files bound all the same.
+    /// </summary>
+    [Theory]
+    [InlineData("6")]
+    [InlineData("7")]
+    public async Task WhatAGeneratedFileTakesOfTheTree_IsFollowedThroughIt(string major)
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        var heard = new HeardRunner(graph.Harness.ProcessRunner);
+        graph.Own = heard;
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, major);
+        graph.Exclude("node_modules/", "gen/", "held.ts");
+        graph.Write("package.json", """{ "name": "shop", "type": "module" }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "nodenext", "types": [], "strict": true }, "include": ["src"] }""");
+        graph.Write("src/base.ts", "export class Base { }\n");
+        graph.Write("src/cart.ts", "import { Base } from './base.js';\nexport class Cart extends Base { total() { return 1; } }\n");
+        graph.Write("src/use.ts", "import { load } from './gen/index.js';\nexport function used() { return load().total(); }\n");
+        graph.Write("src/apart.ts", "export function apart() { return 1; }\n");
+        Directory.CreateDirectory(Path.Combine(graph.Tree, "src", "gen"));
+        File.WriteAllText(Path.Combine(graph.Tree, "src", "gen", "index.ts"), "export * from './api.js';\n");
+        File.WriteAllText(Path.Combine(graph.Tree, "src", "gen", "api.ts"), "import { Cart } from '../cart.js';\nexport function load() { return new Cart(); }\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Unlacking(graph);
+        Assert.Contains("typescript:src/cart.ts.Cart.total", CalledIn(graph, Use));
+
+        foreach (var restarted in (bool[])[false, true])
+        {
+            if (restarted)
+            {
+                graph.Restarted();
+            }
+
+            heard.Opened();
+            graph.Write("src/base.ts", restarted ? "export class Base { }\n" : "export class Base { total() { return 1; } }\n");
+            graph.Write("src/cart.ts", $"import {{ Base }} from './base.js';\nexport class Cart extends Base {{ {(restarted ? "total() { return 1; } " : string.Empty)}}}\n");
+            await graph.SyncAsync();
+            Assert.DoesNotContain("apart.ts", heard.Opened());
+            Assert.Contains(restarted ? "typescript:src/cart.ts.Cart.total" : "typescript:src/base.ts.Base.total", CalledIn(graph, Use));
+            await SettledAsync(graph);
+        }
+
+        using var held = new FileStream(Path.Combine(graph.Tree, "src", "held.ts"), FileMode.Create, FileAccess.Write, FileShare.None);
+        graph.Write("src/apart.ts", "export function apart() { return 2; }\n");
+        await graph.SyncAsync();
+        Unlacking(graph);
+    }
+
+    /// <summary>
+    /// What a change moves goes on through a file whose types the compiler's command line would read of an old build, and through one refused for a package nobody built: who takes of either is asked,
+    /// as a whole build asks.
+    /// </summary>
+    [Theory]
+    [InlineData("6", "#lib")]
+    [InlineData("7", "#lib")]
+    [InlineData("6", "./gen/given.js")]
+    [InlineData("7", "./gen/given.js")]
+    public async Task WhatMoves_GoesOnThroughABuildsOutput_AndThroughARefusedFile(string major, string through)
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, major);
+        graph.Exclude("node_modules/", "dist/", "gen/");
+        graph.Write("package.json", """{ "name": "shop", "type": "module", "imports": { "#lib": "./dist/lib.js" } }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "nodenext", "types": [], "strict": true }, "include": ["src"] }""");
+        graph.Write("old/package.json", """{ "name": "@acme/old", "type": "module", "types": "./dist/index.d.ts" }""");
+        graph.Write("src/cart.ts", "export class Cart { total() { return 1; } }\nexport class Order { total() { return 2; } }\n");
+        graph.Write("src/lib.ts", "import { Cart, Order } from './cart.js';\nexport function lib() { return new Cart(); }\nexport const kept = Order;\n");
+        graph.Write("src/make.ts", $"import {{ lib }} from '{through}';\nexport function make() {{ return lib(); }}\n");
+        graph.Write("src/gen/given.ts", "export { lib } from '../../dist/lib.js';\n");
+        graph.Write("src/use.ts", "import { make } from './make.js';\nexport function used() { return make().total(); }\n");
+        graph.Write("src/refused.ts", "import '@acme/old';\nimport { make } from './make.js';\nexport const held = make();\n");
+        graph.Write("src/past.ts", "import { held } from './refused.js';\nexport function past() { return held.total(); }\n");
+        Directory.CreateDirectory(Path.Combine(graph.Tree, "dist"));
+        File.WriteAllText(Path.Combine(graph.Tree, "dist", "lib.js"), "export function lib() { }\n");
+        File.WriteAllText(Path.Combine(graph.Tree, "dist", "lib.d.ts"), "import { Cart } from '../src/cart.js';\nexport declare function lib(): Cart;\n");
+        File.WriteAllText(Path.Combine(graph.Tree, "dist", "lib.d.ts.map"), """{ "version": 3, "file": "lib.d.ts", "sources": ["../src/lib.ts"], "names": [], "mappings": "" }""");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Assert.Contains("typescript:src/cart.ts.Cart.total", CalledIn(graph, Use));
+        Assert.Contains("typescript:src/cart.ts.Cart.total", CalledIn(graph, "typescript:src/past.ts.past"));
+
+        graph.Write("src/lib.ts", "import { Cart, Order } from './cart.js';\nexport function lib() { return new Order(); }\nexport const kept = Cart;\n");
+        await graph.SyncAsync();
+        Assert.Contains("typescript:src/cart.ts.Order.total", CalledIn(graph, Use));
+        Assert.Contains("typescript:src/cart.ts.Order.total", CalledIn(graph, "typescript:src/past.ts.past"));
+        var (edges, digest) = (graph.Symbols().Edges, graph.Manifest().Digest);
+        await graph.SyncAsync(rebuild: true);
+        Assert.Equal(graph.Symbols().Edges, edges);
+        Assert.Equal(graph.Manifest().Digest, digest);
+    }
+
+    /// <summary>
+    /// A package linked from outside the repository whose sources the compiler reads is written nothing beside, for its declarations would stand there: what the files show is not told, and each that
+    /// reaches a change is asked.
+    /// </summary>
+    [Fact]
+    public async Task SourcesOutsideTheRepository_AreWrittenNothingBeside()
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        var heard = new HeardRunner(graph.Harness.ProcessRunner);
+        graph.Own = heard;
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, "7");
+        graph.Exclude("node_modules");
+        var far = Directory.CreateTempSubdirectory("dss-far-");
+
+        try
+        {
+            File.WriteAllText(Path.Combine(far.FullName, "package.json"), """{ "name": "far", "type": "module", "exports": "./far.ts" }""");
+            File.WriteAllText(Path.Combine(far.FullName, "far.ts"), "export function far() { return 1; }\n");
+            TestLinks.DirectoryLink(Path.Combine(graph.Tree, "node_modules", "far"), far.FullName);
+            graph.Write("package.json", """{ "name": "shop", "type": "module" }""");
+            graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "nodenext", "types": [], "strict": true }, "include": ["src"] }""");
+            graph.Write("src/one.ts", "import { far } from 'far';\nexport function one() { return far(); }\n");
+            graph.Write("src/two.ts", "import { one } from './one.js';\nexport function two() { return one(); }\n");
+            await graph.CommitAsync();
+            await graph.SyncAsync();
+            Unlacking(graph);
+
+            heard.Opened();
+            graph.Write("src/one.ts", "import { far } from 'far';\nexport function one() { return far() + 1; }\n");
+            await graph.SyncAsync();
+            Assert.Equal(["one.ts", "two.ts"], heard.Opened());
+            await SettledAsync(graph);
+            Assert.Equal(["far.ts", "package.json"], Directory.EnumerateFileSystemEntries(far.FullName).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            far.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
     /// A view with an install and a build of its own takes the main checkout's graph over too: a package is led from the view's own build to its source, through a file not asked, and a map
     /// that names another source there has what names the package asked.
     /// </summary>
@@ -421,7 +564,7 @@ public sealed class TypeScriptSyncTests
         Assert.Contains("use.ts", heard.Opened());
     }
 
-    /// <summary>A change another process syncs asks the file changed and what imports it, and leaves the graph a whole build makes.</summary>
+    /// <summary>A change another process syncs asks the file changed and what takes what moved of it, and leaves the graph a whole build makes.</summary>
     [Fact]
     public async Task AChangeAnotherProcessSyncs_AsksWhatItReaches_AndNoOther()
     {
@@ -444,15 +587,320 @@ public sealed class TypeScriptSyncTests
         graph.Write("src/one.ts", "export function one() { return 2; }\nexport function more() { return one(); }\n");
         await graph.SyncAsync();
 
-        Assert.Equal(["one.ts", "two.ts"], heard.Opened());
+        // What two.ts takes of it is as it was.
+        Assert.Equal(["one.ts"], heard.Opened());
         await SettledAsync(graph);
+    }
+
+    /// <summary>
+    /// What a file uses by a name declared to the program for what another module gives, importing neither: each sync has it bound to what that module gives now, whether a module declares
+    /// the name or a script does, one git ignores, as an auto-import plugin writes it, among them.
+    /// </summary>
+    [Theory]
+    [InlineData("6", "export {};\ndeclare global { const cart: typeof import('./cart'); }\n", false)]
+    [InlineData("7", "export {};\ndeclare global { const cart: typeof import('./cart'); }\n", false)]
+    [InlineData("6", "declare const cart: typeof import('./cart');\n", false)]
+    [InlineData("7", "declare const cart: typeof import('./cart');\n", false)]
+    [InlineData("6", "export {};\ndeclare global { const cart: typeof import('./cart'); }\n", true)]
+    [InlineData("7", "export {};\ndeclare global { const cart: typeof import('./cart'); }\n", true)]
+    [InlineData("6", "declare const cart: typeof import('./cart');\n", true)]
+    [InlineData("7", "declare const cart: typeof import('./cart');\n", true)]
+    public async Task EachSync_FollowsWhatADeclarationToTheProgramGives(string major, string declared, bool ignored)
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, major);
+        graph.Exclude(ignored ? ["node_modules/", "worktrees/", "globals.d.ts"] : ["node_modules/", "worktrees/"]);
+        graph.Write("package.json", """{ "name": "app", "type": "module" }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [] }, "include": ["src"] }""");
+        graph.Write("src/cart.ts", "export function add() { return 1; }\n");
+        graph.Write("src/globals.d.ts", declared);
+        graph.Write("src/use.ts", "export function used() { return cart.size(); }\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Assert.Empty(CalledIn(graph, Use));
+
+        graph.Write("src/cart.ts", "export function add() { return 1; }\nexport function size() { return 1; }\n");
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:src/cart.ts.size"], CalledIn(graph, Use));
+
+        graph.Write("src/cart.ts", "export function add() { return 1; }\n");
+        graph.Restarted();
+        await SettledAsync(graph);
+        Assert.Empty(CalledIn(graph, Use));
+
+        // A view, made from this graph, by its own files.
+        await graph.RunGitAsync("worktree", "add", "--detach", "worktrees/a");
+        var tree = Path.Combine(graph.Tree, "worktrees", "a");
+        await File.WriteAllTextAsync(Path.Combine(tree, "src", "globals.d.ts"), declared, TestContext.Current.CancellationToken);
+        await graph.SyncViewAsync("a", tree);
+        await File.WriteAllTextAsync(Path.Combine(tree, "src", "cart.ts"), "export function size() { return 1; }\n", TestContext.Current.CancellationToken);
+        graph.Restarted();
+        await graph.SyncViewAsync("a", tree);
+        Assert.Equal(["typescript:src/cart.ts.size"], ViewCalled(graph, "src/use.ts", "used", "size"));
+    }
+
+    /// <summary>
+    /// A file git ignores that comes and adds to a type another declares to every file is of what that type's values are, in files that did not change and name neither: what moves behind it later asks them.
+    /// </summary>
+    [Theory]
+    [InlineData("6")]
+    [InlineData("7")]
+    public async Task AnIgnoredFileThatAddsToAType_IsOfWhateverIsOfThatType(string major)
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, major);
+        graph.Exclude("node_modules/", "more.d.ts");
+        graph.Write("package.json", """{ "name": "app", "type": "module" }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [] }, "include": ["src"] }""");
+        graph.Write("src/base.ts", "export interface Under { name(): string }\nexport interface Base extends Under { size(): number }\n");
+        graph.Write("src/types.d.ts", "interface Held { total(): number }\n");
+        graph.Write("src/held.ts", "export const held: Held = JSON.parse('');\n");
+        graph.Write("src/use.ts", "import { held } from './held';\nexport function used() { return held.size(); }\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Assert.Empty(CalledIn(graph, Use));
+
+        File.WriteAllText(Path.Combine(graph.Tree, "src", "more.d.ts"), "interface Held extends Based { }\ntype Based = import('./base').Base;\n");
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:src/base.ts.Base.size"], CalledIn(graph, Use));
+
+        graph.Write("src/base.ts", "export interface Under { name(): string; size(): number }\nexport interface Base extends Under { }\n");
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:src/base.ts.Under.size"], CalledIn(graph, Use));
+    }
+
+    /// <summary>
+    /// A file git ignores that is written again with another type of the same name, or taken away, moves what the files made of it give, whose own text is as it was: who uses those is asked.
+    /// </summary>
+    [Theory]
+    [InlineData("6", false)]
+    [InlineData("6", true)]
+    [InlineData("7", false)]
+    [InlineData("7", true)]
+    public async Task AnIgnoredFileWrittenAgain_MovesWhatIsMadeOfIt(string major, bool module)
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, major);
+        graph.Exclude("node_modules/", "auto.d.ts");
+        graph.Write("package.json", """{ "name": "app", "type": "module" }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [] }, "include": ["src"] }""");
+        graph.Write("src/cart.ts", "export class Cart { total() { return 1; } }\n");
+        graph.Write("src/basket.ts", "export class Basket { total() { return 2; } }\n");
+        graph.Write("src/make.ts", $"{(module ? "import type { Held } from './auto';\n" : string.Empty)}export function make(): Held {{ return JSON.parse(''); }}\n");
+        graph.Write("src/use.ts", "import { make } from './make';\nexport function used() { return make().total(); }\n");
+        await graph.CommitAsync();
+        var auto = Path.Combine(graph.Tree, "src", "auto.d.ts");
+        await File.WriteAllTextAsync(auto, Of("cart').Cart"), TestContext.Current.CancellationToken);
+        await graph.SyncAsync();
+        Assert.Equal(["typescript:src/cart.ts.Cart.total"], Totals());
+
+        await File.WriteAllTextAsync(auto, Of("basket').Basket"), TestContext.Current.CancellationToken);
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:src/basket.ts.Basket.total"], Totals());
+
+        File.Delete(auto);
+        await SettledAsync(graph);
+        Assert.Empty(Totals());
+
+        IEnumerable<string> Totals() => CalledIn(graph, Use).Where(called => called.EndsWith(".total", StringComparison.Ordinal));
+        string Of(string held) => $"{(module ? "export " : string.Empty)}type Held = import('./{held};\n";
+    }
+
+    /// <summary>An agent's tree whose own ignored file gives another type than the one its graph was made from has is bound by its own, and so is whoever uses what is made of it: neither changed.</summary>
+    [Theory]
+    [InlineData("6")]
+    [InlineData("7")]
+    public async Task AViewsOwnIgnoredFile_MovesWhatIsMadeOfItThere(string major)
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, major);
+        graph.Exclude("node_modules/", "worktrees/", "auto.d.ts");
+        graph.Write("package.json", """{ "name": "app", "type": "module" }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [] }, "include": ["src"] }""");
+        graph.Write("src/cart.ts", "export class Cart { total() { return 1; } }\n");
+        graph.Write("src/basket.ts", "export class Basket { total() { return 2; } }\n");
+        graph.Write("src/make.ts", "export function make(): Held { return JSON.parse(''); }\n");
+        graph.Write("src/use.ts", "import { make } from './make';\nexport function used() { return make().total(); }\n");
+        await graph.CommitAsync();
+        await graph.RunGitAsync("worktree", "add", "--detach", "worktrees/a");
+        var worktree = Path.Combine(graph.Tree, "worktrees", "a");
+        await File.WriteAllTextAsync(Path.Combine(graph.Tree, "src", "auto.d.ts"), "type Held = import('./cart').Cart;\n", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(worktree, "src", "auto.d.ts"), "type Held = import('./basket').Basket;\n", TestContext.Current.CancellationToken);
+        await graph.SyncAsync();
+        await graph.SyncViewAsync("a", worktree);
+
+        Assert.Contains(graph.Symbols().Edges, edge => edge.From == Use && edge.To == "typescript:src/cart.ts.Cart.total");
+        Assert.Equal(["typescript:src/basket.ts.Basket.total"], ViewCalled(graph, "src/use.ts", "used", "total"));
+    }
+
+    /// <summary>
+    /// What a file adds to a type of another module's is of that type, whose own file and users name it nowhere: what moves behind it asks who uses the type, one that was bound to nothing among them.
+    /// </summary>
+    [Theory]
+    [InlineData("6", false)]
+    [InlineData("7", false)]
+    [InlineData("6", true)]
+    [InlineData("7", true)]
+    public async Task WhatIsAddedToAnothersType_IsFollowedToWhoUsesIt(string major, bool global)
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, major);
+        graph.Exclude("node_modules/");
+        graph.Write("package.json", """{ "name": "app", "type": "module" }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [] }, "include": ["src"] }""");
+        graph.Write(global ? "src/types.d.ts" : "src/types.ts", global ? "interface Held { total(): number }\n" : "export interface Held { total(): number }\n");
+        graph.Write("src/base.ts", "export interface Under { name(): string }\nexport interface Base extends Under { size(): number }\n");
+        graph.Write("src/more.ts", $"import {{ Base }} from './base';\ndeclare {(global ? "global" : "module './types'")} {{ interface Held extends Base {{ }} }}\n");
+        graph.Write("src/held.ts", $"{(global ? string.Empty : "import { Held } from './types';\n")}export const held: Held = JSON.parse('');\n");
+        graph.Write("src/use.ts", "import { held } from './held';\nexport function used() { return held.size(); }\n");
+        graph.Write("src/later.ts", "import { held } from './held';\nexport function later() { return held.weight(); }\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Assert.Equal(["typescript:src/base.ts.Base.size"], CalledIn(graph, Use));
+
+        graph.Write("src/base.ts", "export interface Under { name(): string; size(): number }\nexport interface Base extends Under { weight(): number }\n");
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:src/base.ts.Under.size"], CalledIn(graph, Use));
+        Assert.Equal(["typescript:src/base.ts.Base.weight"], CalledIn(graph, "typescript:src/later.ts.later"));
+    }
+
+    /// <summary>
+    /// A file git ignores that adds to a package's type by what it extends alone, in which no name is ever found, is followed all the same: what moves behind it, and what it extends once it is written again,
+    /// ask who uses the package's type. So is one that takes what it extends through another ignored file, which a file of the tree names too.
+    /// </summary>
+    [Theory]
+    [InlineData("6", false)]
+    [InlineData("7", false)]
+    [InlineData("6", true)]
+    [InlineData("7", true)]
+    public async Task WhatAnIgnoredFileAddsToAPackagesType_IsFollowedToWhoUsesIt(string major, bool through)
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, major);
+        graph.Exclude("node_modules/", "more.d.ts", "gen.ts");
+        graph.Write("node_modules/checks/package.json", """{ "name": "checks", "version": "1.0.0", "types": "index.d.ts" }""");
+        graph.Write("node_modules/checks/index.d.ts", "export interface Assertion<T> { toBe(other: T): void }\nexport function expect<T>(value: T): Assertion<T>;\n");
+        graph.Write("package.json", """{ "name": "app", "type": "module" }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [] }, "include": ["src"] }""");
+        graph.Write("src/custom.ts", "export interface Under { toBeDeep(): void }\nexport interface Custom extends Under { toBeTotal(): void }\n");
+        graph.Write("src/others.ts", "export interface Others { toBeTotal(): void }\n");
+        graph.Write("src/other.ts", through ? "import type { Custom } from './gen';\nexport function other(custom: Custom) { custom.toBeDeep(); }\n" : "export {};\n");
+        graph.Write("src/use.ts", "import { expect } from 'checks';\nexport function used() { expect(1).toBeTotal(); }\n");
+        await graph.CommitAsync();
+        await AddAsync("Custom", "custom");
+        await graph.SyncAsync();
+        Assert.Equal(["typescript:src/custom.ts.Custom.toBeTotal"], CalledIn(graph, Use));
+
+        graph.Write("src/custom.ts", "export interface Under { toBeDeep(): void; toBeTotal(): void }\nexport interface Custom extends Under { }\n");
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:src/custom.ts.Under.toBeTotal"], CalledIn(graph, Use));
+
+        await AddAsync("Others", "others");
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:src/others.ts.Others.toBeTotal"], CalledIn(graph, Use));
+
+        // What it comes to since it was written again is followed as what it came to before was.
+        graph.Restarted();
+        graph.Write("src/others.ts", "export interface Under { toBeTotal(): void }\nexport interface Others extends Under { }\n");
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:src/others.ts.Under.toBeTotal"], CalledIn(graph, Use));
+
+        Task AddAsync(string type, string from)
+        {
+            if (through)
+            {
+                File.WriteAllText(Path.Combine(graph.Tree, "src", "gen.ts"), "export type { Custom } from './custom';\nexport type { Others } from './others';\n");
+            }
+
+            return File.WriteAllTextAsync(Path.Combine(graph.Tree, "src", "more.d.ts"), $"import type {{ {type} }} from './{(through ? "gen" : from)}';\ndeclare module 'checks' {{ interface Assertion<T> extends {type} {{ }} }}\n", TestContext.Current.CancellationToken);
+        }
+    }
+
+    /// <summary>An edit reads what is kept of the files that reach it, and of no other: a tree of many files pays for none that has nothing to do with it.</summary>
+    [Fact]
+    public async Task AnEdit_ReadsWhatIsKeptOfNoFileApart()
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        TypeScriptTrees.InstallIn(graph.Tree, "7");
+        var resolver = new HeldReads(CodeGraphResolvers.OfThisBuild(graph.Harness.ProcessRunner, graph.Harness.FileSystem, graph.Store, TestHost.System).All.Single(one => one.Language == "typescript"));
+        graph.Resolving(resolver);
+        graph.Exclude("node_modules/");
+        graph.Write("package.json", """{ "name": "app", "type": "module" }""");
+        graph.Write("tsconfig.json", """{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [], "paths": { "@/*": ["./src/*"] } }, "include": ["src"] }""");
+        graph.Write("src/cart.ts", "export class Cart { total() { return 1; } }\n");
+        graph.Write("src/use.ts", "import { Cart } from '@/cart';\nexport function used() { return new Cart().total(); }\n");
+        graph.Write("src/other.ts", "export function other() { return 1; }\n");
+        graph.Write("src/apart.ts", "import { other } from '@/other';\nexport function apart() { return other(); }\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        resolver.Read.Clear();
+
+        graph.Write("src/cart.ts", "export class Cart { total(): string { return ''; } }\n");
+        await graph.SyncAsync();
+        Assert.Equal(["src/cart.ts", "src/use.ts"], resolver.Read.Distinct().Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>One that says each file whose kept extract its bind read.</summary>
+    private sealed class HeldReads(ICodeGraphResolver inner) : OlderSideTests.OneSided(inner), ICodeGraphResolver
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Read { get; } = new();
+
+        Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> ICodeGraphResolver.BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken)
+            => Inner.BindAsync(
+                request with
+                {
+                    Held = path =>
+                    {
+                        Read.Enqueue(path);
+                        return request.Held(path);
+                    },
+                },
+                cancellationToken);
+    }
+
+    /// <summary>A name two projects' generated files each declare to every file is, in each, its own project's: an edit in one leaves the graph a whole build makes.</summary>
+    [Fact]
+    public async Task ANameTwoProjectsDeclareToEveryFile_IsEachOnesOwn()
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Exclude("node_modules/", "auto.d.ts");
+        TypeScriptTrees.InstallIn(graph.Tree, "6");
+        TypeScriptTrees.InstallIn(Path.Combine(graph.Tree, "b"), "7");
+
+        foreach (var project in new[] { "a", "b" })
+        {
+            graph.Write($"{project}/package.json", $$"""{ "name": "{{project}}", "type": "module" }""");
+            graph.Write($"{project}/tsconfig.json", """{ "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "types": [] }, "include": ["src"] }""");
+            graph.Write($"{project}/src/cart.ts", "export class Cart { total() { return 1; } }\n");
+            graph.Write($"{project}/src/auto.d.ts", "type Held = import('./cart').Cart;\n");
+            graph.Write($"{project}/src/make.ts", "import { Cart } from './cart';\nexport function make(): Held { return new Cart(); }\n");
+            graph.Write($"{project}/src/use.ts", "import { make } from './make';\nexport const made = make();\nexport function used() { return made.total(); }\n");
+        }
+
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        graph.Write("b/src/make.ts", "import { Cart } from './cart';\nexport function make(): Held { const made = new Cart(); return made; }\n");
+        await SettledAsync(graph);
+        graph.Write("a/src/cart.ts", "class Before { total() { return 1; } }\nexport class Cart extends Before { }\n");
+        await SettledAsync(graph);
+        Assert.Equal(["typescript:a/src/cart.ts.Before.total"], CalledIn(graph, "typescript:a/src/use.ts.used"));
+        Assert.Equal(["typescript:b/src/cart.ts.Cart.total"], CalledIn(graph, "typescript:b/src/use.ts.used"));
     }
 
     private static string[] CalledIn(CodebaseGraphTree graph, string from) => [.. graph.Symbols().Edges.Where(edge => edge.From == from && edge.Kind == CodeEdgeKinds.Calls).Select(edge => edge.To).Order(StringComparer.Ordinal)];
 
     /// <summary>Holds that no file is lacking: each was bound.</summary>
     private static void Unlacking(CodebaseGraphTree graph)
-        => Assert.All(Directory.EnumerateFiles(graph.Run.GraphExtractsDirectory, "*", SearchOption.AllDirectories), extract => Assert.DoesNotContain("\"lack\"", CodebaseGraphTree.ExtractText(extract), StringComparison.Ordinal));
+        => Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphExtractsDirectory, "*", SearchOption.AllDirectories).Select(CodebaseGraphTree.ExtractText)
+            .Where(text => text.Contains("\"lack\"", StringComparison.Ordinal)).Select(text => text[text.IndexOf("\"lack\"", StringComparison.Ordinal)..]));
     /// <summary>Syncs, and holds what the graph is to what a whole build of the same tree makes.</summary>
     private static async Task SettledAsync(CodebaseGraphTree graph)
     {

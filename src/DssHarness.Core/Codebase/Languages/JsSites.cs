@@ -52,6 +52,15 @@ internal readonly record struct JsSite(string Name, JsSiteRole Role, long At, in
     /// <summary>Whether it stands in a type a declaration or a cast is written of, which makes no value of it.</summary>
     public bool Erased { get; init; }
 
+    /// <summary>Whether it stands in a type a component's compiler makes code of (<c>defineProps&lt;Props&gt;()</c>), which is not gone as the code runs.</summary>
+    public bool Compiled { get; init; }
+
+    /// <summary>
+    /// Whether markup writes it, an element's tag or an attribute's name: an element's own is the platform's, and one of a component's
+    /// that no prop of it is named by goes to its element, so neither is said to be missing.
+    /// </summary>
+    public bool Markup { get; init; }
+
     /// <summary>Whether its import is of types alone, which no run makes.</summary>
     public bool TypeOnly { get; init; }
 }
@@ -288,6 +297,11 @@ internal static class JsSites
                 }
 
                 sites.Add(Site(member ? JsSiteRole.MemberCall : JsSiteRole.Call) with { Arity = called.Arity });
+
+                if (!member && word == "defineModel" && _scan.Next(called.Open) is var first && first < _scan.Count && _scan[first].Kind != ScanTokenKind.Text)
+                {
+                    shapes.Model = token.Start;
+                }
 
                 if (member && JsTests.NamesModule(_scan.IsName(_scan.Previous(_scan.Previous(at))) ? _scan.Text(_scan.Previous(_scan.Previous(at))) : null, word))
                 {

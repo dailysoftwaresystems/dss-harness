@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
@@ -103,6 +104,21 @@ public sealed partial class AgentToolRuntime
         public static ProgramRan Refused(string subject, AgentPolicyAnswer.Denied denied) => new(false, false, denied.Reason, subject, denied);
     }
 
+    /// <summary>What <c>npm.cmd</c> on <paramref name="path"/> would start, as npm itself says it (<see cref="NpmClient"/>); null where no npm there is started by Node.js.</summary>
+    private async Task<(string Node, string Script)?> NpmAsync(string? path, Func<string, bool> isExecutable, CancellationToken cancellationToken)
+    {
+        var client = new NpmClient(_host.Phases.Processes, _host.FileSystem, isExecutable, _host.Platform, name => name == ProcessRunner.PathVariable ? path : null, _host.Clock);
+        var said = new List<string>();
+        var found = await client.FindAsync(said.Add, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        foreach (var line in said)
+        {
+            await _events.EmitAsync(new Notice(_run.Mask.Redact(line)) { SaysLeft = true }).ConfigureAwait(false);
+        }
+
+        return found.Npm is { Leading: [var script] } npm ? (npm.Program, script) : null;
+    }
+
     /// <summary>
     /// One program run: its words, its output's file and the program itself decided first; then the isolation of the agents'
     /// work, which <c>required</c> refuses without; the machine's slot where the program is heavy; the main tree's lock for a
@@ -167,6 +183,12 @@ public sealed partial class AgentToolRuntime
                 Downloads = PathContainment.PlaceOf(_host.FileSystem, Path.Combine(_run.Workspace.MainCheckout, HarnessLayout.DownloadsDirectoryName)),
                 Out = output?.Full,
             };
+
+            if (windows && !ProcessRunner.IsPath(call.Program) && ProgramTable.IsNamed(call.Program, "npm"))
+            {
+                ground = ground with { Npm = await NpmAsync(AgentProgramRule.PathOutside(ground), programs.IsExecutable, cancellationToken).ConfigureAwait(false) };
+            }
+
             judged = AgentProgramRule.Judge(call.Program, call.Arguments, ground);
 
             for (var at = 0; judged.File is not null && outside is null && at < call.Arguments.Count; at++)
@@ -191,8 +213,8 @@ public sealed partial class AgentToolRuntime
         }
 
         // What it runs, read as every command this tool starts is: this tool by a .NET tool runner among it, and a program
-        // that builds or runs tests.
-        IReadOnlyList<string> argv = [file, .. call.Arguments];
+        // that builds or runs tests. A batch file no one starts still names what is run.
+        IReadOnlyList<string> argv = [judged.By?.Batch ?? file, .. call.Arguments];
         var reads = HeavyCommands.Read(
             argv,
             new CommandPlace(directory, programs.Tree, _host.Platform.PlatformKey, _host.FileSystem, Variable, () => sees) { AccountHome = _host.Platform.AccountHome });
@@ -240,6 +262,18 @@ public sealed partial class AgentToolRuntime
                 + $"{(held.Without is { } none ? $" ({none})" : string.Empty)}. A program your tree holds, a language's own (python, node), a compiler, a build or test tool (dotnet, cargo, go, pytest) and a linter run here, and any other where a runner of config.json starts it ({AgentLegCalls.RunRunnerToolName}). Nothing was run");
         }
 
+        IReadOnlyList<string> given = kept is { Given: { } by } ? kept.First ? [.. by, .. call.Arguments] : [call.Arguments[0], .. by, .. call.Arguments.Skip(1)] : call.Arguments;
+
+        if (judged.By is { } node)
+        {
+            (file, given) = (node.Node, [file, .. given]);
+
+            if (node.Modules is { } modules)
+            {
+                environment["NODE_PATH"] = Variable("NODE_PATH") is { Length: > 0 } before ? $"{modules};{before}" : modules;
+            }
+        }
+
         await IsolationSaidAsync(held).ConfigureAwait(false);
 
         IDisposable? tree = null;
@@ -256,7 +290,7 @@ public sealed partial class AgentToolRuntime
                         Leg = ChildLeg,
                         Phase = tool,
                         FileName = file,
-                        Arguments = kept is { Given: { } by } ? kept.First ? [.. by, .. call.Arguments] : [call.Arguments[0], .. by, .. call.Arguments.Skip(1)] : call.Arguments,
+                        Arguments = given,
                         LogFile = log,
                         WorkingDirectory = directory,
                         Environment = environment,
@@ -458,7 +492,7 @@ public sealed partial class AgentToolRuntime
     /// </summary>
     private async Task IsolationSaidAsync(ExecutionIsolation held)
     {
-        foreach (var said in new[] { held.Notice }.OfType<string>().Concat(held.LegacyWorktrees).Concat(held.HiddenOnADrive))
+        foreach (var said in new[] { held.Notice }.OfType<string>().Concat(held.LegacyWorktrees).Concat(held.HiddenOnADrive).Concat(held.UnreadiedSdks))
         {
             if (_isolationSaid.Add(said))
             {

@@ -72,7 +72,7 @@ public sealed class CodebaseGraphResolvedInputsTests
         var after = tree.Manifest();
         var app = Path.Combine(tree.Tree, "App", "App.csproj");
 
-        Assert.Equal([("msbuild", app), ("msbuild", app)], tree.Msbuild.Started.Skip(asked).Select(request => (request.Arguments[0], request.Arguments[1])));
+        Assert.Equal([("msbuild", app), ("msbuild", app)], tree.Msbuild.Started.Skip(asked).Select(request => (MsbuildDouble.Verb(request), MsbuildDouble.Given(request)[1])));
         Assert.NotNull(moved.Resolved);
         Assert.Equal(before.Files["App/Use.cs"].Settings, after.Files["App/Use.cs"].Settings);
         Assert.Equal(before.Files["Lib/Thing.cs"].Settings, after.Files["Lib/Thing.cs"].Settings);
@@ -630,7 +630,7 @@ public sealed class CodebaseGraphResolvedInputsTests
         await tree.SyncAsync();
         var app = Path.Combine(tree.Tree, "App", "App.csproj");
 
-        Assert.Single(tree.Msbuild.Started, request => request.Arguments.Count > 5 && request.Arguments[5].StartsWith("-pp:", StringComparison.Ordinal));
+        Assert.Single(tree.Msbuild.Started, request => request.Arguments.Count > 6 && MsbuildDouble.Given(request)[6].StartsWith("-pp:", StringComparison.Ordinal));
 
         var asked = tree.Msbuild.Started.Count;
         tree.Write("data/prices.txt", "two\n");
@@ -639,9 +639,9 @@ public sealed class CodebaseGraphResolvedInputsTests
 
         var again = tree.Msbuild.Started.Skip(asked).ToList();
 
-        Assert.Equal([("msbuild", app), ("msbuild", app)], again.Select(request => (request.Arguments[0], request.Arguments[1])));
-        Assert.Equal("-t:Compile", again[1].Arguments[5]);
-        Assert.DoesNotContain(again, request => request.Arguments[5].StartsWith("-pp:", StringComparison.Ordinal));
+        Assert.Equal([("msbuild", app), ("msbuild", app)], again.Select(request => (MsbuildDouble.Verb(request), MsbuildDouble.Given(request)[1])));
+        Assert.Equal("-t:Compile", MsbuildDouble.Given(again[1])[6]);
+        Assert.DoesNotContain(again, request => MsbuildDouble.Given(request)[6].StartsWith("-pp:", StringComparison.Ordinal));
 
         asked = tree.Msbuild.Started.Count;
         tree.Write("build/Prices.targets", "<Project>\n  <ItemGroup>\n    <ShopPrices Include=\"$(MSBuildThisFileDirectory)../data/prices.txt\" />\n    <ShopPrices Include=\"$(MSBuildThisFileDirectory)../data/more.txt\" />\n  </ItemGroup>\n</Project>\n");
@@ -650,10 +650,10 @@ public sealed class CodebaseGraphResolvedInputsTests
 
         again = [.. tree.Msbuild.Started.Skip(asked)];
 
-        Assert.Equal([("msbuild", app), ("msbuild", app), ("msbuild", app), ("msbuild", app)], again.Select(request => (request.Arguments[0], request.Arguments[1])));
-        Assert.StartsWith("-pp:", again[1].Arguments[5], StringComparison.Ordinal);
-        Assert.Equal("-getProperty:TargetPath", again[2].Arguments[5]);
-        Assert.Equal("-t:Compile", again[3].Arguments[5]);
+        Assert.Equal([("msbuild", app), ("msbuild", app), ("msbuild", app), ("msbuild", app)], again.Select(request => (MsbuildDouble.Verb(request), MsbuildDouble.Given(request)[1])));
+        Assert.StartsWith("-pp:", MsbuildDouble.Given(again[1])[6], StringComparison.Ordinal);
+        Assert.Equal("-getProperty:TargetPath", MsbuildDouble.Given(again[2])[6]);
+        Assert.Equal("-t:Compile", MsbuildDouble.Given(again[3])[6]);
 
         asked = tree.Msbuild.Started.Count;
         await tree.SyncAsync();
@@ -688,8 +688,8 @@ public sealed class CodebaseGraphResolvedInputsTests
 
         var again = tree.Msbuild.Started.Skip(asked).ToList();
 
-        Assert.Equal([("msbuild", app), ("msbuild", app)], again.Select(request => (request.Arguments[0], request.Arguments[1])));
-        Assert.Equal("-t:Compile", again[1].Arguments[5]);
+        Assert.Equal([("msbuild", app), ("msbuild", app)], again.Select(request => (MsbuildDouble.Verb(request), MsbuildDouble.Given(request)[1])));
+        Assert.Equal("-t:Compile", MsbuildDouble.Given(again[1])[6]);
 
         asked = tree.Msbuild.Started.Count;
         await tree.SyncAsync();
@@ -723,15 +723,15 @@ public sealed class CodebaseGraphResolvedInputsTests
 
         var again = tree.Msbuild.Started.Skip(asked).ToList();
 
-        Assert.Equal([("msbuild", app), ("msbuild", app)], again.Select(request => (request.Arguments[0], request.Arguments[1])));
-        Assert.Equal("-t:Compile", again[1].Arguments[5]);
+        Assert.Equal([("msbuild", app), ("msbuild", app)], again.Select(request => (MsbuildDouble.Verb(request), MsbuildDouble.Given(request)[1])));
+        Assert.Equal("-t:Compile", MsbuildDouble.Given(again[1])[6]);
 
         asked = tree.Msbuild.Started.Count;
         tree.Write("data/more.txt", "three\n");
         await tree.CommitAsync();
         await tree.SyncAsync();
 
-        Assert.Equal(["-t:Compile"], tree.Msbuild.Started.Skip(asked).Skip(1).Select(request => request.Arguments[5]));
+        Assert.Equal(["-t:Compile"], tree.Msbuild.Started.Skip(asked).Skip(1).Select(request => MsbuildDouble.Given(request)[6]));
     }
 
     /// <summary>
@@ -753,8 +753,8 @@ public sealed class CodebaseGraphResolvedInputsTests
 
         var again = tree.Msbuild.Started.Skip(asked).ToList();
 
-        Assert.Equal([Path.Combine(tree.Tree, "Lib", "Lib.csproj")], again.Where(request => request.Arguments[0] == "msbuild").Select(request => request.Arguments[1]).Distinct());
-        Assert.Equal([("exec", Path.Combine(tree.Tree, "Lib")), ("exec", Path.Combine(tree.Tree, "App"))], again.Where(request => request.Arguments[0] != "msbuild").Select(request => (request.Arguments[0], request.WorkingDirectory)));
+        Assert.Equal([Path.Combine(tree.Tree, "Lib", "Lib.csproj")], again.Where(request => MsbuildDouble.Verb(request) == "msbuild").Select(request => MsbuildDouble.Given(request)[1]).Distinct());
+        Assert.Equal([("exec", Path.Combine(tree.Tree, "Lib")), ("exec", Path.Combine(tree.Tree, "App"))], again.Where(request => MsbuildDouble.Verb(request) != "msbuild").Select(request => (MsbuildDouble.Verb(request), request.WorkingDirectory)));
     }
 
     /// <summary>
@@ -825,7 +825,7 @@ public sealed class CodebaseGraphResolvedInputsTests
         asked = tree.Msbuild.Started.Count;
         await tree.SyncAsync();
 
-        Assert.Contains(tree.Msbuild.Started.Skip(asked), request => request.Arguments[0] == "restore");
+        Assert.Contains(tree.Msbuild.Started.Skip(asked), request => MsbuildDouble.Verb(request) == "restore");
         // App's, gone when it was judged: as it stood before the bind and under its hold, judged after the restore by what it is
         // and, being another, by what it says, and what its generators are told of by. Lib's, judged before the restore and after it.
         Assert.Equal((5, 2), files.Took(app, lib));

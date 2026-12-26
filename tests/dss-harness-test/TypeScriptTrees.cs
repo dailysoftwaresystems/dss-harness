@@ -48,6 +48,38 @@ internal sealed class TypeScriptTrees : IDisposable
         return this;
     }
 
+    /// <summary>
+    /// Installs Vue, its tools and the TypeScript 6 they run in, of the <c>node_modules</c> folder <c>DSSHARNESS_VUE</c> names, in the tree; the row is
+    /// skipped where the machine names none.
+    /// </summary>
+    public TypeScriptTrees InstallVue()
+    {
+        InstallVueIn(Root);
+        return this;
+    }
+
+    /// <summary>Installs Vue, its tools and the TypeScript 6 they run in, in <paramref name="directory"/>, a project's own; the row is skipped where the machine names none.</summary>
+    public static void InstallVueIn(string directory) => InstallNamed("DSSHARNESS_VUE", "@vue/language-core", directory);
+
+    /// <summary>Installs Vue's tools of version 2.2 with the TypeScript 5 they run in, before Vue itself (<see cref="InstallVueIn"/>), in <paramref name="directory"/>; the row is skipped where the machine names none.</summary>
+    public static void InstallVue2ToolsIn(string directory) => InstallNamed("DSSHARNESS_VUE_TSC_2", "@vue/language-core", directory);
+
+    /// <summary>Installs what mounts a component in a test, beside Vue (<see cref="InstallVueIn"/>), in <paramref name="directory"/>; the row is skipped where the machine names none.</summary>
+    public static void InstallVueTestUtilsIn(string directory) => InstallNamed("DSSHARNESS_VUE_TEST_UTILS", "@vue/test-utils", directory);
+
+    private static void InstallNamed(string variable, string package, string directory)
+    {
+        var modules = Environment.GetEnvironmentVariable(variable);
+
+        if (string.IsNullOrEmpty(modules))
+        {
+            BuildTools.LacksRunner($"No {package} is named by {variable}, a node_modules folder that holds it.");
+        }
+
+        Assert.True(File.Exists(Path.Combine([modules, .. package.Split('/'), "package.json"])), $"{variable} names '{modules}', which holds no {package}.");
+        Copy(modules, directory);
+    }
+
     /// <summary>Installs the TypeScript of <paramref name="major"/> in <paramref name="directory"/>, a project's own; the row is skipped where the machine names none.</summary>
     public static void InstallIn(string directory, string major)
     {
@@ -64,11 +96,21 @@ internal sealed class TypeScriptTrees : IDisposable
             File.Exists(package) && JsonDocument.Parse(File.ReadAllText(package)).RootElement.GetProperty("version").GetString()!.StartsWith($"{major}.", StringComparison.Ordinal),
             $"DSSHARNESS_TYPESCRIPT_{major} names '{modules}', which holds no TypeScript {major}.");
 
+        Copy(modules, directory);
+    }
+
+    /// <summary>Copies the packages of <paramref name="modules"/> into <paramref name="directory"/>'s; one there already stays.</summary>
+    private static void Copy(string modules, string directory)
+    {
         foreach (var file in Directory.EnumerateFiles(modules, "*", SearchOption.AllDirectories))
         {
             var copy = Path.Combine(directory, "node_modules", Path.GetRelativePath(modules, file));
-            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
-            File.Copy(file, copy);
+
+            if (!File.Exists(copy))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(file, copy);
+            }
         }
     }
 
@@ -87,11 +129,18 @@ internal sealed class TypeScriptTrees : IDisposable
         return this;
     }
 
+    /// <summary>The folder a view's graph is kept in, made from the tree's own; null where the tree's own is bound.</summary>
+    public string? View { get; set; }
+
+    private string Place => Tree.Combine(View ?? ".resolved");
+
+    private CodeGraphMadeFrom? From => View is null ? null : new(Tree.Combine(".resolved"), Stays: true);
+
     /// <summary>Binds the tree: whole, or - where <paramref name="changed"/> names paths - as a sync that follows them does, from what the last bind left.</summary>
     public async Task BindAsync(params string[] changed)
     {
         var entries = _texts.ToDictionary(file => file.Key, file => EntryOf(file.Key, file.Value) is var now && _before?.GetValueOrDefault(file.Key) is { } was && was.Blob == now.Blob ? was : now, StringComparer.Ordinal);
-        var tree = new CodeGraphTree(Root, Tree.Combine(".resolved"), entries);
+        var tree = new CodeGraphTree(Root, Place, entries) { MadeFrom = From };
 
         if (changed.Length > 0)
         {
@@ -118,7 +167,7 @@ internal sealed class TypeScriptTrees : IDisposable
     /// <summary>The files a version of the last tree bound moves, bound: <paramref name="texts"/> in place of the tree's own, a null one's file in none.</summary>
     public Task<IReadOnlyDictionary<string, FileExtract>> BindVersionAsync(Dictionary<string, string?> texts)
     {
-        var tree = new CodeGraphTree(Root, Tree.Combine(".resolved"), _before!);
+        var tree = new CodeGraphTree(Root, Place, _before!) { MadeFrom = From };
         var side = _before!.Where(file => !texts.ContainsKey(file.Key)).ToDictionary(StringComparer.Ordinal);
 
         foreach (var (path, text) in texts.Where(file => file.Value is not null))
@@ -143,7 +192,7 @@ internal sealed class TypeScriptTrees : IDisposable
     /// <summary>What of <paramref name="path"/> is said to be bound to nothing, one a line: its line, its kind.</summary>
     public string[] MarksOf(string path) => [.. Held[path].Dynamic.Select(mark => $"{mark.Line} {mark.Kind}")];
 
-    private static string Short(string id) => id.Replace("typescript:", string.Empty, StringComparison.Ordinal).Replace("javascript:", string.Empty, StringComparison.Ordinal);
+    private static string Short(string id) => id.Replace("typescript:", string.Empty, StringComparison.Ordinal).Replace("javascript:", string.Empty, StringComparison.Ordinal).Replace("vue:", string.Empty, StringComparison.Ordinal);
 
     private static CodeGraphFileEntry EntryOf(string path, string text)
     {
@@ -152,6 +201,7 @@ internal sealed class TypeScriptTrees : IDisposable
         return Path.GetExtension(path) switch
         {
             ".ts" or ".tsx" or ".mts" or ".cts" => new CodeGraphFileEntry(blob, CodeFileStates.Parsed, text.Length) { Language = "typescript", Extract = blob, Lines = CodeText.Of(text).Lines.Count },
+            ".vue" => new CodeGraphFileEntry(blob, CodeFileStates.Parsed, text.Length) { Language = "vue", Extract = blob, Lines = CodeText.Of(text).Lines.Count },
             ".js" or ".jsx" or ".mjs" or ".cjs" => new CodeGraphFileEntry(blob, CodeFileStates.Parsed, text.Length) { Language = "javascript", Extract = blob, Lines = CodeText.Of(text).Lines.Count },
             _ => new CodeGraphFileEntry(blob, CodeFileStates.Listed, text.Length),
         };

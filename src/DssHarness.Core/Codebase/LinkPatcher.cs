@@ -294,18 +294,22 @@ internal sealed class LinkPatcher
     }
 
     /// <summary>
-    /// A file that stands with what is read of it: the nodes that hold a key asked, taken as each is first asked. The first asking goes
-    /// through its nodes for those keys alone, and the next for every key, kept from then on. What taking them
-    /// costs is counted, and once it comes to what the whole file does, the file stands whole: so it is a step each node
+    /// A file that stands with what is read of it: the nodes that hold a key asked, and the edges its compiler says that do, taken as each is first asked. The first asking goes
+    /// through its nodes and its edges for those keys alone, and the next for every key, kept from then on. What taking them
+    /// costs is counted, and once it comes to what the whole file does, the file stands whole: so it is a step each node and each edge
     /// of the file, however many links ask a key of it more.
     /// </summary>
     private sealed class HeldFile(CodeGraphFile file, CodeGraphLinker.PartsReader reader)
     {
         private readonly HashSet<uint> _asked = [];
         private readonly HashSet<int> _nodes = [];
+        private readonly SortedSet<int> _edges = [];
 
         /// <summary>What it holds of every key; none before it is asked twice.</summary>
         private CodeGraphLinker.FileParts? _parts;
+
+        /// <summary>Its edges by each key they hold; none before it is asked twice.</summary>
+        private ILookup<uint, int>? _edgesBy;
         private bool _scanned;
         private bool _whole;
         private long _cost;
@@ -321,7 +325,11 @@ internal sealed class LinkPatcher
             var come = Work.Each(keys).ToHashSet();
             var held = _scanned ? _parts ??= reader.Of(file) : reader.Of(file, come);
             var extract = file.Extract!;
-            Work.Steps(_scanned ? 0 : extract.Nodes.Count);
+            var edges = extract.Edges ?? [];
+            Work.Steps(_scanned ? 0 : extract.Nodes.Count + edges.Count);
+            _edges.UnionWith(_scanned
+                ? come.SelectMany(key => (_edgesBy ??= EdgesOf(edges).ToLookup(edge => edge.Key, edge => edge.At))[key])
+                : EdgesOf(edges).Where(edge => come.Contains(edge.Key)).Select(edge => edge.At));
             _scanned = true;
 
             foreach (var key in come.Where(held.Parts.ContainsKey))
@@ -331,19 +339,23 @@ internal sealed class LinkPatcher
             }
 
             // What every cut holds beside its nodes.
-            var beside = (extract.Edges?.Count ?? 0) + extract.Scopes.Count + extract.Imports.Count + held.Bases.Count;
-            var cost = _asked.Count + _nodes.Count + beside;
+            var beside = extract.Scopes.Count + extract.Imports.Count + held.Bases.Count;
+            var cost = _asked.Count + _nodes.Count + _edges.Count + beside;
             Work.Steps(cost);
 
-            var cut = (_cost += cost) > held.Parts.Count + extract.Nodes.Count + (2L * beside) ? file : CodeGraphLinker.Cut(held, _asked, _nodes, reader);
+            var cut = (_cost += cost) > held.Parts.Count + extract.Nodes.Count + edges.Count + (2L * beside) ? file : CodeGraphLinker.Cut(held, _asked, _nodes, _edges, reader);
 
             if (ReferenceEquals(cut, file))
             {
-                (_whole, _parts) = (true, null);
+                (_whole, _parts, _edgesBy) = (true, null, null);
             }
 
             return cut;
         }
+
+        /// <summary>Each of <paramref name="edges"/> by the key the file is held by for it (<see cref="LinkKeeping.HoldsOf"/>), which asks who says it.</summary>
+        private static IEnumerable<(uint Key, int At)> EdgesOf(IReadOnlyList<ExtractEdge> edges)
+            => edges.Index().Select(edge => (LinkKeyHash.Said(edge.Item.From, edge.Item.To, edge.Item.Kind), edge.Index));
     }
 
     /// <summary>What a change altered.</summary>

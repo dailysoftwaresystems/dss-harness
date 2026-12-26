@@ -443,7 +443,7 @@ public sealed class CodebaseGraphBoundRecordsTests
         File.WriteAllText(records[0], corrupt(File.ReadAllText(records[0])));
         var bound = await CSharpTrees.BindAsync(build, temp, entries);
 
-        Assert.Equal(["msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Skip(asked).Select(request => request.Arguments[0]));
+        Assert.Equal(["msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Skip(asked).Select(request => MsbuildDouble.Verb(request)));
         Assert.Equal(["csharp:/App/Shop.Use.Two()"], CSharpTrees.Targets(bound["App/Shop.cs"].Extract, "csharp:/App/Shop.Use.Go()", "Two"));
     }
 

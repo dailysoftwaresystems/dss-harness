@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DssHarness.Core.Codebase.Languages.Scanning;
 using DssHarness.Core.Codebase.NodeLookup;
 using DssHarness.Core.Text;
 
@@ -15,16 +16,12 @@ namespace DssHarness.Core.Codebase.Languages;
 /// members its options declare - its props, injections, methods, computed properties, functions and what <c>data()</c>
 /// returns - and the props a <c>&lt;script setup&gt;</c>'s <c>defineProps</c> declares the component's members.
 /// A block that names its file by <c>src</c> is an import of it, and so is each file the template's elements show or load
-/// by an address, as Vue's compiler imports it (<see cref="Addressed"/>). Its template's elements, nested templates among
-/// them: a component's tag - <c>&lt;FooBar&gt;</c> or <c>&lt;foo-bar&gt;</c>, each naming <c>FooBar</c> - an
-/// <c>instantiates</c>, and each class and id a use of the rule that styles it; and its code - each directive's value, a
-/// dynamic argument, a <c>v-for</c>'s list, a slot's pattern,
-/// each <c>{{ }}</c> - read by the JavaScript reader as Vue's compiler compiles it (<see cref="MarkupTemplates.Read"/>), each name it
-/// reads by itself a member of the component, looked for on it as the template compiles them, but Vue's globals and a
-/// name a <c>v-for</c> or a <c>v-slot</c> declares where it stands.
-/// Each style block is read by the style sheet's reader in the syntax its <c>lang</c> names: CSS, SCSS, Sass's indented
-/// syntax or Less - a <c>&lt;style scoped&gt;</c> as the component's own, a <c>&lt;style module&gt;</c> as a CSS module whose
-/// classes the name it gives binds, <c>$style</c> where it gives none (<see cref="Bound"/>), any other as the page's. The
+/// by an address, as Vue's compiler imports it (<see cref="Addressed"/>). Each class and id its template's elements write is a use of
+/// the rule that styles it; every other name - of its scripts, and of its template: a component's tag, a prop, an event, a slot, and its
+/// code (<see cref="VueTemplates"/>) - is asked of the project's own Vue tools and TypeScript (<see cref="TypeScriptResolver"/>), and
+/// nothing is linked by its spelling. Each style block is read by the style sheet's reader in the syntax its <c>lang</c> names: CSS,
+/// SCSS, Sass's indented syntax or Less - a <c>&lt;style scoped&gt;</c> as the component's own, a <c>&lt;style module&gt;</c> as a CSS
+/// module whose classes the name it gives binds, <c>$style</c> where it gives none, any other as the page's. The
 /// script and styles are embedded as every markup embeds code (<see cref="EmbeddedCode"/>). The component spans the file,
 /// so a line of its template, of a block that is not read or between its blocks is its own: a change of it changes the
 /// component.
@@ -43,7 +40,10 @@ public sealed class VueExtractor : ICodeGraphExtractor
         OtherStyle = "other-style";
 
     /// <inheritdoc/>
-    public string Language => "vue";
+    public string Language => Name;
+
+    /// <summary>The language, as every other names it.</summary>
+    internal const string Name = "vue";
 
     /// <inheritdoc/>
     /// <remarks>
@@ -56,7 +56,7 @@ public sealed class VueExtractor : ICodeGraphExtractor
     public int Version => ReadingVersions.Holding(OwnVersion, JavaScriptExtractor.Current, TypeScriptExtractor.Current, CssExtractor.Current);
 
     /// <summary>The version of its own reading of a component (<see cref="Version"/>).</summary>
-    internal const int OwnVersion = 7;
+    internal const int OwnVersion = 8;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["javascript", "typescript", "html"];
@@ -75,18 +75,22 @@ public sealed class VueExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "Vue single-file components (.vue): the component a type named by its file and qualified by its path, exported default, so an import of it binds to it and a member through it to its script's declaration; its script blocks - TypeScript where lang=\"ts\" - read by the JavaScript reader as the one module Vue compiles them to, its default export the component itself, its options object - or the one defineComponent is given - declaring its members: each prop and injection, method and computed property, each function it holds (data, setup, a lifecycle hook) and each property data() and setup() return a member of the component, as is each prop a <script setup>'s defineProps declares, and each watch key a use of the member it watches; a template, script or style block that names its file by src an import of it, and each file an element of the template shows or loads by an address - an img's, a source's, an audio's, a video's and a track's src, a srcset, a video's poster, SVG's href and xlink:href, a style attribute's url() - an import of it as Vue's compiler makes one, relative to the file or, after @ or ~, by an alias or a package, and one that begins with / and has an extension a path, looked for anywhere, since only its server knows its root; the paths the script's code makes, as the JavaScript reader reads them; its template's component tags - <FooBar> and <foo-bar> alike - as instantiates and its classes and ids as uses of the rules that style them, and its code read by the JavaScript reader as Vue compiles it - a v-on or @ value that names a member a call of it, a function its handler, anything else statements the event runs with $event; a v-bind, :, v-model, v-if and every other directive's expression, a dynamic argument, a v-for's list and {{ }} what their expressions read - each name read by itself a member of the component, but Vue's globals (Math) and a v-for's alias or a v-slot's name, the template's own, and a slot's defaults read once; and each style block read by the style sheet's reader in the syntax its lang names - CSS where it names none, scss, sass, less - a <style scoped>'s rules the component's own, reached from its template alone, and a <style module>'s classes, ids and keyframes bound by the name it gives ($style where it gives none), so $style.red in the template or this.$style.red in the script is a use of what the module exports as red, exact, and a class=\"red\" none of it",
+        "Vue single-file components (.vue): the component a type named by its file and qualified by its path, exported default, so an import of it binds to it and a member through it to its script's declaration; its script blocks - TypeScript where lang=\"ts\" - read by the JavaScript reader as the one module Vue compiles them to, its default export the component itself, its options object - or the one defineComponent is given - declaring its members: each prop and injection, method and computed property, each function it holds (data, setup, a lifecycle hook) and each property data() and setup() return a member of the component, as is each prop a <script setup>'s defineProps declares; a template, script or style block that names its file by src an import of it, and each file an element of the template shows or loads by an address - an img's, a source's, an audio's, a video's and a track's src, a srcset, a video's poster, SVG's href and xlink:href, a style attribute's url() - an import of it as Vue's compiler makes one, relative to the file or, after @ or ~, by an alias or a package, and one that begins with / and has an extension a path, looked for anywhere, since only its server knows its root; the paths the script's code makes, as the JavaScript reader reads them; its template's classes and ids as uses of the rules that style them; every other name of its scripts and its template - a component's tag, <FooBar> and <foo-bar> alike, a prop, an event, a slot, and each name of a directive's value, a dynamic argument, a v-for, a slot's pattern and {{ }} - linked to what the project's own Vue tools and TypeScript bind it to, each where the file writes it; and each style block read by the style sheet's reader in the syntax its lang names - CSS where it names none, scss, sass, less - a <style scoped>'s rules the component's own, reached from its template alone, and a <style module>'s classes, ids and keyframes bound by the name it gives ($style where it gives none), so $style.red, this.$style.red and what useCssModule() returns read the module's own red, and a class=\"red\" none of it",
         [
             new CodeGraphLimit("other-templates", "a template written in another language (lang=\"pug\"): marked dynamic and not read, its lines the component's; and one that names its file by src: not read as the component's - the file is read as its own") { Signs = [OtherTemplate] },
             new CodeGraphLimit("other-styles", "a style block of another language (lang=\"stylus\"): marked dynamic and not read, its lines the component's") { Signs = [OtherStyle] },
             ("other-blocks", "a block of another name (<i18n>, <docs>, <route>): not read, its lines the component's"),
             ("component-addresses", "an address given to a component (<BaseImage src=\"./logo.png\">), and the file an a's or a frame's names: no import of it; one a directive computes (:src=\"'/img/' + name\") is the JavaScript reader's"),
+            ("events", "the name of an event a handler is of (@picked) and a ref's by its name (ref=\"item\"): linked to nothing by itself, the component and the handler being linked"),
             ("scriptless", "a component with no script block: the type alone, and nothing of its own members"),
             ("mixins", "what a mixin or an extends option adds, a prop defineModel declares and one defineProps is given by a type another file declares: no member of the component"),
-            ("module-strings", "a module block's classes read through what useCssModule() returns, or by a string ($style['red-x']): no use of them"),
+            ("module-strings", "a module block's class read by a string ($style['red-x']), and one a suffix makes (&__title), which Vue's tools do not name: no use of it"),
+            new CodeGraphLimit("named-components", "a component named by a string (<component is=\"BaseButton\">), which Vue looks for as the template runs: linked to nothing, and marked") { Signs = [VueTemplates.Named] },
+            new CodeGraphLimit("handed-props", "the props a component is handed whole (v-bind=\"held\"): linked to none of them, and marked, the value and the component being linked") { Signs = [VueTemplates.Handed] },
+            new CodeGraphLimit("generated-places", "what Vue's tools write of a component and no place of its file says - its $slots, its $event: linked to nothing, and marked where another file names it") { Signs = [CodeGraphResolverMarks.Unplaced] },
             new CodeGraphLimit("huge-files", "a file of more than 2,147,483,647 characters, past the Int32 the HTML tokenizer (AngleSharp) counts a position in: nothing in it read, the line its count ends on marked dynamic, with why") { Signs = [MarkupText.HugeFile] },
-            .. JsHelp.Unseen,
-            .. TypeScriptExtractor.TypesUnseen,
+            .. JsHelp.Unbound,
+            .. TypeScriptExtractor.Transformed,
             .. CssExtractor.SheetUnseen,
         ])
     {
@@ -113,23 +117,38 @@ public sealed class VueExtractor : ICodeGraphExtractor
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
+        return Read(input.Path, input.Text.LineFed()).Extract;
+    }
 
-        var fed = input.Text.LineFed();
+    /// <summary>The sub-kind of the node a component is.</summary>
+    internal const string Component = "component";
 
+    /// <summary>Whether <paramref name="path"/> is a component's file.</summary>
+    /// <param name="path">A file's path.</param>
+    internal static bool IsComponent(string path) => path.EndsWith(".vue", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The component at <paramref name="path"/>, with every name of its scripts and its template for the project's own compiler to be
+    /// asked of, each where the file writes it.
+    /// </summary>
+    /// <param name="path">The file's path from the root.</param>
+    /// <param name="fed">Its text, its line endings each one line feed.</param>
+    internal static JsAsked Read(string path, CodeText fed)
+    {
         if (MarkupText.Unread(fed) is { } unread)
         {
-            return unread;
+            return new JsAsked(unread, [], [], new JsShapes());
         }
 
         var markup = MarkupText.Read(fed, MarkupDialect.Vue.ClosesAsHtml);
-        var lineCount = input.Lines.Count;
-        var name = Named(CodeGraphIds.FileName(input.Path));
+        var lineCount = fed.Lines.Count;
+        var name = Named(CodeGraphIds.FileName(path));
         // The component is the module its script is: qualified by the scope the script declares in, so the script's
         // declarations are its members, and declared in it, so it sees what the script keeps to itself, as its template does.
-        var component = new ExtractNode($"{Language}:{input.Path}", CodeNodeKinds.Type, name, input.Path, 1, Math.Max(lineCount, 1), name)
+        var component = new ExtractNode($"{Name}:{path}", CodeNodeKinds.Type, name, path, 1, Math.Max(lineCount, 1), name)
         {
-            SubKind = "component",
-            Scope = input.Path,
+            SubKind = Component,
+            Scope = path,
             Exports = [Default],
         };
 
@@ -137,9 +156,12 @@ public sealed class VueExtractor : ICodeGraphExtractor
         // its file by src that file's, an import of it whose names are the component's to use.
         var blocks = markup.Elements.Where(element => element.Parent < 0).ToList();
         var references = new List<ExtractReference>();
-        var links = new FileLinks(input.Path, lineCount);
+        var links = new FileLinks(path, lineCount);
         var unreadable = new List<ExtractDynamic>();
         var embedded = new List<FileExtract>();
+        var sites = new List<(JsSite Site, QualifiedName? From)>();
+        var places = new List<ScanPlace> { new(component.Id, 0, 0, fed.Length) };
+        var (script, styles) = (-1, new List<(int Embedded, MarkupElement Block)>());
 
         foreach (var block in blocks.Where(block => block.Name is "template" or "script" or "style"))
         {
@@ -153,6 +175,8 @@ public sealed class VueExtractor : ICodeGraphExtractor
         var languages = scripts.Select(script => script.Attribute("lang")?.Trim().ToLowerInvariant()).ToList();
         var typescript = languages.Any(written => written is "ts" or "tsx");
 
+        MarkupElement? asking = null;
+
         if (blocks.FirstOrDefault(block => block.Name == "template") is { } template && template.Attribute("src") is null)
         {
             if (template.Attribute("lang") is { } lang and not "html")
@@ -161,6 +185,8 @@ public sealed class VueExtractor : ICodeGraphExtractor
             }
             else
             {
+                asking = template;
+
                 // What the elements show and load, but a component's own attributes, which are what it makes of them.
                 foreach (var written in markup.Elements
                     .Where(element => element.Start >= template.OpenEnd && element.Start < template.Close && element.Tag is not [>= 'A' and <= 'Z', ..])
@@ -170,41 +196,54 @@ public sealed class VueExtractor : ICodeGraphExtractor
                     Addressed(links, written.Written, written.Line, apart: true);
                 }
 
+                // What its elements are styled by, and what its code holds beside its names.
                 if (MarkupTemplates.Read(markup, MarkupDialect.Vue, component.Id, references, template) is { Count: > 0 } regions)
                 {
-                    embedded.Add(MarkupTemplates.Members(EmbeddedCode.Script(Language, input.Path, markup.Text, markup.Lines, regions, typescript, page: false), MarkupDialect.Vue));
+                    embedded.Add(EmbeddedCode.Script(Name, path, markup.Text, markup.Lines, regions, typescript, page: false));
                 }
             }
         }
 
+        var (shapes, words, candidates) = (new JsShapes(), (IReadOnlyDictionary<long, JsMade>?)null, (IReadOnlyList<JsCandidate>?)null);
+
         if (scripts.Count > 0)
         {
-            var text = EmbeddedCode.Kept(markup.Text, markup.Lines, [.. scripts.Select(script => (script.OpenEnd, script.Close))]);
+            // All that is no script's read blank, so each name stands where the file writes it.
+            var text = EmbeddedCode.Blanked(markup.Text, scripts.Select(script => script.OpenEnd).Append(fed.Length).Zip(scripts.Select(script => script.Close).Prepend(0), (next, last) => (last, next)));
             (int First, int Last)? setup = scripts.FirstOrDefault(script => script.Attribute("setup") is not null) is { } block ? (markup.LineAt(block.OpenEnd), markup.LineAt(block.Close)) : null;
 
-            embedded.Add(Folded(new JsReading(Language, input.Path, text, typescript, markup: !typescript || languages.Contains("tsx"), module: true, component: true, setup: setup).Read(), input.Path, component.Id));
+            var asked = new JsReading(Name, path, text, typescript, markup: !typescript || languages.Contains("tsx"), module: true, component: true, setup: setup).ReadAsked();
+            var folded = asked.Extract.Nodes.Where(node => node.Name == Default && node.Parent is null && node.Scope is { } scope && scope.Is(path)).Select(node => node.Id).ToHashSet();
+
+            script = embedded.Count;
+            embedded.Add(EmbeddedCode.Unlinked(Folded(asked.Extract, path, component.Id, folded)));
+            sites.AddRange(asked.Sites.Select(site => (site.Site, site.From is { } from ? Id(from) : null)));
+            places.AddRange(asked.Places.Select(place => place with { Node = Id(place.Node) }));
+            (shapes, words, candidates) = (asked.Shapes, asked.Words, asked.Candidates);
+
+            QualifiedName Id(QualifiedName node) => folded.Contains(node) ? component.Id : node;
+        }
+
+        if (asking is not null)
+        {
+            sites.AddRange(VueTemplates.Read(markup, asking, typescript, shapes, unreadable).Select(site => (site, (QualifiedName?)component.Id)));
         }
 
         // Each style block: a module's names its own, kept to a scope of its binding's - $style where it gives none -
         // which the binding names; a scoped one's this component's alone; any other the page's.
-        var bindings = new Dictionary<string, QualifiedName>(StringComparer.Ordinal);
-
         foreach (var style in blocks.Where(block => block.Name == "style" && block.Attribute("src") is null && block.Close > block.OpenEnd))
         {
+            sites.AddRange(VueTemplates.OfStyle(markup, style, typescript, shapes).Select(site => (site, (QualifiedName?)component.Id)));
             var module = style.Attribute("module");
             var binding = module?.Trim() is { Length: > 0 } named ? named : ModuleBinding;
             var scope = module is not null ? StyleScope.Module : style.Attribute("scoped") is not null ? StyleScope.Scoped : StyleScope.Global;
-            var kept = module is not null ? QualifiedName.Of($"{input.Path}#{binding}") : null;
+            var kept = module is not null ? QualifiedName.Of($"{path}#{binding}") : null;
             var text = EmbeddedCode.Kept(markup.Text, markup.Lines, [(style.OpenEnd, style.Close)]);
 
-            if (CssExtractor.Read(Language, new CodeFileInput(input.Path, text), style.Attribute("lang"), style.Attribute("type"), scope, kept) is { } read)
+            if (CssExtractor.Read(Name, new CodeFileInput(path, text), style.Attribute("lang"), style.Attribute("type"), scope, kept) is { } read)
             {
+                styles.Add((embedded.Count, style));
                 embedded.Add(read);
-
-                if (kept is not null)
-                {
-                    bindings[binding] = kept;
-                }
             }
             else
             {
@@ -213,7 +252,39 @@ public sealed class VueExtractor : ICodeGraphExtractor
         }
 
         var host = new FileExtract([component]) { References = references, Imports = links.Imports, Paths = links.Paths, Dynamic = unreadable };
-        return Bound(EmbeddedCode.Merged(host, embedded), bindings);
+
+        // Each node's id as the component's file gives it, whichever reader made it.
+        var given = new List<IReadOnlyDictionary<QualifiedName, QualifiedName>>();
+        var merged = EmbeddedCode.Merged(host, embedded, given);
+        var ids = script >= 0 ? given[script] : new Dictionary<QualifiedName, QualifiedName>();
+
+        // A class stands where a style block's selector writes it, which Vue's tools say of a module's and of a scoped one's.
+        var stands = new List<ScanPlace>();
+
+        foreach (var (at, block) in styles)
+        {
+            var rules = embedded[at].Nodes.Where(node => node.SubKind == CodeSubKinds.Rule).GroupBy(node => node.Name, StringComparer.Ordinal).ToDictionary(rule => rule.Key, rule => given[at][rule.First().Id], StringComparer.Ordinal);
+
+            foreach (Match written in Class.Matches(markup.Text.Slice(block.OpenEnd, block.Close)))
+            {
+                if (rules.TryGetValue(written.Value, out var rule))
+                {
+                    // Where Vue's tools say the class stands: past its dot.
+                    var place = block.OpenEnd + written.Index + 1;
+                    stands.Add(new ScanPlace(rule, place, place, place));
+                }
+            }
+        }
+
+        return new JsAsked(
+            merged,
+            [.. sites.Select(site => (site.Site, site.From is { } from ? ids.GetValueOrDefault(from, from) : null)).OrderBy(site => site.Site.At)],
+            [.. places.Select(place => place with { Node = ids.GetValueOrDefault(place.Node, place.Node) }), .. stands],
+            shapes)
+        {
+            Words = words ?? new Dictionary<long, JsMade>(),
+            Candidates = candidates ?? [],
+        };
     }
 
     /// <summary>The mark, of the kind <paramref name="kind"/>, on <paramref name="block"/>, which no reader reads.</summary>
@@ -273,23 +344,8 @@ public sealed class VueExtractor : ICodeGraphExtractor
         }
     }
 
-    /// <summary>
-    /// <paramref name="merged"/> with each member a module block's binding reads - <c>$style.red</c> in the template, a
-    /// script's <c>this.$style.red</c>, <c>classes.red</c> of a <c>&lt;style module="classes"&gt;</c> - a use of what that
-    /// block exports by its name, as Vue binds a module's classes, ids and keyframes: through the scope the block keeps
-    /// its own names to (<see cref="CodeQualifierKinds.Module"/>), so the linker finds each by the names the module exports
-    /// it by - a suffix written onto others' by those it writes - and nothing else of that name.
-    /// </summary>
-    /// <param name="merged">The component's extract, every reader's merged.</param>
-    /// <param name="bindings">The scope each module block's own names are kept to, by the name it is bound by.</param>
-    private static FileExtract Bound(FileExtract merged, IReadOnlyDictionary<string, QualifiedName> bindings)
-        => bindings.Count == 0 ? merged : merged with
-        {
-            References = [.. merged.References.Select(reference => reference is { Kind: CodeEdgeKinds.Uses, Qualifier: { Kind: CodeQualifierKinds.Value or CodeQualifierKinds.This, Name: { } binding } }
-                && bindings.TryGetValue(binding.Whole(), out var kept)
-                    ? reference with { Qualifier = new ExtractQualifier(CodeQualifierKinds.Module, kept) }
-                    : reference)],
-        };
+    /// <summary>A class as a selector writes it.</summary>
+    private static readonly Regex Class = LinearRegex.Compile(@"\.-?[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF-]*");
 
     /// <summary>
     /// <paramref name="script"/> with its default export made the component it is: the declaration its
@@ -300,9 +356,8 @@ public sealed class VueExtractor : ICodeGraphExtractor
     /// declaration the script exports by name besides is no longer exported by <c>default</c>, which the component answers
     /// alone.
     /// </summary>
-    private static FileExtract Folded(FileExtract script, string path, QualifiedName component)
+    private static FileExtract Folded(FileExtract script, string path, QualifiedName component, HashSet<QualifiedName> folded)
     {
-        var folded = script.Nodes.Where(node => node.Name == Default && node.Parent is null && node.Scope is { } scope && scope.Is(path)).Select(node => node.Id).ToHashSet();
         var shown = script.References.Where(reference => folded.Contains(reference.From) && reference.Kind == CodeEdgeKinds.Uses && reference.Qualifier is null)
             .Select(reference => reference.Name).ToHashSet(StringComparer.Ordinal);
 

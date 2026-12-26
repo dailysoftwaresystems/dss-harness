@@ -134,20 +134,21 @@ internal sealed class TypeScriptServer : IAsyncDisposable
     /// <summary>Opens <paramref name="file"/> as holding <paramref name="text"/>, which every place of it is of until it is closed.</summary>
     /// <param name="file">The file's absolute path.</param>
     /// <param name="text">What it holds.</param>
-    public void Open(string file, string text)
+    /// <param name="written">The ending of a file of the language it is written in, where that is another than its name says: <c>.js</c> of a JavaScript one, whose types its comments say. Null where its name says it.</param>
+    public void Open(string file, string text, string? written = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(file);
         ArgumentNullException.ThrowIfNull(text);
 
         if (SpeaksProtocol)
         {
-            _server.Tell("textDocument/didOpen", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = AddressOf(file), ["languageId"] = LanguageOf(file), ["version"] = 1, ["text"] = text } });
+            _server.Tell("textDocument/didOpen", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = AddressOf(file), ["languageId"] = LanguageOf(written ?? file), ["version"] = 1, ["text"] = text } });
         }
         else
         {
             lock (_opening)
             {
-                _opening.Add((file, text));
+                _opening.Add((file, text, written));
             }
         }
     }
@@ -156,7 +157,7 @@ internal sealed class TypeScriptServer : IAsyncDisposable
     /// The files opened and not yet told, which <c>tsserver</c> is told together before the next question: it works its program out anew after each
     /// message that opens one, a step for every file of the project, so files told one by one would cost the square of them.
     /// </summary>
-    private readonly List<(string File, string Text)> _opening = [];
+    private readonly List<(string File, string Text, string? Written)> _opening = [];
 
     /// <summary>How many characters of files' texts one message holds before another is begun: a text of all of them may be longer than any string is.</summary>
     private const int Told = 1 << 26;
@@ -173,7 +174,7 @@ internal sealed class TypeScriptServer : IAsyncDisposable
 
     private List<Task> Opened(CancellationToken cancellationToken)
     {
-        List<(string File, string Text)> opening;
+        List<(string File, string Text, string? Written)> opening;
 
         lock (_opening)
         {
@@ -185,10 +186,17 @@ internal sealed class TypeScriptServer : IAsyncDisposable
         var files = new JsonArray();
         var length = 0L;
 
-        foreach (var (file, text) in opening)
+        foreach (var (file, text, written) in opening)
         {
             Work.Step();
-            files.Add(new JsonObject { ["file"] = Written(file), ["fileContent"] = text });
+            var opened = new JsonObject { ["file"] = Written(file), ["fileContent"] = text };
+
+            if (written is not null)
+            {
+                opened["scriptKindName"] = written.TrimStart('.').ToUpperInvariant();
+            }
+
+            files.Add(opened);
 
             if ((length += text.Length) >= Told)
             {
@@ -311,8 +319,9 @@ internal sealed class TypeScriptServer : IAsyncDisposable
     /// <param name="configuration">The configuration's full path.</param>
     /// <param name="files">Each file's full path.</param>
     /// <param name="cancellationToken">Stops it.</param>
+    /// <param name="shown">Those of them that are opened where no file stands, which the configuration's own words include none of: the compiler is told each is one of its.</param>
     /// <exception cref="ToolServerException">The configuration does not read, with why.</exception>
-    public async Task OpenByAsync(string configuration, IEnumerable<string> files, CancellationToken cancellationToken = default)
+    public async Task OpenByAsync(string configuration, IEnumerable<string> files, CancellationToken cancellationToken = default, IReadOnlyList<string>? shown = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(configuration);
         ArgumentNullException.ThrowIfNull(files);
@@ -340,7 +349,7 @@ internal sealed class TypeScriptServer : IAsyncDisposable
                 return;
             }
 
-            var written = await StandingAsync(configuration, cancellationToken).ConfigureAwait(false);
+            var written = await StandingAsync(configuration, cancellationToken, also: shown).ConfigureAwait(false);
 
             foreach (var file in files)
             {
@@ -353,16 +362,27 @@ internal sealed class TypeScriptServer : IAsyncDisposable
         }
     }
 
-    /// <summary>Writes the configuration of ours that stands for <paramref name="configuration"/> into the copy <c>tsserver</c> runs from, and has it opened; its name, as the server is told it.</summary>
+    /// <summary>Writes the configuration of ours that stands for <paramref name="configuration"/> into the copy <c>tsserver</c> runs from, and has it opened; its name, as the server is told it. It compiles <paramref name="also"/> too, files opened where none stands.</summary>
     /// <exception cref="ToolServerException">The configuration does not read, with why.</exception>
-    private async Task<string> StandingAsync(string configuration, CancellationToken cancellationToken)
+    private async Task<string> StandingAsync(string configuration, CancellationToken cancellationToken, IReadOnlyDictionary<string, JsonNode?>? writing = null, IReadOnlyList<string>? also = null)
     {
         try
         {
-            var shown = await ShownAsync(configuration, cancellationToken).ConfigureAwait(false);
+            JsonPart shown;
+
+            try
+            {
+                shown = await ShownAsync(configuration, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ToolServerException ex) when (also is not null && ex.Message.Contains(NoInputs, StringComparison.Ordinal))
+            {
+                // It includes components alone, no file the compiler sees, which it then shows nothing of: what it is built on is kept by extending it, but for a folder named by where it stands.
+                shown = (await ReadAsync(configuration, cancellationToken).ConfigureAwait(false)).Contains("${configDir}", StringComparison.Ordinal) ? throw new ToolServerException(ex.Message, ex) : JsonDepth.ParseDocument("{}").RootElement;
+            }
+
             var standing = Path.Combine(_copy!.Path, "configured", (Interlocked.Increment(ref _standing) - 1).ToString(CultureInfo.InvariantCulture), "tsconfig.json");
             _fileSystem.CreateDirectory(Path.GetDirectoryName(standing)!);
-            _fileSystem.WriteAtomic(standing, stream => stream.Write(Encoding.UTF8.GetBytes(TypeScriptConfigurations.StandingFor(configuration, shown, _fileSystem.IsDirectoryOrRaise))), cancellationToken);
+            _fileSystem.WriteAtomic(standing, stream => stream.Write(Encoding.UTF8.GetBytes(TypeScriptConfigurations.StandingFor(configuration, shown, _fileSystem.IsDirectoryOrRaise, writing, also))), cancellationToken);
             await AskAsync("openExternalProject", new JsonObject { ["projectFileName"] = $"{Written(standing)}.asked", ["rootFiles"] = new JsonArray(new JsonObject { ["fileName"] = Written(standing) }) }, cancellationToken).ConfigureAwait(false);
             return Written(standing);
         }
@@ -401,6 +421,195 @@ internal sealed class TypeScriptServer : IAsyncDisposable
 
         // A field that holds a function is declared where it is, and its type elsewhere: what the type names is no member of the value's.
         return members.Any(types.Contains) ? [.. members.Union(types)] : members;
+    }
+
+    /// <summary>What has the compiler write declarations alone, whatever the project has it write: each type worked out, each member an internal one or not, and no comment.</summary>
+    private static Dictionary<string, JsonNode?> Declaring() => new(StringComparer.Ordinal)
+    {
+        ["declaration"] = true,
+        ["emitDeclarationOnly"] = true,
+        ["declarationMap"] = false,
+        ["noEmit"] = false,
+        ["noEmitOnError"] = false,
+        ["composite"] = false,
+        ["incremental"] = false,
+        ["isolatedDeclarations"] = false,
+        ["stripInternal"] = false,
+        ["removeComments"] = true,
+    };
+
+    /// <summary>What the command line wrote of each configuration's files (<see cref="WrittenAsync"/>), by it: once a server, whose files stand as they are until it ends.</summary>
+    private readonly Dictionary<string, IReadOnlyDictionary<string, string>> _written = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The declarations the compiler writes of <paramref name="files"/> by the configuration at <paramref name="configuration"/>, by the file as it is given: what each shows the files that import it,
+    /// inferred types worked out. One it writes none of, as where a type of it cannot be named, is not among them. Nothing is written into the project.
+    /// </summary>
+    /// <param name="configuration">The configuration's full path.</param>
+    /// <param name="files">Each file's full path.</param>
+    /// <param name="root">The tree's root, full.</param>
+    /// <param name="named">The file each module's name that is no path is led to, as the server is shown it and a command line is not; null where that is not one file each, and nothing is then told by a command line.</param>
+    /// <param name="cancellationToken">Stops it.</param>
+    public async Task<IReadOnlyDictionary<string, string>> DeclarationsAsync(string configuration, IReadOnlyCollection<string> files, string root, IReadOnlyDictionary<string, string>? named, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(configuration);
+        ArgumentNullException.ThrowIfNull(files);
+
+        var declared = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        if (_copy is null)
+        {
+            if (named is not null && !_written.ContainsKey(configuration))
+            {
+                _written[configuration] = await WrittenAsync(configuration, root, named, cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (var file in files)
+            {
+                Work.Step();
+
+                if (_written.TryGetValue(configuration, out var written) && written.TryGetValue(Path.GetRelativePath(root, file), out var text))
+                {
+                    declared[file] = text;
+                }
+            }
+
+            return declared;
+        }
+
+        string standing;
+
+        try
+        {
+            standing = await StandingAsync(configuration, cancellationToken, Declaring()).ConfigureAwait(false);
+        }
+        catch (ToolServerException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return declared;
+        }
+
+        var asked = files.Select(file => (File: file, Answer: EmittedAsync(file))).ToList();
+        await Task.WhenAll(asked.Select(one => one.Answer)).ConfigureAwait(false);
+
+        foreach (var (file, answer) in asked)
+        {
+            if (await answer.ConfigureAwait(false) is { } text)
+            {
+                declared[file] = text;
+            }
+        }
+
+        // It holds every file asked by its own configuration too, and is to answer for none of them.
+        await AskAsync("closeExternalProject", new JsonObject { ["projectFileName"] = $"{standing}.asked" }, cancellationToken).ConfigureAwait(false);
+        return declared;
+
+        async Task<string?> EmittedAsync(string file)
+        {
+            try
+            {
+                return await AskAsync("emit-output", new JsonObject { ["file"] = Written(file), ["projectFileName"] = standing }, cancellationToken).ConfigureAwait(false) is { ValueKind: JsonValueKind.Object } body
+                    && body.TryGetProperty("outputFiles", out var outputs) && outputs.ValueKind == JsonValueKind.Array
+                    && outputs.EnumerateArray().Where(output => TextOf(output, "name") is { } name && name.EndsWith("ts", StringComparison.Ordinal)).ToList() is [var one] ? TextOf(one, "text") : null;
+            }
+            catch (ToolServerException ex) when (ex.Refused is not null)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// What the compiler's own command line writes of every file of <paramref name="configuration"/>, by the file's path from the root, for it may write a drive another way than it was given: by a configuration of ours in a folder of ours, where it writes them too.
+    /// None where a source it would write of stands outside the tree, whose declarations would be written beside it.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<string, string>> WrittenAsync(string configuration, string root, IReadOnlyDictionary<string, string> named, CancellationToken cancellationToken)
+    {
+        var written = new Dictionary<string, string>(StringComparer.Ordinal);
+        var folder = GraphToolchain.WrittenIn(_fileSystem).Below($"typescript-{Guid.NewGuid():N}");
+        folder.Fresh();
+
+        try
+        {
+            var (ours, into) = (Path.Combine(folder.Path, "tsconfig.json"), folder.Below("written"));
+            var shown = await ShownAsync(configuration, cancellationToken).ConfigureAwait(false);
+            var settings = new Dictionary<string, JsonNode?>(Declaring(), StringComparer.Ordinal)
+            {
+                ["rootDir"] = Written(root),
+                ["outDir"] = Written(into.Path),
+                ["declarationDir"] = Written(into.Path),
+                ["skipLibCheck"] = true,
+                ["noCheck"] = true,
+                ["paths"] = PathsOf(configuration, shown, root, named),
+            };
+            _fileSystem.WriteAtomic(ours, stream => stream.Write(Encoding.UTF8.GetBytes(TypeScriptConfigurations.StandingFor(configuration, shown, _fileSystem.IsDirectoryOrRaise, settings))), cancellationToken);
+            var sources = await FilesOfAsync(ours, cancellationToken).ConfigureAwait(false);
+
+            if (sources.Any(file => !file.Contains("/node_modules/", StringComparison.Ordinal) && !IsDeclaration(file) && Path.GetRelativePath(root, file) is var path && (path.StartsWith("..", StringComparison.Ordinal) || Path.IsPathFullyQualified(path))))
+            {
+                return written;
+            }
+
+            // It ends as failed where it has anything to say of the code, and writes what it can all the same.
+            await ResolverChildren.RunAsync(_runner, _started with { Arguments = ["-p", ours] }, cancellationToken).ConfigureAwait(false);
+
+            foreach (var of in sources.Where(file => !IsDeclaration(file)).GroupBy(DeclaredAs, StringComparer.Ordinal).Where(of => of.Count() == 1))
+            {
+                Work.Step();
+
+                if (into.Below(Path.GetDirectoryName(of.Key)!).Read(Path.GetFileName(of.Key)) is { } bytes)
+                {
+                    written[Path.GetRelativePath(root, of.First())] = Encoding.UTF8.GetString(bytes);
+                }
+            }
+
+            return written;
+
+            string DeclaredAs(string file)
+            {
+                var path = Path.GetRelativePath(root, file);
+                var ending = Path.GetExtension(path);
+                return path[..^ending.Length] + ending switch { ".mts" or ".mjs" => ".d.mts", ".cts" or ".cjs" => ".d.cts", _ => ".d.ts" };
+            }
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && (ex is ToolServerException or JsonException || KnownCauses.FileFailure(ex)))
+        {
+            return written;
+        }
+        finally
+        {
+            folder.Remove();
+        }
+
+        static bool IsDeclaration(string file) => file.EndsWith(".d.ts", StringComparison.Ordinal) || file.EndsWith(".d.mts", StringComparison.Ordinal) || file.EndsWith(".d.cts", StringComparison.Ordinal) || file.EndsWith(".json", StringComparison.Ordinal);
+    }
+
+    /// <summary>What the names of modules that are no path mean to <paramref name="configuration"/>, each file and folder whole: each of <paramref name="named"/> its file, and what the project maps besides.</summary>
+    private static JsonObject PathsOf(string configuration, JsonPart shown, string root, IReadOnlyDictionary<string, string> named)
+    {
+        var paths = new JsonObject();
+        var folders = new List<string>();
+
+        for (var from = Path.GetDirectoryName(Path.GetFullPath(configuration)); from is not null && from.Length >= root.TrimEnd(Path.DirectorySeparatorChar).Length; from = Path.GetDirectoryName(from))
+        {
+            folders.Add(from);
+        }
+
+        if (shown.TryGetProperty("compilerOptions", out var options) && options.ValueKind == JsonValueKind.Object && options.TryGetProperty("paths", out var mapped) && mapped.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var map in mapped.EnumerateObject().Where(map => map.Value.ValueKind == JsonValueKind.Array))
+            {
+                // One is written from the configuration that holds it, which this one may extend: each folder it may be is tried, the nearest first.
+                paths[map.Name] = new JsonArray([.. map.Value.EnumerateArray().Where(target => target.ValueKind == JsonValueKind.String)
+                    .SelectMany(target => folders.Select(folder => Written(Path.GetFullPath(Path.Combine(folder, target.GetString()!))))).Distinct(StringComparer.Ordinal).Select(target => (JsonNode)target)]);
+            }
+        }
+
+        foreach (var (name, file) in named)
+        {
+            paths[name] = new JsonArray(Written(file));
+        }
+
+        return paths;
     }
 
     /// <inheritdoc/>
@@ -455,6 +664,9 @@ internal sealed class TypeScriptServer : IAsyncDisposable
         }
     }
 
+    /// <summary>What the compiler says of a configuration that includes no file it sees.</summary>
+    private const string NoInputs = "TS18003";
+
     /// <summary>What the project's own command line writes of <paramref name="configuration"/>, asked <paramref name="question"/>: it compiles nothing and writes no file.</summary>
     private async Task<string> RunAsync(string configuration, string question, CancellationToken cancellationToken)
     {
@@ -498,6 +710,9 @@ internal sealed class TypeScriptServer : IAsyncDisposable
             {
                 ["processId"] = null,
                 ["rootUri"] = AddressOf(root),
+
+                // Shown a file no configuration includes it would else have npm fetch declarations for what the file takes, as tsserver is told by its own word not to.
+                ["initializationOptions"] = new JsonObject { ["userPreferences"] = new JsonObject { ["disableAutomaticTypeAcquisition"] = true } },
                 ["capabilities"] = new JsonObject
                 {
                     ["general"] = new JsonObject { ["positionEncodings"] = new JsonArray("utf-16") },

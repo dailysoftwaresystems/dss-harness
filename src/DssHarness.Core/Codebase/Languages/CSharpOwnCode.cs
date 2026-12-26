@@ -105,7 +105,7 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
     {
         BaseNamespaceDeclarationSyntax => [],
         BaseTypeDeclarationSyntax type => Head(type),
-        MemberDeclarationSyntax { Parent: ExtensionBlockDeclarationSyntax block } member => [Piece(Own(member)), Extended(block)],
+        MemberDeclarationSyntax member when CSharpLater.ExtensionBlock(member.Parent) is { } block => [Piece(Own(member)), Extended(block)],
         VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax field } declaration } variable
             => [
                 Piece(field.AttributeLists.SelectMany(list => list.DescendantTokens()).Concat(field.Modifiers).Concat(declaration.Type.DescendantTokens()).Select(Said).Concat(Own(variable))),
@@ -124,11 +124,11 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
         => initializer is null || modifiers.Any(SyntaxKind.ConstKeyword) || modifiers.Any(SyntaxKind.StaticKeyword) ? [] : [CodeOwnCode.Piece(CodeOwnCode.Makes, Own(initializer))];
 
     /// <summary>What an extension block says of each of its members: its receiver, its type parameters and their constraints.</summary>
-    private string Extended(ExtensionBlockDeclarationSyntax block)
+    private string Extended(TypeDeclarationSyntax block)
         => _extended.TryGetValue(block, out var said) ? said : _extended[block] = Piece(block.ChildNodesAndTokens().Where(child => child.AsNode() is not MemberDeclarationSyntax)
             .SelectMany(child => child.IsToken ? [child.AsToken()] : child.AsNode()!.DescendantTokens()).Select(Said));
 
-    private readonly Dictionary<ExtensionBlockDeclarationSyntax, string> _extended = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<TypeDeclarationSyntax, string> _extended = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>
     /// A type's head: each attribute, each modifier but <c>partial</c>, its kind, type parameters, each base and constraint a
@@ -153,7 +153,7 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
             _ => "enum",
         }]);
 
-        foreach (var inherited in type.BaseList?.Types ?? [])
+        foreach (var inherited in type.BaseList?.Types ?? default)
         {
             yield return Piece(inherited.Type.DescendantTokens().Select(Said).Prepend(":"));
 

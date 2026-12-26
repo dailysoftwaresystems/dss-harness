@@ -44,6 +44,23 @@ public static class CodeGraphGeneratedMember
         return type + Initializing;
     }
 
+    /// <summary>The id of <paramref name="symbol"/>, which only the compiler makes, as the file at <paramref name="path"/> is compiled: its container is that file.</summary>
+    /// <param name="path">The file's path, relative to the tree with forward separators.</param>
+    /// <param name="symbol">The declaration's id there, as its toolchain gives it.</param>
+    public static string InFile(string path, string symbol)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        return Of(path.Replace("%", "%25", StringComparison.Ordinal).Replace(":", "%3A", StringComparison.Ordinal), symbol);
+    }
+
+    /// <summary>The path of the file <paramref name="id"/> is of where <see cref="InFile"/> made it; of any other such id, its container's name, which is no file's.</summary>
+    /// <param name="id">Such an id.</param>
+    /// <exception cref="ArgumentException">It is no such id.</exception>
+    public static string FileOf(string id)
+        => Is(id) && Problem(id) is null
+            ? id[Prefix.Length..id.IndexOf(':', Prefix.Length)].Replace("%3A", ":", StringComparison.Ordinal).Replace("%25", "%", StringComparison.Ordinal)
+            : throw new ArgumentException($"'{id}' names no declaration only generated code declares", nameof(id));
+
     /// <summary>
     /// The id of what stands in for the member <paramref name="name"/> of the type <paramref name="type"/>, which declares none: a C# structure's <c>Equals</c> and <c>GetHashCode</c>, by which the runtime compares each value it holds.
     /// No symbol of any toolchain is one.

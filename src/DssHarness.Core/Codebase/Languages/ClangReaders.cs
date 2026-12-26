@@ -1,0 +1,247 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+using DssHarness.Core.Json;
+using DssHarness.Core.Processes;
+
+namespace DssHarness.Core.Codebase.Languages;
+
+/// <summary>An installed clang whose library reads C and C++.</summary>
+/// <param name="Library">The path of its libclang.</param>
+/// <param name="Resources">The folder of its own headers (<c>lib/clang/&lt;version&gt;</c>).</param>
+internal sealed record ClangInstall(string Library, string Resources)
+{
+    /// <summary>The system's headers installed beside it, where a compiler of its is told them by what starts it and a library by nobody: macOS's SDK; null where it finds them itself.</summary>
+    public string? Sdk { get; init; }
+}
+
+/// <summary>What a reading of files came to.</summary>
+/// <param name="Clang">The clang that read them, as it says itself; null where none loaded.</param>
+/// <param name="Problem">Why nothing was read; null where the library loaded.</param>
+internal sealed record ClangReadings(string? Clang, string? Problem);
+
+/// <summary>
+/// Reads C and C++ files through libclang in children of the tool itself (<see cref="ClangReadExec"/>), each reading many. A child
+/// that dies takes the one file it was reading with it: that file is left out, named with how the child ended, and another
+/// child goes on with the rest - so a file is asked for once, whatever it does to clang, and the work is one reading a file.
+/// Each answer is handed on as it comes and kept by none here, so no more are held at once than there are children.
+/// What a child answers is held to its form (<see cref="ClangUnit.Read"/>), as it comes from a process that read an agent's code.
+/// </summary>
+/// <param name="runner">Starts the children.</param>
+/// <param name="self">This tool's program, and what it is given before its own command line.</param>
+/// <param name="own">The names of the tool's environment; the process's own where none are given.</param>
+internal sealed class ClangReaders(IProcessRunner runner, (string Program, IReadOnlyList<string> Prefix) self, IEnumerable<string>? own = null)
+{
+    /// <summary>
+    /// The variables whose value clang takes for options of its own, or for places to look for headers in, beside those it is given: a
+    /// child has none of them, so what reads a file is what the let-through list let through (<see cref="ClangOptions"/>) and what the
+    /// build says, whatever environment the tool was started in.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> Options =
+    [
+        "CL", "_CL_", "CCC_OVERRIDE_OPTIONS", "CCC_ADD_ARGS", "CLANG_CONFIG_FILE_SYSTEM_DIR", "CLANG_CONFIG_FILE_USER_DIR",
+        "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "INCLUDE", "EXTERNAL_INCLUDE", "SDKROOT",
+    ];
+
+    /// <summary>Reads <paramref name="questions"/> with <paramref name="clang"/>, by <paramref name="children"/> of them at once.</summary>
+    /// <param name="clang">The clang.</param>
+    /// <param name="root">The tree's root, whole.</param>
+    /// <param name="questions">The files.</param>
+    /// <param name="files">The files the graph links, by their paths from the root: what clang says of any other is not told; every file below the root where it is null.</param>
+    /// <param name="answered">Told what each file came to as it is known, by its order among the questions: one after another, never two at once.</param>
+    /// <param name="children">How many children read at once.</param>
+    /// <param name="cancellationToken">Stops them.</param>
+    public async Task<ClangReadings> ReadAsync(ClangInstall clang, string root, IReadOnlyList<ClangQuestion> questions, IReadOnlyList<string>? files, Action<int, ClangAnswer> answered, int children, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(clang);
+        ArgumentNullException.ThrowIfNull(answered);
+        ArgumentNullException.ThrowIfNull(questions);
+        ArgumentOutOfRangeException.ThrowIfLessThan(children, 1);
+
+        var state = new State(questions, ClangQuestion.LineOf(files), answered);
+        await Task.WhenAll(Enumerable.Range(0, Math.Min(children, questions.Count)).Select(_ => GoOnAsync(clang, root, state, cancellationToken))).ConfigureAwait(false);
+
+        return state.Problem is { } problem && state.Clang is null
+            ? new(null, problem)
+            : Left(state);
+    }
+
+    /// <summary>What they came to, each file no child was left to read told so.</summary>
+    private static ClangReadings Left(State state)
+    {
+        while (state.Waiting.TryDequeue(out var at))
+        {
+            state.Answer(at, new(null, state.Problem ?? "clang never read it") { Failure = ClangFailure.Unanswered });
+        }
+
+        return new(state.Clang, null);
+    }
+
+    /// <summary>Has one child after another read, each from where the one before it died, until no file is left.</summary>
+    private async Task GoOnAsync(ClangInstall clang, string root, State state, CancellationToken cancellationToken)
+    {
+        while (state.Problem is null && !state.Waiting.IsEmpty)
+        {
+            var lines = new ChildLines();
+            var ready = false;
+            int? reading = null;
+
+            void Next()
+            {
+                if (state.Waiting.TryDequeue(out var at))
+                {
+                    reading = at;
+                    lines.Write(state.Questions[at].Line());
+                }
+                else
+                {
+                    reading = null;
+                    lines.End();
+                }
+            }
+
+            var environment = ResolverChildren.Environment(own, new Dictionary<string, string>(StringComparer.Ordinal));
+
+            foreach (var name in Options)
+            {
+                environment[name] = null;
+            }
+
+            var (result, failed) = await ResolverChildren.RunAsync(
+                runner,
+                new ProcessRequest
+                {
+                    FileName = self.Program,
+                    Arguments = [.. self.Prefix, .. ClangReadExec.Words(clang, root)],
+                    WorkingDirectory = root,
+                    Environment = environment,
+                    StandardInput = string.Empty,
+                    HoldStandardInputOpen = true,
+                    StandardInputLines = lines,
+                    OutputKept = StreamKept.TailOfWholeLines,
+                    ErrorKept = StreamKept.Tail,
+                    Contained = true,
+                    OnOutputLine = line =>
+                    {
+                        if (!ready)
+                        {
+                            ready = true;
+                            state.Loaded(Version(line));
+                            lines.Write(state.Files);
+                        }
+                        else if (reading is { } at)
+                        {
+                            var (answer, ends) = Answer(line);
+                            reading = null;
+                            state.Answer(at, answer);
+
+                            if (ends)
+                            {
+                                lines.End();
+                                return;
+                            }
+                        }
+                        else
+                        {
+                            return;
+                        }
+
+                        Next();
+                    },
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            if (!ready)
+            {
+                state.Problem = $"libclang '{clang.Library}' could not be used: {failed ?? "it said nothing"}";
+                return;
+            }
+
+            // It ended with a file in its hand: that file ended it, or its answer to it was never whole.
+            if (reading is { } last)
+            {
+                state.Answer(last, new(null, string.Create(CultureInfo.InvariantCulture, $"clang ended reading it (exit code {result?.ExitCode})")) { Failure = ClangFailure.Unanswered });
+            }
+        }
+    }
+
+    /// <summary>The clang a child says it loaded.</summary>
+    private static string Version(string line) => Document(line, answer => answer.GetProperty("clang").GetString()) ?? "a clang that says no version";
+
+    /// <summary>What a child answered of a file, and whether it ends with that answer.</summary>
+    private static (ClangAnswer Answer, bool Ends) Answer(string line)
+    {
+        var ends = false;
+        var answered = Document(
+            line,
+            answer =>
+            {
+                if (answer.TryGetProperty("problem", out var problem))
+                {
+                    ends = answer.GetProperty("ends").GetBoolean();
+                    var refused = new ClangAnswer(null, problem.GetString() ?? "clang said nothing of it")
+                    {
+                        Failure = answer.GetProperty("failure").GetInt32() is var failure and >= 0 and <= (int)ClangFailure.Unanswered ? (ClangFailure)failure : throw new FormatException(),
+                        Read = ClangUnit.TextsOf(answer, "files"),
+                        Trees = ClangUnit.TextsOf(answer, "trees"),
+                        Held = ClangUnit.TextsOf(answer, "contents"),
+                        Missing = ClangUnit.TextsOf(answer, "missing"),
+                    };
+
+                    return refused.Trees.Count == refused.Read.Count && refused.Held.Count == refused.Read.Count ? Asking(refused) : null;
+                }
+
+                return ClangUnit.Read(answer) is { } unit ? Asking(new ClangAnswer(unit, null)) : null;
+
+                ClangAnswer Asking(ClangAnswer of) => of with { Asked = ClangUnit.TextsOf(answer, "asked"), AskedOutside = ClangUnit.TextsOf(answer, "askedOutside"), Sought = Of("sought"), Links = Of("through") };
+
+                Dictionary<string, string> Of(string name) => ClangUnit.TextsOf(answer, name).Zip(ClangUnit.TextsOf(answer, $"{name}Of")).ToDictionary(at => at.First, at => at.Second, StringComparer.Ordinal);
+            });
+
+        return (answered ?? new ClangAnswer(null, "what clang's reader answered of it does not read") { Failure = ClangFailure.Unanswered }, ends);
+    }
+
+    private static T? Document<T>(string line, Func<JsonPart, T?> read)
+        where T : class
+    {
+        try
+        {
+            var document = JsonDepth.ParseDocument(line);
+            return document.RootElement.ValueKind == JsonValueKind.Object ? read(document.RootElement) : null;
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException or KeyNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>What the children share: the files not asked for yet, and who is told what each came to.</summary>
+    private sealed class State(IReadOnlyList<ClangQuestion> questions, string files, Action<int, ClangAnswer> answered)
+    {
+        private string? _clang;
+
+        internal IReadOnlyList<ClangQuestion> Questions { get; } = questions;
+
+        internal ConcurrentQueue<int> Waiting { get; } = new(Enumerable.Range(0, questions.Count));
+
+        /// <summary>The line that says which files the graph links.</summary>
+        internal string Files { get; } = files;
+
+        internal string? Clang => _clang;
+
+        internal string? Problem { get; set; }
+
+        /// <summary>Tells what the file asked <paramref name="at"/> came to.</summary>
+        internal void Answer(int at, ClangAnswer answer)
+        {
+            lock (_told)
+            {
+                answered(at, answer);
+            }
+        }
+
+        private readonly Lock _told = new();
+
+        internal void Loaded(string clang) => Interlocked.CompareExchange(ref _clang, clang, null);
+    }
+}

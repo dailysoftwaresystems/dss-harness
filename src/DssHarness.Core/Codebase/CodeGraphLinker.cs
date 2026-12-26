@@ -90,7 +90,7 @@ public static partial class CodeGraphLinker
     /// revision that made it (<see cref="GraphLookupsMade.Linker"/>), so a graph linked by another one is linked again
     /// though no file changed, and no file is read again.
     /// </summary>
-    public const int Revision = 23;
+    public const int Revision = 24;
 
     /// <summary>
     /// Links <paramref name="files"/>, one tree's every file, into its symbols and edges. The keys of a document a reader binds
@@ -5524,13 +5524,6 @@ public static partial class CodeGraphLinker
                     // once where it is written: that one, exact. Its file changing finds the reference again, so nothing is read.
                     return new Finds(TablesOf(from.File).Owners.TryGetValue(qualifier.Name!, out var own) && accepts(own) ? [own] : [], CodeConfidences.Exact);
 
-                case CodeQualifierKinds.Module:
-                    // What a module of its own file exports by the name - a Vue component's $style.red - as an import of the
-                    // module finds it: each node exported so, a suffix written onto others' by the names it writes, of the
-                    // module whose own names are kept to the scope the qualifier names alone; exact.
-                    return new Finds(Distinct(ExportedNamed(from.File.Path, name).Concat(Suffixed(from.File, name, exported: true))
-                        .Where(target => target.Node.SeenIn == qualifier.Name && accepts(target))), CodeConfidences.Exact);
-
                 case CodeQualifierKinds.Type:
                     // A type a chain written as links names - its names the ones its links hold - is found as its names written out
                     // are, a step a link from the chain before its last name, never written out.
@@ -8996,10 +8989,16 @@ public static partial class CodeGraphLinker
 
         /// <summary>
         /// Each <c>declares</c> edge of <paramref name="file"/>: from a declaration of it with no body to each one with a body,
-        /// the same qualified name and arity, of its language, that it can see (<see cref="DefinedAs"/>).
+        /// the same qualified name and arity, of its language, that it can see (<see cref="DefinedAs"/>). None of a file its
+        /// language's resolver bound, whose edges are those it says (<see cref="SaidEdges"/>).
         /// </summary>
         private void Declares(CodeGraphFile file)
         {
+            if (file.Extract?.Bound == true)
+            {
+                return;
+            }
+
             foreach (var prototype in TablesOf(file).Declarations.Where(declaration => declaration.Node.Prototype))
             {
                 var bodies = Distinct(DefinedAs(prototype.Node.Qualified)
@@ -11384,8 +11383,7 @@ public static partial class CodeGraphLinker
     /// place that says what a reference may reach. What a CSS module keeps to itself and exports - a class, an id,
     /// keyframes (<see cref="Renamed"/>) - is reached by its name only from a node of a style sheet, its own sheet's
     /// <c>composes</c> or <c>@extend</c>: the module renames it, so a class markup writes - a component's
-    /// <c>class="red"</c> beside its <c>&lt;style module&gt;</c> - reaches none of it; its exports do, through an import
-    /// and through a binding of its own file's module (<see cref="CodeQualifierKinds.Module"/>), which reaches nothing else; and from a
+    /// <c>class="red"</c> beside its <c>&lt;style module&gt;</c> - reaches none of it; its exports do, through an import; and from a
     /// file that keeps its names' kinds apart (<see cref="FileExtract.KindsApart"/>) a call reaches what takes arguments alone, a use a
     /// value alone and a new a type alone - none of them the other's kind, a call and a use never a type. A use that asks whether a
     /// value of its name is there (<see cref="ExtractReference.Probe"/>) reaches a value alone. A base is never the type it is a base of: a
@@ -11401,12 +11399,6 @@ public static partial class CodeGraphLinker
         if (reference.Qualifier?.Kind == CodeQualifierKinds.Own)
         {
             return true;
-        }
-
-        // A binding of a module of its own file uses what the module exports, and nothing else.
-        if (reference.Qualifier?.Kind == CodeQualifierKinds.Module)
-        {
-            return reference.Kind == CodeEdgeKinds.Uses && Renamed(target.Node);
         }
 
         if (CodeSubKinds.ReachedBy(reference.Qualifier?.Kind) is { } reached)

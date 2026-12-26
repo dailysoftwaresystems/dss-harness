@@ -2,9 +2,11 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase.ToolServers;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -16,9 +18,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="server">The compiler, asked.</param>
 /// <param name="files">The tree's files.</param>
 /// <param name="entries">Every file of the tree.</param>
-/// <param name="asked">The files to bind, by their paths.</param>
 /// <param name="led">Each file an earlier bind of the tree led to a source, with it (<see cref="Outside"/>), where every file not asked was bound then or since; null where that is not so.</param>
-internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles files, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, IReadOnlyList<string> asked, IReadOnlyDictionary<string, string>? led = null)
+internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles files, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, IReadOnlyDictionary<string, string>? led = null)
 {
     private readonly TypeScriptSources _sources = new(server, files, entries);
 
@@ -29,7 +30,16 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// What the names of modules asked found that is no file the graph links where it stands, by the file as the compiler writes it, with the source it is led to and who names it;
     /// and what of them found nothing, by what the name says, whole where that is told. One another of them names, a generated file that gives on what a second holds, is named by that one.
     /// </summary>
-    public IReadOnlyDictionary<string, TypeScriptOutside> Outside => _outside;
+    public IReadOnlyDictionary<string, TypeScriptOutside> Outside => _outside.ToDictionary(file => file.Key, file => _names.TryGetValue(file.Key, out var names) ? file.Value with { Names = [.. names], Declares = _declares.GetValueOrDefault(file.Key), Adds = _adds.Contains(file.Key) } : file.Value with { Declares = _declares.GetValueOrDefault(file.Key), Adds = _adds.Contains(file.Key) }, StringComparer.Ordinal);
+
+    /// <summary>Those gone behind that add to what others declare.</summary>
+    private readonly HashSet<string> _adds = new(StringComparer.Ordinal);
+
+    /// <summary>The names each of those gone behind declares to every file.</summary>
+    private readonly Dictionary<string, IReadOnlyList<string>> _declares = new(StringComparer.Ordinal);
+
+    /// <summary>The files of the tree each of those comes to by its own modules' names.</summary>
+    private readonly Dictionary<string, SortedSet<string>> _names = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, TypeScriptOutside> _outside = new(StringComparer.Ordinal);
 
@@ -49,9 +59,21 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         by[from] = by.GetValueOrDefault(from, true) && package;
     }
 
+    /// <summary>Has <paramref name="file"/>, one the graph does not link, name <paramref name="path"/>, one of the tree's it does.</summary>
+    private void Names(string file, string path)
+    {
+        if (_outside.ContainsKey(file))
+        {
+            (_names.TryGetValue(file, out var held) ? held : _names[file] = new(StringComparer.Ordinal)).Add(path);
+        }
+    }
+
     private static bool IsPackage(string name) => name[0] is not ('.' or '/' or '#');
 
     private static string Whole(string from, string name) => PathContainment.Forward(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(from)!, name)));
+
+    /// <summary>The files of the repository no graph links an answer ended in, to be gone behind once every name is asked: one that declares to every file names what it does of the tree's.</summary>
+    private readonly Queue<string> _endedIn = new();
 
     /// <summary>The files of the repository no graph links gone behind already (<see cref="BehindAsync"/>).</summary>
     private readonly HashSet<string> _behind = new(StringComparer.Ordinal);
@@ -65,7 +87,7 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// </summary>
     private async Task<IReadOnlyList<string>> MappedAsync(string from, string name, CancellationToken cancellationToken)
     {
-        if (await server.ConfigurationOfAsync(files.FullOf(from), cancellationToken).ConfigureAwait(false) is not { } configuration)
+        if (await server.ConfigurationOfAsync(files.ShownOf(from), cancellationToken).ConfigureAwait(false) is not { } configuration)
         {
             return [];
         }
@@ -143,6 +165,17 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             }
 
             using var text = read.Text;
+
+            if (TypeScriptImports.DeclaredEverywhere(read.Asked.Extract).ToList() is { Count: > 0 } declares)
+            {
+                _declares[file] = declares;
+            }
+
+            if (TypeScriptImports.AddsToOthers(read.Asked.Extract))
+            {
+                _adds.Add(file);
+            }
+
             var modules = read.Asked.Sites.Where(site => site.Site.Role == JsSiteRole.Module && site.Site.Name.Length > 0).Select(site => site.Site).ToList();
 
             if (modules.Count == 0)
@@ -178,18 +211,20 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
 
                     if (_sources.Of(place.File) is { } source)
                     {
-                        Outsider(place.File, file, package: true, source);
+                        Outsider(place.File, file, IsPackage(site.Name), source);
                         come.Add(source);
+                        Names(file, source);
                     }
                     else if (files.PathOf(place.File) is { } path)
                     {
                         if (files.IsLinked(path) && files.IsHere(place.File))
                         {
                             come.Add(path);
+                            Names(file, path);
                         }
                         else
                         {
-                            Outsider(place.File, file, package: true);
+                            Outsider(place.File, file, IsPackage(site.Name));
                             found.Enqueue(place.File);
                         }
                     }
@@ -198,6 +233,37 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         }
 
         return come;
+    }
+
+    /// <summary>
+    /// Holds each of <paramref name="paths"/> that adds to what others declare, whatever was found in it, with the files of the tree it comes to: one that adds by what its type extends alone holds no place
+    /// a name of another's is found at. A step each file and each module's name.
+    /// </summary>
+    /// <param name="paths">Files git ignores, by their paths from the root.</param>
+    /// <param name="cancellationToken">Stops the compiler.</param>
+    public async Task AddAsync(IEnumerable<string> paths, CancellationToken cancellationToken)
+    {
+        var adding = new Queue<string>();
+
+        foreach (var file in paths.Select(files.FullOf).Where(file => !_behind.Contains(file)))
+        {
+            Work.Step();
+
+            if (await files.OutsideAsync(file, cancellationToken).ConfigureAwait(false) is not { } read)
+            {
+                continue;
+            }
+
+            using var text = read.Text;
+
+            if (TypeScriptImports.AddsToOthers(read.Asked.Extract))
+            {
+                _outside.TryAdd(file, new TypeScriptOutside(string.Empty, new Dictionary<string, bool>(StringComparer.Ordinal)));
+                adding.Enqueue(file);
+            }
+        }
+
+        await BehindAsync(adding, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The mark of a module a test runner's mock names, which no compiler reads.</summary>
@@ -220,15 +286,18 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// <param name="Node">It.</param>
     private sealed record Built(bool Extends, string Path, ExtractNode Node);
 
-    /// <summary>Each file bound, by its path; or why it is not, where no configuration says how it is compiled.</summary>
+    /// <summary>Each file bound, by its path; or why it is not, where no configuration says how it is compiled. It may be asked of others after, by the same compiler.</summary>
+    /// <param name="asked">The files to bind, by their paths, none asked before.</param>
     /// <param name="cancellationToken">Stops the compiler.</param>
     /// <returns>Each file asked, by its path: bound; or why it is not, and whether that is of its project, whose files' links are then not whole.</returns>
-    public async Task<IReadOnlyDictionary<string, (FileExtract? Extract, string? Why, bool Lacks)>> BindAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyDictionary<string, (FileExtract? Extract, string? Why, bool Lacks)>> BindAsync(IReadOnlyList<string> asked, CancellationToken cancellationToken)
     {
+        _asked.UnionWith(asked);
         var bound = new Dictionary<string, (FileExtract? Extract, string? Why)>(StringComparer.Ordinal);
         var unled = new List<string>();
 
-        foreach (var path in files.Shown.Concat(Emptied()))
+        // A component stands on no disk as the compiler takes it, so each is shown, asked of or not.
+        foreach (var path in files.Shown.Concat(Emptied()).Concat(files.Components))
         {
             await OpenAsync(path, cancellationToken).ConfigureAwait(false);
         }
@@ -244,9 +313,16 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             }
         }
 
-        var configurations = await Task.WhenAll(opened.Select(path => server.ConfigurationOfAsync(files.FullOf(path), cancellationToken))).ConfigureAwait(false);
+        var configurations = await Task.WhenAll(opened.Select(path => server.ConfigurationOfAsync(files.ShownOf(path), cancellationToken))).ConfigureAwait(false);
         unled.AddRange(opened.Where((_, at) => configurations[at] is null));
 
+        foreach (var (path, at) in opened.Select((path, at) => (path, at)).Where(one => configurations[one.at] is not null))
+        {
+            _configurationOf[path] = configurations[at]!;
+        }
+
+        await LeadComponentsAsync([.. unled.Where(VueExtractor.IsComponent)], bound, cancellationToken).ConfigureAwait(false);
+        unled.RemoveAll(VueExtractor.IsComponent);
         await LeadAsync(unled, bound, cancellationToken).ConfigureAwait(false);
         await FollowAsync([.. asked.Where(path => !bound.ContainsKey(path))], cancellationToken).ConfigureAwait(false);
 
@@ -263,17 +339,23 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             _libraryTests[made.Key] = [.. made.Where(one => one.Made.Library).Select(one => one.At)];
         }
 
+        foreach (var (path, through) in tests.Through)
+        {
+            _through[path] = through;
+        }
+
         foreach (var path in asked.Where(path => !bound.ContainsKey(path)))
         {
             if (await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is { } file)
             {
                 bound[path] = (file.EndsLinesApart
-                    ? file.Asked.Extract.UnboundBy("it holds a line or a paragraph separator (U+2028, U+2029), which TypeScript ends a line at and the graph does not, so a place of one is none of the other's").WithDigests(file.Text)
+                    ? file.Asked.Extract.UnboundBy("it holds a line or a paragraph separator (U+2028, U+2029), which TypeScript ends a line at and the graph does not, so a place of one is none of the other's").WithDigests(file.Whole)
                     : await BoundAsync(file, cancellationToken).ConfigureAwait(false), null);
             }
         }
 
         await AskWorkedAsync(bound, cancellationToken).ConfigureAwait(false);
+        await BehindAsync(_endedIn, cancellationToken).ConfigureAwait(false);
 
         foreach (var path in _refused.Keys)
         {
@@ -297,7 +379,141 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// <summary>Why what a file asked names is not told whole, the first reason of each, by the file's path - the compiler refused a question of it, or a package of the tree it imports leads to none of the tree's files -: the others are bound.</summary>
     private readonly Dictionary<string, string> _refused = new(StringComparer.Ordinal);
 
-    private readonly HashSet<string> _asked = new(asked, StringComparer.Ordinal);
+    private readonly HashSet<string> _asked = new(StringComparer.Ordinal);
+
+    /// <summary>The configuration each file asked is compiled by, by its full path.</summary>
+    private readonly Dictionary<string, string> _configurationOf = new(StringComparer.Ordinal);
+
+    /// <summary>Each other file whose code told what of one asked is a test (<see cref="TypeScriptTests.Through"/>), by that one.</summary>
+    private readonly Dictionary<string, IReadOnlyList<string>> _through = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// What each of <paramref name="paths"/>, bound before, shows the files that import it, and what it takes of others, by its path.
+    /// </summary>
+    /// <param name="paths">The files.</param>
+    /// <param name="named">The file of the tree each module's name that is no path is led to, as the files not asked hold it.</param>
+    /// <param name="ledByPath">Whether a file not asked names one that was led to its source by where that stands, which a command line reads as it stands: it then writes nothing that is taken.</param>
+    /// <param name="everywhere">Each name declared to every file, with the files that declare it, whole, by <see cref="ExtractShapeRow.Of"/>'s form.</param>
+    /// <param name="cancellationToken">Stops the compiler.</param>
+    public async Task<IReadOnlyDictionary<string, ExtractShape>> ShapesAsync(IReadOnlyCollection<string> paths, IEnumerable<KeyValuePair<string, string>> named, bool ledByPath, ILookup<string, string> everywhere, CancellationToken cancellationToken)
+    {
+        var shapes = new Dictionary<string, ExtractShape>(StringComparer.Ordinal);
+        Dictionary<string, string>? names = new(StringComparer.Ordinal);
+
+        foreach (var (name, path) in named.Concat(_named))
+        {
+            Work.Step();
+
+            // One name that is two files is told by who writes it, which no configuration says.
+            if (names is not null && !names.TryAdd(name, path) && names[name] != path)
+            {
+                names = null;
+            }
+        }
+
+        // Nor is a command line shown what a component is made.
+        if (ledByPath || IsLedByPath(_outside) || files.Components.Any())
+        {
+            names = null;
+        }
+
+        // What a component shows is not told: what its tools make of it has names of theirs. What it takes is.
+        foreach (var path in paths.Where(VueExtractor.IsComponent))
+        {
+            await PutAsync(path, null).ConfigureAwait(false);
+        }
+
+        foreach (var group in paths.Where(path => !VueExtractor.IsComponent(path) && _configurationOf.ContainsKey(path)).GroupBy(path => _configurationOf[path], StringComparer.Ordinal))
+        {
+            var declared = await server.DeclarationsAsync(group.Key, [.. group.Where(path => !IsDeclaration(path)).Select(files.FullOf)], files.FullOf(string.Empty), names?.ToDictionary(name => name.Key, name => files.FullOf(name.Value), StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+
+            foreach (var path in group)
+            {
+                await PutAsync(path, declared.GetValueOrDefault(files.FullOf(path))).ConfigureAwait(false);
+            }
+        }
+
+        return shapes;
+
+        async Task PutAsync(string path, string? text)
+        {
+            if (await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is not { EndsLinesApart: false } file || (file.Made is null && VueExtractor.IsComponent(path)))
+            {
+                return;
+            }
+
+            var markup = (file.Made?.Extension ?? Path.GetExtension(path)) is not (".ts" or ".mts" or ".cts");
+            var modules = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+            foreach (var module in file.Asked.Sites.Where(site => site.Site.Role == JsSiteRole.Module).Select(site => site.Site.Name).Concat(text is null ? [] : TypeScriptDeclarations.Of(text)?.Modules ?? []).Distinct(StringComparer.Ordinal))
+            {
+                modules[module] = await ModuleAsync(file, module, names, cancellationToken).ConfigureAwait(false);
+            }
+
+            // Its tools' code names files its own does not: a block's own file by where it stands, and what they bring, which is none of the tree's.
+            foreach (var name in file.Made is null ? [] : TypeScriptShapes.ModulesOf(file, markup).Where(name => name.StartsWith('.')))
+            {
+                modules.TryAdd(name, await ModuleAsync(file, name, names, cancellationToken).ConfigureAwait(false));
+            }
+
+            shapes[path] = TypeScriptShapes.Of(file, markup, text, _seen.GetValueOrDefault(path) ?? [], word => everywhere[word], name => file.Made is null || modules.ContainsKey(name) ? modules.GetValueOrDefault(name) : string.Empty)
+                with { Through = _through.GetValueOrDefault(path) };
+        }
+
+        static bool IsDeclaration(string path) => path.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".d.mts", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".d.cts", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether a file of the tree names one of <paramref name="outside"/> that was led to its source by where that one stands, and by no package's name.</summary>
+    /// <param name="outside">Each such file, by it.</param>
+    public static bool IsLedByPath(IReadOnlyDictionary<string, TypeScriptOutside> outside) => outside.Values.Any(file => file.Source is not null && file.By.Values.Any(package => !package));
+
+    /// <summary>
+    /// What the code of each file asked takes with no import to say so, by <see cref="ExtractShapeRow.Of"/>'s form: one that declares to every file its names were found in, of the tree or one git ignores,
+    /// whole.
+    /// </summary>
+    private readonly Dictionary<string, SortedSet<string>> _seen = new(StringComparer.Ordinal);
+
+    private void See(string path, string seen) => (_seen.TryGetValue(path, out var held) ? held : _seen[path] = new(StringComparer.Ordinal)).Add(seen);
+
+    /// <summary>The file of the tree each module's name that is no path was led to here.</summary>
+    private readonly Dictionary<string, string> _named = new(StringComparer.Ordinal);
+
+    private ILookup<string, string>? _byModule;
+
+    /// <summary>The file of the tree <paramref name="name"/> is, one git ignores among them, as <paramref name="file"/> or the declarations written of it name it; empty where it is none of the repository's, null where that is not told.</summary>
+    private async Task<string?> ModuleAsync(TypeScriptFile file, string name, IReadOnlyDictionary<string, string>? names, CancellationToken cancellationToken)
+    {
+        if (name.Length == 0)
+        {
+            return null;
+        }
+
+        if (file.Asked.Sites.Where(site => site.Site.Role == JsSiteRole.Module && site.Site.Name == name).Select(site => _modules.GetValueOrDefault((file.Path, site.Site.At))).FirstOrDefault(places => places is not null) is { } told)
+        {
+            foreach (var place in told.Where(place => files.Stands(place.File)))
+            {
+                return _sources.Of(place.File) ?? (files.PathOf(place.File) is not { } path ? string.Empty : files.IsHere(place.File) ? path : null);
+            }
+
+            return string.Empty;
+        }
+
+        // One the compiler wrote of itself, for a type it worked out.
+        if (name[0] == '.')
+        {
+            _byModule ??= Work.Each(entries.Keys).Where(files.IsLinked).ToLookup(TypeScriptImports.ModuleOf, StringComparer.Ordinal);
+            return _byModule[TypeScriptImports.ModuleOf(CodeGraphIds.Clean(CodeGraphIds.In(TypeScriptProjects.FolderOf(file.Path), name)))].Order(StringComparer.Ordinal).FirstOrDefault();
+        }
+
+        if (names is null || name[0] is '/' or '#' || Path.IsPathFullyQualified(name))
+        {
+            return null;
+        }
+
+        return names.TryGetValue(name, out var known) ? known
+            : await _sources.WhyUnfoundAsync(name, cancellationToken).ConfigureAwait(false) is not null || (await MappedAsync(file.Path, name, cancellationToken).ConfigureAwait(false)).Any(path => TypeScriptSources.TriedOf(path).Any(files.Stands)) ? null
+            : string.Empty;
+    }
 
     /// <summary>What <paramref name="answer"/> says of a name of the file at <paramref name="path"/>; nothing where the compiler refuses to, which is told of the file (<see cref="_refused"/>).</summary>
     private async Task<IReadOnlyList<TypeScriptPlace>> ToldAsync(string path, Task<IReadOnlyList<TypeScriptPlace>> answer)
@@ -372,6 +588,17 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             said.Append(CultureInfo.InvariantCulture, $"{mark.Line}\0{mark.Kind}\0{mark.Why}\n");
         }
 
+        if (extract.Shape is { } shape)
+        {
+            foreach (var row in shape.Rows ?? [])
+            {
+                Work.Step();
+                said.Append(CultureInfo.InvariantCulture, $"{row.Name}\0{row.Digest}\0{string.Join('\u0001', row.Of)}\n");
+            }
+
+            said.Append(CultureInfo.InvariantCulture, $"{shape.Rows is null}\0{string.Join('\u0001', shape.Takes)}\0{string.Join('\u0001', shape.Stars ?? [])}\0{string.Join('\u0001', shape.Through ?? [])}\0{string.Join('\u0001', (shape.Modules ?? new Dictionary<string, string>()).Select(module => $"{module.Key}\u0002{module.Value}"))}\n");
+        }
+
         return FileContentHash.HalfOf(FileContentHash.OfText(said.ToString()));
     }
 
@@ -415,6 +642,11 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         foreach (var (configuration, paths) in led)
         {
             await server.OpenByAsync(files.FullOf(configuration), paths.Select(files.FullOf), cancellationToken).ConfigureAwait(false);
+
+            foreach (var path in paths)
+            {
+                _configurationOf[path] = files.FullOf(configuration);
+            }
         }
 
         // The compiler goes by its own rules from one configuration to those it references, which may not come to this one.
@@ -424,7 +656,34 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             {
                 if (await server.ConfigurationOfAsync(files.FullOf(path), cancellationToken).ConfigureAwait(false) is null)
                 {
+                    _configurationOf.Remove(path);
                     bound[path] = (null, $"'{configuration}' includes it, and no tsconfig.json the compiler looks for from it leads there - name '{configuration}' in the \"references\" of the nearest tsconfig.json above it");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Has each of <paramref name="unled"/>, components no file the compiler compiles imports, asked by the configuration Vue's tools say includes it: the
+    /// compiler itself knows a component by what imports it alone. Else says why it is not bound.
+    /// </summary>
+    private async Task LeadComponentsAsync(IReadOnlyList<string> unled, Dictionary<string, (FileExtract?, string?)> bound, CancellationToken cancellationToken)
+    {
+        foreach (var path in unled.Where(path => files.ComponentAt(path)!.Configuration is null))
+        {
+            bound[path] = (null, files.ComponentAt(path)!.Why);
+        }
+
+        foreach (var led in unled.Where(path => !bound.ContainsKey(path)).GroupBy(path => files.ComponentAt(path)!.Configuration!, StringComparer.Ordinal))
+        {
+            List<string> shown = [.. led.Select(files.ShownOf)];
+            await server.OpenByAsync(files.FullOf(led.Key), shown, cancellationToken, shown).ConfigureAwait(false);
+
+            foreach (var path in led)
+            {
+                if (await server.ConfigurationOfAsync(files.ShownOf(path), cancellationToken).ConfigureAwait(false) is null)
+                {
+                    bound[path] = (null, $"'{led.Key}' includes it as Vue's tools read it, and the compiler does not: it includes no file of TypeScript's in the component's folder - have its \"include\" name '**/*.ts' there too");
                 }
             }
         }
@@ -484,6 +743,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                     }
                 }
 
+                // The compiler takes a component as the file it is shown alone: one it answers by its own path, or by a declaration of every one ('*.vue'), it found no module of.
+                if ((WrittenIn(from, site.Name) is { } written ? files.ComponentAt(written) is not null : places.Any(place => files.IsComponentItself(place.File))) && !places.Any(place => files.IsShownComponent(place.File)))
+                {
+                    Refuse(from, $"'{from}' imports '{site.Name}', which the compiler finds no module of by the rules its configuration names modules by - set \"moduleResolution\" to \"bundler\", as Vue's own configurations do");
+                }
+
                 foreach (var place in places.Where(place => files.Stands(place.File)))
                 {
                     var shown = await _sources.LeadAsync(place.File, cancellationToken).ConfigureAwait(false);
@@ -491,6 +756,11 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                     if (_sources.Unlike(place.File) is { } unlike)
                     {
                         Refuse(from, $"'{from}' imports '{site.Name}', and {unlike}");
+                    }
+
+                    if ((_sources.Of(place.File) ?? (files.IsHere(place.File) ? files.PathOf(place.File) : null)) is { } called && files.IsLinked(called) && IsPackage(site.Name))
+                    {
+                        _named[site.Name] = called;
                     }
 
                     if (_sources.Of(place.File) is var source && (source is not null || (files.PathOf(place.File) is { } stands && !(files.IsHere(place.File) && files.IsLinked(stands)))))
@@ -518,14 +788,15 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// <summary>Opens the file at <paramref name="path"/> as it was read, once; whether there is one.</summary>
     private async Task<bool> OpenAsync(string path, CancellationToken cancellationToken)
     {
-        if (await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is not { } file)
+        // A component the project's Vue tools make nothing of is none the compiler can be shown.
+        if (await files.ReadAsync(path, cancellationToken).ConfigureAwait(false) is not { } file || (file.Made is null && VueExtractor.IsComponent(path)))
         {
             return false;
         }
 
         if (_open.Add(path))
         {
-            server.Open(files.FullOf(path), file.Text.Slice(0, file.Text.Length));
+            server.Open(files.ShownOf(path), file.Showing, file.Made?.Extension);
         }
 
         return true;
@@ -605,7 +876,7 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             Edges = edges.Count > 0 ? [.. edges.Distinct()] : null,
             Imports = imports,
             Dynamic = [.. marks.Distinct().OrderBy(mark => mark.Line)],
-        }).WithDigests(file.Text);
+        }).WithDigests(file.Whole);
     }
 
     /// <summary>
@@ -627,8 +898,13 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             return Task.FromResult(answered);
         }
 
-        var (line, character) = file.LineOf(at);
-        return ToldAsync(file.Path, server.DeclaredAtAsync(files.FullOf(file.Path), line, character, called, cancellationToken));
+        return file.Made is null ? AskedAsync(file.LineOf(at)) : EachAsync();
+
+        Task<IReadOnlyList<TypeScriptPlace>> AskedAsync((int Line, int Character) place)
+            => ToldAsync(file.Path, server.DeclaredAtAsync(files.ShownOf(file.Path), place.Line, place.Character, called, cancellationToken));
+
+        async Task<IReadOnlyList<TypeScriptPlace>> EachAsync()
+            => [.. (await Task.WhenAll(file.AskedAt(at).Select(AskedAsync)).ConfigureAwait(false)).SelectMany(places => places).Distinct()];
     }
 
     /// <summary>
@@ -638,7 +914,6 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     /// </summary>
     private async Task<IReadOnlyList<CodePlace>?> PlacesAsync(TypeScriptFile file, long at, bool called, IReadOnlyList<TypeScriptPlace> answered, HashSet<(string Path, long At)> followed, CancellationToken cancellationToken)
     {
-        var (line, character) = file.LineOf(at);
         var places = new List<CodePlace>();
 
         foreach (var place in answered)
@@ -666,6 +941,8 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             if (!files.IsLinked(path))
             {
                 Outsider(place.File, file.Path, package: true);
+                _endedIn.Enqueue(place.File);
+                See(file.Path, files.IsHere(place.File) ? ExtractShape.At(path, string.Empty) : ExtractShape.Untold);
                 places.Add(new CodePlace(place.File, 0));
                 continue;
             }
@@ -676,14 +953,28 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                 continue;
             }
 
-            if (path == file.Path && place.Line == line && place.Character == character)
+            if (path == file.Path && file.At(place.Line, place.Character) == at)
             {
                 continue;
             }
 
             var declaring = await files.ReadAsync(path, cancellationToken).ConfigureAwait(false);
             var stands = declaring is { EndsLinesApart: false } ? declaring.At(place.Line, place.Character) : null;
+
+            // What the tools write to hand a name of the script to the template is what that name is.
+            if (stands is null && declaring?.ValueAt(place.Line, place.Character) is { } given && followed.Add((place.File, declaring.Made!.Lines.StartOf(given.Line + 1) + given.Character)))
+            {
+                var on = await ToldAsync(file.Path, server.DeclaredAtAsync(place.File, given.Line, given.Character, called, cancellationToken)).ConfigureAwait(false);
+                places.AddRange(await PlacesAsync(file, at, called, on, followed, cancellationToken).ConfigureAwait(false) ?? []);
+                continue;
+            }
+
             var named = new CodePlace(files.FullOf(path), (int)(stands ?? -1));
+
+            if (path != file.Path && declaring is not null && !TypeScriptImports.IsModule(path, declaring.Asked.Extract))
+            {
+                See(file.Path, ExtractShape.At(path, string.Empty));
+            }
 
             if (stands is { } member && declaring!.Asked.Shapes.Given.TryGetValue(member, out var value) && !files.Places.NodesAt(named).Any() && followed.Add((path, member)))
             {
@@ -699,6 +990,10 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
 
         return answered.Count > 0 ? places : null;
     }
+
+    /// <summary>The file of the tree whose whole path the file at <paramref name="from"/> writes as <paramref name="name"/>, from its own folder; null where it writes none.</summary>
+    private string? WrittenIn(string from, string name)
+        => name.StartsWith('.') && CodeGraphIds.Clean(CodeGraphIds.In(TypeScriptProjects.FolderOf(from), name)) is var named && entries.ContainsKey(named) ? named : null;
 
     /// <summary>The file a module's name is of, imported; one outside the tree is nothing's, and one the compiler finds nothing of is said.</summary>
     private void Import(TypeScriptFile file, JsSite site, IReadOnlyList<CodePlace>? places, List<ExtractImport> imports, List<ExtractDynamic> marks)
@@ -724,9 +1019,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         }
     }
 
-    /// <summary>Whether <paramref name="name"/>, as the file at <paramref name="from"/> writes it, is a file of the tree of another language: a style sheet, an image, a component.</summary>
+    /// <summary>
+    /// Whether <paramref name="name"/>, as the file at <paramref name="from"/> writes it, is a file of the tree the compiler is shown nothing of: one of another language, as a style sheet or an
+    /// image, or a component Vue's tools make nothing of.
+    /// </summary>
     private bool IsOther(string from, string name)
-        => name.StartsWith('.') && CodeGraphIds.Clean(CodeGraphIds.In(TypeScriptProjects.FolderOf(from), name)) is var written && entries.ContainsKey(written) && !TypeScriptProjects.IsCode(written);
+        => WrittenIn(from, name) is { } written && (!TypeScriptProjects.IsCode(written) || (VueExtractor.IsComponent(written) && files.ComponentAt(written) is null));
 
     /// <summary>The import the file at <paramref name="from"/> writes as <paramref name="site"/>, of the file at <paramref name="path"/>.</summary>
     private static ExtractImport ImportOf(string from, string path, JsSite site)
@@ -751,6 +1049,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                 return;
             }
 
+            // An attribute no prop is named by goes to the component's element.
+            if (site is { Markup: true, Member: true })
+            {
+                return;
+            }
+
             var name = ExtractText.Whole(site.Name);
 
             if (!site.Member && JsSites.IsInnate(name))
@@ -762,6 +1066,17 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                 ? new ExtractDynamic(site.Line, $"the compiler binds the member '{name}' to nothing: what it is of has no type it knows", JsReading.AnyValue)
                 : new ExtractDynamic(site.Line, $"the compiler finds no declaration of '{name}'", Undeclared));
             return;
+        }
+
+        // An element of the platform, and what its attributes are named by, is no code of anyone's.
+        if (site.Markup && places.All(place => files.PathOf(place.File) is null))
+        {
+            return;
+        }
+
+        if (site is { Markup: true, Member: false })
+        {
+            places = await RegisteredAsync(file, site, places, marks, cancellationToken).ConfigureAwait(false);
         }
 
         var (told, unheld) = files.Places.Bound(new ExtractReference(from, CodeEdgeKinds.Uses, ExtractText.Whole(site.Name), site.Line) { Arity = site.Arity }, places, place => files.PathOf(place.File) is null ? OutsideOf(place.File, site.Name) : null);
@@ -826,10 +1141,138 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             { Role: JsSiteRole.Call or JsSiteRole.MemberCall or JsSiteRole.Make } => told with { Kind = CodeEdgeKinds.Calls, Targets = all },
             { Role: JsSiteRole.Extends or JsSiteRole.Implements } when types.Count > 0 || all.All(CodeGraphOutside.Is)
                 => told with { Kind = site.Role == JsSiteRole.Extends ? CodeEdgeKinds.Inherits : CodeEdgeKinds.Implements, Targets = all, Arity = null },
+
+            // A component is a value that is handed on to be mounted: what takes it runs it.
+            { Erased: false } when nodes.Count > 0 && nodes.All(node => node.SubKind == VueExtractor.Component) => told with { Kind = CodeEdgeKinds.Uses, Targets = all, Arity = null },
             _ when types.Count > 0 && types.Count == all.Count => told with { Kind = CodeEdgeKinds.References, Targets = all, MakesNone = site.Erased, Arity = null },
             _ => told with { Kind = CodeEdgeKinds.Uses, Targets = all, Arity = null },
         });
+
+        // A type a component's compiler makes code of is used as it runs, besides being named.
+        if (site.Compiled && references[^1] is { Kind: CodeEdgeKinds.References } named)
+        {
+            references.Add(named with { Kind = CodeEdgeKinds.Uses, MakesNone = false });
+        }
     }
+
+    /// <summary>
+    /// <paramref name="places"/>, what a component's tag is bound to, with what each stands for that is registered for every template by a declaration -
+    /// <c>interface GlobalComponents { BaseButton: typeof BaseButton }</c>, in a file of the tree or in a generated one the graph does not hold -: a type to the compiler, and the component
+    /// itself as the template runs. Which one is what the compiler says of the last name of each <c>typeof</c> the declaration writes; one that names none is marked.
+    /// </summary>
+    private async Task<IReadOnlyList<CodePlace>> RegisteredAsync(TypeScriptFile file, JsSite site, IReadOnlyList<CodePlace> places, List<ExtractDynamic> marks, CancellationToken cancellationToken)
+    {
+        var all = new List<CodePlace>();
+        var generated = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var place in places)
+        {
+            Work.Step();
+
+            if (files.PathOf(place.File) is not { } path || VueExtractor.IsComponent(path))
+            {
+                all.Add(place);
+            }
+            else if (files.IsLinked(path))
+            {
+                all.Add(place);
+
+                if (place.At > 0 && files.Held(path) is { } declaring && RegisteringOf(declaring).NamesAt(place.At) is { } names)
+                {
+                    await OpenAsync(path, cancellationToken).ConfigureAwait(false);
+
+                    if (!await LedAsync(declaring, names, at => DeclaredAsync(declaring, at, false, cancellationToken)).ConfigureAwait(false))
+                    {
+                        marks.Add(new ExtractDynamic(site.Line, $"'{ExtractText.Whole(site.Name)}' is registered for every template in '{path}' by a type that names no component of the repository or of a package - write it as 'typeof' the component", CodeGraphResolverMarks.Unplaced));
+                    }
+                }
+            }
+            else
+            {
+                generated.Add(place.File);
+            }
+        }
+
+        if (generated.Count == 0)
+        {
+            return all;
+        }
+
+        // A place in a file the graph does not hold is no more than that file: where in it, the compiler says again.
+        var led = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var place in (await DeclaredAsync(file, site.At, false, cancellationToken).ConfigureAwait(false)).Where(place => generated.Contains(place.File)))
+        {
+            Work.Step();
+
+            if (!_generated.TryGetValue(place.File, out var declaring))
+            {
+                _generated[place.File] = declaring = await files.OutsideAsync(place.File, cancellationToken).ConfigureAwait(false);
+
+                if (declaring is not null)
+                {
+                    server.Open(place.File, declaring.Showing);
+                }
+            }
+
+            if (declaring?.At(place.Line, place.Character) is { } stands && RegisteringOf(declaring).NamesAt(stands) is { } names
+                && await LedAsync(declaring, names, at => declaring.LineOf(at) is var (line, character) ? ToldAsync(file.Path, server.DeclaredAtAsync(place.File, line, character, false, cancellationToken)) : null!).ConfigureAwait(false))
+            {
+                led.Add(place.File);
+            }
+        }
+
+        return [.. all, .. places.Where(place => generated.Contains(place.File) && !led.Contains(place.File))];
+
+        async Task<bool> LedAsync(TypeScriptFile declaring, IReadOnlyList<long> names, Func<long, Task<IReadOnlyList<TypeScriptPlace>>> asking)
+        {
+            var found = false;
+            var met = new HashSet<CodePlace>();
+            var open = new Queue<CodePlace>();
+
+            foreach (var at in names)
+            {
+                foreach (var place in await PlacesAsync(declaring, at, false, await asking(at).ConfigureAwait(false), [], cancellationToken).ConfigureAwait(false) ?? [])
+                {
+                    open.Enqueue(place);
+                }
+            }
+
+            while (open.TryDequeue(out var place))
+            {
+                Work.Step();
+                found = true;
+
+                if (files.PathOf(place.File) is not { } path || !met.Add(place))
+                {
+                    continue;
+                }
+
+                // A name a module gives on, and declares nothing by, is what it is given on from.
+                if (place.At > 0 && files.IsLinked(path) && !files.Places.NodesAt(place).Any() && files.Held(path) is { } giving && await OpenAsync(path, cancellationToken).ConfigureAwait(false)
+                    && await PlacesAsync(giving, place.At, false, await DeclaredAsync(giving, place.At, false, cancellationToken).ConfigureAwait(false), [], cancellationToken).ConfigureAwait(false) is { Count: > 0 } on)
+                {
+                    foreach (var next in on)
+                    {
+                        open.Enqueue(next);
+                    }
+                }
+                else
+                {
+                    all.Add(place);
+                }
+            }
+
+            return found;
+        }
+    }
+
+    /// <summary>The generated files components are registered in, read and open.</summary>
+    private readonly Dictionary<string, TypeScriptFile?> _generated = new(StringComparer.Ordinal);
+
+    private VueRegistering RegisteringOf(TypeScriptFile file) => _registering.TryGetValue(file.Path, out var held) ? held : _registering[file.Path] = new(file.Text);
+
+    private readonly Dictionary<string, VueRegistering> _registering = new(StringComparer.Ordinal);
 
     /// <summary>Whether a call of <paramref name="node"/> runs code its declaration writes: a function's, a method's, a type's.</summary>
     private static bool IsRun(ExtractNode node) => node.Kind == CodeNodeKinds.Type || node.SubKind is "function" or "method" or "constructor";
@@ -910,8 +1353,16 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         foreach (var classes in _worked.GroupBy(one => one.File))
         {
             var (file, shown, copied) = (classes.Key, new StringBuilder(), 0L);
-            var inserted = put[file.Path] = [];
             added[file.Path] = ([], [], []);
+
+            // What Vue's tools make of a component is shown as they make it, so nothing is asked of a class in one that they do not write.
+            if (file.Made is not null)
+            {
+                added[file.Path].Marks.AddRange(classes.Select(one => new ExtractDynamic(one.Class.Start, $"'{one.Class.Name}', a class in a component, is built on a type or a value the compiler works out: which of its members answer that is not asked", CodeGraphResolverMarks.Unplaced)));
+                continue;
+            }
+
+            var inserted = put[file.Path] = [];
 
             foreach (var one in classes.OrderBy(one => one.Built.Close))
             {

@@ -37,6 +37,46 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
     /// <param name="path">A path from the root.</param>
     public bool IsLinked(string path) => linked.Contains(path);
 
+    /// <summary>The component each is that was made, by its path from the root (<see cref="VueComponents"/>).</summary>
+    private readonly Dictionary<string, VueComponent> _components = new(StringComparer.Ordinal);
+
+    /// <summary>Holds <paramref name="made"/> as what the compiler is shown of the component at <paramref name="path"/>; before any place of it is asked for.</summary>
+    /// <param name="path">The component's path from the root.</param>
+    /// <param name="made">It, as its project's Vue tools make it.</param>
+    public void Hold(string path, VueComponent made)
+    {
+        _components[path] = made;
+        _read[path] = _read[path]!.As(made.Made);
+    }
+
+    /// <summary>Each component made, by its path from the root, in ordinal order.</summary>
+    public IEnumerable<string> Components => _components.Keys.Order(StringComparer.Ordinal);
+
+    /// <summary>What the component at <paramref name="path"/> is made; null of one that was not, and of any other file.</summary>
+    /// <param name="path">A path from the root.</param>
+    public VueComponent? ComponentAt(string path) => _components.GetValueOrDefault(path);
+
+    /// <summary>The full path the compiler is shown the file at <paramref name="path"/> at: its own; a component's with the ending of what is made of it, by which a module's name finds it, where no file stands.</summary>
+    /// <param name="path">The file's path from the root.</param>
+    public string ShownOf(string path) => FullOf(path) + ComponentAt(path)?.Ending;
+
+    /// <summary>The component's file <paramref name="file"/> is shown for, as the compiler writes that; itself, of any other: a file of that name the tree holds itself is one, and its component is made nothing of.</summary>
+    private string WrittenFor(string file)
+        => Path.GetExtension(file) is { Length: > 0 } ending && VueExtractor.IsComponent(Path.GetFileNameWithoutExtension(file)) && file[..^ending.Length] is var component
+            && checkouts.Of(component) is { } stand && _components.GetValueOrDefault(stand.Path)?.Ending == ending ? component : file;
+
+    /// <summary>Whether a file stands at <paramref name="path"/> of the tree, whichever the graph holds.</summary>
+    /// <param name="path">A path from the root.</param>
+    public bool IsThere(string path) => texts?.TryGetValue(path, out var held) == true ? held is not null : fileSystem.IsFileOrRaise(FullOf(path));
+
+    /// <summary>Whether <paramref name="file"/>, as the compiler writes it, is what it is shown of a component made.</summary>
+    /// <param name="file">A file it names.</param>
+    public bool IsShownComponent(string file) => WrittenFor(file) != file && IsComponentItself(WrittenFor(file));
+
+    /// <summary>Whether <paramref name="file"/> is a made component's own, which the compiler is never shown.</summary>
+    /// <param name="file">A file it names.</param>
+    public bool IsComponentItself(string file) => VueExtractor.IsComponent(file) && PathOf(file) is { } path && _components.ContainsKey(path);
+
     private CodeGraphStand? Placed(string file)
     {
         if (_paths.TryGetValue(file, out var held))
@@ -44,7 +84,7 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
             return held;
         }
 
-        var stand = Own(checkouts.Of(file));
+        var stand = Own(checkouts.Of(WrittenFor(file)));
 
         // Told to keep links as they are written, the compiler answers a workspace's package where the link to it stands, whose text is no file's of the tree's there.
         if (stand is null && PathContainment.Forward(file).Contains("/node_modules/", StringComparison.Ordinal) && fileSystem.IsFileOrRaise(file) && Own(checkouts.Linked(file)) is { } linkedTo)
@@ -94,12 +134,20 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
     /// <param name="making">What each makes, by where the name it calls stands.</param>
     public void ReadAs(string path, IReadOnlyDictionary<long, JsMade> making)
     {
-        var text = _read[path]!.Text;
-        _read[path] = Read(path, text, making);
+        var file = _read[path]!;
+        var again = Read(path, file.Whole, making);
+        _read[path] = file.Made is { } made ? again.As(made) : again;
     }
 
     private TypeScriptFile Read(string path, CodeText text, IReadOnlyDictionary<long, JsMade>? making)
     {
+        if (tree.Entries[path].Language == VueExtractor.Name)
+        {
+            // Its markup is read with its line endings each one line feed, as its places are then counted; its digests are of its text as it stands.
+            var fed = text.LineFed();
+            return new TypeScriptFile(path, fed, VueExtractor.Read(path, fed)) { Whole = text };
+        }
+
         var reading = new JsReading(tree.Entries[path].Language!, path, text, tree.Entries[path].Language == TypeScriptExtractor.Name) { Making = making ?? new Dictionary<long, JsMade>() };
         return new TypeScriptFile(path, text, reading.ReadAsked());
     }
@@ -109,7 +157,7 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
     /// <param name="cancellationToken">Stops the read.</param>
     public async Task<TypeScriptFile?> OutsideAsync(string file, CancellationToken cancellationToken)
     {
-        if (!TypeScriptProjects.IsCode(file) || await TextOfAsync(file, cancellationToken).ConfigureAwait(false) is not { } held)
+        if (!TypeScriptProjects.IsScript(file) || await TextOfAsync(file, cancellationToken).ConfigureAwait(false) is not { } held)
         {
             return null;
         }
@@ -135,6 +183,7 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
         foreach (var file in _read.Values)
         {
             file?.Text.Dispose();
+            file?.Whole.Dispose();
         }
     }
 
@@ -156,6 +205,11 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
         if (_stands.TryGetValue(file, out var held))
         {
             return held;
+        }
+
+        if (WrittenFor(file) != file)
+        {
+            return _stands[file] = PathOf(file) is { } component && _components.ContainsKey(component);
         }
 
         return _stands[file] = PathOf(file) is { } path && texts is not null && texts.TryGetValue(path, out var text) ? text is not null
@@ -219,8 +273,26 @@ internal sealed class TypeScriptFile
     /// <summary>Its path from the root.</summary>
     public string Path { get; }
 
-    /// <summary>Its text.</summary>
+    /// <summary>Its text, which its places are counted in.</summary>
     public CodeText Text { get; }
+
+    /// <summary>Its text as it stands, which its digests are of.</summary>
+    public CodeText Whole { get => field ?? Text; init; }
+
+    /// <summary>What the compiler is shown in its place, made of a component; null of any other file, which it is shown itself.</summary>
+    public VueMade? Made { get; private init; }
+
+    /// <summary>It, a component, as the compiler is shown <paramref name="made"/> in its place.</summary>
+    /// <param name="made">What Vue's tools make of it.</param>
+    public TypeScriptFile As(VueMade made) => new(Path, Text, Asked) { Whole = Whole, Made = made };
+
+    /// <summary>What the compiler is shown it holds.</summary>
+    public string Showing => Made?.Text ?? Text.Slice(0, Text.Length);
+
+    /// <summary>Each line and character, from 0, the compiler is asked of for what stands at <paramref name="at"/>: the one of a file it is shown itself; of a component, those Vue's tools write it at.</summary>
+    /// <param name="at">A place of the file.</param>
+    public IEnumerable<(int Line, int Character)> AskedAt(long at)
+        => Made is null ? [LineOf(at)] : Made.MadeOf(at).Select(made => LineOf(Made.Lines, made));
 
     /// <summary>What it holds, and what of it a compiler is asked.</summary>
     public JsAsked Asked { get; }
@@ -267,15 +339,29 @@ internal sealed class TypeScriptFile
 
     private bool? _apart;
 
-    /// <summary>Where the character <paramref name="character"/> of the line <paramref name="line"/>, each from 0, stands; null where the text holds none there.</summary>
+    /// <summary>
+    /// Where the character <paramref name="character"/> of the line <paramref name="line"/>, each from 0, of what the compiler is shown stands in the file; null where the text holds none
+    /// there, and of what Vue's tools write of a component that no place of its file says. The prop of a component's model with no name of its own, which they write of themselves, stands where the
+    /// model is declared.
+    /// </summary>
     public long? At(int line, int character)
-        => line >= 0 && line < Text.LineIndex.Count && character >= 0 && Text.LineIndex.StartOf(line + 1) + character is var at && at <= Text.Length ? at : null;
+        => Made is not null ? (line >= 0 && line < Made.Lines.Count && character >= 0 && Made.Lines.StartOf(line + 1) + character is var made && made <= Made.Text.Length ? (long?)Made.WrittenOf((int)made) ?? (Asked.Shapes.Model is { } model && Made.Text.AsSpan((int)made).StartsWith("modelValue", StringComparison.Ordinal) ? model : (long?)null) : null)
+            : line >= 0 && line < Text.LineIndex.Count && character >= 0 && Text.LineIndex.StartOf(line + 1) + character is var at && at <= Text.Length ? at : null;
+
+    /// <summary>The line and the character of what the compiler is shown where the name stands that the member there is the value of (<see cref="VueMade.ValueOf"/>); null of any other place.</summary>
+    public (int Line, int Character)? ValueAt(int line, int character)
+        => Made is not null && line >= 0 && line < Made.Lines.Count && character >= 0 && Made.Lines.StartOf(line + 1) + character is var at && at < Made.Text.Length && Made.ValueOf((int)at) is { } value ? LineOf(Made.Lines, value) : null;
 
     /// <summary>The line and the character of it, each from 0, where <paramref name="at"/> stands.</summary>
     public (int Line, int Character) LineOf(long at)
     {
-        var line = Text.LineIndex.LineAt(at);
-        return (line - 1, (int)(at - Text.LineIndex.StartOf(line)));
+        return LineOf(Text.LineIndex, at);
+    }
+
+    private static (int Line, int Character) LineOf(CodeLineIndex lines, long at)
+    {
+        var line = lines.LineAt(at);
+        return (line - 1, (int)(at - lines.StartOf(line)));
     }
 
     /// <summary>

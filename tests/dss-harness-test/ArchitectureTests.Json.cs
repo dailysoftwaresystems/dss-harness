@@ -94,6 +94,7 @@ public sealed partial class ArchitectureTests
             "JsonDepth.Nodes.cs: ReadAs: new Utf8JsonWriter",
             "JsonDepth.Nodes.cs: ValuesOf: JsonElement.Parse",
             "JsonDepth.cs: Write: JsonNode.WriteTo",
+            "JsonDepth.cs: WithTexts: new Utf8JsonWriter",
             "JsonDepth.cs: Written: new Utf8JsonWriter",
             // A path's own literal: a text, a number, true, false or null.
             "JsonPathEvaluator.cs: Number: JsonSerializer.SerializeToElement",

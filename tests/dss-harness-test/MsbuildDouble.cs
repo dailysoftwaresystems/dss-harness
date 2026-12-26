@@ -39,7 +39,7 @@ namespace DssHarness.Tests;
 internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 {
     /// <summary>The properties the resolver asks of a project, each as <c>-getProperty:</c> names it, in the order it asks them.</summary>
-    private static readonly string[] Properties = ["-getProperty:Language", "-getProperty:TargetFramework", "-getProperty:TargetFrameworks", "-getProperty:ProjectAssetsFile", "-getProperty:NetCoreRoot", "-getProperty:RoslynTargetsPath"];
+    private static readonly string[] Properties = ["-getProperty:Language", "-getProperty:TargetFramework", "-getProperty:TargetFrameworks", "-getProperty:ProjectAssetsFile", "-getProperty:MSBuildProjectExtensionsPath", "-getProperty:MSBuildToolsPath", "-getProperty:MSBuildExtensionsPath", "-getProperty:MSBuildSDKsPath", "-getProperty:DOTNET_HOST_PATH", "-getProperty:MSBuildLoadMicrosoftTargetsReadOnly", "-getProperty:MSBUILDFAILONDRIVEENUMERATINGWILDCARD", "-getProperty:NetCoreRoot", "-getProperty:RoslynTargetsPath"];
 
     /// <summary>The design-time build's own properties, which follow the framework in each run of the resolver's that evaluates a framework as that build does.</summary>
     private static readonly string[] Designed = ["-Property:DesignTimeBuild=true", "-Property:SkipCompilerExecution=true", "-Property:ProvideCommandLineArgs=true", "-Property:BuildProjectReferences=false"];
@@ -127,6 +127,16 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
     /// <summary>Every command it was given, in order.</summary>
     public List<ProcessRequest> Started { get; } = [];
+
+    /// <summary>What <paramref name="request"/> asks of <c>dotnet</c>: a restore, the build tool - by its command or by its own assembly -, or an assembly run.</summary>
+    /// <param name="request">The start.</param>
+    public static string Verb(ProcessRequest request)
+        => request.Arguments.Contains(CSharpPreparation.RestoreTarget) ? "restore" : request.Arguments is ["exec", var run, ..] && Path.GetFileName(run) == "MSBuild.dll" ? "msbuild" : request.Arguments[0];
+
+    /// <summary>The arguments of <paramref name="request"/> as <c>dotnet msbuild</c> is given them, whichever way the build tool is started.</summary>
+    /// <param name="request">The start.</param>
+    public static IReadOnlyList<string> Given(ProcessRequest request)
+        => request.Arguments[0] == "exec" && Verb(request) == "msbuild" ? ["msbuild", .. request.Arguments.Skip(2)] : request.Arguments;
 
     /// <summary>Whether the build tool is on the machine; where it is not, nothing it is asked to run can be started.</summary>
     public bool Installed { get; set; } = true;
@@ -429,9 +439,10 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         return Task.FromResult(request.Arguments.ToArray() switch
         {
-            ["restore", var naming, "--nologo", "-noAutoResponse", .. var rest] when naming.EndsWith(".proj", StringComparison.Ordinal) && Restoring(rest) is { } from => RestoreAll(naming, from),
-            ["restore", var path, "--nologo", "-noAutoResponse", .. var rest] when Restoring(rest) is { } from => Step(MsbuildStep.Restore, path, () => Restore(path, from)),
-            ["msbuild", var path, "-nologo", "-nodeReuse:false", "-noAutoResponse", .. var rest] => Evaluating(request, path, rest[..Own(rest)], rest[Own(rest)..]),
+            ["msbuild", var naming, "-nologo", "-noAutoResponse", "-t:Restore", .. var rest, "-getProperty:MSBuildProjectFullPath"] when naming.EndsWith(".proj", StringComparison.Ordinal) && Restoring(rest) is { } from => RestoreAll(naming, from),
+            ["msbuild", var path, "-nologo", "-noAutoResponse", "-t:Restore", .. var rest, "-getProperty:MSBuildProjectFullPath"] when Restoring(rest) is { } from => Step(MsbuildStep.Restore, path, () => Restore(path, from)),
+            ["msbuild", var path, "-nologo", "-nodeReuse:false", "-maxcpucount:1", "-noAutoResponse", .. var rest] => Evaluating(request, path, rest[..Own(rest)], rest[Own(rest)..]),
+            ["exec", var tool, var path, "-nologo", "-nodeReuse:false", "-maxcpucount:1", "-noAutoResponse", .. var rest] when tool == Path.Combine(SdkFolder, "MSBuild.dll") && rest[Own(rest)..] is [var asks, ..] && asks.StartsWith("-pp:", StringComparison.Ordinal) => Evaluating(request, path, rest[..Own(rest)], rest[Own(rest)..]),
             ["exec", var compiler, "/noconfig", var response] when _others.Values.Select(targets => Path.Combine(CSharpCompilers.CompilerBelow(targets), "csc.dll")).Append(Compiler).Contains(compiler, Paths) && response.StartsWith('@') && request.WorkingDirectory is { } folder
                 => Step(MsbuildStep.Generators, Path.Combine(folder, "-"), () => Generated(response[1..], folder, cancellationToken)),
             _ => Unanswered(request),
@@ -943,10 +954,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         return project is null ? failed! : Result(0, Json(writer =>
         {
             writer.WriteStartObject("Properties");
-            writer.WriteString("Language", "C#");
+            writer.WriteString("Language", project.Many ? string.Empty : "C#");
             writer.WriteString("TargetFramework", project.Many ? string.Empty : project.Frameworks.FirstOrDefault() ?? string.Empty);
             writer.WriteString("TargetFrameworks", project.Many ? string.Join(';', project.Frameworks) : string.Empty);
-            writer.WriteString("ProjectAssetsFile", project.Assets);
+            writer.WriteString("ProjectAssetsFile", project.Many ? string.Empty : project.Assets);
+            writer.WriteString("MSBuildProjectExtensionsPath", Path.GetDirectoryName(project.Assets) + Path.DirectorySeparatorChar);
+            writer.WriteString("MSBuildToolsPath", SdkFolder);
             writer.WriteString("NetCoreRoot", DotnetRoot);
             writer.WriteString("RoslynTargetsPath", _others.GetValueOrDefault(path) ?? RoslynTargetsPath);
             writer.WriteEndObject();

@@ -139,9 +139,8 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
     /// <summary>
     /// Each landmark and each element with an id is a section from its start tag to its end tag, the body one over all;
     /// each class a use of the rule <c>.name</c> and each id a use of <c>#id</c>; a custom element is an instantiates of a
-    /// component of its name; an <c>on*=</c> handler the body of the function HTML makes of it - <c>open()</c> a call,
-    /// <c>go</c> alone a use, as HTML runs it; and an inline script is read by the JavaScript reader, its declarations
-    /// carrying the lines they stand on.
+    /// component of its name; what an <c>on*=</c> handler names is linked to nothing and its line marked, though the page's script
+    /// declares one of that name; and an inline script is read by the JavaScript reader, its declarations carrying the lines they stand on.
     /// </summary>
     [Fact]
     public void LandmarksAndIdElementsAreSections_ClassesAndIdsAreUsesOfRules_ScriptsCarryTheirLines()
@@ -153,11 +152,12 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
 
         var uses = extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => reference.Name).Order(StringComparer.Ordinal).ToList();
 
-        Assert.Equal(["#content", "#title", ".dark", ".lead", ".muted", "go"], uses);
+        Assert.Equal(["#content", "#title", ".dark", ".lead", ".muted"], uses);
         Assert.All(extract.References.Where(reference => reference.Name[0] is '.' or '#'), reference => Assert.Equal(CodeQualifierKinds.Selector, reference.Qualifier?.Kind));
 
         Assert.Equal("checkout-widget", Assert.Single(extract.References, reference => reference.Kind == CodeEdgeKinds.Instantiates).Name);
-        Assert.Equal(["open"], extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls).Select(reference => reference.Name));
+        Assert.DoesNotContain(extract.References, reference => reference.Kind == CodeEdgeKinds.Calls);
+        Assert.Equal([12], Unasked(extract));
 
         var script = Assert.Single(extract.Nodes, node => node.Id == "html:open");
 
@@ -327,10 +327,8 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
         var shown = Assert.Single(extract.Nodes, node => node.Name == "shown");
 
         Assert.Equal(("html:pages/nested.html.shown", 24, 26, "pages/nested.html"), (shown.Id, shown.Start, shown.End, shown.Scope));
-        Assert.Equal(
-            [("bar", CodeEdgeKinds.Calls, 28)],
-            extract.References.Where(reference => reference.Name is "bar" or "foobar" or "hidden").Select(reference => (reference.Name, reference.Kind, reference.Line)));
-        Assert.Contains(extract.References, reference => reference is { Name: "foo", Kind: CodeEdgeKinds.Uses, Line: 28 });
+        Assert.DoesNotContain(extract.References, reference => reference.Name is "foo" or "bar" or "foobar" or "hidden");
+        Assert.Contains(28, Unasked(extract));
     }
 
     /// <summary>
@@ -354,7 +352,7 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
             LiteralRow.Of(extract).OrderBy(literal => literal.Line).Select(literal => (literal.Value, literal.Line, literal.Node)));
     }
 
-    /// <summary>What an inline script's reader marks dynamic is the page's to say as it is the script's own file's: nothing the embedded reader saw is lost.</summary>
+    /// <summary>What an inline script's reader marks dynamic is the page's to say as it is the script's own file's, and the lines whose names no compiler is asked of are marked beside it.</summary>
     [Fact]
     public void AScriptsDynamicCode_IsMarkedAsItsOwnFilesIs()
     {
@@ -362,28 +360,22 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
         var page = Read("a.html", "<script>handlers[name](); eval(code);</script>");
 
         Assert.Equal([JsReading.FunctionValue, JsReading.ComputedCode], alone.Dynamic.Select(dynamic => dynamic.Kind));
-        Assert.Equal(alone.Dynamic, page.Dynamic);
+        Assert.Equal([.. alone.Dynamic.Skip(1), new ExtractDynamic(1, "a page's own script is compiled by no tsconfig: what its names are is bound to nothing", HtmlExtractor.Unasked)], page.Dynamic);
         CodeGraphContract.Signed(new HtmlExtractor(), page, "a.html");
     }
 
     /// <summary>
-    /// A handler is the body of the function HTML makes of it, given the event, read by the JavaScript reader: a
-    /// <c>return</c> and an <c>if</c> are statements and no names, a <c>javascript:</c> a label, <c>event</c> the
-    /// function's own and <c>this</c> no name; what each calls and uses is its section's, on the line it is written on.
+    /// A handler is the body of the function HTML makes of it, given the event, read by the JavaScript reader, so its literals are its
+    /// section's; no compiler is asked what its names are, so each line that writes one is marked and none is linked, not to a function of the page either.
     /// </summary>
     [Fact]
-    public void AHandler_IsTheBodyOfTheFunctionHtmlMakesOfIt_ReadByTheJavaScriptReader()
+    public void AHandler_IsReadForItsLiterals_AndItsNamesAreLinkedToNothing()
     {
-        var extract = Read("h.html", "<form onsubmit=\"return validate(this)\">\n<a onclick=\"javascript:openMenu()\">m</a>\n<button onclick=\"event.preventDefault(); save()\">s</button>\n<button onclick=\"if (ok) send(1, 2)\">t</button>\n</form>\n");
+        var extract = Read("h.html", "<form onsubmit=\"return validate(this)\">\n<a onclick=\"javascript:openMenu()\">m</a>\n<button onclick=\"event.preventDefault(); save()\">s</button>\n<button onclick=\"if (ok) send(1, 'two words')\">t</button>\n</form>\n<script>function save() {}</script>\n");
 
-        Assert.Equal(
-            [
-                (CodeEdgeKinds.Calls, "validate", 1, (int?)1, (string?)null), (CodeEdgeKinds.Calls, "openMenu", 2, 0, null), (CodeEdgeKinds.Calls, "preventDefault", 3, 0, CodeQualifierKinds.Value),
-                (CodeEdgeKinds.Calls, "save", 3, 0, null), (CodeEdgeKinds.Uses, "ok", 4, null, null), (CodeEdgeKinds.Calls, "send", 4, 2, null),
-            ],
-            extract.References.Select(reference => (reference.Kind, reference.Name, reference.Line, reference.Arity, reference.Qualifier?.Kind)));
-        Assert.All(extract.References, reference => Assert.Equal("html:h.html#body", reference.From.Whole()));
-        Assert.Equal(["html:h.html#body"], extract.Nodes.Select(node => node.Id.Whole()));
+        Assert.Empty(extract.References);
+        Assert.Equal([1, 2, 3, 4], Unasked(extract));
+        Assert.Contains(new LiteralRow("two words", 4, "html:h.html#body"), LiteralRow.Of(extract));
     }
 
     /// <summary>A style element's text is read by the style sheet's reader, its rules carrying the lines they stand on.</summary>
@@ -453,12 +445,9 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
 
     /// <summary>
     /// A file whose content is an Angular template is read as one: each component tag - a component's selector - an instantiates of
-    /// that component; each event attribute's handler, each binding, each loop's list, each <c>{{ }}</c> and each control-flow block
-    /// read by the JavaScript reader as Angular compiles it, each name read by itself a member of the component that names the file
-    /// its template - the linker joining the template's names to that component (<see cref="ExtractNode.Templates"/>) and the tag to
-    /// the class by its selector (<see cref="ExtractNode.Selectors"/>); a loop's alias a parameter of its own - its <c>trackBy</c>
-    /// read around the element and a <c>@for</c>'s <c>track</c> where its alias is declared - and a name the component does not
-    /// declare reached by nothing.
+    /// that component, by which the linker joins the tag to the class of that selector (<see cref="ExtractNode.Selectors"/>). What the
+    /// template's code names - a handler, a binding, a loop's list, a <c>{{ }}</c>, a control-flow block's - is linked to nothing, for no
+    /// compiler is asked of it, though the component that names the file its template declares a member of that name: each line says so.
     /// </summary>
     [Fact]
     public void AnAngularTemplate_IsReadAsOne_AndLinkedToItsComponentByItsSelectorAndItsTemplate()
@@ -488,22 +477,11 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
 
         Assert.Equal("body", Assert.Single(extract.Nodes, node => node.Id == body).SubKind);
 
-        // Each reference is the template's own, made from its node: the component by its selector, each name by itself the component's.
-        Assert.Equal(
-            [
-                ("app-cart", CodeEdgeKinds.Instantiates, 3, (string?)null), ("title", CodeEdgeKinds.Uses, 1, CodeQualifierKinds.This),
-                ("save", CodeEdgeKinds.Calls, 2, CodeQualifierKinds.This), ("busy", CodeEdgeKinds.Uses, 2, CodeQualifierKinds.This),
-                ("items", CodeEdgeKinds.Uses, 3, CodeQualifierKinds.This), ("onAdded", CodeEdgeKinds.Calls, 3, CodeQualifierKinds.This),
-                ("items", CodeEdgeKinds.Uses, 4, CodeQualifierKinds.This), ("trackItem", CodeEdgeKinds.Uses, 4, CodeQualifierKinds.This),
-                ("name", CodeEdgeKinds.Uses, 4, CodeQualifierKinds.Value), ("shown", CodeEdgeKinds.Uses, 5, CodeQualifierKinds.This),
-                ("message", CodeEdgeKinds.Uses, 5, CodeQualifierKinds.This), ("lines", CodeEdgeKinds.Uses, 6, CodeQualifierKinds.This),
-                ("id", CodeEdgeKinds.Uses, 6, CodeQualifierKinds.Value),
-            ],
-            extract.References.Select(reference => (reference.Name, reference.Kind, reference.Line, reference.Qualifier?.Kind)));
+        Assert.Equal([("app-cart", CodeEdgeKinds.Instantiates, 3)], extract.References.Select(reference => (reference.Name, reference.Kind, reference.Line)));
+        Assert.Equal([1, 2, 3, 4, 5, 6], Unasked(extract));
 
         // Linked with the component that names this file its template: the tag may be the class its selector names - a doubt, as
-        // no module the template is compiled in is read - each name the template reads by itself is the component's member, exact,
-        // and a name it does not declare reaches nothing.
+        // no module the template is compiled in is read - and no name the template reads is led to a member.
         var linked = CodeGraphLinker.Link(
         [
             new CodeGraphFile("src/cart.component.ts", "typescript", new TypeScriptExtractor().Extract(new CodeFileInput("src/cart.component.ts", Component))),
@@ -513,12 +491,7 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
 
         EdgeAssert.Held(new CodeEdge(body, component, CodeEdgeKinds.Instantiates, 3, CodeConfidences.Doubted), linked);
         EdgeAssert.Held(new CodeEdge("file:src/cart.component.ts", "file:src/cart.component.html", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact), linked);
-        Assert.Equal(
-            [($"{component}.items", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact), ($"{component}.items", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact),
-             ($"{component}.onAdded", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact), ($"{component}.save", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact),
-             ($"{component}.title", CodeEdgeKinds.Uses, 1, CodeConfidences.Exact), ($"{component}.trackItem", CodeEdgeKinds.Uses, 4, CodeConfidences.Exact)],
-            [.. linked.Edges.Where(edge => edge.From == body && edge.To.StartsWith(component, StringComparison.Ordinal) && edge.To != component).Select(edge => (edge.To, edge.Kind, edge.Line, edge.Confidence))]);
-        Assert.DoesNotContain(linked.Edges, edge => edge.From == body && new[] { $"{component}.busy", $"{component}.shown", $"{component}.message", $"{component}.lines" }.Contains(edge.To));
+        Assert.DoesNotContain(linked.Edges, edge => edge.From == body && edge.To.StartsWith($"{component}.", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -561,40 +534,12 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
     }
 
     /// <summary>
-    /// An Angular template reference (<c>#x</c>) is seen from its whole view, before it and from its siblings - the template's
-    /// own, a structural element's, an <c>ng-template</c>'s content - and from no other view; a <c>let-x</c> over its element alone.
-    /// </summary>
-    [Fact]
-    public void AnAngularReference_IsSeenOverItsWholeView()
-    {
-        var extract = Read("src/search.component.html", """
-            <input #query (keyup)="search(query.value)">
-            <button (click)="clear(query)">Clear</button>
-            <p>{{ box.value }}</p>
-            <div *ngIf="shown"><span #inner>{{ inner.title }}</span></div>
-            <em>{{ inner.title }}</em>
-            <ng-template let-row><b>{{ row.id }}</b></ng-template>
-            <i #box></i>
-            <ng-template><s #held>{{ held.v }}</s></ng-template>
-            <u>{{ held.w }} {{ row.x }}</u>
-            """);
-
-        // An ng-template's content a view of its own, whose #x no other view sees; a let-x seen over its own element alone.
-        Assert.Equal(
-            [
-                ("search", CodeEdgeKinds.Calls, 1), ("clear", CodeEdgeKinds.Calls, 2), ("shown", CodeEdgeKinds.Uses, 4), ("inner", CodeEdgeKinds.Uses, 5),
-                ("held", CodeEdgeKinds.Uses, 9), ("row", CodeEdgeKinds.Uses, 9),
-            ],
-            extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.This).Select(reference => (reference.Name, reference.Kind, reference.Line)));
-    }
-
-    /// <summary>
     /// An Angular expression's pipes are no code: each an instantiates of the pipe by its name after a bar - none of the pipes
-    /// Angular's common package declares - its operand and its arguments the code; linked, the template's pipe reaches the class
-    /// whose <c>@Pipe</c> names it.
+    /// Angular's common package declares - its operand and its arguments the code, whose names are linked to nothing; linked, the template's
+    /// pipe reaches the class whose <c>@Pipe</c> names it.
     /// </summary>
     [Fact]
-    public void AnAngularPipe_IsAnInstantiatesOfThePipe_ItsOperandAndArgumentsCode()
+    public void AnAngularPipe_IsAnInstantiatesOfThePipe()
     {
         var extract = Read("src/total.component.html", """
             <p>{{ total | money: 'USD' | date }}</p>
@@ -603,7 +548,7 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
         var body = "html:src/total.component.html#body";
 
         Assert.Equal(
-            [("|money", CodeEdgeKinds.Instantiates, 1, (string?)null), ("|shout", CodeEdgeKinds.Instantiates, 2, null), ("total", CodeEdgeKinds.Uses, 1, CodeQualifierKinds.This), ("name", CodeEdgeKinds.Uses, 2, CodeQualifierKinds.This)],
+            [("|money", CodeEdgeKinds.Instantiates, 1, (string?)null), ("|shout", CodeEdgeKinds.Instantiates, 2, null)],
             extract.References.Select(reference => (reference.Name, reference.Kind, reference.Line, reference.Qualifier?.Kind)));
 
         var pipe = new TypeScriptExtractor().Extract(new CodeFileInput("src/money.pipe.ts", """
@@ -644,13 +589,7 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
             @defer (on viewport; when ready) { {{ d }} } @placeholder { <i>Wait</i> }
             """);
 
-        Assert.Equal(
-            [
-                ("items", 1), ("track", 1), ("user$", 2), ("go", 4), ("busy", 4), ("a", 6), ("x", 6), ("b", 6), ("y", 6), ("z", 6),
-                ("mode", 7), ("one", 7), ("p", 7), ("q", 7), ("rows", 8), ("none", 8), ("rs", 9), ("price", 10), ("qty", 10),
-                ("label", 11), ("active", 11), ("tone", 11), ("ready", 12), ("d", 12),
-            ],
-            extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.This).Select(reference => (reference.Name, reference.Line)));
+        Assert.Equal([1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12], Unasked(extract));
         Assert.Equal(
             [(".on", 11), (".plain", 11)],
             extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Selector).Select(reference => (reference.Name, reference.Line)));
@@ -658,25 +597,25 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
     }
 
     /// <summary>
-    /// A component's tag closed by its <c>/&gt;</c> holds nothing after it, as Angular closes it; a text is held by the innermost
-    /// section around it, as a page's is; Angular's compiler leaves no global to itself; and an event's value that names a member
-    /// alone is a use of it, statements the event runs.
+    /// A component's tag closed by its <c>/&gt;</c> holds nothing after it, as Angular closes it, and what a text's code holds is the
+    /// innermost section's around it, as a page's is.
     /// </summary>
     [Fact]
-    public void AnAngularComponentsTag_ClosesItself_ATextIsItsSections_AndNoNameIsAGlobal()
+    public void AnAngularComponentsTag_ClosesItself_AndATextIsItsSections()
     {
         var extract = Read("src/list.component.html", """
             <app-row *ngIf="items as q" />
-            <p>{{ q }}</p>
-            <section id="cart">{{ total }}</section>
+            <p>{{ q + 'one row' }}</p>
+            <section id="cart">{{ total + 'in all' }}</section>
             <b>{{ parseInt }}</b>
             <button (click)="save">Save</button>
             """);
         var body = "html:src/list.component.html#body";
 
+        Assert.Equal([1, 2, 3, 4, 5], Unasked(extract));
         Assert.Equal(
-            [("items", CodeEdgeKinds.Uses, body), ("q", CodeEdgeKinds.Uses, body), ("total", CodeEdgeKinds.Uses, "html:src/list.component.html#cart"), ("parseInt", CodeEdgeKinds.Uses, body), ("save", CodeEdgeKinds.Uses, body)],
-            extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.This).Select(reference => (reference.Name, reference.Kind, reference.From.Whole())));
+            [("one row", body), ("in all", "html:src/list.component.html#cart")],
+            LiteralRow.Of(extract).Select(literal => (literal.Value, literal.Node)));
     }
 
     /// <summary>
@@ -696,7 +635,7 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
         Assert.DoesNotContain(extract.References, reference => reference.Qualifier?.Kind == CodeQualifierKinds.This);
         Assert.Equal([".row"], extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Selector).Select(reference => reference.Name));
         Assert.Single(new HtmlExtractor().Help.DoesNotSee, limit => limit.Signs.Contains(HtmlExtractor.OtherEngine));
-        Assert.Empty(Read("templates/plain.html", "<p>{{ shown }}</p>").Dynamic);
+        Assert.Equal([HtmlExtractor.Unasked], Read("templates/plain.html", "<p>{{ shown }}</p>").Dynamic.Select(dynamic => dynamic.Kind));
     }
 
     /// <summary>
@@ -727,6 +666,9 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
             [(".nav-item", 1), (".btn", 2), (".wide", 2)],
             classes.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Selector).Select(reference => (reference.Name, reference.Line)));
     }
+
+    /// <summary>The lines marked as holding names no compiler is asked of.</summary>
+    private static IEnumerable<int> Unasked(FileExtract extract) => extract.Dynamic.Where(dynamic => dynamic.Kind == HtmlExtractor.Unasked).Select(dynamic => dynamic.Line);
 
     private static FileExtract Read(string path, string text) => new HtmlExtractor().Extract(new CodeFileInput(path, text));
 }

@@ -197,6 +197,12 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public ExtractLack? Lack { get; init; }
 
     /// <summary>
+    /// What its compiler shows of it to the files that import it, and what it takes of them (<see cref="ExtractShape"/>): what a change of another file is followed to it by. <see langword="null"/>
+    /// where its resolver tells none, and of one bound to nothing.
+    /// </summary>
+    public ExtractShape? Shape { get; init; }
+
+    /// <summary>
     /// The names an import of the file that takes what it publishes alone makes visible (<see cref="ExtractImport.Published"/>):
     /// what the file publishes to such an import - a Python module's <c>__all__</c> where it is a list or a tuple of string
     /// literals, else every name bound at its top that is not written with a leading underscore, as the implementation says - and,
@@ -467,7 +473,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// <see cref="Bound"/>: from a member of an interface one of the file's types implements to the member that answers it for
     /// that type (<see cref="CodeEdgeKinds.Dispatches"/>), the one a base declares among them; from what runs a member no
     /// reference names to it (<see cref="CodeEdgeKinds.Calls"/>); and from a test another file declares, which one of the
-    /// file's types runs, to what its data source finds on that type (<see cref="CodeEdgeKinds.Uses"/>). The linker makes each
+    /// file's types runs, to what its data source finds on that type (<see cref="CodeEdgeKinds.Uses"/>); and from a declaration
+    /// with no body to the one its compiler knows for its body (<see cref="CodeEdgeKinds.Declares"/>). The linker makes each
     /// whose ends it holds; <see langword="null"/> where there are none.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -744,6 +751,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             ?? (Analyzers is { } taken && taken.Distinct().Count() != taken.Count ? "what it takes in that may run a generator names one twice" : null)
             ?? (Unread is { } unread && string.IsNullOrWhiteSpace(unread) ? "it says its code is in a language nothing reads and not which" : null)
             ?? Lack?.Problem()
+            ?? Shape?.Problem()
             ?? (Lack is not null && !(Dynamic ?? []).Any(mark => mark is not null && CodeGraphResolverMarks.IsWholeFile(mark.Kind)) ? "it says what its resolver lacked, and is marked bound whole" : null)
             ?? (TagsOfTests().Any(tag => string.IsNullOrEmpty(tag.Name)) ? "a tag a test of it carries is empty" : null)
             ?? (Texts().FirstOrDefault(text => !IsWhole(text)) is { } cut ? $"it holds text that is no whole UTF-16, a surrogate cut from its pair: '{cut}'" : null);
@@ -1066,6 +1074,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             References = [.. References.Select(reference => reference.Styles ? reference : reference with { Targets = [], Perhaps = null, Constructor = reference.Constructor is null ? null : [], MakesNone = false, Implied = false })],
             Edges = null,
             Lack = null,
+            Shape = null,
             Dynamic = [new ExtractDynamic(1, why, CodeGraphResolverMarks.Unbound) { ToolFailed = toolFailed }, .. Dynamic.Where(mark => !CodeGraphResolverMarks.IsOne(mark.Kind))],
         };
     }
@@ -1222,7 +1231,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// only where both say so, and only may be of a target (<see cref="ExtractReference.Perhaps"/>) where neither says it is; every other is
     /// added, and each field that names a reference by its place - a chain's link, what a literal or a path binds what it reads
     /// by - names it where it now stands (<see cref="Placed"/>). Each scope, import, address root, literal's place, path, mark and edge
-    /// either holds is held once; and a node's
+    /// either holds is held once - but a mark of code one leaves unread (<see cref="ExtractDynamic.Unread"/>), which stands only where both do: the branch of a directive the
+    /// other's defines take is read; and a node's
     /// code binds a value's members as C# does where either reading says it does (<see cref="InstancesByValueAt"/>). What only a
     /// build file says - what its project takes in and builds - and what else the extract says of itself as a whole
     /// are this reading's. The work is linear in the two extracts.
@@ -1317,6 +1327,9 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
         var calls = (BuiltInCalls ?? []).Union(moved.BuiltInCalls ?? []).ToList();
         List<ExtractPath> made = [.. Paths ?? [], .. (moved.Paths ?? []).Where(paths.Add)];
 
+        // What one reading leaves unread is read where the other reads it.
+        var unread = other.Dynamic.Where(mark => mark.Unread).ToHashSet();
+
         return (this with
         {
             Nodes = nodes,
@@ -1329,7 +1342,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             Scopes = [.. Scopes, .. other.Scopes.Where(scope => scopes.Add(scope.Name))],
             Imports = [.. Imports, .. other.Imports.Where(import => imports.Add(ImportKey(import)))],
             AddressRoots = [.. AddressRoots.Union(other.AddressRoots)],
-            Dynamic = [.. Dynamic.Union(other.Dynamic)],
+            Dynamic = [.. Dynamic.Where(mark => !mark.Unread || unread.Contains(mark)).Union(other.Dynamic.Where(mark => !mark.Unread))],
             Literals = JoinedLiterals(Literals, moved.Literals),
             Paths = made.Count > 0 ? made : null,
             BuiltInCalls = calls.Count > 0 ? calls : null,
@@ -1564,6 +1577,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             .Append(Lack?.Language)
             .Append(Lack?.Project)
             .Append(Lack?.Why)
+            .Concat(Shape is { } shape ? [.. (shape.Rows ?? []).SelectMany(row => row is null ? [] : (string?[])[row.Name, row.Digest, .. row.Of ?? []]), .. shape.Takes ?? [], .. shape.Stars ?? [], .. shape.Through ?? [], .. (shape.Modules ?? new Dictionary<string, string>()).SelectMany(module => (string?[])[module.Key, module.Value])] : [])
             .OfType<string>();
 
     /// <summary>What is wrong with <paramref name="dynamic"/>, a mark of a file of <paramref name="lineCount"/> lines; <see langword="null"/> where nothing is.</summary>
@@ -1806,6 +1820,13 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     public bool WithHolder { get; init; }
 
     /// <summary>
+    /// Whether code runs it by no name it writes - an operator, what a loop over a range calls -, which is why it is run with what holds it
+    /// (<see cref="WithHolder"/>): in a file a compiler binds each expression that runs it is linked to it, and nothing else is a run of it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unwritten { get; init; }
+
+    /// <summary>
     /// Whether its name is the first argument, by place and as it is given, of the call of the function that makes it: of the test or the group a function
     /// of the project's own makes of a framework's, handing its caller's title on.
     /// </summary>
@@ -2044,6 +2065,7 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             Listed = Listed ?? other.Listed,
             RunsNone = RunsNone && other.RunsNone,
             WithHolder = WithHolder || other.WithHolder,
+            Unwritten = Unwritten && other.Unwritten,
             Initialized = Initialized || other.Initialized,
             InitializedBy = InitializedBy is null ? other.InitializedBy : other.InitializedBy is null ? InitializedBy : [.. InitializedBy.Union(other.InitializedBy, StringComparer.Ordinal).Order(StringComparer.Ordinal)],
             WithProject = WithProject || other.WithProject,
@@ -2105,6 +2127,7 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             : WithProject && Kind is not (CodeNodeKinds.Type or CodeNodeKinds.Member) ? $"its project runs it, and a node of kind '{Kind}' is neither a type nor a member"
             : Anonymous && SubKind != CodeSubKinds.Delegate ? $"it is an anonymous function, and a node of sub-kind '{SubKind}' is no delegate"
             : WithHolder && Kind != CodeNodeKinds.Member ? $"what makes or runs what it is declared in runs it, and a node of kind '{Kind}' is no member"
+            : Unwritten && !WithHolder ? "no name code writes runs it, and it is not said to be run with what holds it"
             : Initialized && Kind != CodeNodeKinds.Member ? $"what makes a value of its type gives it one, and a node of kind '{Kind}' is no member"
             : InitializedBy is { } binds && (!Initialized || binds.Count == 0 || binds.Any(string.IsNullOrWhiteSpace)) ? "it says what its initializer binds, and it has none, or names nothing"
             : (Top || Textual || Entry) && Kind != CodeNodeKinds.Member ? $"it stands for what its file's top does, it is text that takes its name's place, or a program begins at it, and a node of kind '{Kind}' is no member"
@@ -2918,7 +2941,7 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
             : Arity is < 0 ? "its arity is below zero"
             : At is < 0 ? string.Create(CultureInfo.InvariantCulture, $"its name begins at {At} of its file's text, before the text begins")
             : Qualifier is { } qualifier && !CodeQualifierKinds.All.Contains(qualifier.Kind, StringComparer.Ordinal) ? $"its qualifier's kind is '{qualifier.Kind}', which is none of {string.Join(", ", CodeQualifierKinds.All)}"
-            : Qualifier is { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Type or CodeQualifierKinds.Prefix or CodeQualifierKinds.Own or CodeQualifierKinds.Module } named && (named.Name is not { } namedName || namedName.WhitespaceOnly())
+            : Qualifier is { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Type or CodeQualifierKinds.Prefix or CodeQualifierKinds.Own } named && (named.Name is not { } namedName || namedName.WhitespaceOnly())
                 && named is not { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Type, Name: null, Link: not null } ? "its qualifier names nothing"
             : Qualifier is { OfThis: true, Kind: not CodeQualifierKinds.Type } or { OfThis: true, OfValue: true } ? "its qualifier is reached as a base, and names no type"
             : Qualifier is { Or: not null, Kind: not CodeQualifierKinds.Type } ? "its qualifier is another thing beside, and names no type it is proved to be"
@@ -3129,7 +3152,7 @@ public sealed record ExtractEdge(string From, string To, string Kind, int Line)
     public bool Initializes { get; init; }
 
     /// <summary>The kinds of edge a resolver says between declarations of any files.</summary>
-    public static IReadOnlyList<string> Kinds { get; } = [CodeEdgeKinds.Dispatches, CodeEdgeKinds.Calls, CodeEdgeKinds.Uses];
+    public static IReadOnlyList<string> Kinds { get; } = [CodeEdgeKinds.Dispatches, CodeEdgeKinds.Calls, CodeEdgeKinds.Uses, CodeEdgeKinds.Declares];
 
     /// <summary>The kinds one from a declaration only generated code declares may be besides: those a reference is of, for what its code names no reference says.</summary>
     public static IReadOnlyList<string> Named { get; } = [.. Kinds, .. CodeEdgeKinds.Referenced.Except(Kinds)];
@@ -3478,14 +3501,6 @@ public static class CodeQualifierKinds
     public const string Own = "own";
 
     /// <summary>
-    /// What a CSS module of the reference's own file exports by the reference's name, as a binding of the module reads it
-    /// - a Vue component's <c>$style.red</c>, which its <c>&lt;style module&gt;</c> binds: with the name of the scope the
-    /// module keeps its own names to (<see cref="ExtractNode.SeenIn"/>), each class, id and keyframes of it exported by
-    /// that name, a suffix written onto others' by the names it writes, exact - and nothing else of that name.
-    /// </summary>
-    public const string Module = "module";
-
-    /// <summary>
     /// A fixture a test is given a parameter by, as pytest names one - by the parameter's name alone, never by an import: the
     /// name is looked for among the fixtures (<see cref="ExtractNode.SubKind"/> <c>fixture</c>) the test's own scopes declare -
     /// its class, its module - then among those of each import made for the test's file that serves fixtures alone
@@ -3506,7 +3521,7 @@ public static class CodeQualifierKinds
     public const string Anonymous = "anonymous";
 
     /// <summary>Every kind.</summary>
-    public static IReadOnlyList<string> All { get; } = [This, Base, Named, Type, Prefix, Value, Scope, Selector, Key, StyleVariable, StyleMixin, StyleFunction, Keyframes, FontFace, Own, Module, Fixture, Anonymous];
+    public static IReadOnlyList<string> All { get; } = [This, Base, Named, Type, Prefix, Value, Scope, Selector, Key, StyleVariable, StyleMixin, StyleFunction, Keyframes, FontFace, Own, Fixture, Anonymous];
 }
 
 /// <summary>
@@ -3576,6 +3591,13 @@ public sealed record ExtractDynamic(int Line, string Why, string Kind)
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ToolFailed { get; init; }
+
+    /// <summary>
+    /// The name written there that its resolver binds to nothing, where the place may be of what any declaration of that name is: a change of one says
+    /// how many there are (<see cref="GraphAffectedDoubts.UnboundName"/>). <see langword="null"/> where it writes none, or says none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Unbound { get; init; }
 
     /// <summary>
     /// The declaration the code it marks is part of, by id, where its reader binds it - a call in a member, outside each lambda

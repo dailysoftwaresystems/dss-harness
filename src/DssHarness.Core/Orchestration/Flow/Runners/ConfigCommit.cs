@@ -251,7 +251,7 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
                 Settle();
                 return (null, $"config.json with {write.What} could not be committed, so it {Left(kept)}: {ReportText.Sentence(said.Message)}"
                     + (made.NotUnstaged is { } still ? $" It could not be unstaged either: {ReportText.Sentence(still.Message)}" : string.Empty)
-                    + $" Put right what git reported, then answer {answer}.");
+                    + $" Put right what git reported, then answer {answer}.{hooks.BesideTheHooksWords}");
             }
 
             await ledger.OwnAsync(layout, git, main, run.Instance, run.Attempt, head, write.After, made.Sha!, CancellationToken.None).ConfigureAwait(false);

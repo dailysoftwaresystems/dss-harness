@@ -133,8 +133,10 @@ internal sealed class TypeScriptConfigurations(IEnumerable<string> configuration
     /// <param name="configuration">The configuration's full path.</param>
     /// <param name="shown">What the compiler shows it to be (<c>--showConfig</c>).</param>
     /// <param name="exists">Whether a folder is there.</param>
+    /// <param name="writing">The settings it has the compiler write by, over those that one has, each with its value, which this takes for its own; null where it is asked and writes nothing. It references no project then: what one would have built is read from its sources.</param>
+    /// <param name="also">Files it compiles beside those it is shown to: ones shown to the compiler where none stands, each full.</param>
     /// <exception cref="ToolServerException">It holds a setting whose folder cannot be told.</exception>
-    internal static string StandingFor(string configuration, JsonPart shown, Func<string, bool> exists)
+    internal static string StandingFor(string configuration, JsonPart shown, Func<string, bool> exists, IReadOnlyDictionary<string, JsonNode?>? writing = null, IReadOnlyList<string>? also = null)
     {
         var folder = Path.GetDirectoryName(configuration)!;
         var options = new JsonObject();
@@ -181,13 +183,27 @@ internal sealed class TypeScriptConfigurations(IEnumerable<string> configuration
         // The compiler itself takes JavaScript of any size: the limit is the server's alone, which turns itself off at it.
         options["disableSizeLimit"] = true;
 
+        foreach (var (name, value) in writing ?? new Dictionary<string, JsonNode?>())
+        {
+            options[name] = value;
+        }
+
+        // One of these the project sets has the compiler write another file, or none.
+        foreach (var name in writing is null ? [] : (string[])["outFile", "tsBuildInfoFile"])
+        {
+            if (given.ValueKind == JsonValueKind.Object && given.TryGetProperty(name, out _))
+            {
+                options[name] = null;
+            }
+        }
+
         return new JsonObject
         {
             ["extends"] = PathContainment.Forward(configuration),
             ["compilerOptions"] = options,
-            ["files"] = new JsonArray([.. (shown.TryGetProperty("files", out var files) ? PathsOf(files) : []).Select(file => (JsonNode)PathContainment.Forward(Path.GetFullPath(Path.Combine(folder, file))))]),
+            ["files"] = new JsonArray([.. (shown.TryGetProperty("files", out var files) ? PathsOf(files) : []).Concat(also ?? []).Select(file => (JsonNode)PathContainment.Forward(Path.GetFullPath(Path.Combine(folder, file))))]),
             ["include"] = new JsonArray(),
-            ["references"] = new JsonArray([.. (shown.TryGetProperty("references", out var references) ? PathsOf(references) : []).Select(path => (JsonNode)new JsonObject { ["path"] = PathContainment.Forward(Path.GetFullPath(Path.Combine(folder, path))) })]),
+            ["references"] = writing is not null ? new JsonArray() : new JsonArray([.. (shown.TryGetProperty("references", out var references) ? PathsOf(references) : []).Select(path => (JsonNode)new JsonObject { ["path"] = PathContainment.Forward(Path.GetFullPath(Path.Combine(folder, path))) })]),
         }.ToText();
 
     }

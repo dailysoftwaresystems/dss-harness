@@ -227,26 +227,6 @@ public sealed class TypeScriptAffectedTests
         Assert.Equal(loads ? ["typescript:tests/use.test.ts.'uses'"] : Array.Empty<string>(), AffectedTree.Named(tree.Affected(Start, null).Tests));
     }
 
-    /// <summary>What a Vue component's compiler makes props of is no type erased: a change of the interface, of one it is built on, or of one prop of either, reaches the test that mounts the component.</summary>
-    [Theory]
-    [InlineData("defineProps<Props>()", true)]
-    [InlineData("withDefaults(defineProps<Partial<Props>>(), {})", true)]
-    [InlineData("defineModel<Props>()", true)]
-    [InlineData("ref<Props>()", false)]
-    public void WhatAComponentsCompilerReads_IsKept(string code, bool runs)
-    {
-        const string Props = "src/props.ts";
-        var tree = AffectedTree.Of(
-            (Props, "export interface Base { size: number }\nexport interface Props extends Base { title: string }\n"),
-            ("src/Card.vue", $"<script setup lang=\"ts\">\nimport type {{ Props }} from './props';\nconst held = {code};\n</script>\n<template><p>card</p></template>\n"),
-            ("tests/card.test.ts", "import { test } from 'vitest';\nimport { mount } from '@vue/test-utils';\nimport Card from '../src/Card.vue';\ntest('mounts', () => { mount(Card); });\n"));
-
-        foreach (var changed in (string[])["Props", "Base", "Props.title", "Base.size"])
-        {
-            Assert.Equal(runs ? ["typescript:tests/card.test.ts.'mounts'"] : Array.Empty<string>(), AffectedTree.Named(tree.Affected(Props, $"typescript:src/props.ts.{changed}").Tests));
-        }
-    }
-
     private static FileExtract Read(string path, string text) => new TypeScriptExtractor().Extract(new CodeFileInput(path, text));
 
     /// <summary>The files linked together, each read by TypeScript's implementation.</summary>

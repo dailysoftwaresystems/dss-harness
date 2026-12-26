@@ -1,4 +1,7 @@
+#include <math.h>
 #include "shape.h"
+
+static double _sqrt_of(double value);
 
 /* The circle's area. */
 double area_circle(struct circle c)

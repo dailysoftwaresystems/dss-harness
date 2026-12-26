@@ -3,7 +3,7 @@
     "data": "total",
     "sites": [
       { "place": "src/cart.component.ts:25", "how": "defines" },
-      { "place": "src/cart.component.html:5", "how": "calls" }
+      { "place": "src/cart.component.html:5", "how": "a line holds it" }
     ]
   },
   {
@@ -26,7 +26,7 @@
     "data": "lineText",
     "sites": [
       { "place": "src/line.component.ts:14", "how": "defines" },
-      { "place": "src/line.component.html:1", "how": "calls" }
+      { "place": "src/line.component.html:1", "how": "a line holds it" }
     ]
   }
 ]

@@ -610,13 +610,26 @@ public static partial class CSharpBinder
         }
     }
 
+    /// <summary>The type of <paramref name="value"/> as the code has it, before it is taken for another; one a conversion of its type's own makes is what that gives.</summary>
+    /// <param name="value">A value.</param>
+    internal static ITypeSymbol? Taken(IOperation value)
+    {
+        while (value is IConversionOperation { IsImplicit: true, OperatorMethod: null } converted)
+        {
+            Work.Step();
+            value = converted.Operand;
+        }
+
+        return value.Type;
+    }
+
     /// <summary>Each part of <paramref name="symbol"/>, a partial member's definition and its implementation, else itself.</summary>
     private static IEnumerable<ISymbol> PartsOf(ISymbol symbol) => symbol switch
     {
         IMethodSymbol { PartialDefinitionPart: { } definition } method => [definition, method],
         IMethodSymbol { PartialImplementationPart: { } implementation } method => [method, implementation],
-        IPropertySymbol { PartialDefinitionPart: { } definition } property => [definition, property],
-        IPropertySymbol { PartialImplementationPart: { } implementation } property => [property, implementation],
+        IPropertySymbol property when CSharpLater.DefinitionOf(property) is { } definition => [definition, property],
+        IPropertySymbol property when CSharpLater.ImplementationOf(property) is { } implementation => [property, implementation],
         _ => [symbol],
     };
 
@@ -2344,9 +2357,16 @@ public static partial class CSharpBinder
                     break;
                 }
 
-                case ICollectionExpressionOperation collection:
-                    Reaches(operation, CodeEdgeKinds.Calls, collection.ConstructMethod);
-                    Adds(collection);
+                case not null when CSharpLater.IsCollection(operation):
+                    var collection = CSharpLater.CollectionOf(operation, _model);
+                    Reaches(operation, CodeEdgeKinds.Calls, collection.Made);
+                    Adds(operation, collection);
+
+                    if (collection.Unsaid is { } unsaid)
+                    {
+                        Doubt(operation.Syntax, $"what this collection makes is not all told by its SDK's compiler: {unsaid}", CodeGraphResolverMarks.Unplaced);
+                    }
+
                     break;
 
                 case ITypeOfOperation { TypeOperand: var type }:
@@ -2439,9 +2459,9 @@ public static partial class CSharpBinder
         /// may declare - on the nearest type it is built on that has one, or as an extension where none has - and none
         /// where a builder's method or an array makes it. A step for each element.
         /// </summary>
-        private void Adds(ICollectionExpressionOperation collection)
+        private void Adds(IOperation operation, CSharpCollection collection)
         {
-            if (collection.Elements.IsEmpty || collection.Type is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type || collection.ConstructMethod is { MethodKind: not MethodKind.Constructor }
+            if (collection.Elements.Count == 0 || collection.Type is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type || collection.Made is { MethodKind: not MethodKind.Constructor }
                 || !type.AllInterfaces.Any(face => face.SpecialType == SpecialType.System_Collections_IEnumerable))
             {
                 return;
@@ -2466,13 +2486,13 @@ public static partial class CSharpBinder
             {
                 Work.Step();
 
-                var given = element is ISpreadOperation { ElementType: { } each } ? $"default({each.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})"
+                var given = element.Item is { } each ? $"default({each.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})"
                     : element.Syntax is ExpressionElementSyntax written ? written.Expression.ToString()
                     : element.Syntax.ToString();
 
-                if (_model.GetSpeculativeSymbolInfo(collection.Syntax.SpanStart, SyntaxFactory.ParseExpression($"default({made}).{WellKnownMemberNames.CollectionInitializerAddMethodName}({given})"), SpeculativeBindingOption.BindAsExpression).Symbol is IMethodSymbol add)
+                if (_model.GetSpeculativeSymbolInfo(operation.Syntax.SpanStart, SyntaxFactory.ParseExpression($"default({made}).{WellKnownMemberNames.CollectionInitializerAddMethodName}({given})"), SpeculativeBindingOption.BindAsExpression).Symbol is IMethodSymbol add)
                 {
-                    Reaches(element, CodeEdgeKinds.Calls, add.ReducedFrom ?? add);
+                    Reaches(element.Syntax, CodeEdgeKinds.Calls, implied: null, add.ReducedFrom ?? add);
                 }
             }
         }
@@ -2929,7 +2949,7 @@ public static partial class CSharpBinder
         /// declaration of the repository no reference of that node already reaches.
         /// </summary>
         private void Reaches(IOperation operation, string kind, params ISymbol?[] symbols)
-            => Reaches(operation, kind, implied: null, symbols);
+            => Reaches(operation.Syntax, kind, implied: null, symbols);
 
         /// <summary>
         /// A reference of the node whose code <paramref name="operation"/> is to the constructor <paramref name="ran"/> it runs with
@@ -2940,12 +2960,12 @@ public static partial class CSharpBinder
         /// its compiler makes, which names its type (<see cref="KindOf"/>), are reached as any member is.
         /// </summary>
         private void Implies(IOperation operation, IMethodSymbol ran, bool chains)
-            => Reaches(operation, CodeEdgeKinds.Calls, ran.MethodKind == MethodKind.Constructor && KindOf(CodeEdgeKinds.Calls, [ran]) == CodeEdgeKinds.Calls ? chains : null, ran);
+            => Reaches(operation.Syntax, CodeEdgeKinds.Calls, ran.MethodKind == MethodKind.Constructor && KindOf(CodeEdgeKinds.Calls, [ran]) == CodeEdgeKinds.Calls ? chains : null, ran);
 
         /// <summary>The references of <see cref="Reaches(IOperation, string, ISymbol?[])"/>; where <paramref name="implied"/> is given, runs of a constructor no word writes, chained to or made by (<see cref="Implies"/>).</summary>
-        private void Reaches(IOperation operation, string kind, bool? implied, params ISymbol?[] symbols)
+        private void Reaches(SyntaxNode at, string kind, bool? implied, params ISymbol?[] symbols)
         {
-            if (FromOf(operation.Syntax) is not { } from)
+            if (FromOf(at) is not { } from)
             {
                 // Code in no declaration - an attribute of the assembly's - is the project's own, where the source is.
                 foreach (var symbol in symbols.OfType<ISymbol>())
@@ -2971,8 +2991,8 @@ public static partial class CSharpBinder
 
                 if (targets.Count > 0)
                 {
-                    _madeAt[_references.Count] = operation.Syntax;
-                    _references.Add(new ExtractReference(from, KindOf(kind, [symbol]), NameOf(symbol), LineOf(operation.Syntax))
+                    _madeAt[_references.Count] = at;
+                    _references.Add(new ExtractReference(from, KindOf(kind, [symbol]), NameOf(symbol), LineOf(at))
                     {
                         Targets = targets,
                         Constructor = implied == true ? targets : null,
@@ -2980,7 +3000,7 @@ public static partial class CSharpBinder
                     });
                 }
 
-                Initializes(from, symbol, LineOf(operation.Syntax), operation.Syntax);
+                Initializes(from, symbol, LineOf(at), at);
             }
         }
 
@@ -3409,12 +3429,14 @@ public static partial class CSharpBinder
                     value = converted.Operand;
                 }
 
-                var listed = (value as IArrayCreationOperation)?.Initializer?.ElementValues ?? (value as ICollectionExpressionOperation)?.Elements;
+                var listed = value is IArrayCreationOperation { Initializer.ElementValues: { IsDefault: false } values } ? values.Select(Taken)
+                    : CSharpLater.IsCollection(value) ? CSharpLater.CollectionOf(value, _model).Elements.Select(element => CSharpLater.TypeOf(element, _model))
+                    : null;
 
-                foreach (var one in listed is { IsDefault: false } those ? those : [])
+                foreach (var one in listed ?? [])
                 {
                     Work.Step();
-                    Prints(invocation, one is ISpreadOperation spread ? spread.ElementType : Taken(one), formatted);
+                    Prints(invocation, one, formatted);
                 }
 
                 if (listed is null)
@@ -3427,18 +3449,6 @@ public static partial class CSharpBinder
                     }
                 }
             }
-        }
-
-        /// <summary>The type of <paramref name="value"/> as the code has it, before it is taken for another; one a conversion of its type's own makes is what that gives.</summary>
-        private static ITypeSymbol? Taken(IOperation value)
-        {
-            while (value is IConversionOperation { IsImplicit: true, OperatorMethod: null } converted)
-            {
-                Work.Step();
-                value = converted.Operand;
-            }
-
-            return value.Type;
         }
 
         /// <summary>

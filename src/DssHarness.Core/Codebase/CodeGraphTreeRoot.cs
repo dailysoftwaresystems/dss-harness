@@ -20,6 +20,9 @@ public sealed class CodeGraphTreeRoot
     /// <summary>The root by each other path that leads to it (<see cref="Of"/>): asked once, where a path the given one does not begin is read.</summary>
     private readonly Lazy<IReadOnlyList<(string Start, List<string> Names)>> _others;
 
+    /// <summary>The same paths, as each is written (<see cref="AsGiven"/>).</summary>
+    private readonly Lazy<IReadOnlyList<string>> _written;
+
     /// <summary>A tree's root.</summary>
     /// <param name="directory">The tree's root, absolute (<see cref="IsAbsolute"/>), with either separator.</param>
     /// <param name="paths">How paths compare where the tree stands (<see cref="FileSystem.PathCase.Nearest"/>): asked once, where a path is read.</param>
@@ -37,7 +40,8 @@ public sealed class CodeGraphTreeRoot
         Directory = directory;
         _paths = new Lazy<StringComparer>(paths);
         _tree = Whole(directory) ?? throw new ArgumentException($"a tree's root is an absolute path, and '{directory}' is none", nameof(directory));
-        _others = new(() => [.. others().Select(Whole).OfType<(string Start, List<string> Names)>().Where(other => other.Start != _tree.Start || !other.Names.SequenceEqual(_tree.Names, StringComparer.Ordinal))]);
+        _written = new(() => [.. others()]);
+        _others = new(() => [.. _written.Value.Select(Whole).OfType<(string Start, List<string> Names)>().Where(other => other.Start != _tree.Start || !other.Names.SequenceEqual(_tree.Names, StringComparer.Ordinal))]);
     }
 
     /// <summary>
@@ -145,6 +149,14 @@ public sealed class CodeGraphTreeRoot
     }
 
     /// <summary>
+    /// Every path the machine may name the tree's file <paramref name="path"/> by, whole, the one by the root as it was given first: what a file that stands no more is told to a tool by, which would find one that
+    /// stands by any of them.
+    /// </summary>
+    /// <param name="path">The file's path from the tree's root.</param>
+    internal IEnumerable<string> PathsOf(string path)
+        => _written.Value.Prepend(Directory).Select(root => Path.GetFullPath(Path.Combine(root, path))).Distinct(StringComparer.Ordinal);
+
+    /// <summary>
     /// The path from the tree's root, with forward separators, of the folder <paramref name="machine"/> names, as
     /// <see cref="PathOf"/> reads it: empty for the tree's root itself; none where it is no absolute path or the tree's root
     /// does not begin it.
@@ -155,6 +167,37 @@ public sealed class CodeGraphTreeRoot
         ArgumentNullException.ThrowIfNull(machine);
 
         return Within(machine);
+    }
+
+    /// <summary>
+    /// <paramref name="text"/>, what a tool wrote paths in - a path alone, a command line -, each at or below the root by another path that leads to it (<see cref="Of"/>) written by the path it was given
+    /// by, made whole as the system makes one: for a reader that knows the tree's files by that path. A tool started in the root's folder tells where that is as the system does, its links undone off
+    /// Windows. A text that names no such place is as it was.
+    /// </summary>
+    /// <param name="text">What a tool wrote.</param>
+    public string AsGiven(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        if (!Path.IsPathFullyQualified(Directory))
+        {
+            return text;
+        }
+
+        return PathsInText.AsGiven(text, Directory, _written.Value, _paths.Value);
+    }
+
+    /// <summary>
+    /// What writes a text's paths as each of <paramref name="folders"/> is given (<see cref="AsGiven"/>); null where each is given by the one path the system knows it by, so no text is another. Each is asked
+    /// of the file system here, once.
+    /// </summary>
+    /// <param name="fileSystem">Says where each folder leads, and how it compares paths.</param>
+    /// <param name="folders">The folders, absolute.</param>
+    internal static Func<string, string>? Spelling(IFileSystem fileSystem, params IEnumerable<string> folders)
+    {
+        List<CodeGraphTreeRoot> roots = [.. folders.Select(folder => Of(fileSystem, folder))
+            .Where(root => root._others.Value.Any(other => !root._paths.Value.Equals(other.Start, root._tree.Start) || !other.Names.SequenceEqual(root._tree.Names, root._paths.Value)))];
+        return roots.Count == 0 ? null : text => roots.Aggregate(text, (written, root) => root.AsGiven(written));
     }
 
     /// <summary>

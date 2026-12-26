@@ -235,6 +235,9 @@ internal sealed class JsReading
     /// <summary>Where each type a declaration or a cast is written of begins and ends, which no run makes a value by (<see cref="TypeReferences"/>).</summary>
     private readonly List<(long Start, long End)> _erased = [];
 
+    /// <summary>Where each type stands that a component's compiler makes code of (<see cref="Written.Whole"/>).</summary>
+    private readonly List<(long Start, long End)> _compiled = [];
+
     /// <summary>The namespaces of the program itself, which every file may add to (<see cref="IsShared"/>).</summary>
     private readonly HashSet<QualifiedName> _shared = [];
 
@@ -417,8 +420,9 @@ internal sealed class JsReading
         // The places' spans nest: the innermost open at a name is the one whose code it is in.
         var spans = _extract.Places.Where(place => place.End > place.Start).OrderBy(place => place.Start).ThenByDescending(place => place.End).ToList();
         var types = _erased.OrderBy(span => span.Start).ToList();
+        var compiled = _compiled.OrderBy(span => span.Start).ToList();
         var open = new Stack<ScanPlace>();
-        var (next, type) = (0, 0);
+        var (next, type, made) = (0, 0, 0);
 
         foreach (var site in sites)
         {
@@ -438,13 +442,19 @@ internal sealed class JsReading
                 type++;
             }
 
+            while (made < compiled.Count && compiled[made].End <= site.At)
+            {
+                Work.Step();
+                made++;
+            }
+
             if (site.Role is JsSiteRole.Module or JsSiteRole.Mocked)
             {
                 asked.Add((site, null));
             }
             else if (!declared.Contains(site.At))
             {
-                asked.Add((site with { Erased = type < types.Count && types[type].Start <= site.At }, open.TryPeek(out var held) ? held.Node : ModuleKey()));
+                asked.Add((site with { Erased = type < types.Count && types[type].Start <= site.At, Compiled = made < compiled.Count && compiled[made].Start <= site.At }, open.TryPeek(out var held) ? held.Node : ModuleKey()));
             }
         }
 
@@ -7443,9 +7453,9 @@ internal sealed class JsReading
     /// <param name="runs">What of them the code still says as it runs: each such is a <c>uses</c> of the type too.</param>
     private void TypeReferences(QualifiedName key, int start, int end, IReadOnlySet<string>? scoped = null, Written runs = Written.Erased)
     {
-        if (runs == Written.Erased && start < Math.Min(end, _scan.Count))
+        if (runs is Written.Erased or Written.Whole && start < Math.Min(end, _scan.Count))
         {
-            _erased.Add((_scan[start].Start, _scan[Math.Min(end, _scan.Count) - 1].End));
+            (runs == Written.Erased ? _erased : _compiled).Add((_scan[start].Start, _scan[Math.Min(end, _scan.Count) - 1].End));
         }
 
         // Past the type arguments last met, which no decorator is given.
