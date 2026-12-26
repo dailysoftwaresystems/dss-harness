@@ -27,6 +27,9 @@ public sealed record AgentPrograms(
     Func<CancellationToken, Task<ExecutionIsolation>> Isolate,
     Func<string, bool> IsExecutable)
 {
+    /// <summary>Whether a file only stands in the place of a program that is not installed (<see cref="Platform.IFilePermissions.StandsIn"/>), which a refusal then names; none does where nothing says so.</summary>
+    public Func<string, bool> StandsIn { get; init; } = _ => false;
+
     /// <summary>
     /// Takes one of this machine's process slots for a program that builds or runs tests, for exactly its run, given where it
     /// starts, why it is heavy where its words do not say, and what says where a wait stands; null where the machine's load

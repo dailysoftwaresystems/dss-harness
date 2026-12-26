@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
@@ -327,6 +329,18 @@ public sealed class ConfinedPaths
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/>, one an agent gives another program to read, is read by that program as it is given: it holds no control character, and neither end is a blank or a character of the format kind, which
+    /// a program takes off by rules of its own - JavaScript's a byte order mark, which .NET's <c>Trim</c> leaves - and so reads another value than the one judged. Inside, a format character is a name's own.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    internal static bool IsReadAsGiven(string value)
+    {
+        var runes = value.EnumerateRunes().ToList();
+
+        return runes.Count > 0 && !runes.Any(Rune.IsControl) && new[] { runes[0], runes[^1] }.All(end => !Rune.IsWhiteSpace(end) && Rune.GetUnicodeCategory(end) != UnicodeCategory.Format);
     }
 
     /// <summary>

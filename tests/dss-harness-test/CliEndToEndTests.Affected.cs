@@ -80,7 +80,7 @@ public sealed partial class CliEndToEndTests
     /// chooses none, and one of a script an entry's command names runs that. On a machine with no clang installed, or one too old, whose calls
     /// nothing says, every test runs and the reason is said.
     /// Skipped where this machine lacks one of the tools - and failed there instead, where it says it is meant to hold every
-    /// build tool (<see cref="BuildTools"/>).
+    /// build tool (<see cref="BuildTools"/>); and failed where its image is meant to hold a clang that is served and none is (<see cref="BuildTools.NeedClang(string)"/>).
     /// </summary>
     [Fact]
     public async Task TestAffected_OfCProgramsALoopAdds_RunsTheOneThatCallsWhatChanged()
@@ -102,6 +102,8 @@ public sealed partial class CliEndToEndTests
         {
             Console.WriteLine($"::notice title=Installed clang::{Environment.GetEnvironmentVariable("RUNS_ON")}: {(clang is null ? unserved : $"{clang.Library}, headers of {Path.GetFileName(clang.Resources)}")}");
         }
+
+        BuildTools.NeedClang(unserved);
 
         await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
         {

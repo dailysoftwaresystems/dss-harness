@@ -295,11 +295,21 @@ public sealed partial class AgentToolRuntimeTests
             ("true", "git", "man", "false"),
             (runner.Started[0].Environment["npm_config_ignore_scripts"], runner.Started[0].Environment["npm_config_git"], runner.Started[0].Environment["npm_config_viewer"], runner.Started[0].Environment["npm_config_browser"]));
         Assert.Equal(("false", "user"), (runner.Started[0].Environment["npm_config_global"], runner.Started[0].Environment["npm_config_location"]));
+        Assert.Equal(
+            (".", "null"),
+            (runner.Started[0].Environment["npm_config_pack_destination"], runner.Started[0].Environment["npm_config_workspaces"]));
+
+        // The person's own cache and logs are kept, by either spelling.
+        string? Persons(string name, string other) => new[] { name, other }.Select(Environment.GetEnvironmentVariable).FirstOrDefault(own => own is { Length: > 0 });
+        Assert.Equal(
+            (Persons("npm_config_cache", "NPM_CONFIG_CACHE") ?? AgentProgramStarts.HooksOff["npm_config_cache"], Persons("npm_config_logs_dir", "NPM_CONFIG_LOGS_DIR") ?? AgentProgramStarts.HooksOff["npm_config_logs_dir"]),
+            (runner.Started[0].Environment["npm_config_cache"], runner.Started[0].Environment["npm_config_logs_dir"]));
         Assert.Equal((true, "exit 0:\n[install]"), await Run("npm", TestIsolation.Under(new PassThroughMechanism())));
         Assert.False(runner.Started[1].Environment.ContainsKey("npm_config_ignore_scripts"));
 
         Assert.Equal((true, Kept + " (--no-scripts --no-plugins, which this tool gave it):\n[install]\n[--no-scripts]\n[--no-plugins]"), await Run("composer", new TestIsolation()));
         Assert.False(runner.Started[2].Environment.ContainsKey("npm_config_ignore_scripts"));
+        Assert.Equal("composer.json", runner.Started[2].Environment["COMPOSER"]);
         Assert.Equal((true, "exit 0:\n[install]"), await Run("composer", TestIsolation.Under(new PassThroughMechanism())));
 
         await File.WriteAllTextAsync(Path.Combine(_worktree, "a.ts"), "\n", Token);

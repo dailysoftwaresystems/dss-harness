@@ -472,8 +472,8 @@ internal sealed class CodebaseGraphTree : IDisposable
 
     private CodebaseGraphService Made()
         => _files is { } files
-            ? new(_git, files, new OrchestrationStore(files, Output), _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(files, new OrchestrationStore(files, Output)), new GraphToolchains(Isolation, files, WindowsDouble.Disks(), Harness.Platform, Output, new AgentsWork(Harness.FileSystem, _git, Store, Harness.Identity)))
-            : new(_git, Harness.FileSystem, Store, _registry, _platform, new RunningToolDouble("9.9.9"), Output, Clock, Resolvers(Harness.FileSystem, Store), new GraphToolchains(Isolation, Harness.FileSystem, WindowsDouble.Disks(), Harness.Platform, Output, new AgentsWork(Harness.FileSystem, _git, Store, Harness.Identity)));
+            ? new(_git, files, new OrchestrationStore(files, Output), _registry, _platform, new RunningToolDouble("19.9.9"), Output, Clock, Resolvers(files, new OrchestrationStore(files, Output)), new GraphToolchains(Isolation, files, WindowsDouble.Disks(), Harness.Platform, Output, new AgentsWork(Harness.FileSystem, _git, Store, Harness.Identity)))
+            : new(_git, Harness.FileSystem, Store, _registry, _platform, new RunningToolDouble("19.9.9"), Output, Clock, Resolvers(Harness.FileSystem, Store), new GraphToolchains(Isolation, Harness.FileSystem, WindowsDouble.Disks(), Harness.Platform, Output, new AgentsWork(Harness.FileSystem, _git, Store, Harness.Identity)));
 
     /// <summary>
     /// The resolvers the service is given: those the test chose, or this build's of the languages the implementations it chose

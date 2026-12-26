@@ -84,7 +84,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     private readonly Dictionary<string, Seen> _seen = new(StringComparer.Ordinal);
 
     /// <summary>The revision of how a project's record and key are made: one made by another is made again.</summary>
-    public const int Revision = 18;
+    public const int Revision = 19;
 
     /// <summary>What begins the settings a bound extract is named with (<see cref="CodeGraphIds.ExtractName"/>): its projects' key follows.</summary>
     public const string Tag = "bound:";

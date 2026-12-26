@@ -179,6 +179,7 @@ public sealed partial class AgentToolRuntime
                     .Select(place => PathContainment.PlaceOf(_host.FileSystem, place))
                     .Distinct(PathCase.Comparer)])
             {
+                StandsIn = programs.StandsIn,
                 Tree = PathContainment.PlaceOf(_host.FileSystem, programs.Tree),
                 Downloads = PathContainment.PlaceOf(_host.FileSystem, Path.Combine(_run.Workspace.MainCheckout, HarnessLayout.DownloadsDirectoryName)),
                 Out = output?.Full,
@@ -252,7 +253,8 @@ public sealed partial class AgentToolRuntime
 
         foreach (var (name, value) in kept?.Set ?? new Dictionary<string, string>())
         {
-            environment[name] = value;
+            // The person's own is given by the one name the others are read by.
+            environment[name] = AgentProgramStarts.Persons.TryGetValue(name, out var other) && new[] { Variable(name), Variable(other) }.FirstOrDefault(own => own is { Length: > 0 }) is { } its ? its : value;
         }
 
         if (held.ForProcess is null && !judged.Known)

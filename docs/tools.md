@@ -655,7 +655,12 @@ and every member of its input.
     there a package manager installs only where no script of a package runs, whether it comes from a registry, a git
     repository, a directory, a tarball or a workspace: `npm` from npm 11 on, told by its own `package.json` beside
     the file started, by its environment; and `composer` from 2.2.0 on, told by its own file, given `--no-scripts --no-plugins`, so it runs no script
-    of the project's and loads no plugin. The answer says so. An older one, one whose version cannot be read there (a
+    of the project's and loads no plugin. The answer says so. Either installs in a folder below where the agent works too, `npm install --prefix tools/web` and
+    `composer install --working-dir=tools/web`, the verb first and the folder one of the agent's own tree.
+    An `npm` that would install above the tree - the tree has no `package.json` and a directory above has one, or one above has `workspaces` - is given `--prefix` and
+    the tree's folder, which the answer says; a `composer.json` whose `vendor-dir`, `bin-dir` or other directory lies outside the tree is refused, and
+    `composer` reads that file whatever `COMPOSER` names. `npm` keeps its cache, its logs and what it packs where it does by itself, whatever an `.npmrc` says; `-w`, `--workspaces` and an `.npmrc` that
+    names a `workspace` or another file of settings are refused: install in the workspace's own folder with `--prefix`. An older one, one whose version cannot be read there (a
     version manager's), npm's `-g`, an option not known to leave the scripts off, and every other package manager - `pnpm`,
     `yarn`, `bun`, `pip`, `uv`, `poetry`, `pipenv`, `pdm`, `hatch`, `conda`, `pixi`, `gem`, `bundle` - are refused by name, but
     for their verbs that only read - `pnpm`'s and `yarn`'s too, for either may first run another version of itself the project names, as an `npm`

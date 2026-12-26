@@ -1,5 +1,6 @@
 using System.Reflection;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Projects;
 using NSubstitute;
@@ -8,24 +9,27 @@ using Xunit.v3;
 
 namespace DssHarness.Tests;
 
-/// <summary>The binder's rows through SDK 8.0.1xx's compiler, Roslyn 4.8 (<see cref="OlderCompilerRows"/>).</summary>
-public sealed class Roslyn48Tests() : OlderCompilerRows("4.8.0");
-
-/// <summary>The binder's rows through SDK 9.0.3xx's compiler, Roslyn 4.14 (<see cref="OlderCompilerRows"/>).</summary>
-public sealed class Roslyn414Tests() : OlderCompilerRows("4.14.0");
-
 /// <summary>
-/// A repository whose build runs SDK 8 or 9 has its C# bound by that SDK's compiler as any other's: a compiler of <see cref="OlderCompilers"/> loads as
-/// the tool loads an SDK's and lacks nothing the part names, and the rows of the binder hold through it, run by this suite's own code loaded beside it. A
-/// row here for each class of them, so a class is dealt to a shard of its own.
+/// A repository whose build runs the oldest SDK C# is bound with (<see cref="CSharpCompilers.OldestSdk"/>) has it bound by that SDK's compiler as any other's: the oldest of it this machine holds loads as
+/// the tool loads one and lacks nothing the part names, and the rows of the binder hold through it, run by this suite's own code loaded beside it. A row here for each class of them.
 /// </summary>
-/// <param name="version">The compiler.</param>
-public abstract class OlderCompilerRows(string version)
+public sealed class OldestCompilerTests
 {
+    /// <summary>The oldest SDK of that release this machine holds; the row is skipped where it holds none.</summary>
+    private static async Task<DotnetSdk> SdkAsync()
+    {
+        var machine = new HarnessFactory().ProcessRunner;
+        Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
+        var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"] }, TestContext.Current.CancellationToken);
+        var oldest = HostProbes.ReadSdks(listed.StandardOutput).Where(sdk => sdk.Major == CSharpCompilers.OldestSdk).MinBy(sdk => Version.Parse(sdk.Version.Split('-')[0]));
+        Assert.SkipWhen(oldest is null, $"This machine holds no SDK of .NET {CSharpCompilers.OldestSdk}.");
+        return new DotnetSdk(oldest!.Version, Path.Combine(oldest.Location, oldest.Version));
+    }
+
     /// <summary>The compiler loads as an SDK's does and binds: the part names nothing it lacks.</summary>
     [Fact]
-    public void TheCompiler_LacksNothingThePartNames()
-        => Assert.Null(new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System).Of(new DotnetSdk(version, OlderCompilers.Sdk(version))).Unbound);
+    public async Task TheCompiler_LacksNothingThePartNames()
+        => Assert.Null(new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System).Of(await SdkAsync()).Unbound);
 
     /// <summary>The rows of <see cref="CSharpResolverTests"/> hold through the compiler.</summary>
     [Theory]
@@ -75,9 +79,6 @@ public abstract class OlderCompilerRows(string version)
     /// <summary>The rows that ask nothing of the compiler beside them: one each SDK of the machine binds by its own, and those that count the binder's work, which is the same through any.</summary>
     private static readonly IReadOnlySet<string> Elsewhere = new HashSet<string>(StringComparer.Ordinal)
     {
-        nameof(CSharpRazorTests.TheOldestSdk8OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes),
-        nameof(CSharpRazorTests.TheNewestSdk8OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes),
-        nameof(CSharpRazorTests.TheNewestSdk9OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes),
         nameof(CSharpRazorTests.TheNewestSdk10OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes),
         nameof(CSharpRazorTests.TheNewestSdk11OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes),
         nameof(CSharpRazorTests.BindingAPage_IsLinearInWhatItWrites),
@@ -85,6 +86,7 @@ public abstract class OlderCompilerRows(string version)
         nameof(CSharpGeneratedWalkTests.ManyProjectsWhoseTypesBuildOnAGeneratedType_AreBoundAndStoredInWhatIsLinearInThem),
         nameof(CSharpGeneratedWalkTests.WhatIsStoredOfGeneratedMembers_GrowsWithWhatTheirCodeNames),
         nameof(CSharpExtractorTests.AChainOfAHundredThousandNames_IsReadWhole),
+        nameof(CSharpExtractorTests.TheParser_EntersTheToolWithItsEnglishResourcesAlone),
         nameof(CSharpNamedTests.WhatABodyNames_IsToldAsABuildsOwnCompilerTellsIt_ByEachSdksCompiler),
     };
 
@@ -92,17 +94,10 @@ public abstract class OlderCompilerRows(string version)
     public static TheoryData<string> RowsOf(Type type)
         => [.. type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Where(method => method.GetCustomAttributes().OfType<IFactAttribute>().Any() && !Elsewhere.Contains(method.Name)).Select(method => method.Name)];
 
-    /// <summary>The rows that ask what came to C# since, by their names: the first compiler that has it, and what it is.</summary>
-    private static readonly IReadOnlyDictionary<string, (Version Since, string What)> Later = new Dictionary<string, (Version Since, string What)>(StringComparer.Ordinal)
+    private static async Task HoldsAsync(Type of, string row)
     {
-        [nameof(CSharpResolverTests.AMemberTheCompilerMakes_IsBoundToTheTypeThatMakesIt_AReferenceNeverAMaking)] = (new Version(5, 0), "C# 14's 'field'"),
-        [nameof(CSharpExtractorTests.ADeclaration_KnowsItsSignature_ItsSummary_ItsBody_ItsArity_AndItsMarks)] = (new Version(4, 14), "C# 14's extension blocks, a preview of 4.14"),
-        [nameof(CSharpExtractorTests.AnExtensionBlocksMembers_AreItsClasss_CalledOnItsReceiver)] = (new Version(4, 14), "C# 14's extension blocks, a preview of 4.14"),
-    };
-
-    private async Task HoldsAsync(Type of, string row)
-    {
-        var type = BesideCompiler.Of(OlderCompilers.Folder(version), of);
+        var sdk = await SdkAsync();
+        var type = BesideCompiler.Of(CSharpCompilers.CompilerBelow(Path.Combine(sdk.Folder, CSharpCompilers.Targets)), of);
         var method = type.GetMethod(row)!;
         await using var held = new DisposalTracker();
         var failed = new List<string>();
@@ -138,14 +133,7 @@ public abstract class OlderCompilerRows(string version)
             }
         }
 
-        Assert.SkipUnless(ran > 0, $"No run of the row can be asked through Roslyn {version} on this machine: each says so itself.");
-
-        // A row that asks what came to C# after the compiler is held to that: listed for nothing, it would hide what fails later.
-        if (Later.TryGetValue(row, out var asks) && Version.Parse(version) < asks.Since)
-        {
-            Assert.True(failed.Count > 0, $"the row holds through {version}: it asks nothing later ({asks.What})");
-            Assert.Skip($"It asks what came with Roslyn {asks.Since}: {asks.What}.");
-        }
+        Assert.SkipUnless(ran > 0, $"No run of the row can be asked through SDK {sdk.Version}'s compiler on this machine: each says so itself.");
 
         Assert.True(failed.Count == 0, string.Join("\n\n", failed));
     }

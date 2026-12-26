@@ -1658,7 +1658,7 @@ internal sealed class CSharpReach
     /// <summary>Each class, structure, record and enum <paramref name="tree"/> declares, in its order: none in the code of a member.</summary>
     internal static IEnumerable<BaseTypeDeclarationSyntax> TypesOf(SyntaxTree tree)
         => tree.GetRoot().DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax)
-            .OfType<BaseTypeDeclarationSyntax>().Where(type => CSharpLater.ExtensionBlock(type) is null);
+            .OfType<BaseTypeDeclarationSyntax>().Where(type => type is not ExtensionBlockDeclarationSyntax);
 
     /// <summary>The ids of the nodes of <paramref name="extract"/> declared where <paramref name="rows"/> begin.</summary>
     private static IEnumerable<string> IdsAt(FileExtract? extract, IReadOnlyCollection<ExtractSurfaceRow> rows)

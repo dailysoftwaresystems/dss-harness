@@ -183,6 +183,32 @@ public sealed class BuildToolsTests
     }
 
     /// <summary>
+    /// A machine whose image is said to hold a clang that is served fails the test where the tool finds none, with the tool's own words; one of which that is not said - whatever build
+    /// tools it holds - goes on, as does one that serves.
+    /// </summary>
+    [Fact]
+    public void AnImageMeantToHoldAClang_FailsWhereNoneIsServed_AndNoOtherDoes()
+    {
+        const string Unserved = "it is too old: it says it is 'clang version 18.1.3'";
+
+        var meant = Raised(() => BuildTools.NeedClang(name => name == BuildTools.ClangVariable ? "1" : null, Unserved));
+
+        Assert.StartsWith($"{Unserved}. {BuildTools.ClangVariable} is set, ", Failure(meant).Message, StringComparison.Ordinal);
+        BuildTools.NeedClang(name => name == BuildTools.ClangVariable ? null : "1", Unserved);
+        BuildTools.NeedClang(_ => "1", null);
+    }
+
+    /// <summary>Every image the suite runs on is said to hold a clang that is served, but the two whose own are too old, each of which the suite still runs on.</summary>
+    [Fact]
+    public void EveryImageButTwo_IsSaidToHoldAClangThatIsServed()
+    {
+        string[] old = ["ubuntu-24.04-arm", "macos-15-intel"];
+
+        Assert.Contains($"{BuildTools.ClangVariable}: ${{{{ {string.Join(" && ", old.Select(os => $"matrix.os != '{os}'"))} && '1' || '' }}}}", WorkflowFiles.StepNamed("test.yml", "Test"));
+        Assert.All(old, os => Assert.Contains(WorkflowFiles.StepNamed("test.yml", "Deal"), line => line.StartsWith($"{os} ", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
     /// The runner that holds every test runner is given mypy and pytest, by the variable the suite reads: each package at one
     /// version held to a checksum, its installer told to take none that is not.
     /// </summary>

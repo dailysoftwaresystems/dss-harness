@@ -1,6 +1,8 @@
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Platform;
 
@@ -49,8 +51,35 @@ public sealed class WindowsFilePermissions : IFilePermissions
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         // Windows has no execute bit. Whether a file runs is decided by its extension,
-        // which the caller has already chosen.
-        return File.Exists(path);
+        // which the caller has already chosen - but for an entry that stands in for a program that is not there.
+        return File.Exists(path) && !StandsIn(path);
+    }
+
+    /// <summary>The file of Windows' own the app execution aliases <c>python.exe</c> and <c>python3.exe</c> start where no Python is installed: it prints that none is, or opens the Store.</summary>
+    private const string PythonRedirector = "AppInstallerPythonRedirector.exe";
+
+    /// <summary>
+    /// Told by what the alias starts, never by where it stands: Python's own from the Store, and its install manager's, are aliases in the same folder. An alias that cannot be read is not taken for one:
+    /// its start then says what is wrong. Only an entry of Python's name is looked into.
+    /// </summary>
+    /// <inheritdoc/>
+    public bool StandsIn(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        if (!IFilePermissions.MayStandIn(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            return WindowsLinks.AliasTargetOf(Path.GetFullPath(path)) is { } starts && Path.GetFileName(starts).Equals(PythonRedirector, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return false;
+        }
     }
 
     public void SetExecutable(string path, bool executable)

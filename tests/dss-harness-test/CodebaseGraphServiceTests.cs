@@ -51,7 +51,7 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(CodeFileStates.Outlined, manifest.Files["README.md"].State);
         Assert.Equal(CodeFileStates.Listed, manifest.Files["notes.txt"].State);
         Assert.Equal(CodeFileStates.Binary, manifest.Files["logo.bin"].State);
-        Assert.Equal("9.9.9", manifest.Tool);
+        Assert.Equal("19.9.9", manifest.Tool);
         Assert.Equal(graph.Tree, manifest.Tree);
         Assert.Equal(manifest.Digest, symbols.Graph);
         Assert.Contains(symbols.Edges, edge => edge is { From: "toy:A", To: "toy:B", Kind: CodeEdgeKinds.Instantiates, Confidence: CodeConfidences.Doubted });
@@ -1959,19 +1959,19 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
-    /// Where a tree's C# reading cannot be had, each file whose implementation reads a name by it - a project and a
-    /// <c>.props</c>, each with a <c>Using</c> item - says that name untold with why, its extract held by that reading's key; a
-    /// solution and an XML data file of the same tree, whose implementations read none by it, hold no key and no such mark.
-    /// Red where a file's kind is not what says whose names it reads.
+    /// Where a tree's SDK is not told, each file whose implementation reads a name by C#'s reading - a project and a <c>.props</c>, each with a <c>Using</c> item - has that name read as an SDK's reads it, by the compiler
+    /// the tool ships with, whose key it is held by, so once an SDK is told it is read again; what binds the project is lacking, with why. A solution and an XML data file of the same tree, whose implementations read none
+    /// by it, hold no key. Red where a reading no SDK bound is held as one's.
     /// </summary>
     [Fact]
-    public async Task ATreesUsingItems_AreUntoldWhereItsReadingCannotBeHad_AndNoFileThatHoldsNoneIs()
+    public async Task ATreesUsingItems_AreReadByTheToolsOwnCompiler_WhereNoSdkIsTold_AndAgainOnceOneIs()
     {
         using var graph = await Graph.CreateAsync();
         graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
         graph.Msbuild.Installed = false;
         const string Using = "<Project>\n  <ItemGroup>\n    <Using Include=\"A.B\" />\n  </ItemGroup>\n</Project>\n";
         graph.Write("App.csproj", Using.Replace("<Project>", "<Project Sdk=\"Microsoft.NET.Sdk\">", StringComparison.Ordinal));
+        graph.Write("A.cs", "class A { }\n");
         graph.Write("Directory.Build.props", Using);
         graph.Write("App.slnx", "<Solution>\n</Solution>\n");
         graph.Write("pom.xml", "<project>\n  <artifactId>app</artifactId>\n</project>\n");
@@ -1979,18 +1979,22 @@ public sealed class CodebaseGraphServiceTests
         await graph.SyncAsync();
         var (_, why) = await new CSharpCompilers(graph.Msbuild, graph.Harness.FileSystem, TestHost.System).SdkAsync(graph.Tree, TestContext.Current.CancellationToken);
         var files = graph.Manifest().Files;
+        var key = CodeGraphReadings.Digest(null, [], $"C# by SDK '{CSharpCompilers.NoSdk}''s compiler {CSharpBoundWith.Running(CSharpCompilers.NoSdk).Compiler}");
         var read = (await graph.ReadOnlyAsync())!;
-        var key = CodeGraphReadings.Digest(null, [], $"untold: {why}");
-        string[] untold = [$"a Using item whose names the tree's csharp reading reads, which cannot be had: {why} - a namespace, a type or an alias every C# file of its project imports, not told"];
+        var props = read.Extract("Directory.Build.props")!;
 
         Assert.NotNull(why);
-        Assert.Equal([key, key, null, null], new[] { "App.csproj", "Directory.Build.props", "App.slnx", "pom.xml" }.Select(path => files[path].Settings));
-        Assert.Equal(untold, Usings("App.csproj"));
-        Assert.Equal(untold, Usings("Directory.Build.props"));
-        Assert.Empty(Usings("App.slnx"));
-        Assert.Empty(Usings("pom.xml"));
+        Assert.Equal([key, key, null, null], new[] { "App.csproj", "Directory.Build.props", "App.slnx", "pom.xml" }.Select(path => CodeGraphReadings.Read(files[path].Settings)));
+        Assert.All(new[] { "App.csproj", "Directory.Build.props" }, path => Assert.DoesNotContain(read.Extract(path)!.Dynamic, mark => mark.Kind == MsbuildItems.UnseenUsing));
+        Assert.Contains(why, Assert.Single(new CodebaseGraphQueries(read).Affecting.Lacking).Lack.Why, StringComparison.Ordinal);
 
-        IEnumerable<string> Usings(string path) => read.Extract(path)!.Dynamic.Where(mark => mark.Kind == MsbuildItems.UnseenUsing).Select(mark => mark.Why);
+        graph.Msbuild.Installed = true;
+        await graph.SyncAsync();
+
+        Assert.NotEqual(key, graph.Manifest().Files["Directory.Build.props"].Settings);
+        Assert.Equal(Told(props), Told((await graph.ReadOnlyAsync())!.Extract("Directory.Build.props")!));
+
+        static string Told(FileExtract extract) => System.Text.Json.JsonSerializer.Serialize(extract);
     }
 
     /// <summary>
@@ -4620,7 +4624,7 @@ public sealed class CodebaseGraphServiceTests
         await graph.CommitAsync();
         await graph.SyncAsync();
         var manifest = graph.Manifest();
-        var line = new CodeGraphManifestChange(manifest.Journal!, "9.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
+        var line = new CodeGraphManifestChange(manifest.Journal!, "19.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
         File.WriteAllText(graph.Run.GraphJournalFile, JsonSerializer.Serialize(line, JsonStateFile.LineOptions) + "\n");
         var unread = Assert.Throws<HarnessException>(() => graph.Store.ReadGraphManifest(graph.Run)).Cause;
         graph.Write("a.toy", "class A\nclass Aa\n");
@@ -4680,7 +4684,7 @@ public sealed class CodebaseGraphServiceTests
         await graph.CommitAsync();
         await graph.WithFiles(files).SyncAsync();
         var manifest = graph.Manifest();
-        var line = new CodeGraphManifestChange(manifest.Journal!, "9.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
+        var line = new CodeGraphManifestChange(manifest.Journal!, "19.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
         var bad = JsonSerializer.Serialize(line, JsonStateFile.LineOptions) + "\n";
         File.WriteAllText(graph.Run.GraphJournalFile, bad);
         var unread = Assert.Throws<HarnessException>(() => graph.Store.ReadGraphManifest(graph.Run)).Cause;

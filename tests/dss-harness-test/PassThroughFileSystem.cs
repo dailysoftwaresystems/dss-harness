@@ -106,6 +106,8 @@ internal class PassThroughFileSystem(IFileSystem inner) : IFileSystem
 
     public virtual string? OpensAt(string path) => inner.OpensAt(path);
 
+    public virtual string? AliasTargetOf(string path) => inner.AliasTargetOf(path);
+
     public virtual HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => inner.Hold(anchor, directory, make, asked);
 
     public virtual IAppendFile OpenForAppend(string path) => inner.OpenForAppend(path);

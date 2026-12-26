@@ -246,8 +246,11 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <summary>The build's own compiler, which runs its generators.</summary>
     public string Compiler => Path.Combine(CSharpCompilers.CompilerBelow(RoslynTargetsPath), "csc.dll");
 
+    /// <summary>The version <c>dotnet --version</c> answers in a folder and below it, in place of <see cref="SdkVersion"/>, by the folder's full path: what a global.json there names. An empty one is none it finds.</summary>
+    public Dictionary<string, string> Versions { get; } = new(Paths);
+
     /// <summary>The version of the SDK it is, as <c>dotnet --version</c> answers it.</summary>
-    public const string SdkVersion = "9.9.9";
+    public const string SdkVersion = "19.9.9";
 
     /// <summary>
     /// The SDK's own folder, as <c>dotnet --info</c>'s Base Path names it: the one whose Roslyn folder its builds name unless
@@ -260,12 +263,13 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <c>--info</c> its folder (<see cref="SdkFolder"/>), whose compiler - the one the tool ships with, copied there the first
     /// time it is asked - binds the tree; null for any other question.
     /// </summary>
-    private ProcessResult? SdkAnswer(IReadOnlyList<string> arguments)
+    private ProcessResult? SdkAnswer(IReadOnlyList<string> arguments, string? folder)
     {
         switch (arguments)
         {
             case ["--version"]:
-                return Result(0, SdkVersion + "\n");
+                var version = UpwardLookups.FoldersFrom(folder!).Select(Versions.GetValueOrDefault).FirstOrDefault(version => version is not null) ?? SdkVersion;
+                return version.Length > 0 ? Result(0, version + "\n") : Result(145, "A compatible .NET SDK was not found.\n");
             case ["--info"]:
                 lock (_sdk)
                 {
@@ -303,9 +307,6 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
     /// <summary>The folder NuGet keeps the machine's packages in where nothing names one: <c>.nuget/packages</c> in the user's home.</summary>
     public string DefaultPackages => Path.Combine(_sdk.Path, "home", ".nuget", "packages");
-
-    /// <summary>Whether its SDK's Razor generator writes as the 8.0.1xx's does (<see cref="RazorDouble.Of"/>).</summary>
-    public bool OlderRazor { get; set; }
 
     /// <summary>The SDK's Razor generator, which the build of a project of a Razor SDK runs.</summary>
     public string RazorGenerator => Path.Combine(_sdk.Path, "sdk", "Sdks", "Microsoft.NET.Sdk.Razor", "source-generators", RazorDouble.Assembly + ".dll");
@@ -433,7 +434,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             return Task.FromResult(Result(145, "The command could not be loaded, possibly because:\n  * You intended to execute a .NET SDK command:\n      A compatible .NET SDK was not found.\n"));
         }
 
-        if (SdkAnswer(request.Arguments) is { } sdk)
+        if (SdkAnswer(request.Arguments, request.WorkingDirectory) is { } sdk)
         {
             return Task.FromResult(sdk);
         }
@@ -1483,7 +1484,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         // A file no analyzer configuration places is one the real generator writes nothing of.
         var files = parsed.AdditionalFiles.Select(file => Path.GetFullPath(file.Path)).Where(file => RazorDouble.Is(file) && File.Exists(file) && placed.ContainsKey(file)).Select(file => (file, placed[file], File.ReadAllText(file))).ToList();
 
-        foreach (var (hint, text) in RazorDouble.Of(files, root, Generating(parsed, cancellationToken), OlderRazor))
+        foreach (var (hint, text) in RazorDouble.Of(files, root, Generating(parsed, cancellationToken)))
         {
             write(Path.Combine(written, RazorDouble.Assembly, RazorDouble.Type, hint), text);
         }

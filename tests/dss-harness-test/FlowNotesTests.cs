@@ -225,6 +225,55 @@ public sealed class FlowNotesTests
     }
 
     /// <summary>
+    /// A note reads given only once it is written to its agent: one its client holds - a launch that has not said what it runs as is
+    /// written nothing - waits, though one after it was written, and is given again after a crash there, or after a stop.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ANoteItsClientOnlyHolds_Waits_ThroughACrashAndAStop(bool crash)
+    {
+        using var temp = new TempDirectory();
+        var definition = Definition();
+        var (harness, layout, records) = Records(temp.Path, definition);
+        FlowNotesFile? notes = null;
+
+        using (records)
+        {
+            var runner = new Runner();
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+            var session = coordinator.RunAsync(Token);
+            var build = await runner.AskedAsync("build");
+            var held = Hint("n1", ItemOf(build), "held");
+            notes = Notes(held, Hint("n2", ItemOf(build), "written"));
+            coordinator.TakeNotes(Notes(held));
+            Assert.Equal("n1", (await TakenAsync(build, written: false)).Id);
+            coordinator.TakeNotes(notes);
+            Assert.Equal("n2", (await TakenAsync(build)).Id);
+
+            // The loop took both before it recorded the one that was written.
+            while (harness.OrchestrationStore.ReadSpeltTold(layout, $"{One}.build") is not { Count: > 0 })
+            {
+                await Task.Delay(10, Token);
+            }
+
+            Assert.Equal([("n1", null, "waiting"), ("n2", $"{One}.build", "given")], Fates(harness, layout, notes));
+
+            if (!crash)
+            {
+                build.Run.Telling!.Messages.GiveBack([new AgentMessage(held.Message(), "n1") { Kind = AgentMessageKind.Note }]);
+                coordinator.RequestStop();
+                _ = await coordinator.Ends(session);
+                Assert.Equal([("n1", null, "waiting"), ("n2", $"{One}.build", "given")], Fates(harness, layout, notes));
+            }
+        }
+
+        var cut = new FlowCutAttempt(new FlowStepAttempt(1), [], At) { MessagesRead = new HashSet<string>(["n2"], StringComparer.Ordinal) };
+        await ResumedAsync(harness, temp.Path, layout, definition, notes, crash ? new Account(cut) : null, given: ["n1"], before: ["n2"]);
+        Assert.All(Fates(harness, layout, notes), fate => Assert.Equal("given", fate.State));
+    }
+
+    /// <summary>
     /// After a crash the stream of the attempt it cut off says what its agent read: a note with an answer of the model after it
     /// stays given, and one with none is given again; where the stream does not read, each of that attempt's is given again.
     /// </summary>
@@ -249,7 +298,7 @@ public sealed class FlowNotesTests
             _ = await TakenAsync(build);
             _ = await TakenAsync(build);
 
-            // The crash, both posted to the agent at work.
+            // The crash, both written to the agent at work.
             while (harness.OrchestrationStore.ReadSpeltTold(layout, $"{One}.build") is not { Count: 2 })
             {
                 await Task.Delay(10, Token);
@@ -305,7 +354,7 @@ public sealed class FlowNotesTests
         var text = FlowRunReport.Text(report).ReplaceLineEndings("\n");
         Assert.Contains("'lexer' and 'parser' sent each other notes: 1 one way and 1 the other", text, StringComparison.Ordinal);
         Assert.Contains($"n1 from the agent at work on 'parser' to 'lexer' about src/lexer.h (Token): it was moved; given to {ItemSteps.One}.implement at {FlowTimeConverter.Written(At)}: Token is in tokens.h now.", text, StringComparison.Ordinal);
-        Assert.Contains("n2 from the agent at work on 'lexer' to 'parser' about src/lexer.h (Token): a fault was found in it; waiting for a step of the work item that writes its code: It is not.", text, StringComparison.Ordinal);
+        Assert.Contains("n2 from the agent at work on 'lexer' to 'parser' about src/lexer.h (Token): a fault was found in it; waiting to be given to a step of the work item that writes its code: It is not.", text, StringComparison.Ordinal);
     }
 
     /// <summary>What the engine does with the notes of a run is linear in them: ten times as many cost no more than ten times and a little.</summary>
@@ -365,11 +414,17 @@ public sealed class FlowNotesTests
     /// <summary>The work item a step at work is of, as the run names it.</summary>
     private static string ItemOf(Asked step) => step.Run.Ids.ItemOrNone(step.Run.Instance)!;
 
-    /// <summary>What the agent of a step at work is given next, once it is.</summary>
-    internal static async Task<(string? Id, string Text, AgentMessageKind Kind)> TakenAsync(Asked step)
+    /// <summary>What the agent of a step at work is given next, once it is, written to it unless <paramref name="written"/> says its client only holds it yet.</summary>
+    internal static async Task<(string? Id, string Text, AgentMessageKind Kind)> TakenAsync(Asked step, bool written = true)
     {
         Assert.True(await step.Run.Telling!.Messages.WaitToReadAsync(Token).AsTask().WaitAsync(TestBound.Hang, Token));
         Assert.True(step.Run.Telling.Messages.TryTake(out var message));
+
+        if (written)
+        {
+            step.Run.Events.MessageWritten(message.Id!);
+        }
+
         return (message.Id, message.Text, message.Kind);
     }
 

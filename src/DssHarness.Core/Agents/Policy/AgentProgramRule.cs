@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -18,6 +19,9 @@ namespace DssHarness.Core.Agents.Policy;
 /// <param name="AgentPlaces">Every place an agent's work can write, each as its links lead (<see cref="PathContainment.PlaceOf"/>).</param>
 internal sealed record ProgramGround(IFileSystem Files, bool Windows, string? Path, string Directory, Func<string, bool> IsExecutable, IReadOnlyList<string> AgentPlaces)
 {
+    /// <summary>Whether a file only stands in the place of a program that is not installed (<see cref="Platform.IFilePermissions.StandsIn"/>); none does where nothing says so.</summary>
+    public Func<string, bool> StandsIn { get; init; } = _ => false;
+
     /// <summary>Whether <paramref name="path"/> leads into a place an agent's work can write.</summary>
     /// <param name="path">A whole path.</param>
     /// <exception cref="UntoldPathException">Where it leads cannot be told past a place, which is named.</exception>
@@ -225,7 +229,7 @@ internal static class AgentProgramRule
                 return new(null, $"{said}'{called}' {given}");
             }
 
-            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files), setting => DenoSettings(ground, words, setting));
+            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files), setting => DenoSettings(ground, words, setting), folder => IsOwnFolder(ground, folder), () => NpmsFolder(ground), folders => NpmrcOutside(ground, folders), folder => ComposersPlace(ground, folder));
             unheld ??= fetched.Unheld ?? judged.Unheld ?? hooks?.Unheld
                 ?? (hooks?.Set == AgentProgramStarts.BundleOff && Configured(ground, Path.Combine(".bundle", "config"), "BUNDLE_AUTO_INSTALL", nearest: false) is { } installing ? $"'{installing}' has it install what is missing, which may run code of packages" : null);
             kept = kept?.With(hooks) ?? hooks;
@@ -337,6 +341,133 @@ internal static class AgentProgramRule
     private static string? Place(ProgramGround ground, string path)
         => path.Length > 0 && IsAsked(ground, path) && AgentProgramPlaces.Opened(ground.Files, ground.Directory, path) is { } place && IsAsked(ground, place) ? place : null;
 
+    /// <summary>
+    /// Whether <paramref name="path"/>, a folder a package manager is told to install in, is one of the agent's own tree, there or not yet, and none of what was fetched: where the system opens it, and where it leads with
+    /// each <c>..</c> taken off its text, for npm reads it so. One npm would read as another - a home's <c>~</c>, a <c>${NAME}</c> of its environment, what it takes off the ends (<see cref="Runtime.ConfinedPaths.IsReadAsGiven"/>) - is none.
+    /// </summary>
+    private static bool IsOwnFolder(ProgramGround ground, string path)
+        => Runtime.ConfinedPaths.Misspelled(path, ground.Windows) is null && Runtime.ConfinedPaths.IsReadAsGiven(path) && !path.Contains("${", StringComparison.Ordinal)
+            && new[] { path, Path.GetFullPath(path, Stands(ground)) }.All(spelt => Place(ground, spelt) is { } place && ground.InTree(place) && ground.Places?.Leads(place) != true);
+
+    /// <summary>
+    /// The folder npm is to be told to install in, for it would install above the agent's tree by itself; null where it stays in the tree. Told no folder, npm takes the nearest above where it starts, itself among them, that has a
+    /// <c>package.json</c> or a <c>node_modules</c>, and in its place the folder above that one whose <c>package.json</c> has it among its <c>workspaces</c>. Only the word is asked before that, not npm's environment.
+    /// </summary>
+    internal static string? NpmsFolder(ProgramGround ground)
+    {
+        var stands = Stands(ground);
+        string? found = null;
+
+        for (var directory = stands; directory is not null; directory = Path.GetDirectoryName(directory))
+        {
+            var package = Path.Combine(directory, "package.json");
+            var inside = Place(ground, directory) is { } place && ground.InTree(place);
+
+            if (found is null)
+            {
+                if (IsFile(ground, package) || (Place(ground, Path.Combine(directory, "node_modules")) is { } modules && ground.Files.KindOf(modules) == PathKind.Directory))
+                {
+                    if (!inside)
+                    {
+                        return stands;
+                    }
+
+                    found = directory;
+                }
+            }
+            else if (!inside && Holds(ground, package, static text => text.Contains("workspaces", StringComparison.Ordinal) || text.Contains("\\u", StringComparison.Ordinal)) == true)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The setting of an <c>.npmrc</c> in <paramref name="folders"/>, or, where none is given, in the directories of the tree at and above where npm starts, that npm's environment cannot overrule and that may have it write outside
+    /// the tree, as a clause; null where none does: a <c>workspace</c>, which may be a folder outside, another file of settings, which may name one, and a name not made of the letters npm's own settings and a registry's are named by, which npm may read as another: by a quote, an escape, a <c>${NAME}</c>, or the <c>;</c> or <c>#</c> that ends it.
+    /// </summary>
+    private static string? NpmrcOutside(ProgramGround ground, IReadOnlyList<string> folders)
+    {
+        var asked = folders.Count > 0 ? folders : Above(Stands(ground)).TakeWhile(directory => Place(ground, directory) is { } place && ground.InTree(place));
+        string? met = null;
+
+        foreach (var file in asked.Select(folder => Path.Combine(folder, ".npmrc")))
+        {
+            if (Holds(ground, file, text => (met = text.Split('\r', '\n').Select(static line => line.Split('=')[0].Trim()).FirstOrDefault(Outside)) is not null) == true)
+            {
+                return $"'{file}' {(met is null ? "is not read" : $"sets '{ReportText.Printable(met)}'")}";
+            }
+        }
+
+        return null;
+
+        static bool Outside(string name)
+        {
+            var plain = name.EndsWith("[]", StringComparison.Ordinal) ? name[..^2] : name;
+
+            return name is not ("" or [';' or '#', ..]) && (plain is "" or "workspace" or "userconfig" or "globalconfig" || !plain.All(static letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_' or '.' or ':' or '/' or '@' or '%' or '~'));
+        }
+
+        static IEnumerable<string> Above(string directory)
+        {
+            for (var at = directory; at is not null; at = Path.GetDirectoryName(at))
+            {
+                yield return at;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Why composer may write outside the agent's tree by a directory the <c>composer.json</c> in <paramref name="folder"/> names - where its packages, their programs or what it keeps go; null where each is of the tree, or
+    /// none is named. Composer would take the first two from its environment, but a value put there would move a project's own; so what the file says is looked at.
+    /// </summary>
+    /// <param name="ground">The machine.</param>
+    /// <param name="folder">The folder composer works in; null for the one it starts in.</param>
+    private static string? ComposersPlace(ProgramGround ground, string? folder)
+    {
+        const string Own = "{$vendor-dir}";
+        var file = Path.Combine(folder ?? ground.Directory, "composer.json");
+
+        if (Place(ground, file) is not { } place)
+        {
+            return $"where '{file}' leads cannot be asked, and it may name a directory outside what your work may write";
+        }
+
+        if (ground.Files.KindOf(place) != PathKind.File)
+        {
+            return null;
+        }
+
+        try
+        {
+            // One that says a name twice is not read, for which of the two composer takes is its reader's own.
+            if ((JsonDepth.ParseNode(ground.Files.ReadAllText(place), JsonDepth.Document with { AllowDuplicateProperties = false }) as JsonObject)?["config"] is not JsonObject config)
+            {
+                return null;
+            }
+
+            var vendor = config["vendor-dir"] is JsonValue named && named.TryGetValue<string>(out var said) ? said : "vendor";
+
+            foreach (var (name, given) in config.Where(static setting => setting.Key.EndsWith("-dir", StringComparison.Ordinal) || setting.Key == "home"))
+            {
+                // A value composer reads a variable, a home or another setting in is told by none of its text.
+                if (given is not JsonValue single || !single.TryGetValue<string>(out var text) || text.Replace(Own, vendor, StringComparison.Ordinal) is not { } value
+                    || value.AsSpan().ContainsAny("${") || value is ['%' or '~', ..] || !Runtime.ConfinedPaths.IsReadAsGiven(value) || !IsOwnFolder(ground, Path.Combine(folder ?? ground.Directory, value)))
+                {
+                    return $"'{file}' has '{name}' name {ReportText.Printable(given?.ToText() ?? "null")}, which is not told to lie in what your work may write: name a directory of your own tree by its path";
+                }
+            }
+        }
+        catch (JsonException unread)
+        {
+            return $"'{file}' does not read, and may name a directory outside what your work may write: {ReportText.Sentence(unread.Message)}";
+        }
+
+        return null;
+    }
+
     /// <summary>Whether a file stands where <paramref name="path"/> leads, as a program that opens it finds one.</summary>
     private static bool IsFile(ProgramGround ground, string path) => Place(ground, path) is { } place && ground.Files.KindOf(place) == PathKind.File;
 
@@ -347,7 +478,7 @@ internal static class AgentProgramRule
     private static bool? Holds(ProgramGround ground, string file, Func<string, bool> holding)
         => AgentProgramPlaces.Opened(ground.Files, ground.Directory, file) is not { } place ? null
             : !IsAsked(ground, place) ? true
-            : ground.Files.KindOf(place) == PathKind.File ? holding(ground.Files.ReadAllText(file))
+            : ground.Files.KindOf(place) == PathKind.File ? holding(ground.Files.ReadAllText(place))
             : null;
 
     /// <summary>
@@ -453,6 +584,7 @@ internal static class AgentProgramRule
         if (there is not { } file)
         {
             return batch is not null ? new(null, $"'{program}' {Batch(batch)}")
+                : by is null && StandIn(program, ground) is { } standIn ? new(null, $"there is no program '{program}': {standIn}", Missing: true)
                 : ProcessRunner.IsPath(program) ? new(null, $"there is no program at '{program}'", Missing: true)
                 : by is not null ? new(null, null) { Known = IsKnown(program) }
                 : new(null, $"there is no program '{program}' on the PATH, whose directories an agent's work can write are passed over: name one there by its path", Missing: true);
@@ -606,10 +738,10 @@ internal static class AgentProgramRule
                 return said + elsewhere;
             }
 
-            var led = ground.Files.ResolveLinks(at);
+            var led = StartedAt(ground, at);
             var real = ground.Windows && ProgramTable.ShortNamed(led) ? ground.Files.FinalPathAt(led) : led;
 
-            if (ground.Places?.Leads(real) == true)
+            if (ground.Places?.Holds(real) == true)
             {
                 return $"{said}is '{real}', which was fetched from the web and is data, never run";
             }
@@ -720,7 +852,8 @@ internal static class AgentProgramRule
 
     /// <summary>
     /// Why the file at <paramref name="path"/> is started from nowhere on this machine's own drives: by where its links
-    /// lead, told by their text, before the file is opened. Null where it is, and off Windows.
+    /// lead, told by their text, before the file is opened. So is an app execution alias (<see cref="StartedAt"/>), by the program it names;
+    /// one where an agent's work can write is refused whatever it names, for the system puts none there and an agent alone would have. Null where it is, and off Windows.
     /// </summary>
     private static string? Elsewhere(string path, ProgramGround ground)
     {
@@ -734,12 +867,23 @@ internal static class AgentProgramRule
             return $"lies on a share, '{path}', and an agent's program is started from this machine's own drives alone";
         }
 
-        var real = ground.Files.ResolveLinks(path);
+        var led = ground.Files.ResolveLinks(path);
+
+        if (!ground.OnAShare(led) && (ground.InTree(led) || ground.Holds(led)) && ground.Files.AliasTargetOf(led) is { } named)
+        {
+            return $"is an app execution alias of Windows that starts '{named}', and lies where an agent's work can write, where Windows puts none: name the program itself";
+        }
+
+        var real = StartedAt(ground, led);
 
         return ground.OnAShare(real) ? $"leads to a share, '{real}', and an agent's program is started from this machine's own drives alone"
             : Runtime.ConfinedPaths.Misspelled(real, windows: true) is { } misspelled ? $"leads to '{real}', which {misspelled}"
             : null;
     }
+
+    /// <summary>The file that is started where <paramref name="path"/> is, whole: where its links lead, and on Windows on through an app execution alias to the program it names (<see cref="AgentProgramPlaces.Started"/>).</summary>
+    private static string StartedAt(ProgramGround ground, string path)
+        => ground.Files.ResolveLinks(path) is var led && ground.Windows ? AgentProgramPlaces.Started(ground.Files, led, ground.OnAShare) : led;
 
     /// <summary>Whether a table of programs holds <paramref name="name"/>, whatever it does.</summary>
     /// <param name="name">The program, by its name or a path.</param>
@@ -887,6 +1031,10 @@ internal static class AgentProgramRule
             : null;
     }
 
+    /// <summary>What stands in the place of <paramref name="program"/>, which was not found, as <see cref="Platform.IFilePermissions.StandIn"/> says it; null where nothing does.</summary>
+    private static string? StandIn(string program, ProgramGround ground)
+        => FileOf(program, ground with { IsExecutable = ground.StandsIn }) is { } at ? Platform.IFilePermissions.StandIn(at) : null;
+
     /// <summary>The file a process started where the program starts finds for <paramref name="program"/>; null where there is none.</summary>
     private static string? FileOf(string program, ProgramGround ground)
     {
@@ -931,6 +1079,7 @@ internal static class AgentProgramRule
         var line = start[2..];
         var end = line.IndexOf((byte)'\n');
 
-        return Encoding.UTF8.GetString(end < 0 ? line : line[..end]).Trim();
+        // As the system takes it: a blank and a tab alone are taken off, and any other character is one of the name of the file it opens.
+        return Encoding.UTF8.GetString(end < 0 ? line : line[..end]).Trim(' ', '\t');
     }
 }

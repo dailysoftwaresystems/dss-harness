@@ -289,6 +289,9 @@ internal sealed class GraphLookupsHeld : IGraphLookups
     public IEnumerable<(string Path, string From, int Line)> References(string name) => _references.Value[name];
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> FilesNaming(string name) => [.. _references.Value[name].Select(made => made.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    /// <inheritdoc/>
     public bool IsTestFile(string path) => _testFiles.Contains(path);
 
     /// <inheritdoc/>
@@ -337,7 +340,7 @@ internal sealed class GraphLookupsHeld : IGraphLookups
         => CodebaseGraphQueries.Split(named.Qualified).Concat(CodebaseGraphQueries.Split(named.Summary ?? string.Empty)).Concat(CodebaseGraphQueries.Split(named.Path));
 
     /// <inheritdoc/>
-    public GraphFileSaid? Said(string path) => Extract(path) is { } extract ? new(extract.Bound, extract.Dynamic.Count > 0, [.. extract.Marks]) : null;
+    public GraphFileSaid? Said(string path) => Extract(path) is { } extract ? new(extract.Bound, extract.Dynamic.Count > 0, [.. extract.Marks], GraphFileSaid.LacksOf(extract)) : null;
 
     /// <inheritdoc/>
     public IReadOnlyList<(string From, int Line)> Making(string path)

@@ -134,20 +134,18 @@ public sealed partial class CSharpResolverKeysTests
     /// each file is as a tree made whole has it - and so is a version of the tree that stands as it stood before.
     /// </summary>
     [Theory]
-    [InlineData("<Box data-x=\"b\" />", "Shown", "", Rest, false)]
-    [InlineData("<Box data-x=\"b\" />", "Box", "", Rest, false)]
-    [InlineData("<Box data-x=\"b\" />", "Box", "public IDictionary<string, object>? Rest { get; set; }", Rest, false)]
-    [InlineData("<Box data-x=\"b\" />", "Shown", "[Parameter] public IDictionary<string, object>? Rest { get; set; }", Rest, false)]
-    [InlineData("<Box>b</Box>", "Box", "", "[Parameter] public new RenderFragment? ChildContent { get; set; }", false)]
-    [InlineData("<Box>b</Box>", "Box", "public new RenderFragment? ChildContent { get; set; }", "[Parameter] public new RenderFragment? ChildContent { get; set; }", false)]
-    [InlineData("<Box Title=\"b\" />", "Shown", "public string? Title { get; set; }", "[Parameter] public string? Title { get; set; }", true)]
-    [InlineData("<Box Title=\"b\" />", "Box", Rest, Rest + " [Parameter] public string? Title { get; set; }", true)]
-    public async Task AParameterSetByItsText_BindsEachPageOfItsComponent_AsATreeMadeWhole(string page, string of, string was, string now, bool older)
+    [InlineData("<Box data-x=\"b\" />", "Shown", "", Rest)]
+    [InlineData("<Box data-x=\"b\" />", "Box", "", Rest)]
+    [InlineData("<Box data-x=\"b\" />", "Box", "public IDictionary<string, object>? Rest { get; set; }", Rest)]
+    [InlineData("<Box data-x=\"b\" />", "Shown", "[Parameter] public IDictionary<string, object>? Rest { get; set; }", Rest)]
+    [InlineData("<Box>b</Box>", "Box", "", "[Parameter] public new RenderFragment? ChildContent { get; set; }")]
+    [InlineData("<Box>b</Box>", "Box", "public new RenderFragment? ChildContent { get; set; }", "[Parameter] public new RenderFragment? ChildContent { get; set; }")]
+    public async Task AParameterSetByItsText_BindsEachPageOfItsComponent_AsATreeMadeWhole(string page, string of, string was, string now)
     {
         foreach (var (before, after) in new[] { (was, now), (now, was) })
         {
             using var temp = new TempDirectory();
-            using var tree = Boxed(temp, page, of, before, older);
+            using var tree = Boxed(temp, page, of, before);
             await tree.BindAsync();
 
             // A file nothing bound is bound again at the next sync, whatever that changes: which, and why, is said here.
@@ -161,12 +159,12 @@ public sealed partial class CSharpResolverKeysTests
             Assert.False(bound.Contains("App/Alone.razor"), $"Every file of the project is bound again. What the resolver keeps that is another: {Moved(keptBefore, tree.Kept())}");
 
             using var whole = new TempDirectory();
-            using var made = Boxed(whole, page, of, after, older);
+            using var made = Boxed(whole, page, of, after);
             await made.BindAsync();
             Assert.Equal(Uses(made.HeldOf("App/Page.razor")!), Uses(tree.HeldOf("App/Page.razor")!));
 
             using var other = new TempDirectory();
-            using var stood = Boxed(other, page, of, before, older);
+            using var stood = Boxed(other, page, of, before);
             await stood.BindAsync();
             Assert.NotEqual(Uses(made.HeldOf("App/Page.razor")!), Uses(stood.HeldOf("App/Page.razor")!));
             var version = await tree.VersionAsync((path, Member(of, before)));
@@ -193,10 +191,9 @@ public sealed partial class CSharpResolverKeysTests
     private static string Member(string of, string member) => (of == "Shown" ? Shown : Part).Replace("/**/", (of == "Shown" ? Content : string.Empty) + member, StringComparison.Ordinal);
 
     /// <summary>A page of a component built on a class of the project's, <paramref name="member"/> in the file of the one <paramref name="of"/> says.</summary>
-    private static Tree Boxed(TempDirectory temp, string page, string of, string member, bool older)
+    private static Tree Boxed(TempDirectory temp, string page, string of, string member)
     {
         var tree = RazorTree(temp);
-        tree.Build.OlderRazor = older;
         tree.Edit("App/Shown.cs", Member("Shown", of == "Shown" ? member : string.Empty));
         tree.Edit("App/Box.cs", Member("Box", of == "Box" ? member : string.Empty));
         tree.Edit("App/Box.razor", "@inherits Shown\n<p>box</p>\n");

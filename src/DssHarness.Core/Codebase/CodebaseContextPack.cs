@@ -955,6 +955,13 @@ public static partial class CodebaseContextPack
                 .ToList();
 
             line.Append(parts.Count == 0 ? "nothing in it names or matches a node the view holds - ask the graph tool" : string.Join(", ", parts));
+
+            // What a tool lacked is said once, here: no line of the pack leads to or from what is not bound.
+            if (queries.NotBound.Lacks(request.MayRead) is { Count: > 0 } lacks)
+            {
+                line.Append(CultureInfo.InvariantCulture, $"; {ReportText.Listed(lacks, "and")} bound to nothing here, so no line says what that code names");
+            }
+
             return line.ToString();
         }
 

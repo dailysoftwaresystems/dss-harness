@@ -76,7 +76,8 @@ public sealed record ProgramCopies(IReadOnlyList<string> Copies, string? Unsearc
 /// <param name="Reason">
 /// Why nothing could be established, when the search could not look where it was told to: a name no
 /// command line there can carry, a directory it could not name, or a shell that gave it no way to
-/// look. <see langword="null"/> when the host did not answer.
+/// look - or, where it is nowhere, what stands in its place (<see cref="IFilePermissions.StandIn"/>), where something does.
+/// <see langword="null"/> when the host did not answer.
 /// </param>
 /// <remarks>
 /// Read back only as a host answers it, by the protocol's reading (<see cref="HostAgentProtocol.JsonOptions"/>), which holds
@@ -144,7 +145,7 @@ public sealed record ProgramLocation(string Program, ProgramFound Found, string?
         ArgumentNullException.ThrowIfNull(none);
 
         // The shape-taking form by its type: a sentence handed here would otherwise choose this very form again.
-        return Unstarted<string>(none, unestablished ?? (_ => Unestablished()));
+        return Unstarted<string>(Found == ProgramFound.Nowhere && Reason is { } inItsPlace ? $"{none.TrimEnd('.')}: {inItsPlace}" : none, unestablished ?? (_ => Unestablished()));
     }
 
     /// <summary>
@@ -459,11 +460,48 @@ public sealed class HostProgramResolver(LocalProgramResolver local, IHostCommand
             // built here may carry, and a name on PATH needs no path anyway.
             if (result.Succeeded && FirstPath(result.StandardOutput) is { } path)
             {
-                return new ProgramLocation(program, ProgramFound.OnPath, path);
+                return RemoteCommandLine.IsWindows(connection.Shell) && MayStandIn(path)
+                    ? await PastStandInAsync(connection, program, [.. Paths(result.StandardOutput)], cancellationToken).ConfigureAwait(false)
+                    : new ProgramLocation(program, ProgramFound.OnPath, path);
             }
         }
 
         return new ProgramLocation(program, answered ? ProgramFound.Nowhere : ProgramFound.Unreadable);
+    }
+
+    /// <summary>The folder Windows keeps its app execution aliases in: a Python of the Store's or its install manager's, and the entry that stands in for one alike.</summary>
+    private const string AliasFolder = "WindowsApps";
+
+    /// <summary>Whether the file a Windows host names at <paramref name="path"/> may only stand in the place of a Python (<see cref="IFilePermissions.StandsIn"/>): by its name and its folder, all a shell there says of it.</summary>
+    private static bool MayStandIn(string path)
+        => IFilePermissions.MayStandIn(path) && path.Split('\\', '/') is [.., var folder, _] && folder.Equals(AliasFolder, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Where <paramref name="program"/> is on a Windows host whose PATH names first a file that may only stand in for it (<see cref="MayStandIn"/>). What such an entry starts no command of a shell there
+    /// tells, so it is asked its version, which a Python says and the stand-in does not; where it does not say it, the first of <paramref name="paths"/> that is no such entry is the program, as a start by
+    /// this tool there passes the stand-in by; and where there is none, whether one is there is not established.
+    /// </summary>
+    /// <param name="connection">The host.</param>
+    /// <param name="program">The program asked for.</param>
+    /// <param name="paths">Each file the host named for it, in the PATH's order.</param>
+    /// <param name="cancellationToken">Stops the asking.</param>
+    private async Task<ProgramLocation> PastStandInAsync(HostConnection connection, string program, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var asked = await RunAsync(connection, program, ["--version"], cancellationToken).ConfigureAwait(false);
+
+        if (asked.Succeeded)
+        {
+            return new ProgramLocation(program, ProgramFound.OnPath, paths[0]);
+        }
+
+        if (paths.FirstOrDefault(path => !MayStandIn(path)) is { } past)
+        {
+            return new ProgramLocation(program, ProgramFound.OnPath, past);
+        }
+
+        return HostProbes.Answered(asked)
+            ? new ProgramLocation(program, ProgramFound.Unreadable, Reason: $"'{paths[0]}' does not say its version, as the entry Windows keeps there in the place of a Python that is not installed does not")
+            : new ProgramLocation(program, ProgramFound.Unreadable);
     }
 
     /// <summary>The host's home directory, when it said one, and whether it answered at all.</summary>

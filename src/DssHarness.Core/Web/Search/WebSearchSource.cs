@@ -275,18 +275,14 @@ public sealed record WebSearchCredential(string From, string? Name, string? Quer
 
     /// <summary>
     /// Every form of <paramref name="key"/> a request carries or an answer echoes, which a step's mask holds so no record,
-    /// event or answer keeps one: the key; as a query parameter, the key escaped - as an answer echoing the address it was
-    /// asked at holds it; and the key in a JSON text, as an encoder escapes it - .NET's a '+', PHP's a '/' - for an error
-    /// that quotes it is told as it was answered.
+    /// event or answer keeps one: the key as each encoding writes it (<see cref="Execution.SecretForms"/>) - an address it was sent in, an error in JSON that quotes it.
     /// </summary>
     /// <param name="key">The key.</param>
     public IReadOnlyList<string> Forms(string key)
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        string[] forms = Query is null ? [key] : [key, Uri.EscapeDataString(key)];
-
-        return [.. forms.Concat([JsonEncodedText.Encode(key).Value, key.Replace("/", "\\/", StringComparison.Ordinal)]).Distinct(StringComparer.Ordinal)];
+        return Execution.SecretForms.Of(key);
     }
 
     /// <summary>

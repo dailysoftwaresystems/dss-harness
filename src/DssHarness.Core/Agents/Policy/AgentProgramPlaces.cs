@@ -72,20 +72,103 @@ internal sealed class AgentProgramPlaces(IFileSystem files, string directory, st
         }
     }
 
+    /// <summary>
+    /// Where the system opens <paramref name="program"/>, a program an app execution alias names in the folder Windows keeps the Store's programs in - <c>WindowsApps</c>, at the top of a drive or in its <c>Program Files</c> -, for the
+    /// walk of a path's links cannot pass that folder, which lets no one look in it. Raised as the walk raised it where it names no such place, where a link stands on the way or a step cannot be looked at, and where the system opens nothing: a user can
+    /// make such a folder too, on most drives, shut it and put a link in it, so each step is looked at as itself before the system is asked, which would follow the link to a share.
+    /// </summary>
+    /// <param name="files">Looks at each step, and says where the system opens it.</param>
+    /// <param name="program">The program the alias names.</param>
+    /// <param name="untold">What the walk of its links raised.</param>
+    /// <exception cref="UntoldPathException">It is not told so either.</exception>
+    private static string InTheStore(IFileSystem files, string program, UntoldPathException untold)
+    {
+        var whole = Path.GetFullPath(program);
+        var steps = new Stack<string>();
+
+        for (var at = whole; Path.GetDirectoryName(at) is { } above; at = above)
+        {
+            steps.Push(at);
+        }
+
+        string? opened;
+
+        try
+        {
+            opened = new[] { Path.Combine("Program Files", "WindowsApps"), "WindowsApps" }.Any(kept => PathContainment.IsInsideOrSame(Path.Combine(Path.GetPathRoot(whole)!, kept), whole, StringComparison.OrdinalIgnoreCase))
+                && steps.All(step => files.KindOf(step) is PathKind.Directory or PathKind.File && !files.IsLink(step)) ? files.OpensAt(whole) : null;
+        }
+        catch (Exception unlooked) when (KnownCauses.FileFailure(unlooked))
+        {
+            opened = null;
+        }
+
+        return opened ?? throw new UntoldPathException(untold.Path, untold.Place, untold.Why, untold);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="place"/> lies under the directory, or is an app execution alias of Windows that starts a file that does (<see cref="Started"/>): an alias is no link the system opens anything through, so where
+    /// what it starts stands is asked of what it says, as a word that names that is, on whichever drive it stands.
+    /// </summary>
+    /// <param name="place">The place, whole, its links followed already: none is looked for again, which a folder of the Store's would not let be done.</param>
+    /// <exception cref="UntoldPathException">Where the program of an alias leads cannot be told past a place, which is named.</exception>
+    public bool Holds(string place) => Lies(place) || (windows && _final.Value is not null && Started(files, place, PlatformPaths.NamesAShare) is var started && started != place && Lies(started));
+
+    /// <summary>
+    /// The file that is started where <paramref name="file"/> is on Windows: the one an app execution alias there names, its own links followed, and on through each alias that is one's program; <paramref name="file"/> itself where no
+    /// alias is there. One that names a place on a share is answered as it is named, with nothing there asked for: no share is ever asked at an agent's word.
+    /// </summary>
+    /// <param name="files">Says what an alias starts, and where the system opens a path.</param>
+    /// <param name="file">The file, whole, as its links lead.</param>
+    /// <param name="onAShare">Whether a path lies on another machine's share.</param>
+    /// <exception cref="IOException">What an alias starts could not be read, or aliases start one another alone.</exception>
+    /// <exception cref="UntoldPathException">Where a program leads cannot be told past a place, which is named.</exception>
+    public static string Started(IFileSystem files, string file, Func<string, bool> onAShare)
+    {
+        var met = new HashSet<string>(PathCase.Comparer);
+
+        for (var at = file; ;)
+        {
+            Work.Step();
+
+            if (onAShare(at) || files.AliasTargetOf(at) is not { } names)
+            {
+                return at;
+            }
+
+            if (!met.Add(at))
+            {
+                throw new IOException($"'{file}' is an app execution alias of Windows that starts nothing but aliases, which lead back to '{at}': name the program itself by its whole path");
+            }
+
+            try
+            {
+                at = onAShare(names) ? names : Opened(files, Path.GetDirectoryName(at)!, names) ?? names;
+            }
+            catch (UntoldPathException untold)
+            {
+                at = InTheStore(files, names, untold);
+            }
+        }
+    }
+
     /// <summary>Whether <paramref name="place"/> lies under the directory: by its text, and on Windows by the name the system gives it where a short name or another drive's letter may hide it.</summary>
-    private bool Holds(string place)
+    private bool Lies(string place)
         => PathContainment.IsInsideOrSame(downloads, place, PathCase.Compared)
-            || (windows && (place.Contains('~', StringComparison.Ordinal) || !string.Equals(Path.GetPathRoot(place), Path.GetPathRoot(downloads), StringComparison.OrdinalIgnoreCase))
+            || (windows && !PlatformPaths.NamesAShare(place) && (place.Contains('~', StringComparison.Ordinal) || !string.Equals(Path.GetPathRoot(place), Path.GetPathRoot(downloads), StringComparison.OrdinalIgnoreCase))
                 && _final.Value is { } final && FinalOf(place) is { } named && PathContainment.IsInsideOrSame(final, named, PathCase.Compared));
 
-    /// <summary>The system's own name for <paramref name="place"/>, what is not there kept after the nearest directory that is.</summary>
+    /// <summary>
+    /// The system's own name for <paramref name="place"/>, what is not there kept after the nearest directory that is: as the system opens it to start a program there, past a folder this process may
+    /// not open, as the one the Store's programs are kept in is.
+    /// </summary>
     private string? FinalOf(string place)
     {
         for (var at = place; at is not null; at = Path.GetDirectoryName(at))
         {
-            if (files.KindOf(at) != PathKind.None)
+            if (files.KindOf(at) != PathKind.None && files.OpensAt(at) is { } named)
             {
-                return Path.Join(files.FinalPathAt(at), place[at.Length..]);
+                return Path.Join(named, place[at.Length..]);
             }
         }
 

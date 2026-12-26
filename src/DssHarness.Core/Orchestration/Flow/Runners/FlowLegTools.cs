@@ -172,6 +172,7 @@ public sealed class FlowLegTools(
             token => isolation.ForExecutionAsync(at.Context.Config, ExecutionGrounds.OfProgram(at.Context.Config, main, at.Tree, writable), main, token),
             permissions.IsExecutable)
         {
+            StandsIn = permissions.StandsIn,
             TakeSlot = slots is null
                 ? null
                 : (start, why, progress, token) => slots.TakeAsync(RunId.New().Value, at.Command, AgentProgramCalls.ToolName, start, main, waits: true, why, progress, token),

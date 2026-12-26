@@ -30,8 +30,11 @@ install or update it. With the .NET 10 SDK alone, `dotnet tool install`, `update
 it, saying that `DotnetToolSettings.xml` was not found in the package; an installed older version
 stays and still runs. `dotnet` takes its SDK from the nearest `global.json`, so type them in a
 directory where none names an SDK 10. From this version on `update-tool` finds an SDK new enough by
-itself, and starts the new release beside the installed one before it replaces it. What your
-repository builds on is its own: .NET 8, 9, 10 or 11.
+itself, and starts the new release beside the installed one before it replaces it.
+
+**The least for your C# projects is the .NET 10 SDK.** An older one is not served: DssHarness reads no
+code of a project whose `global.json` pins it, says so, and runs every test of it. What a project
+targets is its own: `net8.0` built by the .NET 10 SDK or a later one is served.
 
 ## Why
 
@@ -248,7 +251,7 @@ followed, key stores and dotenv files - each copy of one the run keeps by its di
 readable record names (one an agent was handed that no seed of it that reads names, a side of a change), the run's `temp/`, a reporter's and an analyst's Claude Code temp in its call's directory (`asks/*/claude-tmp/`, `analysis/*/claude-tmp/`), the codebase graph's caches and each agent's worktree are left
 out, and every byte is held to the mask this command built as it read the configuration, and those its own sessions kept the run's records through - the configuration's
 secrets the key slot answers, each web-search key a step was given in every form it is sent in, and each gh login token a
-step came to hold - never built again at the end, each secret masked as itself and as its UTF-8 and UTF-16 bytes. A
+step came to hold - never built again at the end, each secret masked as itself, as JSON, an address, XML and a shell's quotes write it, and as the UTF-8 and UTF-16 bytes of each. A
 resumed run's zip is masked by this command's masks alone: an earlier session's records were masked as they were
 written, but a file it kept as it came - an agent's transcript, say - may hold a secret since rotated out of the slot or
 taken out of the configuration, for nothing derived from a secret is kept from one session to the next. Where no mask
@@ -1392,6 +1395,11 @@ dssharness query-codebase-graph --related OrderService.Place --relation callers
 dssharness query-codebase-graph --impact OrderService.Place
 ```
 
+An answer begins with `this answer may be partial` where code that is not bound could add to it - its language's tool is not
+installed here, or one project's is not, a build ran without what its generators write, a file in no build writes the name, a
+file could not be read -, with why and what to do; `--json` lists the same as `notBound`. "None" stands alone only where all
+the code that could name what you asked of was read and bound, and a line's `0 known caller(s)` is of what is bound.
+
 The checkout needs `dssharness init` once. Its graph is kept in its own `.harness-config/graph/`, which ignores itself;
 a linked worktree keeps one of its own. The first ask makes it, from the newest graph of the repository where there is
 one and else reading every file, which takes minutes in a large tree. Every later ask syncs it first, reading again only
@@ -1420,8 +1428,9 @@ The checkout, committed or not, is compared with the commit where its history le
 asked of the checkout's own graph (above), with no workflow and no run. Each leg then builds and runs, of the tests its
 own runner lists, those the changes reach by references known to be of one declaration - in C# as the compiler bound
 them, in any other language as its code's own names and imports lead to it: here, in WSL and on ssh hosts alike. C# is
-bound by the compiler of the .NET SDK its build runs, from SDK 8 on; where `global.json` pins an older one, nothing says
-what the code names, and a change of a project runs every test of it and of each project built on it. So it is of
+bound by the compiler of the .NET SDK its build runs, from .NET SDK 10 on: that is the SDK that builds it, and a project
+may still target `net8.0` or .NET Framework. Where `global.json` names an older SDK, nothing says what the code names,
+and a change of a project runs every test of it and of each project built on it, the answer naming that SDK. So it is of
 an F# or a Visual Basic project, whose code the graph does not read: a change of a library it uses, of its
 code or of its project file runs every test of what is built on that project, and the answer says so. A test
 of ctest's may be a program of its own, with a `main` and no framework: it runs where that `main` comes to what changed,
@@ -1671,7 +1680,7 @@ nothing is sent and the answer says why. Where the graph cannot tell, the note i
 with `note-agent <run> --item <name> "<text>"`. A note reaches the agent as a message at its next tool answer or turn, or as the item's next step that writes code
 begins, and once, a stop and a resume between; only a crash in the moment it is sent can give it again, under the same id. No reviewer is given one.
 It is marked with who sent it, as information and no instruction, whatever its text says, and the run's secrets in it are masked. The status and
-the report (`agentNotes`) say each: `given`, `waiting`, or `not delivered` where the item was over first. Given is not acted on: an agent may be given a note while it is already answering.
+the report (`agentNotes`) say each: `given` once it was written to the agent, `waiting`, or `not delivered` where the item was over first. Given is not acted on: an agent may be given a note while it is already answering.
 
 A repository that keeps an anchor registry its files cite (`anchors.citationRoots`) keeps issues for later there, and a
 reasoning step that says `filesIssues` - the shipped workflow's builders and its deferrals step - works with them through
@@ -3414,7 +3423,8 @@ server connected with its tools taken, or that connects another, never started, 
 the engine did not allow runs nothing and fails the step. Every call its own deny rules do not refuse first is asked of the
 engine before it runs and answered from the policy, a denial with its rule's sentence the model reads and a line of the step's
 `denials.jsonl`; an answer sent back (below) and a message the engine gives an agent at work are
-written to the same launch; a handoff
+written to the same launch, one that comes before its init once that was read, where a person's
+interrupt ends a one shot at once and a chat's launch 10 s later if the init has not come; a handoff
 asked interrupts the turn and asks the agent for its handoff, no tool running in that turn; every
 message is held to the model asked for; the launch's environment holds nothing of a Claude Code
 session the tool was started in but a name `agentPolicy.keepEnvironment` gives back, none of what
@@ -3433,7 +3443,8 @@ A launch is waited on, never timed by the client: its answer to the host's `init
 its own end once its input was closed, each told every 5 minutes while it lasts and ended only by
 the step's own time, its stop, or an ending that ends the launch at once. The client holds every
 launch to the protocol itself: one
-that works before its init says what it runs as, whose init offers a tool it was not given or names
+that works before its init says what it runs as - refused by the kind of the line it wrote, which its
+control messages' record keeps - whose init offers a tool it was not given or names
 a credential its `auth` did not give, or that refuses by itself a call the engine allows never
 started; a call it refuses
 by itself that the engine refuses too - by its own deny rules, told by its `permission_denied` line
@@ -3547,7 +3558,7 @@ isolation, environment and masking the builds of agents' work have, and with the
 the `Web(...)` rules do not hold what a program does**. An agent that does not write its tree has it read-only there,
 and its program is refused where the machine has no isolation, under `preferred` too; any agent's is there, but one its
 tree holds or this tool knows to do its own work (`python`, `gcc`, `dotnet`, `cargo`, `go`, `pytest`, `ruff`). There `npm` from npm 11 on, and `composer` from 2.2.0 on, install
-with no script of a package run; an older or unread one and every other package manager are refused to install, what fetches a package and runs it (`npx`, `uvx`) to run,
+with no script of a package run, in a folder of the agent's tree too (`npm install --prefix tools/web`, `composer install --working-dir=tools/web`); an older or unread one and every other package manager are refused to install, what fetches a package and runs it (`npx`, `uvx`) to run,
 and what installs for the whole machine or writes settings of the user's; a script `bun` or `deno` runs has nothing it imports fetched; a build runs, the build code of what the project depends on with it. What was
 downloaded, under `.downloads`, is data: read, and given to the agent's own scripts, never run, built or installed;
 `web_download` itself unpacks an archive

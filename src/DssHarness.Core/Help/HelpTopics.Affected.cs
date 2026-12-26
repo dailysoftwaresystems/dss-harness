@@ -45,7 +45,8 @@ public static partial class HelpTopics
             + "for no compiler says which file that is: a change of that program chooses the tests that import its code and no other. In C#, a type a library is given is taken as made where the "
             + "library's signature says it makes one, as a container's registration and a deserializer do, and where the library is known to make one, as a "
             + "test framework does a fixture; what else a library makes by reflection chooses no test. C# is bound by the compiler of the .NET SDK its build "
-            + "runs, from SDK 8 on; with an older one, as a global.json may pin, nothing says what the code names, as below. A test of a runner another leg has is that leg's.");
+            + "runs, from .NET SDK 10 on: that is the SDK that builds it, and a project may still target net8.0 or .NET Framework. Where a global.json names an older SDK, nothing says what the code names, as below, and the "
+            + "leg's line names that SDK. A test of a runner another leg has is that leg's.");
         builder.AppendLine();
         AppendWrapped(
             builder,

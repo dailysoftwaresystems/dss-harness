@@ -145,14 +145,12 @@ public sealed class LocalProgramResolver(IHostPlatform platform, IFilePermission
                 return new ProgramLocation(program, ProgramFound.Nowhere);
             }
 
-            return _filePermissions.IsExecutable(full)
-                ? new ProgramLocation(program, ProgramFound.OnPath, full)
-                : new ProgramLocation(program, ProgramFound.Nowhere);
+            return ProcessRunner.LocatedAt(program, full, _filePermissions);
         }
 
         // Where each copy found starts is not known here - each leg starts it in its own copy - so an entry that is no whole
         // path is passed by: never read from where this process stands, nor added to a leg's PATH as a whole directory.
-        var onPath = ProcessRunner.Located(program, [program], path, _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable);
+        var onPath = ProcessRunner.Located(program, [program], path, _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable, standsIn: _filePermissions.StandsIn);
 
         if (onPath.Present)
         {
@@ -162,9 +160,9 @@ public sealed class LocalProgramResolver(IHostPlatform platform, IFilePermission
         // Not found, and not looked for everywhere it was meant to be: that is not "missing", and a
         // refusal saying it was would send somebody to install a program that may well be there.
         return OffPath(program, search).FirstOrDefault()
-            ?? (Unsearched(search, onPath.Reason) is { } unsearched
+            ?? (Unsearched(search, onPath.Found == ProgramFound.Unreadable ? onPath.Reason : null) is { } unsearched
                 ? new ProgramLocation(program, ProgramFound.Unreadable, Reason: unsearched)
-                : new ProgramLocation(program, ProgramFound.Nowhere));
+                : onPath);
     }
 
     /// <summary>

@@ -149,14 +149,14 @@ public sealed class CSharpRazorTests
 
     /// <summary>
     /// The work of binding a page is linear in its tags and its code: twice the page, no more than twice the steps and what a page of none costs. So is that of one tag
-    /// which sets as many parameters by their names' texts as its component has, of as many tags that each set one of them, and of as many injected properties.
+    /// which sets as many parameters as its component has, of as many tags that each set one of them, and of as many injected properties.
     /// </summary>
     [Theory]
-    [InlineData("tags", false)]
-    [InlineData("parameters", true)]
-    [InlineData("both", true)]
-    [InlineData("injected", true)]
-    public async Task BindingAPage_IsLinearInWhatItWrites(string what, bool older)
+    [InlineData("tags")]
+    [InlineData("parameters")]
+    [InlineData("both")]
+    [InlineData("injected")]
+    public async Task BindingAPage_IsLinearInWhatItWrites(string what)
     {
         var (none, some, twice) = (await StepsAsync(1), await StepsAsync(200), await StepsAsync(400));
         Assert.True(twice - some <= (some - none) * 11 / 10, $"{none}, {some}, {twice} steps");
@@ -164,7 +164,7 @@ public sealed class CSharpRazorTests
         async Task<long> StepsAsync(int size)
         {
             using var temp = new TempDirectory();
-            using var build = new MsbuildDouble { OlderRazor = older };
+            using var build = new MsbuildDouble();
             var given = "@code {\n" + CSharpTrees.Each(size, at => $"    [Parameter] public string? P{at} {{ get; set; }}\n") + "}\n";
             var (row, page) = what switch
             {
@@ -194,18 +194,6 @@ public sealed class CSharpRazorTests
     private static readonly Lazy<Task<(IReadOnlyDictionary<string, CodeGraphBoundFile> Files, IReadOnlyDictionary<string, CodeGraphBoundFile> Then)>> Doubled = new(async () =>
         (await BoundAsync(Files), await BoundAsync([.. Files.Where(file => Texts.All(text => text.Path != file.Path)), .. Texts])));
 
-    /// <summary>The oldest SDK 8 of this machine, whose generator says less than each one's after it, binds the rows' files as the double's does (<see cref="SdkBindsAsync"/>).</summary>
-    [Fact]
-    public Task TheOldestSdk8OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(8, oldest: true);
-
-    /// <summary>The newest SDK 8 of this machine does (<see cref="SdkBindsAsync"/>).</summary>
-    [Fact]
-    public Task TheNewestSdk8OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(8);
-
-    /// <summary>The newest SDK 9 of this machine does (<see cref="SdkBindsAsync"/>).</summary>
-    [Fact]
-    public Task TheNewestSdk9OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(9);
-
     /// <summary>The newest SDK 10 of this machine does (<see cref="SdkBindsAsync"/>).</summary>
     [Fact]
     public Task TheNewestSdk10OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes() => SdkBindsAsync(10);
@@ -218,20 +206,18 @@ public sealed class CSharpRazorTests
     /// An SDK of this machine writes the C# of the rows' files with its own Razor generator, and binds them by its own compiler as the double's
     /// does: each file's declarations and each reference of the repository's alike, on the same lines. And a version of them no
     /// disk holds - a component's text another, a page come - binds as a tree of those texts does, by its generator run over
-    /// copies. Needs the targeting packs of ASP.NET Core, which each SDK holds; no package. Each SDK asked has a row of its own, for each starts its own builds; the
-    /// compiler of one not asked is held to by the binder's rows through the older compilers (<see cref="OlderCompilers"/>).
+    /// copies. Needs the targeting packs of ASP.NET Core, which each SDK holds; no package. Each SDK asked has a row of its own, for each starts its own builds.
     /// </summary>
     /// <param name="major">The SDK's major version.</param>
-    /// <param name="oldest">Whether the oldest of the machine's of it is asked, not the newest.</param>
-    private static async Task SdkBindsAsync(int major, bool oldest = false)
+    private static async Task SdkBindsAsync(int major)
     {
         var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
         var sdks = (await SdksAsync(machine)).Where(sdk => sdk.Major == major).OrderBy(sdk => Version.Parse(sdk.Version.Split('-')[0])).ToList();
-        Assert.SkipUnless(sdks.Count > (oldest ? 1 : 0), oldest ? $"This machine holds no two SDKs of .NET {major}." : $"This machine holds no SDK of .NET {major}.");
+        Assert.SkipUnless(sdks.Count > 0, $"This machine holds no SDK of .NET {major}.");
 
-        var found = oldest ? sdks[0] : sdks[^1];
+        var found = sdks[^1];
         var sdk = found.Version;
         var compiler = new CSharpCompilers(machine, CSharpTrees.Files, TestHost.System).Of(new DotnetSdk(sdk, Path.Combine(found.Location, sdk)));
         Assert.Null(compiler.Unbound);
@@ -285,30 +271,23 @@ public sealed class CSharpRazorTests
         Assert.True(otherwise.Count == 0, string.Join('\n', otherwise));
     }
 
-    /// <summary>
-    /// A generator that writes a parameter's name as text, and what a directive names with no line of its own, as the SDK's 8.0.1xx does, binds each of the rows' files as the
-    /// later one's: the parameter a tag's attribute sets, a component's content among them, is used on the attribute's line, and a base, a layout and an injected property are the directive's.
-    /// </summary>
+    /// <summary>Each parameter a tag sets is used on its attribute's line - one the component captures with no name of its own and its content among them -, and each injected property is told apart.</summary>
     [Fact]
-    public async Task AnOlderGenerator_NamesTheParametersByText_AndTheDirectivesTypesWithNoLine_AndBindsAlike()
+    public async Task WhatATagSetsOfItsComponent_IsUsedOnItsAttributesLine()
     {
         (string Path, string Text)[] files =
         [
             .. App,
-            ("App/Pages/Older.razor", "@inherits BasePage\n@implements IDisposable\n@inject ICart First\n@inject ICart Second\n<Box\n    Title=\"a\"\n    data-x=\"b\"><p>@First.Total()</p></Box>\n<Counter Count=\"1\" />\n@code {\n    public void Dispose() => Second.Total();\n}\n"),
+            ("App/Pages/Sets.razor", "@inherits BasePage\n@implements IDisposable\n@inject ICart First\n@inject ICart Second\n<Box\n    Title=\"a\"\n    data-x=\"b\"><p>@First.Total()</p></Box>\n<Counter Count=\"1\" />\n@code {\n    public void Dispose() => Second.Total();\n}\n"),
             ("App/Shared/Box.razor", "<div>@ChildContent</div>\n@code {\n    [Parameter] public string? Title { get; set; }\n    [Parameter] public RenderFragment? ChildContent { get; set; }\n    [Parameter(CaptureUnmatchedValues = true)] public IDictionary<string, object>? Rest { get; set; }\n}\n"),
         ];
-        var (later, older) = (await BoundAsync(files), await BoundAsync(files, older: true));
-        var otherwise = later.SelectMany(file => Otherwise(file.Key, file.Value.Extract, older[file.Key].Extract)).ToList();
-
-        Assert.True(otherwise.Count == 0, string.Join('\n', otherwise));
-        var said = Said(older["App/Pages/Older.razor"].Extract);
+        var said = Said((await BoundAsync(files))["App/Pages/Sets.razor"].Extract);
         Assert.Contains(said, line => line.StartsWith("5 uses ChildContent ", StringComparison.Ordinal) && line.EndsWith(".Box.ChildContent", StringComparison.Ordinal));
         Assert.Contains(said, line => line.StartsWith("6 uses Title ", StringComparison.Ordinal) && line.EndsWith(".Box.Title", StringComparison.Ordinal));
         Assert.Contains(said, line => line.StartsWith("7 uses Rest ", StringComparison.Ordinal) && line.EndsWith(".Box.Rest", StringComparison.Ordinal));
         Assert.Contains(said, line => line.StartsWith("8 uses Count ", StringComparison.Ordinal) && line.EndsWith(".Counter.Count", StringComparison.Ordinal));
-        Assert.Contains(said, line => line.StartsWith("10 ", StringComparison.Ordinal) && line.EndsWith(".Older.Second", StringComparison.Ordinal));
-        Assert.Contains(said, line => line.StartsWith("7 ", StringComparison.Ordinal) && line.EndsWith(".Older.First", StringComparison.Ordinal));
+        Assert.Contains(said, line => line.StartsWith("10 ", StringComparison.Ordinal) && line.EndsWith(".Sets.Second", StringComparison.Ordinal));
+        Assert.Contains(said, line => line.StartsWith("7 ", StringComparison.Ordinal) && line.EndsWith(".Sets.First", StringComparison.Ordinal));
     }
 
     /// <summary>What <paramref name="actual"/> declares and references otherwise than <paramref name="expected"/>, each said with <paramref name="of"/>, which reading it is of.</summary>
@@ -469,10 +448,10 @@ public sealed class CSharpRazorTests
 
     private static Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync() => BoundAsync(App);
 
-    private static async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync((string Path, string Text)[] files, bool older = false)
+    private static async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync((string Path, string Text)[] files)
     {
         using var temp = new TempDirectory();
-        using var build = new MsbuildDouble { OlderRazor = older };
+        using var build = new MsbuildDouble();
         return await CSharpTrees.BindAsync(build, temp, CSharpTrees.Write(temp, files));
     }
 

@@ -102,33 +102,6 @@ internal sealed class CSharpRazorSource(string file, Func<string?> text)
 
     /// <summary>Its text.</summary>
     public CodeText Text => _text.Value;
-
-    /// <summary>What its directives name that its class is written with (<see cref="RazorExtractor.NamedIn"/>), the first of each, read once, where one is first asked for.</summary>
-    private readonly Lazy<(Dictionary<string, RazorNamed> Injected, Dictionary<(string Directive, string Type), RazorNamed> Types)> _named = new(() =>
-    {
-        var (injected, types) = (new Dictionary<string, RazorNamed>(StringComparer.Ordinal), new Dictionary<(string Directive, string Type), RazorNamed>());
-
-        foreach (var named in Work.Each(RazorExtractor.NamedIn(CodeText.Of(text() ?? string.Empty))))
-        {
-            types.TryAdd((named.Directive, named.Type), named);
-
-            if (named.Property is { } property)
-            {
-                injected.TryAdd(property.Name, named);
-            }
-        }
-
-        return (injected, types);
-    });
-
-    /// <summary>The directive that injects the property <paramref name="property"/>; null where none of the file's does.</summary>
-    /// <param name="property">The property's name.</param>
-    public RazorNamed? Injected(string property) => _named.Value.Injected.GetValueOrDefault(property);
-
-    /// <summary>The first of the file's <paramref name="directive"/>s that names <paramref name="type"/>; null where none does.</summary>
-    /// <param name="directive">The directive, without its <c>@</c>.</param>
-    /// <param name="type">The type, as it is written.</param>
-    public RazorNamed? Naming(string directive, string type) => _named.Value.Types.GetValueOrDefault((directive, type));
 }
 
 /// <summary>A parameter the generator sets on a component by its name's text (<see cref="CSharpRazorTree.Set"/>).</summary>
@@ -269,12 +242,12 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
 
     /// <summary>
     /// Where in the file what stands at <paramref name="position"/> of the tree is written; null of what the generator writes itself. Its <c>#line</c>
-    /// says it, or, of what a directive names that the generator writes with none - a class's base, an injected property, as the SDK's 8.0.1xx does -, the directive.
+    /// says it.
     /// </summary>
     /// <param name="position">A place in the tree.</param>
-    public int? At(int position) => Mapped(position) ?? Directed(position);
+    public int? At(int position) => Mapped(position);
 
-    /// <summary>Each parameter the generator sets on a component by its name's text, in the tree's order: what an SDK writes that names none by a <c>nameof</c>, and every one of a component's content.</summary>
+    /// <summary>Each parameter the generator sets on a component by its name's text, in the tree's order, as its content is.</summary>
     public IReadOnlyList<CSharpRazorSet> Set => _set.Value;
 
     private readonly Lazy<IReadOnlyList<CSharpRazorSet>> _set = new(() => SetIn(tree));
@@ -318,54 +291,6 @@ internal sealed class CSharpRazorTree(SyntaxTree tree, CSharpRazorSource source)
         }
 
         return set;
-    }
-
-    /// <summary>Where the file's directive writes what stands at <paramref name="position"/> of the tree: in the class's bases, its layout or an injected property; null elsewhere, and of what no directive of the file's own writes.</summary>
-    private int? Directed(int position)
-    {
-        var token = tree.GetRoot().FindToken(position);
-        var types = new List<TypeSyntax>();
-
-        for (var at = token.Parent; at is not null; at = at.Parent)
-        {
-            Work.Step();
-
-            switch (at)
-            {
-                case TypeSyntax type:
-                    types.Add(type);
-                    break;
-
-                case BaseListSyntax:
-                    return Of("inherits", "implements", "model");
-
-                case AttributeSyntax attribute:
-                    return Ends(attribute, "LayoutAttribute") ? Of("layout") : null;
-
-                case PropertyDeclarationSyntax property when property.AttributeLists.SelectMany(list => list.Attributes).Any(attribute => Ends(attribute, "InjectAttribute")):
-                    return Source.Injected(property.Identifier.ValueText) is not { Property: { } given } injected ? null
-                        : token == property.Identifier ? PlaceOf(injected.Line, given.Column)
-                        : types.LastOrDefault() is { } its && its == property.Type ? Within(injected, its)
-                        : null;
-
-                case StatementSyntax or MemberDeclarationSyntax or CompilationUnitSyntax:
-                    return null;
-            }
-        }
-
-        return null;
-
-        static bool Ends(AttributeSyntax attribute, string name) => attribute.Name.ToString().EndsWith(name, StringComparison.Ordinal);
-
-        // The widest type there a directive names: one that stands in another is a part of it.
-        int? Of(params string[] directives)
-            => types.AsEnumerable().Reverse()
-                .Select(type => (Type: type, Named: directives.Select(directive => Source.Naming(directive, type.ToString())).OfType<RazorNamed>().MinBy(named => named.Line)))
-                .FirstOrDefault(type => type.Named is not null) is { Named: { } named } found ? Within(named, found.Type) : null;
-
-        int? Within(RazorNamed named, TypeSyntax type) => PlaceOf(named.Line, named.Column + (named.Type == type.ToString() ? position - type.SpanStart : 0));
-
-        int? PlaceOf(int line, int column) => line > Source.Text.LineIndex.Count ? null : (int)Math.Min(Source.Text.LineIndex.StartOf(line) + column, Source.Text.Length);
     }
 
     /// <summary>Where in the file the tree's <c>#line</c> says what stands at <paramref name="position"/> is written; null where none does.</summary>

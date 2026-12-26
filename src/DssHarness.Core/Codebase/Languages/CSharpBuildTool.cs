@@ -20,8 +20,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="runner">Starts the program.</param>
 /// <param name="environment">The variables a start of the build tool has.</param>
 /// <param name="program">The program's assembly.</param>
-/// <param name="sdkOf">The folder of the SDK a build run in a folder runs; null where it cannot be told.</param>
-internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary<string, string?> environment, string program, Func<string, CancellationToken, Task<string?>> sdkOf) : IKeptWhileBound
+/// <param name="sdkOf">The folder of the SDK a build run in a folder runs; or why it is none.</param>
+internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary<string, string?> environment, string program, Func<string, CancellationToken, Task<(string? Folder, string? Why)>> sdkOf) : IKeptWhileBound
 {
     /// <summary>The program's assembly, beside this one.</summary>
     public static string Program { get; } = Path.Combine(AppContext.BaseDirectory, "dssharness-buildtool.dll");
@@ -53,7 +53,7 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
     /// <summary>The folder of the SDK a build run in <paramref name="folder"/> runs, whose MSBuild is asked of a project there; null where it cannot be told.</summary>
     /// <param name="folder">The folder.</param>
     /// <param name="cancellationToken">Stops what is asked for it.</param>
-    public Task<string?> SdkAsync(string folder, CancellationToken cancellationToken) => sdkOf(folder, cancellationToken);
+    public async Task<string?> SdkAsync(string folder, CancellationToken cancellationToken) => (await sdkOf(folder, cancellationToken).ConfigureAwait(false)).Folder;
 
     /// <summary>
     /// What MSBuild answers <paramref name="arguments"/> of the project at <paramref name="project"/>, as a start of it given
@@ -72,7 +72,7 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
             return null;
         }
 
-        if (await sdkOf(from, cancellationToken).ConfigureAwait(false) is not { } sdk || _gone.Contains(sdk))
+        if (await SdkAsync(from, cancellationToken).ConfigureAwait(false) is not { } sdk || _gone.Contains(sdk))
         {
             return null;
         }

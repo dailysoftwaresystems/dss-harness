@@ -126,6 +126,9 @@ internal interface IGraphLookups
     /// <summary>Every reference named <paramref name="name"/> that is no probe: its file, the node it is made from and its line.</summary>
     IEnumerable<(string Path, string From, int Line)> References(string name);
 
+    /// <summary>The files, by path, that hold such a reference (<see cref="References"/>): what is asked of a name with no file of it read.</summary>
+    IReadOnlyList<string> FilesNaming(string name);
+
     /// <summary>
     /// Whether the file at <paramref name="path"/> declares a test - its implementation marks one, or the link finds a declaration a
     /// test by a type another file declares (<see cref="CodeGraphLinker.TestsByType"/>) -, and so is test code whole: its classes, fixtures
@@ -191,7 +194,12 @@ internal sealed record GraphNamed(string Id, string Kind, string Name, string Qu
 /// <param name="Bound">Whether a compiler bound it.</param>
 /// <param name="Dynamic">Whether it holds a place its implementation could not bind itself.</param>
 /// <param name="Marks">Every such place, its project's own code's among them (<see cref="FileExtract.Marks"/>).</param>
-internal sealed record GraphFileSaid(bool Bound, bool Dynamic, IReadOnlyList<ExtractDynamic> Marks);
+/// <param name="Lacks">What its resolver lacked to bind it (<see cref="FileExtract.Lack"/>), and the project it declares (<see cref="ExtractBuilt.Lack"/>), each once.</param>
+internal sealed record GraphFileSaid(bool Bound, bool Dynamic, IReadOnlyList<ExtractDynamic> Marks, IReadOnlyList<ExtractLack> Lacks)
+{
+    /// <summary>What <paramref name="extract"/> lacks.</summary>
+    public static IReadOnlyList<ExtractLack> LacksOf(FileExtract extract) => [.. new[] { extract.Lack, extract.Built?.Lack }.OfType<ExtractLack>().Distinct()];
+}
 
 /// <summary>The literals one file holds.</summary>
 /// <param name="Path">The file.</param>

@@ -477,7 +477,7 @@ public static partial class HelpTopics
             + $"{FlowService.NoteCommand} <run> --item <name> \"<text>\" sends the agent at work on that item a hint, which changes nothing of the plan: "
             + "it is given to the agent between its turns, never by stopping it, or as the next step that writes the item's code begins, and never to a reviewer. "
             + $"The same note is not sent twice; an item no agent works on yet, or that is over, takes none ({HarnessExit.Refused}). Agents send each other notes the same way ({Agents.Runtime.AgentTools.NoteSlice}). "
-            + "The status and the report say which were given, to which step and when, which wait, and which were not delivered. Given is not the same as acted on: an agent may be given a note as it is already answering. "
+            + "The status and the report say which were given - written to the agent -, to which step and when, which wait, and which were not delivered. Given is not the same as acted on: an agent may be given a note as it is already answering. "
             + $"{FlowService.PauseCommand} asks that engine for the safe pause through stop.json - its agents still at work hand off, the machine "
             + "steps finish unless --all, then the run is paused - and waits until it is complete; "
             + $"{FlowService.StopCommand} asks it to stop where it stands and waits while the engine runs, for as long as that is, "

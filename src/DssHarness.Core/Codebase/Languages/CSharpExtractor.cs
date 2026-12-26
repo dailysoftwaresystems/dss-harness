@@ -2096,7 +2096,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
                 // An extension block's members are its static class's, each called on the block's receiver, which they
                 // read by its name as a member reads a field.
-                case TypeDeclarationSyntax when type is not null && CSharpLater.ExtensionBlock(member) is { } block:
+                case ExtensionBlockDeclarationSyntax block when type is not null:
                 {
                     var receiver = block.ParameterList?.Parameters.FirstOrDefault();
                     _inScope.Enter(block.TypeParameterList);

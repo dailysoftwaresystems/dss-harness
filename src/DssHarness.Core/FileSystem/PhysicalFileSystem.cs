@@ -1086,6 +1086,9 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public string? OpensAt(string path) => OpenedFiles.OpensAt(path);
 
+    /// <inheritdoc/>
+    public string? AliasTargetOf(string path) => OperatingSystem.IsWindows() ? WindowsLinks.AliasTargetOf(OpenedFiles.Whole(path)) : null;
+
     public Stream OpenRead(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);

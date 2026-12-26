@@ -112,6 +112,24 @@ internal static class BuildTools
     public static void LacksRunner(Func<string, string?> variable, string lacked)
         => Lacks(variable, RunnersVariable, "test runner", lacked, couldHold: true);
 
+    /// <summary>What says that this machine's image holds a clang the tool serves, installed: set by what the image is, and not by what else it holds.</summary>
+    public const string ClangVariable = "DSSHARNESS_TESTS_REQUIRE_CLANG";
+
+    /// <summary>
+    /// Fails the test where the machine says its image holds a clang the tool serves, and the tool found none, with what the tool says of that
+    /// (<paramref name="unserved"/>); goes on elsewhere.
+    /// </summary>
+    /// <param name="unserved">Why no clang is served, as the tool says it; null where one is.</param>
+    public static void NeedClang(string? unserved) => NeedClang(Environment.GetEnvironmentVariable, unserved);
+
+    /// <inheritdoc cref="NeedClang(string)"/>
+    /// <param name="variable">What an environment variable holds, or <see langword="null"/>.</param>
+    /// <param name="unserved">Why no clang is served, as the tool says it; null where one is.</param>
+    public static void NeedClang(Func<string, string?> variable, string? unserved)
+        => Assert.False(
+            unserved is not null && Says(variable, ClangVariable),
+            $"{unserved}. {ClangVariable} is set, which says this machine's image holds a clang that is served: either the image lost it, or the tool no longer finds it.");
+
     /// <summary>
     /// Skips the test whose restore of a project the .NET SDK restores failed, for what <paramref name="lacked"/> says it could
     /// not restore - or fails it, where the machine says that restore may fetch packages (<see cref="MayFetch(bool)"/>):

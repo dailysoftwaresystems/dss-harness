@@ -62,7 +62,8 @@ Packages of npm step ([`.github/test-runners/npm.txt`](../../../../.github/test-
 (`DSSHARNESS_TESTS_PYRIGHT`), Vue with its tools (`DSSHARNESS_VUE`), those of 2.2 (`DSSHARNESS_VUE_TSC_2`) and what mounts a component (`DSSHARNESS_VUE_TEST_UTILS`), and it and `windows-latest` TypeScript 6 and 7
 (`DSSHARNESS_TYPESCRIPT_6`, `DSSHARNESS_TYPESCRIPT_7`: set where no compiler is, they fail its tests). `windows-latest` and
 `ubuntu-latest` are given a real libclang, named in `DSSHARNESS_TESTS_LIBCLANG`: the libclang step's, LLVM's own release held to its checksum, and Ubuntu's own packages by the step after it. Elsewhere the rows that need one
-take the image's own, and are skipped where it is too old, with what the tool says of it.
+take the image's own, and are skipped where it is too old, with what the tool says of it. The end-to-end row of C's programs reads the image's own on every runner, and fails
+where none serves (`DSSHARNESS_TESTS_REQUIRE_CLANG`) but on `ubuntu-24.04-arm` and `macos-15-intel`, whose clangs, 18 and Apple's 17, are too old.
 
 Where one runner would take too long over the suite it runs in shards of whole test classes. The `deal` job deals
 every runner's shards once for the run, before any shard starts (its Deal step's `RUNNERS` says how many each runner

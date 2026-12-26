@@ -2695,6 +2695,30 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
+    /// A secret JSON writes in escapes reaches no record of the calls that hold it - the stream's calls, their numbered log, the web's lines, the
+    /// denials -, whatever the call: its input is a text of JSON already as each keeps it.
+    /// </summary>
+    [Fact]
+    public async Task ASecretJsonEscapes_ReachesNoRecordOfACall()
+    {
+        const string Secret = "tok+1&\"q\"\\.\u00e9-0123456789";
+        var mask = new DssHarness.Core.Runners.ActionValues(new DssHarness.Core.Platform.EnvironmentVariables(), new DssHarness.Core.Platform.EnvironmentVariables { ["AWKWARD"] = Secret });
+        Write("a.txt", $"token={Secret}\n");
+        var kept = Path.Combine(Path.GetDirectoryName(_step)!, "numbers");
+        var runtime = Open(mask: mask, webDomains: ["docs.example.org"], calls: new AgentCallLog(_harness.FileSystem, kept, "one", TimeProvider.System));
+
+        Assert.True((await Call(runtime, AgentTools.SearchFiles, "s1", ("pattern", "token="), ("glob", "a.txt"))).Ok);
+        _ = await Call(runtime, AgentTools.SearchFiles, "s2", ("pattern", Secret), ("glob", "a.txt"));
+        Assert.False((await Call(runtime, AgentTools.WebFetch, ("url", "https://docs.example.org/?key=" + Secret))).Ok);
+        runtime.Dispose();
+
+        var stream = _events.All.Select(@event => System.Text.Json.JsonSerializer.Serialize(@event));
+        var files = new[] { _step, kept }.SelectMany(directory => Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)).Select(File.ReadAllText).ToList();
+        Assert.Equal(2, AgentCallLog.Read(_harness.FileSystem, kept).Count);
+        Assert.DoesNotContain(stream.Concat(files), text => WrittenInJson.Holds(text, Secret));
+    }
+
+    /// <summary>
     /// read_result gives a call's whole result by the call's id, a page at a time: page 1 where none is asked, and the page
     /// asked - whole lines of the answer kept past the cap, as many as a page's room holds, each page saying which of how
     /// many it is and how to ask for the next - and a page past the last refused with the result's range.
@@ -3530,7 +3554,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         IReadOnlyList<string>? webDomains = null,
         string? reporterRoot = null,
         IReadOnlyList<string>? writable = null,
-        Masking? mask = null,
+        ILineMask? mask = null,
         AgentChildSettings? child = null,
         IReadOnlyList<string>? withheld = null,
         WebEndpoint? endpoint = null,

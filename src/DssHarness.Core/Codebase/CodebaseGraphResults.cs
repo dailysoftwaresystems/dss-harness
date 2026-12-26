@@ -39,7 +39,11 @@ public sealed record GraphCard(
     bool Generated,
     bool Dynamic,
     int Callers,
-    int Callees);
+    int Callees)
+{
+    /// <summary>Whether <see cref="Callers"/> is none, and code that is not bound, or was not read, may yet hold one (<see cref="CodebaseGraphNotBound"/>): the count is then of what is known.</summary>
+    public bool MayHaveCallers { get; init; }
+}
 
 /// <summary>What resolving a symbol found: the one node it names, the candidates where a name is not unique, or none.</summary>
 public abstract record GraphResolve
@@ -571,7 +575,7 @@ public static partial class GraphLines
 
     /// <summary>
     /// The one line a node is named by in every answer and in the context pack: its handle, kind and signature (its
-    /// qualified name where it has none), <c>path:start-end #hash</c>, its summary, and its callers and callees and
+    /// qualified name where it has none), <c>path:start-end #hash</c>, its summary, and its callers and callees - no callers said as none known where code not bound may hold one (<see cref="GraphCard.MayHaveCallers"/>) - and
     /// whether its file is generated or dynamic where they say anything, and no place where it stands in no file - each text of the node's own and its path
     /// printable (<see cref="ReportText.Printable"/>), so the line is one line whatever a file's name holds.
     /// </summary>
@@ -595,7 +599,7 @@ public static partial class GraphLines
 
         if (card.Callers > 0 || card.Callees > 0)
         {
-            marks.Add(ReportText.Counted(card.Callers, "caller"));
+            marks.Add(ReportText.Counted(card.Callers, card is { Callers: 0, MayHaveCallers: true } ? "known caller" : "caller"));
 
             // It is the members of a type that call, so a type's callees are said only where it has any.
             if (card.Callees > 0 || !string.Equals(card.Kind, CodeNodeKinds.Type, StringComparison.Ordinal))

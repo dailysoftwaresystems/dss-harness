@@ -442,6 +442,23 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
     }
 
     /// <inheritdoc/>
+    /// <remarks>None where the entry is hidden, as nothing is there to a process the isolation holds.</remarks>
+    public string? AliasTargetOf(string path)
+    {
+        if (Held(OpenedFiles.Whole(path)) is { } places)
+        {
+            using var reach = places.Reach(path, itself: true);
+
+            if (reach is { Hidden: true } or { Kind: PathKind.None })
+            {
+                return null;
+            }
+        }
+
+        return whole.AliasTargetOf(path);
+    }
+
+    /// <inheritdoc/>
     public HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => whole.Hold(anchor, directory, make, asked);
 
     /// <inheritdoc/>

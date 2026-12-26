@@ -94,6 +94,9 @@ public sealed class ActionValues : ILineMask
         [
             .. _secrets.Values
                 .Where(value => !string.IsNullOrEmpty(value))
+
+                // As each encoding writes it too; a form read byte for byte was made of those already.
+                .SelectMany(value => maskedAs.ContainsKey(value) ? [value] : SecretForms.Of(value))
                 .Distinct(StringComparer.Ordinal)
                 .OrderByDescending(value => value.Length)
                 .ThenBy(value => value, StringComparer.Ordinal),
@@ -144,7 +147,7 @@ public sealed class ActionValues : ILineMask
     /// These values as the mask of a text read byte for byte - one character a byte, as Latin-1 reads it, which keeps every
     /// byte of a file of any encoding, or of none, as it was: each secret masked as itself, and as its bytes in each
     /// encoding a file holds text in read so - UTF-8, and UTF-16 in either byte order, a byte order mark ahead of it or not -
-    /// where they differ, so a secret written in a file in any of them is masked there whatever its characters: one
+    /// where they differ, each form of it (<see cref="SecretForms"/>) as the secret itself, so a secret written in a file in any of them is masked there whatever its characters: one
     /// Windows PowerShell's redirection wrote, in UTF-16 little-endian, as well as one in UTF-8, whose text is ASCII reads
     /// the same as itself. Each form is replaced with <see cref="Mask"/> in its own encoding, so a UTF-16 file still reads
     /// as UTF-16 past it - and a form of one byte order found a byte off inside text of the other is replaced with the very
@@ -158,11 +161,12 @@ public sealed class ActionValues : ILineMask
 
         foreach (var (name, value) in _secrets)
         {
-            var held = new HashSet<string>(StringComparer.Ordinal) { value };
+            var forms = _maskedAs.ContainsKey(value) ? [value] : SecretForms.Of(value);
+            var held = new HashSet<string>(forms, StringComparer.Ordinal);
 
-            foreach (var encoding in encodings)
+            foreach (var (encoding, form) in encodings.SelectMany(encoding => forms.Select(form => (encoding, form))))
             {
-                var read = System.Text.Encoding.Latin1.GetString(encoding.GetBytes(value));
+                var read = System.Text.Encoding.Latin1.GetString(encoding.GetBytes(form));
 
                 if (!held.Add(read))
                 {
@@ -205,7 +209,7 @@ public sealed class ActionValues : ILineMask
     public bool IsSecret(string name) => _secrets.ContainsKey(name);
 
     /// <summary>
-    /// <paramref name="text"/> with every secret value replaced by <see cref="Mask"/>.
+    /// <paramref name="text"/> with every secret value replaced by <see cref="Mask"/>, as itself and as each encoding writes it (<see cref="SecretForms"/>).
     /// </summary>
     /// <remarks>
     /// By value rather than by name, because what reaches a log is the value: a command line

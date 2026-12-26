@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Runtime.Versioning;
 using System.Text;
+using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
@@ -333,6 +334,214 @@ public sealed class WindowsLinksTests
         Assert.Equal(new LinkTarget("f", LinkTargetKind.Relative), WindowsLinks.TargetOf(temp.Combine("short")));
         Assert.Equal(new LinkTarget("f.txt:stream", LinkTargetKind.NoPlace), WindowsLinks.TargetOf(temp.Combine("stream")));
         Assert.True(WindowsLinks.IsLink(temp.Combine("stream")));
+    }
+
+    /// <summary>
+    /// What an app execution alias keeps is read as the program it starts, its third name; data of another tag is of no alias, and data that names no program's file, or is of another form or cut short, is refused with what to
+    /// do of it, never read as no alias.
+    /// </summary>
+    [Fact]
+    public void AnAppExecutionAlias_SaysTheProgramItStarts_OrIsRefusedWithWhatToDo()
+    {
+        const string Program = @"C:\Program Files\WindowsApps\Some.Python_1.0_x64__a\python.exe";
+        const string Alias = @"C:\apps\python.exe";
+        var whole = Aliased(3, "Some.Python_a", "Some.Python_a!Python.Exe", Program, "0");
+
+        Assert.Equal(Program, WindowsLinks.ParseAlias(whole, Alias));
+        Assert.Null(WindowsLinks.Parse(whole, WalkedPath.Whole("way")));
+        Assert.Null(WindowsLinks.ParseAlias(Data(SymbolicLink, @"\??\C:\a"), Alias));
+        Assert.Null(WindowsLinks.ParseAlias([], Alias));
+
+        foreach (var (data, why) in new[]
+        {
+            (Aliased(4, "a", "b", Program, "0"), "Its data is of a form this tool does not know."),
+            (whole[..8], "Its data is of a form this tool does not know."),
+            (Aliased(3, "a", "b", "python.exe", "0"), "Its data names no program's file."),
+            (Aliased(3, "a", "b"), "Its data names no program's file."),
+            (whole[..60], "Its data names no program's file."),
+        })
+        {
+            Assert.Equal(
+                $"'{Alias}' is an app execution alias of Windows, and which program it starts could not be read. {why} Name the program by its whole path, or turn the alias off in Windows' settings, under App execution aliases",
+                Assert.ThrowsAny<IOException>(() => WindowsLinks.ParseAlias(data, Alias)).Message);
+        }
+    }
+
+    /// <summary>
+    /// An alias this machine holds is the entry it is to whoever asks where a path stands, though no open passes it, and says the program it starts; and neither it nor that program lies under a directory of another drive.
+    /// </summary>
+    [Fact]
+    public void AnAliasOfThisMachine_IsTheEntryItIs_AndLeadsIntoNoDownloads()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps an app execution alias.");
+        var files = new HarnessFactory().FileSystem;
+        var apps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps");
+        var alias = Directory.Exists(apps) ? Directory.EnumerateFiles(apps, "*.exe").FirstOrDefault(file => files.AliasTargetOf(file) is { } starts && files.FileExists(starts)) : null;
+        Assert.SkipWhen(alias is null, "This machine holds no app execution alias.");
+        var starts = files.AliasTargetOf(alias)!;
+
+        Assert.False(files.IsLink(alias));
+        Assert.Equal(alias, files.ResolveLinks(alias), ignoreCase: true);
+        Assert.Equal((alias, alias), (files.FinalPathAt(alias), files.OpensAt(alias)));
+        Assert.Null(files.AliasTargetOf(starts));
+
+        var places = new AgentProgramPlaces(new Downloads(files, @"?:\repo\.downloads", _ => null), apps, @"?:\repo\.downloads", windows: true);
+        Assert.False(places.Leads(alias));
+
+        // Python's, where the machine has it, is run by its name past every rule, where a tree of another drive holds a .downloads.
+        if (files.FileExists(Path.Combine(apps, "python.exe")))
+        {
+            using var temp = new TempDirectory();
+            var ground = new ProgramGround(new Downloads(files, @"?:\repo\.downloads", _ => null), Windows: true, apps, temp.Path, _ => true, [temp.Path]) { Tree = temp.Path, Downloads = @"?:\repo\.downloads" };
+            var judged = AgentProgramRule.Judge("python", ["a.py"], ground);
+            Assert.Equal((Path.Combine(apps, "python.exe"), null, true), (judged.File, judged.Refusal, judged.Known));
+        }
+    }
+
+    /// <summary>An alias that starts a file under the directory leads into it, whichever drive it stands on and though its own path does not; one whose program cannot be told is raised.</summary>
+    [Fact]
+    public void AnAliasThatStartsWhatWasFetched_LeadsIntoTheDownloads()
+    {
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var downloads = Path.GetDirectoryName(temp.WriteFile(Path.Combine(".downloads", "a", "tool.exe"), "a"))!;
+        var (alias, other, unread) = (temp.WriteFile("tool.exe", ""), temp.WriteFile("other.exe", ""), temp.WriteFile("unread.exe", ""));
+        var places = new AgentProgramPlaces(
+            new Downloads(files, null, path => path == alias ? Path.Combine(downloads, "tool.exe") : path == other ? temp.Combine("elsewhere", "tool.exe") : path == unread ? throw new IOException("not told") : null),
+            temp.Path, Path.GetDirectoryName(downloads)!, windows: true);
+
+        Assert.Equal((true, true, false), (places.Leads(alias), places.Leads("tool.exe"), places.Leads(other)));
+        Assert.Equal("not told", Assert.Throws<IOException>(() => places.Leads(unread)).Message);
+    }
+
+    /// <summary>
+    /// What an alias starts is asked as a word that names it is: a target that a link leads into the downloads, and one behind another alias, lead there; one on a share is asked for nothing; and aliases that lead back to one
+    /// another are raised.
+    /// </summary>
+    [Fact]
+    public void WhatAnAliasStarts_IsFollowedByItsLinksAndItsAliases_AndNoShareIsAsked()
+    {
+        using var temp = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var fetched = temp.WriteFile(Path.Combine(".downloads", "a", "tool.exe"), "a");
+        TestLinks.DirectoryLink(temp.Combine("way"), Path.GetDirectoryName(fetched)!);
+        string Made(string name) => temp.WriteFile(name, "");
+        var (linked, chained, far, one, two) = (Made("linked.exe"), Made("chained.exe"), Made("far.exe"), Made("one.exe"), Made("two.exe"));
+        const string Share = @"\\machine.invalid\s\x.exe";
+        var asked = new Downloads(files, null, path => path == linked ? temp.Combine("way", "tool.exe") : path == chained ? linked : path == far ? Share : path == one ? two : path == two ? one : null);
+        var places = new AgentProgramPlaces(asked, temp.Path, temp.Combine(".downloads"), windows: true);
+
+        Assert.Equal((true, true, false), (places.Leads(linked), places.Leads(chained), places.Leads(far)));
+        Assert.Equal(Share, AgentProgramPlaces.Started(asked, far, PlatformPaths.NamesAShare));
+        Assert.EndsWith($"which lead back to '{one}': name the program itself by its whole path", Assert.Throws<IOException>(() => places.Leads(one)).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A folder named as the Store's is one a user can make on most drives, so its links are followed as any: a word, and an alias' program, that a junction there leads into the downloads lead there, and one a link there leads to a
+    /// share is asked for nothing. Only the program of an alias, in one that lets no one look in it, is taken by the place the system opens, never by its text, and only where no link stands on the way.
+    /// </summary>
+    [Fact]
+    public void AFolderNamedAsTheStores_IsFollowedByItsLinks_AndOnlyAnAliasPassesOneThatIsShut()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps the Store's programs in a folder.");
+        using var temp = new TempDirectory();
+        const string Fetched = @"X:\.downloads\a.py", Share = @"\\machine.invalid\s\a.py";
+
+        foreach (var store in new[] { @"X:\WindowsApps\", @"X:\Program Files\WindowsApps\" })
+        {
+            var shut = store + @"shut\";
+            var files = new Stored(
+                new HarnessFactory().FileSystem,
+                shut,
+                led: new() { [store + @"j\a.py"] = Fetched, [store + @"s\a.py"] = Share },
+                aliases: new()
+                {
+                    [@"X:\in.exe"] = store + @"j\a.py", [@"X:\far.exe"] = store + @"s\a.py", [@"X:\own.exe"] = shut + "own.exe", [@"X:\other.exe"] = shut + "other.exe", [@"X:\linked.exe"] = shut + @"link\a.exe",
+                },
+                opens: new() { [shut + "own.exe"] = shut + "own.exe", [shut + "other.exe"] = Fetched },
+                link: shut + "link");
+            var places = new AgentProgramPlaces(files, temp.Path, @"X:\.downloads", windows: true);
+
+            Assert.Equal((true, false), (places.Leads(store + @"j\a.py"), places.Leads(store + @"s\a.py")));
+            Assert.Equal((true, false), (places.Leads(@"X:\in.exe"), places.Leads(@"X:\far.exe")));
+            Assert.Equal((false, true), (places.Leads(@"X:\own.exe"), places.Leads(@"X:\other.exe")));
+            Assert.Throws<UntoldPathException>(() => places.Leads(@"X:\linked.exe"));
+            Assert.Empty(files.Past);
+            Assert.Throws<UntoldPathException>(() => places.Leads(shut + "own.exe"));
+        }
+    }
+
+    /// <summary>A drive the machine need not have: where its links lead, a folder no one may look in, a link there, its aliases and what the system opens; nothing of a share, nor past that link, is asked for.</summary>
+    private sealed class Stored(IFileSystem inner, string shut, Dictionary<string, string> led, Dictionary<string, string> aliases, Dictionary<string, string> opens, string link) : PassThroughFileSystem(inner)
+    {
+        public override OpenedPath Opened(string spelt, string directory)
+            => spelt.StartsWith(shut, StringComparison.Ordinal) ? throw new UntoldPathException(spelt, shut, "which is a directory this process may not look in", new UnauthorizedAccessException())
+                : new OpenedPath(led.GetValueOrDefault(spelt, spelt), []);
+
+        public override PathKind KindOf(string path) => Path.HasExtension(Asked(path)) && !path.EndsWith(".downloads", StringComparison.Ordinal) ? PathKind.File : PathKind.Directory;
+
+        public override bool IsLink(string path) => Asked(path) == link;
+
+        public override string FinalPathAt(string path) => Asked(path);
+
+        public override string? AliasTargetOf(string path) => aliases.GetValueOrDefault(Asked(path));
+
+        public override string? OpensAt(string path) => opens[Asked(path)];
+
+        /// <summary>What was asked for past the link that stands in the shut folder.</summary>
+        public List<string> Past { get; } = [];
+
+        private string Asked(string path)
+        {
+            if (path.StartsWith(link + @"\", StringComparison.Ordinal))
+            {
+                Past.Add(path);
+            }
+
+            return PlatformPaths.NamesAShare(path) ? throw new InvalidOperationException(path) : path;
+        }
+    }
+
+    /// <summary>What could not be looked at is told in the system's own words, never as an alias; what is no reparse point, or not there, is none.</summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void WhatCouldNotBeLookedAt_IsNoAliasSaid()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows gives such an error.");
+        const string Entry = @"C:\apps\python.exe";
+
+        Assert.DoesNotContain("alias", Assert.ThrowsAny<UnauthorizedAccessException>(() => WindowsLinks.AliasUnread(Entry, 5, _ => FileAttributes.ReparsePoint)).Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("alias", Assert.ThrowsAny<IOException>(() => WindowsLinks.AliasUnread(Entry, 32, _ => FileAttributes.ReparsePoint)).Message, StringComparison.Ordinal);
+        Assert.Null(WindowsLinks.AliasUnread(Entry, 4390, _ => FileAttributes.Normal));
+        Assert.Null(WindowsLinks.AliasUnread(Entry, 5, _ => FileAttributes.Normal));
+    }
+
+    /// <summary>The machine's files, but for a directory of a drive it need not hold and the aliases said.</summary>
+    private sealed class Downloads(IFileSystem inner, string? directory, Func<string, string?> aliased) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string path) => path == directory ? PathKind.Directory : base.KindOf(NoShare(path));
+
+        public override string FinalPathAt(string path) => path == directory ? path : base.FinalPathAt(path);
+
+        public override string? AliasTargetOf(string path) => aliased(NoShare(path)) ?? base.AliasTargetOf(path);
+
+        public override string? OpensAt(string path) => base.OpensAt(NoShare(path));
+
+        public override OpenedPath Opened(string spelt, string directory) => base.Opened(NoShare(spelt), directory);
+
+        private static string NoShare(string path) => PlatformPaths.NamesAShare(path) ? throw new InvalidOperationException(path) : path;
+    }
+
+    /// <summary>What Windows keeps on an app execution alias: its tag, the length of the rest, its form's version and its names, each ended by a zero.</summary>
+    internal static byte[] Aliased(uint version, params string[] names)
+    {
+        var said = Encoding.Unicode.GetBytes(string.Concat(names.Select(name => name + "\0")));
+        var data = new byte[12 + said.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(data, 0x8000001B);
+        BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(4), (ushort)(data.Length - 8));
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8), version);
+        said.CopyTo(data, 12);
+        return data;
     }
 
     /// <summary>

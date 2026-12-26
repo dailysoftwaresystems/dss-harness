@@ -345,6 +345,7 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
         var unknown = new List<string>();
         var unasked = new List<string>();
         var below = new List<string>();
+        var inTheirPlace = new List<string>();
 
         foreach (var program in programs)
         {
@@ -377,6 +378,12 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
                         unestablished: _ => (unknown, location.Unestablished()));
 
                     into.Add(line);
+
+                    if (location is { Found: ProgramFound.Nowhere, Reason: { } standIn })
+                    {
+                        inTheirPlace.Add(standIn);
+                    }
+
                     break;
             }
         }
@@ -400,6 +407,7 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
                 + "at that path, or name the program where it is");
         }
 
+        said.AddRange(inTheirPlace);
         said.AddRange(below);
         said.AddRange(unknown);
 

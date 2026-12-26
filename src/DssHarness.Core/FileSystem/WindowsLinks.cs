@@ -27,6 +27,16 @@ internal static class WindowsLinks
     /// <summary>IO_REPARSE_TAG_SYMLINK, the tag of a symbolic link.</summary>
     private const uint SymbolicLinkTag = 0xA000000C;
 
+    /// <summary>
+    /// IO_REPARSE_TAG_APPEXECLINK, the tag of an app execution alias: the entry in <c>WindowsApps</c> a program of the Store, or of
+    /// Python's install manager, is started by. It is no link - no open follows it, and the system refuses one that would - and
+    /// starting it starts the program its data names.
+    /// </summary>
+    private const uint AppAliasTag = 0x8000001B;
+
+    /// <summary>The one version of an alias' data: its package, the application, the program's file, and more, each ended by a zero.</summary>
+    private const uint AppAliasVersion = 3;
+
     /// <summary>Where a symbolic link's names begin in its data: after its tag, its sizes and its flags.</summary>
     private const int SymbolicLinkNames = 20;
 
@@ -83,6 +93,64 @@ internal static class WindowsLinks
             ArrayPool<byte>.Shared.Return(data);
         }
     }
+
+    /// <summary>The program's file the app execution alias at <paramref name="path"/> starts, whole; null where none is there.</summary>
+    /// <param name="path">A fully qualified path.</param>
+    /// <exception cref="IOException">One is there and what it starts could not be read; or what is there could not be looked at, in the system's own words, for nothing says it is one.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not look there.</exception>
+    [SupportedOSPlatform("windows")]
+    public static string? AliasTargetOf(string path)
+    {
+        using var handle = Win32Files.Open(path, access: 0, Win32Files.BackupSemantics);
+        var data = ArrayPool<byte>.Shared.Rent(Win32Files.ReparsePointSize);
+
+        try
+        {
+            var length = 0;
+            var error = handle.IsInvalid ? Marshal.GetLastPInvokeError() : Win32Files.ReadReparsePoint(handle, data, out length);
+
+            return error == 0 ? ParseAlias(data.AsSpan(0, length), path) : AliasUnread(path, error, File.GetAttributes);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(data);
+        }
+    }
+
+    /// <summary>Null where nothing is at <paramref name="path"/>, or no reparse point is; else what the system said of the failed look (<see cref="Unread"/>), never that an alias is there.</summary>
+    /// <param name="path">The entry whose data could not be read.</param>
+    /// <param name="error">The system's error, as Windows gave it.</param>
+    /// <param name="attributesOf">What the system says of the entry at a path, looked up again.</param>
+    [SupportedOSPlatform("windows")]
+    internal static string? AliasUnread(string path, int error, Func<string, FileAttributes> attributesOf) => Unread(path, error, attributesOf)?.Path;
+
+    /// <summary>What <paramref name="data"/>, a reparse point's, says its app execution alias starts; null where it is of none.</summary>
+    /// <param name="data">What is kept on the entry.</param>
+    /// <param name="path">The entry, as a refusal says it.</param>
+    /// <exception cref="IOException">It is one, and names no program's file this tool can read.</exception>
+    internal static string? ParseAlias(ReadOnlySpan<byte> data, string path)
+    {
+        if (data.Length < sizeof(uint) || BinaryPrimitives.ReadUInt32LittleEndian(data) != AppAliasTag)
+        {
+            return null;
+        }
+
+        // After its tag and its size.
+        var kept = data[Math.Min(8, data.Length)..];
+
+        if (kept.Length < sizeof(uint) || BinaryPrimitives.ReadUInt32LittleEndian(kept) is var version && version != AppAliasVersion)
+        {
+            throw new UnreadAliasException(path, "Its data is of a form this tool does not know.");
+        }
+
+        // Each name ends with a zero, so the last part is what follows the last of them.
+        return new string(MemoryMarshal.Cast<byte, char>(kept[sizeof(uint)..])).Split('\0') is [_, _, { } starts, _, ..] && PlatformPaths.IsWindowsAbsolute(starts) && !PlatformPaths.HasWindowsDevicePrefix(starts)
+            ? starts : throw new UnreadAliasException(path, "Its data names no program's file.");
+    }
+
+    /// <summary>An app execution alias whose program cannot be told, with what a person can do of it.</summary>
+    private sealed class UnreadAliasException(string path, string why)
+        : IOException($"'{path}' is an app execution alias of Windows, and which program it starts could not be read. {why} Name the program by its whole path, or turn the alias off in Windows' settings, under App execution aliases");
 
     /// <summary>
     /// Whether a link is at <paramref name="path"/>: one that cannot be read is one, whatever keeps it from being read - a

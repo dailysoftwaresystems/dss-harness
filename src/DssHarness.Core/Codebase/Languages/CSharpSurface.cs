@@ -141,7 +141,7 @@ internal sealed class CSharpSurface
                     Push(space.Members, within);
                     break;
 
-                case TypeDeclarationSyntax when CSharpLater.ExtensionBlock(at.Node) is { } block:
+                case ExtensionBlockDeclarationSyntax block:
                     // What the block says of its receiver is each of its members': each is named in it, so moves as it does, and as what it is written with does.
                     // It is named by its words alone, and what those mean is each member's to show.
                     var (named, receiver) = (new Shown(), Says());

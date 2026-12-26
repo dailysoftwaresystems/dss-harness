@@ -632,6 +632,20 @@ public sealed class AgentRunSpendTests
         return providers!;
     }
 
+    /// <summary>What a client writes its agent under an id is told on as it is written, and nothing else it says is.</summary>
+    [Fact]
+    public async Task AMessageWritten_IsToldByItsId()
+    {
+        var events = new SpendingEvents();
+        var spend = new AgentRunSpend(Anthropic(), "claude-opus-5-5", events);
+
+        await spend.EmitAsync(new MessageSent("Work.", AgentMessageKind.FirstPrompt));
+        await spend.EmitAsync(new MessageSent("A hint.", AgentMessageKind.Note) { Id = "n1" });
+        await spend.EmitAsync(new MessageTaken("n1"));
+
+        Assert.Equal(["n1"], events.Written);
+    }
+
     /// <summary>
     /// The turns of a run are counted at the model serving each - the one it started on, then the one a fallback moved
     /// it to - and a turn of a kind its model holds no price of makes the run's dollars unknown, the sentence naming the
@@ -912,5 +926,9 @@ public sealed class AgentRunSpendTests
         public void HandoffTaken() { }
 
         public void PlanToldTaken() { }
+
+        public List<string> Written { get; } = [];
+
+        public void MessageWritten(string id) => Written.Add(id);
     }
 }

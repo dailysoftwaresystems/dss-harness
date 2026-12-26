@@ -5,7 +5,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <content>
 /// The notes sent to the agents of the run's work items (<see cref="FlowNote"/>), and the one way each is given: a message into
 /// the conversation of a step that writes its work item's code (<see cref="WritesItsItem"/>) - as the note arrives where one
-/// is at work, else as the next such step starts. That a step was given one is a line of that step's own log of its tellings
+/// is at work, else as the next such step starts. That a step was given one, as it is written to its agent (<see cref="NoteWritten"/>), is a line of that step's own log of its tellings
 /// (<see cref="FlowStepTold.ByMessage"/>) and nowhere else; a note no agent took is taken out of it (<see cref="UntakenBy"/>)
 /// and waits again.
 /// </content>
@@ -64,8 +64,10 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Gives <paramref name="instance"/>, where its attempt is at work on its work item's code, every note that waits for that
-    /// item, in the order sent: each posted into its conversation, and recorded on the step before anything else is done. One
-    /// its conversation does not take, for it ended, waits on.
+    /// item, in the order sent: each posted into its conversation, which no other step takes it from meanwhile. It is recorded as
+    /// given once it is written to the agent (<see cref="NoteWritten"/>), for a launch that starts is written nothing yet: till
+    /// then the run's records say it waits, so a crash or a stop leaves it waiting. One its conversation does not take, for it
+    /// ended, waits on.
     /// </summary>
     /// <param name="instance">The step.</param>
     private void GiveTheNotes(FlowInstance instance)
@@ -75,8 +77,6 @@ public sealed partial class FlowCoordinator
             return;
         }
 
-        var given = new List<FlowNote>();
-
         foreach (var note in Given().WaitingFor(RunItems.CarriersOf(instance.Id)))
         {
             if (!telling.Post(instance.Attempt, note.Id, note.Message(), AgentMessageKind.Note))
@@ -84,21 +84,33 @@ public sealed partial class FlowCoordinator
                 break;
             }
 
-            instance.ToldAlso(new FlowStepTold(note.Id, _clock.GetUtcNow(), FlowStepTold.ByMessage) { Attempt = instance.Attempt });
             Given().Give(note, instance.Id, instance.Attempt);
-            given.Add(note);
+        }
+    }
+
+    /// <summary>
+    /// Records on <paramref name="instance"/> that the note <paramref name="id"/> names was written to the agent of its attempt
+    /// <paramref name="attempt"/>: once, however many launches of the attempt wrote it, and not where it was handed back since
+    /// and waits again.
+    /// </summary>
+    /// <param name="instance">The step, as the visit that holds its attempts now (<see cref="AttemptsHolderOf"/>).</param>
+    /// <param name="attempt">The attempt it was posted to.</param>
+    /// <param name="id">The note's id.</param>
+    private void NoteWritten(FlowInstance instance, int attempt, string id)
+    {
+        if (_notesGiven?.NoteGivenTo(id, instance.Id, attempt) is not { } note || instance.Tellings.Stands(id, FlowStepTold.ByMessage))
+        {
+            return;
         }
 
-        if (given.Count > 0)
-        {
-            Record(
-                FlowChangeKind.Step,
-                instance,
-                from: instance.State,
-                to: instance.State,
-                attempt: instance.Attempt,
-                detail: $"given {string.Join(", ", given.Select(note => $"note {note.Id} from {note.Sender}"))}");
-        }
+        instance.ToldAlso(new FlowStepTold(id, _clock.GetUtcNow(), FlowStepTold.ByMessage) { Attempt = attempt });
+        Record(
+            FlowChangeKind.Step,
+            instance,
+            from: instance.State,
+            to: instance.State,
+            attempt: attempt,
+            detail: $"given note {id} from {note.Sender}");
     }
 
     /// <summary>Lets each of <paramref name="ids"/> that is a note's, and was taken out of <paramref name="instance"/>'s tellings, wait again.</summary>
@@ -199,6 +211,10 @@ public sealed partial class FlowCoordinator
             Given[note.Id] = (step, attempt);
             _ = Of(_waiting, note).Remove(_byId[note.Id].Place);
         }
+
+        /// <summary>The note <paramref name="id"/> names, where it was given to that attempt of that step; null where it waits, or was given elsewhere since.</summary>
+        public FlowNote? NoteGivenTo(string id, string step, int attempt)
+            => Given.TryGetValue(id, out var to) && to == (step, attempt) && _byId.TryGetValue(id, out var held) ? held.Note : null;
 
         /// <summary>Lets the note <paramref name="id"/> names wait again.</summary>
         public void TakeBack(string id)

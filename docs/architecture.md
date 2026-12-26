@@ -902,7 +902,12 @@ the `PATH` the child is given, which ends with the directories the survey found 
 programs in, and begins with any a tool's `minVersion` raised. Left to the runtime, it would
 be looked for beside the running executable and in the current directory first, and the
 current directory is usually the repository, so a file committed there under a tool's name
-would run in place of the tool. An entry of that `PATH` that is no whole path - an empty one, the current directory on
+would run in place of the tool. The `python.exe` and `python3.exe` Windows keeps where no Python is installed, app execution
+aliases that only lead to the Microsoft Store, are no program (`IFilePermissions.StandsIn`, told by what the alias starts): each
+look and each start passes them by, a Python after them in the `PATH` found, and where none is, what says so names the entry
+(`IFilePermissions.StandIn`), an agent's refusal too. A Windows host asked through its shell, before this tool is there, does not
+say what an alias starts: a Python `where.exe` names first in a `WindowsApps` folder is asked its version, and where it says none the next
+file named elsewhere is taken, or whether one is there is not established (`HostProgramResolver.PastStandInAsync`). An entry of that `PATH` that is no whole path - an empty one, the current directory on
 Linux and macOS, and a relative one - is read from the directory the child starts in (`ProcessRunner.WholeDirectories`,
 the one reading of where an entry leads, `ProgramsOnPath`'s, whose every caller says where its find starts: a
 set-up's long name read where its command starts, `ProgramFiles`; the program a child ran, named where it started
@@ -6625,7 +6630,10 @@ hold - and the one credential an `AgentCredential` gives), streamed both ways an
 `ClaudeLine`s (every kind the probe's recordings hold), each `can_use_tool` it asks decided by
 `ClaudeToolDecider` through the policy, the tools it is given - and what a call of each is of - from
 the one table `ClaudeCodeTools` holds; an answer held to a schema checked by `StructuredOutputGate`
-and sent back while it does not read; a message to an agent at work, a handoff's interrupt and its
+and sent back while it does not read; nothing written but the `initialize` request, the first prompt and what the
+launch asks the host answered until its init was read and held to the launch's own (`Launch._afterItsInit`): a message or
+an interrupt that comes before waits there, in order, is said to be sent only as it is written, and is given back where
+the launch ends first; a message to an agent at work, a handoff's interrupt and its
 turn (its prompt and its refusal `AgentHandoffSignal`'s, every client's; the agent asked once every
 message the engine wrote was taken or dropped - each with an id of its own, by which the
 interrupt's receipt names those it dropped), the model each message names, and a key reported
@@ -9567,7 +9575,10 @@ MSBuild's targets run, a value make pastes into a line of its shell, a program C
 is found by one reader per kind of program (`AgentCommandWords`) and refused with isolation too. The same table holds the everyday programs
 that do their own work, and what
 may be given of what was fetched another (`AgentProgramData`): a word that names a place under `.downloads`, found as the
-system opens it (`AgentProgramPlaces`), is refused to every program and every option but those the table says only read,
+system opens it (`AgentProgramPlaces`) - an app execution alias of Windows, as `python` is where the Store or Python's install manager
+put it, by the program its data names (`IFileSystem.AliasTargetOf`), for it is no link and no open passes it, and wherever a file's links are judged that program is
+(`AgentProgramPlaces.Started`: its own links and aliases followed, none asked for on a share, and one in the Store's
+`WindowsApps`, which lets no one look in it, taken where the system opens it once no step of its path is a link; an alias where agents' work can write refused) - is refused to every program and every option but those the table says only read,
 and the agent's own script or program, told by the table and never by what stands on the disk. A name and the file it leads to are each judged with all the words, but a shim's
 (`AgentProgramRule.Shims`), which does what the name it is started by says; a script's `#!` line, `env -S` parted, is
 judged with every word of it, the script and the call's own after it. Where the machine has no isolation only a
@@ -9579,7 +9590,10 @@ same), read from the `package.json` of its own package with nothing started (`Ag
 environment (`HooksOff`), which goes before an `.npmrc` of the project's or a package's and names git, the pager and no
 browser too, for npm starts what those settings name; composer by two options every verb takes, put right after the verb
 (`ComposerOff`), from the version that heeds them before any script (`ComposerSince`), read in the text of its own file
-(`AgentProgramRule.ComposerVersion`). What runs a program of a package it may fetch (npx, `npm exec`, `pnpm dlx`) is held
+(`AgentProgramRule.ComposerVersion`). The folder either is told to install in, npm's `--prefix` and composer's `--working-dir`, is one of the agent's own tree or the
+isolation alone holds it (`AgentProgramRule.IsOwnFolder`): where the system opens it and where its text leads, for npm takes a `..` off the text, puts a `${NAME}` of its environment in and reads `~` as the home; a value whose ends a program may take
+off is none (`ConfinedPaths.IsReadAsGiven`). Told none, npm works above where it starts (`AgentProgramRule.NpmsFolder`), so it is given the tree's where that would leave it; the directories a `composer.json` names are
+looked at (`AgentProgramRule.ComposersPlace`), and its environment names that file. Where npm writes is set in its environment, before a project's `.npmrc`; what that cannot overrule there is looked for (`AgentProgramRule.NpmrcOutside`). What runs a program of a package it may fetch (npx, `npm exec`, `pnpm dlx`) is held
 by the isolation alone: npm reads a package's place after its name's `@`, and takes the package and a shell's line from an
 `.npmrc`, which no environment empties. pnpm and yarn are held whatever the verb (`Another`): pnpm from 10 on and corepack's shims first fetch the version `packageManager` names,
 and yarn runs the file `yarnPath` names, which no one setting switches off in every version. So is an npm whose version is not beside its file: a version manager's, or corepack's. pnpm, yarn and bun, whose documentation says as much as npm 10's did, are held by the isolation alone; so is every manager
@@ -13545,7 +13559,8 @@ A note to a work item's agent (`FlowNote`) is kept in `notes.jsonl`, an entry lo
 declaration the sender renamed still is - and `note-agent` (`FlowService.NoteAsync`) does not, for a person names none. Neither asks the coordinator:
 the poll of the inbox reads the log on and hands the loop what came (`FlowCoordinator.TakeNotes`), and a run no engine drives finds it at its next session.
 The loop has one way to give one (`FlowCoordinator.GiveTheNotes`): a message posted into the conversation of a running reason step whose work writes
-the item's code (`WritesItsItem`), as it comes, or as the next such step's attempt gets its telling. No step that only reads is given one, so a
+the item's code (`WritesItsItem`), as it comes, or as the next such step's attempt gets its telling. It is given once its client
+writes it (`IFlowRunEvents.MessageWritten`, `FlowCoordinator.NoteWritten`), for a launch that starts is written nothing till its init. No step that only reads is given one, so a
 review stays its reviewer's own. That it was given is a line of the step's `told.jsonl` (`FlowStepTold.ByMessage`, with its `attempt`) and is kept
 nowhere else: what a run hands back untaken is taken out of it and waits again (`UntakenBy`), and so is, at a resume, what the stream of the attempt a crash cut off
 does not say reached its agent (`MessageTaken`: Claude Code's echo of the line, or the model's answer to the request that carried it; `FlowCutAttempt.MessagesRead`). A launch that begins a new conversation of the same item's work reads those given before in the
@@ -13851,7 +13866,9 @@ in the chat as it begins (`WaitingToRetry`). A chat's run is begun only on a cli
 conversations - the runner refuses it, never started, on any other - and Claude Code moves to no
 other key inside it, so `MessagesAnswered` is always its one launch's own count; the run's end says
 it (`RunFinished.MessagesAnswered`), and a line given to a launch that never answered it is read once
-in the conversation that goes on and written once in `transcript.md`. Whether a turn of the launch is
+in the conversation that goes on and written once in `transcript.md`. An interrupt asked before the launch's init waits for that init no longer than
+`ClaudeCodeClient.InterruptBound`: the launch then ends `Cancelled`, the lines it found dropped and said so, one typed since
+going on with the chat; a one shot, of which nothing began, ends at once. Whether a turn of the launch is
 under way is the client's own turns' (`TurnStarted`, `TurnFinished`), however many lines were written
 to it meanwhile, and a line an interrupt drops is said (`MessagesDropped`). The launch's ending is its
 last turn's only where the client says the run ended at that turn's own result
@@ -14157,7 +14174,8 @@ command's sessions no longer hold - a key since rotated out of the slot, a provi
 configuration - for nothing derived from a secret (a digest, a length) is kept from one session to the
 next. The mask
 is read byte for byte - Latin-1, which keeps every byte - by `ActionValues.ReadByteForByte`, which masks
-each secret's bytes in UTF-8 and in UTF-16 of either byte order read so beside the secret itself, a
+each secret's bytes in UTF-8 and in UTF-16 of either byte order read so beside the secret itself - every mask holds a
+secret as JSON, an address, XML and a shell's quotes write it too, whatever text it meets it in (`SecretForms`) -, a
 piece at a time cut where no secret parts (`ILineMask.Cut`); the manifest's strings are masked as text.
 Where no mask could be built (the configuration's providers do not resolve, the slot could not be read - a place
 met reading it too, said unbuilt before the place leaves the session, which is refused in its words) every
@@ -16089,12 +16107,10 @@ before it says. So:
   and each `_Imports.razor` or `_ViewImports.cshtml` whose directives reach the file, a reference to it. A reference of the
   generator's own to code of the repository that no line writes is kept on the class; one to code outside is not. What a
   member's code uses by no name of it - an operator, what a `foreach` or an `await` calls, a `new()` - is that member's, as in C#.
-- **An SDK whose generator says less.** The 8.0.1xx line's sets a parameter by its name's text and not by a `nameof`, as every
-  line's sets a component's content (`ChildContent`): the text is held to the component it is set on, whose parameter of that name Blazor
+- **A component's content.** The generator sets it (`ChildContent`) by its name's text and not by a `nameof`: the text is held to the component it is set on, whose parameter of that name Blazor
   sets - in any case, the nearest of its bases', else the one that captures what none is named for (`CSharpRazorParameters`) - and
   is a use of it on the attribute's line. No word of the page names such a parameter, so where one came to a component or to one of its bases, or was given its attribute,
-  each Razor file bound to the component, or to one built on it, is bound again (`CSharpReach`). It writes what a directive names - a base, an interface, a layout, a model, an injected property - with no
-  `#line`: that stands where the file's own directive says it (`CSharpRazorTree.Directed`), so each injected property is told apart.
+  each Razor file bound to the component, or to one built on it, is bound again (`CSharpReach`).
 - **What names it.** C# that makes a component, reads its parameter or gives its type - `new Cart()`, bUnit's
   `Render<Cart>()` - is linked to it as to any class, so a test of a component is chosen by the same links.
 - **What is not bound**, each said and none a link: a tag no using brings a component of (`unknown-tags`), which Razor writes
@@ -16814,7 +16830,12 @@ compiler itself - a record's own `Equals` -, stands in no file: an answer goes t
 `node`, `related` nor `sites` lists it among the code that names a node (`CodebaseGraphQueries.IsTold`) - where nothing written does, `node` and `related` say which such code names it - nor a pack at all (`CodebaseGraphQueries.IsWritten`), as no card counts it. A `path` keeps what the answer gives to one file or one directory's files; the walk goes
 through every other. What calls, tests, reads or writes a member of a type reaches the type (`GraphRelations.ReachesThroughHeld`), or a static class would be reached by nothing: a
 type's card counts it, `related` by `callers`, `tests` and `users` and `around` give it from outside the type, each line saying the member it came through, and a test that makes a
-value of the type is one of its tests. What names a type (`references`, and what `node` answers) stays what names the type itself. `sites` answers "every place that decides this" of one datum
+value of the type is one of its tests. What none of these could see is said before what they give, or before "none" (`CodebaseGraphNotBound`, the one owner of it), and only where it could change the
+answer: of the languages that may name the node (`CodeGraphExtractors.Naming`) and the files the ask reaches, always what hides a use whose name no file writes - each lack of a resolver, in one
+project or in all, and each reason files are bound in part, which is one a build -, a file not read, and what writes the node's name, or that of a node a walk went on from (`impact`, `related` further than one hop), and is bound to nothing or in error there; the files bound to
+nothing that write it nowhere are counted where the answer is none alone. Each reason is said once, with how many files and the first of them. A card counts "0 known callers" by the same
+(`CodebaseGraphNotBound.MayHide`), which reads no file for it. `find` says files not read alone, for a declaration is read whether or not it is bound. The
+lookups keep each file's lack (`GraphFileSaid.Lacks`), so an ask reads the files not bound and no other's extract. What names a type (`references`, and what `node` answers) stays what names the type itself. `sites` answers "every place that decides this" of one datum
 (`data`: a symbol as `symbol` takes one - a handle, an id or a `path:line`, which names its one node, or a qualified or simple
 name - a key path, dotted - a name holding a dot or a bracket quoted in brackets, `Logging.LogLevel["Microsoft.AspNetCore"]`
 or `Logging.LogLevel['Microsoft.AspNetCore']`, or with its names' own dots as they are - or as .NET's configuration spells
@@ -18068,11 +18089,15 @@ part is built against the compiler package it ships with as a contract and run t
 every type and member of the compiler the part names is resolved through that SDK's compiler (`CSharpCompilers.Lacking`,
 a step each reference of the part's metadata), and an SDK whose compiler lacks any - or was built for a newer .NET runtime than the process runs on, as a system's own
 packages build one, which is said as that, naming both and the ways out of it (`CSharpCompilers.NewerRuntime`), or cannot be loaded, for any cause but a stop (which goes on as it came, no answer kept: `CSharpCompilers.Load`) -, kept so,
-loaded once a run, and again as the assemblies a load reads move - whatever made it unfit, each read as a project's key reads them, `CSharpAssemblyIds.Told`), or holds none,
-or that `dotnet` cannot name - binds nothing: the tree's C# reading is untold, so each C# and Razor file of it is unreadable with why, the
-SDK and each member it lacks named - from SDK 8 on none does, as the suite proves by running the binder's rows through SDK 8.0.1xx's compiler and 9.0.3xx's (`OlderCompilers`): what came to the compiler since is read by its kind, or in another way where that compiler has none, by one owner (`CSharpLater`: an extension
-block, a partial property, what a collection expression makes, which SDK 8.0.1xx's tells by the calls it stands for, else marks `unplaced`) - (and where the front is asked to bind all the same, it fails with that why, by the one rule of a resolver that fails); never a crash and never another compiler,
-nor a language version guessed. A project whose build runs another compiler than the tree's - a global.json nearer it
+loaded once a run, and again as the assemblies a load reads move - whatever made it unfit, each read as a project's key reads them, `CSharpAssemblyIds.Told`), or holds none
+(`CSharpCompilers.Of`) - binds nothing: the tree's C# reading is untold, so each C# and Razor file of it is unreadable with why, the
+SDK and each member it lacks named - (and where the front is asked to bind all the same, it fails with that why, by the one rule of a resolver that fails); never a crash and never another compiler,
+nor a language version guessed. **.NET SDK 10 is the least** (`CSharpCompilers.OldestSdk`, `TooOld`: one rule, of the version `dotnet --version` says; no setting moves it). It is the SDK a build runs, never the framework a project targets: a project
+of `net8.0` or .NET Framework that SDK 10 builds is bound as any other. A project whose SDK is older, or cannot be told, is refused before its build tool is asked anything and before a restore
+(`CSharpProjects.RefusedAsync`): each file of it is bound to nothing with its SDK's version and what to install, and the project lacks what binds it (`ExtractLack`), so a change that comes to it runs every test of it and of what is
+built on it. Where the tree's root itself runs an older SDK, or one that cannot be told, as a global.json that names one this machine has not, its files are read by the compiler the tool ships with (`CSharpCompilers.Reader`), which binds nothing: read by none, no test of the refused projects would be known, and none
+would run. A project below that root whose own global.json names SDK 10 or later is bound by that SDK's compiler, as below. The suite runs the binder's rows through the oldest SDK 10 a machine holds (`OldestCompilerTests`).
+A project whose build runs another compiler than the tree's - a global.json nearer it
 than the tree's root, an SDK changed since it was asked - is compiled and bound by that compiler
 (`CSharpCompilations.ElsewhereOf`), loaded once a run, and again as its assemblies move, as the tree's is (`CSharpCompilers.At`: the SDK that holds it, by the
 folder the project's evaluation names): that compiler's share of the bind (`CSharpShare`, of the C# part loaded beside it,
@@ -18392,6 +18417,9 @@ built once. Before the projects' readiness is asked, the dependency graphs of th
 that of each it refers to - cut from it (`CSharpProjects.ReadyingAsync`, `CSharpPreparation.Of`), as a restore of a solution reads them. After a restore all it holds is read
 anew (`renew`). It keeps the state of each project it built, as a build of the solution does, until the bind ends, once for each tree bound at the time: its working set reached 264 MB over this repository's
 own solution and 365 MB over one of 50 small projects (Windows, .NET 11, one run each), and grows with the projects and with what their evaluations hold.
+
+It is built against the MSBuild of the SDK that builds this repository and runs with that of each project's; what it calls stands in one table, looked for in the MSBuild of .NET SDK 10 and in that of .NET SDK 11
+(`CSharpBuildToolTests.CalledOfMSBuild`).
 
 What it does not answer is asked by a start as before: a question under a switch that is no property's, one in variables of its own (the plain project of calls of the machine), one MSBuild refuses, and one of a
 project whose files, or those of a project it refers to, read `MSBuildStartupDirectory`, the folder MSBuild was started in, which is the program's own for every project, and one of a project that refers to one

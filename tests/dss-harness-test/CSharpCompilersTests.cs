@@ -124,7 +124,7 @@ public sealed class CSharpCompilersTests
             ("Shared.cs", "internal static class Shared { internal static int Two() => 2; internal static int Four() => Two() + Two(); }\n"),
         ];
         var entries = CSharpTrees.Write(temp, files);
-        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "8.8.8");
+        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "18.8.8");
         var front = new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
         var resolvers = new CodeGraphResolvers([front], build);
         var held = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
@@ -215,9 +215,9 @@ public sealed class CSharpCompilersTests
             ("Lib/Answer.cs", "namespace Lib;\npublic static class Answer\n{\n#if NET9_0\n    public static int Nine() => 9;\n#else\n    public static int Ten() => 10;\n#endif\n}\n"),
             ("Near/Near.csproj", new MsbuildProject { BuildWrites = false, Frameworks = ["net9.0"] }.Text),
             ("Near/Root.cs", "namespace Near;\npublic static class Root { public static int One() => 1; }\n"));
-        build.RunsSdk(temp.Combine("App", "App.csproj"), "8.8.0");
-        build.RunsSdk(temp.Combine("Near", "Near.csproj"), "8.8.0");
-        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "8.8.1");
+        build.RunsSdk(temp.Combine("App", "App.csproj"), "18.8.0");
+        build.RunsSdk(temp.Combine("Near", "Near.csproj"), "18.8.0");
+        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "18.8.1");
         var front = new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
 
         var bound = await CSharpTrees.BoundByAsync(front, build, temp, entries);
@@ -321,7 +321,7 @@ public sealed class CSharpCompilersTests
             ("Tool/Tool.csproj", new MsbuildProject { BuildWrites = false }.Text),
             ("Tool/Own.cs", "namespace Tool;\npublic static class Own { public static int Two() => One() + One(); private static int One() => 1; }\n"));
         build.Generator("Shop.Generators", ("Made.g.cs", "namespace App;\npublic static class Made { }\n"));
-        build.RunsSdk(temp.Combine("Tool", "Tool.csproj"), "8.8.8");
+        build.RunsSdk(temp.Combine("Tool", "Tool.csproj"), "18.8.8");
 
         var bound = await AcrossAsync(build, temp, "Lib/Lib.csproj", entries);
 
@@ -396,7 +396,7 @@ public sealed class CSharpCompilersTests
     /// <summary>The tree at <paramref name="temp"/> of <paramref name="entries"/> bound with the build of <paramref name="project"/>, by its path from the root, running another SDK than the tree's.</summary>
     private static async Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> AcrossAsync(MsbuildDouble build, TempDirectory temp, string project, IReadOnlyDictionary<string, CodeGraphFileEntry> entries)
     {
-        build.RunsSdk(temp.Combine(project.Split('/')), "8.8.8");
+        build.RunsSdk(temp.Combine(project.Split('/')), "18.8.8");
         return await CSharpTrees.BoundByAsync(new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System), build, temp, entries);
     }
 
@@ -417,7 +417,7 @@ public sealed class CSharpCompilersTests
             ("Lib/Lib.csproj", new MsbuildProject { BuildWrites = false }.Text),
             ("Lib/Answer.cs", "namespace Lib;\npublic static class Answer { public static int Of() => 1; }\n"));
         var project = temp.Combine("Lib", "Lib.csproj");
-        build.RunsSdk(project, "8.8.8");
+        build.RunsSdk(project, "18.8.8");
         build.Amends(project, arguments => [.. arguments, "/keyfile:../signing.snk"]);
         File.WriteAllBytes(temp.Combine("signing.snk"), CSharpTrees.StrongNameKey());
         var front = new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
@@ -449,7 +449,7 @@ public sealed class CSharpCompilersTests
             ("App/Use.cs", "namespace App;\npublic static class Use { public static bool Same(Lib.Pair one, Lib.Pair other) => one.Equals(other); public static object Make() => new Lib.Pair(1, 2); }\n"),
             ("Lib/Lib.csproj", new MsbuildProject { BuildWrites = false }.Text),
             ("Lib/Pair.cs", "namespace Lib;\npublic record Pair(int A, int B);\n"));
-        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "8.8.8");
+        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "18.8.8");
 
         var bound = await CSharpTrees.BoundByAsync(new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System), build, temp, entries);
 
@@ -481,7 +481,7 @@ public sealed class CSharpCompilersTests
             ("App/Use.cs", "namespace App;\npublic static class Use { public static int Go() => Lib.Answer.Of(); }\n"),
             ("Lib/Lib.csproj", new MsbuildProject { BuildWrites = false }.Text),
             ("Lib/Answer.cs", $"namespace Lib;\npublic static class Answer {{ {members} }}\n"));
-        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "8.8.8");
+        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "18.8.8");
 
         var bound = await CSharpTrees.BoundByAsync(new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System), build, temp, entries);
 
@@ -537,7 +537,7 @@ public sealed class CSharpCompilersTests
             ("App/Use.cs", "namespace App;\npublic static class Use { public static int Go() => 1; }\n"),
             ("Lib/Lib.csproj", new MsbuildProject { BuildWrites = false }.Text),
             ("Lib/Answer.cs", "namespace Lib;\npublic static class Answer { public static int Of() => 1; }\n"));
-        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "8.8.8");
+        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "18.8.8");
         var store = new HarnessFactory().OrchestrationStore;
         var loader = new CSharpCompilers(build, CSharpTrees.Files, TestHost.System);
 
@@ -550,7 +550,7 @@ public sealed class CSharpCompilersTests
 
         Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BoundAsync(string compiler)
             => CSharpTrees.BoundByAsync(
-                new CSharpResolver(build, CSharpTrees.Files, store, TestHost.System, binding: CSharpBinding.Of("9.9.9", Path.GetDirectoryName(build.Compiler)!)) { Compilers = new SaidCompilers(loader, compiler) },
+                new CSharpResolver(build, CSharpTrees.Files, store, TestHost.System, binding: CSharpBinding.Of("19.9.9", Path.GetDirectoryName(build.Compiler)!)) { Compilers = new SaidCompilers(loader, compiler) },
                 build,
                 temp,
                 entries);
@@ -572,7 +572,7 @@ public sealed class CSharpCompilersTests
             ("App/Use.cs", "namespace App;\npublic static class Use { public static int Go() => Lib.Answer.Of(); }\n"),
             ("Lib/Lib.csproj", new MsbuildProject { BuildWrites = false, References = ["../App/App.csproj"] }.Text),
             ("Lib/Answer.cs", "namespace Lib;\npublic static class Answer { public static int Of() => App.Use.Go(); }\n"));
-        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "8.8.8");
+        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "18.8.8");
         var front = new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
 
         var bound = await CSharpTrees.BoundByAsync(front, build, temp, entries);
@@ -605,7 +605,7 @@ public sealed class CSharpCompilersTests
             ("Lib/Answer.cs", "namespace Lib;\npublic static class Answer { public static int Of() => 1; }\n"),
             ("Shared.cs", SharedText));
         var project = temp.Combine("Lib", "Lib.csproj");
-        var folder = sdk ? build.RunsSdk(project, "8.8.8") : build.RunsCompilerBelow(project, temp.Combine("packages", "toolset", "tasks"));
+        var folder = sdk ? build.RunsSdk(project, "18.8.8") : build.RunsCompilerBelow(project, temp.Combine("packages", "toolset", "tasks"));
 
         var bound = await CSharpTrees.BoundByAsync(new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System), build, temp, entries);
 
@@ -638,7 +638,7 @@ public sealed class CSharpCompilersTests
             ("Shared.cs", SharedText),
             ("Uses/Uses.csproj", new MsbuildProject { BuildWrites = false, References = ["../Odd/Odd.csproj"] }.Text),
             ("Uses/Use.cs", "namespace Uses;\npublic static class Use { public static int Go() => Odd.Own.Of(); }\n"));
-        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "8.8.8");
+        build.RunsSdk(temp.Combine("Lib", "Lib.csproj"), "18.8.8");
         var folder = build.RunsCompilerBelow(temp.Combine("Odd", "Odd.csproj"), temp.Combine("packages", "toolset", "tasks"));
         var front = new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
 
@@ -668,10 +668,10 @@ public sealed class CSharpCompilersTests
     public void ACommandLineOfAProjectAnotherCompilerCompiles_IsReadWithoutWhatThisOneRefuses()
     {
         using var temp = new TempDirectory();
-        var own = temp.Combine("9.9.9", "Roslyn", "bincore");
-        var compilations = new CSharpCompilations(CSharpTrees.Files, StringComparer.Ordinal, temp.Path, CSharpTrees.PlaceOf(temp.Path), CSharpBinding.Of("9.9.9", own));
+        var own = temp.Combine("19.9.9", "Roslyn", "bincore");
+        var compilations = new CSharpCompilations(CSharpTrees.Files, StringComparer.Ordinal, temp.Path, CSharpTrees.PlaceOf(temp.Path), CSharpBinding.Of("19.9.9", own));
         IReadOnlyList<string> arguments = ["/langversion:99.0", "/out:Lib.dll", "/define:ONE", "Answer.cs"];
-        var read = new CSharpProjectRead(temp.Combine("Lib", "Lib.csproj"), [new CSharpBuild(Framework, arguments, [])], null) { Compiler = temp.Combine("8.8.8", "Roslyn", "bincore", "csc.dll") };
+        var read = new CSharpProjectRead(temp.Combine("Lib", "Lib.csproj"), [new CSharpBuild(Framework, arguments, [])], null) { Compiler = temp.Combine("18.8.8", "Roslyn", "bincore", "csc.dll") };
 
         var line = Assert.Single(compilations.CommandLines(read));
         Assert.Empty(line.Errors);
@@ -693,7 +693,7 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         const string Refused = "its compiler command line does not read: ONE is no name this compiler knows";
-        var (own, other) = (temp.Combine("9.9.9", "Roslyn", "bincore"), temp.Combine("8.8.8", "Roslyn", "bincore"));
+        var (own, other) = (temp.Combine("19.9.9", "Roslyn", "bincore"), temp.Combine("18.8.8", "Roslyn", "bincore"));
         var source = temp.WriteFile(Path.Combine("Lib", "Answer.cs"), "public static class Answer { }\n");
         var asked = new List<(string Folder, string Directory)>();
         var loader = new ReadingCompilers((folder, arguments, directory) =>
@@ -701,7 +701,7 @@ public sealed class CSharpCompilersTests
             asked.Add((folder, directory));
             return arguments.Contains("/define:ONE", StringComparer.Ordinal) ? Refused : null;
         });
-        var compilations = new CSharpCompilations(CSharpTrees.Files, StringComparer.Ordinal, temp.Path, CSharpTrees.PlaceOf(temp.Path), CSharpBinding.Of("9.9.9", own)) { Others = new CSharpShares(loader, CSharpTrees.Files, StringComparer.Ordinal) };
+        var compilations = new CSharpCompilations(CSharpTrees.Files, StringComparer.Ordinal, temp.Path, CSharpTrees.PlaceOf(temp.Path), CSharpBinding.Of("19.9.9", own)) { Others = new CSharpShares(loader, CSharpTrees.Files, StringComparer.Ordinal) };
         CSharpBuild[] builds = [new(Framework, ["/langversion:99.0", "Answer.cs"], []), new("net9.0", ["/define:ONE", "Answer.cs"], [])];
         var read = new CSharpProjectRead(temp.Combine("Lib", "Lib.csproj"), builds, null) { Compiler = Path.Combine(other, "csc.dll") };
 
@@ -743,15 +743,15 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var folder = temp.Combine("9.9.9", "Roslyn", "bincore");
+        var folder = temp.Combine("19.9.9", "Roslyn", "bincore");
         Directory.CreateDirectory(folder);
         File.Copy(Path.Combine(shipped, "Microsoft.CodeAnalysis.dll"), Path.Combine(folder, "Microsoft.CodeAnalysis.dll"));
         var compilers = new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System);
-        var sdk = new DotnetSdk("9.9.9", temp.Combine("9.9.9"));
+        var sdk = new DotnetSdk("19.9.9", temp.Combine("19.9.9"));
 
         var unfit = new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System).Of(sdk);
 
-        Assert.Equal($"SDK '9.9.9' holds no compiler at '{folder}': 'Microsoft.CodeAnalysis.CSharp.dll' is not there", unfit.Unbound);
+        Assert.Equal($"SDK '19.9.9' holds no compiler at '{folder}': 'Microsoft.CodeAnalysis.CSharp.dll' is not there", unfit.Unbound);
         Assert.Null(unfit.Make);
         Assert.Null(unfit.BoundWith);
 
@@ -760,7 +760,7 @@ public sealed class CSharpCompilersTests
         var resolver = fit.Make!(Substitute.For<IProcessRunner>(), CSharpTrees.Files, new HarnessFactory().OrchestrationStore);
 
         Assert.Null(fit.Unbound);
-        Assert.Equal(new CSharpBoundWith("9.9.9", typeof(Compilation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion), fit.BoundWith);
+        Assert.Equal(new CSharpBoundWith("19.9.9", typeof(Compilation).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion), fit.BoundWith);
         Assert.Equal(CSharpExtractor.Name, resolver.Language);
         Assert.NotSame(AssemblyLoadContext.Default, AssemblyLoadContext.GetLoadContext(resolver.GetType().Assembly));
         Assert.NotSame(typeof(Compilation).Assembly, AssemblyLoadContext.GetLoadContext(resolver.GetType().Assembly)!.Assemblies.Single(assembly => assembly.GetName().Name == "Microsoft.CodeAnalysis"));
@@ -775,7 +775,7 @@ public sealed class CSharpCompilersTests
         Assert.Equal(["csharp", "razor"], reading.Extractors.Select(extractor => extractor.Language));
         Assert.All(reading.Extractors, extractor => Assert.Same(context, AssemblyLoadContext.GetLoadContext(extractor.GetType().Assembly)));
         Assert.Same(context, AssemblyLoadContext.GetLoadContext(reading.Names.GetType().Assembly));
-        Assert.Equal($"C# by SDK '9.9.9''s compiler {fit.BoundWith!.Compiler}", reading.Key);
+        Assert.Equal($"C# by SDK '19.9.9''s compiler {fit.BoundWith!.Compiler}", reading.Key);
         Assert.Null(reading.Untold);
         Assert.Null(await new CSharpResolver(Substitute.For<IProcessRunner>(), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System, []).ReadingAsync(temp.Path, TestContext.Current.CancellationToken));
     }
@@ -789,12 +789,12 @@ public sealed class CSharpCompilersTests
     public void ACompiler_IsLoadedOnceAProcess_ByItsContent_AndNeverLetGo()
     {
         using var temp = new TempDirectory();
-        Compilers(temp.Combine("one", "9.9.9"));
-        Compilers(temp.Combine("two", "9.9.8"));
-        Compilers(temp.Combine("other", "9.9.9"));
-        Remade(temp.Combine("other", "9.9.9", "Roslyn", "bincore", CSharpCompilers.CompilerAssemblies[0] + ".dll"));
+        Compilers(temp.Combine("one", "19.9.9"));
+        Compilers(temp.Combine("two", "19.9.8"));
+        Compilers(temp.Combine("other", "19.9.9"));
+        Remade(temp.Combine("other", "19.9.9", "Roslyn", "bincore", CSharpCompilers.CompilerAssemblies[0] + ".dll"));
 
-        var (one, two, other) = (PartOf("one", "9.9.9"), PartOf("two", "9.9.8"), PartOf("other", "9.9.9"));
+        var (one, two, other) = (PartOf("one", "19.9.9"), PartOf("two", "19.9.8"), PartOf("other", "19.9.9"));
 
         Assert.Same(one, two);
         Assert.NotSame(one, other);
@@ -894,10 +894,10 @@ public sealed class CSharpCompilersTests
 
     /// <summary>
     /// The compiler of every SDK on this machine loads into this process, whichever .NET it is made for: each of an SDK
-    /// from 8 on binds, and an older one binds or is said to lack what the binding calls.
+    /// from the oldest C# is bound with on binds, and each older one is refused, its version said.
     /// </summary>
     [Fact]
-    public async Task TheCompilerOfEachSdkOfThisMachine_LoadsHere_AndBinds_OrIsSaidToLackWhatTheBindingCalls()
+    public async Task TheCompilerOfEachSdkOfThisMachine_LoadsHereAndBinds_OrIsRefusedAsTooOld()
     {
         var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
@@ -913,10 +913,66 @@ public sealed class CSharpCompilersTests
             var compiler = compilers.Of(new DotnetSdk(sdk.Version, Path.Combine(sdk.Location, sdk.Version)));
 
             TestContext.Current.TestOutputHelper?.WriteLine($"{sdk.Version}: {compiler.Unbound ?? "binds"}");
-            Assert.True(
-                compiler.Unbound is null || (sdk.Major < 8 && compiler.Unbound.Contains(" lacks what the binding calls of it: ", StringComparison.Ordinal)),
-                $"{sdk.Version}: {compiler.Unbound}");
+            Assert.Equal(CSharpCompilers.TooOld(sdk.Version), compiler.Unbound);
+            Assert.Equal(sdk.Major < 10, compiler.Unbound is not null);
         }
+    }
+
+    /// <summary>C# is bound from .NET SDK 10 on, by the version alone: one that names no release is none known to be so.</summary>
+    [Theory]
+    [InlineData("10.0.100", false)]
+    [InlineData("10.0.100-rc.1.25451.107", false)]
+    [InlineData("11.0.101", false)]
+    [InlineData("9.0.305", true)]
+    [InlineData("8.0.404", true)]
+    [InlineData("3.1.426", true)]
+    [InlineData("unnamed", true)]
+    public void AnSdkOlderThanTen_IsRefused_SayingItsVersionAndWhatToInstall(string version, bool refused)
+        => Assert.Equal(
+            refused ? $"its build runs .NET SDK {version}, and C# is bound from .NET SDK 10 on: install .NET SDK 10 or later and have its global.json name that one - the frameworks it targets may stay as they are" : null,
+            CSharpCompilers.TooOld(version));
+
+    /// <summary>
+    /// A project whose global.json names an SDK older than C# is bound with is bound to nothing, said with that SDK's version and what to do, and nothing is started for it but the question of its SDK, once
+    /// for two projects of the one choice; those of the tree's SDK beside them are bound, one built for .NET 8 among them. Its global.json moved to an SDK C# is bound with, it is bound.
+    /// </summary>
+    [Fact]
+    public async Task AProjectOfAnSdkOlderThanTen_IsRefusedBeforeAnythingIsStarted_AndThoseBesideItAreBound()
+    {
+        using var temp = new TempDirectory();
+        using var build = new MsbuildDouble();
+        (string Path, string Text)[] files =
+        [
+            ("App/App.csproj", new MsbuildProject { BuildWrites = false, Frameworks = ["net8.0"] }.Text),
+            ("App/Use.cs", "namespace App;\npublic static class Use { public static int Go() => Two(); private static int Two() => 2; }\n"),
+            ("Old/global.json", "{ \"sdk\": { \"version\": \"9.0.305\" } }\n"),
+            ("Old/One/One.csproj", new MsbuildProject { BuildWrites = false }.Text),
+            ("Old/One/One.cs", "namespace One;\npublic static class Answer { public static int Of() => 1; }\n"),
+            ("Old/Two/Two.csproj", new MsbuildProject { BuildWrites = false }.Text),
+            ("Old/Two/Two.cs", "namespace Two;\npublic static class Answer { public static int Of() => 2; }\n"),
+        ];
+        build.Versions[temp.Combine("Old")] = "9.0.305";
+        var front = new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
+
+        var bound = await CSharpTrees.BoundByAsync(front, build, temp, CSharpTrees.Write(temp, files));
+
+        foreach (var name in new[] { "One", "Two" })
+        {
+            var mark = Assert.Single(bound[$"Old/{name}/{name}.cs"].Extract.Dynamic);
+            Assert.Equal((CodeGraphResolverMarks.Unbound, $"its project 'Old/{name}/{name}.csproj' is not compiled: {CSharpCompilers.TooOld("9.0.305")}"), (mark.Kind, mark.Why));
+        }
+
+        Assert.Empty(bound["App/Use.cs"].Extract.Dynamic);
+        Assert.Contains(bound["App/Use.cs"].Extract.References, reference => reference.Name == "Two" && reference.Targets is ["csharp:/App/App.Use.Two()"]);
+        var asked = Assert.Single(build.Started, request => request.WorkingDirectory!.StartsWith(temp.Combine("Old"), StringComparison.Ordinal) || request.Arguments.Any(argument => argument.Contains(temp.Combine("Old"), StringComparison.Ordinal)));
+        Assert.Equal(["--version"], asked.Arguments);
+
+        files[2] = (files[2].Path, "{ \"sdk\": { \"version\": \"10.0.100\" } }\n");
+        build.Versions[temp.Combine("Old")] = "10.0.100";
+        bound = await CSharpTrees.BoundByAsync(front, build, temp, CSharpTrees.Write(temp, files));
+
+        Assert.Empty(bound["Old/One/One.cs"].Extract.Dynamic);
+        Assert.Empty(bound["Old/Two/Two.cs"].Extract.Dynamic);
     }
 
     /// <summary>
@@ -968,39 +1024,52 @@ public sealed class CSharpCompilersTests
     public async Task TheSdkABuildRuns_IsTheFolderDotnetResolvesItFrom_NeverOneItsVersionIsListedUnder()
     {
         using var temp = new TempDirectory();
-        var own = temp.Combine("tools", "dotnet", "sdk", "9.9.9");
+        var own = temp.Combine("tools", "dotnet", "sdk", "19.9.9");
         var listed = temp.Combine("installed", "sdk");
-        var info = $".NET SDK:\n Version:           9.9.9\n\nRuntime Environment:\n OS Name:     any\n {CSharpCompilers.BasePath}   {own}{Path.DirectorySeparatorChar}\n\nHost:\n  Version:      9.0.0\n\n.NET SDKs installed:\n  9.9.9 [{listed}]\n";
-        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = info, ["--list-sdks"] = $"9.9.9 [{listed}]\n" });
+        var info = $".NET SDK:\n Version:           19.9.9\n\nRuntime Environment:\n OS Name:     any\n {CSharpCompilers.BasePath}   {own}{Path.DirectorySeparatorChar}\n\nHost:\n  Version:      9.0.0\n\n.NET SDKs installed:\n  19.9.9 [{listed}]\n";
+        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = info, ["--list-sdks"] = $"19.9.9 [{listed}]\n" });
 
         var (sdk, why) = await new CSharpCompilers(dotnet, CSharpTrees.Files, TestHost.System).SdkAsync(temp.Path, TestContext.Current.CancellationToken);
 
         Assert.Null(why);
-        Assert.Equal(new DotnetSdk("9.9.9", own), sdk);
+        Assert.Equal(new DotnetSdk("19.9.9", own), sdk);
         Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, null), ("--info", temp.Path, "en") }, dotnet.Asked);
 
-        var nameless = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" });
+        var nameless = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" });
         (sdk, why) = await new CSharpCompilers(nameless, CSharpTrees.Files, TestHost.System).SdkAsync(temp.Path, TestContext.Current.CancellationToken);
 
         Assert.Null(sdk);
-        Assert.Equal($"where the SDK '9.9.9' its build runs in '{temp.Path}' is installed cannot be told: 'dotnet --info' names no 'Base Path:'", why);
+        Assert.Equal($"where the SDK '19.9.9' its build runs in '{temp.Path}' is installed cannot be told: 'dotnet --info' names no 'Base Path:'", why);
     }
 
     /// <summary>
-    /// A tree whose SDK cannot be told is read by nothing: the front's reading of it is untold with why, gives no
-    /// implementation, and its reader of a using directive's names reads none - never the compiler the tool ships with.
+    /// A tree whose SDK cannot be told is read by the compiler the tool ships with, so what its files declare is known; its projects of the one choice are each refused by one question more, asked in the bind they
+    /// are of, and by the next bind's own.
     /// </summary>
     [Fact]
-    public async Task ATreeWhoseSdkCannotBeTold_IsReadByNothing_WithWhy()
+    public async Task ATreeWhoseSdkCannotBeTold_IsRead_AndItsProjectsAreRefusedByOneQuestionABind()
     {
         using var temp = new TempDirectory();
-        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" });
-
+        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "\n" });
+        var compilers = new CSharpCompilers(dotnet, CSharpTrees.Files, TestHost.System);
         var reading = (await new CSharpSdkResolver(dotnet, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System).ReadingAsync(temp.Path, TestContext.Current.CancellationToken))!;
 
-        Assert.Equal($"where the SDK '9.9.9' its build runs in '{temp.Path}' is installed cannot be told: 'dotnet --info' names no 'Base Path:'", reading.Untold);
-        Assert.Empty(reading.Extractors);
-        Assert.Null(reading.Names.NameOf("System"));
+        Assert.Null(reading.Untold);
+        Assert.NotEmpty(reading.Extractors);
+        dotnet.Asked.Clear();
+
+        for (var bind = 1; bind <= 2; bind++)
+        {
+            var begun = CodeGraphBind.Begin();
+
+            foreach (var project in new[] { "One", "Two", "Three" })
+            {
+                Assert.Equal((null, $"the SDK its build runs in '{temp.Combine(project)}' cannot be told: 'dotnet --version' named no version"), await compilers.SdkFolderAsync(temp.Combine(project), TestContext.Current.CancellationToken));
+            }
+
+            Assert.Equal(bind, dotnet.Asked.Count);
+            _ = await begun.EndAsync();
+        }
     }
 
     /// <summary>
@@ -1012,16 +1081,16 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var folder = temp.Combine("9.9.9", "Roslyn", "bincore");
+        var folder = temp.Combine("19.9.9", "Roslyn", "bincore");
         Directory.CreateDirectory(folder);
         File.Copy(Path.Combine(shipped, "Microsoft.CodeAnalysis.dll"), Path.Combine(folder, "Microsoft.CodeAnalysis.dll"));
         File.Copy(Path.Combine(shipped, "Microsoft.CodeAnalysis.CSharp.dll"), Path.Combine(folder, "Microsoft.CodeAnalysis.CSharp.dll"));
         var compilers = new CSharpCompilers(Substitute.For<IProcessRunner>(), new UnreadImage(CSharpTrees.Files, typeof(CSharpCompilers).Assembly.Location), TestHost.System);
-        var sdk = new DotnetSdk("9.9.9", temp.Combine("9.9.9"));
+        var sdk = new DotnetSdk("19.9.9", temp.Combine("19.9.9"));
 
         var unfit = compilers.Of(sdk);
 
-        Assert.Equal($"SDK '9.9.9''s compiler at '{folder}' cannot be loaded to bind C# with: the file is held by another process", unfit.Unbound);
+        Assert.Equal($"SDK '19.9.9''s compiler at '{folder}' cannot be loaded to bind C# with: the file is held by another process", unfit.Unbound);
         Assert.Null(unfit.Make);
         Assert.Same(unfit, compilers.Of(sdk));
         Assert.Equal(1, compilers.Loads);
@@ -1037,7 +1106,7 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var folder = temp.Combine("9.9.9", "Roslyn", "bincore");
+        var folder = temp.Combine("19.9.9", "Roslyn", "bincore");
         Directory.CreateDirectory(folder);
         var newer = Environment.Version.Major + 1;
 
@@ -1049,9 +1118,9 @@ public sealed class CSharpCompilersTests
             OfRuntime(Path.Combine(folder, name + ".dll"), newer);
         }
 
-        var unfit = new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System).Of(new DotnetSdk("9.9.9", temp.Combine("9.9.9")));
+        var unfit = new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System).Of(new DotnetSdk("19.9.9", temp.Combine("19.9.9")));
 
-        Assert.Equal($"SDK '9.9.9''s compiler at '{folder}' needs the .NET runtime {newer}.0, and this process runs on {Environment.Version}, so it cannot be loaded to bind C# with - install that .NET runtime, or name in the tree's global.json an SDK whose compiler this process can load", unfit.Unbound);
+        Assert.Equal($"SDK '19.9.9''s compiler at '{folder}' needs the .NET runtime {newer}.0, and this process runs on {Environment.Version}, so it cannot be loaded to bind C# with - install that .NET runtime, or name in the tree's global.json an SDK whose compiler this process can load", unfit.Unbound);
         Assert.Null(unfit.Make);
         Assert.Null(unfit.BoundWith);
     }
@@ -1066,7 +1135,7 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var folder = temp.Combine("9.9.6", "Roslyn", "bincore");
+        var folder = temp.Combine("19.9.6", "Roslyn", "bincore");
         Directory.CreateDirectory(folder);
 
         foreach (var name in CSharpCompilers.CompilerAssemblies)
@@ -1078,7 +1147,7 @@ public sealed class CSharpCompilersTests
         var before = AssemblyLoadContext.All.Count(Ours);
         var stopped = new StoppedImage(CSharpTrees.Files, typeof(CSharpCompilers).Assembly.Location);
         var compilers = new CSharpCompilers(Substitute.For<IProcessRunner>(), stopped, TestHost.System);
-        var sdk = new DotnetSdk("9.9.6", temp.Combine("9.9.6"));
+        var sdk = new DotnetSdk("19.9.6", temp.Combine("19.9.6"));
 
         Assert.ThrowsAny<OperationCanceledException>(() => compilers.Of(sdk));
         Assert.Equal((1, 1), (stopped.Seen, AssemblyLoadContext.All.Count(Ours) - before));
@@ -1101,7 +1170,7 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var sdk = temp.Combine("sdk", "9.9.9");
+        var sdk = temp.Combine("sdk", "19.9.9");
         var folder = Path.Combine(sdk, "Roslyn", "bincore");
         Directory.CreateDirectory(folder);
         File.Copy(Path.Combine(shipped, "Microsoft.CodeAnalysis.dll"), Path.Combine(folder, "Microsoft.CodeAnalysis.dll"));
@@ -1109,8 +1178,8 @@ public sealed class CSharpCompilersTests
         var root = temp.Combine("tree");
         var app = Path.Combine(root, "App");
         Directory.CreateDirectory(app);
-        File.WriteAllText(Path.Combine(app, "global.json"), "{ \"sdk\": { \"version\": \"9.9.9\" } }\n");
-        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {sdk}\n" });
+        File.WriteAllText(Path.Combine(app, "global.json"), "{ \"sdk\": { \"version\": \"19.9.9\" } }\n");
+        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {sdk}\n" });
         var front = new CSharpSdkResolver(dotnet, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
         var none = new Dictionary<string, CodeGraphFile>(StringComparer.Ordinal);
         var entries = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal);
@@ -1141,7 +1210,7 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var sdk = temp.Combine("sdk", "9.9.9");
+        var sdk = temp.Combine("sdk", "19.9.9");
         var folder = Path.Combine(sdk, "Roslyn", "bincore");
         Directory.CreateDirectory(folder);
         File.Copy(Path.Combine(shipped, "Microsoft.CodeAnalysis.dll"), Path.Combine(folder, "Microsoft.CodeAnalysis.dll"));
@@ -1150,7 +1219,7 @@ public sealed class CSharpCompilersTests
         var other = temp.Combine("other");
         Directory.CreateDirectory(root);
         Directory.CreateDirectory(other);
-        var answers = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {sdk}\n" };
+        var answers = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {sdk}\n" };
 
         // As many questions whether its trees are read once or eight times.
         foreach (var times in new[] { 1, 8 })
@@ -1172,10 +1241,10 @@ public sealed class CSharpCompilersTests
         _ = await reader.ReadingAsync(root, TestContext.Current.CancellationToken);
 
         // A global.json come, then changed, then another dotnet: each a choice asked once.
-        File.WriteAllText(Path.Combine(root, "global.json"), "{ \"sdk\": { \"version\": \"9.9.9\" } }\n");
+        File.WriteAllText(Path.Combine(root, "global.json"), "{ \"sdk\": { \"version\": \"19.9.9\" } }\n");
         _ = await reader.ReadingAsync(root, TestContext.Current.CancellationToken);
         _ = await reader.ReadingAsync(root, TestContext.Current.CancellationToken);
-        File.WriteAllText(Path.Combine(root, "global.json"), "{ \"sdk\": { \"version\": \"9.9.9\", \"rollForward\": \"latestFeature\" } }\n");
+        File.WriteAllText(Path.Combine(root, "global.json"), "{ \"sdk\": { \"version\": \"19.9.9\", \"rollForward\": \"latestFeature\" } }\n");
         _ = await reader.ReadingAsync(root, TestContext.Current.CancellationToken);
         asked.At = temp.Combine("elsewhere", "dotnet");
         _ = await reader.ReadingAsync(root, TestContext.Current.CancellationToken);
@@ -1185,22 +1254,22 @@ public sealed class CSharpCompilersTests
         Assert.All(asked.Asked, question => Assert.Equal(root, question.Folder));
         Assert.Equal(1, reader.Loads);
 
-        // An answer that names no SDK, asked at each reading, said of the folder of each tree that makes the choice.
-        var finding = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" };
+        // An answer that names no SDK, asked each time under no bind, said of the folder of each tree that makes the choice.
+        var finding = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" };
         var nameless = new AskedDotnet(finding);
-        var untold = new CSharpSdkResolver(nameless, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
+        var untold = new CSharpCompilers(nameless, CSharpTrees.Files, TestHost.System);
 
         foreach (var tree in new[] { other, other, temp.Combine("sdk") })
         {
-            Assert.Equal($"where the SDK '9.9.9' its build runs in '{tree}' is installed cannot be told: 'dotnet --info' names no 'Base Path:'", (await untold.ReadingAsync(tree, TestContext.Current.CancellationToken))!.Untold);
+            Assert.Equal($"where the SDK '19.9.9' its build runs in '{tree}' is installed cannot be told: 'dotnet --info' names no 'Base Path:'", (await untold.SdkAsync(tree, TestContext.Current.CancellationToken)).Why);
         }
 
         Assert.Equal(3 * 2, nameless.Asked.Count);
 
         // Installed as the run lasts, it is named, and asked no more.
         finding["--info"] = answers["--info"];
-        Assert.Null((await untold.ReadingAsync(other, TestContext.Current.CancellationToken))!.Untold);
-        Assert.Null((await untold.ReadingAsync(other, TestContext.Current.CancellationToken))!.Untold);
+        Assert.Null((await untold.SdkAsync(other, TestContext.Current.CancellationToken)).Why);
+        Assert.Null((await untold.SdkAsync(other, TestContext.Current.CancellationToken)).Why);
         Assert.Equal(4 * 2, nameless.Asked.Count);
     }
 
@@ -1212,7 +1281,7 @@ public sealed class CSharpCompilersTests
     public async Task AnAskAnothersStopEnded_IsAskedAgain_ByTheOneThatWaitedOnIt()
     {
         using var temp = new TempDirectory();
-        var dotnet = new HeldDotnet(new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("9.9.9")}\n" }));
+        var dotnet = new HeldDotnet(new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("19.9.9")}\n" }));
         var compilers = new CSharpCompilers(dotnet, CSharpTrees.Files, TestHost.System);
         using var stop = new CancellationTokenSource();
         var stopped = compilers.SdkAsync(temp.Path, stop.Token);
@@ -1224,7 +1293,7 @@ public sealed class CSharpCompilersTests
         await stop.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
-        Assert.Equal((new DotnetSdk("9.9.9", temp.Combine("9.9.9")), (string?)null), await waiting);
+        Assert.Equal((new DotnetSdk("19.9.9", temp.Combine("19.9.9")), (string?)null), await waiting);
         Assert.Equal(2, dotnet.Versions);
     }
 
@@ -1238,7 +1307,7 @@ public sealed class CSharpCompilersTests
         using var temp = new TempDirectory();
         var settings = temp.Combine("global.json");
         File.WriteAllText(settings, "{ }\n");
-        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("9.9.9")}\n" });
+        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("19.9.9")}\n" });
         var compilers = new CSharpCompilers(dotnet, new UnreadImage(CSharpTrees.Files, CSharpTrees.Files.ResolveLinks(settings)), TestHost.System);
 
         Assert.Null((await compilers.SdkAsync(CSharpTrees.Files.ResolveLinks(temp.Path), TestContext.Current.CancellationToken)).Why);
@@ -1261,7 +1330,7 @@ public sealed class CSharpCompilersTests
         var tree = temp.Combine("linked", "tree");
         Link(tree, temp.Combine("real", "tree"));
         var read = OperatingSystem.IsWindows() ? "linked" : "real";
-        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("9.9.9")}\n" });
+        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("19.9.9")}\n" });
         var compilers = new CSharpCompilers(dotnet, CSharpTrees.Files, TestHost.System);
 
         _ = await compilers.SdkAsync(tree, TestContext.Current.CancellationToken);
@@ -1272,7 +1341,7 @@ public sealed class CSharpCompilersTests
         Assert.Equal(Path.Combine(OperatingSystem.IsWindows() ? tree : CSharpTrees.Files.ResolveLinks(tree), "global.json"), Nearest(() => File.WriteAllText(Path.Combine(tree, "global.json"), "{ }\n")));
 
         File.Delete(Path.Combine(tree, "global.json"));
-        File.WriteAllText(temp.Combine(read, "global.json"), "{ \"sdk\": { \"version\": \"9.9.9\" } }\n");
+        File.WriteAllText(temp.Combine(read, "global.json"), "{ \"sdk\": { \"version\": \"19.9.9\" } }\n");
         _ = await compilers.SdkAsync(tree, TestContext.Current.CancellationToken);
 
         Assert.Equal(4, dotnet.Asked.Count);
@@ -1307,14 +1376,14 @@ public sealed class CSharpCompilersTests
         using var temp = new TempDirectory();
         var root = temp.Combine("tree");
         Directory.CreateDirectory(root);
-        var asked = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" });
-        var reader = new CSharpSdkResolver(asked, new UnlookedAt(CSharpTrees.Files, Path.Combine(root, "global.json")), new HarnessFactory().OrchestrationStore, TestHost.System);
+        var asked = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" });
+        var compilers = new CSharpCompilers(asked, new UnlookedAt(CSharpTrees.Files, Path.Combine(root, "global.json")), TestHost.System);
 
         for (var time = 0; time < 2; time++)
         {
             Assert.Equal(
-                $"where the SDK '9.9.9' its build runs in '{root}' is installed cannot be told: 'dotnet --info' names no 'Base Path:'",
-                (await reader.ReadingAsync(root, TestContext.Current.CancellationToken))!.Untold);
+                $"where the SDK '19.9.9' its build runs in '{root}' is installed cannot be told: 'dotnet --info' names no 'Base Path:'",
+                (await compilers.SdkAsync(root, TestContext.Current.CancellationToken)).Why);
         }
 
         Assert.Equal(new List<(string, string?, string?)> { ("--version", root, null), ("--info", root, "en"), ("--version", root, null), ("--info", root, "en") }, asked.Asked);
@@ -1331,7 +1400,7 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var sdk = temp.Combine("9.9.9");
+        var sdk = temp.Combine("19.9.9");
         var folder = Path.Combine(sdk, "Roslyn", "bincore");
         var broken = Path.Combine(folder, CSharpCompilers.CompilerAssemblies[0] + ".dll");
         Directory.CreateDirectory(folder);
@@ -1343,15 +1412,15 @@ public sealed class CSharpCompilersTests
 
         File.WriteAllText(broken, "no image\n");
         var compilers = new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System);
-        var unfit = compilers.Of(new DotnetSdk("9.9.9", sdk));
-        _ = compilers.Of(new DotnetSdk("9.9.9", sdk));
+        var unfit = compilers.Of(new DotnetSdk("19.9.9", sdk));
+        _ = compilers.Of(new DotnetSdk("19.9.9", sdk));
 
-        Assert.StartsWith($"SDK '9.9.9''s compiler at '{folder}' cannot be loaded to bind C# with: ", unfit.Unbound, StringComparison.Ordinal);
+        Assert.StartsWith($"SDK '19.9.9''s compiler at '{folder}' cannot be loaded to bind C# with: ", unfit.Unbound, StringComparison.Ordinal);
         Assert.Equal(1, compilers.Loads);
 
         File.Copy(Path.Combine(shipped, CSharpCompilers.CompilerAssemblies[0] + ".dll"), broken, overwrite: true);
-        var fit = compilers.Of(new DotnetSdk("9.9.9", sdk));
-        _ = compilers.Of(new DotnetSdk("9.9.9", sdk));
+        var fit = compilers.Of(new DotnetSdk("19.9.9", sdk));
+        _ = compilers.Of(new DotnetSdk("19.9.9", sdk));
 
         Assert.Equal((null, true, 2), (fit.Unbound, fit.Make is not null, compilers.Loads));
     }
@@ -1369,7 +1438,7 @@ public sealed class CSharpCompilersTests
     public async Task ACompilerLoadedAgainAsAnAssemblyItReadsMoves_BindsTheTreeThroughTheNewLoad_TheOldOneLettingItsPlaceGo()
     {
         using var temp = new TempDirectory();
-        var sdk = temp.Combine("9.9.9");
+        var sdk = temp.Combine("19.9.9");
         Compilers(sdk);
         using var trees = new TempDirectory();
         var tree = new CodeGraphTree(trees.Path, temp.Combine("one"), new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal));
@@ -1442,7 +1511,7 @@ public sealed class CSharpCompilersTests
     public async Task WhatTheFrontIsAskedOfATreeItHasNotJudged_AsksTheSdkAsItsCallerAsks_StoppedByTheCallersStop()
     {
         using var temp = new TempDirectory();
-        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" });
+        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" });
         var front = new CSharpSdkResolver(dotnet, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
         var tree = new CodeGraphTree(temp.Path, temp.Combine("resolved"), new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal));
         using var stop = new CancellationTokenSource();
@@ -1464,9 +1533,9 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var fit = temp.Combine("fit", "9.9.9");
+        var fit = temp.Combine("fit", "19.9.9");
         var bincore = Path.Combine(fit, "Roslyn", "bincore");
-        var unfit = temp.Combine("unfit", "9.9.8");
+        var unfit = temp.Combine("unfit", "19.9.8");
         Directory.CreateDirectory(bincore);
         Directory.CreateDirectory(unfit);
 
@@ -1478,17 +1547,17 @@ public sealed class CSharpCompilersTests
         using var trees = new TempDirectory();
         var entries = CSharpTrees.Write(trees, ("P.csproj", new MsbuildProject().Text), ("A.cs", "public static class A { public static int B() => 1; }\n"));
         var tree = new CodeGraphTree(trees.Path, temp.Combine("resolved"), entries);
-        var answers = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {fit}\n" };
+        var answers = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {fit}\n" };
         var front = new CSharpSdkResolver(new AskedDotnet(answers), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
 
         _ = await front.JudgeAsync(tree, TestContext.Current.CancellationToken);
 
         // The tree's build comes to run another SDK: a global.json is a choice asked anew.
-        File.WriteAllText(Path.Combine(trees.Path, "global.json"), "{ \"sdk\": { \"version\": \"9.9.8\" } }\n");
-        answers["--version"] = "9.9.8\n";
+        File.WriteAllText(Path.Combine(trees.Path, "global.json"), "{ \"sdk\": { \"version\": \"19.9.8\" } }\n");
+        answers["--version"] = "19.9.8\n";
         answers["--info"] = $" {CSharpCompilers.BasePath}   {unfit}\n";
-        var (compiler, untold) = await new CSharpCompilers(new AskedDotnet(answers), CSharpTrees.Files, TestHost.System).OfAsync(trees.Path, TestContext.Current.CancellationToken);
-        var why = untold ?? compiler!.Unbound!;
+        var compiler = await new CSharpCompilers(new AskedDotnet(answers), CSharpTrees.Files, TestHost.System).OfAsync(trees.Path, TestContext.Current.CancellationToken);
+        var why = compiler.Unbound!;
 
         var refused = await Assert.ThrowsAnyAsync<Exception>(() => front.JudgeAsync(tree, TestContext.Current.CancellationToken));
         var units = await front.UnitsOfAsync(tree, _ => null, new HashSet<string>(StringComparer.Ordinal), TestContext.Current.CancellationToken);
@@ -1505,7 +1574,7 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var bincore = temp.Combine("9.9.9", "Roslyn", "bincore");
+        var bincore = temp.Combine("19.9.9", "Roslyn", "bincore");
         Directory.CreateDirectory(bincore);
 
         foreach (var name in CSharpCompilers.CompilerAssemblies)
@@ -1515,7 +1584,7 @@ public sealed class CSharpCompilersTests
 
         using var trees = new TempDirectory();
         var tree = new CodeGraphTree(trees.Path, temp.Combine("one"), new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal));
-        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("9.9.9")}\n" });
+        var dotnet = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("19.9.9")}\n" });
         var told = new ToldResolver();
         var front = new CSharpSdkResolver(dotnet, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System, _ => told);
         _ = await front.JudgeAsync(tree, TestContext.Current.CancellationToken);
@@ -1540,7 +1609,7 @@ public sealed class CSharpCompilersTests
     public async Task APlacesResolver_ForgetsIt_WhenItsRootIsChosenAnotherCompiler_AndWhenItIsDropped()
     {
         using var temp = new TempDirectory();
-        Compilers(temp.Combine("a", "9.9.9"), temp.Combine("b", "9.9.7"));
+        Compilers(temp.Combine("a", "19.9.9"), temp.Combine("b", "19.9.7"));
         using var trees = new TempDirectory();
         var entries = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal);
         var none = new Dictionary<string, CodeGraphFile>(StringComparer.Ordinal);
@@ -1549,33 +1618,33 @@ public sealed class CSharpCompilersTests
         var told = new Dictionary<string, ToldResolver>(StringComparer.Ordinal);
         var front = new CSharpSdkResolver(new AskedDotnet(answers), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System, Made);
 
-        Runs(answers, trees, temp.Combine("a", "9.9.9"));
+        Runs(answers, trees, temp.Combine("a", "19.9.9"));
         _ = await front.JudgeAsync(one, TestContext.Current.CancellationToken);
         _ = await front.GeneratingAsync(new CodeGraphGenerating(two, none, null, []), TestContext.Current.CancellationToken);
 
-        Assert.Empty(told["9.9.9"].Forgotten);
+        Assert.Empty(told["19.9.9"].Forgotten);
 
         // A judgement of one tree of the root chooses another compiler: both places of the root are let go.
-        Runs(answers, trees, temp.Combine("b", "9.9.7"));
+        Runs(answers, trees, temp.Combine("b", "19.9.7"));
         _ = await front.JudgeAsync(one, TestContext.Current.CancellationToken);
 
-        Assert.Equal([one.Place, two.Place], told["9.9.9"].Forgotten);
-        Assert.Empty(told["9.9.7"].Forgotten);
+        Assert.Equal([one.Place, two.Place], told["19.9.9"].Forgotten);
+        Assert.Empty(told["19.9.7"].Forgotten);
 
         // A reading of the root chooses the first again: the place the second held is let go before any judgement.
-        Runs(answers, trees, temp.Combine("a", "9.9.9"));
+        Runs(answers, trees, temp.Combine("a", "19.9.9"));
         _ = await front.ReadingAsync(trees.Path, TestContext.Current.CancellationToken);
 
-        Assert.Equal([one.Place], told["9.9.7"].Forgotten);
+        Assert.Equal([one.Place], told["19.9.7"].Forgotten);
 
         // A place held again, then dropped, is forgotten by the one that holds it; one no resolver holds is told to none.
         _ = await front.GeneratingAsync(new CodeGraphGenerating(one, none, null, []), TestContext.Current.CancellationToken);
         front.Dropped(one.Place);
         front.Dropped(two.Place);
 
-        Assert.Equal([one.Place, two.Place, one.Place], told["9.9.9"].Forgotten);
-        Assert.Equal([one.Place], told["9.9.7"].Forgotten);
-        Assert.Equal(["9.9.7", "9.9.9"], told.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal([one.Place, two.Place, one.Place], told["19.9.9"].Forgotten);
+        Assert.Equal([one.Place], told["19.9.7"].Forgotten);
+        Assert.Equal(["19.9.7", "19.9.9"], told.Keys.Order(StringComparer.Ordinal));
 
         // One resolver a compiler, made once, kept by its SDK's version.
         ICodeGraphResolver Made(CSharpCompiler compiler)
@@ -1587,7 +1656,7 @@ public sealed class CSharpCompilersTests
     }
 
     /// <summary>
-    /// Where no compiler is to be had for a root - its SDK no longer told - a judgement of one of its trees and a reading of it
+    /// Where no compiler is to be had for a root - its SDK holds none - a judgement of one of its trees and a reading of it
     /// alike let go of every place of the root, each forgotten by the resolver that held it; and a place judged at another
     /// root is let go by the resolver that held it at the first, by whichever of the two found none or another.
     /// </summary>
@@ -1597,7 +1666,7 @@ public sealed class CSharpCompilersTests
         using var temp = new TempDirectory();
         using var trees = new TempDirectory();
         using var elsewhere = new TempDirectory();
-        Compilers(temp.Combine("a", "9.9.9"));
+        Compilers(temp.Combine("a", "19.9.9"));
         var entries = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal);
         var (one, two) = (new CodeGraphTree(trees.Path, temp.Combine("one"), entries), new CodeGraphTree(trees.Path, temp.Combine("two"), entries));
         var answers = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -1606,13 +1675,13 @@ public sealed class CSharpCompilersTests
 
         foreach (var judged in new[] { true, false })
         {
-            Runs(answers, trees, temp.Combine("a", "9.9.9"));
+            Runs(answers, trees, temp.Combine("a", "19.9.9"));
             _ = await front.JudgeAsync(one, TestContext.Current.CancellationToken);
             _ = await front.JudgeAsync(two, TestContext.Current.CancellationToken);
             told.Forgotten.Clear();
 
-            // The root's global.json changed, so its SDK is asked anew, and dotnet names none.
-            answers["--info"] = "Host:\n  Version:      9.0.0\n";
+            // The root's global.json changed, so its SDK is asked anew, and it holds no compiler.
+            answers["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("none", "19.9.9")}\n";
             File.WriteAllText(Path.Combine(trees.Path, "global.json"), $"{{ \"sdk\": {{ \"version\": \"{(judged ? "1.0.0" : "2.0.0")}\" }} }}\n");
 
             if (judged)
@@ -1628,17 +1697,17 @@ public sealed class CSharpCompilersTests
         }
 
         // A place judged at another root: let go by the resolver that held it, which holds it at the new one.
-        Runs(answers, trees, temp.Combine("a", "9.9.9"));
+        Runs(answers, trees, temp.Combine("a", "19.9.9"));
         _ = await front.JudgeAsync(one, TestContext.Current.CancellationToken);
         told.Forgotten.Clear();
-        Runs(answers, elsewhere, temp.Combine("a", "9.9.9"));
+        Runs(answers, elsewhere, temp.Combine("a", "19.9.9"));
         _ = await front.JudgeAsync(one with { Root = elsewhere.Path }, TestContext.Current.CancellationToken);
 
         Assert.Equal([one.Place], told.Forgotten);
 
         // Judged at the first again, where none is to be had now: no place of that root is held, and its own, held at the other, is let go.
         told.Forgotten.Clear();
-        answers["--info"] = "Host:\n  Version:      9.0.0\n";
+        answers["--info"] = $" {CSharpCompilers.BasePath}   {temp.Combine("none", "19.9.9")}\n";
         File.WriteAllText(Path.Combine(trees.Path, "global.json"), "{ \"sdk\": { \"version\": \"3.0.0\" } }\n");
         await Assert.ThrowsAsync<CSharpCompilerException>(() => front.JudgeAsync(one, TestContext.Current.CancellationToken));
 
@@ -1656,8 +1725,8 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         using var trees = new TempDirectory();
-        Compilers(temp.Combine("a", "9.9.9"), temp.Combine("b", "9.9.7"));
-        Remade(temp.Combine("b", "9.9.7", "Roslyn", "bincore", CSharpCompilers.CompilerAssemblies[0] + ".dll"));
+        Compilers(temp.Combine("a", "19.9.9"), temp.Combine("b", "19.9.7"));
+        Remade(temp.Combine("b", "19.9.7", "Roslyn", "bincore", CSharpCompilers.CompilerAssemblies[0] + ".dll"));
         var text = new MsbuildProject().Text;
         var entries = CSharpTrees.Write(trees, ("P.csproj", text));
         var reader = CodeGraphExtractors.OfThisBuild.ClaimantsOf("P.csproj")[0].Extractor;
@@ -1667,14 +1736,14 @@ public sealed class CSharpCompilersTests
         var tree = new CodeGraphTree(trees.Path, temp.Combine("resolved"), entries);
         var whole = new List<string>();
 
-        Runs(answers, trees, temp.Combine("a", "9.9.9"));
+        Runs(answers, trees, temp.Combine("a", "19.9.9"));
         var first = await ToldAsync(null);
         var followed = await ToldAsync(first);
 
         Assert.Empty(whole);
 
         // The tree's build comes to run another SDK: its reading chooses that one's compiler, as a sync's does.
-        Runs(answers, trees, temp.Combine("b", "9.9.7"));
+        Runs(answers, trees, temp.Combine("b", "19.9.7"));
         Assert.Null((await front.ReadingAsync(trees.Path, TestContext.Current.CancellationToken))!.Untold);
         var second = await ToldAsync(followed);
 
@@ -1732,10 +1801,10 @@ public sealed class CSharpCompilersTests
         _ = await ToldAsync(told);
         Assert.Empty(whole);
 
-        // No SDK is told for a while, as a question of the tree asks then, and no telling is made.
+        // No SDK is told for a while, so the tree is read by the compiler the tool ships with, and no telling is made.
         build.Sdk = false;
         File.WriteAllText(temp.Combine("global.json"), "{ }\n");
-        Assert.NotNull((await front.ReadingAsync(temp.Path, TestContext.Current.CancellationToken))!.Untold);
+        Assert.Null((await front.ReadingAsync(temp.Path, TestContext.Current.CancellationToken))!.Untold);
         File.Delete(temp.Combine("global.json"));
         build.Sdk = true;
         await MovedAsync(9);
@@ -1810,7 +1879,7 @@ public sealed class CSharpCompilersTests
     }
 
     /// <summary>
-    /// The front asked to bind a tree whose SDK cannot be told, whose SDK holds no compiler, or whose SDK's compiler lacks what
+    /// The front asked to bind a tree whose SDK holds no compiler, or whose SDK's compiler lacks what
     /// the binding calls of it - as a sync of such a tree that holds a project asks it too, with no C# file it read left to
     /// bind - fails, and each C# file it was to bind is bound to nothing with that why, the one the compilers give - never bound by the compiler the tool ships with.
     /// </summary>
@@ -1818,8 +1887,8 @@ public sealed class CSharpCompilersTests
     public async Task ATreeTheFrontCannotBind_HasEachFileBoundToNothing_WithTheCompilersWhy()
     {
         using var temp = new TempDirectory();
-        var empty = temp.Combine("empty", "9.9.9");
-        var stub = temp.Combine("stub", "9.9.9");
+        var empty = temp.Combine("empty", "19.9.9");
+        var stub = temp.Combine("stub", "19.9.9");
         var stubbed = Path.Combine(stub, "Roslyn", "bincore");
         Directory.CreateDirectory(empty);
         Directory.CreateDirectory(stubbed);
@@ -1829,17 +1898,17 @@ public sealed class CSharpCompilersTests
         var tree = trees.Path;
         var entries = CSharpTrees.Write(trees, ("P.csproj", new MsbuildProject().Text), ("A.cs", "public static class A { public static int B() => 1; }\n"));
 
-        foreach (var info in new[] { "Host:\n  Version:      9.0.0\n", $" {CSharpCompilers.BasePath}   {empty}\n", $" {CSharpCompilers.BasePath}   {stub}\n" })
+        foreach (var info in new[] { $" {CSharpCompilers.BasePath}   {empty}\n", $" {CSharpCompilers.BasePath}   {stub}\n" })
         {
-            var answers = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n", ["--info"] = info };
+            var answers = new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = info };
             var compilers = new CSharpCompilers(new AskedDotnet(answers), CSharpTrees.Files, TestHost.System);
-            var (compiler, untold) = await compilers.OfAsync(tree, TestContext.Current.CancellationToken);
-            var why = untold ?? compiler!.Unbound!;
+            var compiler = await compilers.OfAsync(tree, TestContext.Current.CancellationToken);
+            var why = compiler.Unbound!;
             var resolvers = new CodeGraphResolvers([new CSharpSdkResolver(new AskedDotnet(answers), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System)], new AskedDotnet(answers));
 
             var binding = await resolvers.BindAsync(resolvers.All[0], new CodeGraphTree(tree, temp.Combine("resolved"), entries), _ => null, resolvers.Preparation(), TestContext.Current.CancellationToken);
 
-            Assert.Null(compiler?.Make);
+            Assert.Null(compiler.Make);
             Assert.Equal($"its resolver failed: {why}", binding.Failed);
             Assert.Equal([$"its resolver failed: {why}"], binding.Files["A.cs"].Extract.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.Unbound).Select(mark => mark.Why));
         }
@@ -1857,13 +1926,13 @@ public sealed class CSharpCompilersTests
         using var temp = new TempDirectory();
         var versionless = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "A compatible .NET SDK was not found.\n" });
         var silent = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "\n \n" });
-        var infoless = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "9.9.9\n" }, new Dictionary<string, string>(StringComparer.Ordinal) { ["--info"] = "it could not say\n" });
+        var infoless = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n" }, new Dictionary<string, string>(StringComparer.Ordinal) { ["--info"] = "it could not say\n" });
 
         Assert.Equal(
             (null, $"the SDK its build runs in '{temp.Path}' cannot be told: 'dotnet --version' failed: A compatible .NET SDK was not found."),
             await new CSharpCompilers(versionless, CSharpTrees.Files, TestHost.System).SdkAsync(temp.Path, TestContext.Current.CancellationToken));
         Assert.Equal(
-            (null, $"where the SDK '9.9.9' its build runs in '{temp.Path}' is installed cannot be told: 'dotnet --info' failed: it could not say"),
+            (null, $"where the SDK '19.9.9' its build runs in '{temp.Path}' is installed cannot be told: 'dotnet --info' failed: it could not say"),
             await new CSharpCompilers(infoless, CSharpTrees.Files, TestHost.System).SdkAsync(temp.Path, TestContext.Current.CancellationToken));
         Assert.Equal(
             (null, $"the SDK its build runs in '{temp.Path}' cannot be told: 'dotnet --version' named no version"),
@@ -1882,7 +1951,7 @@ public sealed class CSharpCompilersTests
     {
         using var temp = new TempDirectory();
         var shipped = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
-        var folder = temp.Combine("9.9.9", "Roslyn", "bincore");
+        var folder = temp.Combine("19.9.9", "Roslyn", "bincore");
         Directory.CreateDirectory(folder);
 
         foreach (var name in CSharpCompilers.CompilerAssemblies)
@@ -1890,7 +1959,7 @@ public sealed class CSharpCompilersTests
             File.Copy(Path.Combine(shipped, name + ".dll"), Path.Combine(folder, name + ".dll"));
         }
 
-        var fit = new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System).Of(new DotnetSdk("9.9.9", temp.Combine("9.9.9")));
+        var fit = new CSharpCompilers(Substitute.For<IProcessRunner>(), CSharpTrees.Files, TestHost.System).Of(new DotnetSdk("19.9.9", temp.Combine("19.9.9")));
         var resolver = fit.Make!(Substitute.For<IProcessRunner>(), CSharpTrees.Files, new HarnessFactory().OrchestrationStore);
 
         Assert.NotSame(AssemblyLoadContext.Default, AssemblyLoadContext.GetLoadContext(resolver.GetType().Assembly));
@@ -2075,7 +2144,7 @@ public sealed class CSharpCompilersTests
     /// <summary>The compilers <paramref name="inner"/> loads, each said to be of version <paramref name="compiler"/>.</summary>
     private sealed class SaidCompilers(ICompilerLoader inner, string compiler) : ICompilerLoader
     {
-        public Task<string?> SdkFolderAsync(string folder, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+        public Task<(string? Folder, string? Why)> SdkFolderAsync(string folder, CancellationToken cancellationToken) => Task.FromResult<(string?, string?)>((null, null));
 
         /// <inheritdoc/>
         public CompilerPart At(string folder) => inner.At(folder) is { Sdk: { } sdk, Unread: { } unread, Open: { } open } ? CompilerPart.Fit(sdk, compiler, unread, open) : inner.At(folder);
@@ -2084,11 +2153,11 @@ public sealed class CSharpCompilersTests
     /// <summary>The compiler at any folder one that says by <paramref name="unread"/>, given its folder, why it does not read a command line, and compiles in no bind.</summary>
     private sealed class ReadingCompilers(Func<string, IReadOnlyList<string>, string, string?> unread) : ICompilerLoader
     {
-        public Task<string?> SdkFolderAsync(string folder, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
+        public Task<(string? Folder, string? Why)> SdkFolderAsync(string folder, CancellationToken cancellationToken) => Task.FromResult<(string?, string?)>((null, null));
 
         /// <inheritdoc/>
         public CompilerPart At(string folder)
-            => CompilerPart.Fit("8.8.8", "8.8.8-compiler", (arguments, directory) => unread(folder, arguments, directory), (_, _, _) => throw new InvalidOperationException("no share of it is opened"));
+            => CompilerPart.Fit("18.8.8", "18.8.8-compiler", (arguments, directory) => unread(folder, arguments, directory), (_, _, _) => throw new InvalidOperationException("no share of it is opened"));
     }
 
     /// <summary>The fixture: one SDK project of the framework this process runs on, its one file declaring what it calls.</summary>

@@ -108,7 +108,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains("Every call its own deny rules do not refuse first is asked of the engine before it runs and answered from the policy above", prose, StringComparison.Ordinal);
-        Assert.Contains("An answer sent back (below) and a message the engine gives an agent at work are written to the same launch, and a result written before the launch took it is not the answer;", prose, StringComparison.Ordinal);
+        Assert.Contains("An answer sent back (below) and a message the engine gives an agent at work are written to the same launch - one that comes before its init says what it runs as once that was read, as an interrupt is, but a person's ends a one shot at once, and a chat's launch that does not say it within 10 s - and a result written before the launch took it is not the answer;", prose, StringComparison.Ordinal);
         Assert.DoesNotContain("each problem by its path, up to", prose, StringComparison.Ordinal);
         Assert.Contains("a handoff asked interrupts the turn and asks the agent for its handoff in the same launch", prose, StringComparison.Ordinal);
         Assert.Contains("Every message is held to the model asked for, a date after its id the same model", prose, StringComparison.Ordinal);
@@ -164,7 +164,7 @@ public sealed partial class HelpTests
                 + "step's own time, its stop, or an ending that ends the launch at once.",
             prose,
             StringComparison.Ordinal);
-        Assert.Contains("The client holds every launch to the protocol itself, so a version on which it does not hold names itself: a launch that works before its init says what it runs as,", prose, StringComparison.Ordinal);
+        Assert.Contains("The client holds every launch to the protocol itself, so a version on which it does not hold names itself: a launch that works before its init says what it runs as - refused by the kind of the line it wrote, which is kept with its control messages -, whose init offers a tool", prose, StringComparison.Ordinal);
         Assert.DoesNotContain("within 30 s", prose, StringComparison.Ordinal);
         Assert.Contains("a call it ran that the engine was never asked about, or refused, fails the step by the tool's name", prose, StringComparison.Ordinal);
         Assert.Contains("within the step's stall bound - counted from when the launch answered its initialize request, and from the turn's end for one written while a turn ran - ends it Stalled", prose, StringComparison.Ordinal);
@@ -276,7 +276,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "A launch is waited on, never timed by the client: its answer to the host's `initialize` request and its own end once its input was closed, "
                 + "each told every 5 minutes while it lasts and ended only by the step's own time, its stop, or an ending that ends the launch at once. "
-                + "The client holds every launch to the protocol itself: one that works before its init says what it runs as,",
+                + "The client holds every launch to the protocol itself: one that works before its init says what it runs as - refused by the kind of the line it wrote, which its control messages' record keeps - whose init offers a tool",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(

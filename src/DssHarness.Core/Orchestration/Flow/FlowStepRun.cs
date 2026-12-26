@@ -751,6 +751,15 @@ public interface IFlowRunEvents
     void PlanToldTaken();
 
     /// <summary>
+    /// A message posted to the attempt under an id (<see cref="FlowTelling.Post"/>) is written to its agent, as its client writes
+    /// it: a note is given from then on, and not while it waits - a launch that has not said what it runs as is written nothing.
+    /// </summary>
+    /// <param name="id">The id it was posted under.</param>
+    void MessageWritten(string id)
+    {
+    }
+
+    /// <summary>
     /// Whether a launch of this run of the attempt has begun, said each time that turns - a session opened, or one that
     /// turned out to be none its agent began in - on the thread it turns on: what tells an attempt whose conversation nothing
     /// touched since the answer it goes on with from one whose was (<see cref="FlowStepAttempt.GoesOn"/>).

@@ -24427,10 +24427,11 @@ public sealed partial class FlowCoordinator
             }
             else if (message.Turn is not null
                 || message.PlanTold is not null
+                || message.Written is not null
                 || (message.Result is not null && message.Instance is { HandedOff: true } handedOff && message.Attempt == handedOff.Attempt))
             {
                 // What a reason step spent is counted, for it was spent; what its prompt told it is recorded, for its agent
-                // was given that prompt; and the answer of an attempt a handoff ended before its runner answered keeps
+                // was given that prompt, and so is a note written to it; and the answer of an attempt a handoff ended before its runner answered keeps
                 // what that attempt made, as the loop keeps it (Complete).
                 TakeMessage(message);
             }
@@ -24563,6 +24564,12 @@ public sealed partial class FlowCoordinator
             // handed off, ended, outlived by its runner - and is said only as that runner's run ends: recorded of the
             // visit that holds the step's attempts now.
             ToldInItsPrompt(AttemptsHolderOf(message.Instance), told);
+            return;
+        }
+
+        if (message.Instance is not null && message.Written is { } written)
+        {
+            NoteWritten(AttemptsHolderOf(message.Instance), message.Attempt, written);
             return;
         }
 
@@ -30709,13 +30716,13 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// One thing the coordinator learns while it waits: a step's ending, an event of one of its legs, what a reasoning step
-    /// spent, an answer offered from outside, the run's notes as they stand, a handoff taken, a step's time limit passing - the
+    /// spent, an answer offered from outside, the run's notes as they stand, a message posted to its agent written to it, a handoff taken, a step's time limit passing - the
     /// limit it came from, so that of a run that has answered already says nothing - a look of an agent's at the issues the run holds, which
     /// speaks of no step (<see cref="IssueSearch"/>), or the end of an asking of the advisor, which the loop takes from
     /// the moment it reads it (<see cref="Advising.Ended"/>) - or, where <c>AdviceBound</c>, the passing of the drain's
     /// bound of that asking's ending (<see cref="Advising.BoundFirst"/>).
     /// </summary>
-    private readonly record struct Message(FlowInstance Instance, FlowStepResult? Result, FlowLegEvent? Leg, FlowTurnSpend? Turn = null, int Attempt = 0, Offer? Offered = null, bool HandoffTaken = false, ArmedTimeLimit? TimeLimit = null, IssueSearch? Searched = null, FlowTelling? Telling = null, IReadOnlyList<string>? PlanTold = null, Advising? Advice = null, bool AdviceBound = false, FlowNotesFile? Notes = null);
+    private readonly record struct Message(FlowInstance Instance, FlowStepResult? Result, FlowLegEvent? Leg, FlowTurnSpend? Turn = null, int Attempt = 0, Offer? Offered = null, bool HandoffTaken = false, ArmedTimeLimit? TimeLimit = null, IssueSearch? Searched = null, FlowTelling? Telling = null, IReadOnlyList<string>? PlanTold = null, Advising? Advice = null, bool AdviceBound = false, FlowNotesFile? Notes = null, string? Written = null);
 
     /// <summary>One look an agent asked for of the issues the run holds, which the loop alone answers (<see cref="IssueSearchFor"/>).</summary>
     /// <param name="Asking">The triage that looks, for whom only those taken before its own are given; null for a step that reports issues.</param>
@@ -31140,6 +31147,16 @@ public sealed partial class FlowCoordinator
 
         /// <inheritdoc/>
         public void LaunchBegan(bool began) => launch.Began = began;
+
+        /// <inheritdoc/>
+        public void MessageWritten(string id)
+        {
+            // A plan update's telling is recorded as it is posted, with the update's entry.
+            if (FlowNote.IsId(id))
+            {
+                _ = coordinator.PostToTheLoop(new Message(instance, null, null, Attempt: attempt, Written: id));
+            }
+        }
 
         /// <inheritdoc/>
         public void PlanToldTaken()

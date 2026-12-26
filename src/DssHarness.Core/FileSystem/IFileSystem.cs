@@ -545,6 +545,16 @@ public interface IFileSystem
     string? OpensAt(string path);
 
     /// <summary>
+    /// The program's file an app execution alias of Windows at <paramref name="path"/> starts, as the alias names it: the entry
+    /// a program of the Store, or of Python's install manager, is started by. It is no link - <see cref="IsLink"/>,
+    /// <see cref="FinalPathAt"/> and <see cref="OpensAt"/> each take it for the entry it is, for the system opens nothing through
+    /// it - so whoever asks what is started there asks this too. Null where no alias is there, and on every other system.
+    /// </summary>
+    /// <param name="path">The entry, whole on this system.</param>
+    /// <exception cref="IOException">One is there and what it starts could not be read: said with what to do of it.</exception>
+    string? AliasTargetOf(string path);
+
+    /// <summary>
     /// Holds <paramref name="directory"/> open by its handle, reached from <paramref name="anchor"/> with no link below it
     /// (<see cref="HeldDirectory"/>): the one way the tool opens, makes, removes or renames anything in a place an isolated
     /// process writes, each relative to a directory held, so a link put on the way - or swapped in while it acts - reaches

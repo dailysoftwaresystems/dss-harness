@@ -134,7 +134,7 @@ public sealed class CodebaseGraphQueryServiceTests
 
         Assert.Equal((HarnessExit.Success, true), (text.ExitCode, text.Quiet));
         Assert.Equal("07ba9a member public static double Twice(IShape shape) | src/Geometry.cs:16-19 #aac0401c | 0 caller(s), 1 callee(s)", Assert.Single(text.Data));
-        Assert.Equal(["exitCode", "summary", "run", "view", "head", "graph", "graphDirectory", "op", "answer", "page", "pages", "total", "entries"], document.Select(member => member.Key));
+        Assert.Equal(["exitCode", "summary", "run", "view", "head", "graph", "graphDirectory", "op", "answer", "notBound", "page", "pages", "total", "entries"], document.Select(member => member.Key));
 
         // The row's own read holds the graph as any read does, and is let go before the graph is compared.
         string graph;
@@ -329,7 +329,7 @@ public sealed class CodebaseGraphQueryServiceTests
 
         Assert.Equal(HarnessExit.Refused, none.ExitCode);
         Assert.StartsWith("run 'nope' has no codebase graph in '", none.Message, StringComparison.Ordinal);
-        Assert.Equal(["exitCode", "summary", "run", "view", "head", "graph", "graphDirectory", "op", "answer", "page", "pages", "total", "entries"], noneDocument.Select(member => member.Key));
+        Assert.Equal(["exitCode", "summary", "run", "view", "head", "graph", "graphDirectory", "op", "answer", "notBound", "page", "pages", "total", "entries"], noneDocument.Select(member => member.Key));
         Assert.Equal((13, "nope", "find"), (noneDocument["exitCode"]!.GetValue<int>(), noneDocument["run"]!.GetValue<string>(), noneDocument["op"]!.GetValue<string>()));
         Assert.Null(noneDocument["view"]);
         Assert.Null(noneDocument["answer"]);
@@ -343,7 +343,7 @@ public sealed class CodebaseGraphQueryServiceTests
         {
             var usage = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
 
-            Assert.Equal(["exitCode", "summary", "run", "view", "head", "graph", "graphDirectory", "op", "answer", "page", "pages", "total", "entries"], usage.Select(member => member.Key));
+            Assert.Equal(["exitCode", "summary", "run", "view", "head", "graph", "graphDirectory", "op", "answer", "notBound", "page", "pages", "total", "entries"], usage.Select(member => member.Key));
             Assert.Equal((10, outcome.Message, "run", op), (usage["exitCode"]!.GetValue<int>(), usage["summary"]!.GetValue<string>(), usage["run"]!.GetValue<string>(), usage["op"]?.GetValue<string>()));
             Assert.Null(usage["view"]);
             Assert.Null(usage["answer"]);

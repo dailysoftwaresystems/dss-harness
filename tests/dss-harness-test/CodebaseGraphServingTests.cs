@@ -145,8 +145,8 @@ public sealed partial class CodebaseGraphServingTests
     {
         AssertPinned(
             [
-                (UnboundC, "Compute the total and the largest of the shapes' areas", 140.6),
-                (UnboundC, "Describe each circle for the report table", 117.0),
+                (UnboundC, "Compute the total and the largest of the shapes' areas", 141.8),
+                (UnboundC, "Describe each circle for the report table", 118.1),
             ],
             await TasksServedAsync([UnboundC]));
 
@@ -154,7 +154,7 @@ public sealed partial class CodebaseGraphServingTests
 
         Assert.All(sites, site => Assert.Contains("c unbound-files (", site.Served, StringComparison.Ordinal));
         Assert.All(sites, site => Assert.DoesNotContain($"| {GraphSiteHows.Calls}", site.Served, StringComparison.Ordinal));
-        AssertPinned([(UnboundC, "largest_area", 12.5), (UnboundC, "area_circle", 33.2)], sites);
+        AssertPinned([(UnboundC, "largest_area", 15.1), (UnboundC, "area_circle", 35.8)], sites);
     }
 
     /// <summary>
@@ -512,7 +512,8 @@ public sealed partial class CodebaseGraphServingTests
         // C is bound by the real clang, as the list a build writes of its compiles says.
         if (language is "c" or UnboundC)
         {
-            tree.Resolving(ClangTrees.Resolver(language == UnboundC ? null : await ClangReadersTests.ClangAsync()));
+            // What is missing is said in one system's words, so that an answer that says it is as long on every machine.
+            tree.Resolving(language == UnboundC ? ClangTrees.Resolver(null, system: DssHarness.Core.Platform.PlatformId.Linux) : ClangTrees.Resolver(await ClangReadersTests.ClangAsync()));
             tree.Exclude($"{VariantKey.BuildRootName}/");
             tree.Write($"{ClangTrees.Build}/{ClangCompiles.FileName}", ClangTrees.CompilesOf(tree.Tree, files.Keys.Where(ClangTrees.IsCompiled).Order(StringComparer.Ordinal).Select(file => (file, (string[])["-I", tree.Tree]))));
         }

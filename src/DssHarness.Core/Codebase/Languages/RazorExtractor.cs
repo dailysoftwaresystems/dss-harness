@@ -531,32 +531,6 @@ public sealed class RazorExtractor : ICodeGraphExtractor
         public List<(long Start, long End)> CSharp { get; } = [];
     }
 
-    /// <summary>What the directives of the Razor file whose text is <paramref name="input"/> name that its class is written with, in the file's order.</summary>
-    /// <param name="input">The text.</param>
-    internal static IReadOnlyList<RazorNamed> NamedIn(CodeText input)
-    {
-        var text = input.LineFed();
-        var named = new List<RazorNamed>();
-
-        foreach (var directive in Syntax.Of(text).Directives.Where(directive => directive.Name is "inherits" or "implements" or "layout" or "model" or "inject"))
-        {
-            Work.Step();
-            var written = Named(directive);
-            var injected = directive.Name == "inject" ? Injected.Match(written) : null;
-
-            if (written.Length == 0 || injected is { Success: false })
-            {
-                continue;
-            }
-
-            var line = text.LineIndex.LineAt(directive.Start);
-            var column = (int)(directive.Start - text.LineIndex.StartOf(line)) + text.Slice(directive.Start, directive.End).IndexOf(written, 1 + directive.Name.Length, StringComparison.Ordinal);
-            named.Add(new RazorNamed(directive.Name, injected?.Groups["type"].Value ?? written, line, column, injected is null ? null : (injected.Groups["name"].Value, column + injected.Groups["name"].Index)));
-        }
-
-        return named;
-    }
-
     /// <summary>What <paramref name="directive"/> names, a type or a namespace: its rest without the <c>;</c> Razor lets it end with.</summary>
     private static string Named(Directive directive) => directive.Rest.TrimEnd(';').Trim();
 
@@ -1430,11 +1404,3 @@ internal sealed record RazorTag(string Name, int Line, IReadOnlyList<(string Nam
     /// <param name="parameter">The name what sets it says.</param>
     public int LineOf(string parameter) => _lines.Value.GetValueOrDefault(parameter, Line);
 }
-
-/// <summary>What a directive of a Razor file names that its class is written with: a type, and, of an <c>@inject</c>, the property it is given as.</summary>
-/// <param name="Directive">The directive's name: <c>inherits</c>, <c>implements</c>, <c>layout</c>, <c>model</c>, <c>inject</c>.</param>
-/// <param name="Type">The type, as written.</param>
-/// <param name="Line">The line it stands on.</param>
-/// <param name="Column">Where on that line the type begins, from 0.</param>
-/// <param name="Property">The property's name, with where on the line it begins; null of any other directive.</param>
-internal sealed record RazorNamed(string Directive, string Type, int Line, int Column, (string Name, int Column)? Property);

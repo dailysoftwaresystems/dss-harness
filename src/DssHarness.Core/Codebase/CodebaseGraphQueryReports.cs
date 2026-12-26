@@ -7,7 +7,7 @@ namespace DssHarness.Core.Codebase;
 /// <summary>
 /// Turns what <c>query-codebase-graph</c> read into what it prints: the answer an agent would be given, and under
 /// <c>--json</c> its one document, with the same members on every exit - the run, the view, the commit, the digest of the
-/// graph answered from, the directory it is kept in, the operation, the answer and its pages - so a script reads one shape whatever happened.
+/// graph answered from, the directory it is kept in, the operation, the answer, what it may miss and its pages - so a script reads one shape whatever happened.
 /// </summary>
 public static class CodebaseGraphQueryReports
 {
@@ -26,12 +26,13 @@ public static class CodebaseGraphQueryReports
     /// counted on one graph.
     /// </param>
     /// <param name="directory">The directory the graph is kept in, as it is shown, where the command found which it is; null otherwise.</param>
-    public static CommandOutcome Render(CommandOutcome outcome, string? run, string? view, string? head, string? op, bool json, string? answer = null, GraphPageAnswer? pages = null, string? graph = null, string? directory = null)
+    /// <param name="notBound">What the answer may miss, a line each (<see cref="Agents.Runtime.GraphToolAnswer.NotBound"/>), empty where it is whole; null where the command read none.</param>
+    public static CommandOutcome Render(CommandOutcome outcome, string? run, string? view, string? head, string? op, bool json, string? answer = null, GraphPageAnswer? pages = null, string? graph = null, string? directory = null, IReadOnlyList<string>? notBound = null)
     {
         ArgumentNullException.ThrowIfNull(outcome);
 
         return json
-            ? outcome with { Data = [Document(outcome.ExitCode, outcome.Message, run, view, head, graph, directory, op, answer, pages)], Quiet = true }
+            ? outcome with { Data = [Document(outcome.ExitCode, outcome.Message, run, view, head, graph, directory, op, answer, pages, notBound)], Quiet = true }
             : outcome;
     }
 
@@ -48,7 +49,7 @@ public static class CodebaseGraphQueryReports
     /// and the node it gave lines of or heads the block of, so the entries of every page summed by what they count are the
     /// total, and a node's edges are told apart by their group.
     /// </summary>
-    private static string Document(int exitCode, string summary, string? run, string? view, string? head, string? graph, string? directory, string? op, string? answer, GraphPageAnswer? pages)
+    private static string Document(int exitCode, string summary, string? run, string? view, string? head, string? graph, string? directory, string? op, string? answer, GraphPageAnswer? pages, IReadOnlyList<string>? notBound = null)
         => ReportJson.Stopped(
             exitCode,
             summary,
@@ -61,6 +62,7 @@ public static class CodebaseGraphQueryReports
                 ["graphDirectory"] = directory,
                 ["op"] = op,
                 ["answer"] = answer,
+                ["notBound"] = notBound is null ? null : new JsonArray([.. notBound.Select(line => (JsonNode)line)]),
                 ["page"] = pages?.Page,
                 ["pages"] = pages?.Pages,
                 ["total"] = pages?.Total,

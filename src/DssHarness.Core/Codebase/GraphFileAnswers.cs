@@ -33,6 +33,9 @@ internal enum GraphFileAnswers
 
     /// <summary>That what a project is built on may be more than its files tell (<see cref="FileExtract.ProjectsUnseen"/>).</summary>
     ProjectsUnseen = 128,
+
+    /// <summary>A mark that some build of its project does not bind it whole (<see cref="CodeGraphResolverMarks.PartlyBound"/>).</summary>
+    PartlyBound = 256,
 }
 
 /// <summary>The one reading of what an extract answers (<see cref="GraphFileAnswers"/>).</summary>
@@ -48,6 +51,7 @@ internal static class GraphFileAnswersOf
             : (extract.Built is null ? GraphFileAnswers.None : GraphFileAnswers.OwnCode)
                 | (Work.Each(extract.Nodes).Any(node => node.Listed is not null || (node.WithHolder && (node.Test || node.TestByMacro))) ? GraphFileAnswers.Tests : GraphFileAnswers.None)
                 | (extract.Dynamic.Any(mark => mark.Kind == CodeGraphResolverMarks.Unbound || mark.Unbound is not null) ? GraphFileAnswers.Unbound : GraphFileAnswers.None)
+                | (extract.Dynamic.Any(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound) ? GraphFileAnswers.PartlyBound : GraphFileAnswers.None)
                 | (extract.Nodes.Any(node => node.Entry) ? GraphFileAnswers.Entries : GraphFileAnswers.None)
                 | (extract.Lack is null && extract.Built?.Lack is null ? GraphFileAnswers.None : GraphFileAnswers.Lacking)
                 | (extract.ProjectsUnseen ? GraphFileAnswers.ProjectsUnseen : GraphFileAnswers.None)

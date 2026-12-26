@@ -22,10 +22,11 @@ namespace DssHarness.Tests;
 /// a turn's <c>exitOnceFile</c> keeps the process running once its input is closed until that file is there, then exits
 /// by itself, as a launch slow to end does; a turn's
 /// <c>initTools</c> and <c>apiKeySource</c> are what its init says, and its <c>noInit</c> writes none, as a launch that
-/// works before it says what it runs as; a turn's <c>refuseInterrupt</c> answers the interrupt with an error and goes on, its <c>interruptOnceFile</c> takes it only once that file is there,
+/// works before it says what it runs as, and its <c>echoesWaitingFirst</c> has it echo each message that waits behind the turn's
+/// before that init, taken into the turn: Claude Code 2.1.355 given a note beside its prompt was seen to write a line of its work before its init, which was not kept, and this is what it is taken to be; a turn's <c>refuseInterrupt</c> answers the interrupt with an error and goes on, its <c>interruptOnceFile</c> takes it only once that file is there,
 /// its <c>stderr</c> is a line it writes on its standard error as it begins, and its <c>exitAfter</c> ends the process by
 /// that code once its answer's text is written, before the turn's result; a message the next turn's <c>untaken</c> names is
-/// never taken, one its <c>takenLate</c> names was taken for its turn as the interrupt came - the receipt names it in
+/// never taken - though, given <c>initAhead</c>, the launch says what it runs as once it was read, no turn of it begun -, one its <c>takenLate</c> names was taken for its turn as the interrupt came - the receipt names it in
 /// neither list, and its turn starts once the receipt is written, cut at once, as Claude Code 2.1.296 was seen to do -
 /// and one its <c>takeOnceFile</c> names is taken only once that file is there. The interrupt's receipt names each waiting
 /// message it dropped by the id the host gave it - and, where a turn's <c>receiptAlsoNames</c> says, ids of messages no
@@ -123,6 +124,7 @@ internal static class FakeClaude
         var queued = new Queue<(string Content, string? Id)>();
         var held = new List<string?>();
         (string Content, string? Id)? late = null;
+        JsonObject? ahead = null;
         var cutNext = false;
         var awaiting = false;
         var tookIn = false;
@@ -574,9 +576,31 @@ internal static class FakeClaude
             Say(line);
         }
 
+        // What the launch runs as, said as a turn begins.
+        void Init(JsonObject entry)
+        {
+            Say(new JsonObject
+            {
+                ["type"] = "system",
+                ["subtype"] = "init",
+                ["session_id"] = session,
+                ["model"] = Text(entry["initModel"]) ?? model,
+                ["tools"] = entry["initTools"]?.DeepClone() ?? new JsonArray([.. tools.Concat(serverTools).Concat(schema ? ["StructuredOutput"] : []).Select(tool => (JsonNode)tool)]),
+                ["mcp_servers"] = entry["initMcpServers"]?.DeepClone() ?? new JsonArray([.. servers.Select(server => (JsonNode)new JsonObject { ["name"] = server, ["status"] = Text(first?["mcpStatus"]) ?? "connected", ["source"] = "sdk" })]),
+                ["apiKeySource"] = Text(entry["apiKeySource"]) ?? (Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") is { Length: > 0 } ? "ANTHROPIC_API_KEY" : "none"),
+                ["claude_code_version"] = "fake",
+            });
+        }
+
         // The next message taken, where one waits and no turn is under way: a turn of its own.
         void Next()
         {
+            if (connected && ahead is { } unbegun)
+            {
+                ahead = null;
+                Init(unbegun);
+            }
+
             // A message taken for its turn as the interrupt came holds the turn: the rest wait behind it; and no turn begins
             // before the servers are connected.
             if (!connected || busy || late is not null || !queued.TryDequeue(out var taken))
@@ -593,19 +617,14 @@ internal static class FakeClaude
             callAt = 0;
             tookIn = false;
 
+            while (Flag(playing, "echoesWaitingFirst") && queued.TryDequeue(out var waiting))
+            {
+                Echo(waiting.Content, waiting.Id);
+            }
+
             if (!Flag(playing, "noInit"))
             {
-                Say(new JsonObject
-                {
-                    ["type"] = "system",
-                    ["subtype"] = "init",
-                    ["session_id"] = session,
-                    ["model"] = Text(playing["initModel"]) ?? model,
-                    ["tools"] = playing["initTools"]?.DeepClone() ?? new JsonArray([.. tools.Concat(serverTools).Concat(schema ? ["StructuredOutput"] : []).Select(tool => (JsonNode)tool)]),
-                    ["mcp_servers"] = playing["initMcpServers"]?.DeepClone() ?? new JsonArray([.. servers.Select(server => (JsonNode)new JsonObject { ["name"] = server, ["status"] = Text(first?["mcpStatus"]) ?? "connected", ["source"] = "sdk" })]),
-                    ["apiKeySource"] = Text(playing["apiKeySource"]) ?? (Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY") is { Length: > 0 } ? "ANTHROPIC_API_KEY" : "none"),
-                    ["claude_code_version"] = "fake",
-                });
+                Init(playing);
             }
 
             Echo(message, messageId);
@@ -776,6 +795,12 @@ internal static class FakeClaude
                 var content = Text(node["message"]?["content"]) ?? string.Empty;
                 var id = Text(node["uuid"]);
                 var coming = next < turns.Count ? turns[next] as JsonObject : null;
+
+                if (coming is not null && Flag(coming, "initAhead"))
+                {
+                    ahead = coming;
+                    Next();
+                }
 
                 if (coming is not null && Flag(coming, "untaken"))
                 {

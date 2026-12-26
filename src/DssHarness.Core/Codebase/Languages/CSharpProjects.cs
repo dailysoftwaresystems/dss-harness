@@ -193,12 +193,19 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     internal CSharpBuildTool? BuildTool => _through is { } through ? CodeGraphBind.Current?.Kept(this, () => new CSharpBuildTool(runner, _environment, through.Program, through.SdkOf)) : null;
 
     /// <summary>The program's assembly, and the SDK a build run in a folder runs; null where its projects are asked by starts alone.</summary>
-    private (string Program, Func<string, CancellationToken, Task<string?>> SdkOf)? _through;
+    private (string Program, Func<string, CancellationToken, Task<(string? Folder, string? Why)>> SdkOf)? _through;
 
     /// <summary>Has its projects asked through the program, of the SDK <paramref name="sdkOf"/> says a build run in a folder runs.</summary>
     /// <param name="program">The program's assembly.</param>
-    /// <param name="sdkOf">The SDK's folder; null where it cannot be told.</param>
-    internal void AskThrough(string program, Func<string, CancellationToken, Task<string?>> sdkOf) => _through = (program, sdkOf);
+    /// <param name="sdkOf">The SDK's folder; or why it is none.</param>
+    internal void AskThrough(string program, Func<string, CancellationToken, Task<(string? Folder, string? Why)>> sdkOf) => _through = (program, sdkOf);
+
+    /// <summary>
+    /// Why the build tool is asked nothing of the project at <paramref name="project"/>, and nothing is started for it: the SDK its build runs is none C# is bound with
+    /// (<see cref="CSharpCompilers.TooOld"/>), or cannot be told. Null where it is asked.
+    /// </summary>
+    private async Task<string?> RefusedAsync(string project, CancellationToken cancellationToken)
+        => _through is { } through ? (await through.SdkOf(Path.GetDirectoryName(project)!, cancellationToken).ConfigureAwait(false)).Why : null;
 
     /// <summary>
     /// Where each project's restore keeps its packages, as the dependency graph its build gave as its readiness was asked
@@ -347,6 +354,14 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     {
         ArgumentException.ThrowIfNullOrEmpty(project);
 
+        // Nothing is restored for it: the ask that follows says why it is not bound.
+        if (await RefusedAsync(project, cancellationToken).ConfigureAwait(false) is not null)
+        {
+            _evaluated.TryRemove(project, out _);
+            _assets.TryRemove(project, out _);
+            return true;
+        }
+
         // The dependency graph its restore would restore from is written by the same call that reads its properties, to a file
         // of the tool's own, so knowing whether its restore holds costs no start of the build tool more; where that call fails,
         // its properties alone are read, and the project, whose restore is then not known to hold, is restored.
@@ -457,6 +472,11 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     {
         ArgumentException.ThrowIfNullOrEmpty(project);
         ArgumentNullException.ThrowIfNull(intermediate);
+
+        if (await RefusedAsync(project, cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            return CSharpProjectRead.Unread(project, refused);
+        }
 
         // Whether a full path is below a folder, as the tree's file system compares paths (Under), asked of it once.
         StringComparer? paths = null;

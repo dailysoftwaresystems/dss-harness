@@ -16,13 +16,14 @@ namespace DssHarness.Core.Codebase.Languages;
 /// nor by a language version guessed. Every question of a tree goes to the resolver its last judgement chose, which holds
 /// what it keeps of that tree until a judgement or a reading of the tree's root chooses another compiler, or none, and lets
 /// it go; a tree no judgement of this run chose one for - asked first by a question that is not one, or let go so -
-/// is asked of <c>dotnet</c> then. A tree whose SDK cannot be told, or whose SDK's compiler cannot be loaded, lacks what
+/// is asked of <c>dotnet</c> then. A tree whose SDK's compiler cannot be loaded, lacks what
 /// the binding calls of it or reads a collection expression's <c>with</c> otherwise than the binding does, has one outcome:
 /// its reading cannot be had (<see cref="CSharpResolver.ReadingAsync"/>), so every C# and Razor file of it - one bound
 /// before, one bound to nothing and generated code kept out alike - is unreadable with why (<see cref="CodeGraphReadings"/>);
 /// asked to bind one all the same, it fails by the one rule of a resolver that fails (<see cref="ICodeGraphResolver.JudgeAsync"/>),
 /// never bound by another compiler. A project of a tree whose own build runs another SDK is compiled and bound by that SDK's
-/// compiler, in a share of the tree's bind (<see cref="CSharpShare"/>).
+/// compiler, in a share of the tree's bind (<see cref="CSharpShare"/>). A tree whose root's build runs an SDK older than C# is bound with, or one that cannot be told, is read by the compiler the tool ships with, which binds none of it: each
+/// project is refused, or bound, by its own SDK (<see cref="CSharpCompilers.TooOld"/>).
 /// </summary>
 /// <param name="runner">Starts the build tool, the restore and the compiler, and asks <c>dotnet</c> which SDK a build runs.</param>
 /// <param name="fileSystem">Reads the trees' files and the build's.</param>
@@ -99,7 +100,7 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     /// <inheritdoc/>
     /// <remarks>
     /// The reading of the resolver of the compiler of the SDK the tree's build runs, asked of <c>dotnet</c> from its root; a
-    /// reading untold where that SDK cannot be told or its compiler binds nothing, so its C# and Razor files are read by
+    /// reading untold where that SDK's compiler binds nothing, so its C# and Razor files are read by
     /// nothing, with why, and its project files' <c>Using</c> names are not told - never read by the compiler the tool ships with.
     /// A reading of another compiler than the one the places of that root are held by, or of none, lets each of them go
     /// (<see cref="Rechosen"/>): the resolver that held them forgets them, so no question of the tree is answered by the
@@ -359,15 +360,15 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     /// made once a load of it: where the compilers answer another load of that folder's compiler - an assembly it reads moved -
     /// a new one is made of it, so the tree is bound through the load each project's key sees, and each place the resolver of
     /// the load before held is let go as its root is chosen the new one (<see cref="Rechosen"/>). Refused with why where that
-    /// SDK cannot be told or its compiler binds nothing.
+    /// SDK's compiler binds nothing.
     /// </summary>
     private async Task<ICodeGraphResolver> ChosenAsync(string folder, CancellationToken cancellationToken)
     {
-        var (compiler, why) = await _compilers.OfAsync(folder, cancellationToken).ConfigureAwait(false);
+        var compiler = await _compilers.OfAsync(folder, cancellationToken).ConfigureAwait(false);
 
         if (compiler is not { Make: { } make })
         {
-            throw new CSharpCompilerException(why ?? compiler!.Unbound!);
+            throw new CSharpCompilerException(compiler.Unbound!);
         }
 
         lock (_resolvers)
@@ -475,7 +476,7 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
 }
 
 /// <summary>
-/// Why a tree's C# is bound by no compiler: the SDK its build runs cannot be told, or its compiler cannot be loaded, lacks
+/// Why a tree's C# is bound by no compiler: that of the SDK its build runs cannot be loaded, lacks
 /// what the binding calls of it or reads a collection expression's <c>with</c> otherwise than the binding does
 /// (<see cref="CSharpCompilers"/>). Such a tree's reading cannot be had, so each of its C# and Razor files is unreadable with
 /// the same why before any is bound; raised by the front of C#'s binding where it is asked of such a tree all the same, so

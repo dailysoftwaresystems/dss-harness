@@ -231,7 +231,7 @@ public sealed record FlowNotesChange(IReadOnlyList<FlowNote> Sent) : ILoggedLine
 
 /// <summary>What became of a note, as the run's records say it.</summary>
 /// <param name="Note">The note.</param>
-/// <param name="Step">The step whose agent was given it; null where none was yet.</param>
+/// <param name="Step">The step whose agent it was written to; null where none was yet.</param>
 /// <param name="At">When it was given; null where it was not.</param>
 /// <param name="Over">Whether its work item is over, or the run is, so nobody is left to give it to.</param>
 /// <param name="Unread">Whether what a step of its work item was told could not be read, so whether it was given is not known.</param>
@@ -266,7 +266,7 @@ public sealed record FlowNoteFate(FlowNote Note, string? Step, DateTimeOffset? A
         var became = Step is { } step ? $"given to {ids.Spelt(step)} at {FlowTimeConverter.Written(At!.Value)}"
             : Unread ? "whether it was given is not known: what a step of the work item was told does not read"
             : Over ? "not delivered: the work item was over before a step that could take it began"
-            : "waiting for a step of the work item that writes its code";
+            : "waiting to be given to a step of the work item that writes its code";
 
         return $"{Note.Id} from {Note.Sender} to '{Note.To.Name}'{place}; {became}: {Output.ReportText.Printable(Note.Text)}";
     }

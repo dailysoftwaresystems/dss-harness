@@ -320,7 +320,7 @@ public sealed class CodebaseGraphQueryService(
             ? CommandOutcome.Usage(text)
             : CommandOutcome.Ok($"graph {Name(op)} of {of} ({view})") with { Data = [text], Quiet = true };
 
-        return CodebaseGraphQueryReports.Render(outcome, query.Run, view, queries.Head, Name(op), json, text, answer.Paging, queries.Graph, directory);
+        return CodebaseGraphQueryReports.Render(outcome, query.Run, view, queries.Head, Name(op), json, text, answer.Paging, queries.Graph, directory, answer.NotBound);
     }
 
     /// <summary>

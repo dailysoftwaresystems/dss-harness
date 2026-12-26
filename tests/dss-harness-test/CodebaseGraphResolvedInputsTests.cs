@@ -168,6 +168,51 @@ public sealed class CodebaseGraphResolvedInputsTests
     }
 
     /// <summary>
+    /// A change of code whose build runs an SDK older than C# is bound with, or one that is not on this machine - its project's own, or the whole tree's - runs every test of what is built on it, said once with why; the build
+    /// tool is asked nothing of it. A change of a project beside it, or below that root, whose own SDK is one C# is bound with, chooses by what is bound.
+    /// </summary>
+    [Theory]
+    [InlineData("Old", "9.0.305", "its build runs .NET SDK 9.0.305, and C# is bound from .NET SDK 10 on: install .NET SDK 10 or later")]
+    [InlineData("", "9.0.305", "its build runs .NET SDK 9.0.305, and C# is bound from .NET SDK 10 on: install .NET SDK 10 or later")]
+    [InlineData("Old", "", "cannot be told: 'dotnet --version' failed: A compatible .NET SDK was not found")]
+    [InlineData("", "", "cannot be told: 'dotnet --version' failed: A compatible .NET SDK was not found")]
+    public async Task AChangeOfCodeWhoseSdkIsTooOldOrNotTold_RunsAllItsTests_SayingWhy(string old, string version, string why)
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+
+        foreach (var name in new[] { "Old", "New" })
+        {
+            tree.Project($"{name}/{name}.csproj", new MsbuildProject { BuildWrites = false, Packages = ["xunit.v3"] });
+            tree.Write($"{name}/Box.cs", $"namespace {name};\npublic class Box {{ public int Fill() => 1; public int Other() => 2; }}\n");
+            tree.Write($"{name}/BoxTests.cs", $"namespace {name};\npublic class BoxTests {{ [Xunit.Fact] public void Fills() {{ _ = new Box().Fill(); }} [Xunit.Fact] public void Others() {{ _ = new Box().Other(); }} }}\n");
+        }
+
+        tree.Msbuild.Versions[Path.Combine(tree.Tree, old).TrimEnd(Path.DirectorySeparatorChar)] = version;
+        tree.Msbuild.Versions[Path.Combine(tree.Tree, "New")] = "10.0.100";
+        tree.Write("New/global.json", "{ \"sdk\": { \"version\": \"10.0.100\" } }\n");
+        _ = tree.Msbuild.RunsSdk(Path.Combine(tree.Tree, "New", "New.csproj"), "10.0.100");
+        tree.Write(Path.Combine(old, "global.json").Replace('\\', '/'), $"{{ \"sdk\": {{ \"version\": \"{(version.Length > 0 ? version : "10.0.900")}\" }} }}\n");
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        var queries = new CodebaseGraphQueries((await tree.CheckAsync(null, null)).Read);
+
+        var affected = Of(new GraphAffecting("Old/Box.cs"));
+        var lacking = Assert.Single(affected.Lacking);
+        Assert.Contains(why, lacking.Lack.Why, StringComparison.Ordinal);
+        Assert.Contains("Old/BoxTests.cs", lacking.Files);
+        Assert.DoesNotContain(tree.Msbuild.Started, request => request.Arguments.Any(argument => argument.Contains("Old.csproj", StringComparison.Ordinal)));
+
+        Assert.Equal(["Old.BoxTests"], lacking.Types.Select(type => $"{type.Scope}.{string.Join('.', type.Types)}").Where(type => type.EndsWith("Tests", StringComparison.Ordinal)));
+
+        var beside = Of(new GraphAffecting("New/Box.cs") { Id = "csharp:/New/New.Box.Fill()" });
+        Assert.Empty(beside.Lacking);
+        Assert.Equal(["csharp:/New/New.BoxTests.Fills()"], AffectedTree.Named(beside.Tests));
+
+        CodebaseAffected Of(GraphAffecting change) => CodebaseAffected.Of(queries, [change], [CodebaseAffected.Before(queries, queries, [change])]);
+    }
+
+    /// <summary>
     /// Generated code the graph keeps out (<c>generated: exclude</c>) that its project compiles is never asked of its
     /// resolver: it keeps the extract its implementation read, and what it reaches is the project's, as the project's compiler
     /// binds it, kept on the project's file and linked from the project - never a doubt by the names it says; and a sync after

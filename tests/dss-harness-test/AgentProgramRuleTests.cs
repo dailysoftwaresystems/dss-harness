@@ -672,6 +672,7 @@ public sealed class AgentProgramRuleTests : IDisposable
         Install(program);
         NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
         ComposerOf("2.2.0");
+        File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
         var judged = Judge(program, arguments);
 
         Assert.Equal((null, off, held), (judged.Refusal, judged.Kept is not null, judged.Unheld is not null));
@@ -989,19 +990,201 @@ public sealed class AgentProgramRuleTests : IDisposable
 
         Assert.Equal("'--ignore-scr=false' is not known to leave the scripts of the packages it installs off, which a shell reads", Judge("npm", "install", "--ignore-scr=false").Unheld);
 
-        foreach (var wide in new[] { "-g", "--global", "--location=global", "--prefix=/usr" })
+        foreach (var wide in new[] { "-g", "--global", "--location=global" })
         {
             Assert.Equal($"by '{wide}' it may install for the whole machine, outside what your work may write: install in the project", Judge("npm", "install", wide, "x").Unheld);
         }
 
         Assert.NotNull(Judge("npm", "link").Refusal);
         Install("cmake");
+        File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
         ComposerOf("2.9.5");
         Assert.NotNull(Judge("composer", "global", "require", "a/b").Refusal);
         Assert.Same(AgentProgramStarts.HooksOff, Judge("cmake", "-E", "env", "npm", "install").Kept?.Set);
         Assert.Equal(
             "it may run scripts of the project and load code of its packages, and is given --no-scripts --no-plugins only as the call's own program with its verb as the first word",
             Judge("cmake", "-E", "env", "composer", "install").Unheld);
+    }
+
+    /// <summary>
+    /// On Windows an app execution alias is judged as a link to the program it starts is: one of a shell, of a program on a share and of what was fetched are refused, each by its rule and no share asked, and one of a
+    /// language's program is run by the alias itself. One where an agent's work can write is refused whatever it starts.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AnAppExecutionAlias_IsJudgedByTheProgramItStarts()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows keeps an app execution alias.");
+        const string Share = @"\\machine.invalid\s\python.exe";
+        var alias = Install("python");
+        var apart = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(_installed)!, "store")).FullName;
+        var (python, shell, own) = (Install("python3", apart), Install("powershell", apart), Install("tool", _tree));
+        var fetched = Install("python", Directory.CreateDirectory(Path.Combine(_tree, ".downloads")).FullName);
+        ProgramJudged Starting(string of, string starts, string program) => AgentProgramRule.Judge(program, [], Ground(_installed) with { Files = new Aliased(new HarnessFactory().FileSystem, of, starts), Downloads = Path.GetDirectoryName(fetched) });
+
+        Assert.Equal((alias, null, true), (Starting(alias, python, "python").File, Starting(alias, python, "python").Refusal, Starting(alias, python, "python").Known));
+        Assert.Contains($"is '{shell}', which is a shell", Starting(alias, shell, "python").Refusal, StringComparison.Ordinal);
+        Assert.Contains($"leads to a share, '{Share}'", Starting(alias, Share, "python").Refusal, StringComparison.Ordinal);
+        Assert.Contains("which was fetched from the web and is data, never run", Starting(alias, fetched, "python").Refusal, StringComparison.Ordinal);
+        Assert.Equal(
+            $"'{own}' is an app execution alias of Windows that starts '{python}', and lies where an agent's work can write, where Windows puts none: name the program itself",
+            Starting(own, python, own).Refusal);
+    }
+
+    /// <summary>The machine's files, one of which is an app execution alias; none of a share is asked for.</summary>
+    private sealed class Aliased(IFileSystem inner, string alias, string starts) : PassThroughFileSystem(inner)
+    {
+        public override string? AliasTargetOf(string path) => string.Equals(path, alias, StringComparison.OrdinalIgnoreCase) ? starts : base.AliasTargetOf(NoShare(path));
+
+        public override PathKind KindOf(string path) => base.KindOf(NoShare(path));
+
+        public override OpenedPath Opened(string spelt, string directory) => base.Opened(NoShare(spelt), directory);
+
+        public override string ResolveLinks(string path) => base.ResolveLinks(NoShare(path));
+
+        private static string NoShare(string path) => PlatformPaths.NamesAShare(path) ? throw new InvalidOperationException(path) : path;
+    }
+
+    /// <summary>
+    /// npm, and composer, told by an option to install in a folder of the agent's own tree install there as at its root, no script of a package run; told a folder that is none of it - outside, by a link or a <c>..</c>, a home, a name
+    /// of the environment npm would put in its place, what was fetched - or none at all, each is held by the isolation alone, and so is an npm another program starts, whose directory is not told.
+    /// </summary>
+    [Fact]
+    public void AnInstallInAFolder_IsOneInAProject_WhereTheFolderIsOfTheTreesOwn()
+    {
+        const string Npms = "by '--prefix' it may install outside what your work may write: name a folder of your own tree by its path, as the word after --prefix, with the verb first";
+        Install("npm");
+        NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
+        ComposerOf("2.9.5");
+        Install("cmake");
+        Directory.CreateDirectory(Path.Combine(_tree, "tools", "web"));
+        TestLinks.DirectoryLink(Path.Combine(_tree, "out"), _installed);
+        TestLinks.DirectoryLink(Path.Combine(_tree, "near"), Path.Combine(_tree, "tools", "web"));
+
+        foreach (var folder in new[] { "tools/web", "tools/new", ".", "near", "tools/../tools/web", Path.Combine(_tree, "tools", "web") })
+        {
+            Assert.Equal((null, AgentProgramStarts.HooksOff), (Judge("npm", "install", "--prefix", folder, "--no-audit").Unheld, Judge("npm", "ci", "--prefix=" + folder).Kept?.Set));
+            Assert.Null(Judge("npm", "install", "-C", folder, "x").Unheld);
+            Assert.Equal((null, AgentProgramStarts.ComposerOff), (Judge("composer", "install", "--working-dir=" + folder).Unheld, Judge("composer", "install", "-d", folder).Kept?.Given));
+        }
+
+        foreach (var folder in new[] { "..", "out", "near/../..", _installed, "~/web", "${HOME}", " tools/web", "", "-g", "\uFEFF../out", "tools/web\u200B", "tools\u0001/web" })
+        {
+            Assert.Equal((Npms, null), (Judge("npm", "install", "--prefix", folder).Unheld, Judge("npm", "install", "--prefix", folder).Kept));
+            Assert.Contains("by '--working-dir' it may install outside", Judge("composer", "install", "--working-dir", folder).Unheld, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(Npms, Judge("npm", "install", "--prefix").Unheld);
+        Assert.Equal(Npms, Judge("npm", "install", "--prefix", "tools/web", "--prefix=..").Unheld);
+        Assert.Equal(Npms, Judge("cmake", "-E", "env", "npm", "install", "--prefix", "tools/web").Unheld);
+        Assert.StartsWith("by '-C' it may install outside", Judge("npm", "install", "-Ctools/web").Unheld, StringComparison.Ordinal);
+        Assert.StartsWith("by '-g' it may install for the whole machine", Judge("npm", "install", "--prefix", "tools/web", "-g").Unheld, StringComparison.Ordinal);
+        Assert.Contains("'--ignore-scripts=false' is not known", Judge("npm", "install", "--prefix", "tools/web", "--ignore-scripts=false").Unheld, StringComparison.Ordinal);
+
+        // A format character inside a name is the name's own.
+        Assert.Null(Judge("npm", "install", "--prefix", "tools/a\u200Db").Unheld);
+
+        // What was fetched is data to a package manager, whatever word names it.
+        var downloads = Directory.CreateDirectory(Path.Combine(_tree, ".downloads", "run")).Parent!.FullName;
+        Assert.NotNull(AgentProgramRule.Judge("npm", ["install", "--prefix", ".downloads/run"], Ground(_installed) with { Downloads = downloads }).Refusal);
+    }
+
+    /// <summary>
+    /// An npm that would install above the agent's tree - its tree has no <c>package.json</c> and no <c>node_modules</c> and a directory above has one, or one above has workspaces, which may hold the tree - is told the tree's own folder before
+    /// every other word; told one by the call, or staying in the tree by itself, it is told nothing; and one another program starts, which cannot be told, is held by the isolation alone.
+    /// </summary>
+    [Fact]
+    public void AnNpmThatWouldInstallAboveTheTree_IsToldTheTreesFolder()
+    {
+        Install("npm");
+        Install("cmake");
+        NpmOf(null);
+        var above = Path.Combine(Path.GetDirectoryName(_tree)!, "package.json");
+        Assert.NotEqual(above, Path.Combine(_tree, "package.json"));
+        PackageHooks? Kept(params string[] words) => AgentProgramStarts.HooksOf("npm", ["npm", .. words], called: true, () => "11.0.0", ours: _ => true, npms: () => AgentProgramRule.NpmsFolder(Ground(_installed)));
+        IReadOnlyList<string> told = ["--prefix", Ground(_installed).Tree!];
+
+        File.Delete(above);
+        Assert.Null(Kept("install", "x")!.Given);
+        File.WriteAllText(above, """{ "name": "npm", "version": "11.0.0" }""");
+        Assert.Equal((true, true, null), (told.SequenceEqual(Kept("install", "x")!.Given!), Kept("install", "x")!.First, Kept("install", "x")!.Unheld));
+        Assert.Null(Kept("install", "--prefix", "tools", "x")!.Given);
+        NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
+        Assert.Contains("it may install above your tree", Judge("cmake", "-E", "env", "npm", "install").Unheld, StringComparison.Ordinal);
+
+        File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
+        Assert.Null(Kept("install", "x")!.Given);
+        File.WriteAllText(above, """{ "workspaces": ["*"] }""");
+        Assert.Equal(told, Kept("install", "x")!.Given);
+    }
+
+    /// <summary>A word that has npm work in a workspace, which may lie outside the tree, is held by the isolation alone, and so is an <c>.npmrc</c> of the folder it works in by a setting npm's environment cannot overrule; what the environment does overrule is let be.</summary>
+    [Fact]
+    public void AWorkspaceOfNpms_IsInstalledInByItsOwnFolder()
+    {
+        Install("npm");
+        NpmOf("""{ "name": "npm", "version": "11.0.0" }""");
+        Directory.CreateDirectory(Path.Combine(_tree, "web"));
+        File.WriteAllText(Path.Combine(_tree, "package.json"), "{}");
+
+        foreach (var word in new[] { "-w", "-ws", "-iwr", "--workspace", "--workspace=other", "--workspaces", "--include-workspace-root" })
+        {
+            Assert.Equal($"by '{word}' it may install in a workspace outside your tree: install in the workspace's own folder, named by its path as the word after --prefix, with the verb first", Judge("npm", "install", "x", word).Unheld);
+        }
+
+        var root = Path.Combine(_tree, ".npmrc");
+        var web = Path.Combine(_tree, "web", ".npmrc");
+        string? In(string file, string text, params string[] words)
+        {
+            File.WriteAllText(file, text);
+            var unheld = Judge("npm", ["install", .. words]).Unheld;
+            File.Delete(file);
+            return unheld;
+        }
+
+        foreach (var name in new[] { "workspace", "workspace[]", "userconfig", "globalconfig", "\"work\\u0073pace\"", "${x}", "\uFEFFworkspace", "workspace;x", "workspace#", "workspace[] ;", "userconfig;", "a b" })
+        {
+            Assert.Contains("which it may write outside", In(root, $"save-exact=true\n {name} = ../other\n"), StringComparison.Ordinal);
+            Assert.Contains("which it may write outside", In(web, $"{name}=../other", "--prefix", "web"), StringComparison.Ordinal);
+            Assert.Null(In(web, $"{name}=../other"));
+        }
+
+        // As a real project's is: a registry of a scope's, its token by a variable, and settings of npm's own.
+        Assert.Null(In(root, "; ours\n@acme:registry=https://npm.example.com:8443/api/npm/\n//npm.example.com:8443/api/npm/:_authToken=${NPM_TOKEN}\n//pkgs.example.com/org/My%20Project/~me/npm/registry/:_authToken=${NPM_TOKEN}\nsave-exact=true\nomit[]=dev\n\n  engine-strict = true\nfund\n"));
+        Assert.Null(In(root, "# workspace=x\ncache=../../x\nlogs-dir=../../x\npack-destination=../../x\nworkspaces=true\n//registry.example.com/:_authToken=${TOKEN}\n"));
+    }
+
+    /// <summary>A <c>composer.json</c> that has composer keep its packages, their programs or anything of its own outside the agent's tree, or where its text does not tell, is held by the isolation alone, at the tree's root and in a folder alike.</summary>
+    [Fact]
+    public void AComposersOwnDirectories_AreOfTheTree()
+    {
+        ComposerOf("2.9.5");
+        Directory.CreateDirectory(Path.Combine(_tree, "web"));
+        TestLinks.DirectoryLink(Path.Combine(_tree, "out"), _installed);
+
+        foreach (var (folder, words) in new[] { (_tree, new[] { "install" }), (Path.Combine(_tree, "web"), ["install", "--working-dir=web"]) })
+        {
+            var file = Path.Combine(folder, "composer.json");
+            string? Of(string config)
+            {
+                File.WriteAllText(file, $$"""{ "config": {{config}} }""");
+                return Judge("composer", words).Unheld;
+            }
+
+            Assert.Null(Of("{}"));
+            Assert.Null(Of("""{ "vendor-dir": "lib/packages", "bin-dir": "{$vendor-dir}/tools", "sort-packages": true }"""));
+
+            foreach (var outside in new[] { "\"../../lib\"", $"\"{Path.Combine(_tree, "out").Replace('\\', '/')}\"", "\"$HOME/lib\"", "\"~/lib\"", "\"%TEMP%/lib\"", "\"{$home}/lib\"", "\"\\uFEFF../lib\"", "7" })
+            {
+                foreach (var name in new[] { "vendor-dir", "bin-dir", "cache-dir" })
+                {
+                    Assert.Contains($"has '{name}' name ", Of($$"""{ "{{name}}": {{outside}} }"""), StringComparison.Ordinal);
+                }
+            }
+
+            Assert.Contains("does not read", Of("{"), StringComparison.Ordinal);
+            Assert.Contains("does not read", Of("""{ "vendor-dir": "../out", "vendor-dir": "lib" }"""), StringComparison.Ordinal);
+            File.Delete(file);
+        }
     }
 
     /// <summary>composer's version is read of the sources in its file, and one before 2.2.0, or whose file says none, is held by the isolation alone.</summary>
@@ -1572,6 +1755,22 @@ public sealed class AgentProgramRuleTests : IDisposable
             new ProgramJudged(null, "there is no program 'absent' on the PATH, whose directories an agent's work can write are passed over: name one there by its path", Missing: true),
             AgentProgramRule.Judge("absent", [], Ground(path)));
         Assert.Equal(new ProgramJudged(null, $"there is no program at '{Path.Combine(_tree, "absent")}'", Missing: true), Judge(Path.Combine(_tree, "absent")));
+    }
+
+    /// <summary>What only stands in a program's place is named to the agent, by the program's name and by that entry's own path, and it is not sent to give a path; a program after it on the PATH is run.</summary>
+    [Fact]
+    public void AnEntryInAProgramsPlace_IsNamed_AndTheAgentIsNotSentToItsPath()
+    {
+        var stub = Install("python", Path.Combine(_installed, "apps"));
+        var python = Install("python");
+        var said = DssHarness.Core.Platform.IFilePermissions.StandIn(stub);
+        ProgramJudged Judged(string program, params string[] directories)
+            => Ground(string.Join(Path.PathSeparator, directories)) is var ground
+                ? AgentProgramRule.Judge(program, ["a.py"], ground with { IsExecutable = file => file != stub && ground.IsExecutable(file), StandsIn = file => file == stub }) : throw new InvalidOperationException();
+
+        Assert.Equal(new ProgramJudged(null, $"there is no program 'python': {said}", Missing: true), Judged("python", Path.GetDirectoryName(stub)!));
+        Assert.Equal(new ProgramJudged(null, $"there is no program '{stub}': {said}", Missing: true), Judged(stub, Path.GetDirectoryName(stub)!));
+        Assert.Equal(python, Judged("python", Path.GetDirectoryName(stub)!, _installed).File);
     }
 
     /// <summary>On Windows a batch file is refused wherever it lies, by its path and by the bare name nothing else answers; an executable beside it is what is started.</summary>

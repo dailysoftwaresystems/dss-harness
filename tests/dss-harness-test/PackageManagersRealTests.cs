@@ -19,6 +19,9 @@ public sealed class PackageManagersRealTests
 {
     private static readonly IFileSystem Files = new HarnessFactory().FileSystem;
 
+    /// <summary>What the tool sets, but where the test's own cache goes, as a person's is kept.</summary>
+    private static readonly IReadOnlyDictionary<string, string> HooksOff = AgentProgramStarts.HooksOff.Where(set => set.Key != "npm_config_cache").ToDictionary(set => set.Key, set => set.Value);
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
@@ -40,7 +43,7 @@ public sealed class PackageManagersRealTests
         var hooks = AgentProgramStarts.HooksOf("npm", ["npm", "install"], called: true, () => version)!;
         Assert.SkipWhen(hooks.Unheld is not null, $"The tool refuses it: {hooks.Unheld}.");
 
-        var kept = await InstallAsync(cli!, source, AgentProgramStarts.HooksOff);
+        var kept = await InstallAsync(cli!, source, HooksOff);
         Assert.Equal(string.Empty, kept.Ran);
 
         // npm 12 asks leave of its own for a script and for a package of a git repository.
@@ -52,6 +55,76 @@ public sealed class PackageManagersRealTests
     }
 
     /// <summary>
+    /// This machine's npm, by what the tool sets, keeps its cache and its logs and puts a package it packs where npm does by itself, and works in no workspace, whatever a project's <c>.npmrc</c> says; without it, each goes where the file says.
+    /// </summary>
+    [Fact]
+    public async Task Npm_WritesWhereItDoesByItself_WhateverAProjectsFileSays()
+    {
+        var (cli, node) = (NpmCli(), OnPath("node"));
+        Assert.SkipWhen(cli is null || node is null, "This machine has no npm of npm's own package on its PATH.");
+        using var temp = new TempDirectory();
+        var outside = temp.Combine("out").Replace('\\', '/');
+        temp.WriteFile("p/package.json", """{ "name": "p", "version": "1.0.0" }""");
+        temp.WriteFile("p/.npmrc", $"cache={outside}/cache\nlogs-dir={outside}/logs\npack-destination={outside}\n");
+        var home = Directory.CreateDirectory(temp.Combine("home")).FullName;
+
+        async Task<string> Asked(string name, bool kept)
+        {
+            var environment = new Dictionary<string, string?> { ["HOME"] = home, ["USERPROFILE"] = home, ["LOCALAPPDATA"] = home, ["npm_config_update_notifier"] = "false", ["npm_config_cache"] = null };
+
+            foreach (var (key, value) in kept ? AgentProgramStarts.HooksOff : new Dictionary<string, string>())
+            {
+                environment[key] = value;
+            }
+
+            var ran = await RealIsolation.Runner().RunAsync(new ProcessRequest { FileName = node!, Arguments = [cli!, "config", "get", name], WorkingDirectory = temp.Combine("p"), Environment = environment }, Token);
+
+            return ran.Succeeded ? ran.StandardOutput.Trim().Replace('\\', '/') : ran.StandardError;
+        }
+
+        var cache = home.Replace('\\', '/') + (OperatingSystem.IsWindows() ? "/npm-cache" : "/.npm");
+        Assert.Equal(
+            ($"{outside}/cache", $"{outside}/logs", outside),
+            (await Asked("cache", kept: false), await Asked("logs-dir", kept: false), await Asked("pack-destination", kept: false)));
+
+        // Asked for every workspace, this verb of npm's refuses.
+        await File.AppendAllTextAsync(temp.Combine("p/.npmrc"), "workspaces=true\n", Token);
+        Assert.Contains("ENOWORKSPACES", await Asked("cache", kept: false), StringComparison.Ordinal);
+        Directory.Delete(temp.Combine("out"), recursive: true);
+        Assert.Equal((cache, $"{cache}/_logs", ".", "null"), (await Asked("cache", kept: true), await Asked("logs-dir", kept: true), await Asked("pack-destination", kept: true), await Asked("workspaces", kept: true)));
+        Assert.False(Directory.Exists(temp.Combine("out")));
+    }
+
+    /// <summary>
+    /// This machine's npm works above a folder with no <c>package.json</c> where one above has one, and above one that is a workspace of a folder above, whatever its environment names; told the folder by the word this tool gives it, it stays.
+    /// </summary>
+    [Fact]
+    public async Task Npm_WorksAboveItsFolder_UnlessToldIt()
+    {
+        var (cli, node) = (NpmCli(), OnPath("node"));
+        Assert.SkipWhen(cli is null || node is null, "This machine has no npm of npm's own package on its PATH.");
+        using var temp = new TempDirectory();
+        temp.WriteFile("package.json", """{ "name": "above", "workspaces": ["held"] }""");
+        temp.WriteFile("held/package.json", """{ "name": "held", "version": "1.0.0" }""");
+        Directory.CreateDirectory(temp.Combine("bare"));
+
+        async Task<string> Worked(string folder, params string[] words)
+        {
+            var ran = await RealIsolation.Runner().RunAsync(
+                new ProcessRequest { FileName = node!, Arguments = [cli!, .. words, "prefix"], WorkingDirectory = temp.Combine(folder), Environment = new Dictionary<string, string?> { ["npm_config_prefix"] = temp.Combine(folder), ["npm_config_update_notifier"] = "false" } }, Token);
+            Assert.True(ran.Succeeded, ran.StandardError);
+
+            return Files.ResolveLinks(ran.StandardOutput.Trim());
+        }
+
+        foreach (var folder in new[] { "bare", "held" })
+        {
+            Assert.Equal(Files.ResolveLinks(temp.Path), await Worked(folder));
+            Assert.Equal(Files.ResolveLinks(temp.Combine(folder)), await Worked(folder, "--prefix", temp.Combine(folder)));
+        }
+    }
+
+    /// <summary>
     /// This machine's uv, started as the tool starts it, runs what is there and builds no package first - of the project's, nor of a script that
     /// names its packages in its first lines; without what the tool sets, it does. Nothing is fetched: the package lies beside.
     /// </summary>
@@ -59,7 +132,8 @@ public sealed class PackageManagersRealTests
     public async Task UvsRun_BuildsNoPackage()
     {
         var uv = OnPath("uv");
-        Assert.SkipWhen(uv is null || (OnPath("python") ?? OnPath("python3")) is null, "This machine has no uv and Python on its PATH.");
+        Assert.SkipWhen(uv is null, "This machine has no uv on its PATH.");
+        await PythonTools.RunsAsync("a run of uv's");
         using var temp = new TempDirectory();
         var marks = Directory.CreateDirectory(temp.Combine("ran")).FullName.Replace('\\', '/');
         temp.WriteFile("far/pyproject.toml", "[build-system]\nrequires = []\nbuild-backend = \"b\"\nbackend-path = [\".\"]\n[project]\nname = \"far\"\nversion = \"1.0\"\n");
@@ -413,7 +487,7 @@ public sealed class PackageManagersRealTests
             ["npm_config_update_notifier"] = "false",
         };
 
-        foreach (var (name, value) in AgentProgramStarts.HooksOff)
+        foreach (var (name, value) in HooksOff)
         {
             environment[name] = value;
         }

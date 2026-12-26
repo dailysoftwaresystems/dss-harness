@@ -120,7 +120,7 @@ internal sealed class CodebaseAffectedIndex
         _lacking = new(() =>
         [
             .. Work.Each(_queries.Answering(GraphFileAnswers.Lacking))
-                .SelectMany(path => _queries.ExtractOf(path) is { } extract ? new[] { extract.Lack, extract.Built?.Lack }.OfType<ExtractLack>().Distinct().Select(lack => (Path: path, Lack: lack)) : [])
+                .SelectMany(path => _queries.LacksIn(path).Select(lack => (Path: path, Lack: lack)))
                 .Concat(UnreadProjects().Select(project => (project.Path, Lack: new ExtractLack(project.Language, $"the graph reads no {project.Language}, so what that code does with what it is given is not told"))))
                 .GroupBy(file => file.Lack, file => file.Path)
                 .OrderBy(lack => lack.Key.Language, StringComparer.Ordinal)
@@ -170,7 +170,7 @@ internal sealed class CodebaseAffectedIndex
 
     private readonly Lazy<ILookup<string, (string Path, int Places)>> _unboundNames;
 
-    /// <summary>What a language's resolver lacked to bind a project of the view, each once, in order, with the files it left bound to nothing (<see cref="FileExtract.Lack"/>) and the project's own that says so (<see cref="ExtractBuilt.Lack"/>): one read of each such file.</summary>
+    /// <summary>What a language's resolver lacked to bind a project of the view, each once, in order, with the files it left bound to nothing (<see cref="FileExtract.Lack"/>) and the project's own that says so (<see cref="ExtractBuilt.Lack"/>): one look at each such file, and no read of its extract.</summary>
     public IReadOnlyList<GraphLacking> Lacking => _lacking.Value;
 
     /// <summary>Each file its language's tool failed on alone (<see cref="ExtractDynamic.ToolFailed"/>), by path.</summary>

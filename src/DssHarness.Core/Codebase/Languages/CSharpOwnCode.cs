@@ -105,7 +105,7 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
     {
         BaseNamespaceDeclarationSyntax => [],
         BaseTypeDeclarationSyntax type => Head(type),
-        MemberDeclarationSyntax member when CSharpLater.ExtensionBlock(member.Parent) is { } block => [Piece(Own(member)), Extended(block)],
+        MemberDeclarationSyntax { Parent: ExtensionBlockDeclarationSyntax block } member => [Piece(Own(member)), Extended(block)],
         VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax field } declaration } variable
             => [
                 Piece(field.AttributeLists.SelectMany(list => list.DescendantTokens()).Concat(field.Modifiers).Concat(declaration.Type.DescendantTokens()).Select(Said).Concat(Own(variable))),

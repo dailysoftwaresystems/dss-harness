@@ -281,7 +281,7 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
     /// <summary>Whether <paramref name="symbol"/>, found by a name with nothing said it is looked up on, is a member of a type that is neither one of those nor what one is built on, and no extension.</summary>
     private bool IsApart(ISymbol symbol)
         => symbol is not (IMethodSymbol { IsExtensionMethod: true } or IMethodSymbol { ReducedFrom: not null }) && (symbol is INamedTypeSymbol { ContainingType: null }
-            || (symbol.ContainingType is { } holder && !CSharpLater.IsExtension(holder) && IsApart(holder) && !kin.Contains(CSharpSurface.WholeOf(holder))
+            || (symbol.ContainingType is { } holder && holder.TypeKind != TypeKind.Extension && IsApart(holder) && !kin.Contains(CSharpSurface.WholeOf(holder))
                 && !(CSharpBinder.Outside(holder.OriginalDefinition) && outside.Contains(holder.OriginalDefinition.GetDocumentationCommentId()?[2..] ?? string.Empty))));
 
     /// <summary>Whether <paramref name="type"/> is known, and no type one of the members is looked up on.</summary>
@@ -321,7 +321,7 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
 
                     break;
 
-                case INamedTypeSymbol { TypeKind: not TypeKind.Error } named when !CSharpLater.IsExtension(named):
+                case INamedTypeSymbol { TypeKind: not (TypeKind.Error or TypeKind.Extension) } named:
                     if (below.Contains(CSharpSurface.WholeOf(named)))
                     {
                         return false;

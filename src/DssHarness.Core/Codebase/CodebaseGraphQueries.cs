@@ -88,6 +88,7 @@ public sealed partial class CodebaseGraphQueries : IDisposable
         _holding = new(() => new CodeFileSets(_held.Sets.Select(symbol => symbol.Set!)));
         _seen = new(() => new CodeFilesSeen(_read.Files.Keys.Where(path => Holds(CodeGraphIds.FileId(path))).Select(path => (path, NamesOf(path)))));
         _affecting = new(() => new CodebaseAffectedIndex(this));
+        _notBound = new(() => new CodebaseGraphNotBound(this));
         _generatedTypes = new(() =>
         {
             var types = Work.Each(_held.Answering(GraphFileAnswers.OwnCode))
@@ -1219,6 +1220,23 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <param name="kind">A kind of what an extract declares (<see cref="CodeNodeKinds"/>).</param>
     internal IEnumerable<string> NodesOf(string kind) => _held.OfKind(kind);
 
+    /// <summary>What of the view is not bound, or was not read: what an answer that gives none, or some, says it may miss.</summary>
+    internal CodebaseGraphNotBound NotBound => _notBound.Value;
+
+    private readonly Lazy<CodebaseGraphNotBound> _notBound;
+
+    /// <summary>Every place of the file at <paramref name="path"/> its extract says is not bound, or not read, with why.</summary>
+    internal IReadOnlyList<ExtractDynamic> MarksIn(string path) => _held.Said(path)?.Marks ?? [];
+
+    /// <summary>What the resolver of the file at <paramref name="path"/> lacked to bind it, or the project it declares.</summary>
+    internal IReadOnlyList<ExtractLack> LacksIn(string path) => _held.Said(path)?.Lacks ?? [];
+
+    /// <summary>The files, by path, that write a reference named <paramref name="name"/>, bound or not: none of them read.</summary>
+    internal IReadOnlyList<string> FilesNaming(string name) => _held.FilesNaming(name);
+
+    /// <summary>Each file and line that writes a reference named <paramref name="name"/>, bound or not.</summary>
+    internal IEnumerable<(string Path, int Line)> Writing(string name) => _held.References(name).Select(made => (made.Path, made.Line));
+
     /// <summary>What the walk of what changes affect asks of the view (<see cref="CodebaseAffected"/>), made the first time it is.</summary>
     internal CodebaseAffectedIndex Affecting => _affecting.Value;
 
@@ -1573,7 +1591,11 @@ public sealed partial class CodebaseGraphQueries : IDisposable
             Generated(path),
             Dynamic(path),
             callers,
-            callees);
+            callees)
+        {
+            // The one count a line would be read by as a use there is none of; a card that writes no count asks nothing.
+            MayHaveCallers = callers == 0 && callees > 0 && _notBound.Value.MayHide(id, symbol.Kind, node.SubKind, path, node.Name),
+        };
     }
 
     /// <summary>

@@ -14,6 +14,18 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// <param name="Node">The line as it was read, whole.</param>
 public abstract record ClaudeLine(JsonObject Node)
 {
+    /// <summary>What a person is told the line is: its type as Claude Code names it, with what kind of it it is where it says.</summary>
+    public string Named
+    {
+        get
+        {
+            var kind = Text(Node["subtype"]) ?? Text(Node["request"]?["subtype"]) ?? Text(Node["event"]?["type"]);
+            return $"type '{Text(Node["type"])}'{(kind is null ? null : $", '{kind}'")}{(this is User { Replay: true } ? ", its echo of a message it was given" : null)}";
+
+            static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        }
+    }
+
     /// <summary><c>system/init</c>: what the launch runs as, said again at every turn.</summary>
     /// <param name="Node">The line.</param>
     /// <param name="Model">The model it runs on.</param>

@@ -1410,8 +1410,8 @@ public sealed class HarnessWebSearchTests
         Assert.Throws<ArgumentException>(() => rig.Step([header], keys: keys, mask: new Secrets("k-alpha")));
         Assert.Throws<ArgumentException>(() => rig.Step([query], keys: keys, mask: new Secrets("k-alpha", Raw)));
         Assert.Equal(["k"], query.Credential!.Forms("k"));
-        Assert.Equal(["k+1/2", "k%2B1%2F2", "k\\u002B1/2", "k+1\\/2"], query.Credential!.Forms("k+1/2"));
-        Assert.Equal(["k+1", "k\\u002B1"], header.Credential!.Forms("k+1"));
+        Assert.Equal(["k+1/2", "k%2B1%2F2", "k%2B1/2", "k%2b1%2f2", "k\\u002B1/2", "k+1\\/2"], query.Credential!.Forms("k+1/2"));
+        Assert.Equal(["k+1", "k%2B1", "k%2b1", "k\\u002B1"], header.Credential!.Forms("k+1"));
 
         var missing = await rig.SearchAsync(rig.Step([header], keys: new Dictionary<string, WebSearchKey> { ["alpha"] = new(null, "ALPHA_KEY is not in the slot") }), "y");
 

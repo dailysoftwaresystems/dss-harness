@@ -628,8 +628,8 @@ public static partial class CSharpBinder
     {
         IMethodSymbol { PartialDefinitionPart: { } definition } method => [definition, method],
         IMethodSymbol { PartialImplementationPart: { } implementation } method => [method, implementation],
-        IPropertySymbol property when CSharpLater.DefinitionOf(property) is { } definition => [definition, property],
-        IPropertySymbol property when CSharpLater.ImplementationOf(property) is { } implementation => [property, implementation],
+        IPropertySymbol { PartialDefinitionPart: { } definition } property => [definition, property],
+        IPropertySymbol { PartialImplementationPart: { } implementation } property => [property, implementation],
         _ => [symbol],
     };
 
@@ -2384,16 +2384,9 @@ public static partial class CSharpBinder
                     break;
                 }
 
-                case not null when CSharpLater.IsCollection(operation):
-                    var collection = CSharpLater.CollectionOf(operation, _model);
-                    Reaches(operation, CodeEdgeKinds.Calls, collection.Made);
-                    Adds(operation, collection);
-
-                    if (collection.Unsaid is { } unsaid)
-                    {
-                        Doubt(operation.Syntax, $"what this collection makes is not all told by its SDK's compiler: {unsaid}", CodeGraphResolverMarks.Unplaced);
-                    }
-
+                case ICollectionExpressionOperation collection:
+                    Reaches(operation, CodeEdgeKinds.Calls, collection.ConstructMethod);
+                    Adds(collection);
                     break;
 
                 case ITypeOfOperation { TypeOperand: var type }:
@@ -2486,9 +2479,9 @@ public static partial class CSharpBinder
         /// may declare - on the nearest type it is built on that has one, or as an extension where none has - and none
         /// where a builder's method or an array makes it. A step for each element.
         /// </summary>
-        private void Adds(IOperation operation, CSharpCollection collection)
+        private void Adds(ICollectionExpressionOperation collection)
         {
-            if (collection.Elements.Count == 0 || collection.Type is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type || collection.Made is { MethodKind: not MethodKind.Constructor }
+            if (collection.Elements.IsEmpty || collection.Type is not INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct } type || collection.ConstructMethod is { MethodKind: not MethodKind.Constructor }
                 || !type.AllInterfaces.Any(face => face.SpecialType == SpecialType.System_Collections_IEnumerable))
             {
                 return;
@@ -2513,11 +2506,11 @@ public static partial class CSharpBinder
             {
                 Work.Step();
 
-                var given = element.Item is { } each ? $"default({each.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})"
+                var given = element is ISpreadOperation { ElementType: { } each } ? $"default({each.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)})"
                     : element.Syntax is ExpressionElementSyntax written ? written.Expression.ToString()
                     : element.Syntax.ToString();
 
-                if (_model.GetSpeculativeSymbolInfo(operation.Syntax.SpanStart, SyntaxFactory.ParseExpression($"default({made}).{WellKnownMemberNames.CollectionInitializerAddMethodName}({given})"), SpeculativeBindingOption.BindAsExpression).Symbol is IMethodSymbol add)
+                if (_model.GetSpeculativeSymbolInfo(collection.Syntax.SpanStart, SyntaxFactory.ParseExpression($"default({made}).{WellKnownMemberNames.CollectionInitializerAddMethodName}({given})"), SpeculativeBindingOption.BindAsExpression).Symbol is IMethodSymbol add)
                 {
                     Reaches(element.Syntax, CodeEdgeKinds.Calls, implied: null, add.ReducedFrom ?? add);
                 }
@@ -3448,7 +3441,7 @@ public static partial class CSharpBinder
                 }
 
                 var listed = value is IArrayCreationOperation { Initializer.ElementValues: { IsDefault: false } values } ? values.Select(Taken)
-                    : CSharpLater.IsCollection(value) ? CSharpLater.CollectionOf(value, _model).Elements.Select(element => CSharpLater.TypeOf(element, _model))
+                    : value is ICollectionExpressionOperation collection ? collection.Elements.Select(element => element is ISpreadOperation spread ? spread.ElementType : Taken(element))
                     : null;
 
                 foreach (var one in listed ?? [])

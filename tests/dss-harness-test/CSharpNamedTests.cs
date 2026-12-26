@@ -41,12 +41,11 @@ public sealed class CSharpNamedTests
     [Theory]
     [MemberData(nameof(Kinds))]
     public void WhatABodyNames_IsToldAsABuildsOwnCompilerTellsIt(string kind, string code, bool fails)
-        => Assert.SkipUnless(Same(kind, code, fails), $"Roslyn {Compiler} does not read C# 14's extension blocks.");
+        => Same(kind, code, fails);
 
     /// <summary>
     /// And by the compiler of each SDK on the machine, which a bind of a repository runs through and which may be older than the
-    /// package's: this test's own code, and the part that binds, loaded beside that compiler. Its output says each SDK asked, and
-    /// of which a kind asks what its compiler does not read.
+    /// package's: this test's own code, and the part that binds, loaded beside that compiler. Its output says each SDK asked.
     /// </summary>
     [Theory]
     [MemberData(nameof(Kinds))]
@@ -59,27 +58,16 @@ public sealed class CSharpNamedTests
         var compilers = new CSharpCompilers(machine, CSharpTrees.Files, TestHost.System);
         var folders = HostProbes.ReadSdks(listed.StandardOutput).Select(sdk => compilers.Of(new DotnetSdk(sdk.Version, Path.Combine(sdk.Location, sdk.Version))))
             .Where(compiler => compiler.Make is not null).Select(compiler => compiler.Folder).ToList();
-        var ran = 0;
         Assert.SkipUnless(folders.Count > 0, "No SDK on this machine holds a compiler the tool binds through.");
 
         foreach (var folder in folders)
         {
             // Said before it runs, so a row that fails says by which.
             TestContext.Current.TestOutputHelper?.WriteLine($"{kind}: {folder}");
-            var same = BesideCompiler.Of(folder, typeof(CSharpNamedTests))
-                .GetMethod(nameof(Same), BindingFlags.NonPublic | BindingFlags.Static)!;
-
-            if ((bool)same.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [kind, code, fails], null)!)
-            {
-                ran++;
-            }
-            else
-            {
-                TestContext.Current.TestOutputHelper?.WriteLine("  not asked: its compiler does not read C# 14's extension blocks");
-            }
+            _ = BesideCompiler.Of(folder, typeof(CSharpNamedTests))
+                .GetMethod(nameof(Same), BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, BindingFlags.DoNotWrapExceptions, null, [kind, code, fails], null);
         }
-
-        Assert.SkipUnless(ran > 0, "No SDK on this machine holds a compiler that reads C# 14's extension blocks.");
     }
 
     /// <summary>Where each row writes its tree, one directory each.</summary>
@@ -103,33 +91,18 @@ public sealed class CSharpNamedTests
     /// compiler tells the name itself, following each value for whether it may be null as a build does - its symbol, why none,
     /// and the candidates of one it cannot bind -, and that the whole extract is, to the byte, the one a compiler that follows
     /// them gives. A doubt says the compiler's first error at its place: here none is one of a value that may be null, though
-    /// the build raises those warnings to errors; where one was, the error of the name itself is said in its place. False, and
-    /// nothing asked, of the one kind that asks what a compiler before C# 14 does not read; every other is asked of each, beside
-    /// an extension block where the compiler reads one.
+    /// the build raises those warnings to errors; where one was, the error of the name itself is said in its place.
     /// </summary>
-    private static bool Same(string kind, string code, bool fails)
+    private static void Same(string kind, string code, bool fails)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        var blocks = !CSharpSyntaxTree.ParseText(Blocks, new CSharpParseOptions(LanguageVersion.Preview), cancellationToken: cancellationToken).GetDiagnostics(cancellationToken).Any();
-
-        // The compiler itself says whether it reads them, held to the first that does: no kind is left out of one that can be asked it.
-        Assert.Equal(Compiler >= new Version(4, 14), blocks);
-
-        if (kind == BlockMembers && !blocks)
-        {
-            return false;
-        }
-
         using var temp = new TempDirectory(Trees, "tree-");
         var root = temp.Path;
         File.WriteAllText(Path.Combine(root, "Finds.cs"), $"{Usings}class Finds : Based\n{{\n{Members}\n    public async Task<object?> All(string? text, List<string?> items, dynamic late)\n    {{\n        await Task.Yield();\n        {code}\n        return null;\n    }}\n}}\n");
         File.WriteAllText(Path.Combine(root, "Others.cs"), Usings + Others);
-        string[] names = blocks ? ["Finds.cs", "Others.cs", "Blocks.cs"] : ["Finds.cs", "Others.cs"];
+        string[] names = ["Finds.cs", "Others.cs", "Blocks.cs"];
 
-        if (blocks)
-        {
-            File.WriteAllText(Path.Combine(root, "Blocks.cs"), Blocks);
-        }
+        File.WriteAllText(Path.Combine(root, "Blocks.cs"), Blocks);
 
         var (_, compiled, assemblies) = CSharpTrees.Compile(Compilations, root, [CSharpTrees.Project(Path.Combine(root, "Tree.csproj"), [CSharpTrees.Library("net10.0", ["/nullable:enable", "/langversion:preview", "/unsafe", "/warnaserror:nullable", .. names])])]);
         var now = Assert.Single(compiled);
@@ -155,8 +128,6 @@ public sealed class CSharpNamedTests
                 Assert.Equal(said.CandidateSymbols.Select(IdOf), unsaid.CandidateSymbols.Select(IdOf));
             }
         }
-
-        return true;
 
         List<string> Extracts(CSharpCompiled build)
             => [.. CSharpBinder.Bind([build], root, [.. names], assemblies).Files.OrderBy(file => file.Key, StringComparer.Ordinal).Select(file => JsonSerializer.Serialize(file.Value, JsonStateFile.LineOptions))];
@@ -196,10 +167,7 @@ public sealed class CSharpNamedTests
             private static void Pay(Money a) { }
         """;
 
-    /// <summary>The compiler this code is loaded beside.</summary>
-    private static Version Compiler => typeof(CSharpCompilation).Assembly.GetName().Version!;
-
-    /// <summary>What C# 14 alone reads, in a file of its own: the compiler of SDK 8, or of the first of 9, reads none of it.</summary>
+    /// <summary>What C# 14 alone reads, in a file of its own.</summary>
     private const string Blocks = "static class Blocks\n{\n    extension(string value) { public int Many() => value.Length; public int Held => 1; public static string Made() => \"\"; }\n}\n";
 
     private const string Others = """

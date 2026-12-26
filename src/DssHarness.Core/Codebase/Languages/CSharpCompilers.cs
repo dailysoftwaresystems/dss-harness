@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -58,6 +59,19 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// <summary>The environment every child of C#'s toolchain runs with (<see cref="ResolverChildren.Environment"/>).</summary>
     private readonly Dictionary<string, string?> _environment = ResolverChildren.Environment(own, CSharpProjects.Settings);
 
+    /// <summary>
+    /// The oldest .NET SDK C# is bound with. It is the SDK a build runs, never the framework a project is built for: a project of <c>net8.0</c> or .NET Framework is bound as any
+    /// other where an SDK from this one on builds it.
+    /// </summary>
+    internal const int OldestSdk = 10;
+
+    /// <summary>Why nothing whose build runs SDK <paramref name="version"/> is bound, the one owner of the rule (<see cref="OldestSdk"/>); null where it is one C# is bound with.</summary>
+    /// <param name="version">An SDK's version, as <c>dotnet --version</c> says it.</param>
+    internal static string? TooOld(string version)
+        => int.TryParse(version.AsSpan(0, Math.Max(version.IndexOf('.', StringComparison.Ordinal), 0)), NumberStyles.None, CultureInfo.InvariantCulture, out var major) && major >= OldestSdk
+            ? null
+            : $"its build runs .NET SDK {version}, and C# is bound from .NET SDK {OldestSdk} on: install .NET SDK {OldestSdk} or later and have its global.json name that one - the frameworks it targets may stay as they are";
+
     /// <summary>The label of the line of <c>dotnet --info</c> that names the folder of the SDK it runs (<see cref="SdkAsync"/>).</summary>
     internal const string BasePath = "Base Path:";
 
@@ -84,17 +98,39 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     public int Loads { get; private set; }
 
     /// <summary>
-    /// The compiler of the SDK a build run in <paramref name="folder"/> runs, loaded once while its assemblies stand (<see cref="Of"/>); or why it
-    /// cannot be told (<see cref="SdkAsync"/>), each said of the folder: <c>dotnet --version</c> failed or named none, <c>dotnet --info</c>
-    /// failed, or its <c>--info</c> names no <see cref="BasePath"/>.
+    /// The compiler of the SDK a build run in <paramref name="folder"/> runs, loaded once while its assemblies stand (<see cref="Of"/>); the one that reads and binds nothing (<see cref="Reader"/>) where that SDK is
+    /// older than C# is bound with, or none is told: each project is then refused by its own folder's answer, which says why (<see cref="SdkFolderAsync"/>).
     /// </summary>
     /// <param name="folder">Where the build is run.</param>
     /// <param name="cancellationToken">Stops the questions.</param>
-    public async Task<(CSharpCompiler? Compiler, string? Why)> OfAsync(string folder, CancellationToken cancellationToken)
+    public async Task<CSharpCompiler> OfAsync(string folder, CancellationToken cancellationToken)
+        => (await SdkAsync(folder, cancellationToken).ConfigureAwait(false)).Sdk is { } sdk ? Of(sdk) : Reader();
+
+    /// <summary>What the compiler that reads a tree whose root's SDK binds nothing is said to be of (<see cref="Reader"/>).</summary>
+    internal const string NoSdk = "none";
+
+    /// <summary>
+    /// What reads a tree whose root's build runs an SDK older than C# is bound with (<see cref="TooOld"/>), or one <c>dotnet</c> does not tell: the compiler the tool ships with, whose resolver reads what each file declares - so every test of a
+    /// project that is refused is known, and runs - and binds nothing itself: a project is refused by its own SDK (<see cref="SdkFolderAsync"/>), and one below that root whose own is new enough is bound by that
+    /// SDK's compiler, as another SDK's project of any tree is (<see cref="At"/>).
+    /// </summary>
+    private CSharpCompiler Reader()
     {
-        var (sdk, why) = await SdkAsync(folder, cancellationToken).ConfigureAwait(false);
-        return sdk is null ? (null, why) : (Of(sdk), null);
+        lock (_loaded)
+        {
+            var folder = Path.GetDirectoryName(typeof(Microsoft.CodeAnalysis.Compilation).Assembly.Location)!;
+
+            return _reader ??= CSharpCompiler.Fit(
+                new DotnetSdk(NoSdk, folder),
+                folder,
+                CSharpBoundWith.Running(NoSdk),
+                (runner, files, store) => CSharpResolver.Bound(runner, files, store, system, NoSdk, folder, this),
+                CSharpShare.Unread,
+                (files, bind, others) => CSharpShare.Open(files, NoSdk, folder, bind, others));
+        }
     }
+
+    private CSharpCompiler? _reader;
 
     /// <summary>
     /// The SDK a build run in <paramref name="folder"/> runs, as <c>dotnet</c> itself resolves it there - by the nearest
@@ -106,18 +142,21 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// global.json it finds from there, by its content -, however many trees and syncs make it: a choice whose global.json
     /// changed, or that another <c>dotnet</c> makes, is asked anew. An answer that names no SDK is kept by no one, for what it
     /// lacked - an SDK not installed yet, a <c>dotnet</c> that failed as it ran - no choice shows: it answers those waiting on
-    /// it, and the next asks again, until one is named. Nor is an ask a stop ended: the next asks again,
+    /// it and the rest of the bind it was asked in (<see cref="CodeGraphBind"/>), and the next asks again, until one is named. Nor is an ask a stop ended: the next asks again,
     /// and one waiting on it that was not stopped asks itself. Where the global.json cannot be looked at or read,
     /// <c>dotnet</c> is asked each time, as no choice is known. An SDK installed or removed while the run lasts is read by the projects' own builds,
     /// whose evaluations name the compiler each runs (<see cref="CSharpProjects"/>), never by this answer.
     /// </summary>
     /// <param name="folder">Where the build is run.</param>
     /// <param name="cancellationToken">Stops the questions.</param>
-    internal async Task<(DotnetSdk? Sdk, string? Why)> SdkAsync(string folder, CancellationToken cancellationToken)
+    internal async Task<(DotnetSdk? Sdk, string? Why)> SdkAsync(string folder, CancellationToken cancellationToken) => (await AnswerAsync(folder, cancellationToken).ConfigureAwait(false)).In(folder);
+
+    /// <summary>What <see cref="SdkAsync"/> says of <paramref name="folder"/>, as it is kept.</summary>
+    private async Task<SdkAnswer> AnswerAsync(string folder, CancellationToken cancellationToken)
     {
         if (ChoiceOf(folder) is not { } choice)
         {
-            return (await AskSdkAsync(folder, cancellationToken).ConfigureAwait(false)).In(folder);
+            return await AskSdkAsync(folder, cancellationToken).ConfigureAwait(false);
         }
 
         for (; ; )
@@ -139,12 +178,23 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
             {
                 var answer = await asked.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-                if (answer.Sdk is null)
+                if (answer is not { Sdk: null, TooOld: false })
+                {
+                    return answer;
+                }
+
+                // None told: it answers every project of the bind it was asked in, and no other.
+                var here = CodeGraphBind.Current;
+
+                if (here is null || !ReferenceEquals(answer.Under, here))
                 {
                     LetGo(choice, held);
                 }
 
-                return answer.In(folder);
+                if (ReferenceEquals(answer.Under, here))
+                {
+                    return answer;
+                }
             }
             catch (UntoldPathException)
             {
@@ -210,6 +260,11 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
             return new(null, at => $"the SDK its build runs in '{at}' cannot be told: '{CSharpProjects.Dotnet} --version' named no version");
         }
 
+        if (TooOld(asked) is { } old)
+        {
+            return new(null, _ => old) { TooOld = true };
+        }
+
         var (info, untold) = await AskAsync(["--info"], folder, new Dictionary<string, string?>(_environment, StringComparer.Ordinal) { [UiLanguage] = "en" }, cancellationToken).ConfigureAwait(false);
 
         if (untold is not null)
@@ -230,6 +285,12 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// <param name="Why">Why none is told, said of a folder; null where one is.</param>
     private sealed record SdkAnswer(DotnetSdk? Sdk, Func<string, string>? Why)
     {
+        /// <summary>Whether the SDK is told, and is one C# is not bound with (<see cref="CSharpCompilers.TooOld"/>).</summary>
+        public bool TooOld { get; init; }
+
+        /// <summary>The bind it was asked in; null under none.</summary>
+        public CodeGraphBind? Under { get; } = CodeGraphBind.Current;
+
         /// <summary>The answer for a build run in <paramref name="folder"/>.</summary>
         public (DotnetSdk? Sdk, string? Why) In(string folder) => (Sdk, Why?.Invoke(folder));
     }
@@ -285,6 +346,11 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
 
         var place = CompilerBelow(Path.Combine(sdk.Folder, Targets));
 
+        if (TooOld(sdk.Version) is { } old)
+        {
+            return CSharpCompiler.Unfit(sdk, place, old);
+        }
+
         // An SDK that stands where agents write - in their tree, by its global.json's sdk.paths - is run in no process of this tool's: asked
         // here whatever this run loaded before for a tree of a person's own, and again of the very bytes loaded (CompilerContext.Of).
         if (GraphToolchain.Current is not null && AssembliesAt(place).Where(fileSystem.IsFileOrUnlooked).Select(KeptOut).FirstOrDefault(why => why is not null) is { } kept)
@@ -320,7 +386,11 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         => string.Join('\n', AssembliesAt(folder).Select(path => CSharpAssemblyIds.Told(fileSystem, path, assembly: true)).Select(id => $"{id.Id}\t{id.Unread}"));
 
     /// <inheritdoc/>
-    public async Task<string?> SdkFolderAsync(string folder, CancellationToken cancellationToken) => (await SdkAsync(folder, cancellationToken).ConfigureAwait(false)).Sdk?.Folder;
+    public async Task<(string? Folder, string? Why)> SdkFolderAsync(string folder, CancellationToken cancellationToken)
+    {
+        var (sdk, why) = await SdkAsync(folder, cancellationToken).ConfigureAwait(false);
+        return (sdk?.Folder, why);
+    }
 
     /// <inheritdoc/>
     /// <remarks>

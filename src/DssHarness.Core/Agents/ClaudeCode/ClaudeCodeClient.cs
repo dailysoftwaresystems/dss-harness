@@ -373,6 +373,9 @@ public sealed class ClaudeCodeClient(
 
         /// <summary>The bound a launch the person left reads on to its cut turn's result in passed.</summary>
         public sealed record LeaveBound : Arrival;
+
+        /// <summary>A chat's interrupt asked before the launch's init has waited for that init as long as an interrupt is waited on.</summary>
+        public sealed record CutBound : Arrival;
     }
 
     /// <summary>Where a launch stands with the handoff.</summary>
@@ -460,7 +463,18 @@ public sealed class ClaudeCodeClient(
 
         private AppendLog? _control;
         private readonly AgentCallRecords _records = records;
+
+        // Whether the launch's init was read and held to what it was given; and what waits to be written until it is, in the
+        // order it came: every message of the engine's and every interrupt. Given more than its prompt before its init,
+        // Claude Code was seen to begin before it said what it runs as, which is refused. A message is said to be sent, and
+        // carried, only as it is written, so one a launch that ended before its init never got is given back (GiveBackUnsaid).
         private bool _started;
+        private readonly Queue<Func<Task>> _afterItsInit = new();
+
+        // How many messages posted wait there, and how many a chat's interrupt asked before the init found, written or waiting:
+        // those it drops where the init never comes.
+        private int _postedBeforeItsInit;
+        private int _cutBeforeItsInit;
         private bool _initialized;
         private string? _version = run.ProgramVersion;
         private bool _inTurn;
@@ -638,7 +652,8 @@ public sealed class ClaudeCodeClient(
             totals.Session = _session;
 
             // The initialize request the SDK sends before anything else, then the prompt: both written before the child
-            // reads a line, so nothing it does comes before the engine is its host.
+            // reads a line, so nothing it does comes before the engine is its host. Of the engine's nothing but an answer
+            // follows them till the launch's init was read (_afterItsInit).
             Control(new JsonObject
             {
                 ["type"] = "control_request",
@@ -861,6 +876,7 @@ public sealed class ClaudeCodeClient(
                     Arrival.ChatEnded => ChatEnded(),
                     Arrival.TurnInterrupted => await OnTurnInterruptedAsync().ConfigureAwait(false),
                     Arrival.LeaveBound => _leaving ? Left(withItsLastTurn: false) : null,
+                    Arrival.CutBound => await CutUnbegunAsync().ConfigureAwait(false),
                     _ => null,
                 };
 
@@ -880,12 +896,9 @@ public sealed class ClaudeCodeClient(
             // engine's tool server is connected before it, as its init then says.
             if (!_started && line is ClaudeLine.User or ClaudeLine.Piece or ClaudeLine.Assistant or ClaudeLine.ControlRequest { Subtype: not McpMessage } or ClaudeLine.Refusal or ClaudeLine.Result)
             {
-                if (line is ClaudeLine.ControlRequest early)
-                {
-                    Record(early.Node);
-                }
-
-                return NotHost($"{Claude} began its work before its init said what it runs as, so its tools and its credential were never held to this launch's: this tool runs Claude Code only as its host");
+                // Kept whole, as every control message is: what it was is what tells why the launch did.
+                Record(line.Node);
+                return NotHost($"{Claude} began its work before its init said what it runs as, with a line of {line.Named} ({ClaudeLaunch.ControlFileName} keeps it), so its tools and its credential were never held to this launch's: this tool runs Claude Code only as its host");
             }
 
             switch (line)
@@ -981,7 +994,9 @@ public sealed class ClaudeCodeClient(
                 return NotHost($"{Claude} signed in by '{source}', and this launch signs in with {AgentAuth.Described(_auth)}, which Claude Code names '{string.Join("' or '", sources)}'");
             }
 
-            if (!_started)
+            var first = !_started;
+
+            if (first)
             {
                 _started = true;
 
@@ -1006,7 +1021,18 @@ public sealed class ClaudeCodeClient(
                     Hooks: ClaudeUserSettings.HooksOff)).ConfigureAwait(false);
             }
 
-            return Served(named, "its launch");
+            if (Served(named, "its launch") is { } mistaken)
+            {
+                return mistaken;
+            }
+
+            // What came before it is written now, in the order it came: a launch refused here wrote none of it.
+            while (first && _afterItsInit.TryDequeue(out var write))
+            {
+                await write().ConfigureAwait(false);
+            }
+
+            return null;
         }
 
         private async Task<LaunchOutcome?> OnUserAsync(ClaudeLine.User user)
@@ -1578,9 +1604,8 @@ public sealed class ClaudeCodeClient(
                 }
 
                 // A message written before the launch answered waited on its start, not on the launch: its bound starts
-                // now, as does the bound of an interrupt written meanwhile.
+                // now. An interrupt's starts as it is written, once the init was read.
                 Watch();
-                WatchInterrupt();
 
                 return null;
             }
@@ -2012,24 +2037,43 @@ public sealed class ClaudeCodeClient(
 
             _handing = Handing.Interrupting;
             _interruptId = "interrupt";
-            Control(new JsonObject
-            {
-                ["type"] = "control_request",
-                ["request_id"] = _interruptId,
-                ["request"] = new JsonObject { ["subtype"] = "interrupt", ["cancel_queued"] = true },
-            });
-            WatchInterrupt();
+            Interrupt(_interruptId, then: WatchInterrupt);
 
             return null;
         }
 
         /// <summary>
-        /// Starts the interrupt's bound once the launch reads its input: an interrupt written before the launch answered
-        /// the initialize waits on its start, so its bound starts then.
+        /// Writes the interrupt <paramref name="id"/> names, which cuts the turn under way and drops the messages no turn took,
+        /// once the launch's init was read (<see cref="_afterItsInit"/>); and does <paramref name="then"/> as it is written.
+        /// </summary>
+        private void Interrupt(string id, Action? then = null)
+        {
+            if (!_started)
+            {
+                _afterItsInit.Enqueue(() =>
+                {
+                    Interrupt(id, then);
+                    return Task.CompletedTask;
+                });
+                return;
+            }
+
+            Control(new JsonObject
+            {
+                ["type"] = "control_request",
+                ["request_id"] = id,
+                ["request"] = new JsonObject { ["subtype"] = "interrupt", ["cancel_queued"] = true },
+            });
+            then?.Invoke();
+        }
+
+        /// <summary>
+        /// Starts the interrupt's bound as it is written: a launch whose init did not come has not been asked yet, and is ended
+        /// by the handoff's own bound, which runs from its asking.
         /// </summary>
         private void WatchInterrupt()
         {
-            if (_initialized && _handing == Handing.Interrupting && _interruptId is not null)
+            if (_handing == Handing.Interrupting && _interruptId is not null)
             {
                 After(InterruptBound, new Arrival.Bound($"the agent did not take the interrupt within {InterruptBound.TotalSeconds:0} s", Handing.Interrupting));
             }
@@ -2081,19 +2125,33 @@ public sealed class ClaudeCodeClient(
 
         private async Task<LaunchOutcome?> OnPostedAsync(Arrival.Posted posted)
         {
+            if (_started)
+            {
+                await GiveAsync(posted).ConfigureAwait(false);
+            }
+            else
+            {
+                _postedBeforeItsInit++;
+                _afterItsInit.Enqueue(() => GiveAsync(posted));
+            }
+
+            return null;
+        }
+
+        /// <summary>Writes the launch a message of the engine's it was handed.</summary>
+        private async Task GiveAsync(Arrival.Posted posted)
+        {
             // Read by the loop: no longer a message handed to it that waits (GoesOnPastTheAnswer).
             _postedRead++;
 
             // One read while the agent is asked for its handoff is never written: it is given back as the launch ends.
             if (_handing != Handing.No)
             {
-                return null;
+                return;
             }
 
             // A chat's posted message is the person's next line; any other run's is what its poster says it is.
             await SayAsync(posted.Message.Text, run.Chat ? AgentMessageKind.ChatMessage : posted.Message.Kind, posted.Taken, posted.Message.Id).ConfigureAwait(false);
-
-            return null;
         }
 
         /// <summary>
@@ -2240,7 +2298,8 @@ public sealed class ClaudeCodeClient(
 
         private void Write(JsonObject message) => _input.Writer.TryWrite(message.ToText(ClaudeLine.Written));
 
-        private void Record(JsonNode message) => _control?.Append(Masked(message.ToText(ClaudeLine.Written)));
+        /// <summary>Keeps a control message, a copy of it with each text masked before it is written (<see cref="StoredStream.Masked"/>) and the line as it was written, for a secret may stand there as a number: what the launch is sent, and what is read of it, stay as they are.</summary>
+        private void Record(JsonNode message) => _control?.Append(Masked(StoredStream.Masked(message.Copy(), run.Mask)!.ToText(ClaudeLine.Written)));
 
         private ValueTask Emit(AgentEvent @event) => events.EmitAsync(@event);
 
@@ -2452,12 +2511,7 @@ public sealed class ClaudeCodeClient(
         {
             _leaveAsked = true;
             _chatCut = true;
-            Control(new JsonObject
-            {
-                ["type"] = "control_request",
-                ["request_id"] = LeaveInterruptId,
-                ["request"] = new JsonObject { ["subtype"] = "interrupt", ["cancel_queued"] = true },
-            });
+            Interrupt(LeaveInterruptId);
         }
 
         /// <summary>The launch's end, where the person left and nothing is to come: no turn runs and no line waits.</summary>
@@ -2476,7 +2530,10 @@ public sealed class ClaudeCodeClient(
         /// The engine interrupted the agent's current turn alone: the interrupt control request is sent - the turn it cuts
         /// ends by itself, and what it had said stands - and a chat's launch is left open for the chat's next message,
         /// while a one shot ends at that interrupt's result (<see cref="OnTurnEndedAsync"/>). Between turns there is nothing
-        /// to cut.
+        /// to cut. Asked before the launch's init, when nothing is written to it (<see cref="_afterItsInit"/>), it ends a one
+        /// shot at once, for nothing of it began, and a chat's launch where the init does not come within
+        /// <see cref="InterruptBound"/> of the asking (<see cref="CutUnbegunAsync"/>): a person's interrupt never waits on a
+        /// launch that may never start.
         /// </summary>
         private Task<LaunchOutcome?> OnTurnInterruptedAsync()
         {
@@ -2487,9 +2544,40 @@ public sealed class ClaudeCodeClient(
                 return Task.FromResult<LaunchOutcome?>(null);
             }
 
+            if (!_started && !run.Chat)
+            {
+                return Task.FromResult<LaunchOutcome?>(new LaunchOutcome(Failed(AgentRunStatus.Cancelled, TurnCut), KillNow: true));
+            }
+
             _ = CutTheTurnAsync("the turn was interrupted where it stands; the conversation keeps what was said").ConfigureAwait(false);
 
+            if (!_started)
+            {
+                _cutBeforeItsInit = _pending.Count + _postedBeforeItsInit;
+                After(InterruptBound, new Arrival.CutBound());
+            }
+
             return Task.FromResult<LaunchOutcome?>(null);
+        }
+
+        /// <summary>
+        /// The bound of a chat's interrupt asked before the launch's init: where that init has not come, the launch is ended at
+        /// once, and the messages that stood as it was asked are dropped and said so, as the interrupt would have dropped them;
+        /// one typed since goes on with the chat. Null where it came, and the interrupt was written.
+        /// </summary>
+        private async Task<LaunchOutcome?> CutUnbegunAsync()
+        {
+            if (_started)
+            {
+                return null;
+            }
+
+            _dropped += _cutBeforeItsInit;
+            await Emit(new MessagesDropped(_cutBeforeItsInit, _pending.Count + _postedBeforeItsInit - _cutBeforeItsInit)).ConfigureAwait(false);
+
+            return new LaunchOutcome(
+                Failed(AgentRunStatus.Cancelled, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{TurnCut}, and {Claude} had not started within {InterruptBound.TotalSeconds:0} s of it")),
+                KillNow: true);
         }
 
         /// <summary>
@@ -2502,12 +2590,7 @@ public sealed class ClaudeCodeClient(
             _chatCut = true;
             _chatInterruptId = "chat-interrupt";
             var said = Emit(new Notice(why));
-            Control(new JsonObject
-            {
-                ["type"] = "control_request",
-                ["request_id"] = _chatInterruptId,
-                ["request"] = new JsonObject { ["subtype"] = "interrupt", ["cancel_queued"] = true },
-            });
+            Interrupt(_chatInterruptId);
 
             return said;
         }

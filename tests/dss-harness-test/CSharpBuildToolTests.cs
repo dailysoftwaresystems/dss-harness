@@ -1,3 +1,5 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Hosts;
@@ -30,8 +32,6 @@ public sealed class CSharpBuildToolTests : IDisposable
     /// started for none. Red where the program stands in another folder than the project's, gives a property otherwise, or answers other items or values.
     /// </summary>
     [Theory]
-    [InlineData(8)]
-    [InlineData(9)]
     [InlineData(10)]
     [InlineData(11)]
     public async Task WhatTheProgramAnswers_IsWhatAStartForEachQuestionDoes_ByEachReleasesSdk(int release)
@@ -49,7 +49,7 @@ public sealed class CSharpBuildToolTests : IDisposable
         var asker = Asker(CSharpBuildTool.Program);
         var (through, said) = await AskedAsync(asker, projects);
 
-        Assert.Empty(said);
+        NothingSaid(said);
         Assert.Equal(["exec"], _machine.Requests.Select(request => request.Arguments[0]));
         Alike(alone, through);
     }
@@ -85,7 +85,7 @@ public sealed class CSharpBuildToolTests : IDisposable
 
         Assert.Contains("MSB4019", alone[0].Why, StringComparison.Ordinal);
         Assert.Equal(alone[0].Why, through[0].Why);
-        Assert.Empty(said);
+        NothingSaid(said);
     }
 
     /// <summary>A program that does not run leaves every question to a start of the build tool's own, said once with why. Red where a project is unread for it, it is started again for each, or nothing is said.</summary>
@@ -163,7 +163,7 @@ public sealed class CSharpBuildToolTests : IDisposable
         var bound = await BoundAsync();
 
         Assert.Null(bound.Failed);
-        Assert.Empty(bound.Anew);
+        NothingSaid(bound.Anew);
         Assert.Equal([older, newer], _machine.Requests.Where(request => request.Arguments.Contains(CSharpBuildTool.Program)).Select(request => Path.GetFileName(request.Arguments[^1])).Order(StringComparer.Ordinal));
     }
 
@@ -343,7 +343,7 @@ public sealed class CSharpBuildToolTests : IDisposable
 
         var (_, anew) = await AskedAsync(Asker(CSharpBuildTool.Program), [_temp.Combine("App", "App.csproj"), _temp.Combine("Two", "Two.csproj")]);
 
-        Assert.Empty(anew);
+        NothingSaid(anew);
     }
 
     /// <summary>
@@ -386,7 +386,7 @@ public sealed class CSharpBuildToolTests : IDisposable
 
         var (_, anew) = await AskedAsync(Asker(CSharpBuildTool.Program), projects, () => told.Add(new FileInfo(_temp.Combine("Lib", "told.txt")).Length));
 
-        Assert.Empty(anew);
+        NothingSaid(anew);
         // Under three sets of properties: for no framework, and for each of the two.
         Assert.Equal([3, 3], [told[2] - told[1], told[3] - told[2]]);
     }
@@ -440,10 +440,82 @@ public sealed class CSharpBuildToolTests : IDisposable
 
         var (read, said) = await AskedAsync(Asker(CSharpBuildTool.Program), projects);
 
-        Assert.Empty(said);
+        NothingSaid(said);
         Assert.Contains("ENDED", Defined(read[0]));
         Assert.Null(read[1].Why);
     }
+
+    /// <summary>
+    /// What the program calls of MSBuild, by the type its call names: each looked for, with its signature and its assembly, in the MSBuild of .NET SDK 10 (18.0) and in that of .NET SDK 11, and there in both. A
+    /// call that names another may be refused by an older SDK's MSBuild at run, each project of it then asked by starts: look first whether the MSBuild of the oldest SDK served has it there.
+    /// </summary>
+    private static readonly Dictionary<string, string> CalledOfMSBuild = new(StringComparer.Ordinal)
+    {
+        ["Microsoft.Build.Construction.ElementLocation"] = "get_LocationString",
+        ["Microsoft.Build.Construction.ProjectElement"] = "get_Condition get_Location get_OuterElement",
+        ["Microsoft.Build.Construction.ProjectRootElement"] = "Open get_FullPath get_Targets get_UsingTasks",
+        ["Microsoft.Build.Construction.ProjectTargetElement"] = "get_AfterTargets get_BeforeTargets get_DependsOnTargets get_Name",
+        ["Microsoft.Build.Construction.ProjectUsingTaskElement"] = "get_AssemblyFile get_AssemblyName get_TaskName",
+        ["Microsoft.Build.Definition.ProjectOptions"] = ".ctor set_GlobalProperties set_ProjectCollection",
+        ["Microsoft.Build.Evaluation.Project"] = "CreateProjectInstance GetPropertyValue SaveLogicalProject get_FullPath get_GlobalProperties get_Imports",
+        ["Microsoft.Build.Evaluation.ProjectCollection"] = ".ctor Dispose LoadProject UnloadAllProjects UnloadProject",
+        ["Microsoft.Build.Evaluation.ResolvedImport"] = "get_ImportedProject",
+        ["Microsoft.Build.Execution.BuildManager"] = "BeginBuild EndBuild PendBuildRequest ResetCaches get_DefaultBuildManager",
+        ["Microsoft.Build.Execution.BuildParameters"] = ".ctor set_EnableNodeReuse set_Loggers set_MaxNodeCount",
+        ["Microsoft.Build.Execution.BuildRequestData"] = ".ctor",
+        ["Microsoft.Build.Execution.BuildResult"] = "get_ProjectStateAfterBuild",
+        ["Microsoft.Build.Execution.BuildResultBase"] = "get_Exception get_OverallResult",
+        ["Microsoft.Build.Execution.BuildSubmission"] = "get_SubmissionId",
+        ["Microsoft.Build.Execution.BuildSubmissionBase`2"] = "Execute",
+        ["Microsoft.Build.Execution.ProjectInstance"] = "ExpandString FromFile GetItems GetPropertyValue get_DefaultTargets get_ImportPaths get_InitialTargets get_ItemDefinitions get_Items get_Properties",
+        ["Microsoft.Build.Execution.ProjectItemDefinitionInstance"] = "get_Metadata",
+        ["Microsoft.Build.Execution.ProjectItemInstance"] = "GetMetadataValue get_EvaluatedInclude get_ItemType get_Metadata",
+        ["Microsoft.Build.Execution.ProjectMetadataInstance"] = "get_EvaluatedValue get_Name",
+        ["Microsoft.Build.Execution.ProjectPropertyInstance"] = "get_EvaluatedValue get_Name",
+        ["Microsoft.Build.Framework.BuildErrorEventArgs"] = "get_Code get_ColumnNumber get_File get_LineNumber",
+        ["Microsoft.Build.Framework.BuildErrorEventHandler"] = ".ctor",
+        ["Microsoft.Build.Framework.BuildEventArgs"] = "get_BuildEventContext get_Message",
+        ["Microsoft.Build.Framework.BuildEventContext"] = "get_SubmissionId",
+        ["Microsoft.Build.Framework.IEventSource"] = "add_ErrorRaised add_ProjectStarted add_TargetStarted",
+        ["Microsoft.Build.Framework.ITaskItem"] = "get_MetadataNames",
+        ["Microsoft.Build.Framework.ProjectStartedEventArgs"] = "get_GlobalProperties get_ProjectFile",
+        ["Microsoft.Build.Framework.ProjectStartedEventHandler"] = ".ctor",
+        ["Microsoft.Build.Framework.TargetStartedEventArgs"] = "get_ProjectFile get_TargetName",
+        ["Microsoft.Build.Framework.TargetStartedEventHandler"] = ".ctor",
+    };
+
+    /// <summary>
+    /// The program names nothing of MSBuild but what the table says every SDK's has. Red where a call names another member, which only a machine that has the older SDK would tell.
+    /// </summary>
+    [Fact]
+    public void WhatTheProgramCallsOfMSBuild_IsWhatEachSdksHas()
+    {
+        using var assembly = new PEReader(File.OpenRead(CSharpBuildTool.Program));
+        var read = assembly.GetMetadataReader();
+        var called = read.MemberReferences.Select(read.GetMemberReference)
+            .Where(member => member.Parent.Kind is HandleKind.TypeReference or HandleKind.TypeSpecification)
+            .Select(member => (Type: Named(member.Parent), Member: read.GetString(member.Name)))
+            .Where(call => call.Type.StartsWith("Microsoft.Build", StringComparison.Ordinal))
+            .GroupBy(call => call.Type, StringComparer.Ordinal)
+            .ToDictionary(type => type.Key, type => string.Join(' ', type.Select(call => call.Member).Distinct().Order(StringComparer.Ordinal)), StringComparer.Ordinal);
+
+        Assert.Equal(CalledOfMSBuild.OrderBy(type => type.Key, StringComparer.Ordinal), called.OrderBy(type => type.Key, StringComparer.Ordinal));
+        string Named(EntityHandle type)
+        {
+            if (type.Kind == HandleKind.TypeSpecification)
+            {
+                // A generic type's: its instance, a class, then the type itself.
+                var signature = read.GetBlobReader(read.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
+                return signature.ReadSignatureTypeCode() == SignatureTypeCode.GenericTypeInstance && signature.ReadCompressedInteger() > 0 && signature.ReadTypeHandle() is { Kind: HandleKind.TypeReference } generic ? Named(generic) : string.Empty;
+            }
+
+            var named = read.GetTypeReference((TypeReferenceHandle)type);
+            return $"{read.GetString(named.Namespace)}.{read.GetString(named.Name)}";
+        }
+    }
+
+    /// <summary>That nothing was said, all of what was told whole where something is: why a question was left to a start is in its end.</summary>
+    private static void NothingSaid(IReadOnlyList<string> said) => Assert.True(said.Count == 0, string.Join('\n', said));
 
     /// <summary>The tree bound as a sync binds it, by the front that chooses each project's SDK.</summary>
     private Task<CodeGraphBinding> BoundAsync() => BoundAsync(Resolvers(), _temp, Token);
@@ -481,7 +553,7 @@ public sealed class CSharpBuildToolTests : IDisposable
         var (alone, _) = await AskedAsync(Asker(through: null), projects);
         var (through, said) = await AskedAsync(Asker(CSharpBuildTool.Program), projects);
 
-        Assert.Empty(said);
+        NothingSaid(said);
         Assert.Contains(alone[0].Builds[0].Arguments, argument => argument.StartsWith("/preferreduilang:fr", StringComparison.OrdinalIgnoreCase));
         Alike(alone, through);
     }
