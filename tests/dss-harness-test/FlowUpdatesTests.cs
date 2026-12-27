@@ -211,7 +211,7 @@ public sealed class FlowUpdatesTests
         var planner = ids.Member(first, "plan", 1);
         var added = ids.IterationAt(rounds, 3);
         FlowStepRecord Linked(string id, string step, bool group) => new(id, step, group, "Done", 1, ids.VisitOf(id), [], []) { Parent = ids.LinkOf(id).Parent, Mark = ids.LinkOf(id).Mark };
-        var flow = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [Linked(rounds, "rounds", true), Linked(first, "rounds", true), Linked(planner, "rounds.plan", false)], [], At(0));
+        var flow = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [Linked(rounds, "rounds", true), Linked(first, "rounds", true), Linked(planner, "rounds.plan", false)], [], At(0));
         var update = new FlowUpdateEntry("u1", FlowUpdateCauses.Amendment, FlowUpdateStates.Done, At(1), Amendment: "more", Step: planner, AddedIteration: added);
         var file = FlowUpdatesFile.Begun("r1").Put([update, update with { Id = "u2", AddedIteration = null }], ids);
 
@@ -565,41 +565,6 @@ public sealed class FlowUpdatesTests
     }
 
     /// <summary>
-    /// The work an update tells, asked of each step it tells, takes work linear in its pieces where the updates are read from
-    /// the document an earlier release kept them in, before anything puts the update again, as where they are read from this
-    /// build's log. Red where the pieces read from that document stay the plain list they came in, gone through whole at
-    /// each question (FlowUpdateEntry.Pieces).
-    /// </summary>
-    [Fact]
-    public void WhatAnUpdateOfAnEarlierReleaseTells_AskedOfEachStep_TakesWorkLinearInItsPieces()
-    {
-        using var temp = new TempDirectory();
-
-        LinearWork.Holds(
-            held =>
-            {
-                var ids = OrchestrationKit.Spelt;
-                var run = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), $"r{held}");
-                Directory.CreateDirectory(run.Directory);
-                FlowUpdatePiece[] pieces = [.. Enumerable.Range(1, held).Select(n => new FlowUpdatePiece(FlowUpdatePieceKinds.Told, For: $"work-{n}", Changed: "it is built otherwise"))];
-                var whole = EarlierRelease.KeepWhole(run.UpdatesFile, Owing(("u1", null, pieces)));
-                var update = new OrchestrationStore(new HarnessFactory().FileSystem, new HarnessFactory().Output).ReadFlowUpdates(run)!.Of("u1")!;
-                Assert.True(File.Exists(whole));
-                Assert.False(File.Exists(run.UpdatesFile));
-
-                return () =>
-                {
-                    for (var n = 1; n <= held; n++)
-                    {
-                        Assert.Equal($"work-{n}", Assert.Single(update.ToldTo([ids.IdFor($"work-{n}")!], ids)).For);
-                    }
-                };
-            },
-            1_000,
-            "what one plan update an earlier release recorded tells, asked of each step it tells");
-    }
-
-    /// <summary>
     /// The work an update tells, asked of each step it tells, takes work linear in its pieces where the run gives it them as
     /// its plan stands, over the entry it had - before anything puts the update again. Red where the pieces given so stay the
     /// plain list they came in, gone through whole at each question (FlowUpdateEntry.Pieces).
@@ -623,49 +588,6 @@ public sealed class FlowUpdatesTests
             },
             1_000,
             "what one plan update given its pieces tells, asked of each step it tells");
-
-    /// <summary>
-    /// The updates an earlier release kept whole, each with its pieces inside it, are read as they were written, and go on
-    /// from the first change as this build keeps them: every piece held, in its place, and one planned again taking its pieces
-    /// back, fewer or none.
-    /// </summary>
-    [Fact]
-    public void TheUpdatesOfAnEarlierRelease_HoldTheirPiecesInside_AndGoOnAsALog()
-    {
-        using var temp = new TempDirectory();
-        var run = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
-        Directory.CreateDirectory(run.Directory);
-
-        OrchestrationStore Store() => new(new HarnessFactory().FileSystem, new HarnessFactory().Output);
-        IEnumerable<(string?, string?)>? Held() => Store().ReadFlowUpdates(run)!.Of("u1")!.Pieces?.Select(piece => (piece.ItemName(), piece.Ended));
-
-        var whole = EarlierRelease.KeepWhole(run.UpdatesFile, Owing(("u1", null, [OwedPiece("one"), OwedPiece("two"), OwedPiece("three")])));
-        Assert.Contains("\"pieces\"", File.ReadAllText(whole), StringComparison.Ordinal);
-        Assert.Equal([("one", null), ("two", null), ("three", null)], Held()!);
-
-        var store = Store();
-
-        void Change(Func<FlowUpdateEntry, FlowUpdateEntry> change)
-        {
-            var file = store.ReadFlowUpdates(run)!;
-            store.WriteFlowUpdates(run, file.Put([change(file.Of("u1")!)], OrchestrationKit.Spelt));
-        }
-
-        Change(update => update.WithPiece("two", piece => piece with { Ended = "it ended" }));
-        Assert.Equal([("one", null), ("two", "it ended"), ("three", null)], Held()!);
-
-        Change(update => update with { Pieces = [OwedPiece("two")] });
-        Assert.Equal([("two", null)], Held()!);
-
-        Change(update => update with { Pieces = [] });
-        Assert.Equal([], Held()!);
-
-        Change(update => update with { Pieces = null });
-        Assert.Null(Held());
-
-        Change(update => update with { Pieces = [OwedPiece("one"), OwedPiece("two")] });
-        Assert.Equal([("one", null), ("two", null)], Held()!);
-    }
 
     /// <summary>
     /// An update put links each instance it names first, and none it finds linked, and the update an inbox entry was taken as
@@ -1332,39 +1254,6 @@ public sealed class FlowUpdatesTests
     private static Scope ItemOf(FlowInstance round, int index) => new($"{round.Id}[{index.ToString(CultureInfo.InvariantCulture)}]", round.Place, null, FlowValue.Missing, index, null, round);
 
     /// <summary>
-    /// An <c>updates.json</c> an earlier release wrote names its instances by their spellings and links none: it is read
-    /// as written, and what it added is said as that release said it - read of the run's instances, never taken apart as
-    /// text, so a round added to a group inside an iteration is no iteration of the loop around it.
-    /// </summary>
-    [Fact]
-    public void AnEarlierReleasesUpdates_AreReadAsWritten_WhatTheyAddedSaidAsItSaidIt()
-    {
-        var ids = new FlowInstanceTree(keyed: false);
-        var file = new FlowUpdatesFile(1, "r1", At(1), [new FlowUpdateEntry("u1", FlowUpdateCauses.Amendment, FlowUpdateStates.Done, At(1), Amendment: "more", AddedIteration: "rounds#3")]);
-
-        Assert.Null(file.Problem());
-        Assert.Null(file.Put(file.Updates, ids).Links);
-        Assert.Equal("rounds#3", FlowInstanceTree.Of(Flow("Running", 1), file).Spelt("rounds#3"));
-
-        foreach (var (iteration, said) in new[]
-        {
-            ("rounds#3", "round 3 of 'rounds'"),
-            ("a.rounds+2#3", "round 3 of 'a.rounds+2'"),
-            ("build.items+2", "round 2 of 'build.items'"),
-            ("rounds#2.items+2", "round 2 of 'rounds#2.items'"),
-            ("items+2[0]", "'items+2[0]'"),
-            ("build.items", "'build.items'"),
-        })
-        {
-            Assert.Equal(said, FlowReports.IterationSaidOf(ids, iteration));
-        }
-
-        Assert.True(FlowGrants.AddedTo(file.Updates[0], "rounds", ids));
-        Assert.False(FlowGrants.AddedTo(file.Updates[0] with { AddedIteration = "rounds#2.items+2" }, "rounds", ids));
-        Assert.False(FlowGrants.AddedTo(file.Updates[0] with { AddedIteration = "rounds#2.items+2" }, "rounds#2.items", ids));
-    }
-
-    /// <summary>
     /// A set is changed one time, the run's updates the authority: an update that changes the set's answer - any but a
     /// refused one - holds its one change though the set's own record does not hold it yet, one being taken up again is
     /// not counted against itself, and a set whose record holds a replaced answer says when it was changed.
@@ -1610,7 +1499,7 @@ public sealed class FlowUpdatesTests
         };
 
         // The first iteration of the outer loop ran both rounds its loop may run; the second's loop is in its first.
-        FlowFile Run(string newest) => new(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0,
+        FlowFile Run(string newest) => new(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0,
             [
                 new FlowStepRecord("i1", "outer", true, "Running", 1, 1, [], []),
                 new FlowStepRecord("i2", "outer.rounds", true, "Done", 1, 1, [], [], Iteration: 1),
@@ -1805,7 +1694,7 @@ public sealed class FlowUpdatesTests
             steps.Add(new FlowStepRecord("outer[0].rounds.check", "outer.rounds.check", false, "Done", 1, 1, [], [], Index: 0));
             steps.Add(new FlowStepRecord("outer[0].rounds.items", "outer.rounds.items", true, "Done", 1, 1, [], [], Index: 0));
 
-            return new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, steps, [], At(0));
+            return new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, steps, [], At(0));
         }
 
         (string? Refused, long Work) Gates(int items, string first, string others)
@@ -1978,7 +1867,7 @@ public sealed class FlowUpdatesTests
 
     /// <summary>The state of a paused run of such a flow (<see cref="ItemsAround"/>): its plan done, <c>outer</c> under way, and <paramref name="inside"/> in the order the run made them.</summary>
     private static FlowFile InItems(IReadOnlyList<FlowStepRecord> inside)
-        => new(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0,
+        => new(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0,
             [
                 new FlowStepRecord("plan", "plan", false, "Done", 1, 1, [], []),
                 new FlowStepRecord("outer", "outer", true, "Running", 1, 1, [], []),
@@ -2050,7 +1939,7 @@ public sealed class FlowUpdatesTests
             steps.Add(new FlowStepRecord($"{visit}[0].build", "rounds.items.build", false, "Done", 1, 1, [], [], Index: 0));
         }
 
-        return new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, steps, [], At(0));
+        return new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, steps, [], At(0));
     }
 
     /// <summary>The store takes one update into the run's record under its own lock, as one line of it: the id over every update the record holds, so two taken at once never share one.</summary>
@@ -2322,6 +2211,6 @@ public sealed class FlowUpdatesTests
             steps.Add(new FlowStepRecord("i3", "rounds.items", true, groupRunning ? "Running" : "Done", 1, 1, [], [], Iteration: round));
         }
 
-        return new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), status, new FlowBudgetRecord(0, 0, 0), 0, steps, [], At(0));
+        return new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), status, new FlowBudgetRecord(0, 0, 0), 0, steps, [], At(0));
     }
 }

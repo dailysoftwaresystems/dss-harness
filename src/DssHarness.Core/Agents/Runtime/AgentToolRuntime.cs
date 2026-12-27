@@ -839,17 +839,12 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         // Every place it reaches is decided by where the hidden places lead as it begins, by whichever policy.
         using var asked = AgentPolicyCall.Begin();
 
-        // A tool an earlier release gave - a conversation it began may call one, its stored tools declaring it - is refused
-        // saying why it is gone and which of the step's own tools does its work now (AgentTools.RetiredTools).
         if (!_tools.TryGetValue(call.Name, out var tool))
         {
-            var given = Tools.Select(given => given.Name).ToList();
-
             return Answer.Refused(call.Name, new AgentPolicyAnswer.Denied(
                 ToolsRule,
                 AgentPolicySource.Builtin,
-                AgentTools.Retired(call.Name)?.Refusal(given)
-                    ?? $"'{call.Name}' is no tool this step is given: {AgentTools.GivenSaid(given)}"));
+                $"'{call.Name}' is no tool this step is given: {AgentTools.GivenSaid(Tools.Select(given => given.Name))}"));
         }
 
         JsonObject input;
@@ -1025,22 +1020,18 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 
     /// <summary>
     /// Why <paramref name="input"/> is refused in <paramref name="tool"/>'s own words, before its schema reads it; null where
-    /// it is not: <c>search_files</c>' <c>max_results</c>, a member it no longer takes, for every hit is given, a page at a
-    /// time; <c>harness_read</c>'s verb of the tool's that is not served, or an option of the verb's that is not given, each
-    /// with why (<see cref="HarnessReadVerbs.Refusal"/>); <c>measure</c>'s <c>variant</c> and <c>filter</c>, members an
-    /// earlier release's took, each with what does its work now (<see cref="AgentMeasureSupport.RetiredRefusal"/>);
+    /// it is not: <c>harness_read</c>'s verb of the tool's that is not served, or an option of the verb's that is not given, each
+    /// with why (<see cref="HarnessReadVerbs.Refusal"/>);
     /// <c>read_result</c>'s <c>item</c> that is no item's id (<see cref="Results.ResultDigest.ItemIds.Read"/>), or beside a
     /// <c>page</c>, which would be read of the id and answered of the item.
     /// </summary>
     private static string? OwnRefusal(string tool, JsonObject input) => tool switch
     {
-        AgentTools.SearchFiles when input.ContainsKey("max_results") => MaxResultsRetired,
         AgentTools.HarnessRead => HarnessReadVerbs.Refusal(input),
         AgentTools.WebDownload when input["url"] is null == input["path"] is null
             => "give either url, the file to download, or path, a file web_download kept already",
         AgentTools.WebDownload when input["path"] is not null && (input["unpack"] is null || input["unpack"] is JsonValue unpack && unpack.TryGetValue<bool>(out var asked) && !asked)
             => "path is a file kept already, so it is taken with unpack: true",
-        AgentMeasureSupport.ToolName => AgentMeasureSupport.RetiredRefusal(input),
         AgentTools.ReadResult when input["item"] is JsonValue item && item.TryGetValue<string>(out var id) && Results.ResultDigest.ItemIds.Read(id) is null
             => $"item '{ReportText.Printable(id)}' is no item's id: d, f or u and a whole number from 1, as a root's row gives it",
         AgentTools.ReadResult when input["item"] is not null && input["page"] is not null

@@ -182,6 +182,12 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
     public IReadOnlyList<AffectedUnheld> Unheld { get; init; } = [];
 
     /// <summary>
+    /// What each changed file was before, where a leg's programs may be built: each leg CMake builds tells whether its build is made by one of them, and then what of it that change changes, and which of its
+    /// tests that chooses (<see cref="Build.IBuildService.ChangedAsync"/>).
+    /// </summary>
+    public IReadOnlyList<Build.FileBefore> Before { get; init; } = [];
+
+    /// <summary>
     /// The ask of a run that has no codebase graph to ask: nothing is reached, and every leg runs whole, saying why.
     /// </summary>
     /// <param name="item">The item.</param>
@@ -230,6 +236,9 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
             : Named.Select(one => one.Problem()).FirstOrDefault(problem => problem is not null) is { } named ? named
             : Named.GroupBy(one => one.Unit, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } same ? $"it names the unit '{same.Key}' twice"
             : Filters is null || Filters.Any(string.IsNullOrWhiteSpace) ? "it gives a filter as written that is empty, or spaces alone, or not its list of them"
+            : Before is null ? "it says not what its files were before the changes"
+            : Before.Select(file => file is null ? "it holds a file it says nothing of" : file.Problem()).FirstOrDefault(problem => problem is not null) is { } before ? before
+            : Before.GroupBy(file => file.Path, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } again ? $"it says twice what '{again.Key}' was before the change"
             : Unheld.FirstOrDefault(part => string.IsNullOrWhiteSpace(part.Why)) is not null ? "a part of its changes says what it changed could not be told, and not why"
             : Answer.Problem());
 }

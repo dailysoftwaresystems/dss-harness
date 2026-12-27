@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
+using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Walks;
 
@@ -113,8 +114,13 @@ internal sealed class CodebaseAffectedIndex
             .Where(link => link.To is not null && !_queries.Root.Paths.Equals(link.To, link.Link)).ToLookup(link => link.To!, link => link.Link, _queries.Root.Paths));
         _unbound = new(UnboundFiles);
         _unboundNames = new(() => Work.Each(_queries.Answering(GraphFileAnswers.Unbound))
-            .SelectMany(path => (_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark.Unbound is not null).GroupBy(mark => mark.Unbound!, StringComparer.Ordinal).Select(name => (Name: name.Key, File: (path, name.Count()))))
+            .SelectMany(path => (_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark.Unbound is not null && mark.Kind != CodeGraphLimit.MetByShape).GroupBy(mark => mark.Unbound!, StringComparer.Ordinal).Select(name => (Name: name.Key, File: (path, name.Count()))))
             .ToLookup(name => name.Name, name => name.File, StringComparer.Ordinal));
+        _shapes = new(() => Work.Each(_queries.Answering(GraphFileAnswers.Unbound))
+            .SelectMany(path => (_queries.ExtractOf(path)?.Dynamic ?? []).Where(mark => mark is { Kind: CodeGraphLimit.MetByShape, Unbound: not null, Node: not null }).Select(mark => (Key: (mark.Unbound!, _queries.Files[path].Language ?? string.Empty), Id: mark.Node!.Whole())).Distinct())
+            .GroupBy(member => member.Key, member => member.Id).ToDictionary(name => name.Key, name => name.ToList()));
+        _shaped = new(() => _shapes.Value.Values.SelectMany(name => name).ToHashSet(StringComparer.Ordinal));
+        _shaping = Narrow(Overridden, member => _shaped.Value.Contains(member));
         _unseen = new(UnseenByKind);
         _builtOn = new(BuiltOnBeside);
         _lacks = new(() => new CodebaseAffectedLacks(_queries, this, Lacking));
@@ -171,6 +177,48 @@ internal sealed class CodebaseAffectedIndex
     public ILookup<string, (string Path, int Places)> UnboundNames => _unboundNames.Value;
 
     private readonly Lazy<ILookup<string, (string Path, int Places)>> _unboundNames;
+
+    /// <summary>Whether the view holds a member of a type a class meets by its shape alone, so that <see cref="ShapesOf"/> may tell any.</summary>
+    public bool HasShapes => _shapes.Value.Count > 0;
+
+    /// <summary>By name and language, the members of the types a class meets by its shape alone (<see cref="CodeGraphLimit.MetByShape"/>), by id: one read of each file that marks one.</summary>
+    private readonly Lazy<Dictionary<(string Name, string Language), List<string>>> _shapes;
+
+    /// <summary>Those members, by id.</summary>
+    private readonly Lazy<HashSet<string>> _shaped;
+
+    /// <summary>Those of them a member overrides, or is.</summary>
+    private readonly Narrowed _shaping;
+
+    /// <summary>What <see cref="ShapesOf"/> found, said: the first by its name, and how many more there are of it.</summary>
+    internal static string ShapeSaid(string first, int count) => $"'{ReportText.Printable(first)}'{(count > 1 ? $" ({(count - 1).ToString(System.Globalization.CultureInfo.InvariantCulture)} more of that name)" : string.Empty)}";
+
+    /// <summary>
+    /// The members, of the types a class meets by its shape alone, through which the member <paramref name="id"/> names may be reached and
+    /// no link says so: the first of its name, and how many there are, each one it overrides left out, for what reaches
+    /// those is linked. Of a language that shares names with the member's alone (<see cref="CodeGraphExtractors.Naming"/>). None of what no type holds, nor of such a member itself. Looks at one more than it leaves out, however many there are of the name.
+    /// </summary>
+    /// <param name="id">A declaration's id, the view's.</param>
+    public (string First, int Count)? ShapesOf(string id)
+    {
+        if (_shapes.Value.Count == 0 || _shaped.Value.Contains(id)
+            || _queries.PartsOf(id).FirstOrDefault() is not { Node: { Kind: CodeNodeKinds.Member, Parent: { } parent } node } part
+            || _queries.KindOfNode(parent.Whole()) != CodeNodeKinds.Type
+            || _queries.Files[part.Path].Language is not { } language)
+        {
+            return null;
+        }
+
+        var named = CodeGraphExtractors.OfThisBuild.Naming(language).Select(of => _shapes.Value.GetValueOrDefault((node.Name, of), [])).Where(of => of.Count > 0).ToList();
+
+        if (named.Count == 0)
+        {
+            return null;
+        }
+
+        var linked = _shaping.From(id).ToHashSet(StringComparer.Ordinal);
+        return named.SelectMany(of => of).FirstOrDefault(member => !linked.Contains(member)) is { } first ? (first, named.Sum(of => of.Count) - linked.Count) : null;
+    }
 
     /// <summary>What a language's resolver lacked to bind a project of the view, each once, in order, with the files it left bound to nothing (<see cref="FileExtract.Lack"/>) and the project's own that says so (<see cref="ExtractBuilt.Lack"/>): one look at each such file, and no read of its extract.</summary>
     public IReadOnlyList<GraphLacking> Lacking => _lacking.Value;

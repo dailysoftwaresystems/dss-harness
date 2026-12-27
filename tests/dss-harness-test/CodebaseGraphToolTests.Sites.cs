@@ -450,7 +450,7 @@ public sealed partial class CodebaseGraphToolTests
             Assert.Equal([MypyBinder.Untyped, PythonReading.FunctionValue], Assert.Single(limits, limit => limit.Says.StartsWith("a member reached through a value whose type", StringComparison.Ordinal)).Signs);
 
             // Every limit whose sign the code can give: the two above, and the others the reader marks or the linker finds.
-            Assert.Equal(14, limits.Count(limit => limit.Signs.Count > 0));
+            Assert.Equal(15, limits.Count(limit => limit.Signs.Count > 0));
 
             // A file whose bracket never closes; one whose call reaches through an import that names no file of the tree - each holding
             // the literal the answer shows it by - and a page another template engine writes, which holds no place of the data. Each file

@@ -47,7 +47,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// Read of Microsoft.Testing.Platform's own code, 1.9.1 and 2.5.1 alike (<c>TestApplicationResult.GetProcessExitCode</c>):
+    /// Read of Microsoft.Testing.Platform's own code, 2.5.1 (<c>TestApplicationResult.GetProcessExitCode</c>):
     /// it asks in order whether its run stopped at the most failed tests it was given (13), whether its adapter failed the
     /// session (10), whether a test failed (2), whether the session was aborted (3), whether it stopped at a deadline (15),
     /// whether fewer tests ran than its minimum (9), whether none ran (8) and whether a coverage threshold was missed (14), and
@@ -60,7 +60,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     /// </para>
     /// <para>
     /// What the extensions a build registers can do, read of their code: of every version here of
-    /// <c>Microsoft.Testing.Platform.MSBuild</c> (1.9.1, 2.3.3, 2.4.0, 2.5.1), <c>Microsoft.Testing.Extensions.Telemetry</c>
+    /// <c>Microsoft.Testing.Platform.MSBuild</c> (2.3.3, 2.4.0, 2.5.1), <c>Microsoft.Testing.Extensions.Telemetry</c>
     /// (the same) and <c>Microsoft.Testing.Extensions.TrxReport</c> (2.5.1), none refers to the platform's means of aborting
     /// a session - its application's cancellation source's <c>Cancel</c>, its stop policies - or to a coverage threshold's
     /// message, and the process ends they call end it 1, or crash it: otherwise than 2 (<see cref="Harmless"/>). Each other
@@ -199,7 +199,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
     /// <summary>The option that asks a session of the platform for a least count of tests, without its dashes.</summary>
     private static readonly string MinimumExpected = DotnetOptions.MinimumExpected.TrimStart('-');
 
-    /// <summary>The option that gives a session of the platform a deadline, without its dashes (1.9.1's and 2.5.1's own).</summary>
+    /// <summary>The option that gives a session of the platform a deadline, without its dashes (2.5.1's own).</summary>
     private const string Deadline = "timeout";
 
     /// <summary>The variable that gives a session of the platform a deadline (2.5.1's <c>AbortAtDeadlineExtension</c>, read).</summary>

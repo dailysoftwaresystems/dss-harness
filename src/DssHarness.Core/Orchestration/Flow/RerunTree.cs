@@ -300,6 +300,37 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     }
 
     /// <summary>
+    /// What each file <paramref name="without"/> changed is in <paramref name="tree"/> with that change taken out of it, as a view holds it (<see cref="ViewAsync(OrchestratorLayout, string, string, string?, string, ItemOwnChanges, AnchorIdRules, CancellationToken)"/>),
+    /// with no copy made; or why that is not known.
+    /// </summary>
+    /// <param name="tree">The tree.</param>
+    /// <param name="without">What the item changed itself, its sides among it.</param>
+    /// <param name="rules">The repository's rules of an anchor id.</param>
+    /// <param name="temp">Where what is read is kept until it is answered.</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    internal async Task<IReadOnlyList<FileBefore>> BeforeAsync(string tree, ItemOwnChanges without, AnchorIdRules rules, string temp, CancellationToken cancellationToken)
+    {
+        var doubts = without.Doubts.Where(doubt => doubt.Path is not null).GroupBy(doubt => doubt.Path!, StringComparer.Ordinal).ToDictionary(of => of.Key, of => of.First().Why, StringComparer.Ordinal);
+        var before = doubts.Select(doubt => new FileBefore(doubt.Key, true, null, doubt.Value)).ToList();
+
+        using var scratch = new ScratchDirectory(fileSystem, Command, why => output.Warn(Command, why), temp);
+        fileSystem.CreateDirectory(scratch.Path);
+
+        foreach (var file in without.Sides.Where(side => !doubts.ContainsKey(side.Path)).GroupBy(side => side.Path, StringComparer.Ordinal))
+        {
+            var (held, unread) = await HeldAsync(tree, file.Key, scratch.Path, cancellationToken).ConfigureAwait(false);
+            var taken = unread is not null ? new TakenOut(file.Key, null, false, unread)
+                : await TakenOutAsync(tree, file.Key, held, [.. file.Reverse().Select(side => (without.Spelling, side))], rules, scratch.Path, cancellationToken).ConfigureAwait(false);
+
+            before.Add(taken.Untaken is { } why ? new FileBefore(file.Key, true, null, why)
+                : taken.Holds is { } was ? FileBefore.Of(file.Key, await fileSystem.ReadAllBytesAsync(was.File, cancellationToken).ConfigureAwait(false))
+                : new FileBefore(file.Key, false, null));
+        }
+
+        return before;
+    }
+
+    /// <summary>
     /// What <paramref name="path"/> is to hold once each side of <paramref name="newest"/> is taken out of
     /// <paramref name="held"/>, newest first: each run of one item's sides by that item's rule (<see cref="OwnTakeOut"/>),
     /// over what the one before it left; where one cannot be taken out, nothing is.
@@ -404,7 +435,9 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
 
             if (found is { Branch: null, Commit: { } stands } && fileSystem.KindOf(Path.Combine(copy, ".git")) == PathKind.File)
             {
-                if (string.Equals(stands, commit, StringComparison.OrdinalIgnoreCase))
+                // One whose commit names submodules is asked for them all the same: git moves the copy's HEAD before they are
+                // placed, so a stop between them left a copy that stands at the commit and holds none, or another's.
+                if (string.Equals(stands, commit, StringComparison.OrdinalIgnoreCase) && !fileSystem.StandsAtNameOrUnlooked(Path.Combine(copy, AgentSubmodules.FileName)))
                 {
                     return;
                 }

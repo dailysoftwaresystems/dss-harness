@@ -67,8 +67,9 @@ public static partial class HelpTopics
         builder.AppendLine("project type - in build/<processor>-dotnet-<config> for .NET - which is what init");
         builder.AppendLine("writes for one. A leg of any other naming none cannot be built, and says so.");
         builder.AppendLine();
-        builder.AppendLine("Every CMake configure is asked which compilers it resolved - its file API's");
-        builder.AppendLine("toolchains-v1 answer, which CMake 3.20 and later write - and each leg's line names");
+        builder.AppendLine("A build is read of CMake 3.28 or later, Ubuntu 24.04's: one an older CMake configured");
+        builder.AppendLine("fails, saying so. Every configure is asked which compilers it resolved - its file API's");
+        builder.AppendLine("toolchains-v1 answer - and each leg's line names");
         builder.AppendLine("them, 'compiler: MSVC 19.51.36231 (C, CXX)', whatever its verdict, and as compilers in");
         builder.AppendLine("--json. A toolchain may hold them to what it means:");
         builder.AppendLine();

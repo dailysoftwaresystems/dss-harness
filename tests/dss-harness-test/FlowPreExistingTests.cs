@@ -17,7 +17,7 @@ namespace DssHarness.Tests;
 /// recovery, list added proven to the run's own file, duplicate and unproven recorded and not listed - and
 /// <c>{run.preExisting}</c> says what became of each.
 /// </summary>
-public sealed class FlowPreExistingTests
+public sealed partial class FlowPreExistingTests
 {
     /// <summary>Parses a definition, refusing a file that does not read: these tests run one that does.</summary>
     private static WorkflowDefinition Parse(string text)
@@ -4485,11 +4485,12 @@ public sealed class FlowPreExistingTests
 
         if (asked.MayFile is { } mayFile)
         {
-            Assert.Null(mayFile(AsksAbout("a hole in the parser").Output!));
+            Assert.Empty(mayFile(AsksAbout("a hole in the parser").Output!));
             var answer = AsksAbout("a hole in the parser", workaround: true).Output!;
-            Assert.Equal(("a hole in the parser", "Parse each line once"), (mayFile(answer)!.Title, mayFile(answer)!.Solution));
+            Assert.Equal(("a hole in the parser", "Parse each line once"), (Assert.Single(mayFile(answer)).Issue.Title, mayFile(answer)[0].Issue.Solution));
+            Assert.Null(mayFile(answer)[0].Member);
             answer["critical"] = true;
-            Assert.Null(mayFile(answer));
+            Assert.Empty(mayFile(answer));
         }
     }
 
@@ -4734,6 +4735,9 @@ public sealed class FlowPreExistingTests
 
         Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Read), new FlowClaim("a1", FlowClaimKind.Write)], FlowClaims.Of(step, new RunnerFacts(), "a1"));
         Assert.Equal([new FlowClaim("a1", FlowClaimKind.Write)], FlowClaims.Of(step with { Commit = "abc123" }, new RunnerFacts(), "a1"));
+
+        // A builder's work is in its own tree, to which its start brings nothing of the main tree's.
+        Assert.Equal([new FlowClaim("a1", FlowClaimKind.Write)], FlowClaims.Of(step with { Access = "write", In = "work" }, new RunnerFacts(), "a1"));
     }
 
     /// <summary>
@@ -6205,9 +6209,24 @@ public sealed class FlowPreExistingTests
         _ = LinearWork.Grows(size => added[size], 10, "the steps the joins of a fix done before add");
     }
 
+    /// <summary>Writes the run's state and records with <paramref name="visit"/> there <paramref name="visits"/> times, placed after the <paramref name="taken"/> others the run made (<see cref="SpeltRun.AsVisit"/>).</summary>
+    private static void AddVisits(OrchestrationStore store, OrchestratorLayout layout, FlowFile flow, FlowStepRecord visit, int taken, int visits)
+    {
+        var copies = Enumerable.Range(2, visits - 1).SelectMany(at => SpeltRun.AsVisit(flow, visit, taken + at, at)).ToList();
+        store.WriteFlow(layout, flow with { Steps = [.. flow.Steps, .. copies.Select(copy => copy.Made)] });
+
+        foreach (var (of, made) in copies)
+        {
+            if (store.ReadStepRecord(layout.OwnStepRecordFile(of.Instance)) is { } own)
+            {
+                store.WriteStepRecord(layout.OwnStepRecordFile(made.Instance), own with { Instance = made.Instance, Parent = made.Parent, Mark = made.Mark, Visit = made.Visit });
+            }
+        }
+    }
+
     /// <summary>
     /// A run in which the k issues its reporter stopped for joined the first one's fix, and that fix's visit ended done,
-    /// paused as the reporter runs again; its records left as an earlier release wrote them with that fix's visit done there
+    /// paused as the reporter runs again; its records then given that fix's visit done there
     /// as many times as given; then taken up by an engine whose reporter meets the k issues again, each triaged anew and
     /// answered as given: the steps its session takes, counted with each operation of an ordered set as one step (<see cref="DssHarness.Core.Work.Operation"/>), for it
     /// goes through admission's queues, which deepen with the issues they hold.
@@ -6277,38 +6296,17 @@ public sealed class FlowPreExistingTests
         Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
         records.Dispose();
 
-        // The run's records as an earlier release wrote them, with the fix's visit that ended done there as many times as
-        // given: each a visit of the one fix, raised by the first triage, ended done before the reporter met the issues
-        // again.
-        _ = EarlierRelease.NamesOf072(layout);
+        // The run's records with the fix's visit that ended done there as many times as given: each a visit of the one fix,
+        // raised by the first triage, ended done before the reporter met the issues again.
         var flow = store.ReadFlow(layout)!;
         Assert.All(flow.Steps, step => Assert.Null(step.Error));
-        var visit = flow.Steps.Single(step => step.RaisedBy == "triage" && step.Group);
-        var members = flow.Steps.Where(step => step.Instance.StartsWith(visit.Instance + ".", StringComparison.Ordinal)).ToList();
+        var ids = FlowInstanceTree.Of(flow);
+        var visit = flow.Steps.Single(step => step.Group && step.RaisedBy is { } raiser && ids.Spelt(raiser) == "triage");
 
         // The one visit of the recovery the run made: every joined issue goes with it, for its diagnosis waited for the one
         // reasoning agent, which the triages take first.
-        Assert.DoesNotContain(flow.Steps, step => step.Instance.StartsWith(visit.Instance + "+", StringComparison.Ordinal));
-        List<FlowStepRecord> copies = [];
-
-        for (var at = 2; at <= visits; at++)
-        {
-            var id = $"{visit.Instance}+{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
-            copies.Add(visit with { Instance = id, Visit = at });
-            copies.AddRange(members.Select(member => member with { Instance = id + member.Instance[visit.Instance.Length..] }));
-        }
-
-        store.WriteFlow(layout, flow with { Steps = [.. flow.Steps, .. copies] });
-
-        foreach (var one in copies)
-        {
-            var from = one.Instance.Contains('.', StringComparison.Ordinal) ? visit.Instance + one.Instance[one.Instance.IndexOf('.', StringComparison.Ordinal)..] : visit.Instance;
-
-            if (store.ReadStepRecord(layout.OwnStepRecordFile(from)) is { } own)
-            {
-                store.WriteStepRecord(layout.OwnStepRecordFile(one.Instance), own with { Instance = one.Instance, Visit = one.Visit });
-            }
-        }
+        Assert.DoesNotContain(flow.Steps, step => ids.Spelt(step.Instance).StartsWith(ids.Spelt(visit.Instance) + "+", StringComparison.Ordinal));
+        AddVisits(store, layout, flow, visit, taken: 0, visits);
 
         // The reporter meets the k issues again, once; each triaged anew is answered as given.
         var resumedRunner = new FakeRunner()
@@ -6380,7 +6378,7 @@ public sealed class FlowPreExistingTests
     /// <summary>
     /// Whether a fix held for a report is read of what the run keeps of where that fix stands, never of its visits walked
     /// for each line: an issue sent to fix, k issues joined to it, and a triage that looks them up once the fix is done -
-    /// the fix's k visits that ended done read from the records as an earlier release left them, each before that triage's
+    /// the fix's k visits that ended done read from the records, each before that triage's
     /// report was met, so none says its fix did not hold - and a second look costs work linear in k. Red where each line
     /// asks of each done visit of its fix whether the report was met after it (TakenIssues.FixDidNotHold over the visits,
     /// as TakenIssues.FixesMet reads them once for a look): k lines, each walking k visits.
@@ -6401,7 +6399,7 @@ public sealed class FlowPreExistingTests
         _ = LinearWork.Grows(size => look[size], 10, "the steps of a look at the issues joined to a fix of many visits");
 
         // A run in which the k issues joined the first one's fix and that fix's visit ended done, paused while the last
-        // triage holds, its records left as an earlier release wrote them with k done visits of that fix, and then taken up
+        // triage holds, its records given k done visits of that fix, and then taken up
         // by a session whose triage looks the issues up as many times as given: the steps that session takes, counted.
         async Task<long> Looked(int size, int looks)
         {
@@ -6471,37 +6469,17 @@ public sealed class FlowPreExistingTests
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
             records.Dispose();
 
-            // The run's records as an earlier release wrote them, with the fix's visit that ended done there k times: each
-            // a visit of the one fix, raised by the first triage, ended done before the last triage's report was met.
-            _ = EarlierRelease.NamesOf072(layout);
+            // The run's records with the fix's visit that ended done there k times: each a visit of the one fix, raised by
+            // the first triage, ended done before the last triage's report was met.
             var flow = store.ReadFlow(layout)!;
             Assert.All(flow.Steps, step => Assert.Null(step.Error));
-            var visit = flow.Steps.Single(step => step.RaisedBy == "triage" && step.Group);
-            var members = flow.Steps.Where(step => step.Instance.StartsWith(visit.Instance + ".", StringComparison.Ordinal)).ToList();
+            var ids = FlowInstanceTree.Of(flow);
+            var visit = flow.Steps.Single(step => step.Group && step.RaisedBy is { } raiser && ids.Spelt(raiser) == "triage");
 
             // The visits the run made of the recovery for the joined issues hold its places up to the highest: the visits added
             // are placed after them.
-            var taken = flow.Steps.Count(step => step.Instance.StartsWith(visit.Instance + "+", StringComparison.Ordinal) && !step.Instance.Contains('.', StringComparison.Ordinal));
-            List<FlowStepRecord> visits = [];
-
-            for (var at = 2; at <= size; at++)
-            {
-                var id = $"{visit.Instance}+{(taken + at).ToString(System.Globalization.CultureInfo.InvariantCulture)}";
-                visits.Add(visit with { Instance = id, Visit = at });
-                visits.AddRange(members.Select(member => member with { Instance = id + member.Instance[visit.Instance.Length..] }));
-            }
-
-            store.WriteFlow(layout, flow with { Steps = [.. flow.Steps, .. visits] });
-
-            foreach (var made in visits)
-            {
-                var from = made.Instance.Contains('.', StringComparison.Ordinal) ? visit.Instance + made.Instance[made.Instance.IndexOf('.', StringComparison.Ordinal)..] : visit.Instance;
-
-                if (store.ReadStepRecord(layout.OwnStepRecordFile(from)) is { } own)
-                {
-                    store.WriteStepRecord(layout.OwnStepRecordFile(made.Instance), own with { Instance = made.Instance, Visit = made.Visit });
-                }
-            }
+            var taken = flow.Steps.Select(step => ids.Spelt(step.Instance)).Count(spelt => spelt.StartsWith(ids.Spelt(visit.Instance) + "+", StringComparison.Ordinal) && !spelt.Contains('.', StringComparison.Ordinal));
+            AddVisits(store, layout, flow, visit, taken, size);
 
             IReadOnlyList<string> found = [];
             var again = new FakeRunner().OnAsync("triage", async run =>
@@ -10549,7 +10527,7 @@ public sealed class FlowPreExistingTests
                     // keeps the second waiting behind it ends all the same, and its asserts say so.
                     if (run.Spelling == "recover.diagnose")
                     {
-                        await Task.WhenAny(secondStarted.Task, Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+                        await Task.WhenAny(secondStarted.Task, Task.Delay(TestBound.Hang, TestContext.Current.CancellationToken));
                     }
                     else
                     {
@@ -13879,6 +13857,7 @@ public sealed class FlowPreExistingTests
         private readonly OrchestratorLayout _layout;
         private readonly IFlowRunnerFacts _facts;
         private readonly Action<string>? _deleted;
+        private readonly Func<string?, string, string>? _files;
         private FlowRunRecords _records;
         private CrashingRecords _crashing;
         private int _writes;
@@ -13891,9 +13870,10 @@ public sealed class FlowPreExistingTests
         /// <param name="runner">What runs its steps, in every session.</param>
         /// <param name="facts">What the repository says of its runners and its issues; null where it keeps no issues.</param>
         /// <param name="deleted">Told of each read-only agent the run deletes, by the process that holds it alone; null where it deletes none.</param>
-        public OverSessions(WorkflowDefinition definition, FakeRunner runner, IFlowRunnerFacts? facts = null, Action<string>? deleted = null)
+        /// <param name="files">Reads the files the workflow names; null where the run reads none.</param>
+        public OverSessions(WorkflowDefinition definition, FakeRunner runner, IFlowRunnerFacts? facts = null, Action<string>? deleted = null, Func<string?, string, string>? files = null)
         {
-            (_definition, _runner, _facts, _deleted) = (definition, runner, facts ?? new RunnerFacts(), deleted);
+            (_definition, _runner, _facts, _deleted, _files) = (definition, runner, facts ?? new RunnerFacts(), deleted, files);
             _store = new(_harness.FileSystem, _harness.Output);
             _layout = OrchestratorLayout.Of(new HarnessLayout(_temp.Path, _temp.Path), "r1");
             (_records, _crashing, Said, Watched, Engine) = Made(resume: null);
@@ -14095,7 +14075,7 @@ public sealed class FlowPreExistingTests
             var crashing = new CrashingRecords(records, _ => false, lands: false, picksStep: (_, _) => _cutAt > 0 && ++_writes == _cutAt, picksQuestions: _ => _questionsToo && _cutAt > 0 && ++_writes == _cutAt);
             var said = new Said(crashing);
             var watched = new Watched(_runner.Starts, said, _ => false);
-            return (records, crashing, said, watched, TestAdvice.Coordinator(_definition, _runner, _facts, _clock, records: watched, resume: resume, updates: () => _store.ReadFlowUpdates(_layout), deleteAgent: _deleted is null ? null : Deletes, heldAsked: _ => HeldAsked?.Invoke(), seatsLetGo: LetGoOf));
+            return (records, crashing, said, watched, TestAdvice.Coordinator(_definition, _runner, _facts, _clock, records: watched, resume: resume, workflowFile: _files, updates: () => _store.ReadFlowUpdates(_layout), deleteAgent: _deleted is null ? null : Deletes, heldAsked: _ => HeldAsked?.Invoke(), seatsLetGo: LetGoOf));
 
             void LetGoOf(IReadOnlyList<FlowInstance> let)
             {
@@ -17768,73 +17748,7 @@ public sealed class FlowPreExistingTests
     }
 
     /// <summary>
-    /// A visit of the recovery whose record keeps no thread - which only a release older than 0.7.2 wrote, every release from
-    /// 0.7.0 on writing it with the visit's first record - refuses the take-up (13), naming the run and the visit, in the one
-    /// wording of a record such a release wrote: this build takes up no such record, and reads none by a path of its own.
-    /// Nothing of the run is changed. Red where the take-up reads such a visit (FlowResume.Load).
-    /// </summary>
-    [Fact]
-    public async Task AVisitRecordedWithoutItsThread_RefusesTheTakeUp_AsOneOnlyAReleaseOlderThan072Wrote_NothingChanged()
-    {
-        var runner = new FakeRunner()
-            .On("think1", asked => asked == 1 ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the lexer", blocks: true)]) : FlowStepResult.Ended(passed: true, HarnessExit.Success))
-            .On("triage", run => Course("fix", run.Issue!.Title));
-        using var flow = new OverSessions(Parse(Reporters(1)), runner);
-        Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
-        flow.LetGo();
-
-        // As only a release older than 0.7.2 wrote it: no thread in the visit's records.
-        Assert.True(EarlierRelease.Unwritten(flow.Layout, "recover", "thread") > 0);
-        List<(string Path, string Bytes)> Files() => [.. Directory.EnumerateFiles(flow.Layout.Directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(path => (path, Convert.ToBase64String(File.ReadAllBytes(path))))];
-        var before = Files();
-
-        var refused = Assert.Throws<HarnessException>(() => flow.TakeUp());
-
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-        Assert.Equal(
-            "run 'r1' cannot be read: 'recover', a visit of its recovery whose record keeps no thread, was written by a release older than 0.7.2, and this build reads no record in a shape only such a release wrote; "
-                + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed.",
-            refused.Message);
-        Assert.Equal(before, Files());
-    }
-
-    /// <summary>
-    /// A visit of the recovery whose record keeps no thread and says it is no group is read as a visit by its place, as the
-    /// engine reads it, and refuses the take-up (13) in the one wording of a record only a release older than 0.7.2 wrote:
-    /// what a record says of its own kind never decides whether it is a visit, so the engine is never handed one it fails on.
-    /// Nothing of the run is changed. Red where the take-up asks the record's own kind (FlowScope.Placed.IsRecoveryVisit).
-    /// </summary>
-    [Fact]
-    public async Task AVisitRecordedWithoutItsThread_ThatSaysItIsNoGroup_IsReadAsAVisitByItsPlace_AndRefusesTheTakeUp_NothingChanged()
-    {
-        var runner = new FakeRunner()
-            .On("think1", asked => asked == 1 ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the lexer", blocks: true)]) : FlowStepResult.Ended(passed: true, HarnessExit.Success))
-            .On("triage", run => Course("fix", run.Issue!.Title))
-            .On("diagnose", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "no cause found"));
-        using var flow = new OverSessions(Parse(Reporters(1)), runner);
-
-        // The visit fails and asks: it is left at work, so its record holds nothing only a visit's own record may.
-        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
-        flow.LetGo();
-
-        // No thread in the visit's records, and each says it is no group, as no release wrote it.
-        Assert.True(EarlierRelease.Unwritten(flow.Layout, "recover", "thread") > 0);
-        Assert.Equal(2, EarlierRelease.Edited(flow.Layout, "recover", "group", JsonValue.Create(false)));
-        List<(string Path, string Bytes)> Files() => [.. Directory.EnumerateFiles(flow.Layout.Directory, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(path => (path, Convert.ToBase64String(File.ReadAllBytes(path))))];
-        var before = Files();
-
-        var refused = Assert.Throws<HarnessException>(() => flow.TakeUp());
-
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-        Assert.Equal(
-            "run 'r1' cannot be read: 'recover', a visit of its recovery whose record keeps no thread, was written by a release older than 0.7.2, and this build reads no record in a shape only such a release wrote; "
-                + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed.",
-            refused.Message);
-        Assert.Equal(before, Files());
-    }
-
-    /// <summary>
-    /// An engine handed a state no take-up read - a visit of the recovery in it keeping no thread, which the take-up refuses -
+    /// An engine handed a state no session left - a visit of the recovery in it keeping no thread, which its first record says -
     /// fails as a defect, naming the visit: the thread its work goes on in is never guessed at. Red where the engine takes
     /// up such a visit in a thread of none (the coordinator's take-up of a resume).
     /// </summary>
@@ -17852,7 +17766,7 @@ public sealed class FlowPreExistingTests
 
         var defect = Assert.Throws<InvalidOperationException>(() => TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), new JumpingClock(), resume: threadless));
 
-        Assert.Equal("'recover' is a visit of the recovery whose record keeps no thread: a state no take-up read, which refuses it (FlowResume.Load).", defect.Message);
+        Assert.Equal("'recover' is a visit of the recovery whose record keeps no thread: a state no session left.", defect.Message);
     }
 
     /// <summary>
@@ -18335,67 +18249,6 @@ public sealed class FlowPreExistingTests
         Assert.Equal(
             [("triage", FlowInstanceState.Failed), ("triage+2", FlowInstanceState.Done)],
             coordinator.Instances.Values.Where(instance => instance.Step.Name == "triage").Select(instance => (instance.Spelling, instance.State)));
-    }
-
-    /// <summary>
-    /// A triage whose record names no attempt of the report it was raised for is one only a release older than 0.7.0 wrote:
-    /// the take-up refuses the run (13), naming it and the triage, never guessing which report raised it. Red where the
-    /// take-up reads such a record by a path of its own (FlowStepRecord.OnlyOlderReleasesWrote).
-    /// </summary>
-    [Fact]
-    public async Task ATriageWhoseRecordNamesNoAttemptOfItsReport_IsRefusedByTheTakeUp()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse("""
-            name: flow
-            recover:
-              onSuccess: failed-step
-              onFailure: pause
-              steps:
-                - name: mend
-                  type: orient
-            steps:
-              - name: think
-                type: reason
-                prompt: work.md
-                outputs: work.json
-                onPreExisting: triage
-              - name: triage
-                type: reason
-                prompt: triage.md
-                outputs: pre-existing.json
-                raised: preExisting
-                onAddress: recover
-                onFailure: continue
-            """);
-        var runner = new FakeRunner().On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a broken test")]));
-        var harness = new HarnessFactory();
-        var store = new OrchestrationStore(harness.FileSystem, harness.Output);
-        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
-        var cancel = TestContext.Current.CancellationToken;
-
-        using (var records = new FlowRunRecords(harness.FileSystem, store, layout, FlowRunContext.Of("r1", definition)))
-        {
-            // The process ends at the triage's first record, which lands: the reporter's record still owes its issue.
-            var crashing = new CrashingRecords(records, _ => false, picksStep: (instance, _) => instance == "triage");
-            _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: crashing).EndsAsync(cancel);
-            Assert.True(crashing.Ended);
-        }
-
-        // The triage's record as only such a release wrote it: no attempt of the report it was raised for.
-        _ = EarlierRelease.NamesOf072(layout);
-        var flow = store.ReadFlow(layout)!;
-        Assert.True(flow.Steps.Single(step => step.Instance == "triage").ReportedIn > 0);
-        store.WriteFlow(layout, flow with { Steps = [.. flow.Steps.Select(step => step.Instance == "triage" ? step with { ReportedIn = null } : step)] });
-        var triageFile = layout.OwnStepRecordFile("triage");
-        store.WriteStepRecord(triageFile, store.ReadStepRecord(triageFile)! with { ReportedIn = null });
-
-        var refused = Assert.Throws<HarnessException>(() => new FlowResume(store, layout, harness.FileSystem).Load(definition, store.ReadDefinition(layout)!));
-
-        Assert.Equal(
-            (HarnessExit.Refused, "run 'r1' cannot be read: 'triage', a triage whose record names no attempt of the step that reported its issue, was written by a release older than 0.7.2, and this build reads no record in a shape only such a release wrote; "
-                + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed."),
-            (refused.ExitCode, refused.Message));
     }
 
     /// <summary>

@@ -79,6 +79,61 @@ public sealed class RerunTreeTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// A copy that stands at the commit with a submodule not placed in it - the run was stopped as it was checked out - has it
+    /// placed at the next view, so no test is red for its want; and nothing else of the copy is written.
+    /// </summary>
+    [Fact]
+    public async Task ACopyStoppedBeforeItsSubmoduleWasPlaced_HasItAtTheNextView_NothingElseWritten()
+    {
+        using var kit = await Kit.MakeAsync();
+        using var elsewhere = new TempDirectory();
+        await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
+        elsewhere.WriteFile("lib.txt", "lib\n");
+        await kit.Harness.CommitAllAsync(elsewhere.Path, "the library", Token);
+        await kit.Harness.RunGitAsync(kit.Main, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib"], Token);
+        kit.Write("a.txt", Its);
+        var commit = await kit.CommitAsync("the item");
+        var without = Kit.Without(kit.Sides("a.txt", Lines, Its));
+        var view = await kit.ViewAsync(commit, without, kit.Counting());
+        Assert.Equal("lib\n", kit.InCopy("lib/lib.txt"));
+
+        var record = Path.Combine(kit.Main, ".git", "worktrees", Path.GetFileName(view.Copy), "modules");
+        kit.Harness.FileSystem.DeleteDirectory(Path.Combine(view.Copy, "lib"));
+        kit.Harness.FileSystem.DeleteDirectory(record);
+        Directory.CreateDirectory(Path.Combine(view.Copy, "lib"));
+        kit.Age();
+
+        await kit.ViewAsync(commit, without, kit.Counting());
+
+        Assert.Equal("lib\n", kit.InCopy("lib/lib.txt"));
+        Assert.Equal(Lines, kit.InCopy("a.txt"));
+        Assert.Equal(LongAgo, File.GetLastWriteTimeUtc(Path.Combine(view.Copy, "a.txt")));
+    }
+
+    /// <summary>What a file was before the item's change is the tree's with that change taken out, others' of it kept; one that cannot be taken out says why.</summary>
+    [Fact]
+    public async Task WhatAFileWas_IsTheTreesWithTheItemsChangeTakenOut()
+    {
+        using var kit = await Kit.MakeAsync();
+        kit.Write("a.txt", Theirs);
+        kit.Write("x.txt", "x\n");
+        kit.Write("y.txt", "others'\n");
+        kit.Delete("b.txt");
+
+        var before = await kit.Rerun().BeforeAsync(
+            kit.Main,
+            Kit.Without(kit.Sides("a.txt", Lines, Its), kit.Sides("b.txt", "b\n", null), kit.Sides("x.txt", null, "x\n"), kit.Sides("y.txt", null, "y\n")),
+            AnchorIdRules.From(new AnchorSettings()),
+            kit.Layout.TempDirectory,
+            Token);
+
+        Assert.Equal(
+            [("a.txt", true, TheirsAlone, false), ("b.txt", true, "b\n", false), ("x.txt", false, null, false), ("y.txt", true, null, true)],
+            before.Select(file => (file.Path, file.Stood, file.Content is { } held ? Encoding.UTF8.GetString(held) : null, file.Why is not null)));
+        Assert.All(before, file => Assert.Null(file.Problem()));
+    }
+
+    /// <summary>
     /// What the last view wrote and this one does not name goes back to the commit: a file the commit holds is put back as
     /// it holds it, and one it does not is removed with the directories that leaves empty; what stayed alike keeps its time.
     /// </summary>

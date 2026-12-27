@@ -297,6 +297,11 @@ internal sealed record RunnerStart
 
         RunnerStart? Managed(string manager)
         {
+            if (manager == "yarn" && tree is not null)
+            {
+                ServedYarn(tree, tree.Start);
+            }
+
             // Its command where its readings say it stands (pnpm's past its pm and with's version): none known where none
             // surely does - its m, read as its -r, before it, its name running one itself, an option before it.
             if (CommandAt(command.Program, arguments, Quiet(arguments)) is not { } at || at >= arguments.Count)
@@ -411,7 +416,7 @@ internal sealed record RunnerStart
     /// server.js</c>. npm's lifecycle commands - <c>install</c>, <c>ci</c>, <c>install-test</c> (<c>it</c>),
     /// <c>install-ci-test</c> (<c>cit</c>), <c>rebuild</c>, <c>pack</c>, <c>publish</c>, <c>version</c> and the other
     /// names npm gives them - run the lifecycle scripts npm names for each (<see cref="NpmLifecycles"/>); yarn's
-    /// installs, pack, publish and version theirs, yarn 1's and yarn 4's at once, given no command an install
+    /// installs, pack, publish and version theirs, given no command an install
     /// (<see cref="YarnLifecycles"/>); pnpm's every command (<see cref="PnpmCommands"/>) but a script's run and those
     /// that run a program its words name every lifecycle script the project defines, which of them install not read
     /// from pnpm's code (<see cref="PnpmLifecycle"/>) - one the project gives a script's name that is no lifecycle
@@ -433,8 +438,7 @@ internal sealed record RunnerStart
     /// of the manager's commands - pnpm's <c>exec</c>, <c>dlx</c> and <c>create</c>, which run a program its words name
     /// - a word npm reads as no command of its own or as two, a word pnpm takes as none of its commands that names
     /// no script of the project's, which pnpm runs as a program (its fallback, <see cref="PnpmCommands"/>), or a name yarn
-    /// is given to run that names none, by which it runs a program the project's dependencies install (yarn 1.22.22's
-    /// src/cli/commands/run.js, getBinEntries; yarn 4.9.2's plugin-essentials run.ts, getPackageAccessibleBinaries) or,
+    /// is given to run that names none, by which it runs a program the project's dependencies install (yarn 4.9.2's plugin-essentials run.ts, getPackageAccessibleBinaries) or,
     /// where it holds a colon, the script of that name another workspace gives (run.ts).
     /// </summary>
     /// <param name="tree">Where the command starts, its files, and its environment and workspace where they are known.</param>
@@ -451,9 +455,14 @@ internal sealed record RunnerStart
             return null;
         }
 
+        if (manager == "yarn" && (tree.Project is { } walk ? walk(ProjectWalk.Yarn).Path : tree.Start) is { } yarns)
+        {
+            ServedYarn(tree, yarns);
+        }
+
         var at = Quiet(arguments);
 
-        // yarn given no command installs (yarn 1's and yarn 4's default command); npm and pnpm given none print their help.
+        // yarn given no command installs (its default command); npm and pnpm given none print their help.
         if (at >= arguments.Count)
         {
             if (manager != "yarn")
@@ -672,27 +681,42 @@ internal sealed record RunnerStart
         new(["version"], ["preversion", "version", "postversion"], [], Operand: true),
     ];
 
-    /// <summary>The lifecycle scripts yarn's installs run in the project, in order: yarn 1.22.22's (its lib/cli.js, wrapLifecycle), which yarn 4.19.0's (its bin/yarn.js, a workspace's preinstall, install and postinstall) are the first of.</summary>
-    private static readonly string[] YarnInstallScripts = ["preinstall", "install", "postinstall", "prepublish", "prepare"];
+    /// <summary>The lifecycle scripts yarn's installs run in the project, in order (yarn 4.19.0's bin/yarn.js, a workspace's own).</summary>
+    private static readonly string[] YarnInstallScripts = ["preinstall", "install", "postinstall"];
 
     /// <summary>
-    /// yarn's commands that run the project's lifecycle scripts, yarn 1's and yarn 4's at once - one name runs either, and
-    /// which a project has is not told by the command: an install - given no command, install, and each command yarn 1.22.22
-    /// wraps in its lifecycle (add, unplug) or yarn 4.19.0 installs after (add, dedupe, link, rebuild, remove, set
-    /// resolution, unlink, unplug, up, upgrade-interactive, version, workspaces focus) - runs the install's
-    /// (<see cref="YarnInstallScripts"/>) whatever it is given; pack its prepack and postpack, both versions'; yarn 1's
-    /// publish prepublish, prepare, prepublishOnly, prepack, postpack, publish and postpublish, yarn 4's npm publish
-    /// prepublish, prepack and postpack; yarn 1's version its preversion, version and postversion, then yarn 4's install.
-    /// The install first, which the default command is.
+    /// yarn's commands that run the project's lifecycle scripts, yarn 4.19.0's: an install - given no command, install, and
+    /// each command it installs after (add, dedupe, link, rebuild, remove, set resolution, unlink, unplug, up,
+    /// upgrade-interactive, version, workspaces focus) - runs the install's (<see cref="YarnInstallScripts"/>) whatever it
+    /// is given; pack its prepack and postpack; npm publish prepublish, prepack and postpack. The install first, which the
+    /// default command is. yarn 1 is not served (<see cref="ServedYarn"/>).
     /// </summary>
     private static readonly PackageLifecycle[] YarnLifecycles =
     [
-        new(["install", "add", "dedupe", "link", "rebuild", "remove", "set resolution", "unlink", "unplug", "up", "upgrade-interactive", "workspaces focus"], [], YarnInstallScripts, Installs: true),
+        new(["install", "add", "dedupe", "link", "rebuild", "remove", "set resolution", "unlink", "unplug", "up", "upgrade-interactive", "version", "workspaces focus"], [], YarnInstallScripts, Installs: true),
         new(["pack"], [], ["prepack", "postpack"]),
-        new(["publish"], [], ["prepublish", "prepare", "prepublishOnly", "prepack", "postpack", "publish", "postpublish"]),
         new(["npm publish"], [], ["prepublish", "prepack", "postpack"]),
-        new(["version"], [], ["preversion", "version", "postversion", .. YarnInstallScripts], Installs: true),
     ];
+
+    /// <summary>
+    /// Refuses a command of yarn's in a project of yarn 1's, which is not served, in the words that say what tells it and what to use instead (<see cref="ProjectScripts.FirstYarn"/>). Nothing where the tree the command starts
+    /// in is not known.
+    /// </summary>
+    /// <param name="tree">Where the command starts.</param>
+    /// <param name="directory">The project's directory.</param>
+    /// <exception cref="HarnessException">The project is one of yarn 1's (<see cref="HarnessExit.Refused"/>).</exception>
+    private static void ServedYarn(RunnerTree tree, string directory)
+    {
+        if (tree.Root is { } root && (tree.Scripts ?? new ProjectScripts()).FirstYarn(tree.Files, directory, root) is { } told)
+        {
+            throw new HarnessException(
+                HarnessExit.Refused,
+                $"{told}, and yarn 1 is not served: move the project to yarn {YarnServed} ('corepack use yarn@{YarnServed}' in its root), npm or pnpm.");
+        }
+    }
+
+    /// <summary>The yarn a project of yarn 1's is told to move to.</summary>
+    internal const string YarnServed = "4";
 
     /// <summary>
     /// pnpm's commands, each by every name it takes, as pnpm 11.29.0's own source names them: the commands its
@@ -2068,7 +2092,7 @@ internal sealed record RunnerStart
     }
 
     /// <summary>Where <paramref name="tests"/> start, and their files.</summary>
-    private static RunnerTree TreeOf(SplitTests tests) => new(tests.Files, tests.Start, tests.ProjectScripts);
+    private static RunnerTree TreeOf(SplitTests tests) => new(tests.Files, tests.Start, tests.ProjectScripts) { Root = tests.Tree };
 }
 
 /// <summary>
@@ -2101,10 +2125,10 @@ public sealed class ProjectScripts
     /// <summary>The project each walk the check made found, by the walk and the directory it began at (<see cref="Found"/>).</summary>
     private readonly Dictionary<(ProjectWalk Walk, string Reads), ReadPlace> _found = [];
 
-    /// <summary>What each manager's settings files say of where it runs its command, by the files and the directory it reads its words in (<see cref="Moves"/>).</summary>
-    private readonly Dictionary<(SettingsFiles Files, string Reads), IReadOnlyList<MovingSetting>> _moves = [];
+    /// <summary>What each directory a yarn project was looked for from tells of a yarn that is not served, by that directory (<see cref="FirstYarn"/>).</summary>
+    private readonly Dictionary<string, string?> _yarns = new(StringComparer.Ordinal);
 
-    /// <summary>What each of npm's or yarn's settings files the check read says of where it runs its command, by its path (<see cref="Says"/>).</summary>
+    /// <summary>What each of npm's settings files the check read says of where it runs its command, by its path (<see cref="Says"/>).</summary>
     private readonly Dictionary<string, IReadOnlyList<MovingSetting>> _says = new(StringComparer.Ordinal);
 
     /// <summary>What the way up from each directory the check walked from found, by the files and that directory (<see cref="WayUp"/>).</summary>
@@ -2154,29 +2178,75 @@ public sealed class ProjectScripts
     }
 
     /// <summary>
-    /// The settings of <paramref name="files"/> that run their manager's command elsewhere from <paramref name="reads"/>, as
-    /// <paramref name="read"/> reads them (<see cref="ManagerSettings.Moving"/>), read the first time the check asks: the
-    /// commands of a project's scripts that start in one directory read its files once - those of a manager whose files are
-    /// told by that directory alone (yarn's; npm's are its root's, <see cref="NpmWorkspaces.RootOf"/>, which its words tell).
+    /// What tells that the project in <paramref name="directory"/> is one of yarn 1's, as a clause; null where nothing does. The nearest at or above it, up to <paramref name="root"/>, that says which yarn it is told by: the
+    /// <c>packageManager</c> of a <c>package.json</c>, a <c>.yarnrc.yml</c>, which yarn 1 does not read, or the first lines of a <c>yarn.lock</c>. Each directory looked at once for a check.
     /// </summary>
-    /// <param name="files">The files.</param>
-    /// <param name="reads">The directory the manager reads its words in.</param>
-    /// <param name="read">How they are read.</param>
-    internal IReadOnlyList<MovingSetting> Moves(SettingsFiles files, string reads, Func<IReadOnlyList<MovingSetting>> read)
+    /// <param name="files">The file system it is on.</param>
+    /// <param name="directory">The project's directory, whole.</param>
+    /// <param name="root">The directory the look ends at; the project's alone where it is not below it.</param>
+    internal string? FirstYarn(IFileSystem files, string directory, string root)
     {
-        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(files);
 
-        if (!_moves.TryGetValue((files, reads), out var moves))
+        var walked = new List<string>();
+        string? told = null;
+
+        for (var at = directory; at is not null; at = at == root || !PathContainment.IsInsideOrSame(root, at, PathCase.Compared) ? null : PlatformPaths.DirectoryAbove(at))
         {
-            moves = read();
-            _moves[(files, reads)] = moves;
+            Work.Step();
+
+            if (_yarns.TryGetValue(at, out told))
+            {
+                break;
+            }
+
+            walked.Add(at);
+
+            if (Told(at, out told))
+            {
+                break;
+            }
         }
 
-        return moves;
+        foreach (var at in walked)
+        {
+            _yarns[at] = told;
+        }
+
+        return told;
+
+        bool Told(string at, out string? first)
+        {
+            var package = Path.Combine(at, "package.json");
+            first = null;
+
+            if (Of(files, package).Manager is { } manager)
+            {
+                first = manager.StartsWith("yarn@", StringComparison.Ordinal) && manager["yarn@".Length..].Split('.')[0] is "0" or "1" ? $"'{package}' names '{manager}' as its package manager" : null;
+
+                return true;
+            }
+
+            if (files.IsFileOrUnlooked(Path.Combine(at, ".yarnrc.yml")))
+            {
+                return true;
+            }
+
+            var locked = Path.Combine(at, "yarn.lock");
+
+            if (!files.IsFileOrUnlooked(locked))
+            {
+                return false;
+            }
+
+            first = files.ReadAllText(locked).Contains("# yarn lockfile v1", StringComparison.Ordinal) ? $"'{locked}' is one yarn 1 wrote" : null;
+
+            return true;
+        }
     }
 
     /// <summary>
-    /// What the settings file at <paramref name="path"/> - npm's <c>.npmrc</c>, yarn's <c>.yarnrc</c> - says of where its
+    /// What the settings file at <paramref name="path"/> - npm's <c>.npmrc</c> - says of where its
     /// manager runs its command (<see cref="ManagerSettings"/>), as <paramref name="read"/> reads it, read the first time the
     /// check asks, as pnpm's are (<see cref="Settled"/>): however many directories its manager starts in below it, the file
     /// is read once.
@@ -2198,7 +2268,7 @@ public sealed class ProjectScripts
 
     /// <summary>
     /// What the way up from <paramref name="directory"/> through the settings files <paramref name="files"/> found
-    /// (<see cref="ManagerSettings"/>: yarn's nearest <c>.yarnrc</c> that names where it runs its command; npm's
+    /// (<see cref="ManagerSettings"/>: npm's
     /// <c>.npmrc</c> of each project above that may be its root, the root's alone read where it is told), and how far it
     /// went; none where the check has not walked it yet.
     /// </summary>
@@ -2306,6 +2376,7 @@ public sealed class ProjectScripts
         var scripts = new Dictionary<string, string>(StringComparer.Ordinal);
         var workspaces = false;
         string? name = null;
+        string? manager = null;
         IReadOnlyList<string>? patterns = [];
 
         try
@@ -2314,6 +2385,7 @@ public sealed class ProjectScripts
             {
                 workspaces = project.TryGetPropertyValue("workspaces", out var packages) && packages is JsonObject or JsonArray { Count: > 0 };
                 name = project.TryGetPropertyValue("name", out var named) && named is JsonValue value && value.TryGetValue<string>(out var spelt) && spelt.Length > 0 ? spelt : null;
+                manager = project.TryGetPropertyValue("packageManager", out var used) && used is JsonValue by && by.TryGetValue<string>(out var spec) && spec.Length > 0 ? spec : null;
                 patterns = packages is null ? [] : WorkspacePatterns(packages);
 
                 if (project.TryGetPropertyValue("scripts", out var held) && held is JsonObject given)
@@ -2332,7 +2404,7 @@ public sealed class ProjectScripts
             return new ProjectFile(directory, None, $"'{path}' is there but does not read: {ex.Message.TrimEnd('.')}");
         }
 
-        return new ProjectFile(directory, scripts, Unread: null, workspaces) { Name = name, Patterns = patterns };
+        return new ProjectFile(directory, scripts, Unread: null, workspaces) { Name = name, Manager = manager, Patterns = patterns };
     }
 
     /// <summary>
@@ -2389,6 +2461,9 @@ internal sealed record ProjectFile(string Directory, IReadOnlyDictionary<string,
 
     /// <summary>Its <c>name</c>, where it gives one as text; <see langword="null"/> where it gives none, or does not read.</summary>
     public string? Name { get; init; }
+
+    /// <summary>Its <c>packageManager</c>, the manager and its version, where it gives one as text; <see langword="null"/> where it gives none, or does not read.</summary>
+    public string? Manager { get; init; }
 
     /// <summary>
     /// The patterns its <c>workspaces</c> names its packages by (<see cref="NpmWorkspaces"/>): none where it names none;
@@ -2581,6 +2656,9 @@ internal sealed record RunnerTree(IFileSystem Files, string Start, ProjectScript
     /// <param name="directory">The directory, from a root.</param>
     /// <exception cref="UntoldPathException">Where a link on the way leads cannot be told past a place (<see cref="IFileSystem.ResolveLinks(string)"/>).</exception>
     internal string Leads(string directory) => (Scripts ?? new ProjectScripts()).Leads(Files, directory);
+
+    /// <summary>The root of the tree the command starts in, whole; <see langword="null"/> where it is not known.</summary>
+    public string? Root { get; init; }
 
     /// <summary>
     /// What a variable of the environment the command starts with holds - <see langword="null"/> where none sets it; none

@@ -932,102 +932,6 @@ public sealed class FlowPlanToldTests
     }
 
     /// <summary>
-    /// The tellings an earlier build kept inside a step's record stand across the resume that takes the run up, though the
-    /// step is never written again: the resume makes the step's log whole of them once, its own record and the run's log of
-    /// its steps naming the log, so the session's writes about every other step leave the step's tellings read as they were.
-    /// Red where the resume holds them and leaves the log unmade, the session's first write saying the step was told
-    /// nothing (<c>FlowResume.Load</c>).
-    /// </summary>
-    [Fact]
-    public async Task TellingsAnEarlierBuildKeptInAStepsRecord_StandAcrossTheResume_ThoughTheStepIsNeverWrittenAgain()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse();
-        var (harness, layout, told, recordFile) = await WatcherToldByAMessageAsync(temp, definition);
-
-        // The watcher's own record made as an earlier build wrote it: its tellings inside it, and no log of them.
-        var record = harness.OrchestrationStore.ReadStepRecord(recordFile)!;
-        var tellings = harness.OrchestrationStore.ReadStepTold(layout, record, KeysOf(harness, layout)).Told;
-        Assert.Equal([("u1", FlowStepTold.ByMessage)], tellings.Select(one => (one.Update, one.How)));
-        File.Delete(told);
-        harness.OrchestrationStore.WriteStepRecord(recordFile, record with { Told = tellings, ToldKept = null });
-
-        var (_, _, again) = Records("r1", temp.Path, definition);
-        var resumedRunner = new FakeRunner();
-        _ = WatcherRunner(
-            resumedRunner,
-            new StepStarts.Gate<FlowStepResult>(resumedRunner.Starts),
-            (run, cancellationToken) => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)),
-            (run, cancellationToken) => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
-
-        using (again)
-        {
-            var resumed = TestAdvice.Coordinator(definition, resumedRunner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: again, resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!), updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
-
-            var end = await DriveAsync(resumed);
-            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
-        }
-
-        // The watcher never ran again; the run's log of its steps and its own record name its log, which holds the telling.
-        Assert.DoesNotContain("planning.watch", resumedRunner.Started);
-        Assert.Equal([("u1", FlowStepTold.ByMessage)], harness.OrchestrationStore.ReadSpeltTold(layout, "planning.watch")!.Select(one => (one.Update, one.How)));
-        var own = harness.OrchestrationStore.ReadStepRecord(recordFile)!;
-        Assert.Null(own.Told);
-        Assert.Equal(new FlowStepToldKept(1, new FileInfo(told).Length), own.ToldKept);
-        Assert.Equal([("u1", FlowStepTold.ByMessage)], harness.OrchestrationStore.ReadStepTold(layout, own, KeysOf(harness, layout)).Told.Select(one => (one.Update, one.How)));
-    }
-
-    /// <summary>
-    /// A resume that makes a step's log whole of the tellings an earlier build kept in its record, and fails as it writes
-    /// the second of its two files, leaves what the next resume holds again exactly: the log is made before the record
-    /// that names it, so a failure between them leaves the record holding the tellings and naming no log, and the next
-    /// resume makes the log whole once more - the telling held once, never twice and never lost. Red where the record
-    /// naming the log is written before the log is made, the next resume refusing a record that names a log not there
-    /// (FlowResume.ToldWhole, its order).
-    /// </summary>
-    [Fact]
-    public async Task AResumeThatFailsBetweenMakingAStepsLogWholeAndItsRecord_LeavesTheNextResumeHoldingTheTellingOnce()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse();
-        var (harness, layout, told, recordFile) = await WatcherToldByAMessageAsync(temp, definition);
-
-        // The watcher's own record made as an earlier build wrote it: its tellings inside it, and no log of them.
-        var record = harness.OrchestrationStore.ReadStepRecord(recordFile)!;
-        var tellings = harness.OrchestrationStore.ReadStepTold(layout, record, KeysOf(harness, layout)).Told;
-        File.Delete(told);
-        harness.OrchestrationStore.WriteStepRecord(recordFile, record with { Told = tellings, ToldKept = null });
-
-        // The first resume's second file written in the watcher's directory fails, as a full disk would.
-        var failing = new SecondWriteInFails(harness.FileSystem, Path.GetDirectoryName(recordFile)!);
-        var store = new OrchestrationStore(failing, harness.Output);
-        var failed = Assert.Throws<IOException>(() => new FlowResume(store, layout, failing).Load(definition, store.ReadDefinition(layout)!));
-        Assert.Equal(SecondWriteInFails.Why, failed.Message);
-        Assert.True(File.Exists(told));
-        Assert.Null(harness.OrchestrationStore.ReadStepRecord(recordFile)!.ToldKept);
-
-        var (_, _, again) = Records("r1", temp.Path, definition);
-        var resumedRunner = new FakeRunner();
-        _ = WatcherRunner(
-            resumedRunner,
-            new StepStarts.Gate<FlowStepResult>(resumedRunner.Starts),
-            (run, cancellationToken) => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)),
-            (run, cancellationToken) => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
-
-        using (again)
-        {
-            var resumed = TestAdvice.Coordinator(definition, resumedRunner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: again, resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!), updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
-
-            var end = await DriveAsync(resumed);
-            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
-        }
-
-        Assert.Equal([("u1", FlowStepTold.ByMessage)], harness.OrchestrationStore.ReadSpeltTold(layout, "planning.watch")!.Select(one => (one.Update, one.How)));
-        Assert.Single(File.ReadAllLines(told));
-        Assert.Equal(new FlowStepToldKept(1, new FileInfo(told).Length), harness.OrchestrationStore.ReadStepRecord(recordFile)!.ToldKept);
-    }
-
-    /// <summary>
     /// The real file system, save that the second file written whole into <paramref name="directory"/> fails, as a full disk
     /// would, and nothing of it is written: whichever of a step's files is written second.
     /// </summary>
@@ -6343,110 +6247,6 @@ public sealed class FlowPlanToldTests
     }
 
     /// <summary>
-    /// A round added inside a handler's group whose <c>then</c> asked, taken up from records a release up to 0.7.2 left, which
-    /// wrote the update's entry naming the round before it put the group in progress again: the group ended, the redirect it
-    /// decided owed and its question open. The session that takes the run up puts the group in progress again and lets go of
-    /// what its end decided, as a session does - the redirect owed no more, the question withdrawn - so the round is built,
-    /// and the group's next end asks anew. Red where the group is reopened before the run's questions and redirects are read
-    /// back: its redirect stays, asking the question asked before (FlowCoordinator.Replay). And a session that ends as the
-    /// first write of its start lands leaves the next the same run: that write is of what the replay put in progress again,
-    /// though the work items that release left are settled at the same start. Red where an item's own record is written first,
-    /// with a state that holds the redirect no more (FlowCoordinator.WriteTheItemsSettled).
-    /// </summary>
-    /// <param name="crashes">Whether the session that takes the run up first ends as its first write lands.</param>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ARoundAddedInAHandlersGroupWhoseThenAsked_LetsGoOfIt_AsARunAnEarlierReleaseLeftIsTakenUp(bool crashes)
-    {
-        using var temp = new TempDirectory();
-        var flow = FailingAroundTheRound().Replace(
-            "  - name: rounds\n    dependsOn: [planning]\n    steps:",
-            "  - name: keep\n    steps:\n      - name: worker\n        type: create-agent\n        agent: maker\n  - name: scan\n    type: orient\n    dependsOn: [planning, keep]\n  - name: rounds\n    on: {step: scan, outcome: failure}\n    then: keep\n    steps:",
-            StringComparison.Ordinal);
-        Assert.NotEqual(FailingAroundTheRound(), flow);
-        var definition = Parse(flow, then: null);
-        var (harness, layout, records) = Records("r1", temp.Path, definition);
-        var store = harness.OrchestrationStore;
-        var crashing = new CrashingRecords(records, updates => updates.Updates.Any(update => update.AddedIteration is not null));
-        var runner = AddingThree([]).On("scan", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke"));
-        FlowFile asking;
-
-        using (records)
-        {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => store.ReadFlowUpdates(layout));
-            _ = await DriveAsync(coordinator, held: "openAgents");
-            asking = store.ReadSpeltFlow(layout)!;
-            Assert.Equal(("openAgents", "rounds"), (coordinator.OpenQuestions.Single().Kind, Assert.Single(asking.Redirects!).Handler));
-
-            Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var untaken), untaken);
-            var over = await DriveAsync(coordinator, held: "openAgents");
-            Assert.True(crashing.Ended, $"{over.Summary} | {string.Join("; ", UpdatesOf(harness, layout).Updates.Select(update => $"{update.Id} {update.State} {update.Why}"))}");
-        }
-
-        // As a release up to 0.7.2 left it: the entry naming the round, and the group, its source and its redirect as its end
-        // left them, the question open.
-        _ = EarlierRelease.NamesOf072(layout);
-        var left = store.ReadFlow(layout)!;
-        var ended = asking.Steps.Where(step => step.Instance is "rounds" or "scan").ToDictionary(step => step.Instance, StringComparer.Ordinal);
-        store.WriteFlow(layout, left with { Redirects = [asking.Redirects![0] with { Links = null }], Steps = [.. left.Steps.Select(AsItEnded)] });
-
-        foreach (var file in Directory.EnumerateFiles(layout.StepsDirectory, OrchestratorLayout.StepRecordFileName, SearchOption.AllDirectories).ToList())
-        {
-            var own = store.ReadStepRecord(file)!;
-
-            if (AsItEnded(own) is var was && !ReferenceEquals(was, own))
-            {
-                store.WriteStepRecord(file, was);
-            }
-        }
-
-        var questions = store.ReadFlowQuestions(layout)!;
-        store.WriteFlowQuestions(layout, questions with { Questions = [.. questions.Questions.Select(question => question.Kind == "openAgents" ? question with { State = "open" } : question)] });
-        Assert.Equal("rounds.items+2", UpdatesOf(harness, layout).Updates.Single().AddedIteration);
-
-        if (crashes)
-        {
-            Assert.True(EarlierRelease.StepsOf072(layout) > 0, "the record held nothing an earlier release did not write");
-            var (_, _, cut) = Records("r1", temp.Path, definition);
-            string? first = null;
-
-            using (cut)
-            {
-                var cutting = new CrashingRecords(cut, _ => false, picksStep: (instance, _) => (first ??= instance) is not null);
-                var taking = TestAdvice.Coordinator(definition, AddingThree([]), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: cutting, resume: new FlowResume(store, layout, harness.FileSystem).Load(definition, store.ReadDefinition(layout)!), updates: () => store.ReadFlowUpdates(layout));
-                _ = await taking.EndsAsync(Token);
-                Assert.True(cutting.Ended);
-            }
-
-            Assert.Equal("scan", first);
-        }
-
-        var checks = new List<(string Instance, string Owed)>();
-        var (_, _, again) = Records("r1", temp.Path, definition);
-
-        using (again)
-        {
-            var resumed = TestAdvice.Coordinator(definition, AddingThree(checks), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: again, resume: new FlowResume(store, layout, harness.FileSystem).Load(definition, store.ReadDefinition(layout)!), updates: () => store.ReadFlowUpdates(layout));
-            _ = await DriveAsync(resumed, held: "openAgents");
-
-            // The round built, and the group, ended again, asks anew.
-            Assert.Equal(["withdrawn", "open"], store.ReadSpeltQuestions(layout)!.Questions.Where(question => question.Kind == "openAgents").Select(question => question.State));
-            Assert.Equal([("rounds.item-check+2", "three")], checks);
-            Assert.Equal(FlowInstanceState.Done, resumed.Instances["rounds.items+2[0].build"].State);
-            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single().Id, "no", null, out var problem), problem);
-            var end = await DriveAsync(resumed);
-            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
-        }
-
-        // One record as the group's end left it, before the round was added in it.
-        FlowStepRecord AsItEnded(FlowStepRecord step)
-            => ended.GetValueOrDefault(step.Instance) is { } was
-                ? step with { State = was.State, Attempt = was.Attempt, StartedAt = was.StartedAt, FinishedAt = was.FinishedAt, EndedIn = was.EndedIn, Handlers = was.Handlers, HandledBy = was.HandledBy, Failure = was.Failure, Question = was.Question, Output = was.Output }
-                : step;
-    }
-
-    /// <summary>
     /// A session that ends as the round a plan update owes is added over a group around it that ended failed - its failure
     /// passed over by its policy, the visit kept - loses none of it: every group around is put in progress again before
     /// the update's entry names the round, so a session that ends as the entry is written leaves the group in progress and
@@ -6522,16 +6322,10 @@ public sealed class FlowPlanToldTests
     /// group took while a round a plan update owes was held for it, is written in the group's own record as a skip over its
     /// failure (<c>FlowStepRecord.SkippedOverItsFailure</c>): a session that ends as that record is written leaves the
     /// round to the next, whose start adds it there - the group put in progress again around it - and builds the owed work.
-    /// A record an earlier release wrote of such a skip says nothing of the answer, and reads as a skip no answer made,
-    /// which draws nothing more: the next session's start gives up what the update owes, its piece ending never carried
-    /// out with why and the run saying it - never left owed with nothing to carry it. Red where the answer is not written
-    /// in the record; and where a round the gates' rule refuses is let go in silence, the piece left owed.
+    /// Red where the answer is not written in the record.
     /// </summary>
-    /// <param name="earlier">Whether the group's record is as an earlier release wrote it, saying nothing of the answer.</param>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ASkipAnsweredToTheFailureOfTheGroupAroundARoundOwed_IsReadFromTheGroupsRecord_ByTheNextSession(bool earlier)
+    [Fact]
+    public async Task ASkipAnsweredToTheFailureOfTheGroupAroundARoundOwed_IsReadFromTheGroupsRecord_ByTheNextSession()
     {
         using var temp = new TempDirectory();
         var definition = Parse(SkippedAroundTheRound());
@@ -6566,12 +6360,6 @@ public sealed class FlowPlanToldTests
         Assert.Equal((nameof(FlowInstanceState.Skipped), (bool?)true), (rounds.State, rounds.SkippedOverItsFailure));
         Assert.Null(UpdatesOf(harness, layout).Updates.Single().AddedIteration);
 
-        if (earlier)
-        {
-            // Its own record and the index's, as a release that never wrote the answer left them.
-            Assert.Equal(2, EarlierRelease.Unwritten(layout, "rounds", "skippedOverItsFailure"));
-        }
-
         var (_, _, again) = Records("r1", temp.Path, definition);
         var checks = new List<(string Instance, string Owed)>();
 
@@ -6586,31 +6374,12 @@ public sealed class FlowPlanToldTests
         var update = UpdatesOf(harness, layout).Updates.Single();
         var steps = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.ToDictionary(step => step.Instance, StringComparer.Ordinal);
 
-        if (earlier)
-        {
-            // Nothing would carry the work out: the piece ends never carried out with why, the run says it, and no
-            // round is added.
-            const string Why = "its round has ended with no loop around it, and 'rounds', the group around it, ended skipped and draws nothing more";
-            Assert.Equal((FlowUpdateStates.Done, (string?)null), (update.State, update.AddedIteration));
-            Assert.Equal(
-                [("added", "three", "a round added to 'items'", (string?)null, $"never carried out: {Why}")],
-                update.ThePieces.Select(piece => (piece.Kind, piece.ItemName()!, piece.OwedTo, piece.Placed, piece.Ended)));
-            Assert.Equal(
-                [$"update u1's work owed to 'rounds.items' is never carried out: {Why}"],
-                SpeltRun.ReadEvents(layout).Events.Where(written => written.Detail?.StartsWith("update u1's work owed", StringComparison.Ordinal) == true).Select(written => written.Detail));
-            Assert.Empty(checks);
-            Assert.Equal(nameof(FlowInstanceState.Skipped), steps["rounds"].State);
-            Assert.DoesNotContain("rounds.items+2", steps.Keys);
-        }
-        else
-        {
-            // The round drawn once, its check handed the owed work, the work built there, and the group ended again.
-            Assert.Equal(("rounds.items+2", "rounds.items+2[0]", "done"), (update.AddedIteration, update.ThePieces.Single().Placed, update.ThePieces.Single().Ended));
-            Assert.Equal([("rounds.item-check+2", "three")], checks);
-            Assert.Equal(
-                (nameof(FlowInstanceState.Done), nameof(FlowInstanceState.Done), (bool?)null),
-                (steps["rounds.items+2[0].build"].State, steps["rounds"].State, steps["rounds"].SkippedOverItsFailure));
-        }
+        // The round drawn once, its check handed the owed work, the work built there, and the group ended again.
+        Assert.Equal(("rounds.items+2", "rounds.items+2[0]", "done"), (update.AddedIteration, update.ThePieces.Single().Placed, update.ThePieces.Single().Ended));
+        Assert.Equal([("rounds.item-check+2", "three")], checks);
+        Assert.Equal(
+            (nameof(FlowInstanceState.Done), nameof(FlowInstanceState.Done), (bool?)null),
+            (steps["rounds.items+2[0].build"].State, steps["rounds"].State, steps["rounds"].SkippedOverItsFailure));
     }
 
     /// <summary>
@@ -7319,66 +7088,6 @@ public sealed class FlowPlanToldTests
         Assert.Equal(
             [second ?? first, carries == joined.Instance ? string.Empty : $"the work item was carried by '{carries}'"],
             asked.Split(';')[0].Split('|'));
-    }
-
-    /// <summary>
-    /// A redo's account of what it starts from, read in an item an earlier release recorded - saying no instance whose
-    /// work item it carries on - names the newest item named alike: whether it is that one's cannot be told, but the
-    /// account says whose it may be. Never nothing, as the account of an item of its own reads.
-    /// </summary>
-    [Fact]
-    public async Task APieceAnEarlierReleaseRecorded_OnAnItemItSaidNoCarriesOn_BeforeNamesTheNewestNamedAlike()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse(Ended().Replace("'{piece.kind}|{piece.changed}'", "'{piece.kind}|{piece.before}'", StringComparison.Ordinal));
-        var (harness, layout, records) = Records("r1", temp.Path, definition);
-
-        // The process ends once the update's entry says where it placed the piece: the item made for it is recorded, and
-        // none of its work is.
-        var crashing = new CrashingRecords(records, updates => updates.Updates.Any(update => update.ThePieces.Any(piece => piece.Placed == "rounds.items+2[0]")));
-
-        static JsonNode? Doing()
-        {
-            var one = Item("one");
-            one["title"] = "The one item, changed";
-            return Concluded(new JsonArray(Piece("changed", one.DeepClone(), "the one item is changed")), one, Item("two"));
-        }
-
-        var runner = AddingThree([]).On("planupdate", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Doing()));
-        using var counting = new SessionSteps(runner, Token);
-
-        using (records)
-        {
-            var coordinator = TestAdvice.Coordinator(definition, counting, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
-
-            // The round runs and ends, and the audit after it asks: the amendment is given there. The first pause asks the runner for nothing.
-            _ = await counting.EndedAsync(coordinator, 0);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
-            var audit = await UntilAskedAsync(coordinator, "anything else?");
-
-            Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("the one item is changed", "amend-orchestrator-request", out var problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
-
-            // Past the end the disk came to, the run goes on in memory: the update, the check, the round's check, and the item made for the piece.
-            _ = await counting.EndedAsync(coordinator, 5);
-            Assert.True(crashing.Ended);
-        }
-
-        // On disk: the item made for the piece, saying which it carries on; read back as an earlier release wrote it, it
-        // says none of that.
-        Assert.Equal(("u1", "rounds.items[0]"), (StepOf(harness, layout, "rounds.items+2[0]").PieceOf, StepOf(harness, layout, "rounds.items+2[0]").CarriesOn));
-        Assert.True(EarlierRelease.Steps(layout) > 0, "the record held nothing an earlier release did not write");
-
-        var (_, _, again) = Records("r1", temp.Path, definition);
-
-        using (again)
-        {
-            var resumed = TestAdvice.Coordinator(definition, AddingThree([]), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: again, resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!), updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
-            var end = await DriveAsync(resumed);
-
-            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
-            Assert.Equal("changed|the work item was carried by 'rounds.items[0]'", resumed.Questions.Single(question => question.AskedBy(resumed) == "rounds.items+2[0].probe").Problem.Split(';')[0]);
-        }
     }
 
     /// <summary>

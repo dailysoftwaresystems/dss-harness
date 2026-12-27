@@ -249,7 +249,7 @@ public sealed partial class FlowCoordinatorTests
         public List<IReadOnlyList<string>> UnknownsSaid { get; } = [];
 
         /// <inheritdoc/>
-        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
+        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid)
         {
             lock (_waits)
             {
@@ -335,7 +335,7 @@ public sealed partial class FlowCoordinatorTests
         {
         }
 
-        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
+        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid)
         {
         }
 
@@ -7621,7 +7621,7 @@ public sealed partial class FlowCoordinatorTests
         }
 
         /// <inheritdoc/>
-        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
+        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid)
         {
         }
 

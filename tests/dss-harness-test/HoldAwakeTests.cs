@@ -544,7 +544,7 @@ public sealed class HoldAwakeTests
 
     private static async Task Until(Func<bool> done)
     {
-        for (var tries = 0; tries < 500 && !done(); tries++)
+        for (var waited = System.Diagnostics.Stopwatch.StartNew(); waited.Elapsed < TestBound.Hang && !done();)
         {
             await Task.Delay(10, TestContext.Current.CancellationToken);
         }

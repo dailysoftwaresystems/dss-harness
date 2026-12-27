@@ -280,6 +280,12 @@ internal static class TestChild
 
         Thread.Sleep(int.Parse(arguments[0], CultureInfo.InvariantCulture));
 
+        // And on, where a line is named, until it has come: whoever started this ends it where it never does.
+        while (arguments.Length > 1 && !read.Contains(arguments[1]))
+        {
+            Thread.Sleep(20);
+        }
+
         foreach (var line in read)
         {
             output.Write("[" + line + "]\n");

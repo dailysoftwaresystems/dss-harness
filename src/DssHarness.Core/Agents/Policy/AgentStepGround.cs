@@ -19,7 +19,9 @@ public static class AgentStepGround
     /// it writes below, unless its definition says <c>writes: false</c> or the run only reads, its work directory always.
     /// An agent that only reads (<see cref="AgentWorkspace.OnlyReads"/>) writes its tree whatever its definition says - the
     /// tree is its own scratch, the main checkout's HEAD as its step started, where it builds and tests, and nothing of it is
-    /// ever folded - and reads the main checkout besides, whose run records and logs it is pointed at; one whose record an
+    /// ever folded - and reads the main checkout besides, whose run records and logs it is pointed at - of which one whose step
+    /// names the <c>commit</c> it works at reads the run's records and the legs' logs alone: it holds nothing of the main tree
+    /// (<see cref="FlowClaims.Of"/>), whose files a fold moves under it; one whose record an
     /// older tool wrote with no tree reads the main checkout alone. Every agent reads the run's inputs
     /// (<see cref="OrchestratorLayout.InputsDirectoryOf"/>), the copies of the files the run's own file inputs named as it
     /// started, which its steps read for those inputs, wherever its own tree was cut from - and what the run's agents
@@ -96,7 +98,16 @@ public static class AgentStepGround
         // by the engine.
         var reads = new List<string> { workspace.WorkingDirectory, workspace.WorkDirectory };
 
-        if (workspace.Worktree is null || workspace.OnlyReads)
+        // One whose step names its commit holds nothing of the main tree, whose files a fold writes beside it: of the main
+        // checkout it reads what the run and its legs recorded, and no file of the repository's.
+        var committed = workspace is { Worktree: not null, OnlyReads: true } && step.Commit is not null;
+
+        if (committed)
+        {
+            reads.Add(workspace.RunDirectory);
+            reads.Add(new HarnessLayout(workspace.MainCheckout, workspace.MainCheckout).RunsDirectory);
+        }
+        else if (workspace.Worktree is null || workspace.OnlyReads)
         {
             reads.Add(workspace.MainCheckout);
         }
@@ -150,6 +161,7 @@ public static class AgentStepGround
             TreeSlots = [.. trees.Where(tree => !PathCase.Comparer.Equals(tree, workspace.MainCheckout)).SelectMany(HarnessLayout.SecretSlotDirectoriesUnder)],
             Child = AgentChildSettings.Of(policy),
             RunDirectory = workspace.RunDirectory,
+            RuleRoots = committed ? [workspace.MainCheckout] : [],
         };
     }
 

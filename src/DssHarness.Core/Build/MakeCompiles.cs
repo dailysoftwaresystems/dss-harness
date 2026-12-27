@@ -13,7 +13,7 @@ namespace DssHarness.Core.Build;
 /// <para>
 /// Each target's <c>DependInfo.cmake</c> names what its steps make: from the top of the build, with the file each compiler,
 /// or a command that says what it read, writes that to; or whole, for those whose sources CMake looks through itself, as it
-/// does an assembler's, a resource compiler's and Fortran's, and before 3.20 every one. Its <c>depend.internal</c> then says
+/// does an assembler's, a resource compiler's and Fortran's. Its <c>depend.internal</c> then says
 /// what that found: what is made, from the top, and below it each file, whole. What a file that says what was read names
 /// is from the directory that holds the target's <c>CMakeFiles</c>, where its compiles run: whole, and one to a line, where
 /// cl printed it.

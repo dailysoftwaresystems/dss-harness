@@ -96,6 +96,7 @@ internal static class LegTestRun
             // Read only once the leg is built, and only where its runner's units start programs a change may come to.
             Programs = configuration => toolchains.Programs(leg.BuildDirectory, configuration),
             Compiled = token => builds.CompiledAsync(config, work.BuildRequest(), token),
+            Changed = (before, runs, token) => builds.ChangedAsync(config, work.BuildRequest(), before, runs, token),
             HostTestCores = leg.HostSettings.TestCores,
             LegEnvironment = leg.LegEnvironment,
             Filters = filters,

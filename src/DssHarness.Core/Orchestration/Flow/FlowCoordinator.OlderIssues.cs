@@ -692,13 +692,24 @@ public sealed partial class FlowCoordinator
     /// of the answer as it is given, so the triage puts right what could not be filed before the person is asked. Null for a
     /// step that is no triage, and where the run files no issue (<see cref="FilesIssues"/>).
     /// </summary>
-    private Func<JsonNode, FlowIssueToFile?>? MayFileOf(FlowInstance triage)
+    private Func<JsonNode, IReadOnlyList<(string? Member, FlowIssueToFile Issue)>>? MayFileOf(FlowInstance triage)
     {
-        var (id, issue) = (triage.Spelling, triage.Issue);
+        if (!IsTriage(triage) || !FilesIssues)
+        {
+            return null;
+        }
 
-        return IsTriage(triage) && FilesIssues
-            ? answer => TextOf(answer["course"]) == AskCourse && !Urgent(answer, issue) && Says(answer[FlowQuestions.Workaround]?["does"]) ? ToFileOf(id, answer) : null
-            : null;
+        List<(string? Member, string Id, FlowPreExistingReport? Issue)> asked = BesideOf(triage) is { Count: > 0 } beside
+            ? [.. beside.Prepend(triage).Select(each => ((string?)MemberOf(each), each.Spelling, each.Issue))]
+            : [(null, triage.Spelling, triage.Issue)];
+
+        return answer =>
+        [
+            .. asked
+                .Select(each => (each.Member, each.Id, each.Issue, Answer: each.Member is { } member ? answer[member] : answer))
+                .Where(each => each.Answer is { } given && TextOf(given["course"]) == AskCourse && !Urgent(given, each.Issue) && Says(given[FlowQuestions.Workaround]?["does"]))
+                .Select(each => (each.Member, ToFileOf(each.Id, each.Answer!))),
+        ];
     }
 
     /// <summary>

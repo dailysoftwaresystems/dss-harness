@@ -298,7 +298,7 @@ internal static class DotnetTest
 
         // The configuration file the applications read, by the option that names it in any spelling they read one by, from
         // where they start: none where that is not known and the name is not whole.
-        var named = OptionValues([.. asked.Select(word => word.Text)], TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault();
+        var named = OptionValues([.. asked.Select(word => word.Text)], DotnetOptions.ConfigFileName).LastOrDefault();
         var comparison = PathCase.ComparisonOf(PathCase.In(fileSystem, tree));
         IEnumerable<string> files = named is null
             ? applications.Select(TestingPlatformConfiguration.Beside)
@@ -1189,17 +1189,11 @@ internal static class DotnetTest
     }
 
     /// <summary>
-    /// The options of a test application of Microsoft.Testing.Platform whose value is a path it reads from where it starts:
-    /// its results directory, its configuration file and its run settings.
-    /// </summary>
-    private static readonly string[] ReadFromItsStart = [DotnetOptions.ResultsDirectoryName, TestingPlatformConfiguration.Option.TrimStart('-'), "settings"];
-
-    /// <summary>
     /// Why the tests of a <c>dotnet test</c> on Microsoft.Testing.Platform prove nothing, as a clause to follow another, where
     /// where its test applications start is not known (<paramref name="applicationsStart"/>, <see langword="null"/>) and
     /// what <paramref name="arguments"/> hand them - after <c>--</c>, in a response file of <c>dotnet</c>'s, or by a property
     /// they give MSBuild (<see cref="HandedOn"/>, <see cref="Handed"/>) - names a file each reads from there: a response file,
-    /// or a path one of <see cref="ReadFromItsStart"/> names that is not whole. Each reads it from where <c>dotnet test</c>
+    /// or a path one of <see cref="DotnetOptions.ReadFromTheStart"/> names that is not whole. Each reads it from where <c>dotnet test</c>
     /// starts it, its project's RunWorkingDirectory, so what they read is not known, and nothing the harness holds them to
     /// before the run - xUnit v3's own report, a report of one file - is. So too where it is known, and the run's own records
     /// say some started elsewhere (<paramref name="startedElsewhere"/>, <see cref="MSBuildWitness.StartedElsewhere"/>): what
@@ -1235,7 +1229,7 @@ internal static class DotnetTest
         var given = Given(arguments, fileSystem, start, applicationsStart: null);
         IReadOnlyList<string> handed = [.. Handed(given, fileSystem, null).Select(word => word.Text), .. HandedOn(arguments, fileSystem, start)];
         var named = handed.Where(word => word.Length > 1 && word[0] == '@')
-            .Concat(ReadFromItsStart.SelectMany(option => OptionValues(handed, option)).Where(value => !Path.IsPathFullyQualified(value)))
+            .Concat(DotnetOptions.ReadFromTheStart.SelectMany(option => OptionValues(handed, option)).Where(value => !Path.IsPathFullyQualified(value)))
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
@@ -1277,8 +1271,8 @@ internal static class DotnetTest
     /// application of its own. Where the leg's results are read from it (<paramref name="read"/>), they say one
     /// application's tests alone: why the tests prove nothing, naming each project, the property and the file. Where nothing
     /// of the harness reads it, a note on the leg's line, naming the file where it is known. A value MSBuild did not say
-    /// (<c>_</c>, where it made no digest of it that is believed: one older than <see cref="MSBuildWitness.DigestsSince"/>,
-    /// or one whose digest of the calibration text is not the harness's - <see cref="HandedApplication.Undigested"/>, which
+    /// (<c>_</c>, where it made no digest of it that is believed: one
+    /// whose digest of the calibration text is not the harness's - <see cref="HandedApplication.Undigested"/>, which
     /// is said) given by several applications' projects tells nothing of where they wrote: the tests prove nothing where the
     /// leg's results are read, as nothing says those hold every report.
     /// </summary>

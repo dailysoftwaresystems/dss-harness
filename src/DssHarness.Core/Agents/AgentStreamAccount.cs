@@ -99,38 +99,6 @@ public static class AgentStreamAccount
     internal static IReadOnlyList<AssistantMessage> LastMessages(IReadOnlyList<AgentEvent> attempt, int keep)
         => [.. attempt.OfType<AssistantMessage>().Where(message => !string.IsNullOrWhiteSpace(message.Text)).TakeLast(Math.Max(1, keep))];
 
-    /// <summary>
-    /// A retired tool's call as a line says it: the members <paramref name="saidBy"/> names, in order - a string as it
-    /// stands, a list as its strings - never its input whole: an earlier release's command, its program and its arguments.
-    /// As it stands where its first member is no string, or it does not read.
-    /// </summary>
-    /// <param name="input">The call's input, as the stream holds it masked.</param>
-    /// <param name="saidBy">The members of its input the line says it by (<see cref="Runtime.AgentRetiredTool.SaidBy"/>).</param>
-    internal static string Said(string input, IReadOnlyList<string> saidBy)
-    {
-        try
-        {
-            if (Json.JsonDepth.ParseNode(input) is JsonObject { } call && saidBy is [var first, ..] && Text(call[first]) is not null)
-            {
-                return string.Join(" ", saidBy.SelectMany(member => call[member] switch
-                {
-                    JsonArray list => list.Select(Text).OfType<string>(),
-                    var value => Text(value) is { } text ? new[] { text } : [],
-                })).TrimEnd();
-            }
-        }
-        catch (JsonException)
-        {
-            // An input that does not read is said as it stands.
-        }
-
-        return input;
-    }
-
-    /// <summary>The string <paramref name="node"/> is; null where it is none.</summary>
-    private static string? Text(JsonNode? node)
-        => node is JsonValue value && value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : null;
-
     /// <summary>The paths a write's call names: its <c>path</c>, or both ends of a move; none where the input reads no path.</summary>
     /// <param name="input">The call's input, as the stream holds it masked.</param>
     internal static IReadOnlyList<string> Paths(string input)

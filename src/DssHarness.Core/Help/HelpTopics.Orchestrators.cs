@@ -128,18 +128,18 @@ public static partial class HelpTopics
                 ($"  {HarnessLayout.OrchestratorArtifactsDirectoryName}/", "the run's artifacts, made with the run and kept for its life: read and copied wherever they are asked for while it runs, and taken away with the run's directory"),
                 ($"  {HarnessLayout.OrchestratorInputsDirectoryName}/<input>/", "the file one of the run's own file inputs named, copied as the run starts - committed or not - and kept for its life: what every step of every session reads for that input, whatever became of the file since, and every agent of the run reads; taken away with the run's directory"),
                 ($"  <step>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}", "in either kind of step, on Linux and macOS: a session a contained child of the step leads while it runs, or the process group a phase of its legs - a set-up's up command apart - its keepAwake command or what carries a leg to a host leads while anything is in it"),
-                ($"  {OrchestratorLayout.FlowFileName}", $"a run's facts - its status, what it spent, what is asked of its engine - written whole at each change, with how many bytes of {OrchestratorLayout.StepsFileName} are the run's: the two are the truth a resume goes on from (a run a release up to 0.7.2 began keeps its inputs and its steps here too, until a session of this one first writes them)"),
+                ($"  {OrchestratorLayout.FlowFileName}", $"a run's facts - its status, what it spent, what is asked of its engine - written whole at each change, with how many bytes of {OrchestratorLayout.StepsFileName} are the run's: the two are the truth a resume goes on from; the state of a run a release up to 0.7.2 began, its inputs and its steps in it, is refused, naming it"),
                 ($"  {OrchestratorLayout.StepsFileName}", $"a run's inputs, its steps and the redirects it owes - where a handler is still to send the run back -, and a line for each change of them: the steps it takes back, by name, and each it makes or changes, whole - save one whose machine's hold or let-go is all that changed of it, which the line says by that hold alone (`holds`) - and each redirect decided, made or given up, or asking another question (`redirects`); a line is on the disk before {OrchestratorLayout.FlowFileName} names it, and what the log holds past that is no part of the run"),
                 ($"  {OrchestratorLayout.WorkflowStatusFileName}", "a run's status for a person: how it stands, its progress and what it waits on, of one size whatever the run; written whole as each pass of the engine ends, where it changed"),
                 ($"  {OrchestratorLayout.WorkflowPlanFileName}", "a run's plan for a person: every step of its definition, numbered as its records name the steps (place), with its status, its first start and last finish, its seconds so far and how many of its instances stand in each state, never one of them (list-orchestrator <run> --steps lists those); a log - a line that says whose it is, one that puts every step as the run is made, then, as each pass of the engine ends, a line that puts again, whole, each step whose counts that pass turned and no other, so a reader takes each step's last entry; one that does not read as a plan is made again whole the next time it is written - by a pass that turned a step, or a session's first write - a warning saying why"),
-                ($"  {OrchestratorLayout.DefinitionFileName}", "the workflow's definition as the run began with it, every step an entry of its own beside where its parent stands, so it grows with the steps alone however deep they nest, and its digest is taken over that text with the path the definition was read from left out and without the file's last line end; one a release up to 0.7.2 froze, each step inside its parent, is read as it was written"),
+                ($"  {OrchestratorLayout.DefinitionFileName}", "the workflow's definition as the run began with it, every step an entry of its own beside where its parent stands, so it grows with the steps alone however deep they nest, and its digest is taken over that text with the path the definition was read from left out and without the file's last line end; one a release up to 0.7.2 froze, each step inside its parent, is refused, naming it"),
                 ($"  {OrchestratorLayout.QuestionsFileName}", "every question the run raised, its answers, and who gave each; a line for each change, as the folds are"),
                 ($"  {OrchestratorLayout.BuildOutputsFileName}", "what the run found out of the projects that declare no buildOutputs: each file found, what shows it and who named it, until config.json holds them ('dssharness help workflows')"),
                 ($"  {OrchestratorLayout.ConfigWriteFileName}", "what the run is writing into config.json, there from before the write until it is committed or put back: a step that finds it left by a stop commits what it says, or asks a person where the file was changed since"),
                 ($"  {OrchestratorLayout.RefusedKeysFileName}", "each key a provider refused in the run, by its name and never its value, with the session it was refused in: every step that starts later in that session passes it over, and a run resumed asks it again"),
                 ($"  {OrchestratorLayout.UpdatesFileName}", "every plan update the run took - who asked it, its plan, each piece of work it brings to rest or adds, and what became of it; a line for each change, as the folds are"),
                 ($"  {OrchestratorLayout.NotesFileName}", "every note sent to the agent at work on a work item, by another item's agent or by a person: who sent it, for whom, about what place, and what it says; that it was given stands in the step's told.jsonl"),
-                ($"  {OrchestratorLayout.FoldsFileName}", "the ledger of the run's folds: each path a fold means to write, what the main tree held there before it and what it left, and each commit a commit step staged of them and what became of it; and each time an agent's own change left it otherwise: by a refresh or a rebase that takes in what both trees changed, or by a command run by hand - a fold, a deletion, a refresh, a rebase or a seed; a line for each change, which holds each entry it makes or changes whole, the newest of an entry standing (a run a release up to 0.7.2 began keeps it, and every record of the run kept so, whole in the .json of its name until a change of it is written)"),
+                ($"  {OrchestratorLayout.FoldsFileName}", "the ledger of the run's folds: each path a fold means to write, what the main tree held there before it and what it left, and each commit a commit step staged of them and what became of it; and each time an agent's own change left it otherwise: by a refresh or a rebase that takes in what both trees changed, or by a command run by hand - a fold, a deletion, a refresh, a rebase or a seed; a line for each change, which holds each entry it makes or changes whole, the newest of an entry standing; the .json of its name that a release up to 0.7.2 kept it whole in, and every record of a run kept so, is refused, naming it"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.json", "what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change, never of what the agent was handed: each declaration it added, changed or took out, each file no declaration tells with what of it changed, both sides of each file by their digests, what led from what it changed before it, as the graph told it or why it could not, and each thing that could not be told, with why; written before the entry that names it, and kept for the run's life"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl", "what one fold's write wrote into the main tree, written down as it goes: a line for each path with what it left there, and one more before it records what both trees hold as shared; so, where it is cut off, what it wrote is told from what another did"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>", "the bytes of one side of a file an agent changed itself - what both trees held, or the agent's own, never what a fold merged them to, so its change can be taken out and everyone else's left - and, of an anchor registry its rows change, the file before and after them; one file for each content, whatever names it, written before any record that names it, and kept for the run's life"),
@@ -204,7 +204,8 @@ public static partial class HelpTopics
             + "each read as write-anchor reads a cell file. "
             + "An agent's worktree is <worktrees.root>/<orchestrator>/<agent>, a git repository of its own that borrows the main "
             + "checkout's objects ('help worktrees'), which list-worktree and delete-worktree name "
-            + "orchestrator/agent; the copies hosts keep of it are named orchestrator--agent. An agent can also be made to only "
+            + "orchestrator/agent; the copies hosts keep of it are named orchestrator--agent. It holds the repository's submodules, as "
+            + "told below. An agent can also be made to only "
             + $"read ({AgentService.CreateCommand} {AgentService.ReadsOnlyOption}): the engine makes one for a read-only reason step, and a "
             + "person has no use for one by hand. Its tree is made as every agent's is, at the main checkout's HEAD, and as each of "
             + "its steps starts the engine brings it to the main checkout's HEAD then, or to the commit the step names (commit, "
@@ -214,11 +215,27 @@ public static partial class HelpTopics
             + "older tool wrote, naming no tree, is given one as its next step starts. It records no session - --session beside "
             + $"{AgentService.ReadsOnlyOption} is a usage error - and delete-agent removes its tree, folding nothing and looking for no "
             + "transcript, and marks it deleted; --discard-uncommitted and the allowances have nothing to act on there, and it says "
-            + $"so. {AgentService.RetiredNoWorktreeOption}, which made an agent with no worktree, is retired, and refused naming "
-            + $"{AgentService.ReadsOnlyOption}. Agents write their handoffs, pause "
+            + "so. Agents write their handoffs, pause "
             + "and stop points as .md files in their own directory. Every command that writes an agent's records names where they are "
             + "on each way out once it has: its record, its seed, the directory of the bytes it shares where it keeps any, and the rows "
             + "its folds applied - each that is there.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "Submodules. An agent's worktree holds each submodule its commit records, one inside another too, at the commit recorded, "
+            + "so its legs build with that code. Each is a repository of its own there that borrows the objects of the main "
+            + "checkout's. This tool fetches none: run 'git submodule update --init --recursive' in the main checkout before a run. One "
+            + "the main checkout lacks, or lacks that commit of, is an empty directory in the worktree; "
+            + $"{AgentService.CreateCommand} says so with the git command that brings it, and the agent is told the same. Worktrees made "
+            + $"after it hold it; a live agent's is given it when {AgentService.RebaseCommand} next moves its base to a new commit; until then, make the "
+            + "agent again. Which commit counts is what the worktree's commit records, "
+            + "never where a submodule stands in the main checkout: commit a submodule's new commit in the main tree, and "
+            + $"{AgentService.RebaseCommand} brings it to a live agent. {AgentService.RefreshCommand} and {AgentService.SeedCommand} hand over nothing of one. An agent "
+            + "reads a submodule and builds with it, and does not change it: its file tools refuse a write there, no fold takes one, and "
+            + $"what a program changed there {AgentService.FoldCommand} names, file by file, and leaves; {AgentService.RebaseCommand} names what it discards "
+            + "where a submodule moves or goes. To change a submodule, commit and push in its own repository, then commit the new commit in the main tree. A find or a search over the worktree does not look into a submodule, nor does "
+            + "the codebase graph: an agent searches one by giving its directory. A worktree create-worktree makes holds each "
+            + "as an empty directory, as git leaves it, until you run that git command in it.");
         builder.AppendLine();
         builder.AppendLine("Commands");
         builder.AppendLine($"  {command} {OrchestratorService.CreateCommand} <o> --model <id> [--parallel <n>] [--session <id>]");
@@ -307,10 +324,7 @@ public static partial class HelpTopics
             + $"{FlowService.ResumeCommand} goes on with a run from its records alone, where it stood, under the definition it began "
             + "with - refused where what the repository's entry for it says changed since, which is read in the main checkout "
             + "whichever tree the command was typed in, as a start reads it: the entry and the run's frozen "
-            + $"{OrchestratorLayout.DefinitionFileName} are compared each as this build reads it, so a run an earlier release "
-            + "began, which wrote its definition its own way, is no change, a key retired since that it froze is read and "
-            + "ignored, a key reshaped since is read in the shape it froze as this build reads the same words, and the digest "
-            + "its flow.json holds stays the record of what it began with - reclaiming the owner of an "
+            + $"{OrchestratorLayout.DefinitionFileName} are compared each as this build reads it - reclaiming the owner of an "
             + "engine that has gone, an owner record that does not read refusing it while it stays so, saying what lets the run be claimed again, "
             + "and saying so: what a stop or a crash cut off, and a failure that ended the run, run again as new attempts - a "
             + "group's that a member handed it going on in the visit that failed, where it stood, every step of it that finished "
@@ -321,14 +335,10 @@ public static partial class HelpTopics
             + "an ending a pause recorded, the triage of an issue, a redirect - is made first; and every question and answer the run "
             + "has is kept. It goes on beside a question still open, and is refused only where nothing can run until one is "
             + "answered, having written nothing but what it takes up from the records first, refused or not - the run's state "
-            + "reconciled with its steps' own records (a run an earlier release wrote last turned into this build's form, its "
-            + "steps into their log), a question a step's own record held that the run's questions did not, and the tellings an "
-            + "earlier build kept in a step's record made whole in its log; a question still owing its recommendation, deferred by a pause or a stop or left "
+            + "reconciled with its steps' own records, and a question a step's own record held that the run's questions did "
+            + "not; a question still owing its recommendation, deferred by a pause or a stop or left "
             + "sought by a crash, has it sought, a session an answer began, or one whose budget question is open, pauses on "
-            + "it instead, and a stop asked between sessions ends the session stopped. A record the run is made with that is missing is refused by name, and so is a question its questions.jsonl says was raised by no step of the run, which no answer could be applied to, and so is a record in a shape only a release older than 0.7.0 wrote - a visit of the recovery whose record keeps no thread, or that ended done and keeps no list of what it sent the run back to, or a handler's visit that names no attempt of what raised it, or a handler's group whose record says it never started, or an owed redirect that names a question withdrawn, or a redirect owed by a step other than a visit of the recovery that names no question beside the question that step asked of the agents it would leave open, or a triage whose record names no attempt of the step that reported its issue, or a group that ended failed or stopped whose record keeps no place of its ending, or a run given a file its state says no copy was kept of - the last five of which only the take-up reads: this build reads no record in a shape only such a release wrote - ask-orchestrator-status, ask-orchestrator and amend-orchestrator-request refuse such a run alike, and so do read-orchestrator-report and analyze-orchestrator-report where they read the run's definition, all but those five - and nothing of the run is changed. What an earlier release kept that this "
-            + "build retired since - a key of the frozen definition that held a value, a Run(...) rule of the frozen definition, "
-            + "and one of a remote workflow the run began with, read at the commit it recorded, or of its agents' files - is "
-            + "dropped, never refused, and said as a warning by each session that goes on with the run. "
+            + $"it instead, and a stop asked between sessions ends the session stopped. A record the run is made with that is missing is refused by name, and so is a question its questions.jsonl says was raised by no step of the run, which no answer could be applied to, and so is a run a release up to 0.7.2 began, whatever release has gone on with it since: its state of schema 1, its frozen definition with each step inside its parent, and a record it kept whole in one document are each refused, naming the file, by every command that reads it, and nothing of the run is changed - finish such a run with that release, or delete it with {OrchestratorService.DeleteCommand}. "
             + $"{FlowService.AnswerCommand} answers a question: handed to the engine running the "
             + $"run through inbox.json, which it reads every {FlowTimings.Default.PollEvery.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s, "
             + "or else a session of its own; with --again it changes the last answer a person gave - the one set the command shows - "
@@ -647,7 +657,8 @@ public static partial class HelpTopics
             + "time, its model, its tokens, its dollars, its exit, its error, its handler and why it was skipped; the critical "
             + "path, the chain of steps a faster run must shorten, each weighed by its runs and its waits for room, through "
             + "repeats, items and visits alike; each attempt of a step that ran more than one, with how it ended and why - one an "
-            + "engine's death or a stop cut off failed nothing - how long it ran and what it spent; every attempt that failed, with why it ended, what it threw, the first error "
+            + "engine's death or a stop cut off failed nothing - how long it ran and what it spent; each leg a step ran in shards, with "
+            + "each shard's time, verdict and units, the slowest and the fastest; every attempt that failed, with why it ended, what it threw, the first error "
             + "its digests read and the question its ending raised - each the attempt's own, kept by its measure entry, never "
             + "the last attempt's; every attempt that answered what is kept nowhere in the run's record of affected tests, "
             + $"or whose runner did not end within the {PointOfNoReturn.SafePauseDrain.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s a stop or its time limit waits, what its answer would keep, "
@@ -659,7 +670,8 @@ public static partial class HelpTopics
             + "record of affected tests as it reads, each leg's choice counted by what chose each unit, the units named and run "
             + "nowhere, what the graph missed - each unit a check named that no change chose and that failed in a run of the "
             + "item's - and what ran besides its choice, each such unit that did not, both said where every leg chose now "
-            + "and none ran whole - and their totals; who broke each red test the "
+            + "and none ran whole - and their totals, with what the choice saved: the units run of those listed, how long they worked, and an estimate for all listed, "
+            + "each unit left out taken as long as its leg's that ran; who broke each red test the "
             + "run's test steps proved - its verdict, what the run's red results say of it, its owner or not known, and how it "
             + "came out in each run of its proof - with each proof's count of each verdict, its runs, the views of a copy it "
             + "made and whether it ended, and their totals; and the signals a reader starts from: the slowest and most "
@@ -780,8 +792,8 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "Seeding. create-agent hands the agent the main tree's uncommitted state - every path git status lists, off the "
-            + $"worktrees root, .git, .orchestrators, {HarnessLayout.MutationsDirectoryName}, .legs, .side-tasks and .downloads - and "
-            + $"{HarnessLayout.FormerMutationsDirectoryName}, where an earlier version kept its mutation workers: each changed file copied into its worktree, each deletion made there - and "
+            + $"worktrees root, .git, .orchestrators, {HarnessLayout.MutationsDirectoryName}, .legs, .side-tasks and .downloads: "
+            + "each changed file copied into its worktree, each deletion made there - and "
             + "records what it was handed, each file with its digest. An untracked directory git will not look into, a repository "
             + "of its own, is named and not handed; a copy a host keeps in the main tree, where a host's repositoryPath names a "
             + "directory of it, is no work of the main tree's, ignored by git or not, and is neither handed nor named; nor is anything on a volume mounted "

@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -49,8 +48,7 @@ internal sealed record ShippedLine(string Digest, string Version, string File);
 /// <remarks>
 /// A copy nobody edited is told by its digest, line endings aside: one the record beside the workflow holds
 /// (<see cref="RecordName"/>), which whatever writes a shipped file writes - <c>init</c>, its update, <c>export-workflow</c>
-/// - with the version that wrote it; or, for the releases before that record, v0.6.17 to v0.7.2, one of what they shipped,
-/// a list closed for good. A record that is missing, does not read or says what the file is not makes the file edited, and an
+/// - with the version that wrote it. A record that is missing, does not read or says what the file is not makes the file edited, and an
 /// edited file is never written over: a line lost to a merge costs that and no more.
 /// </remarks>
 /// <param name="fileSystem">Reads the files and the record, and writes the record.</param>
@@ -62,9 +60,6 @@ public sealed class ShippedCopies(IFileSystem fileSystem, string version)
 
     /// <summary>The record's first line: what it is, for whoever meets it in a commit or a merge.</summary>
     internal const string RecordHeader = "# The files of this workflow that DssHarness wrote: the SHA-256 of each, the version, its path. Commit it: it tells a file nobody edited. A line lost only makes its file count as edited.";
-
-    /// <summary>What the releases before the record shipped, by the file's path under the workflows directory: each digest, with the first release that shipped it.</summary>
-    private static readonly Lazy<ILookup<string, ShippedLine>> ReleasedFiles = Work.Once(() => Parsed(ReleasedText()).ToLookup(line => line.File, StringComparer.Ordinal));
 
     /// <summary>The version of this tool, as its record and a file put beside an edited one say it.</summary>
     public string Version { get; } = version;
@@ -106,7 +101,7 @@ public sealed class ShippedCopies(IFileSystem fileSystem, string version)
 
     /// <summary>
     /// Every file in <paramref name="directory"/> that this version ships of <paramref name="workflow"/>, in the order they
-    /// are written, then each there that an earlier release shipped and this one does not. A file that is not there is not told.
+    /// are written, then each there that the record says an earlier release shipped and this one does not. A file that is not there is not told.
     /// </summary>
     /// <param name="directory">The workflow's directory.</param>
     /// <param name="workflow">One of <see cref="WorkflowTemplates.ShippedWorkflows"/>.</param>
@@ -118,12 +113,8 @@ public sealed class ShippedCopies(IFileSystem fileSystem, string version)
         var recorded = Recorded(directory).ToLookup(line => line.File, StringComparer.Ordinal);
         var ships = WorkflowTemplates.FilesOf(workflow);
         var known = ships.ToHashSet(StringComparer.Ordinal);
-        var before = ReleasedFiles.Value.Select(of => of.Key)
-            .Where(path => path.StartsWith($"{workflow}/", StringComparison.Ordinal))
-            .Select(path => path[(workflow.Length + 1)..])
-            .Concat(recorded.Select(of => of.Key))
+        var before = recorded.Select(of => of.Key)
             .Where(file => !known.Contains(file))
-            .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal);
 
         return
@@ -146,7 +137,7 @@ public sealed class ShippedCopies(IFileSystem fileSystem, string version)
             var newer = lines.Where(line => IsNewer(line.Version)).Select(line => line.Version).Order(Comparer<string>.Create(Compared)).LastOrDefault();
             var standing = digest == current ? ShippedStanding.Current
                 : newer is not null ? ShippedStanding.Newer
-                : lines.Concat(ReleasedFiles.Value[$"{workflow}/{file}"]).Any(line => line.Digest == digest) ? ShippedStanding.Older
+                : lines.Exists(line => line.Digest == digest) ? ShippedStanding.Older
                 : lines.Exists(line => line.Digest == current) ? ShippedStanding.EditedFromThis
                 : ShippedStanding.Edited;
 
@@ -326,14 +317,4 @@ public sealed class ShippedCopies(IFileSystem fileSystem, string version)
                 .Select(parts => new ShippedLine(parts[0], parts[1], parts[2]))
                 .Distinct(),
         ];
-
-    /// <summary>The list of what the releases before the record shipped, as this build embeds it.</summary>
-    internal static string ReleasedText()
-    {
-        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("DssHarness.Core.ReleasedWorkflowFiles")
-            ?? throw new InvalidOperationException("This build embeds no list of the workflow files released before their record.");
-        using var reader = new StreamReader(stream);
-
-        return reader.ReadToEnd();
-    }
 }

@@ -105,8 +105,8 @@ public sealed partial class HelpTests
         Assert.Contains(
             "agentContext what an agent is given of the work it goes on with: compaction, the engine's compaction's - "
                 + $"reducedChars ({DssHarness.Core.Agents.AgentCompactionBounds.DefaultReducedChars}) and callInputChars ({DssHarness.Core.Agents.AgentCompactionBounds.DefaultCallInputChars}), "
-                + "each a positive number at its default where it is left out ('help agent-clients'); continuation, which once bounded "
-                + "the continuation record, is retired and refused - the record holds every step, every changed path and every "
+                + "each a positive number at its default where it is left out ('help agent-clients'). No key bounds "
+                + "the continuation record: it holds every step, every changed path and every "
                 + "iteration, nothing of it cut, its pages read by read_result",
             config,
             StringComparison.Ordinal);
@@ -114,13 +114,12 @@ public sealed partial class HelpTests
         Assert.Contains(
             "agentPolicy what an agent may do beyond the rules built into the tool: restrictions, each one rule string, that only ever refuse - "
                 + "Write(.github/**), Read(secrets/**), Web(pastebin.com) - applied to every agent of every run under this "
-                + "configuration, beside a workflow's definitions and steps, a Run(...) rule retired and refused, for no agent runs a "
+                + "configuration, beside a workflow's definitions and steps, none of them of commands, for no agent runs a "
                 + "command line; webDomains, the allow list of every page an agent reads and every "
                 + "result a search gives - a search source's own requests are held to the Web(...) rules alone (left out, any "
                 + "address); worktreeRules (true where nothing is said) and protectedPaths (true too), the switches of the rule sets "
-                + "'help agent-clients' names; keepEnvironment, the secret-shaped names the claude child, harness_read's child and an agent's program keep; "
-                + "commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, and refused - a leg tool is bounded as a leg step is, "
-                + "by its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; isolation, required or preferred "
+                + "'help agent-clients' names; keepEnvironment, the secret-shaped names the claude child, harness_read's child and an agent's program keep - no key bounds a "
+                + "leg tool, bounded as a leg step is, by its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; isolation, required or preferred "
                 + "(required where nothing is said), whether what the agents write is built, tested and run where this machine cannot isolate it; "
                 + "hiddenPlaces, more places "
                 + "the user keeps credentials in, each a whole path or one under ~/, hidden beside the declared ones, which it never "
@@ -344,29 +343,19 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
-    /// The config topic, the README and the architecture each say what an MSBuild older than the first that makes digests
-    /// leaves unknown - the run settings file a project gives VSTest, a file a project hands the applications, a report's
-    /// name a property after -p: gives - which SDKs those are, and that a newer one whose calibration is not the harness's
-    /// is read so too; by the gate the code holds.
+    /// The config topic, the README and the architecture each say what an MSBuild whose digest of the calibration text is not the harness's leaves unknown - the run settings file a project gives VSTest, a file a project
+    /// hands the applications, a report's name a property after -p: gives.
     /// </summary>
     [Fact]
-    public void EveryDocument_SaysWhatAnMSBuildOlderThanTheDigestsLeavesUnknown()
+    public void EveryDocument_SaysWhatAnMSBuildWhoseDigestsAreNotTheHarnesssLeavesUnknown()
     {
-        var said = $"An MSBuild older than {MSBuildWitness.DigestsSince} - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 says "
-            + "nothing at all - says no path a project hands the applications, so the run settings file a project gives VSTest, a "
-            + "response, configuration or run settings file a project hands the applications, and a report's file name a property "
-            + "after -p: gives are not known, and the tests prove nothing where they count; so too where a newer MSBuild's digest "
-            + "of the harness's calibration text is not the harness's own, which the leg says.";
+        const string Unknown = "the run settings file a project gives VSTest, a response, configuration or run settings file a project hands the applications, and a report's file name a property after -p: gives are not known, and "
+            + "the tests prove nothing where they count.";
+        const string Said = $"Where MSBuild's digest of the harness's calibration text is not the harness's own, which the leg says, {Unknown}";
 
-        Assert.Contains(said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
-        Assert.Contains(said.Replace("-p:", "`-p:`", StringComparison.Ordinal), Prose.Document("README.md"), StringComparison.Ordinal);
-        Assert.Contains(
-            $"says such a value as `_` - the .NET SDKs 8.0.1xx and 8.0.2xx (MSBuild 17.8 and 17.9; an older one says nothing at "
-                + "all): there the run settings file a project gives VSTest, a response, configuration or run settings file a "
-                + "project hands the applications, and a report's file name a property after `-p:` gives are not known, and the "
-                + "tests prove nothing where they count.",
-            Prose.Document("docs", "architecture.md"),
-            StringComparison.Ordinal);
+        Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(Said.Replace("-p:", "`-p:`", StringComparison.Ordinal), Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains(Unknown.Replace("-p:", "`-p:`", StringComparison.Ordinal), Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -485,15 +474,13 @@ public sealed partial class HelpTests
                 + "whether all it gives as it is named stands under it).",
             "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again, "
                 + "whether a value names it as it is or by a digest.",
-            $"An MSBuild older than {MSBuildWitness.DigestsSince} (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.DigestsSince)}`), whose "
-                + "`StableStringHash` takes no algorithm, as its documentation says, makes no digest and says such a value as `_` - the "
-                + ".NET SDKs 8.0.1xx and 8.0.2xx (MSBuild 17.8 and 17.9; an older one says nothing at all)",
-            "each record says MSBuild's version and its digest, under the witness's key, of a fixed calibration text "
+            "What MSBuild makes is never taken on its word: "
+                + "each record says MSBuild's version and its digest, under the witness's key, of a fixed calibration text "
                 + $"(`{nameof(ReportDigest)}.{nameof(ReportDigest.Calibration)}`, a character of each length UTF-8 gives one and letters "
                 + "of both cases), which the harness makes too (`MSBuildWitness.Calibrated`, through which every record is read); where "
                 + "the two differ, as it is or in upper case, or MSBuild made none, every digest of the record is read as `_` and each "
                 + "file it hashed under one as a file not hashed, so whatever needs one takes the safe side, and the message says why "
-                + "(`MSBuildWitness.Said.Undigested`).",
+                + "(`MSBuildWitness.Said.Undigested`): the run settings file a project gives VSTest,",
         })
         {
             Assert.Contains(sentence, Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);

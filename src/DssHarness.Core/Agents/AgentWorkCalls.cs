@@ -43,14 +43,13 @@ internal sealed record AgentWorkCall(string Id, int? Number, string Tool, string
             return null;
         }
 
-        var retired = AgentTools.Retired(call.Tool);
         var numbered = numbers?.NumberOf(call.Id) is { } number ? numbers.Of(number) : null;
 
         return new AgentWorkCall(
             call.Id,
             numbered?.Call,
-            retired is null ? call.Tool : "ran",
-            retired is null ? asked : AgentStreamAccount.Said(answer.Input, retired.SaidBy),
+            call.Tool,
+            asked,
             numbered?.Found ?? AgentCallLog.FoundIn(call.Tool, answer.Result, answer.Ok),
             needs == AgentCapability.Run,
             Holds: true,

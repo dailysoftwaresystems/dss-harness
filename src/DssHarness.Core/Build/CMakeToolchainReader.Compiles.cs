@@ -47,7 +47,7 @@ public sealed partial class CMakeToolchainReader
 
             if (model is null || toolchains is null)
             {
-                return ([], $"CMake said nothing of how '{buildDirectory}' is compiled: a build of the leg configures it asking, which CMake answers from version 3.20");
+                return ([], $"CMake said nothing of how '{buildDirectory}' is compiled: a build of the leg configures it asking");
             }
 
             var source = model.RootElement.TryGetProperty("paths", out var places) ? Text(places, "source") ?? buildDirectory : buildDirectory;
@@ -95,6 +95,29 @@ public sealed partial class CMakeToolchainReader
         catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException)
         {
             return ([], $"what CMake says of how '{buildDirectory}' is compiled could not be read: {ex.Message.TrimEnd('.')}");
+        }
+    }
+
+    /// <summary>What the compilers of <paramref name="buildDirectory"/> link by themselves, as its last configure says it; nothing where it says none.</summary>
+    /// <param name="buildDirectory">The build directory.</param>
+    public CompilersLibraries Libraries(string buildDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+
+        try
+        {
+            List<JsonPart> given = Answer(buildDirectory, Toolchains) is { } toolchains
+                ? [.. In(toolchains.RootElement, "toolchains").Select(one => one.TryGetProperty("compiler", out var compiler) && compiler.TryGetProperty("implicit", out var held) ? held : (JsonPart?)null).OfType<JsonPart>()]
+                : [];
+
+            return new(Of("linkDirectories"), Of("linkLibraries"));
+
+            IReadOnlyList<string> Of(string name)
+                => [.. given.SelectMany(one => In(one, name)).Where(one => one.ValueKind == JsonValueKind.String).Select(one => one.GetString()!).Distinct(StringComparer.Ordinal)];
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or FormatException)
+        {
+            return new([], []);
         }
     }
 

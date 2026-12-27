@@ -216,18 +216,10 @@ public sealed record AgentRecord
 
     /// <summary>
     /// What kind of tree its worktree is: <see cref="TreeRepository"/>, a repository of its own borrowing the main
-    /// checkout's objects, which every agent made with a worktree since is given, every agent that only reads among them;
-    /// or, null, one of git's linked worktrees, as an earlier version of the tool made every agent's, whose record writes
-    /// no <c>tree</c>. Absent for an agent that only reads only where its record names no worktree.
+    /// checkout's objects. Null where the record names no worktree, and in one a release before v0.6.19 wrote, which made
+    /// each agent one of git's linked worktrees: refused (<see cref="Problem(string, string)"/>), but where the agent is deleted.
     /// </summary>
     public string? Tree { get; init; }
-
-    /// <summary>
-    /// Whether its worktree is a repository of its own: what <see cref="Tree"/> spells, read here as a fact and written
-    /// nowhere.
-    /// </summary>
-    [System.Text.Json.Serialization.JsonIgnore]
-    public bool OwnRepository => Tree == TreeRepository;
 
     /// <summary>
     /// The worktrees root its worktree was made under, relative to the main checkout, as the configuration named it then:
@@ -356,7 +348,13 @@ public sealed record AgentRecord
 
         if (Tree is not null && Tree != TreeRepository)
         {
-            return $"its tree is '{Tree}', and an agent's is '{TreeRepository}', or none for one of git's linked worktrees";
+            return $"its tree is '{Tree}', and an agent's is '{TreeRepository}'";
+        }
+
+        if (Worktree is not null && Tree is null && State != AgentStates.Deleted)
+        {
+            return "a release before v0.6.19 made this agent, its worktree one of git's linked worktrees, and no such agent is worked on: take its work out of it with git, "
+                + $"remove it by 'git worktree remove', then delete the agent's directory{(WorktreesRoot is null ? string.Empty : $"; its worktree is '{Worktree}' below '{WorktreesRoot}'")}";
         }
 
         if (ChangesKept == false)
@@ -419,11 +417,6 @@ public sealed record AgentRecord
                 if (WorktreesRoot is null)
                 {
                     return "it only reads, and records a worktree and no worktrees root it was made under";
-                }
-
-                if (Tree != TreeRepository)
-                {
-                    return $"it only reads, and records its worktree as one of git's linked worktrees, and an agent that only reads is given a '{TreeRepository}' of its own";
                 }
 
                 if (Worktree != WorktreeAddress.Nested(Orchestrator, Name).Name)

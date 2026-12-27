@@ -108,6 +108,13 @@ public static class WorkflowStepTypes
         public int? DefaultTimeoutMinutes { get; init; }
 
         /// <summary>
+        /// Whether a step of the type only reads what it judges or tells of: it changes no tree, no agent and no record of the
+        /// run's, so one the machine did not answer part way (<see cref="Results.Unanswered"/>) has done nothing, and is run
+        /// again whole (<see cref="FlowStepRunners.RunAsync"/>). A type that writes says itself how far it came.
+        /// </summary>
+        public bool OnlyReads { get; init; }
+
+        /// <summary>
         /// Whether a step of the type answers the legs it ran - each leg's verdict and its red entries, as the engine writes
         /// them (<see cref="LegStepRunner"/>) and no model does: what a red entry names, its log among it, is
         /// the engine's own.
@@ -163,7 +170,7 @@ public static class WorkflowStepTypes
     /// <summary>Every type, in the order <c>help workflows</c> lists them.</summary>
     public static IReadOnlyList<StepType> All { get; } =
     [
-        new("orient", [], [], null, "OrientRunner: FlowCheckout over IGitClient and GitRemotes, LegSelection.Resolve, TestInvocationResolver, UnshardedLegs, AnchorCitationService.RootsOf, CiSettings.Unset, MutationService.Declares, OrchestrationRules.OpenAgents, TreeHolders", ["read main"], null, Output: OrientOutput),
+        new("orient", [], [], null, "OrientRunner: FlowCheckout over IGitClient and GitRemotes, LegSelection.Resolve, TestInvocationResolver, UnshardedLegs, AnchorCitationService.RootsOf, CiSettings.Unset, MutationService.Declares, OrchestrationRules.OpenAgents, TreeHolders", ["read main"], null, Output: OrientOutput) { OnlyReads = true },
         new(
             "graphify-codebase",
             [
@@ -194,7 +201,7 @@ public static class WorkflowStepTypes
                 new("outputs", "the JSON schema file the step's answer is held to") { Required = true },
                 new("access", "read (the default), or write: in an agent's worktree, with 'in' naming it"),
                 new("in", "the create-agent step whose agent's worktree the step works in, which it waits for through dependsOn; required where access is write"),
-                new("commit", "the commit the tree of a step that only reads starts at, in place of the main checkout's HEAD: a template filled as the step starts - '{orient.startCommit}', the commit the run began on, for one - whose value must name a commit of the repository, or the step fails with nothing changed; never on a step that writes or works in an agent's worktree"),
+                new("commit", "the commit the tree of a step that only reads starts at, in place of the main checkout's HEAD: a template filled as the step starts - '{orient.startCommit}', the commit the run began on, for one - whose value must name a commit of the repository, or the step fails with nothing changed; of the main checkout such a step reads the run's records and its legs' logs alone, and its own tree holds the submodules that commit records, so a fold goes on beside it; HEAD names the main checkout's as the step starts; never on a step that writes or works in an agent's worktree"),
                 new("resume", "the reason step whose work this one goes on with"),
                 new("independent", "never given the author's work to go on with"),
                 new("restrictions", "restrictions the agent works under, beyond the workflow's own"),
@@ -215,7 +222,7 @@ public static class WorkflowStepTypes
             ["commit"],
             null,
             "IAgentClient; a read-only one that begins work first makes its agent (IAgentService.CreateAsync, a tree of its own), and each brings that tree to the main checkout's HEAD, or to the commit it names (IAgentService.ReadyAsync)",
-            ["read main where it names no commit", "write the tree of the agent it works in"],
+            ["read main where it only reads and names no commit", "write the tree of the agent it works in"],
             "maxReasoningAgents"),
         new("build", [.. LegKeys, KeepGoingKey], [], "red", "BuildStepRunner: IBuildLegs over LegRunService, IAgentIsolation.ForExecutionAsync", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false)),
         new("test", [.. LegKeys, .. TestKeys, KeepGoingKey], ["exclude", "labels", "filterFrom", "affected", "noTests"], "red", "TestStepRunner: ITestLegs over LegRunService, IAgentIsolation.ForExecutionAsync, RedProof over ItemChanges, RerunTree and IBuildLegs", ["run(tree)"], "maxParallelProcesses", LegsOutput(arms: false, proved: true)),
@@ -304,7 +311,7 @@ public static class WorkflowStepTypes
             "PlanCheckRunner: PlanValidator with FlowRunPaths over IPathBudget.Check and CopyPathBudget",
             ["read main"],
             null,
-            ObjectOf(("ok", Flag), ("problems", ListOf(Text)), ("items", UntypedList), ("existingTests", ListOf(Text)))) { ChecksAsOutput = true, JudgesAnswer = "items" },
+            ObjectOf(("ok", Flag), ("problems", ListOf(Text)), ("items", UntypedList), ("existingTests", ListOf(Text)))) { ChecksAsOutput = true, JudgesAnswer = "items", OnlyReads = true },
         new(
             "anchor-balance",
             [new("base", "the commit it measures from"), new("rows", "the row ids it is held to; absent, the whole tree") { Reading = KeyReading.ListOrExpression }, new("letWaiting", "whether an anchor opened that says what is in the way of doing it now and what would lift it counts against nothing, as an issue an agent files with both does; absent, every one opened counts, as check-anchor-balance counts it"), new("failOn", "what a red finding does: red (the default) or never")],
@@ -313,7 +320,7 @@ public static class WorkflowStepTypes
             "AnchorBalanceStepRunner: IAnchorBalanceService.CheckAsync, AnchorBalanceReport.HeldTo, AnchorBalanceReport.LettingWaiting, AnchorReports.BalanceFindings",
             ["read main"],
             null,
-            AnchorOutput),
+            AnchorOutput) { OnlyReads = true },
         new(
             "anchor-citations",
             [new("subject", "what it judges: currentTree (the default), currentCommit or currentPullRequest"), new("paths", "the files it is held to; absent, the whole tree") { Reading = KeyReading.ListOrExpression }, new("failOn", "what a red finding does: red (the default) or never")],
@@ -322,7 +329,7 @@ public static class WorkflowStepTypes
             "AnchorCitationsStepRunner: IAnchorCitationService.CheckAsync, AnchorCitationReport.HeldTo, AnchorCitationReports.Line",
             ["read main"],
             null,
-            AnchorOutput),
+            AnchorOutput) { OnlyReads = true },
         new(
             "class-closure",
             [
@@ -340,7 +347,7 @@ public static class WorkflowStepTypes
             "ClassClosureStepRunner: ClassClosureRules over IAgentService.FoldAsync (dry), FoldLedger, AgentStreamCalls, AgentMeasureSupport.RecordOf, CodebaseGraphService.ReadOnlyAsync, ArmListingReader.DeclaredArmsAsync, IGitClient.CountTouchesAsync, AgentValuePlaces.In",
             ["read main", "read the agent's tree where in names one"],
             null,
-            ClassClosureOutput) { JudgesAnswer = "record" },
+            ClassClosureOutput) { JudgesAnswer = "record", OnlyReads = true },
         new(
             "route-findings",
             [
@@ -369,7 +376,7 @@ public static class WorkflowStepTypes
             "ReviewDeltaStepRunner: IGitClient.ListNamesChangedBetweenAsync, ICodebaseGraphService.CompareAsync, OrchestrationStore.ReadAgent",
             ["read main"],
             null,
-            ReviewDeltaOutput),
+            ReviewDeltaOutput) { OnlyReads = true },
         new(
             "ci-read",
             [new("branch", "the branch it reads"), new("limit", "how many of the branch's runs it looks at"), new("failOn", "what a red leg does: never (the default) or red")],
@@ -378,7 +385,7 @@ public static class WorkflowStepTypes
             "CiReadStepRunner: ICiLegsService.CheckAsync over GhCiJobSource and GhProcess",
             [],
             null,
-            ObjectOf(("passed", Flag), ("branch", Text), ("matrixRan", Flag), ("legs", UntypedList), ("red", UntypedList))),
+            ObjectOf(("passed", Flag), ("branch", Text), ("matrixRan", Flag), ("legs", UntypedList), ("red", UntypedList))) { OnlyReads = true },
         new(
             "ci-wait",
             [
@@ -394,7 +401,7 @@ public static class WorkflowStepTypes
             "CiWaitStepRunner: ICiChecksService over GhCiJobSource and GhProcess, ICiLegsService.ClassifyRunAsync",
             [],
             null,
-            CiWaitOutput),
+            CiWaitOutput) { OnlyReads = true },
         new(
             "commit",
             [new("message", "the commit message it writes; required where the config declares no commit.template, and not used where it declares one"), new("variables", "the values the message template reads")],
@@ -620,7 +627,7 @@ public static class WorkflowStepTypes
         new("filter", "the test units it runs, read by who wrote them: written out as a list, a person's, each a value its legs' runner's filter option takes - a test class, a test name, a ctest name pattern - given it as written, the tests any of them names run, the units joined by the test invocation's filterJoin - by '|' for ctest, dotnet test, dart test and each other runner 'help config' names, and ':' for GoogleTest, where it declares none - each after a filterArg of its own where nothing joins them; or an expression read where the step starts, whose names - an agent's - are each found as written in what each leg's runner lists after its build, a unit's name or a test's, never read as a pattern nor given to the runner as text; a filter that reads no unit runs no test, and the step ends skipped, saying so; absent, every test of its legs runs") { Reading = KeyReading.ListOrExpression },
         new("filterWhen", "an expression that says whether the filter is given - or, beside a filterFrom other than named, whether the units it says are chosen: where it reads false, every test of the step's legs runs; absent, the filter is given") { Reading = KeyReading.Expression },
         new("filterFrom", "where the step's units come from, a template filled where it starts to one word. named: its filter - a list as written, given each leg's runner, or the names its expression yields, found in each leg's listing - and none where it says none - the default. changes: what the work item its in names changed itself, found by the engine from the run's codebase graph and matched to what each leg's runner lists, what could not be told said and choosing none, kept under the item in the run's record of affected tests, merged and never shrunk, the step failing 12 where another owner's step filled that key. both: the two together, a list as written given each leg's runner in a listing of its own, whose units run beside what the changes chose. items: what every work item of the run kept there, together, leg by leg - a leg any item ran whole runs whole, and so does one an item that chose leg by leg holds no choice for, its line saying which item and why. Absent, named, so a flow that says nothing runs as it did before"),
-        new("affected", "the key of the run's record of affected tests (affected-tests.jsonl) the step keeps its filter's units under, a template: written before its legs run, joined to what the key kept before - where its filterWhen read false, or it gives no filter, saying that it ran every test of its legs, so the gate runs every leg whole for it - and removed where the step is skipped by its when, its own entry alone - a key another work item's entry holds, or one a step of no work item kept where the step is of a work item, or the reverse, failing the step 12, naming both, whichever came first, for an entry holds one owner's units - its owner the work item it was kept for is one with as the run's steps read them now, and one a release from 0.6.21 to 0.7.2 kept the owner's of the step that kept it - kept for a work item a plan update takes back too, whose undo is still its change - and how each came out on each leg kept there as a step of a work item ends, which the gate reads as the item's own result, the attempt's own entry of the step's record saying keptNowhere, with why, beside its output and never in it, where its entry was taken out while it ran or the key is another owner's since; beside filterFrom changes or both, the step keeps what it chose under its work item instead - where its filterWhen read false, that it ran every test of its legs, each leg it ran kept as that leg's whole choice - merged and never shrunk, even for an item a plan update takes back, whose undo is still its change, and the key names the entry for a reader; run.affectedTests reads every unit kept, each once, a name as its text and a filter a person wrote as {\"filter\": text}, and of an entry whose step ran every test of its legs, or whose units no one knows the giver of, why which tests it selects is not known as {\"unknown\": text}, every one the record said kept for the run's whole life, so a step's filter that reads one runs every leg whole though the entry is removed since; given only beside filter or filterFrom changes or both"),
+        new("affected", "the key of the run's record of affected tests (affected-tests.jsonl) the step keeps its filter's units under, a template: written before its legs run, joined to what the key kept before - where its filterWhen read false, or it gives no filter, saying that it ran every test of its legs, so the gate runs every leg whole for it - and removed where the step is skipped by its when, its own entry alone - a key another work item's entry holds, or one a step of no work item kept where the step is of a work item, or the reverse, failing the step 12, naming both, whichever came first, for an entry holds one owner's units - its owner the work item it was kept for is one with as the run's steps read them now - kept for a work item a plan update takes back too, whose undo is still its change - and how each came out on each leg kept there as a step of a work item ends, which the gate reads as the item's own result, the attempt's own entry of the step's record saying keptNowhere, with why, beside its output and never in it, where its entry was taken out while it ran or the key is another owner's since; beside filterFrom changes or both, the step keeps what it chose under its work item instead - where its filterWhen read false, that it ran every test of its legs, each leg it ran kept as that leg's whole choice - merged and never shrunk, even for an item a plan update takes back, whose undo is still its change, and the key names the entry for a reader; run.affectedTests reads every unit kept, each once, a name as its text and a filter a person wrote as {\"filter\": text}, and of an entry whose step ran every test of its legs, why which tests it selects is not known as {\"unknown\": text}, every one the record said kept for the run's whole life, so a step's filter that reads one runs every leg whole though the entry is removed since; given only beside filter or filterFrom changes or both"),
         new("noTests", "why the step runs no test where its filter reads no unit - or its item's changes reach no test, after the engine's own sentence of what they reached, or the run's items kept nothing - a template: its record says it as the step ends skipped; given only beside filter or a filterFrom other than named"),
         new("exclude", "tests it leaves out, by name"),
         new("labels", "labels it selects its tests by"),
@@ -756,7 +763,7 @@ public static class WorkflowStepTypes
     /// output, the first problem said whole - the declaration enclosing its place where the tree's graph holds one (<c>symbol</c>), its
     /// stack rendered to its frames in the tree with its causes under it, its log range one read away, named by its item's id - and one short row for every other item the digest holds, none left out: its id, its kind, its one
     /// line, the place of its level 0 where a failure names no file, and its log range (<see cref="Results.ResultDigest.ItemIds"/>);
-    /// what an earlier release's digest left out where it left any; each fact once, in one member - a row's line saying no
+    /// each fact once, in one member - a row's line saying no
     /// kind again, the first problem's message its own member -
     /// and a member that says nothing - a count of none, an empty list, a null - left out. Null where the phase's output was
     /// never digested.
@@ -770,8 +777,7 @@ public static class WorkflowStepTypes
         ("timedOut", WholeNumber),
         ("crashed", WholeNumber),
         ("first", ObjectOrNullOf(("item", Text), ("kind", Text), ("tool", TextOrNull), ("framework", TextOrNull), ("id", TextOrNull), ("outcome", TextOrNull), ("code", TextOrNull), ("severity", TextOrNull), ("file", TextOrNull), ("line", WholeNumberOrNull), ("column", WholeNumberOrNull), ("symbol", TextOrNull), ("count", WholeNumber), ("log", WholeNumbersOrNull), ("stack", ListOf(Text)), ("message", Text))),
-        ("items", ListOf(ObjectOf(("id", Text), ("kind", Text), ("said", Text), ("at", Text), ("log", WholeNumbersOrNull)))),
-        ("leftOut", ObjectOf(("diagnostics", WholeNumber), ("failures", WholeNumber), ("unparsed", WholeNumber))));
+        ("items", ListOf(ObjectOf(("id", Text), ("kind", Text), ("said", Text), ("at", Text), ("log", WholeNumbersOrNull)))));
 
     /// <summary>
     /// What a step that runs the agents' work answers of the operating system's isolation it ran under: the mode, and the

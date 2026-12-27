@@ -322,7 +322,7 @@ public sealed class FlowAdviceTests
         {
         }
 
-        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
+        public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid)
         {
         }
     }
@@ -3597,15 +3597,13 @@ public sealed class FlowAdviceTests
     }
 
     /// <summary>
-    /// A budget's pause, past its reserve, advises every question it leaves - one a machine step the pause left running
-    /// raised as it drained, and the budget's own - each on the advisor's own bounds, never on what is left of the run's
-    /// dollars, which is nothing: each recommendation is obtained, what each advice spent is counted on its own measure
-    /// and in the run's total, and that spend, taken while the run is pausing, asks for no second pause - the session ends
-    /// paused once, each question advised once. The advice that spent the run to its reserve, a question's before it, was
-    /// held to its own bounds too, though less was left of the run's share.
+    /// A budget's pause, past its reserve, spends nothing on a question it leaves - one a machine step the pause left running
+    /// raised as it drained - until a person allows more: it is advised then, once, on the advisor's own bounds, and what it
+    /// spent is counted on its own measure and in the run's total. The advice that spent the run to its reserve, a question's
+    /// before it, was held to its own bounds too, though less was left of the run's share. Red where the pause advises it.
     /// </summary>
     [Fact]
-    public async Task EveryQuestionABudgetsPausePastItsReserveLeaves_IsRecommendedOnTheAdvisorsOwnBounds_ItsSpendCounted()
+    public async Task AQuestionABudgetsPauseLeaves_IsAdvisedOnceMoreIsAllowed_OnTheAdvisorsOwnBounds_ItsSpendCounted()
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAdvisorAsync(temp);
@@ -3660,39 +3658,42 @@ public sealed class FlowAdviceTests
         fold.SetResult();
         var end = await coordinator.Ends(session);
         var open = coordinator.OpenQuestions;
-        var asked = agents.Asked;
 
         Assert.Equal((FlowRunStatus.Paused, "budget", 1), (end.Status, end.Pause!.Cause, records.Count(FlowChangeKind.PauseBegan)));
         Assert.Equal([("q1", "pause"), ("q2", "foldConflicts"), ("q3", "runBudget")], open.Select(question => (question.Id, question.Kind)));
 
-        // The approval's advice first; the two the complete pause seeks after it, side by side, each once, in no order of
-        // their own.
-        Assert.Equal(SpeltRun.KeyOf("approval"), asked[0].StepInstance.Split('/')[0]);
-        Assert.Equal([SpeltRun.KeyOf("folding"), FlowQuestions.RunsOwn], asked.Skip(1).Select(request => request.StepInstance.Split('/')[0]).Order(StringComparer.Ordinal));
+        // The approval's advice alone was paid for; the fold's waits for the person's word.
+        Assert.Equal([SpeltRun.KeyOf("approval")], agents.Asked.Select(request => request.StepInstance.Split('/')[0]));
+        Assert.Equal([FlowRecommendation.OverBudget, FlowRecommendation.SpendsNone], open.Skip(1).Select(question => question.Recommendation));
+        Assert.Equal(Math.Round(44.80 + AdviceUsd, 6), Math.Round(records.Last!.Spent.Usd, 6));
+
+        Assert.True(coordinator.TryAnswer("q3", "yes", out var problem), problem);
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+        var asked = agents.Asked;
+
+        Assert.Equal([SpeltRun.KeyOf("approval"), SpeltRun.KeyOf("folding")], asked.Select(request => request.StepInstance.Split('/')[0]));
         Assert.All(asked, request => Assert.Equal(AdvisorRunnerTests.BoundedAdvisorLimits, (request.Limits.MaxTurns, request.Limits.MaxBudgetUsd, request.Limits.MaxDuration)));
         Assert.Equal(
             [
                 Recommended("go", asked[0]),
-                Recommended("retry", asked.Single(request => request.StepInstance.StartsWith($"{SpeltRun.KeyOf("folding")}/", StringComparison.Ordinal))),
-                Recommended("yes", asked.Single(request => request.StepInstance.StartsWith($"{FlowQuestions.RunsOwn}/", StringComparison.Ordinal))),
+                Recommended("retry", asked[1]),
             ],
-            open.Select(question => question.Recommendation));
+            coordinator.OpenQuestions.Select(question => question.Recommendation));
 
-        // Each advice is charged where it was asked - the approval's and the fold's on their steps, the budget's on the
-        // run's own measure - and all three in the run's total, beside the step's own spend.
-        var folds = asked.Single(request => request.StepInstance.StartsWith($"{SpeltRun.KeyOf("folding")}/", StringComparison.Ordinal)).Agent;
+        // Each advice is charged where it was asked, on its step, and both in the run's total beside the step's own spend;
+        // none on the run's own measure.
+        var folds = asked[1].Agent;
         Assert.Equal([AdviceSpent, AdviceSpent with { Charged = [new FlowAdvicesCharged(1, 1, folds)] }], new[] { "approval", "folding" }.Select(step => coordinator.Instances[step].Measure!.Advice));
-        Assert.Equal((AdviceSpent, Math.Round(44.80 + (3 * AdviceUsd), 6), 1_000L + (3 * AdviceTurn.AllTokens)), (records.Last!.Spent.Advice, Math.Round(records.Last.Spent.Usd, 6), records.Last.Spent.Tokens));
+        Assert.Equal(((FlowStepAdvice?)null, Math.Round(44.80 + (2 * AdviceUsd), 6), 1_000L + (2 * AdviceTurn.AllTokens)), (records.Last!.Spent.Advice, Math.Round(records.Last.Spent.Usd, 6), records.Last.Spent.Tokens));
     }
 
     /// <summary>
     /// A resume of a run past its budget's reserve - its question still open, a build's failure owed to the resume by the
-    /// pause that drained it - raises the failure and advises it once, on the advisor's own bounds and never on what is
-    /// left of the run's dollars, which is nothing: the recommendation is obtained, what it spent is counted on the step
-    /// and in the run's total, the run is paused on its budget again, and the next resume seeks nothing more.
+    /// pause that drained it - raises the failure and spends nothing on it, the run paused on its budget again; once a person
+    /// allows more it is advised once, on the advisor's own bounds, what it spent counted on the step and in the run's total.
     /// </summary>
     [Fact]
-    public async Task AResumeOfARunPastItsReserve_AdvisesTheOwedFailureOnce_OnTheAdvisorsOwnBounds()
+    public async Task AResumeOfARunPastItsReserve_AdvisesTheOwedFailureOnce_OnceMoreIsAllowed_OnTheAdvisorsOwnBounds()
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAdvisorAsync(temp);
@@ -3733,8 +3734,7 @@ public sealed class FlowAdviceTests
         var records = new Records();
         var coordinator = AdvisedByTheRunner(kit, agents, definition, runner, records, readsItsFiles: true);
 
-        // The budget's pause drains the build, which fails while it does: its failure is owed to the resume, and the
-        // budget's own question is advised before the session ends.
+        // The budget's pause drains the build, which fails while it does: its failure is owed to the resume.
         var session = coordinator.RunAsync(Token);
         await OnceAsync(records, () => records.Saw(FlowChangeKind.PauseCompleted));
         gateFails.SetResult();
@@ -3743,19 +3743,26 @@ public sealed class FlowAdviceTests
         Assert.Equal((FlowRunStatus.Paused, "budget"), (first.Status, first.Pause!.Cause));
         Assert.Equal(["runBudget"], coordinator.OpenQuestions.Select(question => question.Kind));
 
-        // The resume raises the failure and advises it; the budget's open question pauses the run again, and the resume
-        // after it seeks nothing more.
+        // Each resume leaves the failure unadvised, the budget's open question pausing the run again.
         var second = await coordinator.EndsAsync(Token);
         var third = await coordinator.EndsAsync(Token);
         var failure = coordinator.OpenQuestions.Single(question => question.Kind == "failure");
+
+        Assert.Empty(agents.Asked);
+        Assert.Equal(FlowRecommendation.OverBudget, failure.Recommendation);
+
+        // More allowed, it is advised, once.
+        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(question => question.Kind == "runBudget").Id, "yes", out var problem), problem);
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
         var asked = agents.Asked;
 
         Assert.Equal((FlowRunStatus.Paused, "budget", FlowRunStatus.Paused, "budget"), (second.Status, second.Pause!.Cause, third.Status, third.Pause!.Cause));
-        Assert.Equal([FlowQuestions.RunsOwn, SpeltRun.KeyOf("gate")], asked.Select(request => request.StepInstance.Split('/')[0]));
+        Assert.Equal([SpeltRun.KeyOf("gate")], asked.Select(request => request.StepInstance.Split('/')[0]));
         Assert.All(asked, request => Assert.Equal(AdvisorRunnerTests.BoundedAdvisorLimits, (request.Limits.MaxTurns, request.Limits.MaxBudgetUsd, request.Limits.MaxDuration)));
-        Assert.Equal(Recommended("retry", asked[1]), failure.Recommendation);
+        Assert.Equal(Recommended("retry", asked[0]), failure.Recommendation);
         Assert.Equal(AdviceSpent, coordinator.Instances["gate"].Measure!.Advice);
-        Assert.Equal((AdviceSpent, Math.Round(45.10 + (2 * AdviceUsd), 6), 1_000L + (2 * AdviceTurn.AllTokens)), (records.Last!.Spent.Advice, Math.Round(records.Last.Spent.Usd, 6), records.Last.Spent.Tokens));
+        Assert.Equal(((FlowStepAdvice?)null, Math.Round(45.10 + AdviceUsd, 6), 1_000L + AdviceTurn.AllTokens), (records.Last!.Spent.Advice, Math.Round(records.Last.Spent.Usd, 6), records.Last.Spent.Tokens));
     }
 
     /// <summary>
@@ -4023,14 +4030,14 @@ public sealed class FlowAdviceTests
         Assert.Equal((FlowRunStatus.Paused, "budget", true), (end.Status, end.Pause!.Cause, end.Pause.All));
         Assert.Empty(advisor.Asked);
         Assert.Equal(
-            ("runBudget", new FlowRecommendation("deferred", Why: "the run was stopped once its pause was complete: the recommendation is sought when the run is resumed with this question still open")),
+            ("runBudget", FlowRecommendation.SpendsNone),
             (coordinator.OpenQuestions.Single().Kind, coordinator.OpenQuestions.Single().Recommendation));
 
         end = await coordinator.EndsAsync(Token);
 
         Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
-        Assert.Equal(["runBudget"], advisor.Asked.Select(call => call.Kind));
-        Assert.Equal(new FlowRecommendation("given", "yes", null, "advised for runBudget", "advisor", "advisor"), coordinator.OpenQuestions.Single().Recommendation);
+        Assert.Empty(advisor.Asked);
+        Assert.Equal(FlowRecommendation.SpendsNone, coordinator.OpenQuestions.Single().Recommendation);
     }
 
     /// <summary>
@@ -4169,13 +4176,16 @@ public sealed class FlowAdviceTests
     }
 
     /// <summary>
-    /// A budget whose pause drains: a question a machine step the pause left running raises meanwhile is deferred, and
-    /// once the pause is complete the budget's question is raised and every open question owing its recommendation is
-    /// advised before the session ends - the deferred one with it - so the person the pause leaves them to is asked each
-    /// recommended.
+    /// A budget whose pause drains: a question a machine step the pause left running raises meanwhile is not advised, and says
+    /// that the budget is reached. Nothing is paid for until a person allows more; then it is advised. Meanwhile the person may
+    /// answer it as it is, for no one has to allow more money to answer, and it is then never advised. Red where the complete
+    /// pause advises it, and where the answer is refused for the recommendation it owes.
     /// </summary>
-    [Fact]
-    public async Task EveryQuestionABudgetsPauseLeaves_IsRecommended_OnceThePauseIsComplete()
+    /// <param name="answered">Whether the person answers it before allowing more.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AQuestionABudgetsPauseLeaves_IsNotAdvised_UntilMoreIsAllowed_AndMayBeAnsweredMeanwhile(bool answered)
     {
         var (coordinator, records, advisor, fold, _) = DrainingBudgetPause(holding: false);
 
@@ -4184,19 +4194,168 @@ public sealed class FlowAdviceTests
         fold.SetResult();
         var end = await coordinator.Ends(session);
         var open = coordinator.OpenQuestions;
+        var advised = new FlowRecommendation("given", "go", null, "advised for pause", "advisor", "advisor");
 
         Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
         Assert.Equal([("q1", "pause"), ("q2", "foldConflicts"), ("q3", "runBudget")], open.Select(question => (question.Id, question.Kind)));
-        Assert.Equal(
-            [
-                new FlowRecommendation("given", "go", null, "advised for pause", "advisor", "advisor"),
-                new FlowRecommendation("given", "retry", null, "advised for foldConflicts", "advisor", "advisor"),
-                new FlowRecommendation("given", "yes", null, "advised for runBudget", "advisor", "advisor"),
-            ],
-            open.Select(question => question.Recommendation));
-        // The two the complete pause seeks are asked side by side, in no order of their own.
-        Assert.Equal("pause", advisor.Asked[0].Kind);
-        Assert.Equal(["foldConflicts", "runBudget"], advisor.Asked.Skip(1).Select(call => call.Kind).Order(StringComparer.Ordinal));
+        Assert.Equal([advised, FlowRecommendation.OverBudget, FlowRecommendation.SpendsNone], open.Select(question => question.Recommendation));
+        Assert.Equal("no advice: the run's budget is reached; the advisor is asked once more is allowed", FlowRecommendation.OverBudget.Said());
+        Assert.Equal(["pause"], advisor.Asked.Select(call => call.Kind));
+
+        if (answered)
+        {
+            Assert.True(coordinator.TryAnswer("q2", "retry", out var kept), kept);
+        }
+
+        Assert.True(coordinator.TryAnswer("q3", "yes", out var problem), problem);
+        _ = await coordinator.EndsAsync(Token);
+
+        Assert.Equal(answered ? ["pause"] : ["pause", "foldConflicts"], advisor.Asked.Select(call => call.Kind).Take(answered ? 1 : 2));
+
+        if (!answered)
+        {
+            Assert.Equal([advised, new FlowRecommendation("given", "retry", null, "advised for foldConflicts", "advisor", "advisor")], coordinator.OpenQuestions.Select(question => question.Recommendation));
+        }
+    }
+
+    /// <summary>
+    /// An idea a person types while the budget is reached is their own act: it is weighed, its record saying first that it costs
+    /// beyond the budget, and nothing else is. More allowed while it is weighed, the budget is not asked of again and the
+    /// question it withheld is advised in the same session. Red where the idea waits for the budget, where the complete pause
+    /// asks of the budget a second time (FlowCoordinator.AdviseThePause), and where what was withheld waits for a resume.
+    /// </summary>
+    [Fact]
+    public async Task AnIdeaTypedPastTheReserve_IsWeighed_SayingItsCost_AndMoreAllowedMeanwhile_AdvisesWhatWasWithheld()
+    {
+        var weighing = new StepStarts.Gate(_starts);
+        var (coordinator, records, advisor, fold, _) = DrainingBudgetPause(holding: false, weighing);
+
+        var session = coordinator.RunAsync(Token);
+        await OnceAsync(records, () => records.Saw(FlowChangeKind.PauseCompleted));
+        fold.SetResult();
+        _ = await coordinator.Ends(session);
+
+        Assert.True(coordinator.TryAnswer("q1", FlowQuestions.Idea, "go, by the small door", out var problem), problem);
+        Assert.Contains(records.Writes, change => change.Detail == "'q1' was answered in a person's own words, which the run's advisor weighs, at a cost beyond the run's budget");
+
+        session = coordinator.RunAsync(Token);
+        await AskedAsync(advisor, 2);
+        Assert.Equal(["pause", "pause"], advisor.Asked.Select(call => call.Kind));
+        _ = await coordinator.Weighed(coordinator.OfferAnswerAsync("q3", "yes"));
+        weighing.SetResult();
+        _ = await coordinator.Ends(session);
+
+        Assert.Single(coordinator.Questions, question => question.Kind == "runBudget");
+        Assert.Equal(["pause", "pause", "foldConflicts"], advisor.Asked.Select(call => call.Kind));
+    }
+
+    /// <summary>
+    /// A pause a person asked for, complete with the run past its budget's reserve, asks of the budget as the budget's own pause
+    /// does: a question whose advice waits for more to be allowed is never left with nowhere to allow it. Red where only a
+    /// pause of the budget's raises its question (FlowCoordinator.AdviseThePause).
+    /// </summary>
+    [Fact]
+    public async Task APersonsPause_CompletedPastTheReserve_AsksOfTheBudgetToo()
+    {
+        var advisor = new Advisor(call => Task.FromResult(new FlowAdvice(call.Answers[0].Answer, $"advised for {call.Kind}", null)));
+        var definition = Parse("""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+              tier: best
+            budget:
+              usd: 50
+            steps:
+              - name: gate
+                type: build
+                onFailure: pause
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var spends = new StepStarts.Gate(_starts);
+        var gate = new StepStarts.Gate(_starts);
+        var thinking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new FakeRunner(_starts)
+            .OnAsync("gate", async _ =>
+            {
+                await gate.Hand();
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            })
+            .OnAsync("think", async run =>
+            {
+                thinking.TrySetResult();
+                await spends.Hand();
+                run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var records = new Records();
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, advisor: advisor);
+
+        // The person's pause first, then what reaches the reserve.
+        var session = coordinator.RunAsync(Token);
+        await Comes(thinking);
+        coordinator.RequestPause("command");
+        await OnceAsync(records, () => records.Saw(FlowChangeKind.PauseBegan));
+        spends.SetResult();
+        gate.SetResult();
+        var end = await coordinator.Ends(session);
+
+        Assert.Equal((FlowRunStatus.Paused, "command", 45.10), (end.Status, end.Pause!.Cause, records.Last!.Spent.Usd));
+        Assert.Equal([("runBudget", FlowRecommendation.SpendsNone)], coordinator.OpenQuestions.Select(question => (question.Kind, question.Recommendation)));
+        Assert.Empty(advisor.Asked);
+    }
+
+    /// <summary>
+    /// A <c>pause</c> step's question still standing its moment as the run reaches its budget's reserve is not advised: the
+    /// budget's pause has none asked, and the question says why. Red where that pause has it asked at once, as any other does
+    /// (FlowCoordinator.PauseInOrderAsync).
+    /// </summary>
+    [Fact]
+    public async Task APauseStepsAdvisor_IsNotAsked_WhereTheReserveIsReachedWithinItsMoment()
+    {
+        var advisor = new Advisor(_ => Task.FromResult(new FlowAdvice("approve", "never read", null, Usd: 0.07, Tokens: 900)));
+        var definition = Parse("""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+              tier: best
+            budget:
+              usd: 50
+            steps:
+              - name: approval
+                type: pause
+                question: 'Approve the plan?'
+                options: [approve, revise]
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var clock = new TimerClock();
+        var spends = new StepStarts.Gate(_starts);
+        var runner = new FakeRunner(_starts).OnAsync("think", async run =>
+        {
+            await spends.Hand();
+            run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
+            return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        });
+        var records = new Records();
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records, advisor: advisor, adviceMoment: FlowCoordinator.AdviceMoment);
+
+        var session = coordinator.RunAsync(Token);
+        await ArmedAsync(clock);
+        Assert.Equal("sought", coordinator.OpenQuestions.Single().Recommendation.State);
+        spends.SetResult();
+        var end = await coordinator.Ends(session);
+
+        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.Empty(advisor.Asked);
+        Assert.Equal([FlowRecommendation.OverBudget, FlowRecommendation.SpendsNone], coordinator.OpenQuestions.Select(question => question.Recommendation));
+        Assert.Equal(45.10, records.Last!.Spent.Usd);
     }
 
     /// <summary>
@@ -4208,9 +4367,11 @@ public sealed class FlowAdviceTests
     [Fact]
     public async Task AnAnswerWhileAPauseDefersItsRecommendation_IsRefused_UntilThePauseRecommendsIt()
     {
-        var (coordinator, records, advisor, fold, held) = DrainingBudgetPause(holding: true);
+        var (coordinator, records, advisor, fold, held) = DrainingBudgetPause(holding: true, budget: 500);
 
         var session = coordinator.RunAsync(Token);
+        await OnceAsync(records, () => records.Saw(FlowChangeKind.Advised));
+        coordinator.RequestPause("command");
         await OnceAsync(records, () => records.Saw(FlowChangeKind.PauseCompleted));
 
         // Waited for once its recommendation is settled: the loop opens the question, then says what becomes of its
@@ -4234,17 +4395,17 @@ public sealed class FlowAdviceTests
         var end = await coordinator.Ends(session);
         var advised = coordinator.Questions.Single(question => question.Id == deferred.Id);
 
-        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.Equal((FlowRunStatus.Paused, "command"), (end.Status, end.Pause!.Cause));
         Assert.Equal(("open", "given", 0), (advised.State, advised.Recommendation.State, advised.Given.Count));
     }
 
     /// <summary>
-    /// A resume that comes back to the budget's pause - its question still open - pays for each advice it seeks once: a
-    /// failure the pause left owed is raised at the resume and its advisor started, the pause the budget's open question
-    /// asks for again never ends it, and its recommendation is kept, so the next resume seeks nothing.
+    /// A resume that comes back to the budget's pause - its question still open - pays for no advice: a failure the pause left
+    /// owed is raised at the resume, saying that the budget is reached. Once more is allowed its advice is paid for once, and
+    /// kept, so the next resume seeks nothing.
     /// </summary>
     [Fact]
-    public async Task AResumeThatComesBackToTheBudgetsPause_PaysForEachAdviceOnce_AndKeepsIt()
+    public async Task AResumeThatComesBackToTheBudgetsPause_PaysForNoAdvice_AndOnceMoreIsAllowedForEachOnce()
     {
         var definition = Parse("""
             name: flow
@@ -4291,13 +4452,21 @@ public sealed class FlowAdviceTests
         Assert.Equal((FlowRunStatus.Paused, "budget"), (first.Status, first.Pause!.Cause));
         Assert.Equal(["runBudget"], coordinator.OpenQuestions.Select(question => question.Kind));
 
-        // The resume raises the failure and seeks its advice; the budget's open question pauses the run again, twice.
+        // Each resume leaves the failure unadvised, the budget's open question pausing the run again.
         var second = await coordinator.EndsAsync(Token);
         var third = await coordinator.EndsAsync(Token);
         var failure = coordinator.OpenQuestions.Single(question => question.Kind == "failure");
 
+        Assert.Empty(advisor.Asked);
+        Assert.Equal(FlowRecommendation.OverBudget, failure.Recommendation);
+
+        // More allowed, it is advised, once.
+        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(question => question.Kind == "runBudget").Id, "yes", out var problem), problem);
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+
         Assert.Equal((FlowRunStatus.Paused, "budget", FlowRunStatus.Paused, "budget"), (second.Status, second.Pause!.Cause, third.Status, third.Pause!.Cause));
-        Assert.Equal(["runBudget", "failure"], advisor.Asked.Select(call => call.Kind));
+        Assert.Equal(["failure"], advisor.Asked.Select(call => call.Kind));
         Assert.Equal(new FlowRecommendation("given", "retry", null, "advised for failure", "advisor", "advisor"), failure.Recommendation);
     }
 
@@ -4447,15 +4616,18 @@ public sealed class FlowAdviceTests
     }
 
     /// <summary>
-    /// The budget's own question is recommended as every question is, before a person is asked it: once the budget's
-    /// pause is complete the advisor is asked of the run as a whole - the run's own name, no agent's tree - on its own
-    /// bounds, as every advice is; what it spends is the run's own measure's, counted in the run's spend and kept in its
-    /// file's spent; and the session ends paused on the question, recommended.
+    /// The budget's own question asks for more money, so it spends none: it is put to the person with no advisor asked, saying
+    /// so, the session ending paused on it with nothing spent past what reached the reserve - and so at each resume with it
+    /// open, whatever an engine before this one left of a recommendation for it. Red where an advisor is asked about it.
     /// </summary>
-    [Fact]
-    public async Task TheBudgetsOwnQuestion_IsRecommended_OnceItsPauseIsComplete()
+    /// <param name="left">Where an earlier engine left its recommendation; null where the question is as this one raised it.</param>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("sought")]
+    [InlineData("deferred")]
+    public async Task TheBudgetsOwnQuestion_IsPutToThePerson_WithNoAdvisorAsked(string? left)
     {
-        var advisor = new Advisor(_ => Task.FromResult(new FlowAdvice("abort", "what is left is small", null, Model: "claude-opus-5-5", Directory: "steps/run/advice/1", Usd: 0.5, Tokens: 700)));
+        var advisor = new Advisor(_ => Task.FromResult(new FlowAdvice("yes", "never read", null, Usd: 0.5, Tokens: 700)));
         var runner = new FakeRunner(_starts).On("think", run =>
         {
             run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
@@ -4469,44 +4641,24 @@ public sealed class FlowAdviceTests
 
         var end = await coordinator.EndsAsync(Token);
         var question = coordinator.OpenQuestions.Single();
-        var call = advisor.Asked.Single();
 
         Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
-        Assert.Equal(("runBudget", FlowQuestions.RunsOwn, (string?)null), (call.Kind, call.Spelling, call.Agent));
-        Assert.Equal("run 'r7' has spent 45.10 of 50.00 USD (its reserve of 10% was reached)", call.Problem);
-        Assert.Equal(["yes", "no", "idea"], call.Answers.Select(option => option.Answer));
-        Assert.Equal(
-            new FlowRecommendation("given", "abort", null, "what is left is small", "advisor", "advisor", "claude-opus-5-5", "steps/run/advice/1"),
-            question.Recommendation);
-        Assert.Equal(
-            (45.6, 1_700L, new FlowStepAdvice("claude-opus-5-5", 700, 0.5, Charged: [new FlowAdvicesCharged(1, 1)])),
-            (Math.Round(records.Last!.Spent.Usd, 6), records.Last.Spent.Tokens, records.Last.Spent.Advice));
-    }
+        Assert.Equal(("runBudget", "run 'r7' has spent 45.10 of 50.00 USD (its reserve of 10% was reached)"), (question.Kind, question.Problem));
+        Assert.Equal(("notSought", "no recommendation: the question is whether to spend more, and asking an advisor would"), (question.Recommendation.State, question.Recommendation.Why));
 
-    /// <summary>
-    /// An advisor that obtains nothing for the budget's own question - it failed past its retries - leaves the question
-    /// saying why, and the person is asked it all the same: the recommendation step ran.
-    /// </summary>
-    [Fact]
-    public async Task TheBudgetsOwnQuestion_WhoseAdvisorObtainsNothing_IsAskedSayingWhy()
-    {
-        var advisor = new Advisor(_ => Task.FromResult(new FlowAdvice(null, null, null, NotObtained: "agent 'advisor' failed past its 3 retries")));
-        var runner = new FakeRunner(_starts).On("think", run =>
+        if (left is not null)
         {
-            run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
-            return FlowStepResult.Ended(passed: true, HarnessExit.Success);
-        });
-        var coordinator = TestAdvice.Held(runner, (held, looks) => new FlowCoordinator(Advised(budget: "usd: 50"), held, new RunnerFacts(), new JumpingClock(), advisor: advisor)
-        {
-            Looks = looks,
-        });
+            question.Recommendation = new FlowRecommendation(left, Why: "a recommendation is being sought from the advisor");
+        }
 
-        var end = await coordinator.EndsAsync(Token);
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+        Assert.Empty(advisor.Asked);
+        Assert.Equal((45.10, 1_000L, (FlowStepAdvice?)null), (Math.Round(records.Last!.Spent.Usd, 6), records.Last.Spent.Tokens, records.Last.Spent.Advice));
 
-        Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.Equal(
-            ("runBudget", new FlowRecommendation("notObtained", Why: "no recommendation: one was sought and not obtained (agent 'advisor' failed past its 3 retries)")),
-            (coordinator.OpenQuestions.Single().Kind, coordinator.OpenQuestions.Single().Recommendation));
+        // It is answered with no recommendation owed, so nothing sends the person to a resume first.
+        Assert.True(coordinator.TryAnswer(question.Id, "yes", out var problem), problem);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
+        Assert.Empty(advisor.Asked);
     }
 
     /// <summary>An agent's own questions are never advised: the agent recommends within each of them.</summary>
@@ -4539,6 +4691,135 @@ public sealed class FlowAdviceTests
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Empty(advisor.Asked);
         Assert.Equal("agent", coordinator.OpenQuestions.Single().Recommendation.By);
+    }
+
+    /// <summary>
+    /// The advisor of a <c>pause</c> step's question is asked once the question has stood its moment with no answer, and never
+    /// before: a person's answer within it ends the run with nothing asked or spent, the question saying so; once it is over
+    /// the advisor is asked, once; and a pause of the run, which waits for the recommendation, has it asked at once. Red where
+    /// the asking begins as the question is raised (FlowCoordinator.SeekAdvice), and where nothing hurries it
+    /// (FlowCoordinator.PauseInOrderAsync).
+    /// </summary>
+    [Theory]
+    [InlineData("answered")]
+    [InlineData("stood")]
+    [InlineData("paused")]
+    public async Task APauseStepsAdvisor_IsAskedOnceItsQuestionHasStoodAMoment(string then)
+    {
+        var advisor = new Advisor(_ => Task.FromResult(new FlowAdvice("approve", "it is sound", null, Usd: 0.07, Tokens: 900)));
+        var definition = Parse("""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+              tier: best
+            steps:
+              - name: approval
+                type: pause
+                question: 'Approve the plan?'
+                options: [approve, revise]
+            """);
+        var clock = new TimerClock();
+        var records = new Records();
+        var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(_starts), new RunnerFacts(), clock, records: records, advisor: advisor, adviceMoment: FlowCoordinator.AdviceMoment);
+
+        var session = coordinator.RunAsync(Token);
+        await ArmedAsync(clock);
+        clock.Advance(FlowCoordinator.AdviceMoment - TimeSpan.FromSeconds(1));
+
+        var asked = coordinator.OpenQuestions.Single();
+        Assert.Empty(advisor.Asked);
+        Assert.Equal(
+            new FlowRecommendation(
+                "sought",
+                Why: "a recommendation is sought from the advisor once the question has stood 60 seconds with no answer, for a person who is there answers before one is worth paying for"),
+            asked.Recommendation);
+
+        switch (then)
+        {
+            case "answered":
+                _ = await coordinator.Weighed(coordinator.OfferAnswerAsync(asked.Id, "approve"));
+                break;
+            case "stood":
+                clock.Advance(TimeSpan.FromSeconds(1));
+                break;
+            default:
+                coordinator.RequestPause("command");
+                break;
+        }
+
+        var end = await coordinator.Ends(session);
+        var question = coordinator.Questions.Single();
+
+        if (then == "answered")
+        {
+            Assert.Equal(FlowRunStatus.Done, end.Status);
+            Assert.Empty(advisor.Asked);
+            Assert.Equal((0.0, 0L), (records.Last!.Spent.Usd, records.Last.Spent.Tokens));
+            Assert.Equal(new FlowRecommendation("cancelled", Why: "no recommendation: the question was answered by a person before the advisor was asked"), question.Recommendation);
+            return;
+        }
+
+        Assert.Equal(FlowRunStatus.Paused, end.Status);
+        Assert.Single(advisor.Asked);
+        Assert.Equal("approve", question.Recommendation.Answer);
+    }
+
+    /// <summary>
+    /// A stop of the run within the moment a <c>pause</c> step's question stands asks no advisor and spends nothing, the
+    /// question saying that none was asked yet. A resume within that moment waits what is left of it, counted from when the
+    /// question was raised, and asks once; one past it asks at once. Red where a stop waits for the asking's end or has it
+    /// asked, and where the moment is counted from the session's start (FlowCoordinator.SeekAdvice).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APauseStepsMoment_IsEndedByAStop_AndGoesOnInTheResume(bool within)
+    {
+        var advisor = new Advisor(_ => Task.FromResult(new FlowAdvice("approve", "it is sound", null, Usd: 0.07, Tokens: 900)));
+        var definition = Parse("""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+              tier: best
+            steps:
+              - name: approval
+                type: pause
+                question: 'Approve the plan?'
+                options: [approve, revise]
+            """);
+        var clock = new TimerClock();
+        var records = new Records();
+        var coordinator = TestAdvice.Coordinator(definition, new FakeRunner(_starts), new RunnerFacts(), clock, records: records, advisor: advisor, adviceMoment: FlowCoordinator.AdviceMoment);
+
+        var session = coordinator.RunAsync(Token);
+        await ArmedAsync(clock);
+        clock.Advance(TimeSpan.FromSeconds(20));
+        coordinator.RequestStop();
+
+        Assert.Equal(FlowRunStatus.Stopped, (await coordinator.Ends(session)).Status);
+        Assert.Empty(advisor.Asked);
+        Assert.Equal((0.0, 0L), (records.Last!.Spent.Usd, records.Last.Spent.Tokens));
+        Assert.Equal(
+            new FlowRecommendation("deferred", Why: "the run was stopped before the advisor was asked: the recommendation is sought when the run is resumed with this question still open"),
+            coordinator.OpenQuestions.Single().Recommendation);
+
+        clock.Advance(TimeSpan.FromSeconds(within ? 10 : 40));
+        var resumed = coordinator.RunAsync(Token);
+
+        if (within)
+        {
+            // The rest of the moment, told by its length from what the session that stopped still held of the clock.
+            await _starts.Until(clock.WaitingAsync(TimeSpan.FromSeconds(30)), "the resume never waited the rest of the moment");
+            clock.Advance(TimeSpan.FromSeconds(29));
+            Assert.Empty(advisor.Asked);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(resumed)).Status);
+        Assert.Single(advisor.Asked);
+        Assert.Equal("approve", coordinator.Questions.Single().Recommendation.Answer);
     }
 
     /// <summary>
@@ -4580,9 +4861,12 @@ public sealed class FlowAdviceTests
     /// budget's pause leaves the fold to finish, held until the test lets it end, and it then asks of its conflicting
     /// merge. Where <paramref name="holding"/>, a second pause step asks beside the first, its advice held until the test
     /// lets it answer, so the session lives on past the fold's question. The advisor recommends each other question's
-    /// first answer at once.
+    /// first answer at once, and weighs an idea - which it finds does not hold - once <paramref name="weighing"/> is opened.
     /// </summary>
-    private (FlowCoordinator Coordinator, Records Records, Advisor Advisor, StepStarts.Gate Fold, StepStarts.Gate? Held) DrainingBudgetPause(bool holding)
+    /// <param name="holding">Whether a second pause step asks.</param>
+    /// <param name="weighing">What an idea's weighing waits for; null for nothing.</param>
+    /// <param name="budget">The run's dollars: 50 are reached by the advice, and far more are not.</param>
+    private (FlowCoordinator Coordinator, Records Records, Advisor Advisor, StepStarts.Gate Fold, StepStarts.Gate? Held) DrainingBudgetPause(bool holding, StepStarts.Gate? weighing = null, int budget = 50)
     {
         var definition = Parse($"""
             name: flow
@@ -4591,7 +4875,7 @@ public sealed class FlowAdviceTests
               prompt: prompts/recommend.md
               tier: best
             budget:
-              usd: 50
+              usd: {budget}
             steps:
               - name: work
                 type: create-agent
@@ -4621,6 +4905,12 @@ public sealed class FlowAdviceTests
             if (call.Spelling == "check")
             {
                 await held!.Hand();
+            }
+
+            if (call.Idea is not null)
+            {
+                await (weighing?.Hand() ?? Task.CompletedTask);
+                return new FlowAdvice(call.Answers[0].Answer, "there is no such door", null) { Idea = new(FlowIdea.DoesNotHold, ["src/a.cs:1"]) };
             }
 
             return new FlowAdvice(call.Answers[0].Answer, $"advised for {call.Kind}", null, Usd: call.Spelling == "approval" ? 45.10 : 0);

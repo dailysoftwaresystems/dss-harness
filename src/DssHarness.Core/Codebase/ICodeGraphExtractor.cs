@@ -413,6 +413,13 @@ public sealed record CodeGraphLimit(string Name, string Says)
     public const string OutsideImport = "outside-import";
 
     /// <summary>
+    /// The sign of a member of a type that a class meets by its shape alone, naming it nowhere, as Python's <c>Protocol</c>: what is
+    /// reached through it may run the member of that name of any class, and no compiler says of which
+    /// (<see cref="CodebaseAffectedIndex.ShapesOf"/>). Its mark says the name (<see cref="ExtractDynamic.Unbound"/>) and the member (<see cref="ExtractDynamic.Node"/>).
+    /// </summary>
+    public const string MetByShape = "met-by-shape";
+
+    /// <summary>
     /// The sign of a file a name written alone in which no scope declares and no import of the file lets, where its language binds
     /// its names within the file (<see cref="FileExtract.BoundWithin"/>): bound to nothing, counted external
     /// (<see cref="CodeGraphLinked.Signs"/>).

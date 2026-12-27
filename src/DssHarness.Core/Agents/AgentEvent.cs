@@ -504,6 +504,12 @@ public sealed record MessageSent(string Text, AgentMessageKind Which) : AgentEve
 {
     /// <summary>What its poster names it by (<see cref="AgentMessage.Id"/>), where it is a message posted to the run; null for every other, and in a stream an earlier release wrote.</summary>
     public string? Id { get; init; }
+
+    /// <summary>
+    /// Of a first message whose agent shares its task: the system prompt it was sent beside, which holds the task and the run
+    /// context every agent of the task is sent alike (<see cref="AgentPromptParts.SystemOf"/>); null for every other.
+    /// </summary>
+    public string? Shared { get; init; }
 }
 
 /// <summary>
@@ -828,7 +834,7 @@ public sealed record Notice(string Text) : AgentEvent
     /// (<see cref="AgentRunResult.StopLeft"/>) - what a call Claude Code cancelled left, what the calls the end of a launch
     /// that ended with no error stopped left, a child the launch's end could not reach, one a verb of
     /// <c>harness_read</c> left running, an answer's file begun and abandoned that could not be removed, a session file it
-    /// could not remove: for a listener whose person is told no line of the stream to keep, and say with its answer. Never
+    /// could not remove -, or what the system said of an agent's program, which its answer leaves out: for a listener whose person is told no line of the stream to keep, and say with its answer. Never
     /// written: the text says it.
     /// </summary>
     [JsonIgnore]

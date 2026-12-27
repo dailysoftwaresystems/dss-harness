@@ -184,6 +184,10 @@ public static class ClaudeLaunch
             "--mcp-config", mcpFile,
             "--settings", settingsFile,
             "--append-system-prompt-file", systemFile,
+
+            // Where Claude Code keeps its memory of the working directory is named in its own prompt, before the text appended
+            // to it: left there, no two agents, each in a tree of its own, would read that text from the provider's cache.
+            "--exclude-dynamic-system-prompt-sections",
         ]);
 
         if (run.Output is { } output)

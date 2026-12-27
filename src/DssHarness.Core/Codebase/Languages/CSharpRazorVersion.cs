@@ -20,7 +20,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="place">The folder the copies and what the runs wrote are kept in, which no run writes and is its maker's to take away.</param>
 /// <param name="running">The folder each run writes in, in a folder of its own.</param>
 /// <param name="asGiven">Writes a text's paths of the tree as the tree is given (<see cref="CSharpCompilations.AsGiven"/>).</param>
-internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem files, StringComparer paths, IReadOnlyDictionary<string, string?> texts, string place, ToolFolder running, Func<string, string>? asGiven)
+/// <param name="tree">The tree's root.</param>
+internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem files, StringComparer paths, IReadOnlyDictionary<string, string?> texts, string place, ToolFolder running, Func<string, string>? asGiven, string tree)
 {
     private const string Additional = "/additionalfile:";
 
@@ -87,7 +88,7 @@ internal sealed class CSharpRazorVersion(CSharpProjects projects, IFileSystem fi
             arguments.Add($"/analyzerconfig:\"{configuration}\"");
         }
 
-        var made = await projects.GenerateAsync(read, build with { Arguments = arguments }, run, running.Below(Path.GetFileName(run)), given, asGiven, cancellationToken).ConfigureAwait(false);
+        var made = await projects.GenerateAsync(read, build with { Arguments = arguments }, run, running.Below(Path.GetFileName(run)), given, asGiven, tree, cancellationToken).ConfigureAwait(false);
 
         foreach (var file in made.Files.Where(_ => copied.Count > 0))
         {

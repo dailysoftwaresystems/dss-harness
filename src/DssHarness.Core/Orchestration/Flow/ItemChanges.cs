@@ -744,7 +744,7 @@ public sealed partial class ItemChanges(
     /// Where the record of <paramref name="agent"/> places its worktree, as a step finds it (<see cref="AgentWorktrees.WorkedIn"/>);
     /// or why that is not known, to follow a path: its record unread, or the tree reached through a link, which is never read.
     /// </summary>
-    private (string? Path, string? Why) WorktreeOf(OrchestratorLayout layout, HarnessContext context, string agent)
+    internal (string? Path, string? Why) WorktreeOf(OrchestratorLayout layout, HarnessContext context, string agent)
     {
         AgentRecord? record;
 

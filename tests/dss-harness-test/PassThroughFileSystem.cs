@@ -1456,7 +1456,7 @@ internal sealed class Writing(IFileSystem inner, Action<string> writing) : PassT
 
 /// <summary>
 /// The real file system, counting how often a file named <paramref name="name"/> is opened to be read - a whole path that
-/// file alone, so a file of the name the machine holds elsewhere (a <c>.yarnrc</c> in the account's home) is not counted.
+/// file alone, so a file of the name the machine holds elsewhere is not counted.
 /// </summary>
 internal sealed class CountedReads(IFileSystem inner, string name) : PassThroughFileSystem(inner)
 {

@@ -213,7 +213,7 @@ public sealed partial class HelpTests
                 + "shards run lists ctest alone. An entry whose command names no such option - the bare program, a script, a program of its own "
                 + "environment - one its framework's listing is refused for, as a Catch2 spec that begins with / on a Windows leg, which Catch2 "
                 + "reads there as an option, and xUnit.net's tests given by their ids (-id, -run) or in its file of arguments (@@), or one whose "
-                + "listing fails, as where a second Catch2 file of specs or xUnit.net 3.x's display name filter has the program refuse it, is "
+                + "listing fails, as where a second Catch2 file of specs has the program refuse it, or of an xUnit.net before 4, is "
                 + "known to none. It is chosen where its program, or the script its command names by its path, runs what changed, as CMake says "
                 + "what the program is made of and links, and otherwise, where nothing tells, is said by name; the other entries are chosen as if it "
                 + "were not there. An entry whose command names a changed file by its path is chosen, whatever reads the file.",
@@ -234,7 +234,7 @@ public sealed partial class HelpTests
             "A leg the changes leave whole is dealt every unit its command runs; one they choose none of is skipped-not-selected, and so is the "
                 + "one shard --shard asks for that the units chosen, dealt, do not reach.",
             "A leg whose command has its runner collect its tests by what the codebase graph does not read - pytest given -c, --config-file, "
-                + "--rootdir, -p, or -o of python_files, python_classes or python_functions - has its line name each option, and each unit it lists "
+                + "--rootdir, -p, or -o of python_files, python_classes or python_functions - has its line name each option (not -c or --config-file of a file that names tests as the configuration above them does), and each unit it lists "
                 + "that is told to hold no test the graph knows, none of which is chosen for it.",
             "A unit is chosen by the name its runner lists it by: of .NET a class, each time it is run with types or values of its own - "
                 + "NUnit's Cart<Int32>(\"eu\") - among them. Where which tests a unit holds cannot be told, and it may hold one a change "
@@ -404,7 +404,7 @@ public sealed partial class HelpTests
             (workflows, "A red leg whose tests ran in shards ('help shards') also carries, in shards, each of them that did not pass: which it is (s2of4), its verdict, why, the units it was dealt and did not report (unreported), the tests it reported and was not dealt (undealt), and its own log."),
             (workflows, "the log of each red leg's phase that did not pass, and of each of its shards that did not, whole"),
             (architecture, "Heavy legs and shards ask it, each class a line of its own in one implementation (`ClassLine`)"),
-            (architecture, "a build from before shards asked for slots never reads them"),
+            (architecture, "so no shard is ever counted among the heavy legs"),
             (architecture, $"started on Windows through `contain-exec {ContainExec.Utf8Option}`"),
             (architecture, "a running step by the processes it took, `FlowInstance.Processes`"),
             (architecture, "each red leg's failing phase logs - its own, then each other red shard's (`LedgerLine.FailingLogs`)"),
@@ -457,10 +457,9 @@ public sealed partial class HelpTests
             (architecture, "and what its runner merged them into is none (`MergedReports`): `dotnet test` on the 11.0.100 SDK merges two or more "
                 + "applications' reports into `merged/` under the results directory, which repeats every test among them, so each is read once, "
                 + "of the file its own process wrote."),
-            (architecture, "Its `environmentVariables` section is refused whatever it names and in any case of its name: the platform reads it from "
-                + "2.3.3 on, and every variable in it reaches the process that runs the tests, which the leg's command alone is read of - a "
-                + "variable goes in the invocation's `env`. On 1.9.1 the section did nothing, and no version is kept, so it is refused there "
-                + "too, and the refusal says so."),
+            (architecture, "Its `environmentVariables` section is refused whatever it names and in any case of its name: the platform reads it, "
+                + "and every variable in it reaches the process that runs the tests, which the leg's command alone is read of - a "
+                + "variable goes in the invocation's `env`."),
             (architecture, "A row that restores or installs a project's packages (`ShardsEndToEndTests`) fetches nothing on a developer's machine: a "
                 + "package is taken from what the machine keeps, and a row that cannot skips, naming what it lacks. Only where the machine has "
                 + "declared that tools must be there - by the one variable on every continuous integration runner, or by the other on the one "

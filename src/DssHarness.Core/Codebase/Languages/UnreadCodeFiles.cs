@@ -20,6 +20,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// </remarks>
 internal static class UnreadCodeFiles
 {
+    /// <summary>What CMake's language is said as.</summary>
+    internal const string CMake = "CMake";
+
     /// <summary>What stands for any characters of a name in a <see cref="UnreadCodeLanguage.Patterns">pattern</see>.</summary>
     internal const char Any = '*';
 
@@ -125,7 +128,7 @@ internal static class UnreadCodeFiles
         // Builds.
         new("autoconf") { Names = ["configure.in"], Extensions = [".ac", ".am", ".m4"], Programs = ["m4"] },
         new("Bazel or Starlark") { Names = [".bazelrc", ".bazelversion", ".buckconfig", "BUCK", "BUILD", "Tiltfile", "WORKSPACE"], Extensions = [".bazel", ".bzl", ".bzlmod", ".star"] },
-        new("CMake") { Names = ["CMakeLists.txt"], Extensions = [".cmake"], Patterns = ["*.cmake.in"], Programs = ["cmake"], NameCase = NameCase.Caseless },
+        new(CMake) { Names = ["CMakeLists.txt"], Extensions = [".cmake"], Patterns = ["*.cmake.in"], Programs = ["cmake"], NameCase = NameCase.Caseless },
         new("Dockerfile") { Names = [".dockerignore", "Containerfile", "Dockerfile"], Extensions = [".containerfile", ".dockerfile"], Patterns = ["Containerfile.*", "Dockerfile.*"] },
         new("Earthly") { Names = ["Earthfile"], Extensions = [".earth"] },
         new("GN or GYP") { Names = [".gn", "DEPS"], Extensions = [".gni", ".gyp", ".gypi"] },

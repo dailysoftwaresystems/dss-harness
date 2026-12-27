@@ -333,7 +333,7 @@ public sealed class AgentCallLog
         return lines == 1 ? ReportText.Printable(answer.TrimEnd('\n')) : $"{Number(lines)} lines";
     }
 
-    /// <summary>What a leg tool's answer says it came to; null where it is none that says it - an earlier release's command, a page of one.</summary>
+    /// <summary>What a leg tool's answer says it came to; null where it is none that says it, as a page of one.</summary>
     private static string? LegsFoundIn(string tool, string answer)
     {
         JsonObject? said;

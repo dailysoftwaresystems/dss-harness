@@ -1,5 +1,7 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Repository;
@@ -50,9 +52,19 @@ public sealed class TreeHoldersTests
         return HeldLock.Of(attempt);
     }
 
-    /// <summary>Writes <paramref name="entries"/> as the record of heavy legs the kit's agents read.</summary>
+    /// <summary>
+    /// Writes <paramref name="entries"/>, each allowing one leg at once, as the record of heavy legs the kit's agents read, and
+    /// beside it what the queue keeps of them: the first holds the slot, and the others wait for it.
+    /// </summary>
     private static void WriteSlots(OrchestrationKit kit, params SlotEntry[] entries)
-        => AdmissionKit.Write(kit.Harness.Slots.Location, entries);
+    {
+        AdmissionKit.Write(kit.Harness.Slots.Location, entries);
+        File.WriteAllText(
+            MachineDispatchQueue.QueuePathFor(kit.Harness.Slots.Location),
+            JsonSerializer.Serialize(
+                new DispatchRecord([.. entries.Select((entry, at) => new QueuedUnit(entry, "local/src", 1, 1, 10) { HeldSinceUtc = at == 0 ? entry.AskedUtc : null })], []),
+                JsonStateFile.Options));
+    }
 
     /// <summary>An entry of the heavy legs' record for the run holding <paramref name="tree"/> on <paramref name="host"/>, this process standing for it.</summary>
     private static SlotEntry InLine(OrchestrationKit kit, string tree, string run, string leg = "the-holder", int slots = 1, string host = "local")

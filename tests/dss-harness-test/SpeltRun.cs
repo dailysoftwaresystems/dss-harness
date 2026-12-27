@@ -22,7 +22,7 @@ namespace DssHarness.Tests;
 /// the engine did, and the rows of the keys themselves alone say how a record names an instance. Only a value that is one
 /// id whole is named so: a key met inside a text stays as it is written, so a row sees a message that names no one. A
 /// declared step its records name by its place is named by its dotted path in the same words
-/// (<see cref="EarlierRelease.Pathed"/>). What it spells is a row's look at the run, never the engine's work, so no step of
+/// (<see cref="Pathed"/>). What it spells is a row's look at the run, never the engine's work, so no step of
 /// it is counted (<see cref="Work.Uncounted"/>): a row that watches each change of a run it counts counts the engine alone.
 /// </summary>
 internal static class SpeltRun
@@ -43,7 +43,7 @@ internal static class SpeltRun
         var flow = store.ReadFlow(layout);
         var ids = FlowInstanceTree.Of(flow, Readable(() => StoreOfTheDisk.ReadFlowUpdates(layout)));
 
-        return Spelt(flow is not null && TreeOf(layout) is { } tree ? flow with { Steps = [.. flow.Steps.Select(step => EarlierRelease.Pathed(step, tree, ids))] } : flow, ids);
+        return Spelt(flow is not null && TreeOf(layout) is { } tree ? flow with { Steps = [.. flow.Steps.Select(step => Pathed(step, tree, ids))] } : flow, ids);
     }
 
     /// <summary>
@@ -66,6 +66,38 @@ internal static class SpeltRun
     /// <param name="layout">The run.</param>
     public static FlowScope.Tree? TreeOf(OrchestratorLayout layout)
         => Readable(() => StoreOfTheDisk.ReadDefinition(layout)) is { } definition ? FlowScope.Of(definition) : null;
+
+    /// <summary>
+    /// <paramref name="record"/> with each declared step it names - its own, and the failed one a visit of a recovery puts
+    /// right - named by its dotted path, as a release up to 0.7.2 named it; itself where it names them so already.
+    /// </summary>
+    /// <param name="record">A step's record.</param>
+    /// <param name="tree">The run's placed steps.</param>
+    /// <param name="ids">The run's instances, which read every id the record names.</param>
+    public static FlowStepRecord Pathed(
+        FlowStepRecord record,
+        FlowScope.Tree tree,
+        FlowInstanceTree ids)
+        => record with
+        {
+            Step = record.Place is { } place ? PathOf(record.Instance, tree.All[place], ids) : record.Step,
+            Place = null,
+            Thread = record.Thread is { Place: { } failed } thread ? thread with { Step = PathOf(record.RaisedBy, tree.All[failed], ids), Place = null } : record.Thread,
+        };
+
+    /// <summary>
+    /// The dotted path a release up to 0.7.2 named the declared step of an instance by: its path - save where the instance is
+    /// one item's or one iteration's, whose path held the loop's name twice, and where it is a visit of a recovery, named in
+    /// the scope of the failure it took and not where the recovery is declared.
+    /// </summary>
+    /// <param name="instance">The instance's id; null where no record names one. One the run's state holds no more is named by its declared step's path.</param>
+    /// <param name="step">The declared step.</param>
+    /// <param name="ids">The run's instances.</param>
+    public static string PathOf(string? instance, FlowScope.Placed step, FlowInstanceTree ids)
+        => instance is null || !ids.Reads(instance) ? step.Path
+            : ids.LoopOf(instance) is not null ? $"{step.Path}.{step.Name}"
+            : step.IsRecovery ? ids.PathOf(instance)
+            : step.Path;
 
     /// <summary>The run's questions, as <see cref="OrchestrationStore.ReadFlowQuestions"/> reads them.</summary>
     /// <param name="store">The store.</param>
@@ -111,7 +143,7 @@ internal static class SpeltRun
         var ids = IdsOf(layout);
         var record = store.ReadStepRecord(recordFile);
 
-        return Spelt(record is not null && TreeOf(layout) is { } tree ? EarlierRelease.Pathed(record, tree, ids) : record, ids);
+        return Spelt(record is not null && TreeOf(layout) is { } tree ? Pathed(record, tree, ids) : record, ids);
     }
 
     /// <summary>The events of a run, as <see cref="FlowEventLog.Read"/> reads them.</summary>
@@ -124,7 +156,7 @@ internal static class SpeltRun
         return (Spelt(TreeOf(layout) is { } tree ? [.. events.Select(Pathed)] : events, ids), torn);
 
         FlowEvent Pathed(FlowEvent happened)
-            => happened.Place is { } place ? happened with { Step = EarlierRelease.PathOf(happened.Instance, tree.All[place], ids), Place = null } : happened;
+            => happened.Place is { } place ? happened with { Step = PathOf(happened.Instance, tree.All[place], ids), Place = null } : happened;
     }
 
     /// <summary>
@@ -331,6 +363,35 @@ internal static class SpeltRun
 
         Assert.NotNull(spelt);
         return string.Join('/', parts.Skip(1).Prepend(spelt));
+    }
+
+    /// <summary>
+    /// The records of <paramref name="visit"/>, a visit of a group a run's state holds, and of all that stands in it, as the
+    /// records of another visit of it: each named and linked as the run names it, for a row that gives a run more visits
+    /// than its sessions made.
+    /// </summary>
+    /// <param name="flow">The run's state.</param>
+    /// <param name="visit">The visit's record, as the state holds it.</param>
+    /// <param name="place">The place the other visit takes among the group's visits: <c>+2</c> is 2.</param>
+    /// <param name="number">The visit's number its record says.</param>
+    /// <returns>Each record with the one it is a copy of, the visit's first.</returns>
+    public static IReadOnlyList<(FlowStepRecord Of, FlowStepRecord Made)> AsVisit(FlowFile flow, FlowStepRecord visit, int place, int number)
+    {
+        var ids = FlowInstanceTree.Of(flow);
+        var spelt = ids.Spelt(visit.Instance);
+
+        return
+        [
+            (visit, Named(visit) with { Visit = number }),
+            .. flow.Steps.Where(step => ids.Spelt(step.Instance).StartsWith(spelt + ".", StringComparison.Ordinal)).Select(step => (step, Named(step))),
+        ];
+
+        FlowStepRecord Named(FlowStepRecord step)
+        {
+            var id = ids.Named(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{spelt}+{place}") + ids.Spelt(step.Instance)[spelt.Length..]);
+            var (parent, mark) = ids.LinkOf(id);
+            return step with { Instance = id, Parent = parent, Mark = mark };
+        }
     }
 
     /// <summary>

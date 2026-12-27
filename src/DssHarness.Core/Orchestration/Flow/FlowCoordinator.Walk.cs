@@ -311,6 +311,7 @@ public sealed partial class FlowCoordinator
             _ = _readyOf[(int)ClassOf(instance)].Remove(instance);
             KeepForItsSeat(instance, ready: false, seat: false);
             KeepAsAFixMaker(instance, waits: false);
+            KeepAsSmall(instance, ready: false);
         }
     }
 

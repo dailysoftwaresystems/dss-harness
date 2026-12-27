@@ -1,3 +1,4 @@
+using DssHarness.Core.Testing.Shards;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -49,6 +50,42 @@ public sealed partial class ArchitectureTests
         // Whether the string is the value the separator's constant is declared with.
         static bool Declares(SyntaxToken token)
             => token.Parent?.Parent?.Parent is VariableDeclaratorSyntax { Identifier.ValueText: "ClausesApart" };
+    }
+
+    /// <summary>
+    /// The options by which a test application of Microsoft.Testing.Platform reads a file are named in one list
+    /// (<see cref="DotnetOptions.FileNames"/>), which what the build's targets file says, what a record is read by and what a
+    /// command line is held to are all made from: no other string of the .NET runners' own names one, so one added there is
+    /// read by each. Red where one spells a name of its own, which the next option added would leave behind. The other strings
+    /// found are other runners' options and a record's own names, listed with why.
+    /// </summary>
+    [Fact]
+    public void AnOptionThatNamesAFileATestApplicationReads_IsNamedByItsOneOwner()
+    {
+        var dotnets = new[] { @"DssHarness.Core\Build\", @"DssHarness.Core\Testing\" };
+        var spelt = SourcesUnderSrc()
+            .Where(source => dotnets.Any(folder => source.Relative.StartsWith(folder, StringComparison.Ordinal)))
+            .SelectMany(source => CSharpSyntaxTree.ParseText(string.Join('\n', source.Lines)).GetRoot(TestContext.Current.CancellationToken)
+                .DescendantTokens()
+                .Where(token => token.IsKind(SyntaxKind.StringLiteralToken) || token.IsKind(SyntaxKind.InterpolatedStringTextToken)
+                    || token.IsKind(SyntaxKind.SingleLineRawStringLiteralToken) || token.IsKind(SyntaxKind.MultiLineRawStringLiteralToken))
+                .Where(token => DotnetOptions.FileNames.Any(name => token.ValueText == name || token.ValueText.Contains($"--{name}", StringComparison.Ordinal)
+                    || token.ValueText.Contains($"{name}|", StringComparison.Ordinal) || token.ValueText.Contains($"|{name}", StringComparison.Ordinal)))
+                .Select(_ => Path.GetFileName(source.Relative.Replace('\\', '/'))))
+            .GroupBy(file => file, StringComparer.Ordinal)
+            .Select(file => (file.Key, file.Count()))
+            .Order();
+
+        Assert.Equal(
+            [
+                ("CypressShards.cs", 3), // Cypress's own --config-file
+                ("DotnetOptions.cs", 2), // the owner: each name once
+                ("MSBuildWitness.cs", 3), // a record's line of the run settings, written and read, and the --settings of dotnet test itself
+                ("PytestShards.cs", 2), // pytest's own --config-file
+                ("VstestAssembly.cs", 1), // that line, as VSTest's own record holds it
+                ("VstestShards.cs", 1), // the --settings of dotnet test itself, as a refusal advises it
+            ],
+            spelt);
     }
 
     /// <summary>

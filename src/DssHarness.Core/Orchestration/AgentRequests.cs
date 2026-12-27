@@ -17,10 +17,17 @@ public sealed record AgentCreateRequest(string StartDirectory, string Orchestrat
 {
     /// <summary>
     /// The step attempt the tree of an agent made to only read is made for, recorded on the agent as the tree it is made
-    /// at the main checkout's HEAD is (<see cref="AgentRecord.ReadiedFor"/>), so that attempt's start, which brings a reader's
+    /// where that attempt's step reads is (<see cref="AgentRecord.ReadiedFor"/>), so that attempt's start, which brings a reader's
     /// tree there, finds it brought already and brings it nowhere again; null where it is made for none the engine names.
     /// </summary>
     public AgentReadiedFor? ReadiedFor { get; init; }
+
+    /// <summary>
+    /// The commit the tree of an agent made to only read is made at, as its step names it; null for the main checkout's HEAD.
+    /// One that names no commit of the repository is left for the step's start to refuse (<see cref="AgentReadyRequest.Commit"/>):
+    /// the tree is then made for no attempt.
+    /// </summary>
+    public string? Commit { get; init; }
 
     /// <summary>
     /// Whether the engine of a run asks it, which decides itself how many of its agents are at work at once - by the run's

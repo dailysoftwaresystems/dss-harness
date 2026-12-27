@@ -390,6 +390,86 @@ public sealed class FlowPauseTests
     }
 
     /// <summary>
+    /// A reason step whose last turn's spend brings the budget's pause, its answer given and not yet handed back, ends by that
+    /// answer: the pause, which finds its runner still at work and asks for its handoff, completes and writes none for it, and
+    /// the resume runs - and pays for - nothing of it again. The runner answers only once it is asked. Red where the handoff
+    /// ends the step whatever its runner answers.
+    /// </summary>
+    [Fact]
+    public async Task AReasonStepThatAnswersItsWorkAsTheBudgetsPauseAsksItsHandoff_EndsByItsAnswer_AndIsNeverPaidTwice()
+    {
+        FlowSnapshot? last = null;
+        var (runner, coordinator) = SpendsToThePause(new RecordsWatch((_, snapshot, _, _) => last = snapshot), FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "done"}""")));
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+        var think = coordinator.Instances["think"];
+
+        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.NotNull(end.Pause.CompletedAt);
+        Assert.Empty(end.Pause.Handoffs);
+        Assert.Equal<(FlowInstanceState, string?, string?)>((FlowInstanceState.Done, null, """{"plan":"done"}"""), (think.State, think.Handoff?.By, think.Output?.ToJsonString()));
+
+        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "yes", out var problem), problem);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(TestContext.Current.CancellationToken)).Status);
+        Assert.Equal(["think"], runner.Started);
+        Assert.Equal((45.10, 1_000L), (last!.Spent.Usd, last.Spent.Tokens));
+    }
+
+    /// <summary>
+    /// A reason step whose agent answers the handoff question, and not its work, is handed off, whatever output its runner made
+    /// of it: the step is stopped with the agent's account and runs again at the resume. Red where any answer of a runner
+    /// that ended in its handoff turn is taken for the step's work.
+    /// </summary>
+    [Fact]
+    public async Task AReasonStepWhoseAgentAnswersTheHandoffAlone_IsHandedOff_AndRunsAgain()
+    {
+        FlowSnapshot? last = null;
+        var (runner, coordinator) = SpendsToThePause(
+            new RecordsWatch((_, snapshot, _, _) => last = snapshot),
+            FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off", Output("""{"plan": "half"}""")) with { AnswersTheStop = true });
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+        var think = coordinator.Instances["think"];
+
+        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.NotNull(end.Pause.CompletedAt);
+        Assert.Equal([think.Id], end.Pause.Handoffs);
+        Assert.Equal((FlowInstanceState.Stopped, new FlowHandoff("what I did", "agent")), (think.State, think.Handoff));
+        Assert.Equal((45.10, 1_000L), (last!.Spent.Usd, last.Spent.Tokens));
+
+        _ = runner.On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "yes", out var problem), problem);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(TestContext.Current.CancellationToken)).Status);
+        Assert.Equal(["think", "think"], runner.Started);
+    }
+
+    /// <summary>A run of one reason step whose turn spends the budget past its reserve, its runner answering <paramref name="made"/> once the pause asks for its handoff.</summary>
+    private static (FakeRunner Runner, FlowCoordinator Coordinator) SpendsToThePause(RecordsWatch records, FlowStepResult made)
+    {
+        var definition = Parse("""
+            name: flow
+            budget:
+              usd: 50
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var runner = new FakeRunner()
+            .Works("think", run =>
+            {
+                run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
+                return null;
+            })
+            .HandsOff("think", "what I did")
+            .EndsItsHandoffWith("think", made);
+
+        // A clock that passes no bound of its own: the turn ends only as the step's runner answers it.
+        return (runner, TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), records: records));
+    }
+
+    /// <summary>
     /// A reason step a safe pause hands off keeps what its attempt made as its runner answers, once the handoff has ended the
     /// attempt: the account its runner gave on the attempt's entry - ended stopped, as the step stands - its first error,
     /// what its agent assumed and the skills it was given, the step stopped by the pause all the same, what the stop of its

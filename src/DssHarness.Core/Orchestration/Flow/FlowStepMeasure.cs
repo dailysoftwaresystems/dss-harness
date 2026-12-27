@@ -1438,8 +1438,8 @@ public sealed record FlowCutAttempt(FlowStepAttempt Account, IReadOnlyList<FlowT
     public DateTimeOffset? LaunchBeganAt { get; init; }
 
     /// <summary>
-    /// Whether the record it was read from names the attempt it is of, so when that record was written has nothing to tell
-    /// of whose it is (<see cref="FlowStepLedgers.IsOf"/>).
+    /// Whether the record it was read from names the attempt it is of, as a step's ledger does, so when that record was
+    /// written has nothing to tell of whose it is; an agent's stream names none.
     /// </summary>
     public bool NamesItsAttempt { get; init; }
 

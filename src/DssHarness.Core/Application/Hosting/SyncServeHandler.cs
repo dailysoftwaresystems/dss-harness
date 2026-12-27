@@ -256,12 +256,6 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
                 return Answer(new SyncWorkersAnswer(
                     await _transport.RemoveWorkersAsync(root, SyncServe.MeasuresOnly(operation, arguments), cancellationToken).ConfigureAwait(false)));
 
-            case SyncServe.RemoveFormerWorkers:
-                return Answer(new SyncWorkersAnswer(
-                    await _transport
-                        .RemoveFormerWorkersBesideCopiesAsync(root, SyncServe.MeasuresOnly(operation, arguments), cancellationToken)
-                        .ConfigureAwait(false)));
-
             case SyncServe.Held:
                 return Answer(new SyncManifestAnswer(await _transport
                     .ReadHeldAsync(root, SyncServe.CarriedPaths(arguments, "The files asked after"), cancellationToken)

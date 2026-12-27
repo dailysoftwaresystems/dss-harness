@@ -128,6 +128,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool SaysOfCode { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TakesUnseenCode { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool ProjectsUnseen { get; init; }
 
         public string? Unread { get; init; }
@@ -359,6 +362,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Generates = extract.Generates,
                 Analyzers = extract.Analyzers,
                 SaysOfCode = extract.SaysOfCode,
+                TakesUnseenCode = extract.TakesUnseenCode,
                 ProjectsUnseen = extract.ProjectsUnseen,
                 Unread = extract.Unread,
                 Lack = extract.Lack,
@@ -613,6 +617,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Generates = Generates,
                 Analyzers = Analyzers,
                 SaysOfCode = SaysOfCode,
+                TakesUnseenCode = TakesUnseenCode,
                 ProjectsUnseen = ProjectsUnseen,
                 Unread = Unread,
                 Lack = Lack,

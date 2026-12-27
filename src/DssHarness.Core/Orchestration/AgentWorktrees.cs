@@ -18,9 +18,6 @@ internal static class AgentWorktrees
         Husk,
         Foreign,
         Unreadable,
-
-        /// <summary>A worktree git records at another place holding none now, as after the checkout was moved by hand.</summary>
-        Moved,
     }
 
     /// <summary>What the directory at an agent's worktree path is, its git directory where it is a worktree, and why where it is not usable.</summary>
@@ -140,40 +137,24 @@ internal static class AgentWorktrees
         }
 
         WorktreeIdentity identity;
-        string? moved = null;
 
         try
         {
             identity = await inspector.IdentifyAsync(mainCheckoutRoot, WorktreeAddress.Nested(record.Orchestrator, record.Name), path, cancellationToken).ConfigureAwait(false);
-
-            // A linked worktree git cannot open from its .git file may be one whose checkout was moved by hand: git's record of
-            // it names where it was, and its work is all still in it.
-            if (identity.Membership == WorktreeMembership.NotAWorktree && !record.OwnRepository && WorktreeInspector.HoldsOwnGit(fileSystem, path))
-            {
-                moved = await inspector.MovedFromAsync(mainCheckoutRoot, path, cancellationToken).ConfigureAwait(false);
-            }
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             return new WorktreeStanding(Standing.Unreadable, null, ex.Message) { Code = ex.ExitCode };
         }
 
-        if (moved is not null)
-        {
-            return new WorktreeStanding(Standing.Moved, null, WorktreeInspector.SaidMoved(mainCheckoutRoot, path, moved));
-        }
-
         // A husk is never read: a directory with no .git of its own is answered for by the main checkout that contains it,
-        // whose HEAD and uncommitted changes would be read as the agent's. A tree is the agent's only as the kind its record
-        // names: a repository of its own where the record says so, one of git's linked worktrees where an earlier version's
-        // record says nothing - one of the other kind there is not the tree the agent was made with.
-        return (identity.Membership, record.OwnRepository) switch
+        // whose HEAD and uncommitted changes would be read as the agent's. A tree is the agent's only as
+        // the repository of its own it was made with: one of git's linked worktrees there is none of its.
+        return identity.Membership switch
         {
-            (WorktreeMembership.AgentRepository, true) or (WorktreeMembership.OfThisRepository, false) => new WorktreeStanding(Standing.Registered, identity.AdministrativeDirectory, null),
-            (WorktreeMembership.OfThisRepository, true) => new WorktreeStanding(Standing.Foreign, null, "it is one of git's linked worktrees, and its record says it was made a repository of its own"),
-            (WorktreeMembership.AgentRepository, false) => new WorktreeStanding(Standing.Foreign, null, "it is a repository of its own, and its record says it was made one of git's linked worktrees"),
-            (WorktreeMembership.OfAnotherRepository, true) => new WorktreeStanding(Standing.Foreign, null, "it is a repository whose own configuration names no agent of this main checkout at its address, or which does not borrow this main checkout's objects"),
-            (WorktreeMembership.OfAnotherRepository, false) => new WorktreeStanding(Standing.Foreign, null, "it is a repository of its own"),
+            WorktreeMembership.AgentRepository => new WorktreeStanding(Standing.Registered, identity.AdministrativeDirectory, null),
+            WorktreeMembership.OfThisRepository => new WorktreeStanding(Standing.Foreign, null, "it is one of git's linked worktrees, and its record says it was made a repository of its own"),
+            WorktreeMembership.OfAnotherRepository => new WorktreeStanding(Standing.Foreign, null, "it is a repository whose own configuration names no agent of this main checkout at its address, or which does not borrow this main checkout's objects"),
             _ when WorktreeInspector.HoldsOwnGitOrUnlooked(fileSystem, path) => new WorktreeStanding(Standing.Unreadable, null, "its .git is there, and git cannot read the worktree from it"),
             _ => new WorktreeStanding(Standing.Husk, null, "it holds no .git of its own, and git answers for it with the main checkout"),
         };

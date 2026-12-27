@@ -60,7 +60,7 @@ purpose: find a member by name. Sentences of `README.md` and `docs/architecture.
 2. Give it a `[Description("...")]`: `ConfigKeys.Of<T>()` turns descriptions into help.
 3. Add its rules to the matching `HarnessConfigValidator.Validate*`.
 4. Seed it in `DefaultConfigFactory.Create` only if `init` should write it.
-5. Retiring a key: a message in `MisplacedKeys.Retired` saying what took its place; never silently ignore it.
+5. A key taken out is refused as any unknown key is, by the file's strict reader; nothing is kept to say what it was.
 6. Action-file keys live in `ActionFileKeys`; `ActionFileParser` accepts exactly the names listed there.
 7. Help is generated for runners, action files, mutations and admission; `RenderConfig` is written by hand. The tests
    that list keys exactly (`ConfigKeysTests`, `HelpTests` for runners, mutations and admission,
@@ -221,8 +221,7 @@ Agents run no shell and choose no syntax ([SKILL.md](../SKILL.md), rule 4). Ever
    copy there differs from HEAD (an action file an agent wrote, a configuration it changed) it runs nothing, naming
    each file to commit or revert. Structural: which files differ, never what they say.
 6. **Never a free-text parameter** a program reads as syntax. When an agent needs to say more, add a typed field.
-7. **A retired tool** stays in `AgentTools.RetiredTools`, naming what does its work now.
-8. **Tests**: a row per kind that refuses a value outside its set, and a row showing the value reaches the program
+7. **Tests**: a row per kind that refuses a value outside its set, and a row showing the value reaches the program
    as one argument word, each going red when its rule is reverted.
 
 ## 12. Before calling any change done

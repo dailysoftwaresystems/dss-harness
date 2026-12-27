@@ -1216,7 +1216,7 @@ public sealed partial class CSharpResolverKeysTests
         // stands unlike anything it was, so whether the project is ready is asked again under the hold.
         Assert.Equal(Enumerable.Repeat(("msbuild", (string?)app), kind == "assets" ? 3 : 2), Started(tree, asked));
         Assert.Equal(
-            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: {what} '{file}' cannot be read: it is held by another process", CodeGraphResolverMarks.Unbound),
+            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: {what} '{(kind == "assets" ? "App/obj/project.assets.json" : file)}' cannot be read: it is held by another process", CodeGraphResolverMarks.Unbound),
             held["App/App.cs"].Extract.Dynamic[0]);
         Assert.True(await tree.MovedAsync());
 
@@ -2852,10 +2852,10 @@ public sealed partial class CSharpResolverKeysTests
 
         var bound = await tree.BindAsync();
 
-        Assert.Equal([new ExtractDynamic(1, $"its project 'Lib/Lib.csproj' is not compiled: its source '{source}' is not there", CodeGraphResolverMarks.Unbound)], bound["Lib/Lib.cs"].Extract.Dynamic);
+        Assert.Equal([new ExtractDynamic(1, $"its project 'Lib/Lib.csproj' is not compiled: its source '{PathContainment.Forward(Path.GetRelativePath(temp.Path, source))}' is not there", CodeGraphResolverMarks.Unbound)], bound["Lib/Lib.cs"].Extract.Dynamic);
         Assert.Empty(tree.BuiltOf("Lib/Lib.csproj")!.Reaches);
         Assert.Empty(tree.BuiltOf("Lib/Lib.csproj")!.Files);
-        Assert.Equal([new ExtractDynamic(1, $"its build for net10.0 is not compiled: its source '{source}' is not there", CodeGraphResolverMarks.PartlyBound)], tree.BuiltOf("Lib/Lib.csproj")!.Dynamic);
+        Assert.Equal([new ExtractDynamic(1, $"its build for net10.0 is not compiled: its source '{PathContainment.Forward(Path.GetRelativePath(temp.Path, source))}' is not there", CodeGraphResolverMarks.PartlyBound)], tree.BuiltOf("Lib/Lib.csproj")!.Dynamic);
     }
 
     /// <summary>
@@ -3671,7 +3671,7 @@ public sealed partial class CSharpResolverKeysTests
         tree.Build.Machine[OnWindows] = "True";
         tree.Build.Refused.Add("[System.Globalization.CultureInfo]::CurrentCulture");
         var file = temp.Combine("resolved", "machine", FileContentHash.OfText(tree.Build.RoslynTargetsPath)[..32] + ".proj");
-        ExtractDynamic[] marked = [new(1, $"its build for net10.0 depends on what a run of its build tool did not tell this sync - its evaluation asks the machine in '{Refused}', which the build tool did not answer: MSBUILD : error MSB4185: The function \"CurrentCulture\" on type \"System.Globalization.CultureInfo\" is not available for execution as an MSBuild property function. [{file}] - so it is not watched until a run tells it", CodeGraphResolverMarks.PartlyBound)];
+        ExtractDynamic[] marked = [new(1, $"its build for net10.0 depends on what a run of its build tool did not tell this sync - its evaluation asks the machine in '{Refused}', which the build tool did not answer: MSBUILD : error MSB4185: The function \"CurrentCulture\" on type \"System.Globalization.CultureInfo\" is not available for execution as an MSBuild property function. [{Path.GetFileName(file)}] - so it is not watched until a run tells it", CodeGraphResolverMarks.PartlyBound)];
 
         var first = await tree.BindAsync();
 
@@ -3741,7 +3741,7 @@ public sealed partial class CSharpResolverKeysTests
         var file = temp.Combine("resolved", "machine", FileContentHash.OfText(tree.Build.RoslynTargetsPath)[..32] + ".proj");
         string[] projects = [temp.Combine("App", "App.csproj"), temp.Combine("Other", "Other.csproj")];
         var said = $"{file}(1,2): error MSB4025: The project file could not be loaded.";
-        ExtractDynamic[] marked = [new(1, $"its build for net10.0 depends on what a run of its build tool did not tell this sync - its evaluation asks the machine in '{Sdk}', which the build tool did not answer: {said} - so it is not watched until a run tells it", CodeGraphResolverMarks.PartlyBound)];
+        ExtractDynamic[] marked = [new(1, $"its build for net10.0 depends on what a run of its build tool did not tell this sync - its evaluation asks the machine in '{Sdk}', which the build tool did not answer: {Path.GetFileName(file)}(1,2): error MSB4025: The project file could not be loaded. - so it is not watched until a run tells it", CodeGraphResolverMarks.PartlyBound)];
         tree.Build.Fail(file, MsbuildStep.Machine, said);
 
         var failed = await tree.BindAsync();
@@ -4159,7 +4159,7 @@ public sealed partial class CSharpResolverKeysTests
         using var tree = new Tree(temp, [Project("Lib", Lib), Project("App", Plain, generators: ["Lib"]), Project("Other", Other)]);
         var first = await tree.BindAsync();
 
-        Assert.Contains(Unread(CSharpGenerators.NoFile), first["App/App.cs"].Extract.Dynamic);
+        Assert.Contains(Unread(CSharpGenerators.NoFile + ", for no sync builds a generator of the repository's: a build of its project does, and the next sync takes it up"), first["App/App.cs"].Extract.Dynamic);
         Assert.DoesNotContain(first["Lib/Lib.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
         Assert.DoesNotContain(first["Other/Other.cs"].Extract.Dynamic, mark => mark.Kind == CodeGraphResolverMarks.PartlyBound);
 
@@ -4309,7 +4309,7 @@ public sealed partial class CSharpResolverKeysTests
         var unprepared = await new ResolverPreparation(build).PrepareAsync(entry, project, temp.Path, TestContext.Current.CancellationToken);
 
         // Nothing ran, so nothing failed: the doubt says the restore as far as it is told, where it would run, and why it was not.
-        Assert.StartsWith($"'dotnet msbuild {project} -nologo -noAutoResponse -t:Restore -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false -getProperty:MSBuildProjectFullPath' in '{temp.Combine("App")}' was not run: the folder its restore keeps its packages in, which it would restore from alone, cannot be told: its build tool did not write the dependency graph its restore restores from: ", Assert.IsType<ResolverPrepared.Unrun>(unprepared).Doubt, StringComparison.Ordinal);
+        Assert.StartsWith($"'dotnet msbuild App.csproj -nologo -noAutoResponse -t:Restore -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false -getProperty:MSBuildProjectFullPath' in '{temp.Combine("App")}' was not run: the folder its restore keeps its packages in, which it would restore from alone, cannot be told: its build tool did not write the dependency graph its restore restores from: ", Assert.IsType<ResolverPrepared.Unrun>(unprepared).Doubt, StringComparison.Ordinal);
         Assert.DoesNotContain(build.Started, request => MsbuildDouble.Verb(request) == "restore");
 
         // The source a restore of the folder is given, as the graph's restore gives it.
@@ -4522,6 +4522,48 @@ public sealed partial class CSharpResolverKeysTests
     }
 
     /// <summary>
+    /// A file taken out that a project no sync could read may have taken in by any file of the tree that projects import: each such file is read once for all those projects, and the file is untold, naming the first.
+    /// </summary>
+    [Fact]
+    public async Task AFileTakenOutOfATreeOfUnreadProjects_IsUntold_EachImportedFileReadOnceForAllOfThem()
+    {
+        using var temp = new TempDirectory();
+        using var place = new TempDirectory();
+        const string Taking = "<Project><ItemGroup><Compile Include=\"$(MSBuildThisFileDirectory)../shared/*.cs\" /></ItemGroup></Project>\n";
+        List<(string Path, string Text)> files =
+        [
+            .. Enumerable.Range(0, 5).Select(at => ($"P{at}/P{at}.csproj", new MsbuildProject().Text)),
+            .. Enumerable.Range(0, 3).Select(at => ($"common/I{at}.props", at == 2 ? Taking : "<Project />\n")),
+        ];
+        var entries = CSharpTrees.Write(temp, files);
+
+        foreach (var (path, _) in files)
+        {
+            entries[path] = entries[path] with { Language = path.EndsWith(".csproj", StringComparison.Ordinal) ? MsbuildExtractor.Name : "xml" };
+        }
+
+        var read = new List<string>();
+        var texts = files.ToDictionary(file => file.Path, file => file.Text, StringComparer.Ordinal);
+        FileExtract? Held(string path)
+        {
+            if (!texts.TryGetValue(path, out var text))
+            {
+                return null;
+            }
+
+            read.Add(path);
+            return path.EndsWith(".csproj", StringComparison.Ordinal) ? new MsbuildExtractor().Extract(new CodeFileInput(path, text)) : new XmlExtractor().Extract(new CodeFileInput(path, text));
+        }
+
+        var gone = new HashSet<string>(StringComparer.Ordinal) { "shared/Clock.cs" };
+        var resolver = new CSharpResolver(NSubstitute.Substitute.For<IProcessRunner>(), CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System, []);
+        var units = await resolver.UnitsOfAsync(new CodeGraphTree(temp.Path, place.Path, entries) { TakenOut = gone }, Held, gone, TestContext.Current.CancellationToken);
+
+        Assert.Equal("the project 'P0/P0.csproj' says it takes it in, and what its build compiles is not known: no sync could read it", units("shared/Clock.cs").Untold);
+        Assert.Equal(files.Select(file => file.Path).Order(StringComparer.Ordinal), read.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// Projects none of which the build tool reads - each project file no project the build tool can load - each with a file:
     /// each file is unbound with its project's why, the build tool's own words, found in work linear in them.
     /// </summary>
@@ -4542,7 +4584,7 @@ public sealed partial class CSharpResolverKeysTests
             Assert.All(names, name =>
             {
                 Assert.Equal(
-                    new ExtractDynamic(1, $"its project '{name}/{name}.csproj' is not compiled: the build tool reads no properties of it: {temp.Combine(name, name + ".csproj")}(1,1): error MSB4025: The project file could not be loaded. Data at the root level is invalid. Line 1, position 1.", CodeGraphResolverMarks.Unbound),
+                    new ExtractDynamic(1, $"its project '{name}/{name}.csproj' is not compiled: the build tool reads no properties of it: {name}/{name}.csproj(1,1): error MSB4025: The project file could not be loaded. Data at the root level is invalid. Line 1, position 1.", CodeGraphResolverMarks.Unbound),
                     bound![$"{name}/{name}.cs"].Extract.Dynamic[0]);
             });
         }

@@ -98,6 +98,10 @@ public static class FlowWaits
     /// <summary>An advice of the step's own question that was ended, or that weighs a person's words to change its answer, until the loop has read its end (<c>Advising.Ended</c>), or let go of it at the drain's bound.</summary>
     public const string Advice = "an advice to end";
 
+    /// <summary>A triage of a small issue another's visit checks with its own (<see cref="FlowIssueGroup"/>).</summary>
+    /// <param name="visit">That triage, by its whole spelling.</param>
+    public static string CheckedIn(string visit) => $"'{visit}' to answer, whose visit checks its issue too";
+
     /// <summary>A redirect not yet made, which will reset the step.</summary>
     public const string Redirect = "a redirect";
 

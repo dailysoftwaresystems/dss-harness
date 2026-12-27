@@ -206,8 +206,9 @@ public sealed class AgentTreesTests
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var worktree = await kit.CreateLegacyAgentAsync("ag");
-        kit.Harness.OrchestrationStore.UpdateAgent(kit.Layout, "ag", current => current with { Tree = AgentRecord.TreeRepository });
+        var worktree = await kit.CreateAgentAsync("ag", empty: true);
+        kit.Harness.FileSystem.DeleteDirectory(worktree);
+        await kit.LinkedWorktreeAsync("ag");
 
         var refused = await kit.FoldAsync("ag", apply: false);
 
@@ -219,54 +220,6 @@ public sealed class AgentTreesTests
     }
 
     /// <summary>
-    /// An agent an earlier version made, its worktree one of git's linked worktrees, in a checkout moved by hand: git cannot
-    /// open its worktree, whose .git file and git's record name where they were. list-orchestrator says it cannot be worked
-    /// on and names git's repair, never that it stands live at its worktree; list-worktree never says to delete it; a fold
-    /// is refused naming the repair, nothing touched; and once repaired the agent stands live at its worktree again, its
-    /// work in it.
-    /// </summary>
-    [Fact]
-    public async Task ALegacyLinkedAgentOfACheckoutMovedByHand_IsSaidAsOneToRepair_AndNeverAsLiveOrToDelete()
-    {
-        using var outer = new TempDirectory();
-        using var temp = new TempDirectory(outer.Path, "before-");
-        var kit = await OrchestrationKit.PrepareAsync(temp);
-        var before = await kit.CreateLegacyAgentAsync("ag");
-        OrchestrationKit.Write(before, "b.txt", "two\na week of the agent's work\n");
-
-        var main = Path.Combine(outer.Path, "after");
-        Directory.Move(temp.Path, main);
-        var worktree = Path.Combine(main, Path.GetRelativePath(temp.Path, before));
-        var repair = $"Run 'git -C {main} worktree repair {worktree}'";
-
-        var listed = await kit.Harness.OrchestratorService.ListAsync(main, name: null, false, false, json: false, Token);
-
-        Assert.True(listed.Succeeded, OrchestrationKit.Describe(listed));
-        var line = Assert.Single(listed.Details ?? [], detail => detail.Contains("ag  live", StringComparison.Ordinal));
-        Assert.StartsWith($"ag  live, and its worktree at '{worktree}' cannot be worked on: '{worktree}' is a worktree git records at '{before}'", line.Trim(), StringComparison.Ordinal);
-        Assert.Contains(repair, line, StringComparison.Ordinal);
-
-        var json = await kit.Harness.OrchestratorService.ListAsync(main, name: null, false, false, json: true, Token);
-        var agent = Assert.Single(JsonNode.Parse(Assert.Single(json.Data))!["orchestrators"]![0]!["agents"]!.AsArray())!;
-
-        Assert.Contains(repair, (string?)agent["worktreeProblem"], StringComparison.Ordinal);
-        Assert.DoesNotContain("then delete", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
-
-        var refused = await kit.Harness.AgentService.FoldAsync(main, OrchestrationKit.Orchestrator, "ag", new FoldAllowances(), apply: true, Token);
-
-        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-        Assert.Equal($"Agent 'ag' of 'o1': {WorktreeInspector.SaidMoved(main, worktree, before)}. Nothing was read, written or removed.", refused.Message);
-        Assert.Contains(repair, refused.Message, StringComparison.Ordinal);
-
-        await kit.GitAsync(main, "worktree", "repair", worktree);
-
-        var again = await kit.Harness.OrchestratorService.ListAsync(main, name: null, false, false, json: false, Token);
-
-        Assert.Contains(again.Details ?? [], detail => detail.Trim().StartsWith($"ag  live at '{worktree}'", StringComparison.Ordinal));
-        Assert.Equal("two\na week of the agent's work\n", OrchestrationKit.Read(worktree, "b.txt"));
-    }
-
-    /// <summary>
     /// One agent whose worktree's place cannot be told is that agent's problem in list-orchestrator, said in the words its
     /// verbs are refused in, and never the end of the listing: every other agent is listed as it stands. Red where the place
     /// is let through.
@@ -274,25 +227,74 @@ public sealed class AgentTreesTests
     [Fact]
     public async Task AnAgentWhosePlaceCannotBeTold_IsSaidAsItsProblem_AndTheRestListed()
     {
+        using var temp = new TempDirectory();
         using var outer = new TempDirectory();
-        using var temp = new TempDirectory(outer.Path, "before-");
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var before = await kit.CreateLegacyAgentAsync("ag");
+        var worktree = await kit.CreateAgentAsync("ag", empty: true);
+        await kit.CreateAgentAsync("ok", empty: true);
 
-        var main = Path.Combine(outer.Path, "after");
-        Directory.Move(temp.Path, main);
-        var worktree = Path.Combine(main, Path.GetRelativePath(temp.Path, before));
-        var made = await kit.Harness.AgentService.CreateAsync(main, OrchestrationKit.Orchestrator, "ok", "model-b", empty: true, session: null, Token);
-        Assert.True(made.Succeeded, OrchestrationKit.Describe(made));
-
-        var past = new LinkToUntold(kit.Harness.FileSystem, before, outer.Combine("closed"));
-        var listed = await ListingOver(kit, past).ListAsync(main, name: null, false, false, json: false, Token);
+        var past = new LinkToUntold(kit.Harness.FileSystem, worktree, outer.Combine("closed"));
+        var listed = await ListingOver(kit, past).ListAsync(kit.Main, name: null, false, false, json: false, Token);
 
         Assert.True(listed.Succeeded, OrchestrationKit.Describe(listed));
         Assert.Contains(
             listed.Details ?? [],
-            line => line.Trim().StartsWith($"ag  live, and its worktree at '{worktree}' cannot be worked on: {past.Raised(before).Message.TrimEnd('.')}", StringComparison.Ordinal));
+            line => line.Trim().StartsWith($"ag  live, and its worktree at '{worktree}' cannot be worked on: {past.Raised(worktree).Message.TrimEnd('.')}", StringComparison.Ordinal));
         Assert.Contains(listed.Details ?? [], line => line.Trim().StartsWith("ok  live at '", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// An agent a release before v0.6.19 made - its worktree one of git's linked worktrees, its record saying nothing of it -
+    /// is refused by name with what to do: a fold, a rebase and a deletion each touch nothing, forced or not, and
+    /// list-orchestrator lists it so beside the agents it reads. The history of one deleted since is read as it always was.
+    /// Red where the record is read as any other's.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentMadeAsALinkedWorktree_IsRefusedByName_WithItsWorkLeftAsItIs()
+    {
+        const string why = "a release before v0.6.19 made this agent, its worktree one of git's linked worktrees, and no such agent is worked on: take its work out of it with git, "
+            + "remove it by 'git worktree remove', then delete the agent's directory";
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("gone", empty: true);
+        Assert.True((await kit.DeleteAsync("gone", apply: true, discard: true)).Succeeded);
+        var worktree = await kit.CreateAgentAsync("ag", empty: true);
+        await kit.CreateAgentAsync("ok", empty: true);
+        kit.Harness.FileSystem.DeleteDirectory(worktree);
+        await kit.LinkedWorktreeAsync("ag");
+        OrchestrationKit.Write(worktree, "b.txt", "two\na week of the agent's work\n");
+
+        foreach (var file in new[] { kit.Layout.AgentRecordFile("ag"), kit.Layout.AgentRecordFile("gone") })
+        {
+            var record = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            Assert.True(record.Remove("tree"));
+            File.WriteAllText(file, record.ToJsonString());
+        }
+
+        var written = File.ReadAllText(kit.Layout.AgentRecordFile("ag"));
+
+        foreach (var verb in new Func<Task<CommandOutcome>>[]
+        {
+            () => kit.FoldAsync("ag", apply: true),
+            () => kit.Harness.AgentService.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token),
+            () => kit.DeleteAsync("ag", apply: true, discard: true),
+        })
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(verb);
+
+            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+            Assert.Contains(why, refused.Message, StringComparison.Ordinal);
+            Assert.Contains(kit.Layout.AgentRecordFile("ag"), refused.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Equal("two\na week of the agent's work\n", OrchestrationKit.Read(worktree, "b.txt"));
+        Assert.Equal(written, File.ReadAllText(kit.Layout.AgentRecordFile("ag")));
+
+        var listed = await kit.Harness.OrchestratorService.ListAsync(kit.Main, name: null, false, false, json: false, Token);
+
+        Assert.Contains(listed.Details ?? [], line => line.Contains(why, StringComparison.Ordinal));
+        Assert.Contains(listed.Details ?? [], line => line.Trim().StartsWith("ok  live at '", StringComparison.Ordinal));
+        Assert.Equal((AgentStates.Deleted, null), (kit.Record("gone").State, kit.Record("gone").Tree));
     }
 
     /// <summary>
@@ -338,62 +340,6 @@ public sealed class AgentTreesTests
         => new(
             kit.Harness.ContextLoader, kit.Harness.GitClient, fileSystem, kit.Harness.Platform, kit.Harness.Output, kit.Harness.Worktrees(fileSystem),
             kit.Harness.HostCopies, kit.Harness.OrchestrationStore, kit.Harness.OrchestrationLog, kit.Harness.ChildSessions, kit.Harness.Identity, TimeProvider.System);
-
-    /// <summary>An agent an earlier version made, its worktree one of git's linked worktrees, is folded as it always was.</summary>
-    [Fact]
-    public async Task ALegacyLinkedAgent_IsFolded()
-    {
-        using var temp = new TempDirectory();
-        var kit = await OrchestrationKit.PrepareAsync(temp);
-        var worktree = await kit.CreateLegacyAgentAsync("ag");
-        OrchestrationKit.Write(worktree, "b.txt", "two\nthe agent's line\n");
-
-        var folded = await kit.FoldAsync("ag", apply: true);
-
-        Assert.True(folded.Succeeded, OrchestrationKit.Describe(folded));
-        Assert.Equal("two\nthe agent's line\n", OrchestrationKit.Read(kit.Main, "b.txt"));
-    }
-
-    /// <summary>An agent an earlier version made, its worktree one of git's linked worktrees, has its base moved as it always had.</summary>
-    [Fact]
-    public async Task ALegacyLinkedAgent_IsRebased()
-    {
-        using var temp = new TempDirectory();
-        var kit = await OrchestrationKit.PrepareAsync(temp);
-        var worktree = await kit.CreateLegacyAgentAsync("ag");
-        OrchestrationKit.Write(kit.Main, "b.txt", "two\ncommitted\n");
-        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
-        var to = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
-
-        var applied = await kit.Harness.AgentService.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
-
-        Assert.True(applied.Succeeded, OrchestrationKit.Describe(applied));
-        Assert.Equal(to, kit.Record("ag").Base);
-        Assert.Equal(to, await kit.Harness.GitClient.ResolveCommitAsync(worktree, "HEAD", Token));
-        Assert.Equal("two\ncommitted\n", OrchestrationKit.Read(worktree, "b.txt"));
-        Assert.Null(kit.Record("ag").Tree);
-    }
-
-    /// <summary>
-    /// An agent an earlier version made, its worktree one of git's linked worktrees, is deleted as it always was: its
-    /// worktree, git's record of it and the commit it stood on all go.
-    /// </summary>
-    [Fact]
-    public async Task ALegacyLinkedAgent_IsDeleted()
-    {
-        using var temp = new TempDirectory();
-        var kit = await OrchestrationKit.PrepareAsync(temp);
-        var worktree = await kit.CreateLegacyAgentAsync("ag");
-        OrchestrationKit.Write(worktree, "b.txt", "two\nnot kept\n");
-
-        var deleted = await kit.DeleteAsync("ag", apply: true, discard: true);
-
-        Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
-        Assert.Equal(AgentStates.Deleted, kit.Record("ag").State);
-        Assert.False(Directory.Exists(worktree));
-        Assert.Equal([true], (await kit.Harness.GitClient.ListWorktreesAsync(kit.Main, Token)).Placed.Select(listed => listed.IsMain));
-        Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(kit.Main, ["for-each-ref", "refs/harness/"], Token)).StandardOutput);
-    }
 
     /// <summary>
     /// An agent's repository deleted with its agent leaves nothing in the main checkout: its directory, both keepalives,

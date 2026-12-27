@@ -59,8 +59,8 @@ internal abstract class RecordsOver(IFlowRecords? records) : IFlowRecords
         => _records?.FixPlan(name, plan);
 
     /// <inheritdoc/>
-    public virtual void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
-        => _records?.AffectedTests(ids, entries, beganSchema1, unknownsSaid);
+    public virtual void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid)
+        => _records?.AffectedTests(ids, entries, unknownsSaid);
 
     /// <inheritdoc/>
     public virtual string NameAgent(OrchestrationRules.AgentNames names)

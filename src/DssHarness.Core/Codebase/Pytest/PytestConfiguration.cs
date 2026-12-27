@@ -74,6 +74,54 @@ internal static class PytestConfiguration
             && tables.Any(table => path.Count >= table.Length && path.Take(table.Length).SequenceEqual(table, StringComparer.Ordinal));
 
     /// <summary>
+    /// The files pytest takes its configuration from, in the order it takes the first of one directory (<see cref="ExtractSettings.Rank"/>):
+    /// each of them where it is pytest's - a pytest.toml and a pytest.ini even where it sets nothing.
+    /// </summary>
+    internal static IReadOnlyList<string> Ranked { get; } = ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
+
+    /// <summary>Where the file claimed by <paramref name="claimed"/> (in lower case) ranks among those; after them all where it is of another name, which pytest takes only where it is handed it.</summary>
+    internal static int RankOf(string claimed) => Ranked.TakeWhile(name => name != claimed).Count();
+
+    /// <summary>
+    /// The naming the file at <paramref name="path"/> has pytest collect by, as a run that takes it reads it: its python_files, its
+    /// python_classes and its python_functions, each pytest's own where it sets none (<see cref="PytestNaming"/>). <see langword="null"/>
+    /// where pytest reads no file of its extension, one cannot be read, or a pattern is one the reader cannot match.
+    /// </summary>
+    /// <param name="path">The file's path, whose name says how pytest reads it.</param>
+    /// <param name="lines">Its lines.</param>
+    /// <param name="holds">Whether it is pytest's configuration where it is found and not handed: by its name alone, or by a table of pytest's it holds.</param>
+    internal static IReadOnlyList<IReadOnlyList<string>>? NamingOf(string path, IReadOnlyList<string> lines, out bool holds)
+    {
+        var claimed = CodeGraphIds.FileName(path).ToLowerInvariant();
+        var tables = PytestTables(claimed);
+        var written = new List<IReadOnlyList<string>>();
+
+        _ = IniForm(claimed) ? Ini(lines, written) : Toml(lines, tables.Select(table => table.Length + 1).DefaultIfEmpty(0).Max(), [], written);
+        holds = RankOf(claimed) < RankOf("pyproject.toml") || written.Exists(key => PytestHolds(key, claimed, tables));
+
+        if (tables.Length == 0)
+        {
+            return null;
+        }
+
+        var naming = new List<IReadOnlyList<string>>();
+
+        foreach (var (option, own) in PytestNaming.Settings.Zip(PytestNaming.Defaults))
+        {
+            var words = PytestArgs(path, lines, option, out var set);
+
+            if (words is null || (option == PytestNaming.Files && words.Exists(PytestNaming.Unmatchable)))
+            {
+                return null;
+            }
+
+            naming.Add(set ? words : own);
+        }
+
+        return naming;
+    }
+
+    /// <summary>
     /// The words of an option of pytest's of the args kind - its <c>addopts</c>, its <c>testpaths</c>, its <c>pythonpath</c>,
     /// its naming's - as pytest reads them by <paramref name="entry"/>: an element of an array as written, and one string each
     /// word it writes (<see cref="ShellWords"/>); <see langword="null"/> where a quote never closes, which pytest refuses. The

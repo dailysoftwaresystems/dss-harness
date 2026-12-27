@@ -87,9 +87,11 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
     /// </summary>
     /// <param name="operation">The operation, which names the file.</param>
     public static EventSpill Temporary(OperationId operation)
-        => new(
-            new PhysicalFileSystem(FilePermissionsFactory.Create()),
-            System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"dssharness-events-{operation}.events"));
+    {
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+
+        return new(files, System.IO.Path.Combine(files.TemporaryDirectory, $"dssharness-events-{operation}.events"));
+    }
 
     /// <summary>Sets <paramref name="event"/> down after every event that waits. Never fails: what the disk will not take waits in memory.</summary>
     /// <param name="event">The event, stamped.</param>

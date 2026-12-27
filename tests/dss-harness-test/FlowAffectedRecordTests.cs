@@ -17,8 +17,7 @@ namespace DssHarness.Tests;
 /// The run's record of affected tests as schema 2 keeps it, and as a step that runs the run's work items together reads it
 /// leg by leg: a leg any item ran whole runs whole - the union of a whole leg with anything is the whole leg - and so does
 /// one an item owes a choice on and holds none for; what a later visit of an item chose joins what an earlier one did,
-/// never smaller, and a leg it did not choose on is owed again; what the graph missed is held like with like; and a
-/// record a release from 0.6.21 to 0.7.2 wrote reads its units as of no known giver, every leg whole for them.
+/// never smaller, and a leg it did not choose on is owed again; and what the graph missed is held like with like.
 /// </summary>
 public sealed class FlowAffectedRecordTests
 {
@@ -245,7 +244,7 @@ public sealed class FlowAffectedRecordTests
     public void AnEntryOfARunOfKeys_IsSaidByItsSpelling_AndKeepsTheKey()
     {
         FlowStepRecord Group(string instance) => new(instance, "items", true, "Running", 1, 1, [], []);
-        var flow = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [Group("items"), Group("items[0]"), Group("items[1]")], [], At);
+        var flow = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [Group("items"), Group("items[0]"), Group("items[1]")], [], At);
         var run = FlowItems.Of(SpeltRun.Keyed(flow, flow));
         var (first, second) = (run.Ids.Named("items[0]"), run.Ids.Named("items[1]"));
         var entry = Item(first, "a", [Chose("native", "A.1")]);
@@ -309,7 +308,6 @@ public sealed class FlowAffectedRecordTests
 
         File.WriteAllText(layout.AffectedTestsFile, written.Replace("\"item\":\"items[0]\"", "\"item\":\"items[0].verify\"", StringComparison.Ordinal));
         IsRefused(layout.AffectedTestsFile);
-        IsRefused(EarlierRelease.KeepWhole(layout.AffectedTestsFile, step));
 
         void IsRefused(string file)
         {
@@ -362,21 +360,21 @@ public sealed class FlowAffectedRecordTests
 
         // Read back by a step's filter, each keeps who gave it - a filter a person wrote out in the flow configuration is
         // theirs though no entry holds it any longer - and a filter no person wrote, and anything else, is refused.
-        Assert.Null(FlowAffectedTestsFile.Read(FlowAffectedTestsFile.ValueOf([later]), "run.affectedTests", FlowAffectedSaid.Of([later]), Wrote("Smoke*", "Fast*"), false, out var names, out var filters, out var unknown));
+        Assert.Null(FlowAffectedTestsFile.Read(FlowAffectedTestsFile.ValueOf([later]), "run.affectedTests", FlowAffectedSaid.Of([later]), Wrote("Smoke*", "Fast*"), out var names, out var filters, out var unknown));
         Assert.Equal(["Plan.1"], names);
         Assert.Equal(["Smoke*", "Fast*"], filters);
         Assert.Empty(unknown);
-        Assert.Null(FlowAffectedTestsFile.Read(System.Text.Json.Nodes.JsonNode.Parse("""[{"filter": "Fast*"}]"""), "x", FlowAffectedSaid.Of([]), Wrote("Smoke*", "Fast*"), false, out _, out var removed, out _));
+        Assert.Null(FlowAffectedTestsFile.Read(System.Text.Json.Nodes.JsonNode.Parse("""[{"filter": "Fast*"}]"""), "x", FlowAffectedSaid.Of([]), Wrote("Smoke*", "Fast*"), out _, out var removed, out _));
         Assert.Equal(["Fast*"], removed);
         Assert.Equal(
             "'x' yields the filter 'Rogue*', which no person wrote in the flow configuration: a filter is given its runner as written only where a person wrote it out as a step's list, and never where an agent's value made it",
-            FlowAffectedTestsFile.Read(System.Text.Json.Nodes.JsonNode.Parse("""["Plan.1", {"filter": "Rogue*"}]"""), "x", FlowAffectedSaid.Of([later]), Wrote("Smoke*", "Fast*"), false, out _, out _, out _));
+            FlowAffectedTestsFile.Read(System.Text.Json.Nodes.JsonNode.Parse("""["Plan.1", {"filter": "Rogue*"}]"""), "x", FlowAffectedSaid.Of([later]), Wrote("Smoke*", "Fast*"), out _, out _, out _));
         Assert.Equal(
             "'x' yields no list of names or of filters as a person wrote them: an item of it is neither a text nor an object that holds, alone, a filter under 'filter' or why what it selects is not known under 'unknown'",
-            FlowAffectedTestsFile.Read(System.Text.Json.Nodes.JsonNode.Parse("""[{"filter": "Smoke*", "also": 1}]"""), "x", FlowAffectedSaid.Of([later]), Wrote(), false, out _, out _, out _));
+            FlowAffectedTestsFile.Read(System.Text.Json.Nodes.JsonNode.Parse("""[{"filter": "Smoke*", "also": 1}]"""), "x", FlowAffectedSaid.Of([later]), Wrote(), out _, out _, out _));
         Assert.Equal(
             "'x' yields no list of names or of filters as a person wrote them",
-            FlowAffectedTestsFile.Read(System.Text.Json.Nodes.JsonNode.Parse("""{"filter": "Smoke*"}"""), "x", FlowAffectedSaid.Of([later]), Wrote(), false, out _, out _, out _));
+            FlowAffectedTestsFile.Read(System.Text.Json.Nodes.JsonNode.Parse("""{"filter": "Smoke*"}"""), "x", FlowAffectedSaid.Of([later]), Wrote(), out _, out _, out _));
         Assert.False(FlowAffectedTestsFile.Together([first]).HoldsNothing);
 
         // A unit a leg's runner listed under the filter is not kept as a unit of its listing: the filter gives it again.
@@ -401,132 +399,41 @@ public sealed class FlowAffectedRecordTests
     }
 
     /// <summary>
-    /// A record a release from 0.6.21 to 0.7.2 wrote - schema 1, a step's filter written out as a list, a person's, kept among its units beside
-    /// the names an expression yielded, an agent's, with nothing said of who gave each - is read by its schema as what it
-    /// says: each unit one of no known giver, never a filter given a runner as written, for an agent's text never reaches a
-    /// runner as its syntax, never a name, for a person's pattern would then select fewer, and none in run.affectedTests; a
-    /// step that runs the run's work items together runs every leg whole for it, saying why, and its entry says so; that
-    /// release said no owner of an entry, so each is of the work item of the step that kept it, or of none; the
-    /// record is then one of schema 2, which reads back as it was - itself, needing nothing - and a later visit of the same
-    /// key keeps them, never fewer. One that says schema 1 and holds what only schema 2 says, one of a schema this build does not know, and one
-    /// whose units of no known giver are blank or twice, are refused; and a record of schema 2 reads back as it was kept,
-    /// each leg's choice with it.
+    /// A record of schema 2 reads back as it was kept, each leg's choice with it. Releases 0.7.3 and 0.8.0 wrote a list
+    /// <c>unsourced</c> empty in every entry: it reads as one that says none, and is never written again. An entry that holds
+    /// a unit there, which only a release up to 0.7.2 kept, is refused saying so, and so is a record of schema 1.
     /// </summary>
     [Fact]
-    public void ARecordOfRelease072_ReadsItsUnitsAsOfNoKnownGiver_NoneHandedOnAndEveryLegWhole_AndOneOfSchema2ReadsBackAsKept()
+    public void ARecordReadsBackAsKept_AndOneOnlyAReleaseUpTo072Wrote_IsRefused()
     {
-        const string written = """
+        FlowAffectedTestsFile Of(string unsourced) => JsonSerializer.Deserialize<FlowAffectedTestsFile>(
+            $$"""
             {
-              "schema": 1,
+              "schema": 2,
               "run": "r1",
               "updatedAt": "2026-12-01 10:00:00",
               "entries": [
                 {
                   "key": "a",
-                  "units": [
-                    "X",
-                    "Y"
-                  ],
+                  "units": ["X"],
                   "by": "items[0].verify",
-                  "at": "2026-12-01 10:00:00"
+                  "at": "2026-12-01 10:00:00",
+                  "unsourced": {{unsourced}}
                 }
               ]
             }
-            """;
-        var file = JsonSerializer.Deserialize<FlowAffectedTestsFile>(written, JsonStateFile.Options)!;
-        var meant = file.AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt));
-        var entry = Assert.Single(meant.Entries);
-        var together = FlowAffectedTestsFile.Together(meant.Entries);
-        const string Why = "a release from 0.6.21 to 0.7.2 kept 'a''s units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded";
-        const string NewGone = "a release from 0.6.21 to 0.7.2 kept the run's units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded; a value made from them may hold one no entry of the run's record holds as a unit of no known giver";
+            """,
+            JsonStateFile.Options)!;
 
-        Assert.Null(file.Problem());
-        Assert.Equal((FlowAffectedTestsFile.CurrentSchema, (string?)null), (meant.Schema, meant.Problem()));
+        var plain = Of("[]").AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt));
 
-        // Read so, it is marked as a run a release from 0.6.21 to 0.7.2 began, which it wrote none of; the mark is kept as written, and a record
-        // of schema 2 whose entry holds units of no known giver is marked as it is read; one that holds none is not.
-        Assert.Equal((false, true), (file.BeganSchema1, meant.BeganSchema1));
+        Assert.Null(plain.Problem());
+        Assert.Equal("'a': given every leg: X", Assert.Single(plain.Entries).Told());
+        Assert.DoesNotContain("unsourced", JsonSerializer.Serialize(plain with { Entries = [new FlowAffectedTests("a", ["X"], "items[0].verify", At)] }, JsonStateFile.Options), StringComparison.Ordinal);
         Assert.Equal(
-            "its schema is 1, and it says what only a record of schema 2 says: that a release from 0.6.21 to 0.7.2 began the run",
-            (file with { BeganSchema1 = true }).Problem());
-        Assert.True(JsonSerializer.Deserialize<FlowAffectedTestsFile>(JsonSerializer.Serialize(meant with { Entries = [] }, JsonStateFile.Options), JsonStateFile.Options)!.AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)).BeganSchema1);
-        Assert.DoesNotContain("beganSchema1", JsonSerializer.Serialize(meant with { BeganSchema1 = false }, JsonStateFile.Options), StringComparison.Ordinal);
-        Assert.Equal([true, false], new IReadOnlyList<FlowAffectedTests>[] { meant.Entries, [] }.Select(entries => (meant with { BeganSchema1 = false, Entries = entries }).AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)).BeganSchema1));
-        Assert.Empty(entry.Units);
-        Assert.Empty(entry.Filters);
-        Assert.Equal(["X", "Y"], entry.Unsourced);
-        // That release said no owner: the entry is of the work item of the step that kept it, as the run's record of its
-        // steps says it, and one a step of no work item kept is of none - so a later visit of that item joins it, and it is
-        // still said by its key.
-        Assert.Equal(((string?)"items[0]", false, "'a'"), (entry.Item, entry.Chosen, entry.Said));
-        Assert.Null(Assert.Single(JsonSerializer.Deserialize<FlowAffectedTestsFile>(written.Replace("items[0].verify", "verify", StringComparison.Ordinal), JsonStateFile.Options)!.AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)).Entries).Item);
-        // Neither a name nor a person's filter: none of its units reaches run.affectedTests, so no step's filter that reads it
-        // hands either on - in their place it says which tests they select is not known, which a step's filter reads as such
-        // where the record says it, and refuses where it does not.
-        var value = FlowAffectedTestsFile.ValueOf(meant.Entries);
-        var unknown = $"{Why}, so which tests they select is not known";
-
-        Assert.Equal(new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { [FlowAffectedTestsFile.UnknownMember] = unknown }).ToJsonString(), value.ToJsonString());
-        Assert.Null(FlowAffectedTestsFile.Read(value, "run.affectedTests", new FlowAffectedSaid(meant.UnknownsSaid), Wrote(), meant.BeganSchema1, out var names, out var filters, out var unknowns));
-        Assert.Empty(names);
-        Assert.Empty(filters);
-        Assert.Equal([unknown], unknowns);
-        Assert.Equal(
-            $"'x' yields that '{unknown}', which the run's record of affected tests never said: only the record says which of its units no one knows the giver of",
-            FlowAffectedTestsFile.Read(value, "x", FlowAffectedSaid.Of([]), Wrote(), false, out _, out _, out _));
-        // In a run a release from 0.6.21 to 0.7.2 began, a value may say it may hold units that release kept which no entry holds as such,
-        // which a step's filter reads as such too - and so it reads an object this release wrote for an entry since removed,
-        // never refusing it, every leg whole; in a run this release began neither is said, and both are refused.
-        var gone = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { [FlowAffectedTestsFile.UnknownMember] = FlowAffectedTestsFile.UnknownOfGone });
-
-        Assert.Equal(
-            """a release from 0.6.21 to 0.7.2 kept the run's units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded; a value made from them may hold one no entry of the run's record holds as a unit of no known giver, so which tests they select is not known""",
-            FlowAffectedTestsFile.UnknownOfGone);
-        Assert.Null(FlowAffectedTestsFile.Read(gone, "part.told", new FlowAffectedSaid(meant.UnknownsSaid), Wrote(), meant.BeganSchema1, out _, out _, out var goneUnknowns));
-        Assert.Equal([FlowAffectedTestsFile.UnknownOfGone], goneUnknowns);
-        Assert.Null(FlowAffectedTestsFile.Read(value, "part.told", FlowAffectedSaid.Of([]), Wrote(), beganSchema1: true, out _, out _, out var removedUnknowns));
-        Assert.Equal([FlowAffectedTestsFile.UnknownOfGone], removedUnknowns);
-        Assert.Equal(
-            "its filter read that " + NewGone + ", so which tests they select is not known",
-            FlowAffectedTestsFile.Unsourced([], removedUnknowns)!.Of("native").WholeBecause);
-        Assert.Equal(
-            $"'x' yields that '{FlowAffectedTestsFile.UnknownOfGone}', which the run's record of affected tests never said: only the record says which of its units no one knows the giver of",
-            FlowAffectedTestsFile.Read(gone, "x", FlowAffectedSaid.Of([new FlowAffectedTests("kept", ["Alpha"], "items[2].verify", At)]), Wrote(), false, out _, out _, out _));
-        // No runner is given any of it, and the leg runs whole, saying why.
-        Assert.False(together.HoldsNothing);
-        Assert.Empty(together.Of("native").Units);
-        Assert.Empty(together.Of("native").Named);
-        Assert.Empty(together.Of("native").Filters);
-        Assert.Equal($"{Why}, so none is given its runner, and what it needs there is not known", together.Of("native").WholeBecause);
-        Assert.Equal(
-            "'a': a release from 0.6.21 to 0.7.2 kept its units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded, so none is given a runner, and every leg runs whole at the gate: X, Y",
-            entry.Told());
-
-        // Written back as schema 2, it reads back as it was; a later visit of the key keeps them, the leg still whole.
-        var back = JsonSerializer.Deserialize<FlowAffectedTestsFile>(JsonSerializer.Serialize(meant, JsonStateFile.Options), JsonStateFile.Options)!;
-        var later = entry.With(new FlowAffectedTests("a", ["Z"], "items[0].verify#2", At) { Item = "items[0]" }, Items);
-
-        Assert.Null(back.Problem());
-        Assert.Same(back, back.AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)));
-        Assert.Equal(["X", "Y"], Assert.Single(back.Entries).Unsourced);
-        Assert.Equal(["Z"], later.Units);
-        Assert.Equal(["X", "Y"], later.Unsourced);
-        Assert.Equal(new System.Text.Json.Nodes.JsonArray("Z", new System.Text.Json.Nodes.JsonObject { [FlowAffectedTestsFile.UnknownMember] = unknown }).ToJsonString(), FlowAffectedTestsFile.ValueOf([later]).ToJsonString());
-        Assert.Equal($"{Why}, so none is given its runner, and what it needs there is not known", FlowAffectedTestsFile.Together([later]).Of("native").WholeBecause);
-
-        Assert.Equal(
-            "its schema is 1, and its entry 'a' says what only a record of schema 2 says",
-            (file with { Entries = [file.Entries[0] with { Item = "items[0]" }] }).Problem());
-        Assert.Equal(
-            "its schema is 1, and its entry 'a' says what only a record of schema 2 says",
-            (file with { Entries = [file.Entries[0] with { Filters = ["Smoke*"] }] }).Problem());
-        Assert.Equal(
-            "its schema is 1, and its entry 'a' says what only a record of schema 2 says",
-            (file with { Entries = [file.Entries[0] with { Unsourced = ["X"] }] }).Problem());
-        Assert.Equal("its schema is 3, and this build reads 1 and 2", (file with { Schema = 3 }).Problem());
-        Assert.Equal("the entry 'a' says what it keeps and not every list it is made of", (meant with { Entries = [entry with { Unsourced = null! }] }).Problem());
-        Assert.Equal("the entry 'a' holds a unit a release from 0.6.21 to 0.7.2 kept that is empty, or spaces alone", (meant with { Entries = [entry with { Unsourced = ["X", " "] }] }).Problem());
-        Assert.Equal("the entry 'a' holds a unit a release from 0.6.21 to 0.7.2 kept twice", (meant with { Entries = [entry with { Unsourced = ["X", "X"] }] }).Problem());
+            "the entry 'a' holds units that do not say who gave them, which only a release up to 0.7.2 wrote, and this build reads no record of such a release",
+            Of("""["Y"]""").Problem());
+        Assert.Equal("its schema is 1, and this build reads 2", (plain with { Schema = 1 }).Problem());
 
         var kept = new FlowAffectedTestsFile(
             FlowAffectedTestsFile.CurrentSchema,
@@ -546,44 +453,12 @@ public sealed class FlowAffectedRecordTests
     }
 
     /// <summary>
-    /// What a step whose filter reads run.affectedTests runs where the record holds units of no known giver is every leg
-    /// whole, each such entry said once in the record's order in the words a step that runs the run's work items together
-    /// says it - and nothing of another entry's, whatever it chose or ran whole, for that step reads none of what an item
-    /// chose on a leg; where no entry holds such units there is nothing of the kind, and what it reads is every unit kept.
-    /// </summary>
-    [Fact]
-    public void WhatAStepReadingTheAffectedTestsRuns_WhereUnitsOfNoKnownGiverAreKept_IsEveryLegWholeForThemAlone()
-    {
-        var plain = new FlowAffectedTests("kept", ["Alpha"], "items[2].verify", At) { Filters = ["Smoke*"] };
-        var whole = Item("items[0]", "a", [Whole("native", "why")]);
-        var first = new FlowAffectedTests("b", [], "items[1].verify", At) { Unsourced = ["Parser.*"] };
-        var second = new FlowAffectedTests("c", [], "items[3].verify", At) { Unsourced = ["Cart.Adds"] };
-
-        var unsourced = FlowAffectedTestsFile.Unsourced([plain, first, whole, second], [])!;
-        const string B = "a release from 0.6.21 to 0.7.2 kept 'b''s units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded, so none is given its runner, and what it needs there is not known";
-
-        Assert.Equal([first, second], unsourced.Entries);
-        Assert.Empty(unsourced.Unknown);
-        Assert.Equal(
-            B + "; a release from 0.6.21 to 0.7.2 kept 'c''s units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded, so none is given its runner, and what it needs there is not known",
-            unsourced.Of("native").WholeBecause);
-        // A value such a release made, whose texts no entry holds as units of no known giver, says they may be units it kept,
-        // and the step says it after the entries -
-        // an entry's own why, which it read too, said once, by the entry.
-        Assert.Equal(
-            B + "; its filter read that a release from 0.6.21 to 0.7.2 kept the run's units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded; a value made from them may hold one no entry of the run's record holds as a unit of no known giver, so which tests they select is not known",
-            FlowAffectedTestsFile.Unsourced([plain, first], [FlowAffectedTestsFile.UnknownOf(first), FlowAffectedTestsFile.UnknownOfGone])!.Of("native").WholeBecause);
-        Assert.Null(FlowAffectedTestsFile.Unsourced([plain, whole], []));
-        Assert.Null(FlowAffectedTestsFile.Unsourced([], []));
-    }
-
-    /// <summary>
     /// An entry that says the filter that kept it read what is not known (FlowAffectedTests.Unknown) - its step ran every
     /// leg whole for it - is read so by every reader of the record: a step that runs the run's work items together runs
     /// every leg whole for it, saying why, and never holds it as nothing; run.affectedTests says each why again where the
     /// entry stands, each once, which a step's filter reads as the record saying it, every leg whole for it, and refuses
     /// where no entry says it; a later visit of its key keeps every why; it reads back as kept; its entry says it; and a
-    /// blank why, one twice, none at all, and a record of schema 1 that holds one are refused.
+    /// blank why, one twice and none at all are refused.
     /// </summary>
     [Fact]
     public void AnEntryWhoseFilterReadWhatIsNotKnown_IsReadSoByEveryReaderOfTheRecord()
@@ -606,32 +481,18 @@ public sealed class FlowAffectedRecordTests
         var value = FlowAffectedTestsFile.ValueOf([entry, other]);
 
         Assert.Equal("""["Alpha",{"unknown":"it may hold what no one knows"}]""", value.ToJsonString());
-        Assert.Null(FlowAffectedTestsFile.Read(value, "run.affectedTests", FlowAffectedSaid.Of([entry, other]), Wrote(), false, out var names, out var filters, out var unknown));
+        Assert.Null(FlowAffectedTestsFile.Read(value, "run.affectedTests", FlowAffectedSaid.Of([entry, other]), Wrote(), out var names, out var filters, out var unknown));
         Assert.Equal(["Alpha"], names);
         Assert.Empty(filters);
         Assert.Equal([Why], unknown);
-        Assert.Equal("its filter read that " + Why, FlowAffectedTestsFile.Unsourced([entry, other], unknown)!.Of("native").WholeBecause);
+        Assert.Equal("its filter read that " + Why, FlowAffectedTestsFile.WholeFor(unknown)!.Of("native").WholeBecause);
         Assert.Equal(
-            $"'x' yields that '{Why}', which the run's record of affected tests never said: only the record says which of its units no one knows the giver of",
-            FlowAffectedTestsFile.Read(value, "x", FlowAffectedSaid.Of([new FlowAffectedTests("n", ["Alpha"], "read", At)]), Wrote(), false, out _, out _, out _));
+            $"'x' yields that '{Why}', which the run's record of affected tests never said: only the record says what of it is not known",
+            FlowAffectedTestsFile.Read(value, "x", FlowAffectedSaid.Of([new FlowAffectedTests("n", ["Alpha"], "read", At)]), Wrote(), out _, out _, out _));
 
-        // Each why is read once, however often a value says it - in a run a release from 0.6.21 to 0.7.2 began, every object no entry says
-        // stands for the one text that may be a unit that release kept - and one an entry of no known giver's units says is
-        // said by that entry, never again after the entries.
-        Assert.Null(FlowAffectedTestsFile.Read(new System.Text.Json.Nodes.JsonArray(FlowAffectedTestsFile.UnknownObject(Why), FlowAffectedTestsFile.UnknownObject(Why)), "x", FlowAffectedSaid.Of([entry]), Wrote(), false, out _, out _, out var once));
+        // Each why is read once, however often a value says it.
+        Assert.Null(FlowAffectedTestsFile.Read(new System.Text.Json.Nodes.JsonArray(FlowAffectedTestsFile.UnknownObject(Why), FlowAffectedTestsFile.UnknownObject(Why)), "x", FlowAffectedSaid.Of([entry]), Wrote(), out _, out _, out var once));
         Assert.Equal([Why], once);
-        Assert.Null(FlowAffectedTestsFile.Read(new System.Text.Json.Nodes.JsonArray(FlowAffectedTestsFile.UnknownObject("one"), FlowAffectedTestsFile.UnknownObject("two")), "x", FlowAffectedSaid.Of([]), Wrote(), beganSchema1: true, out _, out _, out var gone));
-        Assert.Equal([FlowAffectedTestsFile.UnknownOfGone], gone);
-
-        var both = new FlowAffectedTests("b", [], "both", At) { Unsourced = ["X"], Unknown = [Why] };
-
-        Assert.Equal(
-            new System.Text.Json.Nodes.JsonArray(FlowAffectedTestsFile.UnknownObject(FlowAffectedTestsFile.UnknownOf(both)), FlowAffectedTestsFile.UnknownObject(Why)).ToJsonString(),
-            FlowAffectedTestsFile.ValueOf([both]).ToJsonString());
-        Assert.Equal(
-            "a release from 0.6.21 to 0.7.2 kept 'b''s units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded, so none is given its runner, and what it needs there is not known; "
-                + "'b' ran every test of its legs: its filter read that " + Why,
-            FlowAffectedTestsFile.Unsourced([both], [FlowAffectedTestsFile.UnknownOf(both), Why])!.Of("native").WholeBecause);
 
         // A later visit keeps every why, each once; the record reads back as kept; the entry says it.
         Assert.Equal([Why, "another"], entry.With(new FlowAffectedTests("k", [], "read#2", At) { Unknown = ["another", Why] }, Items).Unknown);
@@ -648,7 +509,6 @@ public sealed class FlowAffectedRecordTests
         Assert.Equal("the entry 'k' says its filter read what is not known, and why is empty, or spaces alone", (kept with { Entries = [entry with { Unknown = [" "] }] }).Problem());
         Assert.Equal("the entry 'k' says twice why what its filter read is not known", (kept with { Entries = [entry with { Unknown = [Why, Why] }] }).Problem());
         Assert.Equal("the entry 'k' says what it keeps and not every list it is made of", (kept with { Entries = [entry with { Unknown = null! }] }).Problem());
-        Assert.Equal("its schema is 1, and its entry 'k' says what only a record of schema 2 says", (kept with { Schema = 1, Entries = [entry with { Units = [] }] }).Problem());
     }
 
     /// <summary>
@@ -658,7 +518,7 @@ public sealed class FlowAffectedRecordTests
     /// run's work items together runs every leg whole for it, alone or beside an entry that kept units, saying why, and never
     /// holds it as nothing; run.affectedTests says it under unknown, which a step's filter reads as the record saying it,
     /// every leg whole for it, and refuses where no entry says it; a later visit with a filter keeps it; it reads back as
-    /// kept; its entry says it; and a blank why, and a record of schema 1 that holds one, are refused.
+    /// kept; its entry says it; and a blank why is refused.
     /// </summary>
     [Fact]
     public void AnEntryWhoseStepWasGivenNoFilter_IsReadAsRunningEveryTestOfItsLegs_ByEveryReaderOfTheRecord()
@@ -699,14 +559,14 @@ public sealed class FlowAffectedRecordTests
         Assert.Equal(
             (2, "Shop.*", Unfiltered),
             (value.Count, value[0]![FlowAffectedTestsFile.FilterMember]!.GetValue<string>(), value[1]![FlowAffectedTestsFile.UnknownMember]!.GetValue<string>()));
-        Assert.Null(FlowAffectedTestsFile.Read(value, "run.affectedTests", FlowAffectedSaid.Of([other, entry]), Wrote("Shop.*"), false, out var names, out var filters, out var unknown));
+        Assert.Null(FlowAffectedTestsFile.Read(value, "run.affectedTests", FlowAffectedSaid.Of([other, entry]), Wrote("Shop.*"), out var names, out var filters, out var unknown));
         Assert.Empty(names);
         Assert.Equal(["Shop.*"], filters);
         Assert.Equal([Unfiltered], unknown);
-        Assert.Equal("its filter read that " + Unfiltered, FlowAffectedTestsFile.Unsourced([other, entry], unknown)!.Of("native").WholeBecause);
+        Assert.Equal("its filter read that " + Unfiltered, FlowAffectedTestsFile.WholeFor(unknown)!.Of("native").WholeBecause);
         Assert.Equal(
-            $"'x' yields that '{Unfiltered}', which the run's record of affected tests never said: only the record says which of its units no one knows the giver of",
-            FlowAffectedTestsFile.Read(value, "x", FlowAffectedSaid.Of([other]), Wrote("Shop.*"), false, out _, out _, out _));
+            $"'x' yields that '{Unfiltered}', which the run's record of affected tests never said: only the record says what of it is not known",
+            FlowAffectedTestsFile.Read(value, "x", FlowAffectedSaid.Of([other]), Wrote("Shop.*"), out _, out _, out _));
 
         // A later visit given a filter keeps it, for its step ran every test of its legs all the same; the record reads back as
         // kept; the entry says it.
@@ -721,7 +581,6 @@ public sealed class FlowAffectedRecordTests
         Assert.Equal("'k': its step ran every test of its legs, and every leg runs whole at the gate: its filterWhen read false", entry.Told());
 
         Assert.Equal("the entry 'k' says its step was given no filter, and why is empty, or spaces alone", (kept with { Entries = [entry with { Unfiltered = " " }] }).Problem());
-        Assert.Equal("its schema is 1, and its entry 'k' says what only a record of schema 2 says", (kept with { Schema = 1 }).Problem());
     }
 
     /// <summary>
@@ -1099,9 +958,6 @@ public sealed class FlowAffectedRecordTests
         Assert.Equal(
             "the entry 'items[0]': the red tests a run named that no unit of it holds name no leg",
             (entry with { Unplaced = [entry.Unplaced[0] with { Leg = " " }] }).Problem());
-        Assert.Equal(
-            "its schema is 1, and its entry 'items[0]' says what only a record of schema 2 says",
-            new FlowAffectedTestsFile(1, "r1", At, [new FlowAffectedTests("items[0]", [], "items[0].verify", At) { Unplaced = entry.Unplaced }]).Problem());
 
         var read = JsonSerializer.Deserialize<FlowAffectedTestsFile>(JsonSerializer.Serialize(new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", At, [entry]), JsonStateFile.Options), JsonStateFile.Options)!;
 
@@ -1289,13 +1145,6 @@ public sealed class FlowAffectedRecordTests
         const string Said = "its reports skip 'C.1.Holds', which is none of the tests they named, at $";
         IsRefused(layout.AffectedTestsFile, $"line 2: {Said}.put[1].reported[1].reported");
 
-        // And so is the document an earlier release kept it in.
-        var document = EarlierRelease.KeepWhole(
-            layout.AffectedTestsFile,
-            new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", At, [other, kept]),
-            whole => whole["entries"]![1]!["reported"]![1]!["reported"]!["skipped"] = new JsonArray("C.1.Holds"));
-        IsRefused(document, $"{Said}.entries[1].reported[1].reported");
-
         void IsRefused(string file, string why)
         {
             var fresh = new OrchestrationStore(harness.FileSystem, harness.Output);
@@ -1309,8 +1158,7 @@ public sealed class FlowAffectedRecordTests
 
     /// <summary>
     /// An entry's own results are refused where one says it came out in a way none is, where two are of the same unit, where
-    /// one holds no place in the record's own order, and in a record of schema 1, which releases 0.6.21 to 0.7.2 wrote and which keeps
-    /// none; a record of schema 2 reads them back as kept.
+    /// and where one holds no place in the record's own order; a record reads them back as kept.
     /// </summary>
     [Fact]
     public void AnEntrysOwnResults_AreRefusedWhereTheyCannotBe_AndReadBackAsKept()
@@ -1330,9 +1178,6 @@ public sealed class FlowAffectedRecordTests
         // A leg run whole names no unit, and a red test whose proof did not end has no verdict: both read back as kept.
         var kept = entry with { Ran = [Ran("native", "A.1", AgainOutcomes.Red, "items[0].verify", ("A.1.Holds", FlowProofVerdicts.Own), ("A.1.Cut", null)), Ran("wsl", null, AgainOutcomes.Passed, "items[0].verify")] };
 
-        Assert.Equal(
-            "its schema is 1, and its entry 'items[0]' says what only a record of schema 2 says",
-            new FlowAffectedTestsFile(1, "r1", At, [kept with { Item = null, Legs = null }]).Problem());
 
         var read = JsonSerializer.Deserialize<FlowAffectedTestsFile>(JsonSerializer.Serialize(new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", At, [kept]), JsonStateFile.Options), JsonStateFile.Options)!;
 
@@ -1355,8 +1200,8 @@ public sealed class FlowAffectedRecordTests
     /// <summary>
     /// The run's record of affected tests says every why it has said which tests an entry selects is not known, for the
     /// run's whole life (FlowAffectedTestsFile.UnknownsSaid): read, what its entries say now joins what it said, each once in
-    /// the order first said - a record of schema 1, which says none, saying its entries' - and it is written and read back
-    /// as it is; it is refused where it says none at all, one empty or spaces alone, one twice, or, of schema 1, any. A
+    /// the order first said - and it is written and read back
+    /// as it is; it is refused where it says none at all, one empty or spaces alone, or one twice. A
     /// value that says a why it said is read as one whose tests are not known though no entry says it now, and one it never
     /// said is refused.
     /// </summary>
@@ -1366,49 +1211,44 @@ public sealed class FlowAffectedRecordTests
         const string WhySaid = "the step that kept 'k' ran every test of its legs - its filterWhen read false - so which of them it needs is not known";
         var entry = new FlowAffectedTests("k", [], "verify", At) { Unfiltered = FlowAffectedTests.FilterWhenFalse };
         var file = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", At, [entry]) { UnknownsSaid = ["earlier"] };
-        var old = new FlowAffectedTestsFile(1, "r1", At, [new FlowAffectedTests("a", ["Parser.*"], "items[0].verify", At)]);
 
         Assert.Equal(["earlier", WhySaid], file.AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)).UnknownsSaid);
         Assert.Equal(["earlier", WhySaid], (file with { UnknownsSaid = ["earlier", WhySaid] }).AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)).UnknownsSaid);
-        Assert.Equal([FlowAffectedTestsFile.UnknownOf(old.AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)).Entries[0])], old.AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)).UnknownsSaid);
         Assert.Equal(["earlier"], JsonSerializer.Deserialize<FlowAffectedTestsFile>(JsonSerializer.Serialize(file, JsonStateFile.Options), JsonStateFile.Options)!.UnknownsSaid);
 
         Assert.Null(file.Problem());
         Assert.Equal("it says what it keeps and not the whys it has said which tests an entry selects is not known", (file with { UnknownsSaid = null! }).Problem());
         Assert.Equal("it says it has said why which tests an entry selects is not known, and why is empty, or spaces alone", (file with { UnknownsSaid = [" "] }).Problem());
         Assert.Equal("it says twice a why it has said which tests an entry selects is not known", (file with { UnknownsSaid = ["earlier", "earlier"] }).Problem());
-        Assert.Equal(
-            "its schema is 1, and it says what only a record of schema 2 says: the whys it has said which tests an entry selects is not known",
-            (old with { UnknownsSaid = ["earlier"] }).Problem());
 
         // The entry is taken out since, and the record said its why.
         var said = new FlowAffectedSaid((file with { Entries = [], UnknownsSaid = ["earlier", WhySaid] }).AsWritten(SpeltRun.ItemsOf(null, OrchestrationKit.Spelt)).UnknownsSaid);
         var value = new JsonArray(FlowAffectedTestsFile.UnknownObject(WhySaid));
 
-        Assert.Null(FlowAffectedTestsFile.Read(value, "part.told", said, Wrote(), false, out var names, out var filters, out var unknown));
+        Assert.Null(FlowAffectedTestsFile.Read(value, "part.told", said, Wrote(), out var names, out var filters, out var unknown));
         Assert.Empty(names);
         Assert.Empty(filters);
         Assert.Equal([WhySaid], unknown);
         Assert.Equal(
-            $"'part.told' yields that '{WhySaid}', which the run's record of affected tests never said: only the record says which of its units no one knows the giver of",
-            FlowAffectedTestsFile.Read(value, "part.told", FlowAffectedSaid.Of([]), Wrote(), false, out _, out _, out _));
+            $"'part.told' yields that '{WhySaid}', which the run's record of affected tests never said: only the record says what of it is not known",
+            FlowAffectedTestsFile.Read(value, "part.told", FlowAffectedSaid.Of([]), Wrote(), out _, out _, out _));
     }
 
     /// <summary>
     /// A change of the record may follow what it holds where each entry is right by itself and its key's only one, each key
-    /// taken out holds an entry, each why is said for the first time, and the run is marked as an earlier release's once. One
+    /// taken out holds an entry, and each why is said for the first time. One
     /// that takes an entry out and keeps another under its key puts it after every other.
     /// </summary>
     [Fact]
     public void AChangeOfTheRecord_IsRefusedWhereItMayNotFollowWhatItHolds()
     {
         FlowAffectedTests Entry(string key, params string[] units) => new(key, units, "verify", At);
-        var held = FlowAffectedTestsFile.Begun("r1").With(new(At, [Entry("a", "A.1"), Entry("b", "B.1")], UnknownsSaid: ["why"]) { BeganSchema1 = true });
+        var held = FlowAffectedTestsFile.Begun("r1").With(new(At, [Entry("a", "A.1"), Entry("b", "B.1")], UnknownsSaid: ["why"]));
 
         foreach (var (change, problem) in new (FlowAffectedChange Change, string? Problem)[]
         {
             (new(At), "it makes and changes nothing"),
-            (new(At, [], [], []) { BeganSchema1 = true }, "it makes and changes nothing"),
+            (new(At, [], [], []), "it makes and changes nothing"),
             (new(At, UnknownsSaid: [" "]), "it says it has said why which tests an entry selects is not known, and why is empty, or spaces alone"),
             (new(At, UnknownsSaid: ["other", "why"]), "it says twice a why it has said which tests an entry selects is not known"),
             (new(At, UnknownsSaid: ["other", "other"]), "it says twice a why it has said which tests an entry selects is not known"),
@@ -1427,7 +1267,6 @@ public sealed class FlowAffectedRecordTests
 
         Assert.Equal(["b", "a"], after.Entries.Select(entry => entry.Key));
         Assert.Equal(["why", "other"], after.UnknownsSaid);
-        Assert.True(after.BeganSchema1);
         Assert.Equal(["a", "b"], held.Entries.Select(entry => entry.Key));
         Assert.Equal(["why"], held.UnknownsSaid);
         Assert.Null(after.Problem());

@@ -32,10 +32,10 @@ internal sealed class ClangResolver(
     Func<string, CancellationToken, Task<IDisposable>> hold) : ICodeGraphResolver
 {
     /// <summary>What begins the tag of every file it answers; a change of what it makes of clang's answers changes it.</summary>
-    internal const string Tag = "clang:7:";
+    internal const string Tag = "clang:9:";
 
     /// <summary>Why no file of a tree none of whose builds is there is bound, and what to do about it.</summary>
-    internal const string NoBuild = $"no build of the tree says how its C and C++ files are compiled: run '{ToolPackage.Command} build --legs <leg>' in it once, naming a leg of its project, whose CMake is 3.20 or later";
+    internal static readonly string NoBuild = $"no build of the tree says how its C and C++ files are compiled: run '{ToolPackage.Command} build --legs <leg>' in it once, naming a leg of its project, whose CMake is {Build.CMakeToolchainReader.Oldest} or later";
 
     /// <summary>Why a file no compile reads is bound to nothing.</summary>
     internal const string NotCompiled = "no build of the tree compiles it, nor a file that includes it";

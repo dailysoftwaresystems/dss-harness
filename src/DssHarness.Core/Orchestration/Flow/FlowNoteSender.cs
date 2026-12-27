@@ -11,7 +11,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
 /// What <c>note_slice</c> does with a note one work item's agent gives for another's: the slice found (<see cref="FlowSlices"/>),
-/// the place looked at - it is there, and the other slice owns the file, changed it, or uses the declaration by the graph -
+/// the place looked at - it is there, or the other slice's item names it, made yet or not, and the other slice owns the file,
+/// changed it, or uses the declaration by the graph -
 /// and the note kept in the run's record (<see cref="OrchestrationStore.AddNote"/>), whose engine gives it. Where the graph
 /// cannot tell, that is said to the sender and on the note, and it is sent: what cannot be told is never taken for no.
 /// </summary>
@@ -113,13 +114,18 @@ public sealed class FlowNoteSender(OrchestrationStore store, ItemChanges changes
         // As the other slice knows it: a place the sender renamed, moved or removed is in the other's tree still.
         List<string> trees = [from.Worktree, .. to.Agents.Select(agent => TreeOf(layout, from.Context, agent)).OfType<string>(), from.Context.Layout.MainCheckoutRoot];
 
-        if (!trees.Any(tree => fileSystem.KindOf(Path.Combine(tree, note.Path)) == PathKind.File))
+        var comparison = platform.PathComparison;
+        var owned = FlowIssueHold.OwnedOf(to.Named.Planned, path => trees.Any(tree => fileSystem.KindOf(Path.Combine(tree, path)) == PathKind.Directory)).Select(entry => entry.Pattern).ToList();
+
+        // A file its item names, written out, is one that slice knows of, made yet or not: what it is about to make is what
+        // it has to be told of soonest. One only a directory or a wildcard of it would hold is named by nobody.
+        if (!trees.Any(tree => fileSystem.KindOf(Path.Combine(tree, note.Path)) == PathKind.File)
+            && (trees.Any(tree => fileSystem.KindOf(Path.Combine(tree, note.Path)) != PathKind.None)
+                || !owned.Any(pattern => pattern.NamesAPath && pattern.Matches(note.Path, comparison) && string.Equals(string.Join('/', pattern.Literal), note.Path, comparison))))
         {
             return ($"no file '{note.Path}' is in your worktree, nor in the one '{to.Name}' works in: name the place as that slice knows it, before your change", null);
         }
 
-        var comparison = platform.PathComparison;
-        var owned = FlowIssueHold.OwnedOf(to.Named.Planned, path => trees.Any(tree => fileSystem.KindOf(Path.Combine(tree, path)) == PathKind.Directory)).Select(entry => entry.Pattern).ToList();
         var paths = (await changes.PathsAsync(from.Place, from.Context, [to.Named.Item!], items, cancellationToken).ConfigureAwait(false))[to.Named.Item!];
         var changed = paths.Files.Select(file => file.Path).ToHashSet(StringComparer.FromComparison(comparison));
 

@@ -53,13 +53,6 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     /// <summary>The kind of the marks the reading makes, the sign of the limit of its help that says them: a naming of pytest's the reader cannot read or apply.</summary>
     internal const string UnreadNaming = "unread-naming";
 
-    /// <summary>
-    /// The files pytest takes its configuration from, in the order it takes the first of one directory (<see cref="ExtractSettings.Rank"/>):
-    /// each of them where it is pytest's - a pytest.toml and a pytest.ini even where it sets nothing. A file of another name a
-    /// workflow's claims give the reader, which pytest takes only where it is handed it, ranks after them all.
-    /// </summary>
-    private static readonly string[] PytestRanks = ["pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
-
     /// <inheritdoc/>
     public string Language => "pyproject";
 
@@ -244,7 +237,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             Imports = files.Imports,
             Dynamic = dynamic,
             TestsBelow = pytest && !project,
-            Gives = pytest ? new ExtractSettings(PytestNaming.Kind, Array.IndexOf(PytestRanks, claimed) is var rank and >= 0 ? rank : PytestRanks.Length, naming) : null,
+            Gives = pytest ? new ExtractSettings(PytestNaming.Kind, PytestConfiguration.RankOf(claimed), naming) : null,
             Items = files.Items,
         };
     }

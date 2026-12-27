@@ -331,7 +331,7 @@ internal sealed partial class MSBuildWitness
         if (unheard.Count > 0)
         {
             return $"the build of {Names.All(unheard)} said nothing, so nothing says which tests it made: a project of it sets "
-                + $"{Imports} itself, or its MSBuild is older than 17.8, which reads none";
+                + $"{Imports} itself";
         }
 
         if (NotKept(made, makings, paths) is { } notKept)

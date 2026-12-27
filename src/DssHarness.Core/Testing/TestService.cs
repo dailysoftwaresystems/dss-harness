@@ -106,6 +106,9 @@ public sealed record TestRequest
     /// <summary>What each compile of the leg's build read (<see cref="IBuildService.CompiledAsync"/>), read as <see cref="Programs"/> is. Left out, nothing says it.</summary>
     public Func<CancellationToken, Task<IReadOnlyList<CompiledSource>?>>? Compiled { get; init; }
 
+    /// <summary>What a change of how the leg's build is made changes of what it makes, by what each changed file was (<see cref="IBuildService.ChangedAsync"/>), read as <see cref="Programs"/> is. Left out, nothing says it.</summary>
+    public Func<IReadOnlyList<FileBefore>, Func<IReadOnlyList<string>, IReadOnlyList<string>>, CancellationToken, Task<BuildChanges>>? Changed { get; init; }
+
     /// <summary>
     /// The host's <c>testCores</c>, when it declares one. A remote host rarely has the same core
     /// count as the machine that wrote the configuration, so its own value outranks the default.
@@ -1985,6 +1988,7 @@ public sealed class TestService(
                 Programs = request.Programs ?? tests.Programs,
                 Compiled = request.Compiled ?? tests.Compiled,
                 Reached = request.Affected?.Answer,
+                Changed = request is { Affected.Before: { Count: > 0 } before, Changed: { } changed } ? (runs, token) => changed(before, runs, token) : null,
             };
         }
 

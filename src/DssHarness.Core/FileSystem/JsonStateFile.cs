@@ -306,21 +306,21 @@ public static class JsonStateFile
     }
 
     /// <summary>
-    /// Reads a state file kept in more than one form, each under its own schema: the schema alone first, and then the file as
-    /// the record of that form, from the one open of it - so a file put in its place meanwhile is never read as the form of
-    /// the other, and one of a later schema is refused by its number, never for a member this build does not know.
+    /// Reads a state file by its schema: the schema alone first, and then the file as the record, from the one open of it -
+    /// so one of another schema is refused by its number, never for a member this build does not know.
     /// </summary>
-    /// <typeparam name="T">What every form of it is.</typeparam>
+    /// <typeparam name="T">The record.</typeparam>
     /// <param name="fileSystem">The file system it is read through.</param>
     /// <param name="path">The file.</param>
-    /// <param name="forms">The record each schema this build reads is kept as, oldest first.</param>
+    /// <param name="schema">The schema this build reads.</param>
+    /// <param name="older">What one of a schema only a release up to 0.7.2 wrote is refused with (<see cref="Results.OlderRelease"/>); null for every other.</param>
     /// <returns>The record, or null where the file holds null.</returns>
-    /// <exception cref="JsonException">It does not read as the record of its schema, or its schema is none of them.</exception>
-    internal static T? ReadBySchema<T>(IFileSystem fileSystem, string path, params (int Schema, Type Record)[] forms)
+    /// <exception cref="JsonException">It does not read as the record, or its schema is another.</exception>
+    internal static T? ReadOfSchema<T>(IFileSystem fileSystem, string path, int schema, Func<int, string?> older)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
-        ArgumentNullException.ThrowIfNull(forms);
+        ArgumentNullException.ThrowIfNull(older);
 
         using var stream = fileSystem.OpenRead(path);
 
@@ -329,7 +329,7 @@ public static class JsonStateFile
             return null;
         }
 
-        if (said.Problem([.. forms.Select(form => form.Schema)]) is { } later)
+        if ((older(said.Schema) ?? said.Problem(schema)) is { } later)
         {
             throw new JsonException(later);
         }
@@ -338,7 +338,7 @@ public static class JsonStateFile
 
         try
         {
-            return (T?)JsonSerializer.Deserialize(stream, forms.First(form => form.Schema == said.Schema).Record, Options);
+            return JsonSerializer.Deserialize<T>(stream, Options);
         }
         catch (JsonException ex)
         {

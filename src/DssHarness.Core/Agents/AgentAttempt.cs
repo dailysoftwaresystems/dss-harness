@@ -102,7 +102,7 @@ public static class AgentAttempt
     /// whole attempt, never back: a count that begins again, as each run of the attempt's does and each launch a retry or
     /// a move to another client begins inside one run, goes on from the last turn before it. The first prompt of the
     /// attempt is what it was asked, not an item. A later first message is an item by its task alone
-    /// (<see cref="AgentPromptParts.TaskOf"/>) - the answer it went on with - never the run context or the continuation
+    /// (<see cref="AgentPromptParts.TaskOf(MessageSent)"/>) - the answer it went on with - never the run context or the continuation
     /// record it carried, which are the engine's record of what the attempt's events hold themselves; and none where it
     /// is a compaction record, which stands for the items before it, or the attempt's own task sent again to a new
     /// conversation, which the attempt's first prompt already is. The envelope said in words is an item the first time
@@ -207,7 +207,7 @@ internal sealed class AgentAttemptReader(AgentAttemptReading reading, bool anew)
     private int _messages = reading.Messages;
     private int _lastTurn = reading.LastTurn;
 
-    /// <summary>The attempt's first prompt as it was sent; null where none was read yet.</summary>
+    /// <summary>The attempt's first prompt as it was sent; whole where its agent shares its task (<see cref="AgentPromptParts.WholeOf"/>); null where none was read yet.</summary>
     public string? First { get; private set; } = reading.First;
 
     /// <summary>Where the reading stands after the events read so far.</summary>
@@ -251,15 +251,15 @@ internal sealed class AgentAttemptReader(AgentAttemptReading reading, bool anew)
                 return (null, null, false);
 
             case MessageSent { Which: AgentMessageKind.FirstPrompt } asked when First is null:
-                First = asked.Text;
-                _task = AgentPromptParts.TaskOf(asked.Text);
+                First = AgentPromptParts.WholeOf(asked);
+                _task = AgentPromptParts.TaskOf(asked);
                 return (null, null, false);
 
             case MessageSent { Which: AgentMessageKind.FirstPrompt } compacted when compacted.Text.StartsWith(AgentCompaction.SaysWhatItIs, StringComparison.Ordinal):
                 return (null, null, false);
 
             case MessageSent { Which: AgentMessageKind.FirstPrompt } later:
-                var answer = AgentPromptParts.TaskOf(later.Text);
+                var answer = AgentPromptParts.TaskOf(later);
 
                 return (string.Equals(answer, _task, StringComparison.Ordinal) ? null : new AgentAttemptItem(_turn, Engine: later with { Text = answer }), null, false);
 

@@ -774,6 +774,7 @@ public sealed partial class ArchitectureTests
     /// </summary>
     private static readonly Dictionary<string, string> NamedFactsAndPlannedRules = new(StringComparer.Ordinal)
     {
+        [@"DssHarness.Core\Orchestration\Flow\FlowIssueGroup.cs|Most"] = "a partition: how many small issues one visit of a triage checks, five by the user's word; the next go with another visit, and none is left out",
         // External facts, E1-E11, each kept and named as the fact it is.
         [@"DssHarness.Core\Waiting\Waits.cs|LeastPause"] = "E8: .NET's timers are asked for a millisecond at least",
         [@"DssHarness.Core\Agents\ClaudeApi\ClaudeApiRequest.cs|MostLeastItems"] = "E10: Claude's structured outputs take minItems 0 or 1 and no maxItems",

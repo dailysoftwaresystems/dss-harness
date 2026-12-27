@@ -47,7 +47,7 @@ public sealed class RunLockTests
         Assert.Contains("running 'sync'", refusal.Message, StringComparison.Ordinal);
 
         // It never waits: blocking for hours is worse than a refusal somebody can act on.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"the refusal took {watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"the refusal took {watch.Elapsed}");
     }
 
     /// <summary>

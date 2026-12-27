@@ -100,8 +100,8 @@ public sealed class FlowWriteOrderTests
         using (records)
         {
             IFlowRecords told = records;
-            Assert.Same(refused.Why, Assert.Throws<IOException>(() => told.AffectedTests(OrchestrationKit.Spelt, [Kept("one", 1)], false, [])));
-            Assert.Same(refused.Why, Assert.Throws<IOException>(() => told.AffectedTests(OrchestrationKit.Spelt, [Kept("two", 2)], false, [])));
+            Assert.Same(refused.Why, Assert.Throws<IOException>(() => told.AffectedTests(OrchestrationKit.Spelt, [Kept("one", 1)], [])));
+            Assert.Same(refused.Why, Assert.Throws<IOException>(() => told.AffectedTests(OrchestrationKit.Spelt, [Kept("two", 2)], [])));
 
             told.Write(FlowChangeKind.Step, Snapshot([StepOf("one", FlowInstanceState.Done)]), "one", "Running", "Done");
             Assert.Equal(1, Assert.Single(Own(harness, layout, "one").Keeping!).KeptIn);

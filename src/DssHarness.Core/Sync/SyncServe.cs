@@ -620,17 +620,10 @@ public static class SyncServe
     /// </summary>
     public const string RemoveWorkers = "remove-workers";
 
-    /// <summary>
-    /// Removes the workers an earlier version kept beside the copies of a repository kept together, there still or
-    /// removed since, or in those there still, the main checkout's copy its root names: <c>remove-former-workers &lt;repositoryPath&gt;</c>, and
-    /// <see cref="MeasureOnly"/> after it to say what would go and remove nothing.
-    /// </summary>
-    public const string RemoveFormerWorkers = "remove-former-workers";
-
-    /// <summary>What follows the root where <see cref="RemoveWorkers"/> or <see cref="RemoveFormerWorkers"/> is only to measure.</summary>
+    /// <summary>What follows the root where <see cref="RemoveWorkers"/> is only to measure.</summary>
     public const string MeasureOnly = "measure";
 
-    /// <summary>Whether a <see cref="RemoveWorkers"/> or <see cref="RemoveFormerWorkers"/> request asks only to measure.</summary>
+    /// <summary>Whether a <see cref="RemoveWorkers"/> request asks only to measure.</summary>
     /// <param name="operation">The operation asked.</param>
     /// <param name="arguments">The request's arguments, the tree's root first.</param>
     /// <exception cref="HarnessException">
@@ -2018,17 +2011,6 @@ public sealed record WorkersRemoval(IReadOnlyList<WorkerRemoved> Removed, IReadO
     public long Bytes => _removed.Bytes;
 
     /// <summary>
-    /// What is there, as a removal asked only to measure answers it, here or on a host: what each it would remove holds with
-    /// what each it would leave does (<see cref="WorkerLeft.Holds"/>), or how many of them could not be counted
-    /// (<see cref="KeptSpace"/>) - and neither where it was stopped before each had been dealt with, or not every place was
-    /// looked in.
-    /// </summary>
-    /// <param name="listed">Whether every place was looked in.</param>
-    /// <exception cref="HarnessException">They pass what a count of bytes holds together.</exception>
-    internal KeptSpace There(bool listed)
-        => KeptSpace.There([.. Removed.Select(worker => (long?)worker.Bytes), .. Left.Select(worker => worker.Holds?.Bytes)], listed && !Interrupted);
-
-    /// <summary>
     /// This removal and <paramref name="then"/> as one: what each removed and left, this one's first, and stopped where
     /// either was, the place that ended either kept (<see cref="Untold"/>) - so a removal stopped part way is never said as
     /// finished for one that came after it and found nothing to stop in.
@@ -2200,7 +2182,7 @@ public sealed record WorkerLeft(string Path, string Why, WorkerLeftAs As, LogOwn
 
     /// <summary>
     /// What it holds, or why that could not be counted, where the removal was asked only to measure: what it leaves is there
-    /// too (<see cref="WorkersRemoval.There"/>). <see langword="null"/> for a removal's, which says what went.
+    /// too. <see langword="null"/> for a removal's, which says what went.
     /// </summary>
     public CopyHolding? Holds { get; init; }
 

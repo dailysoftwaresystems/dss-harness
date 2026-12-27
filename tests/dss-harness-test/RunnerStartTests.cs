@@ -218,6 +218,19 @@ public sealed class RunnerStartTests : IDisposable
         Assert.Null(RunnerStart.OfNode(below, below.Command, "runner", Module));
     }
 
+    /// <summary>Tests started by yarn in a project of yarn 1's are refused, 13, saying what tells it; by npm they are read as ever.</summary>
+    [Fact]
+    public void Tests_started_by_yarn_1_are_refused()
+    {
+        Scripts("package.json", ("test", "runner"));
+        var locked = _temp.WriteFile("yarn.lock", "# yarn lockfile v1\n");
+
+        var refused = Assert.Throws<HarnessException>(() => Start("yarn|test"));
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.StartsWith($"'{locked}' is one yarn 1 wrote, and yarn 1 is not served", refused.Message, StringComparison.Ordinal);
+        Assert.NotNull(Start("npm|test"));
+    }
+
     /// <summary>A script that another runs before it, or after, cannot be split, whichever way it is started: each shard would run the other too.</summary>
     [Theory]
     [InlineData("pretest")]

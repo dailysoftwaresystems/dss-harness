@@ -85,6 +85,7 @@ internal readonly record struct FlowWalked(FlowInstance Instance, IReadOnlyList<
 /// <param name="AsTheDriveBegins">What is done as each session it drives begins (<see cref="FlowCoordinator.AsTheDriveBegins"/>); null for nothing.</param>
 /// <param name="AsTheLoopsWaitTurns">What is done each time what its loop waits on may have turned (<see cref="FlowCoordinator.AsTheLoopsWaitTurns"/>); null for nothing.</param>
 /// <param name="AgentsLooked">What is done each time the run looked for read-only agents that are over, and began the deletion of each it found; null for nothing.</param>
+/// <param name="AdviceMoment">How long a <c>pause</c> step's question stands before its advisor is asked, where a test says it; null for the run's own (<see cref="FlowCoordinator.AdviceMoment"/>).</param>
 internal readonly record struct FlowLooks(
     Action<FlowSnapshot, Func<FlowRunNow>>? Taken,
     Action<FlowTurn, FlowCoordinator.ScheduleView>? Scheduled,
@@ -94,7 +95,8 @@ internal readonly record struct FlowLooks(
     Action? BeforeTheDriveEnds = null,
     Action? AsTheDriveBegins = null,
     Action? AsTheLoopsWaitTurns = null,
-    Action<FlowCoordinator.ScheduleView>? AgentsLooked = null);
+    Action<FlowCoordinator.ScheduleView>? AgentsLooked = null,
+    TimeSpan? AdviceMoment = null);
 
 /// <content>What the schedule of a run says it did, and the run as the schedule reads it.</content>
 public sealed partial class FlowCoordinator
@@ -380,6 +382,9 @@ public sealed partial class FlowCoordinator
 
         /// <summary>Whether <paramref name="step"/> starts only once each issue is decided and its fix ended.</summary>
         public bool WaitsForTheIssues(FlowInstance step) => run.WaitsForTheIssues(step);
+
+        /// <summary>The step whose id is <paramref name="id"/>; null where the run holds none.</summary>
+        public FlowInstance? At(string id) => run._instances.GetValueOrDefault(id);
 
         /// <summary>Each question of a person's disagreement that stands open, in the order raised, read of every question the run raised.</summary>
         public IReadOnlyList<string> DisagreementsOpenAnew => [.. run._questions.Where(asked => asked is { Kind: FlowQuestions.Disagreement, State: "open" }).Select(asked => asked.Id)];

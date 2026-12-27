@@ -76,7 +76,7 @@ public sealed class XmlExtractor : ICodeGraphExtractor
     }
 
     /// <inheritdoc/>
-    public int Version => 7;
+    public int Version => 8;
 
     /// <summary>
     /// The names PHPUnit looks for its configuration by, in the order it looks: what it loads before any test - its
@@ -244,6 +244,7 @@ public sealed class XmlExtractor : ICodeGraphExtractor
             Generates = items?.Generates,
             Analyzers = items?.Analyzers,
             SaysOfCode = items?.SaysOfCode ?? false,
+            TakesUnseenCode = items?.TakesUnseenCode ?? false,
             ProjectsUnseen = items?.ProjectsUnseen ?? false,
         };
     }

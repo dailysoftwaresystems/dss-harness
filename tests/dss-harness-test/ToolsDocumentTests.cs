@@ -20,8 +20,6 @@ public sealed class ToolsDocumentTests
     /// <summary>The chapter of the page that says Claude Code's own tools.</summary>
     private const string ClaudeCodesChapter = "Claude Code's own tools";
 
-    /// <summary>The chapter of the page whose sections are the tools an earlier release gave and this one gives none.</summary>
-    private const string RetiredChapter = "Retired tools";
 
     /// <summary>
     /// The page's tool sections are the registry's tools, in its order, each under a heading that is its name alone -
@@ -118,31 +116,6 @@ public sealed class ToolsDocumentTests
             Quoted(Chapter(ClaudeCodesChapter)));
     }
 
-    /// <summary>
-    /// The chapter on retired tools has a section for each tool an earlier release gave and this one gives none, in the
-    /// table's order and no other, each saying the sentence a call of it is refused with; and no other part of the page
-    /// names one, so no section reads as if it were still given.
-    /// </summary>
-    [Fact]
-    public void TheRetiredChapter_SaysEveryRetiredTool_WithWhatACallOfItIsRefusedWith_AndNoOtherPartNamesIt()
-    {
-        var sections = Sections(RetiredChapter);
-
-        Assert.Equal(AgentTools.RetiredTools.Select(tool => tool.Name), sections.Select(section => section.Name));
-        Assert.All(AgentTools.RetiredTools, tool =>
-        {
-            var words = sections.Single(section => section.Name == tool.Name).Words;
-
-            Assert.Contains($"**Refused with:** {tool.Name} is retired: {tool.Gone}; then each part of its work whose tool the step is given - ", words, StringComparison.Ordinal);
-            Assert.Contains($" - {string.Join(", ", tool.DoneBy.Select(job => job.Said))} - and where the step is given none of them, the tools it is given.", words, StringComparison.Ordinal);
-        });
-
-        var lines = Page.ReplaceLineEndings("\n").Split('\n');
-        var start = Array.IndexOf(lines, $"## {RetiredChapter}");
-        var rest = string.Join('\n', [.. lines.Take(start), .. lines.Skip(start + 1).SkipWhile(line => !line.StartsWith("## ", StringComparison.Ordinal))]);
-
-        Assert.All(AgentTools.RetiredTools, tool => Assert.DoesNotContain(tool.Name, rest, StringComparison.Ordinal));
-    }
 
     /// <summary>
     /// run_runner's list of what it refuses says each refusal its input's rules make of an agent's value - one for an input

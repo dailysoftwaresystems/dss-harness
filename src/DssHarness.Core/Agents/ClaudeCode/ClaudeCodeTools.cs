@@ -96,9 +96,8 @@ public static class ClaudeCodeTools
     }
 
     /// <summary>
-    /// The runtime's name of the tool of the engine's tool server Claude Code calls <paramref name="name"/>: one it serves,
-    /// or one an earlier release's served and this one retired (<see cref="Runtime.AgentTools.RetiredTools"/>), which a
-    /// stream that release stored still names; null for any other tool.
+    /// The runtime's name of the tool of the engine's tool server Claude Code calls <paramref name="name"/>: one it serves;
+    /// null for any other tool.
     /// </summary>
     /// <param name="name">The tool, as Claude Code names it.</param>
     public static string? ServedAs(string name)
@@ -106,7 +105,7 @@ public static class ClaudeCodeTools
         ArgumentNullException.ThrowIfNull(name);
 
         return name.StartsWith(ServedPrefix, StringComparison.Ordinal) && name[ServedPrefix.Length..] is var tool
-            && (ServerTools.Contains(tool, StringComparer.Ordinal) || Runtime.AgentTools.Retired(tool) is not null)
+            && ServerTools.Contains(tool, StringComparer.Ordinal)
             ? tool
             : null;
     }

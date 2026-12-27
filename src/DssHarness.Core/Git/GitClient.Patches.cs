@@ -25,16 +25,18 @@ public sealed partial class GitClient
     private static readonly string[] PatchSettings = ["-c", "diff.suppressBlankEmpty=false", "-c", "core.quotePath=true", "-c", "log.follow=false"];
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<GitCommitParents>> ListBeyondEveryRefAsync(string directory, IReadOnlyList<string> tips, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<GitCommitParents>> ListBeyondEveryRefAsync(string directory, IReadOnlyList<string> tips, IReadOnlyList<string> kept, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(kept);
+
         // Where standard input is read stands before what is left out, which is said on the command line: git's own way of
-        // leaving out, in its input, is newer than the gits the tool runs with.
+        // leaving out all that follows, in its input, is newer than the gits the tool runs with, and one commit at a time is not.
         var result = await RunCoreAsync(
                 directory,
                 ["rev-list", "--parents", "--ignore-missing", "--stdin", "--not", "--all", "--alternate-refs"],
                 echoOutput: false,
                 indexFile: null,
-                Lines(tips),
+                Lines([.. tips, .. kept.Select(commit => $"^{commit}")]),
                 cancellationToken)
             .ConfigureAwait(false);
 

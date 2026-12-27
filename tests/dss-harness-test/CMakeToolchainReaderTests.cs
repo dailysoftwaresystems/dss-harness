@@ -231,7 +231,7 @@ public sealed class CMakeToolchainReaderTests
 
         var before = Reader().Ask(build);
         Assert.Equal("this build ran no configure, so nothing CMake says is of it", Makes(null).Why);
-        Assert.Equal("this configure did not say what its targets make, which CMake does from version 3.14", Makes(before).Why);
+        Assert.Equal("this configure did not say what its targets make", Makes(before).Why);
 
         WriteTargets(build, "index-1.json", ("app.exe", ["app.exe"]));
         Assert.Equal("its generator is not Ninja, whose build files alone say which targets a build makes", Makes(before).Why);
@@ -239,7 +239,7 @@ public sealed class CMakeToolchainReaderTests
         File.WriteAllText(ninja, Manifest);
         Assert.Equal(["app.exe"], Reader().Makes(project, build, before).Files);
         Assert.Equal("no line of ninja's build files builds gone", Makes(before, "gone").Why);
-        Assert.Equal("this configure did not say what its targets make, which CMake does from version 3.14", Makes(Reader().Ask(build)).Why);
+        Assert.Equal("this configure did not say what its targets make", Makes(Reader().Ask(build)).Why);
 
         File.WriteAllText(ninja, Manifest + "include gone.ninja\n");
         Assert.StartsWith("ninja's '", Makes(before).Why, StringComparison.Ordinal);
@@ -273,7 +273,7 @@ public sealed class CMakeToolchainReaderTests
         var untold = Reader().Programs(build, null);
 
         Assert.Empty(untold.Made);
-        Assert.Equal($"CMake said nothing of the programs '{build}' makes: a build of the leg configures it asking, which CMake answers from version 3.14", untold.Why);
+        Assert.Equal($"CMake said nothing of the programs '{build}' makes: a build of the leg configures it asking", untold.Why);
 
         var replies = Directory.CreateDirectory(Path.Combine(build, ".cmake", "api", "v1", "reply")).FullName;
 
@@ -1141,8 +1141,8 @@ public sealed class CMakeToolchainReaderTests
     /// empty list nobody can tell from "none were configured".
     /// </summary>
     [Theory]
-    [InlineData("none", "CMake wrote no file API answer there, which it does from version 3.20")]
-    [InlineData("no-index", "CMake wrote no file API answer there, which it does from version 3.20")]
+    [InlineData("none", "CMake wrote no file API answer there, as where no build of the leg configured it")]
+    [InlineData("no-index", "CMake wrote no file API answer there, as where no build of the leg configured it")]
     [InlineData("no-answer", "CMake's file API index holds no answer about the compilers")]
     [InlineData("error", "CMake answered that it could not say: unknown request kind")]
     [InlineData("missing-file", "CMake's answer about the compilers names 'toolchains-v1-gone.json', which is not there")]
@@ -1182,6 +1182,29 @@ public sealed class CMakeToolchainReaderTests
     }
 
     /// <summary>
+    /// A build an older CMake than the least configured fails, naming both and what to install, whatever its toolchain declares;
+    /// one of the least, or of any version its number is read of, is read. Red where the version is not weighed.
+    /// </summary>
+    [Theory]
+    [InlineData("3.27.9", true)]
+    [InlineData("3.22.1", true)]
+    [InlineData("3.28.0-rc1", false)]
+    [InlineData("3.28.3", false)]
+    [InlineData("3.31.6-msvc6", false)]
+    [InlineData("4.3.2", false)]
+    public void ABuildAnOlderCMakeConfigured_Fails_NamingTheLeast(string version, bool older)
+    {
+        using var temp = new TempDirectory();
+        var reading = Reader().Read(WriteSubprojectReply(temp, version));
+        var held = CompilerFacts.HeldTo(new HarnessConfig(), "any", reading);
+
+        Assert.Equal(older, reading.Compilers.Count == 0);
+        Assert.Equal(
+            older ? (LegVerdict.Failed, $"CMake {version} configured this build, and 3.28 is the least whose builds are read: install CMake 3.28 or a later one, where the leg finds it first") : null,
+            held is null ? ((LegVerdict, string?)?)null : (held.Verdict, held.Detail));
+    }
+
+    /// <summary>
     /// What a leg testing a build it does not make was configured with: read for a CMake project,
     /// and nothing for one CMake never configures.
     /// </summary>
@@ -1212,7 +1235,7 @@ public sealed class CMakeToolchainReaderTests
         var silent = reader.Read(build, reader.Ask(build));
 
         Assert.Empty(silent.Compilers);
-        Assert.Equal("this configure wrote no file API answer, which CMake does from version 3.20", silent.Unread);
+        Assert.Equal("this configure wrote no file API answer, which every CMake from version 3.28 does", silent.Unread);
 
         var asked = reader.Ask(build);
         temp.WriteFile(Path.Combine(replies, "error-2026-09-19T16-17-00-0001.json"), """{ "reply": { "toolchains-v1": { "error": "no buildsystem generated" } } }""");
@@ -1263,6 +1286,7 @@ public sealed class CMakeToolchainReaderTests
             set(CMAKE_CXX_COMPILER_ARG1 "")
             set(CMAKE_CXX_COMPILER_ID "MSVC")
             set(CMAKE_CXX_COMPILER_VERSION "19.51.36257.0")
+            set(CMAKE_CXX_COMPILER_FRONTEND_VARIANT "MSVC")
             """);
         WriteRecord(build, "C", """
             set(CMAKE_C_COMPILER "/usr/bin/ccache")
@@ -1292,8 +1316,7 @@ public sealed class CMakeToolchainReaderTests
     }
 
     /// <summary>
-    /// A GNU compiler takes GCC's options where its record says so and where its record predates
-    /// saying, and a setting the record gives as empty comes back empty rather than as a record that
+    /// A GNU compiler takes GCC's options, and a setting the record gives as empty comes back empty rather than as a record that
     /// could not be read: which compilers can be asked is the asker's to decide.
     /// </summary>
     [Fact]

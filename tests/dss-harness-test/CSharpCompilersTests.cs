@@ -611,7 +611,7 @@ public sealed class CSharpCompilersTests
 
         var mark = Assert.Single(bound["Lib/Answer.cs"].Extract.Dynamic);
         Assert.Equal((1, CodeGraphResolverMarks.Unbound), (mark.Line, mark.Kind));
-        Assert.Equal(string.Format(System.Globalization.CultureInfo.InvariantCulture, why, folder), mark.Why);
+        Assert.Equal(string.Format(System.Globalization.CultureInfo.InvariantCulture, why, PathContainment.Forward(Path.GetRelativePath(temp.Path, folder))), mark.Why);
         Assert.Empty(bound["App/Use.cs"].Extract.Dynamic);
         AssertSharedBoundBy(bound["Shared.cs"].Extract, "App");
     }
@@ -642,14 +642,13 @@ public sealed class CSharpCompilersTests
         var folder = build.RunsCompilerBelow(temp.Combine("Odd", "Odd.csproj"), temp.Combine("packages", "toolset", "tasks"));
         var front = new CSharpSdkResolver(build, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System);
 
-        // What its project is compiled without is said of the file that references it as every tree says it, from the root: the
-        // project's own mark says the build's words as they are.
+        // What its project is compiled without is said of the file that references it, and of the project's own, as every tree says it, from the root.
         var named = PathContainment.Forward(Path.GetRelativePath(temp.Path, folder));
         var bound = await CSharpTrees.BoundByAsync(front, build, temp, entries);
 
         Assert.Equal(2, front.Loads);
         Assert.Empty(bound["Lib/Answer.cs"].Extract.Dynamic);
-        Assert.Equal([$"its project 'Odd/Odd.csproj' is not compiled: its build runs the compiler at '{folder}', which is no SDK's"], bound["Odd/Own.cs"].Extract.Dynamic.Select(mark => mark.Why));
+        Assert.Equal([$"its project 'Odd/Odd.csproj' is not compiled: its build runs the compiler at '{named}', which is no SDK's"], bound["Odd/Own.cs"].Extract.Dynamic.Select(mark => mark.Why));
         Assert.Equal(
             [
                 WithoutMark("Odd/Odd.csproj", $"its build for net10.0 is not compiled: its build runs the compiler at '{named}', which is no SDK's"),
@@ -1033,7 +1032,7 @@ public sealed class CSharpCompilersTests
 
         Assert.Null(why);
         Assert.Equal(new DotnetSdk("19.9.9", own), sdk);
-        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, null), ("--info", temp.Path, "en") }, dotnet.Asked);
+        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, "en"), ("--info", temp.Path, "en") }, dotnet.Asked);
 
         var nameless = new AskedDotnet(new Dictionary<string, string>(StringComparer.Ordinal) { ["--version"] = "19.9.9\n", ["--info"] = "Host:\n  Version:      9.0.0\n" });
         (sdk, why) = await new CSharpCompilers(nameless, CSharpTrees.Files, TestHost.System).SdkAsync(temp.Path, TestContext.Current.CancellationToken);
@@ -1189,12 +1188,12 @@ public sealed class CSharpCompilersTests
         front.Dropped(temp.Combine("one"));
         _ = await front.Preparation.StandingAsync(Path.Combine(app, "App.csproj"), TestContext.Current.CancellationToken);
 
-        Assert.Equal(new List<(string, string?, string?)> { ("--version", root, null), ("--info", root, "en") }, dotnet.Asked);
+        Assert.Equal(new List<(string, string?, string?)> { ("--version", root, "en"), ("--info", root, "en") }, dotnet.Asked);
 
         front.Dropped(temp.Combine("two"));
         _ = await front.Preparation.StandingAsync(Path.Combine(app, "App.csproj"), TestContext.Current.CancellationToken);
 
-        Assert.Equal(new List<(string, string?, string?)> { ("--version", root, null), ("--info", root, "en"), ("--version", app, null), ("--info", app, "en") }, dotnet.Asked);
+        Assert.Equal(new List<(string, string?, string?)> { ("--version", root, "en"), ("--info", root, "en"), ("--version", app, "en"), ("--info", app, "en") }, dotnet.Asked);
         Assert.Equal(1, front.Loads);
     }
 
@@ -1233,7 +1232,7 @@ public sealed class CSharpCompilersTests
                 Assert.Null((await front.ReadingAsync(other, TestContext.Current.CancellationToken))!.Untold);
             }
 
-            Assert.Equal(new List<(string, string?, string?)> { ("--version", root, null), ("--info", root, "en") }, dotnet.Asked);
+            Assert.Equal(new List<(string, string?, string?)> { ("--version", root, "en"), ("--info", root, "en") }, dotnet.Asked);
         }
 
         var asked = new AskedDotnet(answers);
@@ -1386,7 +1385,7 @@ public sealed class CSharpCompilersTests
                 (await compilers.SdkAsync(root, TestContext.Current.CancellationToken)).Why);
         }
 
-        Assert.Equal(new List<(string, string?, string?)> { ("--version", root, null), ("--info", root, "en"), ("--version", root, null), ("--info", root, "en") }, asked.Asked);
+        Assert.Equal(new List<(string, string?, string?)> { ("--version", root, "en"), ("--info", root, "en"), ("--version", root, "en"), ("--info", root, "en") }, asked.Asked);
     }
 
     /// <summary>
@@ -1520,7 +1519,7 @@ public sealed class CSharpCompilersTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => front.GeneratingAsync(new CodeGraphGenerating(tree, new Dictionary<string, CodeGraphFile>(StringComparer.Ordinal), null, []), stop.Token));
         await Assert.ThrowsAsync<OperationCanceledException>(() => front.UnitsOfAsync(tree, _ => null, new HashSet<string>(StringComparer.Ordinal), stop.Token));
         await Assert.ThrowsAsync<OperationCanceledException>(() => front.Preparation.PrepareAsync(temp.Combine("App", "App.csproj"), temp.Path, stop.Token));
-        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, null), ("--version", temp.Path, null), ("--version", temp.Combine("App"), null) }, dotnet.Asked);
+        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, "en"), ("--version", temp.Path, "en"), ("--version", temp.Combine("App"), "en") }, dotnet.Asked);
     }
 
     /// <summary>
@@ -1896,9 +1895,9 @@ public sealed class CSharpCompilersTests
         Assert.Equal(
             (null, $"the SDK its build runs in '{temp.Path}' cannot be told: 'dotnet --version' named no version"),
             await new CSharpCompilers(silent, CSharpTrees.Files, TestHost.System).SdkAsync(temp.Path, TestContext.Current.CancellationToken));
-        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, null) }, versionless.Asked);
-        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, null) }, silent.Asked);
-        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, null), ("--info", temp.Path, "en") }, infoless.Asked);
+        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, "en") }, versionless.Asked);
+        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, "en") }, silent.Asked);
+        Assert.Equal(new List<(string, string?, string?)> { ("--version", temp.Path, "en"), ("--info", temp.Path, "en") }, infoless.Asked);
     }
 
     /// <summary>

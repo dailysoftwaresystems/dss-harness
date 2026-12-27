@@ -291,6 +291,23 @@ public sealed partial class AgentPolicyTests
             denied.Reason);
     }
 
+    /// <summary>A file tool writes nothing in a submodule of the worktree, which no fold takes a change of: refused by name, a file beside it written, and every file of it read.</summary>
+    [Fact]
+    public void AWriteInASubmoduleOfTheWorktreeIsRefused_AndARead_IsNot()
+    {
+        using var ground = Ground();
+        var submodule = Path.Combine(ground.Worktree, "lib");
+        var policy = ground.Policy(submodules: [submodule]);
+        var inside = Path.Combine(submodule, "src", "one.c");
+
+        var denied = Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(inside));
+
+        Assert.Equal(("the submodules", AgentPolicySource.Builtin), (denied.Rule, denied.Source));
+        Assert.StartsWith($"'{inside}' is in the submodule '{submodule}' of your worktree, a repository of its own that no fold takes a change of", denied.Reason);
+        Assert.IsType<AgentPolicyAnswer.Allowed>(policy.Read(inside));
+        Assert.IsType<AgentPolicyAnswer.Allowed>(policy.Write(Path.Combine(ground.Worktree, "library.c")));
+    }
+
     /// <summary>
     /// Elsewhere than Windows a backslash is a character of a name, no separator: a name beside a writable root that begins
     /// with the root's own name and a backslash lies outside the root, and a write of it is refused.
@@ -568,23 +585,6 @@ public sealed partial class AgentPolicyTests
         Assert.EndsWith(", a restriction of agentPolicy.restrictions", denied.Reason, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// A Run rule declared is refused as retired before its pattern is read: one whose pattern would not read either is
-    /// told to be deleted, never to be mended, for no agent runs a command line.
-    /// </summary>
-    [Fact]
-    public void ADeclaredRunRule_IsRefusedAsRetired_WhateverItsPatternSays()
-    {
-        var problems = AgentPolicy.RuleProblems(new HarnessConfig
-        {
-            AgentPolicy = new AgentPolicyConfig { Restrictions = ["Run(git push o*)"] },
-        });
-
-        Assert.Equal(
-            ["agentPolicy.restrictions[0] 'Run(git push o*)' is no longer read: no agent runs a command line, and no rule narrows which program its run capability runs; delete the rule"],
-            problems);
-    }
-
     [Fact]
     public void RuleProblems_RefuseAPatternThatDoesNotRead()
     {
@@ -842,8 +842,8 @@ public sealed partial class AgentPolicyTests
     }
 
     /// <summary>
-    /// The paths Claude Code guards: the directories and the files its 2.1.331 lists, then the files 2.1.352 and 2.1.354
-    /// guard besides.
+    /// The paths Claude Code guards: the directories and the files its own list names, then the files 2.1.352 and 2.1.354
+    /// were seen to guard besides.
     /// </summary>
     public static TheoryData<string> GuardedByClaudeCode { get; } =
         [
@@ -1752,7 +1752,8 @@ public sealed partial class AgentPolicyTests
             AgentStepStart? stepStart = null,
             TreeDirectories? writesTree = null,
             Func<IFileSystem, IFileSystem>? files = null,
-            WindowsUserGround? windowsUser = null)
+            WindowsUserGround? windowsUser = null,
+            IReadOnlyList<string>? submodules = null)
         {
             var ground = PolicyGrounds.Of(
                 worktree ?? Worktree,
@@ -1769,7 +1770,7 @@ public sealed partial class AgentPolicyTests
                 protectedPaths: protectedPaths,
                 stateDirectories: stateDirectories,
                 credentialPlaces: credentialPlaces,
-                writesTree: writesTree);
+                writesTree: writesTree) with { Submodules = submodules ?? [] };
 
             return new(
                 (files ?? (inner => new PassThroughFileSystem(inner)))(new PhysicalFileSystem(FilePermissionsFactory.Create())),

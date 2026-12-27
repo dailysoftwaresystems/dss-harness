@@ -3497,10 +3497,22 @@ public sealed class GitClientTests
         var listed = await harness.GitClient.ListBeyondEveryRefAsync(
             temp.Path,
             [.. Enumerable.Range(1, 2000).Select(at => at.ToString("x40", System.Globalization.CultureInfo.InvariantCulture)), left, kept],
+            [],
             cancellationToken);
 
         var only = Assert.Single(listed);
         Assert.Equal((left, kept), (only.Id, Assert.Single(only.Parents)));
+
+        // One a ref of the repository it borrows from names is kept, with all it reaches.
+        Assert.Empty(await harness.GitClient.ListBeyondEveryRefAsync(temp.Path, [left], [left], cancellationToken));
+        Assert.Equal((1, 0), (
+            await harness.GitClient.CountCommitsAsync(temp.Path, [left, "--not", "--all"], cancellationToken),
+            await harness.GitClient.CountCommitsAsync(temp.Path, [left], cancellationToken, [left])));
+
+        // One the repository holds no object of, as it borrows none, keeps nothing of it and ends no question.
+        Assert.Equal(
+            await harness.GitClient.CountCommitsAsync(temp.Path, [left], cancellationToken),
+            await harness.GitClient.CountCommitsAsync(temp.Path, [left], cancellationToken, [new string('1', 40)]));
     }
 
     /// <summary>A conflict of any length is shown whole: fifty lines of one side, every one of them. Red where its lines are cut.</summary>

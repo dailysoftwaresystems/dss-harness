@@ -187,6 +187,7 @@ public sealed class FlowOutputLogsTests
             CreatedAt = DateTimeOffset.UnixEpoch,
             State = AgentStates.Live,
             Worktree = $"{scene.Run.Name}/a1",
+            Tree = AgentRecord.TreeRepository,
             WorktreesRoot = ".harness-config/worktrees",
         };
         scene.Harness.OrchestrationStore.WriteAgent(scene.Run, agent);

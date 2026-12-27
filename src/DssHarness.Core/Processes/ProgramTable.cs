@@ -282,35 +282,6 @@ internal static class ProgramTable
     ];
 
     /// <summary>
-    /// How yarn 1 hands words of its command on to what its command runs (yarn 1.22.22's src/cli/index.js): its command the
-    /// first word that is no option nor follows one of its own that takes a value (firstNonFlagIndex, commander.optionFor
-    /// over the options it declares there, a value required or optional); its run, create, node, workspaces and workspace
-    /// keep that many words right after it as its own (PROXY_COMMANDS: 1, 1, 0, 1, 2, args.splice), and an <c>--into</c>
-    /// right after them with its value, and hand the rest on; a word none of its commands is (src/cli/commands/index.js and
-    /// src/cli/aliases.js) it puts back before those words and runs as its run (<c>args.unshift(commandName); commandName =
-    /// 'run'</c>, before PROXY_COMMANDS is asked), so that word is its run's script's name, its own as the one word run keeps
-    /// is, and an <c>--into</c> right after it its own with its value - its <c>set version</c>, its policies' command, read
-    /// so too, the cautious side; and given a <c>--</c> anywhere it hands nothing on so.
-    /// </summary>
-    internal static readonly ProxiedWords YarnProxied = new(
-        new Dictionary<string, int>(StringComparer.Ordinal) { ["run"] = 1, ["create"] = 1, ["node"] = 0, ["workspaces"] = 1, ["workspace"] = 2 },
-        new HashSet<string>(StringComparer.Ordinal)
-        {
-            "access", "add", "audit", "autoclean", "bin", "cache", "check", "config", "create", "dedupe", "exec", "generateLockEntry",
-            "generate-lock-entry", "global", "help", "import", "info", "init", "install", "licenses", "link", "lockfile", "login",
-            "logout", "list", "node", "outdated", "owner", "pack", "policies", "prune", "publish", "remove", "run", "tag", "team",
-            "unplug", "unlink", "upgrade", "upgradeInteractive", "upgrade-interactive", "version", "versions", "why", "workspaces",
-            "workspace",
-        },
-        "run",
-        [
-            "--use-yarnrc", "--prod", "--production", "--link-folder", "--global-folder", "--modules-folder", "--preferred-cache-folder",
-            "--cache-folder", "--mutex", "--emoji", "--cwd", "--proxy", "--https-proxy", "--registry", "--network-concurrency",
-            "--network-timeout", "--scripts-prepend-node-path", "--otp",
-        ],
-        "--into");
-
-    /// <summary>
     /// The rows: each program that runs one of its arguments as code or as a command, by every name its packages install it
     /// under - a package manager's or a package runner's each written beside its row from the package's own list, a name that
     /// is the program's with its version after it read as the program's (<see cref="IsVersionOf"/>: pip3.13 pip's), and checked
@@ -347,6 +318,7 @@ internal static class ProgramTable
         // Interpreters, each with the options that hand it code and the script its first word that is no option names.
         Code(["python", "pythonw", "pypy", "ipython"], ["-c"], "its script, its first word that is no option, or the module its -m runs", optionsOnly: true) with
         {
+            Texts = [new(["python", "pythonw", "pypy"], ["-c"]) { Alone = ["-u", "-I", "-E", "-s", "-S", "-B", "-O", "-OO", "-q", "-P"], Valued = ["-W", "-X"] }],
             ValuedLetters = Testing.Shards.PythonStart.ShortValued,
         },
         Code(
@@ -355,6 +327,7 @@ internal static class ProgramTable
             "past the version its launcher takes as its first word, its script, its first word that is no option, or the module its -m runs",
             optionsOnly: true) with
         {
+            Texts = [new(["py", "pyw"], ["-c"]) { Alone = ["-u", "-I", "-E", "-s", "-S", "-B", "-O", "-OO", "-q", "-P"], Valued = ["-W", "-X"] }],
             Leading = LaunchesVersion,
             ValuedLetters = Testing.Shards.PythonStart.ShortValued,
         },
@@ -364,31 +337,34 @@ internal static class ProgramTable
             "its script, its first word that is no option",
             optionsOnly: true) with
         {
+            Texts = [new(["node", "nodejs", "tsx"], ["-e", "--eval", "-p", "--print"]), new(["ts-node"], ["-e", "--eval"])],
             CodeValues = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["--import"] = DataUrl, ["--loader"] = DataUrl, ["--experimental-loader"] = DataUrl },
         },
-        Code(["deno"], ["eval", "--eval"], "the script its run, serve, test or task runs", optionsOnly: true) with { Moves = new(["--cwd"]) },
+        Code(["deno"], ["eval", "--eval"], "the script its run, serve, test or task runs", optionsOnly: true) with { Texts = [new(["deno"], ["eval"])], Moves = new(["--cwd"]) },
         // bun's package installs it as bun, and its x as bunx (the bun package's bin), a runner of a package below. Its --cwd
         // "only changes the process' cwd", from which it resolves its files and entry points (bun's run docs), so it reads its
         // words there alone (DirectoryMoves.Itself).
         Code(["bun"], ["-e", "--eval", "-p", "--print", "exec"], "the script or package its run or x runs", optionsOnly: true) with { Moves = new(["--cwd"]) { Itself = true } },
-        Code(["perl", "raku"], ["-e", "-E", "-M", "-m", "-d"], "its script, its first word that is no option", optionsOnly: true) with { ValuedLetters = "FIix" },
-        Code(["ruby", "rubyw", "jruby"], ["-e"], "its script, its first word that is no option", optionsOnly: true) with { ValuedLetters = "CEFIirXx", Moves = new(["-C"]) },
+        Code(["perl", "raku"], ["-e", "-E", "-M", "-m", "-d"], "its script, its first word that is no option", optionsOnly: true) with { Texts = [new(["perl"], ["-e", "-E", "-pe", "-ne"]) { Alone = ["-i", "-i.bak"], Again = true }, new(["raku"], ["-e", "-pe", "-ne"])], ValuedLetters = "FIix" },
+        Code(["ruby", "rubyw", "jruby"], ["-e"], "its script, its first word that is no option", optionsOnly: true) with { Texts = [new(["ruby", "rubyw"], ["-e"]) { Again = true }], ValuedLetters = "CEFIirXx", Moves = new(["-C"]) },
         Code(
             ["php"],
             ["-r", "-B", "-R", "-E", "--run", "--process-begin", "--process-code", "--process-end"],
             "its script, its first word that is no option or its -f's",
             optionsOnly: true) with
         {
+            Texts = [new(["php"], ["-r"])],
             ValuedLetters = "BcdEFfRrStz",
         },
         Code(["R", "Rscript"], ["-e"], "its script, its first word that is no option or its -f's", optionsOnly: true),
-        Code(["lua", "luajit"], ["-e"], "its script, its first word that is no option", optionsOnly: true) with { ValuedLetters = "l" },
+        Code(["lua", "luajit"], ["-e"], "its script, its first word that is no option", optionsOnly: true) with { Texts = [new(["lua", "luajit"], ["-e"])], ValuedLetters = "l" },
         Code(
             ["julia"],
             ["-e", "--eval", "-E", "--print", "-L", "--load", "-J", "--sysimage", "-H", "--home", "-m", "--module", "--machine-file", "--bug-report"],
             "its script, its first word that is no option",
             optionsOnly: true) with
         {
+            Texts = [new(["julia"], ["-e"])],
             ValuedLetters = "HeELJmpCtOgP",
             LongValued =
             [
@@ -406,10 +382,10 @@ internal static class ProgramTable
         Code(["osascript"], ["-e"], "its script, its first word that is no option", optionsOnly: true) with { ValuedLetters = "ls" },
         Code(["tclsh", "wish"], [], "its script, its first word that is no option", optionsOnly: true),
         Code(["expect"], ["-c"], "its script, its first word that is no option", optionsOnly: true),
-        Code(["awk", "gawk", "mawk", "nawk"], ["-e", "--source"], "its program, its first word that is no option"),
-        Code(["sed", "gsed"], ["-e", "--expression"], "its script, its first word that is no option, whose e command runs a command"),
+        Code(["awk", "gawk", "mawk", "nawk"], ["-e", "--source"], "its program, its first word that is no option") with { CodeFile = ("-f", "awk") },
+        Code(["sed", "gsed"], ["-e", "--expression"], "its script, its first word that is no option, whose e command runs a command") with { CodeFile = ("-f", "sed") },
         Code(["groovy", "scala", "kotlinc", "kotlin"], ["-e"], "its script, its first word that is no option", optionsOnly: true),
-        Code(["elixir", "iex"], ["-e", "--eval"], "its script, its first word that is no option", optionsOnly: true),
+        Code(["elixir", "iex"], ["-e", "--eval"], "its script, its first word that is no option", optionsOnly: true) with { Texts = [new(["elixir", "iex"], ["-e"])] },
         Code(["erl"], ["-eval", "-s", "-S", "-run", "-args_file", "-boot", "-make", "-loader", "-rsh"], "its script, its first word that is no option", optionsOnly: true) with
         {
             OneDash = OneDashWord.Whole,
@@ -1235,18 +1211,15 @@ internal static class ProgramTable
                 Settings = SettingsFiles.Pnpm,
             },
         },
-        // yarn's package installs it as yarn and yarnpkg, yarn 1's and yarn 4's alike (yarn 1.22.22's package.json bin;
-        // @yarnpkg/cli-dist 4.9.2's). Its own options end at its first '--': yarn 1.22.22 parses the words before it alone
-        // (src/cli/index.js, doubleDashIndex), and yarn 4.9.2 reads its --cwd before its command (its cli's lib.ts). No
-        // variable moves it: yarn 1 takes its --cwd from its words and its .yarnrc alone (src/rc.js, getRcArgs), the words'
-        // own after the file's, which stand over it (src/cli/index.js) - those it keeps as its own alone, the words it hands
-        // its run's script on none of them (YarnProxied) - and yarn 4 from its words (lib.ts, checkCwd).
+        // yarn's package installs it as yarn and yarnpkg (@yarnpkg/cli-dist 4.9.2's package.json bin). Its own options end at
+        // its first '--'. No variable nor file moves it: it takes its --cwd from its words alone, before its command, or as
+        // the last words of its add (its cli's lib.ts, checkCwd).
         Wrapper(["yarn", "yarnpkg"], null) with
         {
             CodeOptions = ["exec"],
             EndsOptions = ["--"],
-            Moves = new(["--cwd"]) { Agreeing = true, Settings = SettingsFiles.Yarn },
-            Proxied = YarnProxied,
+            Moves = new(["--cwd"]) { Agreeing = true },
+            MovedFirst = ["add"],
         },
         // pixi's crate builds it as pixi alone, its one binary (pixi 0.58.0's crates/pixi/Cargo.toml).
         Wrapper(["pixi"], null) with { CodeOptions = ["run"] },
@@ -2159,11 +2132,11 @@ internal static class ProgramTable
             read.Command(words[stands], stands);
         }
 
-        // Past the words it hands on to what its command runs (yarn's after its run's script's name), none is its own; nor
+        // Past the first word of one that takes its move there alone (yarn's), none is its own; nor
         // past its subcommand, whose options are its own, but one whose own options move it too (gem's rebuild -C).
         var end = Math.Min(
             Math.Min(own, row.Commands?.At(words) is { } command and >= 0 && !moves.PastCommands.Contains(words[command], StringComparer.Ordinal) ? command : words.Count),
-            row.Proxied?.OwnUntil(words) ?? words.Count);
+            row.MovedUntil(words));
 
         // A first word read as a cluster of its short options (tar's 'xCf out x.tar'): each letter that takes a value takes
         // the next word after it in turn.
@@ -3006,6 +2979,68 @@ internal static class ProgramTable
     /// <param name="row">The program's row.</param>
     /// <param name="words">The program's name and its words.</param>
     internal static string? HandsCodeByName(ProgramRow row, IReadOnlyList<string> words) => CodeIn(row, words, byName: true);
+
+    /// <summary>
+    /// How the program <paramref name="name"/> names, whose row is <paramref name="row"/>, is given code written out; null where the table holds no proof that it is. A row's programs differ in it: node takes code after <c>-p</c>, where ts-node
+    /// takes its script.
+    /// </summary>
+    /// <param name="row">The program's row.</param>
+    /// <param name="name">The word that names it.</param>
+    internal static CodeTexts? TextsOf(ProgramRow row, string name)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        ArgumentNullException.ThrowIfNull(name);
+
+        return Spec(name) is { } program ? row.Texts.FirstOrDefault(texts => texts.Programs.Any(each => IsVersionOf(program, each))) : null;
+    }
+
+    /// <summary>
+    /// Where among <paramref name="words"/> stand those that are code of the language of the program <paramref name="row"/> holds, written out (<see cref="CodeTexts"/>): the word after an option of its short list,
+    /// and only where each word before it is one the row knows whole. At any other word nothing more is code, so an option this table does not know - a module's own, a letter of a bundle, a long name cut short - never has
+    /// a path called code. An operand never is, though it be awk's or sed's program: which one that is turns on the words after it too, for GNU sed reads an <c>-e</c> behind its first operand, which is a file then. Linear in the words.
+    /// </summary>
+    /// <param name="row">The program's row.</param>
+    /// <param name="known">How it is given code (<see cref="TextsOf"/>).</param>
+    /// <param name="words">The program's name and its words.</param>
+    internal static IReadOnlyList<int> TextsAt(ProgramRow row, CodeTexts known, IReadOnlyList<string> words)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        ArgumentNullException.ThrowIfNull(known);
+        ArgumentNullException.ThrowIfNull(words);
+
+        var texts = new List<int>();
+
+        for (var at = row.Leading is { } leading && words.Count > 1 && leading(words[1]) ? 2 : 1; at < words.Count; at++)
+        {
+            var word = words[at];
+
+            if (known.Options.Contains(word))
+            {
+                // One that begins as an option does may be read as one: no code for certain.
+                if (at + 1 == words.Count || words[at + 1] is ['-', ..])
+                {
+                    break;
+                }
+
+                texts.Add(++at);
+
+                if (!known.Again)
+                {
+                    break;
+                }
+            }
+            else if (known.Valued.Contains(word))
+            {
+                at++;
+            }
+            else if (!known.Alone.Contains(word))
+            {
+                break;
+            }
+        }
+
+        return texts;
+    }
 
     /// <summary>The word of <paramref name="words"/> that hands the program <paramref name="row"/> holds code or a command (<see cref="HandsCode"/>, <see cref="HandsCodeByName"/>).</summary>
     /// <param name="row">The program's row.</param>
@@ -4028,6 +4063,12 @@ internal sealed record ProgramRow(ProgramRole Role, IReadOnlyList<string> Names,
     /// </summary>
     public bool OptionsOnly { get; init; }
 
+    /// <summary>Where the words of its programs are code of their language, written out, each program's own; empty where this table knows of none.</summary>
+    public IReadOnlyList<CodeTexts> Texts { get; init; } = [];
+
+    /// <summary>The option that names a file of its code, and how such a file's name ends, for a program whose code written out is judged as any word is; null for every other.</summary>
+    public (string Option, string Ending)? CodeFile { get; init; }
+
     /// <summary>
     /// The options among its code options that hand it code with some values alone, each with the starts of those values,
     /// read in any case: tar's <c>--checkpoint-action</c>'s <c>exec</c>, an ssh client's <c>-o</c>'s <c>ProxyCommand</c>,
@@ -4294,11 +4335,24 @@ internal sealed record ProgramRow(ProgramRole Role, IReadOnlyList<string> Names,
     public IReadOnlyList<string> EndsOptions { get; init; } = [];
 
     /// <summary>
-    /// How it hands words of its command on to what that command runs, so none of them is its own
-    /// (<see cref="ProxiedWords"/>: yarn 1's after its run's script's name), read where its words move its command
-    /// (<see cref="ProgramTable.DirectoryOf"/>); none where every word before its options end is its own.
+    /// Where the options that move its command (<see cref="Moves"/>) are its own as its first word alone, any after it its command's or what that
+    /// runs, its commands that take one past their name too (yarn's <c>add</c>), each of whose words is read; none where
+    /// every word before its options end may be one.
     /// </summary>
-    public ProxiedWords? Proxied { get; init; }
+    public IReadOnlyList<string>? MovedFirst { get; init; }
+
+    /// <summary>
+    /// The index among <paramref name="words"/> - the program's name and its words - of the first past those that may move its command (<see cref="MovedFirst"/>).
+    /// </summary>
+    /// <param name="words">The program's name and its words.</param>
+    public int MovedUntil(IReadOnlyList<string> words)
+    {
+        ArgumentNullException.ThrowIfNull(words);
+
+        return MovedFirst is null || words.Count < 2 || MovedFirst.Contains(words[1], StringComparer.Ordinal) ? words.Count
+            : Moves!.Options.Contains(words[1], StringComparer.Ordinal) ? Math.Min(3, words.Count)
+            : 2;
+    }
 
     /// <summary>
     /// Its long options that take a value, glued after an <c>=</c> or in the next word, by its docs, each spelt with the dashes
@@ -4483,90 +4537,6 @@ internal enum VerbEnds
     /// PreCommandPrefixes).
     /// </summary>
     Resumes,
-}
-
-/// <summary>
-/// How a program hands words of its command on to what its command runs, as the words of that, never its own
-/// (<see cref="ProgramRow.Proxied"/>): yarn 1's run, whose words after its script's name are the script's.
-/// </summary>
-/// <param name="Kept">
-/// Its commands that hand on their words, each with how many of the words right after it stay its own, whatever they are -
-/// the script's name of its run.
-/// </param>
-/// <param name="Commands">Its own commands.</param>
-/// <param name="Otherwise">
-/// The command of <paramref name="Kept"/> it runs a word none of <paramref name="Commands"/> is as, that word put back as the
-/// first of the words that command keeps: yarn 1's run, whose script's name it then is.
-/// </param>
-/// <param name="Binding">Its own options that take the word after them for their value, read where it finds its command.</param>
-/// <param name="Into">Its option that, right after the words its command keeps, stays its own with its value.</param>
-/// <exception cref="ArgumentException">Where <paramref name="Otherwise"/> is no command of <paramref name="Kept"/>.</exception>
-internal sealed record ProxiedWords(IReadOnlyDictionary<string, int> Kept, IReadOnlySet<string> Commands, string Otherwise, IReadOnlyList<string> Binding, string Into)
-{
-    /// <summary>
-    /// Its commands that hand on their words, each with how many of the words right after it stay its own; set where it is
-    /// made alone, so <see cref="Otherwise"/> stays one of them.
-    /// </summary>
-    public IReadOnlyDictionary<string, int> Kept { get; } = Kept;
-
-    /// <summary>
-    /// The command of <see cref="Kept"/> it runs a word none of <see cref="Commands"/> is as, held to be one of them where it
-    /// is made, so <see cref="OwnUntil"/> finds how many words it keeps for any word; set there alone.
-    /// </summary>
-    public string Otherwise { get; } = Kept.ContainsKey(Otherwise)
-        ? Otherwise
-        : throw new ArgumentException(
-            $"'{Otherwise}', the command a word none of its own commands is runs as, is none of those that hand words on: "
-                + $"{string.Join(", ", Kept.Keys.Select(command => $"'{command}'"))}.",
-            nameof(Otherwise));
-
-    /// <summary>
-    /// The index among <paramref name="words"/> - the program's name and its words - of the first that is surely not its
-    /// own, for it hands it on: its count where every one is - given a <c>--</c>, or no command, or a command of its own
-    /// that hands nothing on. A word read so is the cautious side: a setting of its files that moves it stands over it
-    /// (<see cref="Execution.CommandPlace.Configured"/>), and its script reads it among its words. Each word up to its
-    /// command looked at once, and a <c>--</c> told by the list that holds them (<see cref="WordsAfter.Ended"/>), so the words
-    /// a line of scripts hands on, each handed the last's and more, cost nothing here.
-    /// </summary>
-    /// <param name="words">The program's name and its words.</param>
-    public int OwnUntil(IReadOnlyList<string> words)
-    {
-        ArgumentNullException.ThrowIfNull(words);
-
-        if (words.Ended(1) < words.Count)
-        {
-            return words.Count;
-        }
-
-        var command = -1;
-
-        for (var at = 1; at < words.Count && command < 0; at++)
-        {
-            Work.Step();
-
-            if (Free(at))
-            {
-                command = at;
-            }
-        }
-
-        if (command < 0)
-        {
-            return words.Count;
-        }
-
-        // A word none of its commands is is put back as the first of the words the command it runs it as keeps.
-        var (from, left) = Kept.TryGetValue(words[command], out var kept) ? (command + 1, kept)
-            : Commands.Contains(words[command]) ? (words.Count, 0)
-            : (command, Kept[Otherwise]);
-
-        var until = Math.Min(from + left, words.Count);
-
-        return until < words.Count && words[until] == Into ? Math.Min(until + 2, words.Count) : until;
-
-        // A word that is no option, nor the value of an option of its own before it.
-        bool Free(int at) => !words[at].StartsWith('-') && !Binding.Contains(words[at - 1], StringComparer.Ordinal);
-    }
 }
 
 /// <summary>
@@ -4969,8 +4939,8 @@ internal sealed record DirectoryMoves(IReadOnlyList<string> Options)
     /// it (pnpm's <c>--dir</c>: run as if pnpm was started there), its settings and the check of its project read there
     /// alone too (<see cref="DirectoryMoved.Command"/>) - as its docs say of each: git's, make's, go's, cargo's, gem's and
     /// bun's <c>-C</c> or <c>--cwd</c>, uv's <c>--directory</c>, poetry's <c>-C</c> and composer's <c>-d</c>. False where
-    /// its docs say no such thing - npm's <c>--prefix</c>, yarn's <c>--cwd</c>, whose <c>.yarnrc</c> it reads where it
-    /// starts, tar's <c>-C</c>, which moves only the words after it - or where the row cannot tell its own words from those
+    /// its docs say no such thing - npm's <c>--prefix</c>, yarn's <c>--cwd</c>,
+    /// tar's <c>-C</c>, which moves only the words after it - or where the row cannot tell its own words from those
     /// of a command it hands on: its words read there and where it starts, the cautious side.
     /// </summary>
     public bool Itself { get; init; }
@@ -5052,7 +5022,7 @@ internal sealed record DirectoryMoves(IReadOnlyList<string> Options)
 
     /// <summary>
     /// The settings files of its project that give it some of its options too, after its words and its variables (npm's
-    /// <c>.npmrc</c>, yarn 1's <c>.yarnrc</c>, pnpm's <c>pnpm-workspace.yaml</c>): what one there says of its move only where
+    /// <c>.npmrc</c>, pnpm's <c>pnpm-workspace.yaml</c>): what one there says of its move only where
     /// it starts tells (<see cref="Execution.CommandPlace.Configured"/>). None where no file moves it.
     /// </summary>
     public SettingsFiles? Settings { get; init; }
@@ -5114,9 +5084,6 @@ internal enum SettingsFiles
 {
     /// <summary>npm's <c>.npmrc</c>, in its root: the project it runs in, or the one above whose workspaces hold it (<see cref="Testing.Shards.NpmWorkspaces.RootOf"/>).</summary>
     Npm,
-
-    /// <summary>yarn 1's <c>.yarnrc</c>, in each directory from where it starts up.</summary>
-    Yarn,
 
     /// <summary>pnpm's <c>pnpm-workspace.yaml</c>, the one it finds.</summary>
     Pnpm,
@@ -5493,8 +5460,7 @@ internal sealed record ProjectWalk(IReadOnlyList<string> Files, IReadOnlyList<st
     public static ProjectWalk Npm { get; } = new(["package.json"], ["node_modules"]) { AtRoot = true, AsStarted = true };
 
     /// <summary>
-    /// yarn's, yarn 1's and yarn 4's alike: a <c>package.json</c> (yarn 1.22.22's src/cli/index.js, findProjectRoot; yarn
-    /// 4.19.0's yarnpkg-core/sources/Project.ts, find), the root of the file system looked at too.
+    /// yarn's: a <c>package.json</c> (yarn 4.19.0's yarnpkg-core/sources/Project.ts, find), the root of the file system looked at too.
     /// </summary>
     public static ProjectWalk Yarn { get; } = new(["package.json"], []) { AtRoot = true, AsStarted = true };
 
@@ -5556,4 +5522,22 @@ internal sealed record WorkspaceSought(WorkspaceRecursion Recursion, string Comm
 {
     /// <summary>The workspace's directory, whole, where the tree tells it (<see cref="Execution.CommandPlace.Sought"/>); none until it does.</summary>
     public string? Found { get; init; }
+}
+
+/// <summary>
+/// The few words by which programs are known to be given code of their own language, written out (<see cref="ProgramTable.TextsAt"/>): each a whole word, for a word is called code only where all before it are among these.
+/// Only what was proven stands here, by trying the program or reading its source at a named version, and the tests' own table holds that proof beside each: an option that only looks alike names a file.
+/// </summary>
+/// <param name="Programs">The programs that read their words so, of those of their row.</param>
+/// <param name="Options">The options, or the command (<c>deno eval</c>), whose next word is the code.</param>
+internal sealed record CodeTexts(IReadOnlyList<string> Programs, IReadOnlyList<string> Options)
+{
+    /// <summary>The options that take no value and may stand before it.</summary>
+    public IReadOnlyList<string> Alone { get; init; } = [];
+
+    /// <summary>The options that take the next word and may stand before it.</summary>
+    public IReadOnlyList<string> Valued { get; init; } = [];
+
+    /// <summary>Whether it takes such an option again after one: perl's <c>-e</c>.</summary>
+    public bool Again { get; init; }
 }

@@ -84,7 +84,7 @@ public sealed partial class HelpTests
     /// The space topic says clean --gone-copies removes only the copies of trees gone from this machine, told by the tree and
     /// never by name, driven by the record and not the legs - a line for each host it names, narrowed by --legs - how each
     /// copy goes and what keeps one, what a host that cannot be reached or that nothing declares any more does, what its
-    /// dry run does, that every line names the record, and that it is not given with --former-workers.
+    /// dry run does, and that every line names the record.
     /// </summary>
     [Fact]
     public async Task SpaceTopic_SaysGoneCopiesRemovesOnlyTheCopiesOfGoneTrees_ByTheirTree()
@@ -122,7 +122,7 @@ public sealed partial class HelpTests
             + "saying it records none where it does. The clean ends in the code of the copy its verdict ranks first among every "
             + $"host's, the highest code among them - {HarnessExit.Refused} for a copy kept failed for a refusal, or refused-locked; "
             + $"{HarnessExit.CommandFailed} only where a program failed there; where nothing failed, an unreachable host ends it "
-            + $"{HarnessExit.Incomplete}. It cannot be given with --former-workers ({HarnessExit.UsageError}).",
+            + $"{HarnessExit.Incomplete}.",
             text,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -143,12 +143,11 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The architecture says what a clean does with a worker whose claim, or a leg copy whose lock, cannot be read - left and
-    /// said, failed or file-failed, never a wait, the rest still going, by the one way every removal of copies leaves one -
-    /// and that a former workers' line carries its verdict and code together from the removal, a former worker whose marker
-    /// does not read ending the clean 13, never 20: each sentence held to the code it names.
+    /// said, failed or file-failed, never a wait, the rest still going, by the one way every removal of copies leaves one:
+    /// each sentence held to the code it names.
     /// </summary>
     [Fact]
-    public void TheArchitecture_SaysACopyWhoseClaimOrLockDoesNotReadIsLeftNeverAWait_AndAFormerWorkersLinesCode()
+    public void TheArchitecture_SaysACopyWhoseClaimOrLockDoesNotReadIsLeftNeverAWait()
     {
         var architecture = Prose.Document("docs", "architecture.md");
 
@@ -221,16 +220,6 @@ public sealed partial class HelpTests
                 + $"and as one whose files cannot be counted is left, its own problem alone (`{nameof(WorkerLeft)}.{nameof(WorkerLeft.Uncounted)}`).",
             architecture,
             StringComparison.Ordinal);
-        Assert.Contains(
-            "The leg's line carries its verdict and its code together from the removal "
-                + $"(`{nameof(WorkersRemoval)}.{nameof(WorkersRemoval.EndBeside)}`) - save where a place the walk could not see past ended "
-                + $"it once a worker had gone (`{nameof(WorkersRemoval)}.{nameof(WorkersRemoval.Untold)}`): the line is then "
-                + $"`{Verdicts.Display(LegVerdict.Stopped)}`, says which went, and the place refuses the run "
-                + $"(`{nameof(LegEntry)}.{nameof(LegEntry.EndsTheRun)}`) - the trees that could not be listed weighed beside the "
-                + "workers left, here and on a host alike: a former worker whose marker does not hold what the harness writes ends the "
-                + "clean 13, never the failed verdict's 20.",
-            architecture,
-            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -268,8 +257,8 @@ public sealed partial class HelpTests
             "all of it as each leg's 'space', with its mutation workers' as 'workerBytes' and its copies' as 'copyBytes': what "
                 + "was removed of them - 0 where every one there was kept - or, in a dry run, what is there. Where a dry run could not "
                 + "count them all, what an earlier removal left aside among them, it gives no such number: 'workersUncounted' or 'copiesUncounted' says how many it could not, each "
-                + "named on the leg's line with why, or neither is given where they could not be listed, which the line says; "
-                + $"{CleanService.FormerWorkersOption} says its workers, here and on a host, by the same rule. Its 'removed' is true "
+                + "named on the leg's line with why, or neither is given where they could not be listed, which the line says. "
+                + "Its 'removed' is true "
                 + "only where the build directory itself went, whole; its 'buildBytes' counts what earlier removals of it had left "
                 + "aside too. A leg whose build directory was left or not measured - a link, locked or not removable - carries a "
                 + "space saying, with 'removed' false, what went of what was left aside, its workers and its copies alone, where any "
@@ -279,11 +268,6 @@ public sealed partial class HelpTests
         Assert.Contains(
             $"with its workers - and one whose lock does not read is left saying why, failed in that refusal's code ({HarnessExit.Refused}) - "
                 + $"file-failed, {HarnessExit.FileFailed}, where the disk would not give it - the rest still going.",
-            text,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "one no sync made is said and left; one whose marker does not hold what the harness writes is left failed, and ends "
-                + $"the clean in that refusal's code ({HarnessExit.Refused}), never the failed verdict's own ({HarnessExit.CommandFailed}).",
             text,
             StringComparison.Ordinal);
         Assert.Contains(

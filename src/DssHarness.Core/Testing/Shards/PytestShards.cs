@@ -155,7 +155,8 @@ public sealed class PytestShards : ITestShardStrategy
     /// <inheritdoc/>
     /// <remarks>
     /// The options that have pytest read another configuration or root than the one above each file (<c>-c</c>,
-    /// <c>--config-file</c>, <c>--rootdir</c>), load a plugin (<c>-p</c>), or name its tests by a rule of its own
+    /// <c>--config-file</c> - but where the file it names is read, and names tests as one above them does, by which the graph
+    /// reads them (<see cref="IsNamedAlike"/>) - <c>--rootdir</c>), load a plugin (<c>-p</c>), or name its tests by a rule of its own
     /// (<c>-o</c>, <c>--override-ini</c> of <c>python_files</c>, <c>python_classes</c> or <c>python_functions</c>).
     /// </remarks>
     public IReadOnlyList<string> CollectsBy(SplitTests tests)
@@ -173,10 +174,87 @@ public sealed class PytestShards : ITestShardStrategy
             return [.. start.Own.Where(word => word.StartsWith('@'))];
         }
 
+        // Of several, pytest reads the last.
+        var alike = words.Values(Configures).LastOrDefault() is { } file && IsNamedAlike(tests, words, file);
+
         return [.. words.Options
-            .Where(option => option.Name is "-c" or "--config-file" or "--rootdir" or "-p"
+            .Where(option => (Configures.Contains(option.Name, StringComparer.Ordinal) && !alike) || option.Name is "--rootdir" or "-p"
                 || (Overrides.Contains(option.Name, StringComparer.Ordinal) && option.Values.Any(value => OverriddenKey(value) is "python_files" or "python_classes" or "python_functions")))
             .Select(option => string.Join(' ', option.Arguments))];
+    }
+
+    /// <summary>The options that hand pytest its configuration file.</summary>
+    private static readonly string[] Configures = ["-c", "--config-file"];
+
+    /// <summary>
+    /// Whether <paramref name="file"/>, the configuration pytest is handed, names tests as a configuration pytest finds above each path it is given does, or, where the tree's root holds none, as pytest does by itself:
+    /// the graph reads a file by each of those. Not where one of them cannot be read, nor where what it is given is not told by its path.
+    /// </summary>
+    private static bool IsNamedAlike(SplitTests tests, RunnerWords words, string file)
+    {
+        if (words.Options.Any(option => option.Name == Modules) || Naming(Path.GetFullPath(Path.Combine(tests.Start, file))).Naming is not { } named)
+        {
+            return false;
+        }
+
+        var tree = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tests.Tree));
+        var comparison = PathCase.ComparisonOf(PathCase.In(tests.Files, tests.Tree));
+        var known = new Dictionary<string, bool>(StringComparer.Ordinal);
+
+        return (words.Targets.Count == 0 ? [string.Empty] : words.Targets).All(target
+            => IsAlike(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(tests.Start, target.Split("::", 2)[0])))));
+
+        // Whether a run of what is below a place finds one that names tests so: at it, or above it as far as the tree's root.
+        bool IsAlike(string place)
+        {
+            var passed = new List<string>();
+            var alike = false;
+
+            for (var at = place; PathContainment.IsInsideOrSame(tree, at, comparison); at = Path.GetDirectoryName(at)!)
+            {
+                Work.Step();
+
+                if (known.TryGetValue(at, out alike))
+                {
+                    break;
+                }
+
+                passed.Add(at);
+
+                var found = Codebase.Pytest.PytestConfiguration.Ranked.Select(name => Path.Combine(at, name)).Where(tests.Files.IsFileOrUnlooked).Select(Naming).FirstOrDefault(one => one.Holds);
+                var isRoot = string.Equals(at, tree, comparison);
+
+                alike = found.Holds ? found.Naming is { } naming && IsSame(naming) : isRoot && IsSame(Codebase.Pytest.PytestNaming.Defaults);
+
+                if (alike || isRoot)
+                {
+                    break;
+                }
+            }
+
+            foreach (var at in passed)
+            {
+                known[at] = alike;
+            }
+
+            return alike;
+        }
+
+        bool IsSame(IReadOnlyList<IReadOnlyList<string>> naming) => naming.Zip(named).All(each => each.First.ToHashSet(StringComparer.Ordinal).SetEquals(each.Second));
+
+        (bool Holds, IReadOnlyList<IReadOnlyList<string>>? Naming) Naming(string whole)
+        {
+            try
+            {
+                using var code = Codebase.CodeText.Of(tests.Files.ReadAllText(whole));
+
+                return (Codebase.Pytest.PytestConfiguration.NamingOf(whole, code.Lines, out var holds) is var naming && holds, naming);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return (true, null);
+            }
+        }
     }
 
     /// <inheritdoc/>

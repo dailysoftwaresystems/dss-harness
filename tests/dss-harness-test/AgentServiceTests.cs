@@ -99,7 +99,7 @@ public sealed class AgentServiceTests
         static FlowStepRecord Maker(string agent) => new(agent, agent, false, nameof(FlowInstanceState.Done), 1, 1, [], [], "create-agent") { Made = agent };
         kit.Harness.OrchestrationStore.WriteFlow(
             kit.Layout,
-            new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [Maker("paused") with { WaitsOn = ["'think' to go on"] }, Maker("part") with { OwnPool = true }, Maker("first")], [], DateTimeOffset.UnixEpoch));
+            new FlowFile(2, "o1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [Maker("paused") with { WaitsOn = ["'think' to go on"] }, Maker("part") with { OwnPool = true }, Maker("first")], [], DateTimeOffset.UnixEpoch));
 
         await kit.CreateAgentAsync("second");
         await kit.CreateAgentAsync("third");

@@ -64,12 +64,6 @@ public interface IWebSearchKind
     /// <param name="page">The page asked, from 1.</param>
     WebSearchRequest Request(WebSearchSource source, WebSearchFound found, string query, int page);
 
-    /// <summary>
-    /// The keys a source of this kind once took and takes no longer, each with what took its place: a source that still
-    /// writes one is refused naming it, never as a key it never knew. None for most kinds.
-    /// </summary>
-    IReadOnlyDictionary<string, string> Retired => new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>What <paramref name="response"/> answers: results, none, or why none - never an empty list for a failure.</summary>
     /// <param name="source">The source.</param>
     /// <param name="found">What its lookups found.</param>

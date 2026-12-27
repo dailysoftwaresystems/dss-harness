@@ -172,6 +172,29 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal("implementation/item-pipeline", items.Use.Name);
         Assert.Equal("implementation/item-pipeline", remedies.Use.Name);
 
+        // An item's reviewers are given one task, what each reads of it last, so each after the first on its model reads the
+        // task from the provider's cache; no other step shares one.
+        Assert.Equal(
+            ["closure", "comments", "correctness", "errors", "simplicity", "tests", "types"],
+            FlowScope.Of(definition).OfType("reason").Where(SharedTasks.Shares).Select(place => place.Name).Distinct().Order(StringComparer.Ordinal));
+        var review = WorkflowTemplates.TextOf("item-pipeline/prompts/review.md")!;
+
+        Assert.Contains($"\n{DssHarness.Core.Agents.AgentPromptParts.OwnPart}\n\nWhat of the change you read:\n\n{{run.toReview}}\n", review.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+
+        // What its builder wrote stands in none of what is sent as the system prompt, above a reviewer's own rules.
+        Assert.DoesNotContain("{implement.", review[..DssHarness.Core.Agents.AgentPromptParts.OwnPartIn(review, atTheTop: true)!.Value], StringComparison.Ordinal);
+
+        // The triages of the issues a step met are given one task too: all of the issue is in each one's own part.
+        foreach (var workflow in new[] { WorkflowTemplates.ShippedWorkflowName, DssHarness.Core.Testing.Shards.UnshardedLegs.Workflow })
+        {
+            var text = WorkflowTemplates.TextOf("prompts/pre-existing.md", workflow)!;
+            var from = DssHarness.Core.Agents.AgentPromptParts.OwnPartIn(text, atTheTop: true)!.Value;
+
+            Assert.DoesNotContain("{issue.", text[..from], StringComparison.Ordinal);
+            Assert.DoesNotContain("{source.", text[..from], StringComparison.Ordinal);
+            Assert.Contains("{issue.title}", text[from..], StringComparison.Ordinal);
+        }
+
         // Each use fills the pipeline's inputs as the place it builds at reads them: the rounds with the implement
         // prompt, its alternatives held ready and failures given to the run's recovery; the recovery with the remedy
         // prompt, reading its own diagnosis, its alternatives held off and its failures asked, for it cannot call
@@ -686,7 +709,8 @@ public sealed class WorkflowTemplatesTests
 
             Assert.Contains("preExisting", root["required"]!.AsArray().Select(member => member!.GetValue<string>()));
             Assert.Equal("array", reported["type"]!.GetValue<string>());
-            Assert.Equal(["title", "description", "where", "evidence", "blocks"], reported["items"]!["required"]!.AsArray().Select(member => member!.GetValue<string>()));
+            Assert.Equal(["nothing", "rare", "more"], reported["items"]!["properties"]!["reaches"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>()));
+            Assert.Equal(["title", "description", "where", "evidence", "blocks", "reaches"], reported["items"]!["required"]!.AsArray().Select(member => member!.GetValue<string>()));
         }
 
         var triage = JsonNode.Parse(WorkflowTemplates.TextOf("schemas/pre-existing.schema.json")!)!.AsObject();
@@ -745,7 +769,7 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal("issues-before.md", definition.Texts!["issuesBefore"]);
         Assert.Equal([], Courses().Where(course => !text.Contains($"`{course}` - ", StringComparison.Ordinal)));
         Assert.Contains("you report in `preExisting` and never fix yourself, even in a path you may write, unless your task is to fix that issue, which you then do and do not report", text, StringComparison.Ordinal);
-        Assert.Contains("A defect that breaks what the code itself promises is one though nothing reaches it today: say `nothing reaches it today` in its description, grade it lowest where a grade is asked, and spend no more thought on it.", text, StringComparison.Ordinal);
+        Assert.Contains("A defect that breaks what the code itself promises is one though nothing reaches it today: its `reaches` is `nothing`; grade it lowest where a grade is asked, and spend no more thought on it.", text, StringComparison.Ordinal);
         Assert.Contains("The planner is given each of these with your assumptions, so say a thing once, where it belongs.", Prose.Words(Read("prompts/triage.md")), StringComparison.Ordinal);
 
         var reporting = NamedFiles.Steps(definition)
@@ -764,7 +788,10 @@ public sealed class WorkflowTemplatesTests
 
         foreach (var prompt in reporting)
         {
-            Assert.EndsWith("## Issues that were there before {text.issuesBefore}", Prose.Words(WorkflowTemplates.TextOf(prompt)!).TrimEnd(), StringComparison.Ordinal);
+            // The last of what the prompt gives every agent alike.
+            var whole = WorkflowTemplates.TextOf(prompt)!;
+
+            Assert.EndsWith("## Issues that were there before {text.issuesBefore}", Prose.Words(whole[..(DssHarness.Core.Agents.AgentPromptParts.OwnPartIn(whole, atTheTop: true) ?? whole.Length)]).TrimEnd(), StringComparison.Ordinal);
         }
 
         Assert.Equal(["issues-before.md"], WorkflowTemplates.Files.Where(file => Prose.Words(WorkflowTemplates.TextOf(file)!).Contains("never fix yourself", StringComparison.Ordinal)));
@@ -924,9 +951,7 @@ public sealed class WorkflowTemplatesTests
     }
 
     /// <summary>
-    /// Each prompt that names a record kept as a log of its changes says both files it may stand in - the log, and the
-    /// document an earlier release kept where no log is there, for a crash may leave both and the log is the record - and
-    /// which line of an entry stands, so the agent reads the run whichever release began it.
+    /// Each prompt that names a record kept as a log of its changes says which line of an entry stands.
     /// </summary>
     /// <param name="file">The shipped file.</param>
     /// <param name="log">The record's log.</param>
@@ -935,11 +960,11 @@ public sealed class WorkflowTemplatesTests
     [InlineData("prompts/status.md", OrchestratorLayout.PreExistingIssuesFileName, "an issue")]
     [InlineData("prompts/analyze.md", OrchestratorLayout.QuestionsFileName, "a question")]
     [InlineData("agents/report-analyst.md", OrchestratorLayout.QuestionsFileName, "a question")]
-    public void APromptThatNamesALog_SaysBothItsFiles_AndWhichLineStands(string file, string log, string entry)
+    public void APromptThatNamesALog_SaysWhichLineStands(string file, string log, string entry)
     {
         var words = Prose.Words(WorkflowTemplates.TextOf(file)!);
 
-        Assert.Contains($"`{log}`, or `{OrchestratorLayout.EarlierFileOf(log)}` where no `.jsonl` is there -", words, StringComparison.Ordinal);
+        Assert.Contains($"`{log}` -", words, StringComparison.Ordinal);
         Assert.Contains("line after its first is one change, its `put` the ", words, StringComparison.Ordinal);
         Assert.Contains($"and the newest line that holds {entry} is the one that stands.", words, StringComparison.Ordinal);
     }

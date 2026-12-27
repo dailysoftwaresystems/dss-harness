@@ -41,6 +41,9 @@ internal sealed class PytestNaming
     /// <summary>The settings pytest's configuration says its naming by, each a word list.</summary>
     public static IReadOnlyList<string> Settings { get; } = [Files, Classes, Functions];
 
+    /// <summary>pytest's own words of each of <see cref="Settings"/>.</summary>
+    public static IReadOnlyList<IReadOnlyList<string>> Defaults { get; } = [DefaultFiles, DefaultClasses, DefaultFunctions];
+
     /// <summary>pytest's own naming, where its configuration sets none.</summary>
     public static PytestNaming Default { get; } = new([new Run(DefaultFiles, DefaultClasses, DefaultFunctions)], null);
 

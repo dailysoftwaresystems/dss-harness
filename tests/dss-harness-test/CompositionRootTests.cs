@@ -233,7 +233,7 @@ public sealed class CompositionRootTests
         Assert.Equal(TestHost.UserStateDirectory, Environment.GetEnvironmentVariable(UserState.Variable));
         Assert.Equal(
             Path.Combine(account.Path, cache, UserState.IsolationDirectoryName, GitWorkRecords.LocksName),
-            provider.GetRequiredService<GitDirectoryPins>().Locks);
+            provider.GetRequiredService<GitDirectoryPins>().Records!.Locks);
     }
 
     /// <summary>

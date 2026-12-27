@@ -57,12 +57,6 @@ public sealed record WorkerFamily
     /// How many characters the first worker of a family adds to its tree's path: the separator, the slot, the separator,
     /// the key, the family's mark, and <c>-1</c>.
     /// </summary>
-    /// <remarks>
-    /// With its build directory named by the key too (<see cref="BuildDirectoryOf"/>), a worker's build is shallower than
-    /// one either layout of an earlier version kept - beside the tree, <c>&lt;tree&gt;.mutation-&lt;key&gt;&lt;mark&gt;-&lt;n&gt;</c>,
-    /// or in its <see cref="HarnessLayout.FormerMutationsDirectoryName"/> - built in the directory the variant's name gave
-    /// it, whatever the variant is called: a tree that fitted such a worker within the path limit fits one now.
-    /// </remarks>
     public static int AddedToItsTreesPath { get; } = 1 + HarnessLayout.MutationsDirectoryName.Length + 1 + VariantKey.CopyKeyLength + 1 + "-1".Length;
 
     /// <summary>What every worker of the family is named after: its path, before the hyphen and the worker's number.</summary>
@@ -170,24 +164,14 @@ public sealed record WorkerFamily
 /// </para>
 /// <para>
 /// The workers go with their tree: whatever removes a worktree, or a host's copy of one, removes the workers kept in it
-/// first - those an earlier version kept in its <see cref="HarnessLayout.FormerMutationsDirectoryName"/> with them - and
-/// leaves the tree where a sweep still running holds one of them. Former workers - those an earlier version of this tool
-/// kept beside a tree (<see cref="FormerFamily"/>), or in the tree's <see cref="HarnessLayout.FormerMutationsDirectoryName"/>
-/// - are counted by nothing here, and removed by <c>clean --former-workers</c>, which a claim that version's sweep still
-/// holds keeps one from.
+/// first, and
+/// leaves the tree where a sweep still running holds one of them.
 /// </para>
 /// </remarks>
 public static class MutationWorkers
 {
     /// <summary>The suffix of a worker's claim file, beside the worker's copy: which run's sweep is using it.</summary>
     public const string ClaimSuffix = ".claim.json";
-
-    /// <summary>
-    /// What an earlier version of this tool put between a tree's own name and a worker's when it kept its workers beside
-    /// the tree: <c>&lt;tree&gt;.mutation-&lt;key&gt;&lt;mark&gt;-&lt;n&gt;</c>, each claimed by a claim file beside it as a
-    /// worker is now.
-    /// </summary>
-    public const string FormerFamily = ".mutation-";
 
     /// <summary>What a line calls one worker, in the singular (<see cref="Worktrees.KeptCopyLine.Called"/>).</summary>
     public const string Member = "mutation worker";

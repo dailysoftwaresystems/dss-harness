@@ -567,6 +567,7 @@ public sealed class FlowRunKeptTests
             nameof(FlowInstance.FromResume),
             nameof(FlowInstance.Stoppable),
             nameof(FlowInstance.Runner),
+            nameof(FlowInstance.RunnersAnswer),
             nameof(FlowInstance.AnswerKeeps),
             nameof(FlowInstance.Draining),
             nameof(FlowInstance.HandedOff),

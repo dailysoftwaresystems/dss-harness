@@ -90,8 +90,7 @@ public sealed record WorkflowDefinition(
     /// <summary>
     /// The inputs, by name, as a prompt or a template reads them: made once for each list of inputs and kept beside it, so
     /// a reader that asks it again is answered without its being made anew. Made of <see cref="Inputs"/>, it says nothing
-    /// they do not: never written - not into <c>definition.json</c>, not into the digest - and read as a retired member
-    /// where an earlier build wrote it (<see cref="FrozenDefinition.Retired"/>).
+    /// they do not: never written - not into <c>definition.json</c>, not into the digest.
     /// </summary>
     [JsonIgnore]
     public IReadOnlyDictionary<string, FlowInput> InputsByName
@@ -134,8 +133,7 @@ public sealed record WorkflowDefinition(
 /// <summary>
 /// The workflow's <c>codebaseGraph</c>: what the run's one graph is made of, as the file says it - each key left out
 /// <see langword="null"/>, a list given empty kept empty for the check to refuse. Each key is optional where the run's
-/// frozen definition is read back, for one left out is left out of the record too; the retired <c>maxFileBytes</c> a
-/// frozen definition of an earlier release holds is read there and ignored (<see cref="FrozenDefinition.Retired"/>).
+/// frozen definition is read back, for one left out is left out of the record too.
 /// </summary>
 /// <param name="Include">Patterns only the paths one of which matches are graphed.</param>
 /// <param name="Exclude">Patterns the paths one of which matches are not graphed.</param>
@@ -244,9 +242,7 @@ public sealed record FlowBudget(double? Usd = null, long? Tokens = null, double?
 
 /// <summary>
 /// The agent that recommends an answer to every question the engine raises, before a person is asked it: a workflow a
-/// run is started of names one, and a used workflow's own recommends for its steps where its use governs itself. The
-/// retired <c>kinds</c> a frozen definition of an earlier release holds is read there and ignored
-/// (<see cref="FrozenDefinition.Retired"/>).
+/// run is started of names one, and a used workflow's own recommends for its steps where its use governs itself.
 /// </summary>
 /// <param name="Agent">The agent definition, as a file under the workflow's <c>agents</c> directory.</param>
 /// <param name="Prompt">The prompt file the recommendation is asked with.</param>
@@ -1150,8 +1146,7 @@ public sealed record WorkflowStep
     /// <summary>
     /// The test units a test step runs - each a value its legs' runner's filter option takes - written out, or an
     /// expression that yields them, read where the step starts: the tests any of them names run, and a filter that reads
-    /// none runs no test. Absent, every test of its legs runs. The one text a frozen definition of an earlier release
-    /// holds is read there as the expression that scalar is (<see cref="FrozenDefinition.Reshaped"/>).
+    /// none runs no test. Absent, every test of its legs runs.
     /// </summary>
     public FlowList? Filter { get; init; } = null;
 
@@ -1262,8 +1257,7 @@ public sealed record WorkflowStep
 
     /// <summary>
     /// The arms a sweep runs, by id, written out or as an expression yielding them - the item's own, for its sweep; every
-    /// arm where the file says nothing. The list of ids a frozen definition of an earlier release holds on every step is
-    /// read there as the arms it lists, and as none where it is empty (<see cref="FrozenDefinition.Reshaped"/>).
+    /// arm where the file says nothing.
     /// </summary>
     public FlowList? Arms { get; init; } = null;
 

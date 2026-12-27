@@ -423,7 +423,7 @@ public sealed class OrchestratorStateServiceTests
             Directory.CreateDirectory(records);
             File.WriteAllText(
                 Path.Combine(records, OrchestratorLayout.StepLedgerFileName),
-                LedgerReport.From([], 0).ToJson(HarnessExit.Incomplete, "its legs were still running", runDirectory, run: LegsRun));
+                LedgerReport.From([], 0).ToJson(HarnessExit.Incomplete, "its legs were still running", runDirectory, run: LegsRun, attempt: 1));
         }
     }
 
@@ -486,8 +486,7 @@ public sealed class OrchestratorStateServiceTests
     /// <summary>
     /// What an attempt before left in a step's directory is never told as what the current one does: of an agent's step whose
     /// second attempt has begun no launch, neither the first one's last words nor its call in flight; of a leg step, not the
-    /// run its ledger names - one that names the first attempt, or, naming none as 0.7.2 wrote it, was written before the
-    /// second began - said untold with why; and once the second has its own, it is told.
+    /// run its ledger names - one that names the first attempt, or names none, whenever it was written - said untold with why; and once the second has its own, it is told.
     /// </summary>
     [Fact]
     public async Task WhatAnAttemptBeforeLeft_IsNeverToldAsWhatTheCurrentOneDoes()
@@ -539,8 +538,7 @@ public sealed class OrchestratorStateServiceTests
         var waiting = steps[2] with { State = nameof(FlowInstanceState.NotStarted), StartedAt = null, WaitsOn = [FlowWaits.Claim], Measure = new FlowStepMeasure { Attempts = [new FlowStepAttempt(1)] } };
         Kept(attempt: null, At(10, 7));
         IsAnEarlierOnes(Assert.Single(Read(Flow([waiting]))));
-
-        Assert.Equal(LegsRun.ToString(), Read()[2].Legs!.Run);
+        IsAnEarlierOnes(Read()[2]);
 
         // One that names its attempt is that attempt's, whenever the clock says it was written.
         Kept(attempt: 2, At(10, 5));
@@ -753,7 +751,7 @@ public sealed class OrchestratorStateServiceTests
     }
 
     private static FlowFile Flow(IReadOnlyList<FlowStepRecord> steps)
-        => new(1, "o1", "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, steps, [], At(10, 0));
+        => new(2, "o1", "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, steps, [], At(10, 0));
 
     private static FlowStepRecord Step(string instance, string state, string type, DateTimeOffset? started = null, DateTimeOffset? finished = null)
         => new(instance, instance, Group: false, state, 1, 1, [], [], type, started, finished);

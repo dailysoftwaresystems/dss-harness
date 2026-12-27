@@ -364,7 +364,7 @@ public sealed class FlowScheduleRulesTests
     }
 
     /// <summary>
-    /// The same of a queue whose steps work in agents' trees and read the main tree: closed on its full limit, it opens again
+    /// The same of a queue whose steps work in agents' trees and read the main tree, each going on with a step's reading: closed on its full limit, it opens again
     /// behind the commit whose claim raises the main tree, so the next of its steps waits on a claim, and so does the one
     /// behind it in the same agent, which the walk never looks at - the word of each as the walk over every step says it.
     /// Red where such a queue, closed on its limit, is never opened again by the main tree.
@@ -381,23 +381,26 @@ public sealed class FlowScheduleRulesTests
             maxOpenAgents: 3
             steps:
               - name: a
-                type: create-agent
-                agent: a
+                type: reason
+                prompt: think.md
+                outputs: think.json
               - name: b
-                type: create-agent
-                agent: b
+                type: reason
+                prompt: think.md
+                outputs: think.json
               - name: c
-                type: create-agent
-                agent: c
+                type: reason
+                prompt: think.md
+                outputs: think.json
               - name: think-a
                 type: reason
-                in: a
+                resume: a
                 dependsOn: [a, b, c]
                 prompt: think.md
                 outputs: think.json
               - name: think-b
                 type: reason
-                in: b
+                resume: b
                 dependsOn: [a, b, c]
                 prompt: think.md
                 outputs: think.json
@@ -407,13 +410,13 @@ public sealed class FlowScheduleRulesTests
                 dependsOn: [a, b, c]
               - name: think-c
                 type: reason
-                in: c
+                resume: c
                 dependsOn: [a, b, c]
                 prompt: think.md
                 outputs: think.json
               - name: think-d
                 type: reason
-                in: c
+                resume: c
                 dependsOn: [a, b, c]
                 prompt: think.md
                 outputs: think.json

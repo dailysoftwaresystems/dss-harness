@@ -509,7 +509,7 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
         Each(GraphLookupTables.Said, (_, file) => file.Extract is not { } extract ? [] : GraphBytes.Written(value =>
         {
             value.Write(extract.Bound);
-            value.Write(extract.Dynamic.Count > 0);
+            value.Write(extract.HoldsUnbound);
             GraphBytes.List(value, extract.Marks, GraphLookupsFile.MarkWritten);
             GraphBytes.List(value, GraphFileSaid.LacksOf(extract), GraphLookupsFile.LackWritten);
         }));

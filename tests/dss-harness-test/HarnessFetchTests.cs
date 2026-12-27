@@ -87,26 +87,28 @@ public sealed class HarnessFetchTests
 
     /// <summary>
     /// The stall bound is an answer's silence alone: a decision and a turn waited for, each hop's, are not charged to it, so
-    /// a slow pace never takes a request's time.
+    /// a slow pace never takes a request's time. Each here is twice the bound, on a clock that alone moves.
     /// </summary>
     [Fact]
     public async Task ADecisionAndATurn_AreWaitedForOutsideTheStallBound()
     {
+        var clock = new TimerClock();
         using var fetch = new HarnessFetch(
             new RunningToolDouble("1.2.3"),
             WebNamesDouble.AllPublic,
-            new WebEndpoint(request => request.RequestUri!.AbsolutePath == "/a" ? WebEndpoint.Redirect("/b") : WebEndpoint.Page("paced", "text/plain")));
+            new WebEndpoint(request => request.RequestUri!.AbsolutePath == "/a" ? WebEndpoint.Redirect("/b") : WebEndpoint.Page("paced", "text/plain")),
+            clock);
         var gate = new WebFetchGate(
             async _ =>
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(600), TestContext.Current.CancellationToken);
+                await clock.AdvanceAsync(TimeSpan.FromSeconds(2));
                 return AgentPolicyAnswer.Allow;
             },
             _ => Task.CompletedTask)
         {
-            Pace = async cancellationToken =>
+            Pace = async _ =>
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(600), cancellationToken);
+                await clock.AdvanceAsync(TimeSpan.FromSeconds(2));
                 return null;
             },
             Stall = TimeSpan.FromSeconds(1),

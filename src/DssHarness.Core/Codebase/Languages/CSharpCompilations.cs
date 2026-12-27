@@ -170,7 +170,8 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
             }
         }
 
-        return planned;
+        // Each reason as every tree says it, once, whoever reads it from here: a file's mark, another project's reference, a key.
+        return [.. planned.Select(plan => plan.Why is { } said ? plan with { Why = Said(said) } : plan)];
     }
 
     /// <summary>
@@ -1115,9 +1116,9 @@ public sealed class CSharpCompiling
     private CSharpCompiled Build(CSharpPlanned plan)
     {
         var outputs = _outputs[plan];
-        var untold = plan.Build?.Untold ?? [];
-        var unkept = plan.Build?.ItemTypes?.Unkept;
-        var refused = plan.Build?.ItemTypes?.Refused;
+        IReadOnlyList<string> untold = [.. (plan.Build?.Untold ?? []).Select(_compilations.Said)];
+        var unkept = plan.Build?.ItemTypes?.Unkept is { } never ? never with { Why = _compilations.Said(never.Why) } : null;
+        var refused = plan.Build?.ItemTypes?.Refused is { } refusing ? _compilations.Said(refusing) : null;
 
         if (plan is not { Compiles: true, CommandLine: { } parsed })
         {
@@ -1133,7 +1134,7 @@ public sealed class CSharpCompiling
 
         if (trees is null)
         {
-            return new CSharpCompiled(plan.Project, plan.TargetFramework, null, [], [], unread) { Outputs = outputs, Untold = untold, Unkept = unkept, Refused = refused };
+            return new CSharpCompiled(plan.Project, plan.TargetFramework, null, [], [], unread is null ? null : _compilations.Said(unread)) { Outputs = outputs, Untold = untold, Unkept = unkept, Refused = refused };
         }
 
         var references = new List<MetadataReference>();

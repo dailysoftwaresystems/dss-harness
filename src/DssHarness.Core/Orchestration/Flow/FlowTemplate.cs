@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Agents;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -35,6 +36,12 @@ public static class FlowTemplate
     {
         /// <summary>The name a placeholder reads: all its braces hold, trimmed, so nothing written in them is passed over unread; empty where they hold nothing.</summary>
         public string Name => Text.Trim();
+
+        /// <summary>
+        /// Whether a prompt is each agent's own from here on: the text begins with the heading that says so
+        /// (<see cref="AgentPromptParts.OwnPart"/>), as the template itself holds it - never one a value filled in holds.
+        /// </summary>
+        public bool Own { get; init; }
     }
 
     /// <summary>
@@ -279,13 +286,15 @@ public static class FlowTemplate
         var pieces = new List<Piece>();
         var filled = new StringBuilder(template.Length);
         var filledAt = 0;
+        var own = false;
 
         void Close(int at)
         {
             if (filled.Length > 0)
             {
-                pieces.Add(new(filledAt, filled.ToString(), PieceKind.Text));
+                pieces.Add(new(filledAt, filled.ToString(), PieceKind.Text) { Own = own });
                 filled.Clear();
+                own = false;
             }
 
             filledAt = at;
@@ -295,6 +304,15 @@ public static class FlowTemplate
         {
             if (piece.Kind == PieceKind.Text)
             {
+                if (AgentPromptParts.OwnPartIn(piece.Text, atTheTop: piece.At == 0) is { } from)
+                {
+                    filled.Append(piece.Text, 0, from);
+                    Close(piece.At + from);
+                    filled.Append(piece.Text, from, piece.Text.Length - from);
+                    own = true;
+                    continue;
+                }
+
                 filled.Append(piece.Text);
                 continue;
             }

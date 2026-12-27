@@ -1,0 +1,5 @@
+{
+  "runtimeTarget": { "name": ".NETCoreApp,Version=v11.0" },
+  "targets": { ".NETCoreApp,Version=v11.0": {} },
+  "libraries": {}
+}

@@ -29,7 +29,7 @@ public sealed partial class HelpTests
 {
     /// <summary>
     /// The agent-clients topic says the agents' policy whole: one policy on every client, default allow except the
-    /// places no agent reaches and the restrictions, a Run(...) rule of an earlier release refused or dropped, the slots
+    /// places no agent reaches and the restrictions, the slots
     /// and the Claude Code directories refused, a path read as Windows reaches it, policy-not-sandbox - what a call
     /// names, never what a program reads by itself - and the fail-closed rule.
     /// </summary>
@@ -47,17 +47,15 @@ public sealed partial class HelpTests
         Assert.Contains(
             "A restriction is one string, Write(.github/**), Read(secrets/**) or Web(pastebin.com): Write and Read path "
                 + "patterns as gitignore reads them, matched against the path as it stands under each of the agent's roots; Web "
-                + "one domain, the domain and every name under it, or Web(*) the web whole. A Run(...) rule an earlier release "
-                + "read is refused wherever it is written, saying to delete it: no agent runs a command line, and no rule narrows "
-                + "which program its run capability runs. One that release kept - in a run's frozen definition, or in the remote "
-                + "workflow a run began with or its agents' files, which nobody edits - is dropped instead, never refused, and "
-                + "the session that goes on with the run says each it dropped.",
+                + "one domain, the domain and every name under it, or Web(*) the web whole. No rule is of commands: no agent runs a command line, and none "
+                + "narrows which program its run capability runs.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("Declared under agentPolicy.restrictions in config.json", prose, StringComparison.Ordinal);
         Assert.Contains("agentPolicy.webDomains is the allow list beside them", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "Refused always, not configurable: writes outside an agent's writable roots, and every read and write of a credential slot or a "
+            "Refused always, not configurable: writes in a submodule of its worktree, which no fold takes a change of, writes outside an agent's "
+                + "writable roots, and every read and write of a credential slot or a "
                 + "Claude Code directory of the run's, or of a place the user keeps credentials in (the isolation's list, below), and every search "
                 + "over one.",
             prose,
@@ -104,7 +102,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "The protected paths (agentPolicy.protectedPaths, true where nothing is said) are the writes Claude Code guards, refused on "
                 + "every client so a role is not stopped on one where it passes on another, and this tool's own besides, the same for every "
-                + "version of Claude Code it takes. Those Claude Code guards - what 2.1.331 lists, and what 2.1.352 and 2.1.354 were seen "
+                + "version of Claude Code it takes. Those Claude Code guards - what its own list names, and what it was seen "
                 + "to guard besides - each a name in any letter case, at any depth, with everything "
                 + $"beneath it: {string.Join(", ", AgentPolicy.ClaudeCodeGuardedPaths.Select(path => $"Write({path})"))} - a .claude refused "
                 + "whole, the worktrees Claude Code lets through beneath it too. This tool's own, a person's ssh keys, a shell's start and the "
@@ -163,8 +161,8 @@ public sealed partial class HelpTests
                 + "directory under the common directory's worktrees/, and the common directory itself - its objects/, its "
                 + "refs/ and reftable/ wherever the repository keeps them, its logs/ and Git LFS's lfs/ where there is one - "
                 + "is read-only to the work: git add, commit, fetch, rm and status write the objects, the index and the refs "
-                + "in a main checkout and in an agent's repository, while in a linked worktree - an agent an earlier version "
-                + "made, a leg pinned to a plain worktree - git add and git fetch fail there, said at each launch over one "
+                + "in a main checkout and in an agent's repository, while in a linked worktree - a leg pinned to a "
+                + "plain worktree - git add and git fetch fail there, said at each launch over one "
                 + "and on each leg's line over one; "
                 + "and in a main checkout what writes another worktree's git directory: git worktree add, move, remove and "
                 + "prune, git gc where there are linked worktrees. The refs written are those of a repository whose git "
@@ -242,7 +240,7 @@ public sealed partial class HelpTests
                 + "holds no path that is not there, leaving the ground with no isolation - and its "
                 + "worktrees/; each linked worktree's config.worktree, commondir and gitdir; every linked worktree's .git file, the "
                 + "agent's own and every other git lists; and every git directory's modules/ whole - the common one's and each linked "
-                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside. Each place git "
+                + "worktree's - which holds the submodules' own git directories, so inside, a git in a submodule reads there and writes nothing. Each place git "
                 + "answers or lists for them is read as git spells it, never trimmed, made whole as every program joining a name to "
                 + "it reads it; one no reader can tell - no whole path, or one Windows reads as another wherever it is read whole, "
                 + "as core.hooksPath naming a directory whose last name ends in a space, to which git joins each hook's name while "
@@ -402,7 +400,7 @@ public sealed partial class HelpTests
                 + "own, whose configuration is the work's, it runs over a mirror of its git directories, made and classed as "
                 + "below, the tree itself its work tree but for a command that writes the tree, which runs over the mirror's work "
                 + "tree too, what it wrote carried back through held directories; in a tree whose git directories the isolation "
-                + "seals and whose work tree the work writes - an agent's linked worktree an earlier version made, a submodule's in "
+                + "seals and whose work tree the work writes - a person's linked worktree, a submodule's in "
                 + "it - a command that writes the tree or what its command line names, or reads a file of the tree its command line "
                 + "names, runs over its mirror the same way, the person's configuration kept whole, one of a verb the tool has not "
                 + "classed refused, and a question reads the tree itself with the sealed git directories as they stand; at a .git "
@@ -473,8 +471,8 @@ public sealed partial class HelpTests
                 + "whole, its conditions on the remotes weighed against every address the repository's configuration sets, a "
                 + "conditional include and each filter's or driver's key said - every git of the tool's there, a fetch, a "
                 + "push and a reading of the configuration among them, its answers naming the tree and its git directories - so "
-                + "nothing the work configured there is read as it stands or run, a program only the user's own, and in a "
-                + "submodule's or a linked worktree's of such a repository not at all; a write of a configuration the tool made is "
+                + "nothing the work configured there is read as it stands or run, a program only the user's own; in a "
+                + "submodule's of such a repository over a mirror of its own, made the same way, and in a linked worktree's of it not at all; a write of a configuration the tool made is "
                 + "refused; and where a .git the tool neither made nor pinned stands between, not at all. A command of the tool's "
                 + "that writes such a tree or its git directory - a commit, a fetch, a branch - runs over the mirror too, and what "
                 + "it wrote is carried back through held directories - journaled before the first write, so a crash's half is "
@@ -706,8 +704,7 @@ public sealed partial class HelpTests
             + "that starts it (run0 --empower), and one that runs its command where none of its words names (pkexec without "
             + "--keep-cwd, find -execdir, chroot, firejail --overlay, firejail --join=, nsenter -w given no directory), or where "
             + "a variable of its environment runs npm's, pnpm's or uv's elsewhere as an option of its would (npm_config_workspaces, "
-            + "PNPM_CONFIG_DIR, UV_WORKING_DIR, UV_WORKING_DIRECTORY) - one an environment no reading tells may hold, past a sudo, not refused for it -, or a settings file npm, yarn 1 or pnpm reads of its project does or may (workspaces=true in .npmrc, "
-            + "--cwd in .yarnrc, global: true in pnpm-workspace.yaml), refused, and one pnpm runs in each package of a workspace it finds above where it reads its words, none of them asking it "
+            + "PNPM_CONFIG_DIR, UV_WORKING_DIR, UV_WORKING_DIRECTORY) - one an environment no reading tells may hold, past a sudo, not refused for it -, or a settings file npm or pnpm reads of its project does or may (workspaces=true in .npmrc, global: true in pnpm-workspace.yaml), refused, and one pnpm runs in each package of a workspace it finds above where it reads its words, none of them asking it "
             + "to (pnpm install, ci, list and their kind, and the install pnpm's check of the project's dependencies may run first, "
             + "given pnpm's words before its command, before its run, restart, exec or a script it runs by its name, where its "
             + "verifyDepsBeforeRun may install - a command whose words do not tell which is its command refused where one that may "

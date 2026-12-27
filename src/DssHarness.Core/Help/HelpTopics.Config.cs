@@ -169,18 +169,17 @@ public static partial class HelpTopics
         builder.AppendLine("                 restrictions, each one rule string, that only ever refuse -");
         builder.AppendLine("                 Write(.github/**), Read(secrets/**), Web(pastebin.com) - applied");
         builder.AppendLine("                 to every agent of every run under this configuration, beside a");
-        builder.AppendLine("                 workflow's definitions and steps, a Run(...) rule retired and");
-        builder.AppendLine("                 refused, for no agent runs a command line;");
+        builder.AppendLine("                 workflow's definitions and steps, none of them of commands, for no");
+        builder.AppendLine("                 agent runs a command line;");
         builder.AppendLine("                 webDomains, the allow list of every page an agent reads and every");
         builder.AppendLine("                 result a search gives - a search source's own requests are held to");
         builder.AppendLine("                 the Web(...) rules alone (left out, any address); worktreeRules (true");
         builder.AppendLine("                 where nothing is said) and");
         builder.AppendLine("                 protectedPaths (true too), the switches of the rule sets 'help");
         builder.AppendLine("                 agent-clients' names; keepEnvironment, the secret-shaped names the");
-        builder.AppendLine("                 claude child, harness_read's child and an agent's program keep; commandTimeoutSeconds");
-        builder.AppendLine("                 and maxCommandTimeoutSeconds are retired, and refused - a leg tool");
-        builder.AppendLine("                 is bounded as a leg step is, by its legs' own bounds, the step's");
-        builder.AppendLine("                 stallSeconds, timeoutMinutes and budget;");
+        builder.AppendLine("                 claude child, harness_read's child and an agent's program keep - no key bounds a");
+        builder.AppendLine("                 leg tool, bounded as a leg step is, by its legs' own bounds, the");
+        builder.AppendLine("                 step's stallSeconds, timeoutMinutes and budget;");
         builder.AppendLine($"                 isolation, {ReportText.Listed(Agents.Isolation.AgentIsolationMode.Modes, "or")} ({Agents.Isolation.AgentIsolationMode.Required} where nothing is");
         builder.AppendLine("                 said), whether what the agents write is built, tested and run");
         builder.AppendLine("                 where this machine cannot isolate it; hiddenPlaces, more places the");
@@ -198,8 +197,8 @@ public static partial class HelpTopics
             builder,
             "what an agent is given of the work it goes on with: compaction, the engine's compaction's - "
             + $"reducedChars ({Agents.AgentCompactionBounds.DefaultReducedChars}) and callInputChars ({Agents.AgentCompactionBounds.DefaultCallInputChars}), "
-            + "each a positive number at its default where it is left out ('help agent-clients'); continuation, which once bounded "
-            + "the continuation record, is retired and refused - the record holds every step, every changed path and every "
+            + "each a positive number at its default where it is left out ('help agent-clients'). No key bounds "
+            + "the continuation record: it holds every step, every changed path and every "
             + "iteration, nothing of it cut, its pages read by read_result",
             "  agentContext   ");
         builder.AppendLine();
@@ -409,7 +408,7 @@ public static partial class HelpTopics
             "A CMake project that declares no buildOutputs, as init writes one, is held to the files CMake itself names: of each target "
             + "a build of what it asks for makes, its program or library, as this build's own configure answered CMake's file API and as "
             + "ninja's build files say which targets those are. One of them not there leaves the leg unwitnessed, naming it. A leg stays "
-            + "unwitnessed, saying why, where that tells nothing: a generator other than Ninja, a CMake before 3.14, several "
+            + "unwitnessed, saying why, where that tells nothing: a generator other than Ninja, several "
             + "configurations in one build directory, or targets that make no program or library. A .NET project that declares none is held "
             + "to the assembly each project its build made put in place, for each framework, as the SDK says it while it builds; one is "
             + "undeclared still where MSBuild said nothing of its build, as with a repository that sets CustomAfterDirectoryBuildTargets for "
@@ -463,8 +462,7 @@ public static partial class HelpTopics
         builder.AppendLine("running the leg, and is stopped when the work ends. One that cannot start, or");
         builder.AppendLine("ends early, is said and fails nothing: a sleep it did not prevent still marks the");
         builder.AppendLine("phase it interrupted suspect, as on a host that declares none. A host's compiler");
-        builder.AppendLine("cache is its own variable in env, CCACHE_DIR for ccache; compilerCacheDirectory");
-        builder.AppendLine("is retired, and refused where it is read.");
+        builder.AppendLine("cache is its own variable in env, CCACHE_DIR for ccache.");
         builder.AppendLine();
         builder.AppendLine("Selected legs run at the same time, and a command waits for all of them. Within");
         builder.AppendLine("a leg the order is fixed: sync when its copy needs it - a host's, or its own in the");
@@ -664,11 +662,9 @@ public static partial class HelpTopics
             + "or a project names that is in the tree is said by its path from the tree's root, and one below the NuGet package "
             + "root as it is, as the repository's or a package's own content, and the harness reads each there; one in neither "
             + "is not read, and the tests prove nothing where it counts, saying so. "
-            + $"An MSBuild older than {MSBuildWitness.DigestsSince} - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 "
-            + "says nothing at all - says no path a project hands the applications, so the run settings file a project gives "
+            + "Where MSBuild's digest of the harness's calibration text is not the harness's own, which the leg says, the run settings file a project gives "
             + "VSTest, a response, configuration or run settings file a project hands the applications, and a report's file name "
-            + "a property after -p: gives are not known, and the tests prove nothing where they count; so too where a newer "
-            + "MSBuild's digest of the harness's calibration text is not the harness's own, which the leg says. "
+            + "a property after -p: gives are not known, and the tests prove nothing where they count. "
             + $"All that MSBuild says is heard where the args name {{{LegPathNames.BuildArgs}}} "
             + "and the leg built its project; elsewhere none of it is judged, before the tests or after them - what a project "
             + "hands its applications, the configuration file beside each application, where dotnet test starts each application, "

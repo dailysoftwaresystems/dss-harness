@@ -404,6 +404,7 @@ public sealed class PythonResolverTests : IDisposable
     [Theory]
     [InlineData("ModuleNotFoundError: No module named 'gone'", false)]
     [InlineData("NameError: name 'x' is not defined", true)]
+    [InlineData("OSError: no such file: '<root>/data/one.txt'", true)]
     public async Task AFilePytestCannotCollect_IsAskedOfAgain_WhereWhatItsErrorCameThroughChanged(string error, bool byText)
     {
         using var tree = await TreeAsync(
@@ -420,6 +421,10 @@ public sealed class PythonResolverTests : IDisposable
         _ = _mypy.Of("tests.in.test_a", "tests/in/test_a.py").Function("test_a");
         _ = _mypy.Of("tests.in.test_b", "tests/in/test_b.py").Function("test_b");
         var asked = 0;
+
+        // What it says names no place of this one tree.
+        var said = error.Replace("<root>/", string.Empty, StringComparison.Ordinal);
+        error = error.Replace("<root>", tree.Tree, StringComparison.Ordinal);
         string Broken(string test) => $"____ ERROR collecting tests/in/{test}.py ____\ntests/in/{test}.py:1: in <module>\n    import shop\nshop.py:2: in <module>\n    import gone\nE   {error}\n";
         _mypy.WithPytest = true;
         _mypy.Pytest = _ =>
@@ -430,7 +435,7 @@ public sealed class PythonResolverTests : IDisposable
         var notes = (await tree.SyncAsync()).Notes;
         Assert.Equal(1, asked);
         Assert.Equal(
-            CodebaseGraphService.ResolvedAnew(tree.Run, CodebaseGraphService.BaseView, $"pytest does not say the fixtures of 2 of the 2 files of tests it was asked of in the root, so all the tests of such a file run where one it may be given changes: {error}"),
+            CodebaseGraphService.ResolvedAnew(tree.Run, CodebaseGraphService.BaseView, $"pytest does not say the fixtures of 2 of the 2 files of tests it was asked of in the root, so all the tests of such a file run where one it may be given changes: {said}"),
             notes[0]);
 
         var queries = await CodebaseGraphToolTests.QueriesAsync(tree);

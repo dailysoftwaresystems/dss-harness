@@ -553,11 +553,14 @@ steps:
         classes: 'input.item.classes'
         record: 'implement.latest.closure'
         onFailure: '{input.failTo}'
+      # Every step of a round that reads works at the one commit review-delta told the round of: all judge the same,
+      # and none holds the main tree, so another item is folded and committed beside a review.
       - name: review-scope
         dependsOn: [review-delta]
         when: 'review-delta.first'
         type: reason
         agent: review-scope
+        commit: '{review-delta.commit}'
         tier: fast
         effort: medium
         retries: 3
@@ -573,9 +576,33 @@ steps:
         gather: [findings]
         onFailure: '{input.failTo}'
         steps:
+          # Seats go in the order declared: those that take longest first, so none of them begins last where fewer agents may
+          # reason at a time than there are reviewers.
+          # The closure reviewer runs wherever the item has classes, never gated by
+          # review-scope - and in a later round where a class was reopened, or a home or
+          # a site of one changed: it judges the record against the data itself, measures cells
+          # of the universe, and classes every finding of the round reopened or
+          # introduced as the rest do.
+          - name: closure
+            type: reason
+            agent: reviewer-closure
+            commit: '{review-delta.commit}'
+            tier: high
+            effort: high
+            independent: true
+            when: "!empty(input.item.classes) && any(review-delta.aspects, it == 'closure')"
+            retries: 3
+            backoffSeconds: 30
+            onFailure: pause
+            onPreExisting: triage-pre-existing-issue
+            graph: tools
+            graphFrom: changes
+            prompt: prompts/review.md
+            outputs: schemas/review.schema.json
           - name: correctness
             type: reason
             agent: reviewer-correctness
+            commit: '{review-delta.commit}'
             tier: high
             effort: high
             independent: true
@@ -587,23 +614,10 @@ steps:
             graphFrom: changes
             prompt: prompts/review.md
             outputs: schemas/review.schema.json
-          - name: errors
-            type: reason
-            agent: reviewer-errors
-            tier: high
-            effort: high
-            independent: true
-            when: "any(review-delta.aspects, it == 'errors') && (review-scope.errors ?? true)"
-            retries: 3
-            backoffSeconds: 30
-            onFailure: pause
-            onPreExisting: triage-pre-existing-issue
-            graphFrom: changes
-            prompt: prompts/review.md
-            outputs: schemas/review.schema.json
           - name: tests
             type: reason
             agent: reviewer-tests
+            commit: '{review-delta.commit}'
             tier: high
             effort: high
             independent: true
@@ -615,23 +629,10 @@ steps:
             graphFrom: changes
             prompt: prompts/review.md
             outputs: schemas/review.schema.json
-          - name: types
-            type: reason
-            agent: reviewer-types
-            tier: balanced
-            effort: high
-            independent: true
-            when: "any(review-delta.aspects, it == 'types') && (review-scope.types ?? true)"
-            retries: 3
-            backoffSeconds: 30
-            onFailure: pause
-            onPreExisting: triage-pre-existing-issue
-            graphFrom: changes
-            prompt: prompts/review.md
-            outputs: schemas/review.schema.json
           - name: comments
             type: reason
             agent: reviewer-comments
+            commit: '{review-delta.commit}'
             tier: balanced
             effort: high
             independent: true
@@ -643,9 +644,25 @@ steps:
             graphFrom: changes
             prompt: prompts/review.md
             outputs: schemas/review.schema.json
+          - name: types
+            type: reason
+            agent: reviewer-types
+            commit: '{review-delta.commit}'
+            tier: balanced
+            effort: high
+            independent: true
+            when: "any(review-delta.aspects, it == 'types') && (review-scope.types ?? true)"
+            retries: 3
+            backoffSeconds: 30
+            onFailure: pause
+            onPreExisting: triage-pre-existing-issue
+            graphFrom: changes
+            prompt: prompts/review.md
+            outputs: schemas/review.schema.json
           - name: simplicity
             type: reason
             agent: reviewer-simplicity
+            commit: '{review-delta.commit}'
             tier: balanced
             effort: high
             independent: true
@@ -657,23 +674,18 @@ steps:
             graphFrom: changes
             prompt: prompts/review.md
             outputs: schemas/review.schema.json
-          # The closure reviewer runs wherever the item has classes, never gated by
-          # review-scope - and in a later round where a class was reopened, or a home or
-          # a site of one changed: it judges the record against the data itself, measures cells
-          # of the universe, and classes every finding of the round reopened or
-          # introduced as the rest do.
-          - name: closure
+          - name: errors
             type: reason
-            agent: reviewer-closure
+            agent: reviewer-errors
+            commit: '{review-delta.commit}'
             tier: high
             effort: high
             independent: true
-            when: "!empty(input.item.classes) && any(review-delta.aspects, it == 'closure')"
+            when: "any(review-delta.aspects, it == 'errors') && (review-scope.errors ?? true)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
             onPreExisting: triage-pre-existing-issue
-            graph: tools
             graphFrom: changes
             prompt: prompts/review.md
             outputs: schemas/review.schema.json

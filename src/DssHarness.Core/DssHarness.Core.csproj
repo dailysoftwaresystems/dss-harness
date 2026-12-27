@@ -98,10 +98,6 @@
          its own tests validate. The shard-tests one takes each file it has in common with the
          implementation one from there. -->
     <EmbeddedResource Include="Orchestration/Flow/Templates/**/*" LogicalName="DssHarness.Core.WorkflowTemplates/%(RecursiveDir)%(Filename)%(Extension)" />
-
-    <!-- What the releases v0.6.17 to v0.7.2 shipped of those files, which wrote no record of it: closed for good, for
-         every version since records what it writes (ShippedCopies). -->
-    <EmbeddedResource Include="Orchestration/Flow/released-workflow-files.txt" LogicalName="DssHarness.Core.ReleasedWorkflowFiles" />
   </ItemGroup>
 
   <ItemGroup>

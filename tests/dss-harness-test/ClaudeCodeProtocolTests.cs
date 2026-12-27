@@ -10,8 +10,8 @@ using DssHarness.Core.Json;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The recorded protocol of Claude Code, as its probe (<c>ClaudeCodeProbeTests</c>) took it on every channel kept - the oldest
-/// version this tool takes, and the npm stable and latest ones (<see cref="ClaudeCodeProbe.Recorded"/>): the curated recordings hold every line kind and every point the
+/// The recorded protocol of Claude Code, as its probe (<c>ClaudeCodeProbeTests</c>) took it on every channel kept - the npm
+/// stable and latest ones, the older of them the oldest version this tool takes (<see cref="ClaudeCodeProbe.Recorded"/>): the curated recordings hold every line kind and every point the
 /// probe settled, and the fake <c>claude</c> - built from them - asks, waits and ends its turns as the real one does.
 /// Nothing here runs anything live or asks the network; the one live test that made the recordings is the machine's own
 /// and never runs in continuous integration, where no login is.
@@ -73,7 +73,7 @@ public sealed class ClaudeCodeProtocolTests
     {
         var needed = Version.Parse(ClaudeCodeUpdateService.Needed);
 
-        Assert.Equal(ClaudeCodeUpdateService.Needed, Assert.Single(ClaudeCodeProbe.Recorded, kept => kept.Channel == "oldest").Version);
+        Assert.Contains(ClaudeCodeUpdateService.Needed, ClaudeCodeProbe.Recorded.Select(kept => kept.Version));
         Assert.All(ClaudeCodeProbe.Recorded, kept => Assert.True(Version.Parse(kept.Version) >= needed, $"{kept.Channel} is recorded on {kept.Version}, older than {needed}"));
         Assert.Equal(ClaudeCodeProbe.Recorded.Count, ClaudeCodeProbe.Recorded.Select(kept => kept.Version).Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(

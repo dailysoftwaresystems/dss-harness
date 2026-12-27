@@ -632,11 +632,10 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                     await events.EmitAsync(new Notice(unisolated)).ConfigureAwait(false);
                 }
 
-                // Inside the isolation git add and git fetch fail in a linked worktree an earlier version of this tool made,
-                // and the remedy names the verbs that replace it.
-                foreach (var legacy in isolation?.LegacyWorktrees ?? [])
+                // Inside the isolation git add and git fetch fail in one of git's linked worktrees.
+                foreach (var linked in isolation?.LinkedWorktrees ?? [])
                 {
-                    await events.EmitAsync(new Notice(legacy)).ConfigureAwait(false);
+                    await events.EmitAsync(new Notice(linked)).ConfigureAwait(false);
                 }
 
                 foreach (var hidden in isolation?.HiddenOnADrive ?? [])
@@ -1831,6 +1830,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             ContinuationOf(step),
             step.Compaction is { BeforeItsTask: false } whole ? whole.Record : null)
         {
+            OwnFrom = step.OwnFrom,
             Ground = step.Ground,
             Graph = step.Graph,
             Legs = step.Legs,
@@ -1897,6 +1897,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             ContinuationOf(step),
             step.Compaction is { BeforeItsTask: false } whole ? whole.Record : null)
         {
+            OwnFrom = step.OwnFrom,
             Ground = step.Ground,
             Isolation = step.Isolation?.ForClaudeCode,
             Credential = credential,

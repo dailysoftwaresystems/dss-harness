@@ -53,7 +53,7 @@ internal interface ILoggedLine<in TFile>
     /// <summary>
     /// Why this change may not follow what <paramref name="file"/> holds, said of the record as its subject; null where it
     /// may. The one check of a record, asked as a line is written and again as it is read, at the cost of the entries the
-    /// line names - and of a whole record an earlier release wrote, whose entries are one change of a record that held none.
+    /// line names - and of a record written whole, whose entries are one change of a record that held none.
     /// </summary>
     /// <param name="file">The record as the lines before this one left it.</param>
     string? Problem(TFile file);
@@ -171,12 +171,9 @@ internal sealed record EntryLogHead(int Schema, string Run, string Log)
 /// writes a log in place under the id it has: one it makes again is a new log (<see cref="Made"/>).
 /// </para>
 /// <para>
-/// An earlier release kept the same record as one document of JSON, written whole at each change, beside where the log goes
-/// (<see cref="OrchestratorLayout.EarlierFileOf"/>), where one did - none kept the run's plan whole. Where there is no log
-/// that document is the record, read for ever as that release's. The first write turns it: the log is made whole beside its place, put on the disk and moved there
-/// (<see cref="AppendLog.Make"/>), every entry of the document one change of it, the change being written is appended - or
-/// the log is made of the record as its owner holds it, the change in it - and the document is then taken away. A crash
-/// between leaves both, and the log is the record.
+/// A release up to 0.7.2 kept the same record as one document of JSON, beside where the log goes
+/// (<see cref="OrchestratorLayout.OlderFileOf"/>), where one did. Where there is no log and that document stands, the read is
+/// refused naming it (<see cref="OlderRelease"/>): never read, never taken for no record, never touched.
 /// </para>
 /// <para>
 /// The log is opened for each write and let go after it, for the engine is not its only writer: a fold, a deletion, a
@@ -199,8 +196,8 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
     private readonly Action<WaitTold> _told = told;
     private readonly TimeProvider _clock = clock;
 
-    /// <summary>Where an earlier release kept the record, whole; null where none did.</summary>
-    private readonly string? _earlier = OrchestratorLayout.EarlierFileOf(path);
+    /// <summary>Where a release up to 0.7.2 kept the record, whole; null where none did.</summary>
+    private readonly string? _older = OrchestratorLayout.OlderFileOf(path);
 
     /// <summary>Taken by each reading and each write of this process, which runs several steps at once: never held while a change is decided.</summary>
     private readonly Lock _gate = new();
@@ -210,10 +207,7 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
     /// <summary>The log.</summary>
     public string Path => _path;
 
-    /// <summary>Whether an earlier release's document is known not to stand beside the log any more.</summary>
-    private bool _turned;
-
-    /// <summary>Whether the log stands, as <see cref="Read"/> last found it: none does where the run holds no record, or an earlier release's document alone.</summary>
+    /// <summary>Whether the log stands, as <see cref="Read"/> last found it: none does where the run holds no record.</summary>
     public bool Stands
     {
         get
@@ -226,15 +220,12 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
     }
 
     /// <summary>
-    /// The record as it stands: the log's, read on from where this process last read it to; where there is no log, an
-    /// earlier release's document, as <paramref name="earlier"/> reads it.
+    /// The record as it stands: the log's, read on from where this process last read it to; where there is no log, none - or
+    /// the refusal of the document a release up to 0.7.2 kept in its place.
     /// </summary>
-    /// <param name="earlier">Reads the document of an earlier release, or says it is not there.</param>
     /// <exception cref="UntoldPathException">Where the log's path leads cannot be told past a place, which is named.</exception>
-    public RecordRead<TFile> Read(Func<string, RecordRead<TFile>> earlier)
+    public RecordRead<TFile> Read()
     {
-        ArgumentNullException.ThrowIfNull(earlier);
-
         lock (_gate)
         {
             try
@@ -243,14 +234,9 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
                 {
                     _kept = null;
 
-                    var read = _earlier is null ? RecordRead<TFile>.None(_path) : earlier(_earlier);
-
-                    // Where neither is there the log is looked for again: the first write of the record moves the log into
-                    // its place, then takes the document away, and may have done both between the two looks.
-                    if (read.Record is not null || read.Why is not null || _fileSystem.KindOf(_path) == PathKind.None)
-                    {
-                        return read;
-                    }
+                    return _older is not null && _fileSystem.KindOf(_older) == PathKind.File
+                        ? RecordRead<TFile>.NotAsOne(_older, OlderRelease.Wrote("it is the record whole, in one document"))
+                        : RecordRead<TFile>.None(_path);
                 }
 
                 _kept = Newest();
@@ -276,7 +262,7 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
 
     /// <summary>
     /// Writes <paramref name="line"/> as the next change of the record, on the disk as it returns: appended to the log, which
-    /// is made first where the record has none (see the remarks on an earlier release's). Its caller holds the run's section,
+    /// is made first where the record has none. Its caller holds the run's section,
     /// and read <paramref name="file"/> in it, so no other writer's line comes between the two. A program that holds the log
     /// is waited for outside the gate a read of this process takes, so such a read is answered at once meanwhile, as every
     /// read outside a section is; the line is appended under it, once the log stands read to where it was opened at.
@@ -327,7 +313,6 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
                     _kept = now with { File = now.File.With(line), Read = new LogPlace(log.Length, now.Read.Lines + 1) };
                 }
 
-                TakeEarlierAway();
                 return _kept.File;
             }
         }
@@ -335,8 +320,7 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
 
     /// <summary>
     /// Makes the log, which does not stand, of <paramref name="file"/> - with nothing in it where the record holds nothing -
-    /// whole on the disk as it returns, and takes an earlier release's document, which <paramref name="file"/> is written in
-    /// the place of, away after it. Its caller holds the run's section, and found no log in it (<see cref="Stands"/>). A
+    /// whole on the disk as it returns. Its caller holds the run's section, and found no log in it (<see cref="Stands"/>). A
     /// program that holds the log's place is waited for outside the gate a read of this process takes, as
     /// <see cref="Append"/>'s is, so such a read is answered at once meanwhile.
     /// </summary>
@@ -354,13 +338,7 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
             Hold(whole, TFile.Begun(file.Run), also);
         }
 
-        var made = Made(file, cancellationToken);
-
-        lock (_gate)
-        {
-            TakeEarlierAway();
-            return made.File;
-        }
+        return Made(file, cancellationToken).File;
     }
 
     /// <summary>Holds <paramref name="line"/> to what may follow <paramref name="file"/>, then to what its writer alone can tell of it.</summary>
@@ -500,9 +478,8 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
     /// <summary>
     /// Makes the log, whole and on the disk before it stands (<see cref="AppendLog.Make"/>): its first line, and
     /// <paramref name="file"/>'s entries as one change where it holds any - outside the gate, a program that holds its place
-    /// waited for there - then takes it under the gate as the log this process keeps: an earlier release's document, turned,
-    /// may stand beside it still, so it is to be taken away again (<see cref="_turned"/>). The one place both are set, for
-    /// <see cref="Make"/> and <see cref="Append"/>'s make alike.
+    /// waited for there - then takes it under the gate as the log this process keeps, for <see cref="Make"/> and
+    /// <see cref="Append"/>'s make alike.
     /// </summary>
     private Kept Made(TFile file, CancellationToken cancellationToken)
     {
@@ -515,32 +492,9 @@ internal sealed class EntryLog<TFile, TLine>(IFileSystem fileSystem, string path
         lock (_gate)
         {
             _kept = made;
-            _turned = false;
         }
 
         return made;
-    }
-
-    /// <summary>
-    /// Takes an earlier release's document away once the log, with the change just written, is on the disk. One that cannot
-    /// be taken away yet stands beside the log as a crash here would leave it, read by no one, and the next write tries again.
-    /// </summary>
-    private void TakeEarlierAway()
-    {
-        if (_turned || _earlier is null)
-        {
-            return;
-        }
-
-        try
-        {
-            _fileSystem.DeleteFile(_earlier);
-            _turned = true;
-        }
-        catch (Exception ex) when (KnownCauses.FileFailure(ex))
-        {
-            // Another program holds it: the log is the record whatever stands beside it.
-        }
     }
 
     private static string LineOf<T>(T line) => JsonSerializer.Serialize(line, JsonStateFile.LineOptions);

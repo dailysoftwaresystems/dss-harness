@@ -297,7 +297,7 @@ internal sealed class ItemTranscript
                 return [One(ItemToldKind.Note, $"works on {started.Model} by {started.Client}{(started.Effort is { } effort ? $", effort {effort}" : string.Empty)}")];
 
             case MessageSent { Which: AgentMessageKind.FirstPrompt } first:
-                return [One(ItemToldKind.Asked, $"its task, {ReportText.Counted(AgentPromptParts.TaskOf(first.Text).TrimEnd().AsSpan().Count('\n') + 1, "line")}")];
+                return [One(ItemToldKind.Asked, $"its task, {ReportText.Counted(AgentPromptParts.TaskOf(first).TrimEnd().AsSpan().Count('\n') + 1, "line")}")];
 
             case MessageSent sent:
                 return [One(ItemToldKind.Asked, sent.Text)];

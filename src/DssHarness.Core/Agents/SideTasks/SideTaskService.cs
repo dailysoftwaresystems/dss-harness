@@ -373,6 +373,48 @@ public sealed class SideTaskService(
             : await NewAsync(call, common, owner, name, derived: call.Name is null, asked, prompt?.Text, cancellationToken, command).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// What the run under way of each open side-task of <paramref name="tasks"/> has spent, by its name, counted from its
+    /// stream at the configuration's prices as a run's steps are (<see cref="AgentRunSpend"/>): the events since its last run
+    /// began, where that run has not ended - what an ended run used is in the record. None of one whose agent has said nothing
+    /// it used, or whose stream does not read or cannot be counted; and none at all where the configuration's providers do not
+    /// resolve: a listing is refused for none of these.
+    /// </summary>
+    private Dictionary<string, FlowDollars> UnderWay(HarnessContext context, IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record, bool Open)> tasks)
+    {
+        var spent = new Dictionary<string, FlowDollars>(StringComparer.Ordinal);
+
+        if (AgentProviders.Resolve(context.Config).Providers is not { } providers)
+        {
+            return spent;
+        }
+
+        foreach (var (layout, record, _) in tasks.Where(task => task.Open))
+        {
+            var run = new AgentRunSpend(providers, serving: null);
+
+            try
+            {
+                foreach (var happened in StoredStream.Read(_fileSystem, layout.Directory))
+                {
+                    run = happened is RunStarted or RunFinished ? new AgentRunSpend(providers, serving: null) : run;
+                    _ = run.EmitAsync(happened);
+                }
+            }
+            catch (Exception ex) when (KnownCauses.Unplaced(ex) || ex is InvalidDataException)
+            {
+                continue;
+            }
+
+            if (run.Spent is { } so)
+            {
+                spent[record.Name] = so.Dollars;
+            }
+        }
+
+        return spent;
+    }
+
     /// <inheritdoc/>
     public async Task<CommandOutcome> ListAsync(string startDirectory, bool json, CancellationToken cancellationToken)
     {
@@ -417,7 +459,7 @@ public sealed class SideTaskService(
                 await _children.SweepAsync(layout, ListCommand).ConfigureAwait(false);
             }
 
-            return SideTaskReports.List(root, tasks, json, unread);
+            return SideTaskReports.List(root, tasks, json, unread, UnderWay(context, tasks));
 
             void Untold(SideTaskLayout layout, Exception met)
                 => unread.Add(ListedUnread.Of(layout.Name, layout.Directory, met, OrchestrationReports.Line(ListCommand), MayBeOpen(layout) ? null : $"remove '{layout.Directory}'"));

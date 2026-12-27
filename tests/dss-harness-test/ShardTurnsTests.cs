@@ -119,6 +119,57 @@ public sealed class ShardTurnsTests
     }
 
     /// <summary>
+    /// What a give-back hands a wait is the wait's as the give-back ends, before the wait goes on: no look between the two takes any of it. Those that wait are served in the order they came, one each before any has
+    /// more, and one that was stopped is passed over.
+    /// </summary>
+    [Fact]
+    public async Task TurnsGivenBack_AreTheWaitsAtOnce_InTheOrderTheyCame_OneEachFirst()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var turns = new ShardTurns(4);
+        var all = await turns.TakeAsync(4, null, token);
+        using var stopping = new CancellationTokenSource();
+        var first = turns.TakeAsync(2, null, token);
+        var stopped = turns.TakeAsync(4, null, stopping.Token);
+        var second = turns.TakeAsync(4, null, token);
+        var third = turns.TakeAsync(4, null, token);
+
+        await stopping.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
+
+        all.KeepOnly(3);
+        Assert.Null(turns.TryTake(1));
+        Assert.Equal(1, (await first).Count);
+
+        all.Dispose();
+        Assert.Null(turns.TryTake(1));
+
+        // Three came back to two that wait: one each, and the third to the one that came first.
+        Assert.Equal((2, 1), ((await second).Count, (await third).Count));
+
+        (await first).Dispose();
+        (await second).Dispose();
+        (await third).Dispose();
+
+        using var free = turns.TryTake(9);
+
+        Assert.Equal(4, free?.Count);
+    }
+
+    /// <summary>However many wait, serving them is a step for each.</summary>
+    [Fact]
+    public async Task ServingThoseThatWait_IsAStepForEach()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var turns = new ShardTurns(2_000);
+        var held = await turns.TakeAsync(2_000, null, token);
+        var waits = Enumerable.Range(0, 2_000).Select(_ => turns.TakeAsync(2_000, null, token)).ToList();
+
+        Assert.Equal(waits.Count, Core.Work.Counted(held.Dispose));
+        Assert.All(await Task.WhenAll(waits), taken => Assert.Equal(1, taken.Count));
+    }
+
+    /// <summary>
     /// Asked for several, it waits for one alone and takes the others that are free then: what holds some and waits for the
     /// rest could wait for what holds those.
     /// </summary>

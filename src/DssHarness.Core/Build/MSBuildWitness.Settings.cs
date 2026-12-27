@@ -8,6 +8,7 @@ using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Build;
@@ -91,9 +92,6 @@ internal sealed partial class MSBuildWitness
     /// installed here to be read.
     /// </summary>
     private const string RunSettingsElement = "RunSettings";
-
-    /// <summary>The option of a test application of Microsoft.Testing.Platform that names its run settings file, without its dashes.</summary>
-    private const string SettingsOptionName = "settings";
 
     /// <summary>The properties that give a test application its arguments, which are read option by option.</summary>
     private const string PlatformArgumentsProperty = "TestingPlatformCommandLineArguments";
@@ -384,7 +382,7 @@ internal sealed partial class MSBuildWitness
         // spelling, a response file from where it started (the record's own start: its RunWorkingDirectory).
         bool Configured(Said said)
             => DotnetTest.ApplicationsRead(arguments, _fileSystem, start, said.Base.Length > 0 ? said.Base : start)
-                .Any(word => DotnetTest.IsOption(word, TestingPlatformConfiguration.Option.TrimStart('-')));
+                .Any(word => DotnetTest.IsOption(word, DotnetOptions.ConfigFileName));
     }
 
     /// <summary>
@@ -705,10 +703,10 @@ internal sealed partial class MSBuildWitness
                 var named = argument.TrimStart('-');
                 var at = name.Length < named.Length ? name.Length : -1;
 
-                if (Named(name, TestingPlatformConfiguration.Option.TrimStart('-')) || Named(name, SettingsOptionName))
+                if (DotnetOptions.FileNames.Any(known => Named(name, known)))
                 {
                     arguing = false;
-                    configures |= Named(name, TestingPlatformConfiguration.Option.TrimStart('-'));
+                    configures |= Named(name, DotnetOptions.ConfigFileName);
 
                     var file = at >= 0
                         ? named[(at + 1)..]
@@ -728,7 +726,7 @@ internal sealed partial class MSBuildWitness
                     {
                         leaving.UnionWith(elements);
 
-                        if (Named(name, TestingPlatformConfiguration.Option.TrimStart('-')))
+                        if (Named(name, DotnetOptions.ConfigFileName))
                         {
                             gives.AddRange(ConfigurationReports(held, whole).Select(report => ResponseFileWalk<string, (AskedArgument? Asked, string? Report)>.Item.Of((null, report))));
                             gives.AddRange(TestingPlatformConfiguration.Entries(held)
@@ -781,9 +779,11 @@ internal sealed partial class MSBuildWitness
         {
             try
             {
-                return Named(option, SettingsOptionName)
-                    ? [.. RunSettingsLeavingOut(held).Select(element => $"{property} ({element})")]
-                    : [.. ConfigurationFileLeavingOut(held).Select(element => $"{element} in '{whole}'")];
+                return Named(option, DotnetOptions.SettingsName) ? [.. RunSettingsLeavingOut(held).Select(element => $"{property} ({element})")]
+                    : Named(option, DotnetOptions.ConfigFileName) ? [.. ConfigurationFileLeavingOut(held).Select(element => $"{element} in '{whole}'")]
+
+                    // A file of a kind nothing here reads leaves out nobody knows what.
+                    : null;
             }
             catch (Exception ex) when (ex is XmlException or JsonException)
             {

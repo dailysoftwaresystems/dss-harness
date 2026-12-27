@@ -131,9 +131,8 @@ public interface IFlowRecords
     /// </summary>
     /// <param name="ids">The run's instances, as the engine holds them: each entry's work item is held to one's own instance among them.</param>
     /// <param name="entries">Each key's units, in the order each key was first written.</param>
-    /// <param name="beganSchema1">Whether a release from 0.6.21 to 0.7.2 began the run, the record's lasting mark of it (<see cref="FlowAffectedTestsFile.BeganSchema1"/>).</param>
     /// <param name="unknownsSaid">Every why the record has said which tests an entry selects is not known, for the run's whole life (<see cref="FlowAffectedTestsFile.UnknownsSaid"/>).</param>
-    void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid);
+    void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid);
 
     /// <summary>
     /// The name the run gives the next agent it makes - the one owner of the rule: the one that follows every name among
@@ -958,7 +957,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
         }
         catch (Exception ex) when (KnownCauses.Unplaced(ex))
         {
-            _warn?.Invoke($"'{_store.StandsIn(_layout.QuestionsFile)}' could not be told the {asked} asked of the engine's start defers what the session before left sought: {ex.Message.TrimEnd('.')}; the session's next write of it tells it");
+            _warn?.Invoke($"'{_layout.QuestionsFile}' could not be told the {asked} asked of the engine's start defers what the session before left sought: {ex.Message.TrimEnd('.')}; the session's next write of it tells it");
         }
     }
 
@@ -1054,12 +1053,12 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
         }
         catch (Exception ex) when (KnownCauses.Unplaced(ex))
         {
-            _warn?.Invoke($"'{_store.StandsIn(_layout.QuestionsFile)}' could not be given back what it said of the recommendations the session before left sought, which a start that never went on deferred: {ex.Message.TrimEnd('.')}; it says them deferred");
+            _warn?.Invoke($"'{_layout.QuestionsFile}' could not be given back what it said of the recommendations the session before left sought, which a start that never went on deferred: {ex.Message.TrimEnd('.')}; it says them deferred");
         }
     }
 
     /// <inheritdoc/>
-    void IFlowRecords.AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
+    void IFlowRecords.AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid)
     {
         ArgumentNullException.ThrowIfNull(ids);
         ArgumentNullException.ThrowIfNull(entries);
@@ -1079,7 +1078,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             }
 
             _affectedTried = handed;
-            _store.WriteAffectedTests(_layout, new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, _context.Run, _clock.GetUtcNow(), entries) { BeganSchema1 = beganSchema1, UnknownsSaid = unknownsSaid }, ids);
+            _store.WriteAffectedTests(_layout, new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, _context.Run, _clock.GetUtcNow(), entries) { UnknownsSaid = unknownsSaid }, ids);
             _affectedUnwritten.Clear();
         });
     }
@@ -2248,7 +2247,6 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             step.Copied ? true : null,
             step.Targets,
             step.RaisedByUpdate,
-            null,
             step.EndedFor,
             step.PieceOf,
             step.AgainOf,
@@ -2280,6 +2278,10 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             LeavesItsIssue = step.LeavesItsIssue,
             SolvedSince = step.SolvedSince,
             WaitsCut = step.WaitsCut,
+            ChecksToo = step.ChecksToo,
+            Verdicts = (JsonObject?)step.Verdicts.Copy(),
+            CheckedIn = step.CheckedIn,
+            CheckedAlone = step.CheckedAlone,
             OwnPool = step.OwnPool,
             TookOut = step.TookOut,
             Joined = step.Joined,

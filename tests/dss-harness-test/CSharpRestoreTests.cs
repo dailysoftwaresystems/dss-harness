@@ -97,7 +97,7 @@ public sealed class CSharpRestoreTests : IDisposable
         Assert.All([projects[0], projects[2]], one => Assert.Null(Assert.IsType<ResolverPrepared.Ran>(prepared[one]).Failed));
 
         // Each is said by its own command, whichever others were restored with it.
-        Assert.All(projects, one => Assert.StartsWith($"dotnet msbuild {one} ", prepared[one]!.Command, StringComparison.Ordinal));
+        Assert.All(projects, one => Assert.StartsWith($"dotnet msbuild {Path.GetFileName(one)} ", prepared[one]!.Command, StringComparison.Ordinal));
     }
 
     /// <summary>

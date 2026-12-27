@@ -17,7 +17,7 @@ comes from it.
   else.
 - Where the report leaves a cause open - why a step waited, why an attempt failed - read the run's records, which you
   may read under the directory you are told and nowhere else: a step's `step.json` and its stream say what it did,
-  `questions.jsonl`, or `questions.json` where no `.jsonl` is there - what was asked and answered: each line after its
+  `questions.jsonl` - what was asked and answered: each line after its
   first is one change, its `put` the questions it made or changed, and the newest line that holds a question is the
   one that stands. These records keep each step in a directory of its own, and the `step.json` in it names the step by
   its link - the key of what it stands in (`parent`) and its own mark (`mark`) - or, in a run an earlier release

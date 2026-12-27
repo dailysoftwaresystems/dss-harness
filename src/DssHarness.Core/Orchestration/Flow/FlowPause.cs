@@ -188,7 +188,7 @@ public sealed class FlowBudgetSpent
 /// The bound in dollars a reason step's agent is held to: its own, or what is left of the run's budget before its
 /// reserve where that is less - the one place the two meet - so one long launch cannot spend through the reserve, which
 /// is what the handoffs are written in. The advisor is never held to it: an advice is bounded by its own definition
-/// alone, so a question raised past the reserve is recommended as any other is (<see cref="AdvisorRunner"/>).
+/// alone (<see cref="AdvisorRunner"/>), and none is begun once the reserve is reached until a person allows the run more.
 /// </summary>
 public static class FlowRunBudget
 {

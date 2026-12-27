@@ -1882,7 +1882,7 @@ public sealed class CodeGraphResolverContractTests
         var ran = Assert.Single(preparing.Prepared!);
         Assert.Equal("src/shop.toyproj", ran.Key);
         Assert.EndsWith(Path.Combine("src", "shop.toyproj"), ran.Value.Project, StringComparison.Ordinal);
-        Assert.Equal(("toy", $"{Preparing.Program} install {ran.Value.Project}"), (ran.Value.Language, ran.Value.Command));
+        Assert.Equal(("toy", $"{Preparing.Program} install shop.toyproj"), (ran.Value.Language, ran.Value.Command));
         Assert.StartsWith($"'{Preparing.Program}' could not be started: ", Assert.IsType<ResolverPrepared.Ran>(ran.Value).Failed, StringComparison.Ordinal);
     }
 
@@ -1933,7 +1933,7 @@ public sealed class CodeGraphResolverContractTests
 
         var ran = Assert.IsType<ResolverPrepared.Ran>(preparing.More);
         Assert.EndsWith(Path.Combine("src", "more.toyproj"), ran.Project, StringComparison.Ordinal);
-        Assert.Equal(("toy", $"{Preparing.Program} install {ran.Project}"), (ran.Language, ran.Command));
+        Assert.Equal(("toy", $"{Preparing.Program} install more.toyproj"), (ran.Language, ran.Command));
         Assert.StartsWith($"'{Preparing.Program}' could not be started: ", ran.Failed, StringComparison.Ordinal);
     }
 

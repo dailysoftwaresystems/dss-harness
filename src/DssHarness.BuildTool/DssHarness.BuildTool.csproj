@@ -17,6 +17,12 @@
     <AssemblyName>dssharness-buildtool</AssemblyName>
   </PropertyGroup>
 
+  <!-- What the program is started by where it runs a compiler: no assembly beside it is the runtime's to find, so a generator
+       that lacks one fails as under the compiler's own start, and never meets this tool's. -->
+  <ItemGroup>
+    <None Include="dssharness-buildtool.compiler.deps.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../DssHarness.Core/DssHarness.Core.csproj" />
   </ItemGroup>

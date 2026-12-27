@@ -72,13 +72,13 @@ public sealed class ReasonLaunchTests
     [Fact]
     public async Task AProgramThatIsReady_IsGivenWithItsVersion_TheOrderStanding()
     {
-        using var kit = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.340", program: "2.1.340");
+        using var kit = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.360", program: "2.1.360");
         IReadOnlyList<AgentRunEntry> order = [Api, Claude];
 
         var launched = await Launch(kit).ProgramAsync(kit.Layout, Providers(), order, ClaudeCodeAsker.Run(), change: true, Token);
 
         Assert.Same(order, launched.Order);
-        Assert.Equal((kit.Program, "2.1.340", (ClaudeCodeAnswer?)null), (launched.Program, launched.Version, launched.Refusal));
+        Assert.Equal((kit.Program, "2.1.360", (ClaudeCodeAnswer?)null), (launched.Program, launched.Version, launched.Refusal));
     }
 
     /// <summary>The launch over the kit's machine, its Claude Code asked of the kit's finder.</summary>

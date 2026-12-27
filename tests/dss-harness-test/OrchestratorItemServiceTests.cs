@@ -816,7 +816,7 @@ public sealed class OrchestratorItemServiceTests
     }
 
     private static FlowFile Flow(IReadOnlyList<FlowStepRecord> steps, FlowRunStatus status = FlowRunStatus.Running)
-        => new(1, OrchestrationKit.Orchestrator, "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), status.ToString(), new FlowBudgetRecord(0, 0, 0), 0, [.. Made(steps)], [], At(0));
+        => new(2, OrchestrationKit.Orchestrator, "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), status.ToString(), new FlowBudgetRecord(0, 0, 0), 0, [.. Made(steps)], [], At(0));
 
     /// <summary>The steps with the agent the item's code is written in made by one of them.</summary>
     private static IEnumerable<FlowStepRecord> Made(IReadOnlyList<FlowStepRecord> steps)

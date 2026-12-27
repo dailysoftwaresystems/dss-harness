@@ -711,14 +711,13 @@ public sealed class CodebaseGraphServiceTests
         graph.Write(".harness-config/sshItems/host/id", "key\n");
         graph.Write(".harness-config/workflows/flow/prompts/review.toy", "class Prompted\n");
         graph.Write(".m/worker/a.toy", "class Worker\n");
-        graph.Write(".mutations/former/b.toy", "class FormerWorker\n");
         graph.Write("debug.log", "noise\n");
 
         var synced = await graph.SyncAsync();
 
         Assert.Equal([".gitignore", ".harness-config/runner/actions/corpus/run.toy", "README.md"], graph.Manifest().Files.Keys);
         Assert.False(synced.Dirty);
-        Assert.DoesNotContain(graph.Symbols().Nodes, node => node.Id is "toy:Worker" or "toy:FormerWorker" or "toy:Prompted");
+        Assert.DoesNotContain(graph.Symbols().Nodes, node => node.Id is "toy:Worker" or "toy:Prompted");
         Assert.Contains(HarnessLayout.WorkflowsDirectoryRelative, CodebaseGraphService.NeverListed(".worktrees"));
     }
 
@@ -1986,7 +1985,9 @@ public sealed class CodebaseGraphServiceTests
         Assert.NotNull(why);
         Assert.Equal([key, key, null, null], new[] { "App.csproj", "Directory.Build.props", "App.slnx", "pom.xml" }.Select(path => CodeGraphReadings.Read(files[path].Settings)));
         Assert.All(new[] { "App.csproj", "Directory.Build.props" }, path => Assert.DoesNotContain(read.Extract(path)!.Dynamic, mark => mark.Kind == MsbuildItems.UnseenUsing));
-        Assert.Contains(why, Assert.Single(new CodebaseGraphQueries(read).Affecting.Lacking).Lack.Why, StringComparison.Ordinal);
+
+        // As the graph keeps it: the tree's own place is said from its root, never by where this one stands.
+        Assert.Contains(why.Replace($"'{graph.Tree}'", "'.'", StringComparison.Ordinal), Assert.Single(new CodebaseGraphQueries(read).Affecting.Lacking).Lack.Why, StringComparison.Ordinal);
 
         graph.Msbuild.Installed = true;
         await graph.SyncAsync();
@@ -4035,6 +4036,7 @@ public sealed class CodebaseGraphServiceTests
         var listing = new Dictionary<string, int>(StringComparer.Ordinal);
         var mostOfOne = 0;
         var most = 0;
+        var both = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
@@ -4045,6 +4047,17 @@ public sealed class CodebaseGraphServiceTests
                 listing[tree] = listing.GetValueOrDefault(tree) + 1;
                 mostOfOne = Math.Max(mostOfOne, listing[tree]);
                 most = Math.Max(most, listing.Values.Sum());
+
+                if (listing.GetValueOrDefault(one) > 0 && listing.GetValueOrDefault(two) > 0)
+                {
+                    both.TrySetResult();
+                }
+            }
+
+            // Each view's first listing is held until the other view's goes on beside it, however late that begins.
+            if (tree == one || tree == two)
+            {
+                await Task.WhenAny(both.Task, Task.Delay(TestBound.Hang, call.ArgAt<CancellationToken>(1)));
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(200), call.ArgAt<CancellationToken>(1));

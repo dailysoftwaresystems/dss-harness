@@ -146,6 +146,8 @@ public sealed partial class ArchitectureTests
                 @"DssHarness.Core\Build\MSBuildArguments.cs|Unescaped: char.IsAsciiHexDigit",
                 // A 64 that is no digest's length: how many random digits a witness's key is, in no file.
                 @"DssHarness.Core\Build\MSBuildWitness.cs|_key: 64",
+                // The class id of COFF's objects of many sections, as Microsoft writes it.
+                @"DssHarness.Core\Build\ObjectSymbols.cs|Large: ""D1BAA1C7-BAEE-4ba9-AF20-FAF66AA4DCB8""",
                 // A 64 that is no digest's length: how many blocks a text holds decoded.
                 @"DssHarness.Core\Codebase\CodeText.cs|HeldBlocks: = 64",
                 // A number a source writes in base 16 (0x1F), read whole as a deleted site's literal.

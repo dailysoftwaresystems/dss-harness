@@ -54,13 +54,6 @@ public sealed record Diagnostic(
     /// <summary>The chain the tool printed that led to it, as frames, innermost first; empty where it printed none - never null.</summary>
     public IReadOnlyList<StackFrame> Stack { get; init; } = Stack ?? [];
 
-    /// <summary>
-    /// How many frames of the chain an earlier release's digest left out of its middle, after its first
-    /// <see cref="StackTrace.EarlierCutAfter"/> - which the log still holds: read from such a digest and said again, never
-    /// made by this build, which keeps every frame; 0 where none were.
-    /// </summary>
-    public int StackCut { get; init; }
-
     /// <summary>What is wrong with this diagnostic; null when nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Tool) ? "a diagnostic names no tool"
@@ -71,7 +64,6 @@ public sealed record Diagnostic(
             // A count below one is no count of printings: said as the number it holds, which no count's word says
             // (ReportText.Times).
             : Count < 1 ? $"a diagnostic was printed {Count.ToString(CultureInfo.InvariantCulture)} times"
-            : StackCut < 0 ? "it says a negative cut"
             : Stack.Select(frame => frame.Problem()).FirstOrDefault(wrong => wrong is not null);
 
     /// <summary>Whether this and <paramref name="other"/> are the same diagnostic printed again - the same tool, code, message and place.</summary>
@@ -144,13 +136,6 @@ public sealed record TestFailure(
     /// <summary>The stack trace of a plain assertion; empty where none was printed and where the failure is a thrown error - never null.</summary>
     public IReadOnlyList<StackFrame> Stack { get; init; } = Stack ?? [];
 
-    /// <summary>
-    /// How many frames of <see cref="Stack"/> an earlier release's digest left out of its middle, after its first
-    /// <see cref="StackTrace.EarlierCutAfter"/> - which the log still holds: read from such a digest and said again, never
-    /// made by this build, which keeps every frame; 0 where none were.
-    /// </summary>
-    public int StackCut { get; init; }
-
     /// <summary>The failure's stack, wherever it is held: its exception's where it is a thrown error, else its own.</summary>
     public IReadOnlyList<StackFrame> Frames => Exception?.Stack ?? Stack;
 
@@ -162,7 +147,6 @@ public sealed record TestFailure(
             : !Outcomes.Contains(Outcome, StringComparer.Ordinal) ? $"'{Outcome}' is not an outcome a failure has"
             : Shard is { } shard && (shard.Count < 1 || shard.Index < 1 || shard.Index > shard.Count) ? $"it names shard {shard.Index.ToString(CultureInfo.InvariantCulture)} of {shard.Count.ToString(CultureInfo.InvariantCulture)}"
             : Exception is not null && Stack.Count > 0 ? "it holds its stack twice, its own and its exception's"
-            : StackCut < 0 ? "it says a negative cut"
             : Exception?.Problem() is { } wrong ? wrong
             : Stack.Select(frame => frame.Problem()).FirstOrDefault(frameWrong => frameWrong is not null);
 }
@@ -340,19 +324,6 @@ public sealed record ResultDigest
     public TestFailure? FirstFailure => Failures.Count > 0 ? Failures[0] : null;
 
     /// <summary>
-    /// How many distinct diagnostics an earlier release's digest left out of <see cref="Diagnostics"/> - it held 50 of each
-    /// severity - counted all the same: read from such a digest and said again; 0 for every digest this build makes, which
-    /// holds every one.
-    /// </summary>
-    public int DiagnosticsLeftOut => Errors + Warnings + Notes - Diagnostics.Count;
-
-    /// <summary>How many failures an earlier release's digest left out of <see cref="Failures"/>, counted all the same; 0 for every digest this build makes.</summary>
-    public int FailuresLeftOut => Failed + Errored + TimedOut + Crashed - Failures.Count;
-
-    /// <summary>How many unparsed lines an earlier release's digest left out of <see cref="Unparsed"/>; 0 for every digest this build makes.</summary>
-    public int UnparsedLeftOut => UnparsedCount - Unparsed.Count;
-
-    /// <summary>
     /// Whether the digest holds what the one log handed beside it does not: an item read from another source - a results
     /// file's, another shard's of the leg, an annotation the forge kept of a check - so no reader of that log alone reads
     /// every item of the digest, and the log never goes to a model in the root's place (<see cref="Handed"/>). False where
@@ -373,7 +344,8 @@ public sealed record ResultDigest
     public string? Problem()
         => Diagnostics.Select(diagnostic => diagnostic.Problem()).FirstOrDefault(wrong => wrong is not null) is { } diagnosticWrong ? diagnosticWrong
             : Failures.Select(failure => failure.Problem()).FirstOrDefault(wrong => wrong is not null) is { } failureWrong ? failureWrong
-            : DiagnosticsLeftOut < 0 || FailuresLeftOut < 0 || UnparsedLeftOut < 0 ? "it holds more than it counts"
+            : Errors + Warnings + Notes != Diagnostics.Count || Failed + Errored + TimedOut + Crashed != Failures.Count || UnparsedCount != Unparsed.Count
+                ? "it counts other than it holds"
             : null;
 
     /// <summary>
@@ -779,14 +751,13 @@ public sealed record ResultDigest
     /// each thing said once, in one member - the first's row is the first itself, each of its facts in a member of its own
     /// and its message alone the line - and a member that says nothing - a count of none, an empty list, a null - left
     /// out at every depth, for a model pays for every byte it is handed. Nothing is left out of the rows: a
-    /// digest of five hundred failures is five hundred rows, which a leg tool's answer gives a page at a time and a leg step's entry puts whole in the prompt that reads it. What
-    /// an earlier release's digest left out is said where it left any. A rule of rendering, never of the record: the whole
+    /// digest of five hundred failures is five hundred rows, which a leg tool's answer gives a page at a time and a leg step's entry puts whole in the prompt that reads it. A rule of rendering, never of the record: the whole
     /// digest stays in the ledger's own <c>--json</c> (<see cref="Document"/>). A digest reaches a model only through
     /// <see cref="Handed"/>, which says what goes beside it.
     /// </summary>
     /// <param name="unparsed">Whether a line no parser held is a row: false for one the raw lines beside the root say.</param>
     private JsonObject ForAModel(Func<string, bool> unparsed)
-        => Pruned(WithLeftOut(new JsonObject
+        => Pruned(new JsonObject
         {
             ["errors"] = Errors,
             ["warnings"] = Warnings,
@@ -804,7 +775,7 @@ public sealed record ResultDigest
                 ["at"] = row.At,
                 ["log"] = LogOf(row.Log),
             })]),
-        }));
+        });
 
     /// <summary>
     /// The first problem alone, said whole as a model reads it in the digest's root - every member that says nothing left
@@ -1014,7 +985,7 @@ public sealed record ResultDigest
             ["symbol"] = diagnostic.Symbol,
             ["count"] = diagnostic.Count,
             ["log"] = LogOf(diagnostic.Log),
-            ["stack"] = Rendered(diagnostic.Stack, diagnostic.StackCut),
+            ["stack"] = Rendered(diagnostic.Stack),
             ["message"] = FirstLine(diagnostic.Message),
         };
 
@@ -1041,12 +1012,11 @@ public sealed record ResultDigest
     /// The digest as one JSON document, whole - the ledger's <c>--json</c> and the GUI's: every diagnostic and failure
     /// it holds, fully, every frame of each stack and each cause chain to its end as level rows (<see cref="Thrown"/>), the
     /// counts over the whole output, the first problem, the counts by code and by file, every line no parser held, where it
-    /// holds an item its log does not, that it does (<c>beyondItsLog</c>, <see cref="BeyondItsLog"/>), and -
-    /// read from an earlier release's digest alone - what that release's bounds left out (<see cref="WithLeftOut"/>).
+    /// holds an item its log does not, that it does (<c>beyondItsLog</c>, <see cref="BeyondItsLog"/>).
     /// </summary>
     public JsonObject Document()
     {
-        var document = WithLeftOut(new JsonObject
+        var document = new JsonObject
         {
             ["errors"] = Errors,
             ["warnings"] = Warnings,
@@ -1061,7 +1031,7 @@ public sealed record ResultDigest
             ["byCode"] = new JsonArray([.. ByCode.Select(counted => (JsonNode)new JsonObject { ["of"] = counted.Of, ["count"] = counted.Count })]),
             ["byFile"] = new JsonArray([.. ByFile.Select(counted => (JsonNode)new JsonObject { ["of"] = counted.Of, ["count"] = counted.Count })]),
             ["unparsed"] = new JsonArray([.. Unparsed.Select(line => (JsonNode?)line)]),
-        });
+        };
 
         if (BeyondItsLog)
         {
@@ -1134,73 +1104,51 @@ public sealed record ResultDigest
 
     /// <summary>A diagnostic as the digest's document holds it, whole: the one writer of it, for the document and for an item's detail.</summary>
     private static JsonObject DocumentOf(Diagnostic diagnostic)
-        => WithCuts(new JsonObject
-            {
-                ["tool"] = diagnostic.Tool,
-                ["severity"] = diagnostic.Severity,
-                ["code"] = diagnostic.Code,
-                ["message"] = diagnostic.Message,
-                ["file"] = diagnostic.File,
-                ["line"] = diagnostic.Line,
-                ["column"] = diagnostic.Column,
-                ["endLine"] = diagnostic.EndLine,
-                ["endColumn"] = diagnostic.EndColumn,
-                ["symbol"] = diagnostic.Symbol,
-                ["project"] = diagnostic.Project,
-                ["count"] = diagnostic.Count,
-                ["stack"] = Frames(diagnostic.Stack),
-                ["log"] = LogOf(diagnostic.Log),
-            },
-            diagnostic.StackCut);
+        => new()
+        {
+            ["tool"] = diagnostic.Tool,
+            ["severity"] = diagnostic.Severity,
+            ["code"] = diagnostic.Code,
+            ["message"] = diagnostic.Message,
+            ["file"] = diagnostic.File,
+            ["line"] = diagnostic.Line,
+            ["column"] = diagnostic.Column,
+            ["endLine"] = diagnostic.EndLine,
+            ["endColumn"] = diagnostic.EndColumn,
+            ["symbol"] = diagnostic.Symbol,
+            ["project"] = diagnostic.Project,
+            ["count"] = diagnostic.Count,
+            ["stack"] = Frames(diagnostic.Stack),
+            ["log"] = LogOf(diagnostic.Log),
+        };
 
     /// <summary>A failure as the digest's document holds it, whole: the one writer of it, for the document and for an item's detail.</summary>
     private static JsonObject DocumentOf(TestFailure failure)
-        => WithCuts(new JsonObject
-            {
-                ["framework"] = failure.Framework,
-                ["id"] = failure.Id,
-                ["name"] = failure.Name,
-                ["class"] = failure.Class,
-                ["method"] = failure.Method,
-                ["message"] = failure.Message,
-                ["expected"] = failure.Expected,
-                ["actual"] = failure.Actual,
-                ["file"] = failure.File,
-                ["line"] = failure.Line,
-                ["outcome"] = failure.Outcome,
-                ["duration"] = failure.Duration,
-                ["shard"] = failure.Shard is { } shard ? new JsonObject { ["index"] = shard.Index, ["count"] = shard.Count } : null,
-                ["stack"] = Frames(failure.Stack),
-                ["exception"] = failure.Exception is { } thrown ? Thrown(thrown) : null,
-                ["log"] = LogOf(failure.Log),
-            },
-            failure.StackCut);
-
-    /// <summary>
-    /// <paramref name="document"/> with what an earlier release's digest left out said again, where it left any out - its
-    /// <c>leftOut</c>, the diagnostics, failures and unparsed lines it counted and did not hold; never for a digest this
-    /// build makes, which holds every one.
-    /// </summary>
-    private JsonObject WithLeftOut(JsonObject document)
-    {
-        if (DiagnosticsLeftOut > 0 || FailuresLeftOut > 0 || UnparsedLeftOut > 0)
+        => new()
         {
-            document["leftOut"] = new JsonObject
-            {
-                ["diagnostics"] = DiagnosticsLeftOut,
-                ["failures"] = FailuresLeftOut,
-                ["unparsed"] = UnparsedLeftOut,
-            };
-        }
-
-        return document;
-    }
+            ["framework"] = failure.Framework,
+            ["id"] = failure.Id,
+            ["name"] = failure.Name,
+            ["class"] = failure.Class,
+            ["method"] = failure.Method,
+            ["message"] = failure.Message,
+            ["expected"] = failure.Expected,
+            ["actual"] = failure.Actual,
+            ["file"] = failure.File,
+            ["line"] = failure.Line,
+            ["outcome"] = failure.Outcome,
+            ["duration"] = failure.Duration,
+            ["shard"] = failure.Shard is { } shard ? new JsonObject { ["index"] = shard.Index, ["count"] = shard.Count } : null,
+            ["stack"] = Frames(failure.Stack),
+            ["exception"] = failure.Exception is { } thrown ? Thrown(thrown) : null,
+            ["log"] = LogOf(failure.Log),
+        };
 
     /// <summary>
     /// A thrown error as one JSON document holds it: the chain's level 0 - its type, its message, its every frame - and,
     /// where it names any, its causes, one flat row each in the chain's order carrying its level, its type, its message and
-    /// its own frames; a row never holds another, so the document is as deep for a chain of any length. A cut an earlier
-    /// release's digest made is said where it was read (<see cref="WithCuts"/>). The one writer of a thrown error: a
+    /// its own frames; a row never holds another, so the document is as deep for a chain of any length.
+    /// The one writer of a thrown error: a
     /// digest's failure and every record that keeps one - a step attempt's among them - write it here
     /// (<see cref="ExceptionRecordJson"/>), so "causes" stands only where there are any, everywhere.
     /// </summary>
@@ -1224,32 +1172,8 @@ public sealed record ResultDigest
             row["type"] = level.Type;
             row["message"] = level.Message;
             row["stack"] = Frames(level.Stack);
-            return WithCuts(row, level.StackCut, level.CausesCut);
+            return row;
         }
-    }
-
-    /// <summary>
-    /// <paramref name="holder"/> with what an earlier release's digest left out of what it holds said, where it left any:
-    /// <c>stackCut</c>, the frames cut from its stack's middle, and <c>causesCut</c>, the causes left below it. This build
-    /// keeps every frame and every cause, so a digest it makes says neither; one it read from an earlier release says them
-    /// again, never dropped unsaid.
-    /// </summary>
-    /// <param name="holder">The finding's or the level's object.</param>
-    /// <param name="stackCut">The frames the earlier digest cut; 0 where none.</param>
-    /// <param name="causesCut">The causes the earlier digest left below; 0 where none.</param>
-    private static JsonObject WithCuts(JsonObject holder, int stackCut, int causesCut = 0)
-    {
-        if (stackCut > 0)
-        {
-            holder["stackCut"] = stackCut;
-        }
-
-        if (causesCut > 0)
-        {
-            holder["causesCut"] = causesCut;
-        }
-
-        return holder;
     }
 
     /// <summary>A stack as one JSON document holds it: every frame whole - its text, its place, its symbol with the declaration joined to it (<see cref="StackFrame.SymbolSaid"/>), its module, its kind and whether its file is in the tree; empty where there is none.</summary>
@@ -1271,20 +1195,19 @@ public sealed record ResultDigest
     /// shape writing it and reading it, so another machine's ledger, which carries a leg's digest as that machine's
     /// <c>--json</c> wrote it, is read by the names it was written under: every diagnostic and failure with its stack,
     /// each cause chain's level rows at any depth, the counts over the whole output, the counts by code and by file, the
-    /// unparsed lines and what an earlier release's bounds left out; its first error the first of its errors, as every
+    /// unparsed lines; its first error the first of its errors, as every
     /// digest keeps it.
     /// Every text it holds is read through <paramref name="said"/>, as each line another machine's programs printed is read
-    /// on this one. A member this build does not write is not read, save what an earlier release's digest holds: a stack's
-    /// cut and the causes left below a record (<see cref="ThrownLevel.StackCut"/>, <see cref="ThrownLevel.CausesCut"/>), and
-    /// a cause chain nested a record inside the one it caused, read into this build's rows at any depth.
+    /// on this one. A member this build does not write is not read, and one that only a release up to 0.7.2 wrote
+    /// (<see cref="OnlyOlderReleases"/>) is refused, for it says of the digest what nothing here would.
     /// </summary>
     /// <param name="document">A digest's document; null, or JSON's null, where the ledger carries none.</param>
     /// <param name="said">What each text read becomes on this machine; as it stands where none is given.</param>
     /// <returns>The digest; null where the document carries none.</returns>
     /// <exception cref="System.Text.Json.JsonException">
     /// The document is no digest's shape - a member of the wrong kind, or a diagnostic, failure, frame or exception
-    /// without what each must hold - or holds what no digest does (<see cref="Problem"/>), or says it left out other than
-    /// its counts and what it holds make.
+    /// without what each must hold - or holds what no digest does (<see cref="Problem"/>), or what only a release up to
+    /// 0.7.2 wrote.
     /// </exception>
     public static ResultDigest? Read(JsonNode? document, Func<string, string>? said = null)
     {
@@ -1296,7 +1219,6 @@ public sealed record ResultDigest
         var text = said ?? (value => value);
         var read = Object(document, "a digest");
         var unparsed = Items(read, "unparsed").Select(line => text(Text(line, "an unparsed line"))).ToList();
-        var leftOut = read["leftOut"] is null ? null : Object(read["leftOut"], "'leftOut'");
 
         var digest = new ResultDigest
         {
@@ -1314,10 +1236,7 @@ public sealed record ResultDigest
                 Optional(diagnostic, "project") is { } project ? text(project) : null,
                 Number(diagnostic, "count") ?? 1,
                 StackOf(diagnostic, text),
-                LogRange(diagnostic))
-            {
-                StackCut = Number(diagnostic, "stackCut") ?? 0,
-            })],
+                LogRange(diagnostic)))],
             Failures = [.. Items(read, "failures").Select(item => Object(item, "a failure")).Select(failure => new TestFailure(
                 Required(failure, "framework"),
                 Required(failure, "id"),
@@ -1334,10 +1253,7 @@ public sealed record ResultDigest
                 failure["duration"] is null ? null : failure["duration"] is JsonValue duration && duration.TryGetValue<double>(out var seconds) ? seconds : throw new System.Text.Json.JsonException("'duration' is no number"),
                 Required(failure, "outcome"),
                 ShardOf(failure),
-                LogRange(failure))
-            {
-                StackCut = Number(failure, "stackCut") ?? 0,
-            })],
+                LogRange(failure)))],
             Errors = Number(read, "errors") ?? 0,
             Warnings = Number(read, "warnings") ?? 0,
             Notes = Number(read, "notes") ?? 0,
@@ -1348,18 +1264,13 @@ public sealed record ResultDigest
             ByCode = CountsOf(read, "byCode", of => of),
             ByFile = CountsOf(read, "byFile", text),
             Unparsed = unparsed,
-            UnparsedCount = unparsed.Count + (leftOut is null ? 0 : Number(leftOut, "unparsed") ?? 0),
+            UnparsedCount = unparsed.Count,
             BeyondItsLog = Flag(read, "beyondItsLog"),
         };
 
         // Held to what every digest holds to, as one this machine made is: a severity, an outcome or a place no digest has is
-        // no digest read, and neither is one whose left-out counts - an earlier release's - are not what its counts and its
-        // held make.
-        return digest.Problem() is { } wrong ? throw new System.Text.Json.JsonException(wrong)
-            : leftOut is not null && (Number(leftOut, "diagnostics") is { } diagnostics && diagnostics != digest.DiagnosticsLeftOut
-                || Number(leftOut, "failures") is { } failures && failures != digest.FailuresLeftOut)
-                ? throw new System.Text.Json.JsonException("it says it left out other than its counts and what it holds make")
-            : digest;
+        // no digest read, and neither is one whose counts are not what it holds.
+        return digest.Problem() is { } wrong ? throw new System.Text.Json.JsonException(wrong) : digest;
 
         static IReadOnlyList<Counted> CountsOf(JsonObject holder, string name, Func<string, string> of)
             => [.. Items(holder, name).Select(item => Object(item, $"a count of '{name}'")).Select(counted => new Counted(
@@ -1390,8 +1301,7 @@ public sealed record ResultDigest
 
     /// <summary>
     /// The thrown error <paramref name="node"/> holds, as <see cref="Thrown"/> writes it: level 0 and each cause's row in
-    /// its order, or - an earlier release's - each cause nested under the one it caused, read into the same rows at any
-    /// depth, the cuts that release made kept. Each text read through <paramref name="text"/>. The one reader of a thrown
+    /// its order. Each text read through <paramref name="text"/>. The one reader of a thrown
     /// error, as <see cref="Thrown"/> is its one writer.
     /// </summary>
     internal static ExceptionRecord ExceptionOf(JsonNode node, Func<string, string> text)
@@ -1399,53 +1309,17 @@ public sealed record ResultDigest
         var thrown = Object(node, "an exception");
         var causes = new List<ExceptionCause>();
 
-        if (thrown["causes"] is not null && thrown["causedBy"] is not null)
-        {
-            throw new System.Text.Json.JsonException("an exception holds its causes twice, as rows and nested");
-        }
-
-        // This build's rows, each with its level, read in their order.
+        // The rows, each with its level, read in their order.
         foreach (var row in Items(thrown, "causes").Select(item => Object(item, "a cause")))
         {
             Work.Step();
             causes.Add(LevelOf(row, Number(row, "level") ?? throw new System.Text.Json.JsonException("a cause says no level")));
         }
 
-        // An earlier release's chain, each cause nested under the one it caused: read into the same rows, each after the
-        // one it caused and before that one's next sibling, on a stack of its own, at any depth.
-        var nested = new Stack<(JsonObject Cause, int Level)>();
-
-        Nest(thrown, 1);
-
-        while (nested.TryPop(out var next))
-        {
-            Work.Step();
-            causes.Add(LevelOf(next.Cause, next.Level));
-            Nest(next.Cause, next.Level + 1);
-        }
-
-        return new ExceptionRecord(Required(thrown, "type"), text(Required(thrown, "message")), StackOf(thrown, text), causes)
-        {
-            StackCut = Number(thrown, "stackCut") ?? 0,
-            CausesCut = Number(thrown, "causesCut") ?? 0,
-        };
-
-        void Nest(JsonObject holder, int level)
-        {
-            var under = Items(holder, "causedBy").Select(item => Object(item, "an exception")).ToList();
-
-            for (var at = under.Count - 1; at >= 0; at--)
-            {
-                nested.Push((under[at], level));
-            }
-        }
+        return new ExceptionRecord(Required(thrown, "type"), text(Required(thrown, "message")), StackOf(thrown, text), causes);
 
         ExceptionCause LevelOf(JsonObject row, int level)
-            => new(level, Required(row, "type"), text(Required(row, "message")), StackOf(row, text))
-            {
-                StackCut = Number(row, "stackCut") ?? 0,
-                CausesCut = Number(row, "causesCut") ?? 0,
-            };
+            => new(level, Required(row, "type"), text(Required(row, "message")), StackOf(row, text));
     }
 
     /// <summary>The stack <paramref name="holder"/> holds, every frame of it, each text read through <paramref name="text"/>.</summary>
@@ -1461,7 +1335,15 @@ public sealed record ResultDigest
             Flag(frame, "inTree")))];
 
     private static JsonObject Object(JsonNode? node, string what)
-        => node as JsonObject ?? throw new System.Text.Json.JsonException($"{what} is no object");
+        => node is not JsonObject held ? throw new System.Text.Json.JsonException($"{what} is no object")
+            : OnlyOlderReleases.FirstOrDefault(held.ContainsKey) is { } older ? throw new System.Text.Json.JsonException(OlderRelease.Wrote($"{what} holds '{older}'"))
+            : held;
+
+    /// <summary>
+    /// The members only a release up to 0.7.2 wrote of a digest: what its bounds left out, the frames it cut from a stack,
+    /// the causes it left below a record, and a cause nested inside the one it caused.
+    /// </summary>
+    private static readonly string[] OnlyOlderReleases = ["leftOut", "stackCut", "causesCut", "causedBy"];
 
     private static IEnumerable<JsonNode?> Items(JsonObject holder, string name)
         => holder[name] switch
@@ -1538,7 +1420,7 @@ public sealed record ResultDigest
     {
         if (failure.Exception is not { } thrown)
         {
-            return Rendered(failure.Stack, failure.StackCut);
+            return Rendered(failure.Stack);
         }
 
         var lines = new List<string>();
@@ -1550,43 +1432,28 @@ public sealed record ResultDigest
                 lines.Add($"caused by {cause.Type}: {FirstLine(cause.Message)}");
             }
 
-            lines.AddRange(RenderedLines(level.Stack, level.StackCut));
-
-            if (level.CausesCut > 0)
-            {
-                lines.Add($"... {level.CausesCut.ToString(CultureInfo.InvariantCulture)} causes deeper, left out of the record");
-            }
+            lines.AddRange(RenderedLines(level.Stack));
         }
 
         return new JsonArray([.. lines.Select(line => (JsonNode?)line)]);
     }
 
     /// <summary>A stack as a model reads it (<see cref="RenderedLines"/>), as the schema's list of lines.</summary>
-    private static JsonArray Rendered(IReadOnlyList<StackFrame> stack, int cut)
-        => new([.. RenderedLines(stack, cut).Select(line => (JsonNode?)line)]);
+    private static JsonArray Rendered(IReadOnlyList<StackFrame> stack)
+        => new([.. RenderedLines(stack).Select(line => (JsonNode?)line)]);
 
     /// <summary>
     /// A stack as a model reads it: every frame inside the tree, with the declaration the tree's graph holds at its line in
     /// brackets after it where one was joined (<see cref="Declared"/>), the one frame on each side where it crosses out of
-    /// it, a line for each run of frames left out - which module or package held them, where the frames name one - and,
-    /// where an earlier release's digest cut the middle (<see cref="ThrownLevel.StackCut"/>), a line saying how many the log
-    /// holds there.
+    /// it, and a line for each run of frames left out - which module or package held them, where the frames name one.
     /// </summary>
-    private static List<string> RenderedLines(IReadOnlyList<StackFrame> stack, int cut)
+    private static List<string> RenderedLines(IReadOnlyList<StackFrame> stack)
     {
         var lines = new List<string>();
         var run = new List<StackFrame>();
 
-        for (var at = 0; at < stack.Count; at++)
+        foreach (var frame in stack)
         {
-            if (cut > 0 && at == StackTrace.EarlierCutAfter)
-            {
-                Flush();
-                lines.Add($"... {cut.ToString(CultureInfo.InvariantCulture)} frames left out of the record; the log holds them");
-            }
-
-            var frame = stack[at];
-
             if (frame.InTree)
             {
                 Flush();
@@ -2297,7 +2164,6 @@ public sealed record ResultDigest
                 File = filed.File ?? printing.File,
                 Line = filed.File is null ? printing.Line : filed.Line,
                 Stack = bare ? printing.Stack : filed.Stack,
-                StackCut = bare ? printing.StackCut : filed.StackCut,
                 Exception = bare ? printing.Exception : filed.Exception,
                 Log = filed.Log ?? printing.Log,
             };

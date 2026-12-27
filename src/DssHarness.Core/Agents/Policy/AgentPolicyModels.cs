@@ -197,6 +197,18 @@ public sealed record AgentPolicyGround(
     public IReadOnlyList<string>? Trees { get; init; }
 
     /// <summary>
+    /// Directories the agent reads places beneath and is given no root of, which a <c>Read</c> rule's pattern is matched relative to
+    /// besides: a rule written of the main checkout refuses what stands there though the agent reads the run's records in it alone.
+    /// </summary>
+    public IReadOnlyList<string> RuleRoots { get; init; } = [];
+
+    /// <summary>
+    /// The directories of the submodules of the agent's worktree, whole: read and built with, and written by no file tool, as each
+    /// is a repository of its own that no fold takes a change of. None of an agent that only reads.
+    /// </summary>
+    public IReadOnlyList<string> Submodules { get; init; } = [];
+
+    /// <summary>
     /// The credential slots of the trees the agent touches beside the main checkout's (<see cref="SlotDirectories"/>), its
     /// worktree's: no file tool reads or writes one, for what an agent put there would be taken for a key. Apart from the
     /// main checkout's, which are the ones the keys are read from and an isolation hides: a worktree's hold git's own

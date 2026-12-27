@@ -382,7 +382,7 @@ public sealed class ResultParsersTests
         Assert.Equal(
             ["read c1 error: lost", "A c1 error: lost", "B c1 error: lost", "read c2 error: lost", "A c2 error: lost", "B c2 error: lost"],
             trace.Take(6));
-        Assert.Equal((53, 0), (digest.UnparsedCount, digest.UnparsedLeftOut));
+        Assert.Equal(53, digest.UnparsedCount);
         Assert.Equal(lines, digest.Unparsed);
     }
 

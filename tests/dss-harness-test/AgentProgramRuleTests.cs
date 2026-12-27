@@ -1179,6 +1179,14 @@ public sealed class AgentProgramRuleTests : IDisposable
 
         // As a real project's is: a registry of a scope's, its token by a variable, and settings of npm's own.
         Assert.Null(In(root, "; ours\n@acme:registry=https://npm.example.com:8443/api/npm/\n//npm.example.com:8443/api/npm/:_authToken=${NPM_TOKEN}\n//pkgs.example.com/org/My%20Project/~me/npm/registry/:_authToken=${NPM_TOKEN}\nsave-exact=true\nomit[]=dev\n\n  engine-strict = true\nfund\n"));
+        // One that names npm's cache or its logs has them kept where npm does by itself; without one the person's own settings say.
+        foreach (var (text, set) in new[] { ("save-exact=true\n# cache=x\n", AgentProgramStarts.HooksOff), ("cache=../../x\n", AgentProgramStarts.HooksOffHere), (" logs-dir = ./x\n", AgentProgramStarts.HooksOffHere), ("cache[]=x\n", AgentProgramStarts.HooksOffHere) })
+        {
+            File.WriteAllText(root, text);
+            Assert.Same(set, Judge("npm", "install").Kept?.Set);
+            File.Delete(root);
+        }
+
         Assert.Null(In(root, "# workspace=x\ncache=../../x\nlogs-dir=../../x\npack-destination=../../x\nworkspaces=true\n//registry.example.com/:_authToken=${TOKEN}\n"));
     }
 
@@ -1838,7 +1846,10 @@ public sealed class AgentProgramRuleTests : IDisposable
         File.CreateSymbolicLink(link, "/bin/sh");
         var real = new PhysicalFileSystem(FilePermissionsFactory.Create()).ResolveLinks(link);
 
-        Assert.Equal(new ProgramJudged(shim, null) { Known = true }, Judge("python", "x.py"));
+        // Python is known to take code after an option, and none of these words is any.
+        var judged = Judge("python", "x.py");
+        Assert.Empty(judged.Texts!);
+        Assert.Equal(new ProgramJudged(shim, null) { Known = true, Texts = judged.Texts, CodeFile = judged.CodeFile }, judged);
         Assert.Equal($"'{gradlew}' is the script '{gradlew}', whose first line has '/bin/sh' run it, and that {Lies}", Real(Judge(gradlew).Refusal));
         Assert.Equal($"'{over}' is the script '{gradlew}', whose first line has '/bin/sh' run it, and that {Lies}", Real(Judge(over).Refusal));
         Assert.Equal($"'{bare}' is '{bare}', which is no program of this system's own form and has no #! line to say what runs it, so a shell would", Real(Judge(bare).Refusal));

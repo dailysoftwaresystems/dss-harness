@@ -40,11 +40,11 @@ public static class CSharpLibraries
     ]);
 
     /// <summary>The releases of xunit.v3.core whose code xUnit v3's rules were read from: its MemberData's and its SkipUnless's and SkipWhen's.</summary>
-    private static readonly CSharpDataLine XunitThreeLine = new("xunit.v3.core", new Version(3, 2, 2, 0), new Version(4, 0, 4, 0), Versioned: true);
+    private static readonly CSharpDataLine XunitThreeLine = new("xunit.v3.core", new Version(4, 0, 0, 0), new Version(4, 0, 4, 0), Versioned: true);
 
     /// <summary>
     /// The releases of each framework's assembly whose code each data rule was read from, by the rule (<see cref="CSharpDataLine"/>):
-    /// xUnit v2's of xunit.core 2.9.2 and 2.9.3; xUnit v3's of xunit.v3.core 3.2.2 to 4.0.4; MSTest's of its test framework's
+    /// xUnit v2's of xunit.core 2.9.2 and 2.9.3; xUnit v3's of xunit.v3.core 4.0.0 to 4.0.4; MSTest's of its test framework's
     /// assembly 3.1.1. What a framework of another release finds - a later one, an earlier one, a prerelease that says no
     /// release by a stamped assembly version - its code was not read for, so none of these rules is its. xUnit's packages stamp each assembly's version with its release, as well as its
     /// informational version; MSTest's keeps its test framework's assembly version 14.0.0.0 over every release, so only its
@@ -123,7 +123,7 @@ public static class CSharpLibraries
 
     /// <summary>
     /// The classes the frameworks' data attributes are built on that declare the properties those share - what each case is
-    /// titled, whether it is skipped and the member that says so - by documentation id, as xunit.v3.core 3.2.2 to 4.0.4 and
+    /// titled, whether it is skipped and the member that says so - by documentation id, as xunit.v3.core 4.0.0 to 4.0.4 and
     /// xunit.core 2.9.2 and 2.9.3 declare them.
     /// </summary>
     private static readonly IReadOnlySet<string> DataBases = Set<string>(["T:Xunit.v3.DataAttribute", "T:Xunit.Sdk.DataAttribute"]);
@@ -141,7 +141,7 @@ public static class CSharpLibraries
     internal const string CollectionDefinition = "Xunit.CollectionDefinitionAttribute";
 
     /// <summary>
-    /// The test frameworks' attributes - xUnit's, as xunit.core 2.9.3 and xunit.v3.core 3.2.2 to 4.0.4 declare them, NUnit's and
+    /// The test frameworks' attributes - xUnit's, as xunit.core 2.9.3 and xunit.v3.core 4.0.0 to 4.0.4 declare them, NUnit's and
     /// MSTest's - and the runtime's that runs a method for its whole module, by the documentation id of each attribute class:
     /// what each says of what carries it and the framework whose it is. Of a file a compiler binds, an attribute is the one its
     /// class is or is built on, each class from its own up (<see cref="CSharpMarks"/>); of one none binds, by the name of one of

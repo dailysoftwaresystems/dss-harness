@@ -226,7 +226,7 @@ internal static class CSharpFunctions
         new(Build, "IsOSPlatform", CSharpCall.Machine, null),
         new(Build, "IsOSUnixLike", CSharpCall.Machine, null),
         new(Build, "DoesTaskHostExist", CSharpCall.Machine, null),
-        new("Microsoft.Build.Utilities.ToolLocationHelper", Any, CSharpCall.Machine, null),
+        new("Microsoft.Build.Utilities.ToolLocationHelper", Any, CSharpCall.Machine, Stands: true),
         new("System.Runtime.InteropServices.RuntimeInformation", Any, CSharpCall.Machine, null),
         new("System.OperatingSystem", Any, CSharpCall.Machine, null),
         new("System.Globalization.CultureInfo", "CurrentUICulture", CSharpCall.Machine, Variables: Languages),
@@ -243,9 +243,9 @@ internal static class CSharpFunctions
         new(Environment, "SystemDirectory", CSharpCall.Machine, null),
         new(Environment, "Version", CSharpCall.Machine, null),
         new(Environment, "NewLine", CSharpCall.Pure, null),
-        new(Environment, "CurrentDirectory", CSharpCall.Pure, null),
-        new(Directory, "GetCurrentDirectory", CSharpCall.Pure, null),
-        new(Directory, "GetParent", CSharpCall.Pure, null),
+        new(Environment, "CurrentDirectory", CSharpCall.Pure, Stands: true),
+        new(Directory, "GetCurrentDirectory", CSharpCall.Pure, Stands: true),
+        new(Directory, "GetParent", CSharpCall.Pure, Stands: true),
 
         // What reads the culture: comparing two strings, a character's casing, a number's reading, a conversion that reads
         // or writes a number or a date, and a regular expression's matching, which may ignore case by the culture's rules -
@@ -265,16 +265,18 @@ internal static class CSharpFunctions
         .. new[]
         {
             "Add", "Subtract", "Multiply", "Divide", "Modulo", "BitwiseOr", "BitwiseAnd", "BitwiseXor", "BitwiseNot", "Escape",
-            "Unescape", "EnsureTrailingSlash", "NormalizePath", "NormalizeDirectory", "MakeRelative", "ValueOrDefault",
+            "Unescape", "EnsureTrailingSlash", "ValueOrDefault",
             "VersionEquals", "VersionNotEquals", "VersionGreaterThan", "VersionGreaterThanOrEquals", "VersionLessThan",
             "VersionLessThanOrEquals", "GetTargetFrameworkIdentifier", "GetTargetFrameworkVersion", "GetTargetPlatformIdentifier",
             "GetTargetPlatformVersion", "IsTargetFrameworkCompatible", "FilterTargetFrameworks", "StableStringHash",
             "SubstringByAsciiChars", "ConvertToBase64", "ConvertFromBase64", "CheckFeatureAvailability",
         }.Select(member => new Function(Build, member, CSharpCall.Pure)),
+        .. new[] { "NormalizePath", "NormalizeDirectory", "MakeRelative" }.Select(member => new Function(Build, member, CSharpCall.Pure, Stands: true)),
+        .. new[] { "GetFullPath", "GetRelativePath" }.Select(member => new Function(Paths, member, CSharpCall.Pure, Stands: true)),
         .. new[]
         {
             "Combine", "Join", "GetDirectoryName", "GetFileName", "GetFileNameWithoutExtension", "GetExtension", "ChangeExtension",
-            "GetFullPath", "GetPathRoot", "HasExtension", "IsPathRooted", "IsPathFullyQualified", "GetRelativePath",
+            "GetPathRoot", "HasExtension", "IsPathRooted", "IsPathFullyQualified",
             "TrimEndingDirectorySeparator", "EndsInDirectorySeparator", "DirectorySeparatorChar", "AltDirectorySeparatorChar",
             "PathSeparator", "VolumeSeparatorChar", "GetInvalidPathChars", "GetInvalidFileNameChars",
         }.Select(member => new Function(Paths, member, CSharpCall.Pure)),
@@ -1039,7 +1041,54 @@ internal static class CSharpFunctions
     /// <param name="Call">What it reads.</param>
     /// <param name="Probe">How it looks, of a probe alone.</param>
     /// <param name="Variables">The environment variables it reads whatever its arguments, of such a function alone.</param>
-    private readonly record struct Function(string Type, string Member, CSharpCall Call, CSharpProbeKind? Probe = null, IReadOnlyList<string>? Variables = null);
+    /// <param name="Stands">Whether it answers the folder the evaluation stands in, or may make a path it is given whole from there, and is no probe (<see cref="ReadsByFolder"/>).</param>
+    private readonly record struct Function(string Type, string Member, CSharpCall Call, CSharpProbeKind? Probe = null, IReadOnlyList<string>? Variables = null, bool Stands = false);
+
+    /// <summary>
+    /// Whether <paramref name="text"/>, an MSBuild file's, calls a function of a type's that may read by the folder the evaluation stands in: one that looks at the disk or makes a path whole from there, by the table, and
+    /// any the table does not hold; not the registry's, and not a search upward that begins at the calling file's own folder, which is always whole - given as <c>$(MSBuildThisFileDirectory)</c>, or by MSBuild
+    /// where it is given none (<see cref="StaticCall.GivenItsFilesFolder"/>). A file with none leaves one evaluation in whichever folder. Linear in the text: a call whose arguments are not closed ends it.
+    /// </summary>
+    /// <param name="text">The file's text.</param>
+    internal static bool ReadsByFolder(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        const string OfAType = "]::";
+
+        for (int at = text.IndexOf(OfAType, StringComparison.Ordinal), past = 0; at >= 0; at = text.IndexOf(OfAType, past, StringComparison.Ordinal))
+        {
+            Work.Step();
+
+            // The type's bracket is looked for no further back than the call before.
+            var opens = text.LastIndexOf('[', at, at - past + 1);
+            past = at + OfAType.Length;
+
+            if (opens < 0 || Static(text, opens) is not { } call || opens + 1 + call.Type.Length != at || ByFolder(text, call))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ByFolder(string text, StaticCall call)
+    {
+        if (!MemberCalls.TryGetValue($"{call.Type}::{call.Member}", out var function) && !TypeCalls.TryGetValue(call.Type, out function))
+        {
+            return true;
+        }
+
+        if (function.Probe is CSharpProbeKind.Above && call.Open >= 0 && MSBuildArguments.Each(text, call.Open + 1).Arguments is { Count: 1 or 2 } arguments)
+        {
+            var starts = CSharpProbes.StartOf(function.Member, CSharpProbeKind.Above);
+
+            return arguments.Count == 1 ? !call.GivenItsFilesFolder : arguments[starts]?.StartsWith("$(MSBuildThisFileDirectory)", StringComparison.OrdinalIgnoreCase) != true;
+        }
+
+        return function.Stands || function.Probe is not (null or CSharpProbeKind.Registry);
+    }
 
     /// <summary>
     /// Of a <c>[Type]::Member</c> whose <c>[</c> stands at <paramref name="at"/> of <paramref name="text"/>, its type, its

@@ -705,6 +705,53 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.Equal("ANTHROPIC_KEY", asked.Order!.Single().Key);
         Assert.True(asked.Order!.Single().Usable);
         Assert.Equal("sk-test-one", asked.Order!.Single().Credential!.Keys[0].Value);
+        Assert.Null(asked.OwnFrom);
+
+        // Beside another agent given the same prompt, its task is shared with it, and its request says so.
+        var beside = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            steps:
+              - name: both
+                steps:
+                  - { name: think, type: reason, agent: planner, prompt: prompts/plan.md, outputs: schemas/plan.schema.json }
+                  - { name: other, type: reason, agent: other, prompt: prompts/plan.md, outputs: schemas/plan.schema.json }
+            """);
+        var shared = await Runner(kit, agents).RunAsync(
+            run with { Place = new FlowRunPlace(kit.Main, "o1", StartCommit: null, beside), Declared = FlowScope.Of(beside).OfType("reason").First() },
+            Token);
+
+        Assert.True(shared.Passed, shared.Error);
+        Assert.Equal(agents.Asked[1].Prompt.Length, agents.Asked[1].OwnFrom);
+    }
+
+    /// <summary>
+    /// A prompt is an agent's own from where its template says so, never from where a value it was filled with holds the same
+    /// line: a step whose template says nothing is sent as every other, whatever a request or a finding quotes, and one whose
+    /// template says it is parted there, though what follows quotes the line again.
+    /// </summary>
+    [Theory]
+    [InlineData("Do this: {task}", null)]
+    [InlineData("Check it.\n\n## Your own part\n\nThe issue: {task}", "Check it.\n\n")]
+    [InlineData("Do {task}\n\n## Your own part\n\nAnd this.", "Do one\n\n## Your own part\n\ntwo\n\n")]
+    public async Task APromptIsParted_WhereItsTemplateSays_NeverWhereAValueHoldsTheLine(string template, string? shared)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "planner.md"), "---\nname: planner\ndescription: plans\n---\nYou plan.\n");
+        var values = new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["task"] = JsonValue.Create($"one\n\n{AgentPromptParts.OwnPart}\n\ntwo") };
+        var run = Run(kit, agent: "reader") with
+        {
+            Step = new WorkflowStep { Name = "think", Type = "reason", Agent = "planner", Prompt = "prompts/plan.md", Outputs = "schemas/plan.schema.json" },
+            Prompts = new Dictionary<string, IReadOnlyList<FlowTemplate.Piece>>(StringComparer.Ordinal) { ["prompt"] = Filled(template, values) },
+        };
+
+        var result = await Runner(kit, agents).RunAsync(run, Token);
+
+        Assert.True(result.Passed, result.Error);
+        var asked = agents.Asked.Single();
+        Assert.Contains("two", asked.Prompt, StringComparison.Ordinal);
+        Assert.Equal(shared, asked.OwnFrom is { } from ? asked.Prompt[..from] : null);
     }
 
     /// <summary>
@@ -1141,7 +1188,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var issues = new FlowIssues(kit.Harness.OrchestrationStore, kit.Harness.AnchorRegistryService, kit.Harness.FileSystem);
         var run = Run(kit, agent: "reader") with
         {
-            MayFile = answer => answer["asks"]?.GetValue<string>() is { } solution ? new FlowIssueToFile("triage", "Parser drops last line", "It is lost", solution, "P2", ["src/a.cs"]) : null,
+            MayFile = answer => answer["asks"]?.GetValue<string>() is { } solution ? [(answer["of"]?.GetValue<string>(), new FlowIssueToFile("triage", "Parser drops last line", "It is lost", solution, "P2", ["src/a.cs"]))] : [],
         };
 
         _ = await Runner(kit, agents, issues: issues).RunAsync(run, Token);
@@ -1152,6 +1199,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var told = Assert.Single(await judge(new JsonObject { ["asks"] = "Close D-NOT-THERE first" }));
         Assert.StartsWith("the issue could not be filed as you word it, were the person to answer file - its problem is your description, and what remains your solution: ", told, StringComparison.Ordinal);
         Assert.Contains("D-NOT-THERE", told, StringComparison.Ordinal);
+        Assert.StartsWith("$.output.issue-2: the issue could not be filed", Assert.Single(await judge(new JsonObject { ["asks"] = "Close D-NOT-THERE first", ["of"] = "issue-2" })), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -3745,7 +3793,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             ]));
 
         store.WriteFlow(kit.Layout, new FlowFile(
-            1,
+            2,
             "o1",
             "flow",
             "digest",
@@ -3836,7 +3884,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             Path.Combine(verify, DssHarness.Core.Orchestration.OrchestratorLayout.StepLedgerFileName),
             DssHarness.Core.Execution.LedgerReport.From([new DssHarness.Core.Execution.LegEntry { Leg = "unit", Verdict = DssHarness.Core.Execution.LegVerdict.Failed, Digest = digest }], durationWarningFactor: 0).ToJson(cancelled: false, unfinished: []) + "\n");
         store.WriteFlow(kit.Layout, new FlowFile(
-            1,
+            2,
             "o1",
             "flow",
             "digest",
@@ -4049,7 +4097,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { RedReads = [red] }, Token)).Passed);
         File.Delete(ledger);
         kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(
-            1,
+            2,
             "o1",
             "flow",
             "digest",
@@ -4112,7 +4160,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             ? new JsonObject { ["leg"] = "unit", ["phase"] = "test", ["detail"] = "1 error", ["tail"] = new JsonArray("unit begins", "a.c:3: error: no x", "unit ends"), ["digest"] = null, ["log"] = log }
             : new JsonObject { ["leg"] = "unit", ["phase"] = "test", ["detail"] = "1 error", ["tail"] = entry == "lined" ? new JsonArray("unit ends") : new JsonArray(), ["digest"] = JsonNode.Parse(root), ["log"] = log, ["read"] = id };
         kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(
-            1,
+            2,
             "o1",
             "flow",
             "digest",
@@ -6196,7 +6244,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         var output = new JsonObject { ["passed"] = false, ["red"] = new JsonArray(new JsonObject { ["leg"] = "unit", ["phase"] = "test", ["detail"] = "1 error", ["tail"] = new JsonArray("unit begins", "a.c:3: error: no x", "unit ends"), ["digest"] = null, ["log"] = log }) };
         store.WriteFlow(kit.Layout, new FlowFile(
-            1,
+            2,
             "o1",
             "flow",
             "digest",
@@ -6939,6 +6987,50 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var promptLine = Assert.IsType<GraphPromptLine>(Assert.Single(LinesOf(kit, "think")));
         Assert.Equal((DssHarness.Core.Codebase.EstimatedTokens.Of(asked.Map!), DssHarness.Core.Codebase.EstimatedTokens.Of(asked.Codebase!), (string?)null), (promptLine.MapTokens, promptLine.Tokens, promptLine.Why));
         Assert.Equal(("map", promptLine.MapTokens, promptLine.Tokens), (result.Graph!["mode"]!.GetValue<string>(), result.Graph["mapTokens"]!.GetValue<int>(), result.Graph["pack"]!["tokens"]!.GetValue<int>()));
+    }
+
+    /// <summary>
+    /// A step whose agent only reads at the commit it names reads the submodule in its own tree, at the commit that one records
+    /// and never as the main checkout has it, edited or at another; one the main checkout can lend nothing of is empty there, and
+    /// the run context of the step says so with what mends it, once, and nothing where every submodule is there.
+    /// </summary>
+    [Fact]
+    public async Task AStepThatNamesACommit_ReadsASubmoduleInItsOwnTree_AndIsToldOfOneThatIsEmptyThere()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var library = Path.Combine(kit.Main, "lib");
+        await AgentFoldTests.MakeSubmoduleAsync(kit, library, "int one;\n", committed: true);
+        OrchestrationKit.Write(kit.Main, ".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "names it", Token);
+
+        await kit.CreateReadingAgentAsync("reader");
+        var run = Run(kit, agent: "reader");
+        run = run with { Step = run.Step with { Commit = "HEAD" } };
+        Assert.True((await Runner(kit, agents).RunAsync(run, Token)).Passed);
+
+        var asked = agents.Asked[^1];
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(asked.Workspace.Worktree!, "lib")));
+        Assert.Contains(
+            "\n\nThese submodules are empty in your tree; the command is a person's to run, so say so where your answer rests on what one holds:"
+                + "\n- lib: the main checkout keeps its repository inside its work tree, where no agent's tree can borrow from it: 'git submodule "
+                + "absorbgitdirs' there moves it to git's own place for it\n\n",
+            asked.RunContext,
+            StringComparison.Ordinal);
+
+        // Mended, and moved on with an edit no commit holds: the tree has the commit's, whatever stands in the main checkout.
+        File.WriteAllText(Path.Combine(asked.Workspace.Worktree!, "lib", "written.txt"), "an agent's\n");
+        await kit.GitAsync(kit.Main, "submodule", "absorbgitdirs");
+        await kit.Harness.CommitAllAsync(library, "moved on", Token);
+        File.WriteAllText(Path.Combine(library, "lib.c"), "int two;\n");
+        Assert.True((await Runner(kit, agents).RunAsync(run with { Instance = "again" }, Token)).Passed);
+
+        asked = agents.Asked[^1];
+        Assert.Equal("int one;", File.ReadAllText(Path.Combine(asked.Workspace.Worktree!, "lib", "lib.c")).Trim());
+        Assert.False(File.Exists(Path.Combine(asked.Workspace.Worktree!, "lib", "written.txt")), "what an agent wrote in the empty directory outlived the bringing of its tree");
+        Assert.DoesNotContain("submodules are empty", asked.RunContext, StringComparison.Ordinal);
+        Assert.DoesNotContain(library, asked.Ground!.ReadRoots);
+        Assert.DoesNotContain(kit.Main, asked.Ground.ReadRoots);
     }
 
     /// <summary>
@@ -8473,10 +8565,10 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         File.WriteAllText(Path.Combine(pages, "kept.json"), "{}\n");
         var steps = new List<FlowStepRecord> { new("think", "think", false, "Done", 1, 1, [], [], Type: "reason", Agent: "a9") };
 
-        FlowStepGraph.PutAwayRunPages(kit.Harness.FileSystem, kit.Harness.Output, kit.Layout, new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), nameof(FlowRunStatus.Paused), new FlowBudgetRecord(0, 0, 0), 0, steps, [], DateTimeOffset.UtcNow));
+        FlowStepGraph.PutAwayRunPages(kit.Harness.FileSystem, kit.Harness.Output, kit.Layout, new FlowFile(2, "o1", "flow", "digest", new Dictionary<string, string>(), nameof(FlowRunStatus.Paused), new FlowBudgetRecord(0, 0, 0), 0, steps, [], DateTimeOffset.UtcNow));
         Assert.True(Directory.Exists(pages), "a run that is not done put its pages away");
 
-        FlowStepGraph.PutAwayRunPages(kit.Harness.FileSystem, kit.Harness.Output, kit.Layout, new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), nameof(FlowRunStatus.Done), new FlowBudgetRecord(0, 0, 0), 0, steps, [], DateTimeOffset.UtcNow));
+        FlowStepGraph.PutAwayRunPages(kit.Harness.FileSystem, kit.Harness.Output, kit.Layout, new FlowFile(2, "o1", "flow", "digest", new Dictionary<string, string>(), nameof(FlowRunStatus.Done), new FlowBudgetRecord(0, 0, 0), 0, steps, [], DateTimeOffset.UtcNow));
         Assert.False(Directory.Exists(pages), "a run that is done kept a step's pages");
     }
 
@@ -8838,7 +8930,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         // The run's graphify step ends done: the recovery's step is served the graph it made.
         var now = DateTimeOffset.UtcNow;
         kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(
-            1, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0,
+            2, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0,
             [new FlowStepRecord("codebase", "codebase", false, "Done", 1, 1, [], [], Type: "graphify-codebase", StartedAt: now, FinishedAt: now)],
             [],
             now));
@@ -8877,7 +8969,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
         var now = DateTimeOffset.UtcNow;
         kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(
-            1, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0,
+            2, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0,
             [new FlowStepRecord("codebase", "codebase", false, "Done", 1, 1, [], [], Type: "graphify-codebase", StartedAt: now, FinishedAt: now)],
             [],
             now));
@@ -8947,7 +9039,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             records.Add(new FlowStepRecord(instance, "items.implement", false, "Done", 1, 1, [], [], Type: "reason", StartedAt: ended, FinishedAt: ended, Agent: "a9", Index: item));
         }
 
-        kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, records, [], now));
+        kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(2, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, records, [], now));
 
         // What the engine holds of the run's steps is what it is handed: no step reads the run's record of them.
         var review = Graphing(kit, definition, "items.review", instance: "items[0].review", prompt: "Review it.");
@@ -9042,7 +9134,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             Of(scope, $"work.{around}"),
             Of($"{scope}.recover", "work.recover"),
         ];
-        kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, records, [], now));
+        kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(2, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, records, [], now));
 
         var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
             .RunAsync(Graphing(kit, definition, "work.recover.mend", instance: $"{scope}.recover.mend", prompt: "Mend it."), Token);

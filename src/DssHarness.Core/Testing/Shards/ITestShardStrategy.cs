@@ -441,6 +441,11 @@ public sealed record SplitTests
     /// </summary>
     public Func<CancellationToken, Task<IReadOnlyList<Build.CompiledSource>?>> Compiled { get; init; } = _ => Task.FromResult<IReadOnlyList<Build.CompiledSource>?>(null);
 
+    /// <summary>
+    /// What the change being tested changes of how the leg's build is made (<see cref="Build.IBuildService.ChangedAsync"/>); <see langword="null"/> where no change is carried. It is given what answers which of the build's programs run what changed. Not asked before the leg is built.
+    /// </summary>
+    public Func<Func<IReadOnlyList<string>, IReadOnlyList<string>>, CancellationToken, Task<Build.BuildChanges>>? Changed { get; init; }
+
     /// <summary>What the changes reach, where the listing is for the selection (<see cref="ForSelection"/>) and an ask is given.</summary>
     public AffectedAnswer? Reached { get; init; }
 

@@ -37,7 +37,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
     /// <summary>The kinds of a place that names something.</summary>
     private static readonly HashSet<int> Naming =
     [
-        Kinds.TypeRef, Kinds.Base, Kinds.TemplateRef, Kinds.MemberRef, Kinds.OverloadedRef, Kinds.VariableRef, Kinds.NameUse, Kinds.MemberUse, Kinds.Call, Kinds.MacroUse,
+        Kinds.TypeRef, Kinds.Base, Kinds.TemplateRef, Kinds.MemberRef, Kinds.OverloadedRef, Kinds.VariableRef, Kinds.NameUse, Kinds.MemberUse, Kinds.Call,
     ];
 
     /// <summary>What each file outside the graph asks for by <c>__has_include</c>: read once, however many units read the file.</summary>
@@ -73,7 +73,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         try
         {
             var laid = ClangTexts.ByPath(question.Laid ?? new Dictionary<string, string>());
-            var walk = new Walk(library, tree, index, unit) { AsksOutside = _asks, Laid = laid, At = question.Directory };
+            var walk = new Walk(library, tree, index, unit) { AsksOutside = _asks, Laid = laid, At = question.Directory, Options = question.Options };
             _ = walk.Files();
             var (asked, outside) = walk.Asked();
             var sought = walk.Sought(question);
@@ -235,6 +235,15 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// <summary>By where a macro is used, its definition.</summary>
         private readonly Dictionary<(IntPtr File, uint At), ClangLibrary.Cursor> _expanded = [];
 
+        /// <summary>By file, where each declaration of the graph's begins and ends, and which of them it stands within.</summary>
+        private readonly Dictionary<IntPtr, List<ClangSpan>> _spans = [];
+
+        /// <summary>The innermost of those around the cursor looked at; null for none.</summary>
+        private ClangSpan? _span;
+
+        /// <summary>By an enumeration, the last of its constants looked at.</summary>
+        private readonly Dictionary<ClangLibrary.Cursor, int> _counted = [];
+
         /// <summary>By a file, each a directive of it takes in.</summary>
         private Dictionary<int, List<int>>? _included;
 
@@ -370,6 +379,9 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// <summary>The directory the build compiles the unit in, which clang names a file from where it names it by no whole path.</summary>
         internal required string At { get; init; }
 
+        /// <summary>The options the build compiles the unit with.</summary>
+        internal required IReadOnlyList<string> Options { get; init; }
+
         /// <summary>The graph's file of each path one that is gone is laid at.</summary>
         internal required IReadOnlyDictionary<string, string> Laid { get; init; }
 
@@ -478,6 +490,8 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             Close();
             var (instances, uses) = Run();
             Tell();
+
+            Macros();
             _unbound.UnionWith(_untold.Where(use => _specialized.Contains(use.Template)).Select(use => new ClangUnbound(use.File, use.Line, use.Column, ClangUnboundKind.Specialized, string.Empty)));
 
             return Settled(instances, uses);
@@ -1295,10 +1309,17 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             }
 
             var outer = _within;
+            var span = _span;
 
             if ((Declared.Contains(cursor.Kind) || IsTemplatedVariable(cursor)) && Declare(cursor, file, line, column) is var declared and >= 0)
             {
                 _within = declared;
+                Span(cursor, declared);
+
+                if (cursor.Kind == Kinds.EnumConstant)
+                {
+                    Counted(cursor, declared, file, line, column);
+                }
             }
 
             var around = _call;
@@ -1308,9 +1329,9 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 Name(cursor, parent, leads, file, line, column);
             }
 
-            if (cursor.Kind == Kinds.Call || _within != outer)
+            if (cursor.Kind == Kinds.Call || _within != outer || _span != span)
             {
-                _steps.Add(new(cursor, parent, new(outer, around, cursor.Kind == Kinds.Call ? _call : null, file, line, column)));
+                _steps.Add(new(cursor, parent, new(outer, span, around, cursor.Kind == Kinds.Call ? _call : null, file, line, column)));
             }
 
             if (IsHeaded(cursor))
@@ -1343,10 +1364,168 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             Below(cursor);
         }
 
+        /// <summary>Keeps where <paramref name="cursor"/>, which declares <paramref name="symbol"/>, is written, for what a macro's name within it is told by.</summary>
+        private void Span(ClangLibrary.Cursor cursor, int symbol)
+        {
+            if (cursor.Kind == Kinds.MacroDefinition)
+            {
+                return;
+            }
+
+            var extent = _library.Extent(cursor);
+            _library.Expansion(_library.Start(extent), out var handle, out _, out _, out var start);
+            _library.Expansion(_library.End(extent), out var ends, out _, out _, out var end);
+
+            if (handle != IntPtr.Zero && handle == ends)
+            {
+                _span = new(start, end, symbol, _span);
+                (_spans.TryGetValue(handle, out var held) ? held : _spans[handle] = []).Add(_span);
+            }
+        }
+
+        /// <summary>A constant given no value of its own is one more than the one before it, so what changes that one changes it.</summary>
+        private void Counted(ClangLibrary.Cursor cursor, int symbol, int file, int line, int column)
+        {
+            var holder = _library.ParentOf(cursor);
+
+            if (_counted.TryGetValue(holder, out var before) && before != symbol && !Children(cursor).Exists(child => child.Kind is >= Kinds.FirstExpression and <= Kinds.LastExpression))
+            {
+                _links.Add(new(file, line, column, ClangLinkKind.Use, before, symbol));
+            }
+
+            _counted[holder] = symbol;
+        }
+
+        /// <summary>
+        /// Links each place of the graph's files that may use a macro of theirs, and marks each macro whose name may be used elsewhere, or be made of others' (<see cref="ClangMacroText"/>): told by what the
+        /// files hold and never by clang's record of the uses, which holds none within another macro's text, nor of a name joined there. The record says where each use begins and ends, and which definition it is of.
+        /// </summary>
+        private void Macros()
+        {
+            var own = new Dictionary<string, List<ClangLibrary.Cursor>>(StringComparer.Ordinal);
+            var uses = new Dictionary<IntPtr, List<(uint Start, uint End, ClangLibrary.Cursor Macro)>>();
+
+            foreach (var child in Children(_library.UnitCursor(_unit)))
+            {
+                if (child.Kind == Kinds.MacroDefinition && PlaceOf(child).File >= 0)
+                {
+                    Work.Step();
+                    var name = ClangMacroText.Of(System.Text.Encoding.UTF8.GetBytes(_library.Take(_library.Spelling(child))));
+                    (own.TryGetValue(name, out var held) ? held : own[name] = []).Add(child);
+                }
+                else if (child.Kind == Kinds.MacroUse)
+                {
+                    Work.Step();
+                    var (handle, start) = Written(child);
+                    _library.Expansion(_library.End(_library.Extent(child)), out _, out _, out _, out var end);
+                    (uses.TryGetValue(handle, out var held) ? held : uses[handle] = []).Add((start, end, _library.Referenced(child)));
+                }
+            }
+
+            if (own.Count == 0)
+            {
+                return;
+            }
+
+            var named = own.GetAlternateLookup<ReadOnlySpan<char>>();
+            var untold = new HashSet<string>(StringComparer.Ordinal);
+            var pieces = new ClangMacroPieces();
+
+            // What the build's own options define, before any file.
+            foreach (var text in Defined())
+            {
+                Meet(text, isOwn: false, [], default, at: -1);
+            }
+
+            foreach (var (handle, at) in _handles)
+            {
+                if (TextOf(handle) is not { } bytes)
+                {
+                    untold.UnionWith(own.Keys);
+                    continue;
+                }
+
+                Meet(ClangMacroText.Of(bytes), _trees[at].Length > 0, uses.GetValueOrDefault(handle) ?? [], handle, at);
+            }
+
+            foreach (var macro in own.Where(macro => untold.Contains(macro.Key) || pieces.Make(macro.Key)).SelectMany(macro => macro.Value))
+            {
+                var (file, line, column) = PlaceOf(macro);
+                _ = _unbound.Add(new(file, line, column, ClangUnboundKind.Macro, string.Empty));
+            }
+
+            void Meet(string text, bool isOwn, List<(uint Start, uint End, ClangLibrary.Cursor Macro)> used, IntPtr handle, int at)
+            {
+                var spans = ClangSpan.Together(text, [.. used.Select(use => (use.Start, use.End))]);
+                var record = isOwn ? used.ToLookup(use => use.Start, use => use.Macro) : null;
+                var places = new List<(uint Start, uint End, ClangWord Word, IReadOnlyList<ClangLibrary.Cursor> Macros)>();
+                var next = 0;
+
+                foreach (var word in ClangMacroText.Words(text))
+                {
+                    Work.Step();
+
+                    while (next < spans.Count && spans[next].End <= word.At)
+                    {
+                        next++;
+                    }
+
+                    var isGiven = next < spans.Count && spans[next].Start <= word.At;
+                    var letters = text.AsSpan(word.At, word.Length);
+
+                    if (isGiven || word.Kind is ClangWordKind.Text or ClangWordKind.Joining)
+                    {
+                        pieces.Add(letters, word.Kind);
+                    }
+
+                    if (word.Kind is ClangWordKind.Defined or ClangWordKind.Joining || !named.TryGetValue(letters, out var macros))
+                    {
+                        continue;
+                    }
+
+                    if (!isOwn)
+                    {
+                        _ = untold.Add(letters.ToString());
+                    }
+
+                    // The names within another macro's text are linked to it by its reader.
+                    else if (word.Kind != ClangWordKind.Text)
+                    {
+                        IReadOnlyList<ClangLibrary.Cursor> said = [.. record![(uint)word.At].Where(macro => _library.IsNull(macro) == 0)];
+
+                        if (said.Count > 0 || isGiven || word.Kind == ClangWordKind.Directive)
+                        {
+                            places.Add((isGiven ? spans[next].Start : (uint)word.At, isGiven ? spans[next].End : (uint)(word.At + word.Length), word, said.Count > 0 ? said : macros));
+                        }
+                    }
+                }
+
+                foreach (var ((_, _, word, macros), symbols) in places.Zip(ClangSpan.Around(_spans.GetValueOrDefault(handle) ?? [], [.. places.Select(place => (place.Start, place.End))])))
+                {
+                    foreach (var symbol in macros.Select(SymbolOf).Where(symbol => symbol >= 0))
+                    {
+                        _links.UnionWith((symbols.Count > 0 ? symbols : [-1]).Select(within => new ClangLink(at, word.Line, word.Column, ClangLinkKind.Macro, symbol, within)));
+                    }
+                }
+            }
+
+            IEnumerable<string> Defined()
+            {
+                foreach (var (option, following) in Options.Zip(Options.Skip(1).Append(string.Empty)))
+                {
+                    if ((option.StartsWith("-D", StringComparison.Ordinal) || option.StartsWith("/D", StringComparison.Ordinal))
+                        && (option.Length > 2 ? option[2..] : following).Split('=', 2) is [var name, var text])
+                    {
+                        yield return ClangMacroText.Of(System.Text.Encoding.UTF8.GetBytes($"#define {name} {text}"));
+                    }
+                }
+            }
+        }
+
         /// <summary>Takes back what stood around a cursor, all below it looked at.</summary>
         private void Leave(Left left)
         {
-            (_within, _call) = (left.Within, left.Around);
+            (_within, _span, _call) = (left.Within, left.Span, left.Around);
 
             // Called by no word of its own: a constructor, a conversion.
             if (left.Call is { Named: false, Symbol: >= 0 } call)
@@ -1500,7 +1679,6 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             var kind = cursor.Kind switch
             {
                 Kinds.Base => ClangLinkKind.Base,
-                Kinds.MacroUse => ClangLinkKind.Macro,
                 _ => ClangLinkKind.Use,
             };
 
@@ -1652,7 +1830,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 return said;
             }
 
-            // A clang before 22 says no place within a macro's text, but the macro's own: so what the macro writes is read of its definition, and of that of one it begins with.
+            // Xcode's 21 says no place within a macro's text, but the macro's own: so what the macro writes is read of its definition, and of that of one it begins with.
             return Written(MacroAt(handle, offset)).Select(text => Asks(text, 0, isPlace: false)).FirstOrDefault(asks => asks is not null) ?? false;
         }
 
@@ -2476,7 +2654,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         }
 
         /// <summary>What stood around a declaration or a call as it was looked at, and the call it is, with where it stands.</summary>
-        private sealed record Left(int Within, Called? Around, Called? Call, int File, int Line, int Column);
+        private sealed record Left(int Within, ClangSpan? Span, Called? Around, Called? Call, int File, int Line, int Column);
 
         /// <summary>A call, and whether the name of what it calls was met.</summary>
         private sealed class Called(int symbol, ClangLinkKind kind)

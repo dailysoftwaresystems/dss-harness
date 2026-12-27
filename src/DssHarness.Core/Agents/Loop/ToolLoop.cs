@@ -533,7 +533,7 @@ public sealed class ToolLoop(
 
             using var counting = _searchCounting;
             using var runtime = _runtime = loop._tools.Open(run, events, run.NativeSearch is { } native ? (query, cancellationToken) => NativeSearchAsync(native, query, cancellationToken) : null);
-            var system = Masked(run.SystemPrompt);
+            var system = Masked(AgentPromptParts.SystemOf(run, AgentPromptParts.NewConversation(loop._goesOnWith, run)));
             var tools = provider.Tools(runtime.Tools);
             using var conversation = _conversation = StoredConversation.Open(
                 loop._fileSystem,
@@ -560,8 +560,9 @@ public sealed class ToolLoop(
 
             if (run.Conversation is not null)
             {
-                // A conversation goes on with what it began with, as every request of it was sent: never the run's own.
-                if (!string.Equals(conversation.SystemPrompt, system, StringComparison.Ordinal))
+                // A conversation goes on with what it began with, as every request of it was sent: never the run's own. One
+                // begun with a task shared with other agents is said nothing of: that is how its system prompt was composed.
+                if (!string.Equals(conversation.SystemPrompt, system, StringComparison.Ordinal) && !conversation.SystemPrompt.StartsWith(AgentPromptParts.SharedLead, StringComparison.Ordinal))
                 {
                     await Emit(new Notice($"The conversation {_session} goes on with the system prompt it began with; the step's composes otherwise now.")).ConfigureAwait(false);
                 }
@@ -591,14 +592,15 @@ public sealed class ToolLoop(
             // message begins with the map, the provider is asked to carry it as its own part, a cache mark set on it
             // alone where the provider sets one.
             var newConversation = AgentPromptParts.NewConversation(loop._goesOnWith, run);
-            string? mapPart = run.Compaction is null && newConversation && run.Map is { Length: > 0 } map
+            var shared = AgentPromptParts.SharedOf(run, newConversation);
+            string? mapPart = run.Compaction is null && newConversation && shared is null && run.Map is { Length: > 0 } map
                 ? AgentPromptParts.MapPart(map)
                 : null;
             var first = run.Compaction is { Length: > 0 } compacted
                 ? compacted
                 : await AgentPromptParts.FirstMessageAsync(run, newConversation, stop).ConfigureAwait(false);
 
-            await SayAsync(first, AgentMessageKind.FirstPrompt, mapPart).ConfigureAwait(false);
+            await SayAsync(first, AgentMessageKind.FirstPrompt, mapPart, shared).ConfigureAwait(false);
 
             // A provider whose wire holds no answer to the schema is told it in words in a message of its own after the
             // first, as a provider that refuses the schema part way is: every conversation the run begins, a compacted
@@ -2198,12 +2200,12 @@ public sealed class ToolLoop(
     /// the rest each masked apart, for the mask may change the map's length and no secret stands across the map's
     /// closing tag, and the message recorded is the two masked parts joined, as the provider is sent them.
     /// </summary>
-    private async Task SayAsync(string text, AgentMessageKind kind, string? mapBreak = null)
+    private async Task SayAsync(string text, AgentMessageKind kind, string? mapBreak = null, string? shared = null)
     {
         if (mapBreak is null)
         {
             var masked = Masked(text);
-            await EmitTold(new MessageSent(masked, kind)).ConfigureAwait(false);
+            await EmitTold(new MessageSent(masked, kind) { Shared = shared is null ? null : Masked(shared) }).ConfigureAwait(false);
             _pending.Add(provider.UserMessage(masked));
             return;
         }

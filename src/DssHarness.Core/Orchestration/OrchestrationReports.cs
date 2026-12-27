@@ -370,7 +370,7 @@ public static class OrchestrationReports
             ["model"] = record.Model,
             ["createdAt"] = Moment(record.CreatedAt),
             ["worktree"] = record.Worktree,
-            ["kind"] = record.Worktree is null ? null : record.OwnRepository ? Worktrees.WorktreeListing.RepositoryKind : Worktrees.WorktreeListing.WorktreeKind,
+            ["kind"] = record.Tree,
             ["path"] = agent.WorktreePath,
             ["worktreeExists"] = agent.WorktreeExists,
             ["worktreeProblem"] = agent.WorktreeProblem,

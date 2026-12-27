@@ -35,12 +35,6 @@ public sealed class SitemapKind : IWebSearchKind
     ];
 
     /// <inheritdoc/>
-    public IReadOnlyDictionary<string, string> Retired { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["maxPages"] = "an index holds every page its robots.txt allows and include names, read a page at a time and searched as it grows; delete the key",
-    };
-
-    /// <inheritdoc/>
     public string Help { get; } = "searches the harness's own index of a site that has no search for programs: its pages, read through its "
         + "sitemaps (gzip too) as its robots.txt allows, at its Crawl-delay and in the source's turn on this machine, and kept "
         + $"under {HarnessLayout.OrchestratorsDirectoryName}/{Orchestration.OrchestratorLayout.WebIndexesDirectoryName}/<source>/. The index is filled in the background when the source is first searched, "

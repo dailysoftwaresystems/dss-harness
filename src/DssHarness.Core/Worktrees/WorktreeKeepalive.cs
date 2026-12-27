@@ -1,3 +1,4 @@
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 
 namespace DssHarness.Core.Worktrees;
@@ -108,19 +109,26 @@ internal static class WorktreeKeepalive
     }
 
     /// <summary>
-    /// Removes both records of the worktree <paramref name="name"/>, once nothing of it is left that they keep alive: left
+    /// Removes both records of the worktree <paramref name="name"/>, and those of its submodules' commits in the main
+    /// checkout's repositories of them (<see cref="AgentSubmodules"/>), once nothing of it is left that they keep alive: left
     /// behind, one would answer for a later worktree of the same name with the commit an earlier one stood on, and keep that
     /// commit from ever being pruned.
     /// </summary>
     /// <param name="gitClient">Removes the refs.</param>
+    /// <param name="fileSystem">Finds the main checkout's submodules.</param>
     /// <param name="mainCheckoutRoot">The main checkout, whose repository holds the refs.</param>
     /// <param name="name">The worktree's address.</param>
     /// <param name="cancellationToken">Cancels git.</param>
-    /// <returns>Each ref that could not be removed, with why; empty where both are gone.</returns>
-    public static Task<IReadOnlyList<(string Ref, string Why)>> ForgetAsync(IGitClient gitClient, string mainCheckoutRoot, string name, CancellationToken cancellationToken)
+    /// <returns>Each ref that could not be removed, with why; empty where all are gone.</returns>
+    public static async Task<IReadOnlyList<(string Ref, string Why)>> ForgetAsync(IGitClient gitClient, IFileSystem fileSystem, string mainCheckoutRoot, string name, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
-        return gitClient.DeleteRefsAsync(mainCheckoutRoot, [BaseRef(name), MovingRef(name)], cancellationToken);
+
+        return
+        [
+            .. await gitClient.DeleteRefsAsync(mainCheckoutRoot, [BaseRef(name), MovingRef(name)], cancellationToken).ConfigureAwait(false),
+            .. await new AgentSubmodules(gitClient, fileSystem).ForgetAsync(mainCheckoutRoot, name, cancellationToken).ConfigureAwait(false),
+        ];
     }
 
     private static async Task<string?> WriteAsync(IGitClient gitClient, string mainCheckoutRoot, string reference, string commit, CancellationToken cancellationToken)

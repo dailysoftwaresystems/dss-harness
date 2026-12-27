@@ -289,7 +289,7 @@ public sealed class AdvisorRunnerTests
         store.WriteDefinition(kit.Layout, call.Place!.Definition);
         store.WriteFlow(
             kit.Layout,
-            new FlowFile(1, "o1", "flow", FlowRunContext.DigestOf(call.Place.Definition), new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [new FlowStepRecord("orient", "nowhere.orient", false, "Done", 1, 1, [], [], "orient")], [], DateTimeOffset.UnixEpoch));
+            new FlowFile(2, "o1", "flow", FlowRunContext.DigestOf(call.Place.Definition), new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [new FlowStepRecord("orient", "nowhere.orient", false, "Done", 1, 1, [], [], "orient")], [], DateTimeOffset.UnixEpoch));
 
         var advice = await Runner(kit, agents).AdviseAsync(call, Token);
 

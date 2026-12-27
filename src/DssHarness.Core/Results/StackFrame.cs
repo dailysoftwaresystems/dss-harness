@@ -69,25 +69,9 @@ public sealed record StackFrame(
 /// <param name="Stack">The stack the tool printed for this level, innermost first, every frame of it as the tool printed it; empty where none was.</param>
 public abstract record ThrownLevel(string Type, string Message, IReadOnlyList<StackFrame> Stack)
 {
-    /// <summary>
-    /// How many frames of <see cref="Stack"/> an earlier release's digest left out of its middle, after its first
-    /// <see cref="StackTrace.EarlierCutAfter"/> - which the log still holds: read from such a digest and said again, never
-    /// made by this build, which keeps every frame; 0 where none were.
-    /// </summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public int StackCut { get; init; }
-
-    /// <summary>
-    /// How many causes below this level an earlier release's digest left out, every one below it counted: read from such a
-    /// digest and said again, never made by this build, which keeps every cause; 0 where none were.
-    /// </summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public int CausesCut { get; init; }
-
     /// <summary>What is wrong with this level alone, its frames among it; null when nothing is.</summary>
     internal string? LevelProblem()
         => string.IsNullOrWhiteSpace(Type) ? "an exception names no type"
-            : StackCut < 0 || CausesCut < 0 ? "it says a negative cut"
             : Stack.Select(frame => frame.Problem()).FirstOrDefault(wrong => wrong is not null);
 }
 
@@ -257,7 +241,7 @@ public sealed record ExceptionRecord(string Type, string Message, IReadOnlyList<
 /// <summary>
 /// An exception record as every record that keeps one writes and reads it - a step attempt's, a run's failure's - through the
 /// digest's one writer and reader of a thrown error (<see cref="ResultDigest.Thrown"/>, <see cref="ResultDigest.ExceptionOf"/>):
-/// one shape everywhere, its causes written only where there are any, an earlier release's nested chain read into the rows,
+/// one shape everywhere, its causes written only where there are any,
 /// and a record whose levels tell no chain refused as it is read (<see cref="ExceptionRecord.Problem"/>).
 /// </summary>
 internal sealed class ExceptionRecordJson : JsonConverter<ExceptionRecord>
@@ -277,15 +261,4 @@ internal sealed class ExceptionRecordJson : JsonConverter<ExceptionRecord>
 
         Json.JsonDepth.Write(writer, ResultDigest.Thrown(value), options);
     }
-}
-
-/// <summary>What a stack an earlier release's digest cut is read by.</summary>
-public static class StackTrace
-{
-    /// <summary>
-    /// Where an earlier release's digest cut a stack it held: after its first 48 frames, the last 16 kept after the cut. A
-    /// fact of that release's form, read to say the cut where it stood (<see cref="ThrownLevel.StackCut"/>); this build keeps
-    /// every frame and cuts none.
-    /// </summary>
-    public const int EarlierCutAfter = 48;
 }

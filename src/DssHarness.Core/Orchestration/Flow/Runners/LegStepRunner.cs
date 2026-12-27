@@ -475,13 +475,12 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
     /// <summary>
     /// The cut attempt's account out of the ledger a step's directory keeps, <see cref="OrchestratorLayout.StepLedgerFileName"/>
-    /// under <paramref name="layout"/>'s directory for the step: the lines it holds, where its legs' run wrote it whole - or a
-    /// release up to 0.7.2 did, which wrote it over with the lines so far as each leg ended - and where it holds none, as it is
+    /// under <paramref name="layout"/>'s directory for the step: the lines it holds, where its legs' run wrote it whole - and where it holds none, as it is
     /// written as the run begins (<see cref="FlowStepLegs"/>), those the record of the run it names holds (<see cref="RunLog"/>),
     /// one as each leg ended. All are read by the ledger's own reader (<see cref="LedgerDocument"/>), each a leg that ended, as
     /// its measure keeps it (<see cref="FlowStepLeg.Of"/>); and the attempt closed where its legs' work stopped - the latest the ledger was written
     /// and any record of the run it names was, each phase's log as it was written among them. Null where the directory holds
-    /// no ledger, one that names another attempt (<see cref="FlowStepLedgers"/>), or one that does not read, or the run's record does not - a line's digest among them: nothing of the attempt is taken then, and its run
+    /// no ledger, one that does not name the attempt (<see cref="FlowStepLedgers"/>), or one that does not read, or the run's record does not - a line's digest among them: nothing of the attempt is taken then, and its run
     /// closes where the engine would close it for a step that kept no record of its own - the run's last, as the resume
     /// reads it.
     /// </summary>
@@ -503,12 +502,11 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         try
         {
-            // The ledger as the step's legs' run kept it: written as the run began, naming it, and whole at its end. One that names
-            // another attempt is not this one's, and nothing its run kept is looked at; one that names none, as a release up to 0.7.2
-            // wrote it, is told from this attempt's by when it was written, which the engine reads from the account it is given.
+            // The ledger as the step's legs' run kept it: written as the run began, naming it, and whole at its end. One that does
+            // not name this attempt is not its own, and nothing its run kept is looked at.
             var document = LedgerDocument.Read(fileSystem.ReadAllText(ledger)) ?? throw new JsonException("the step's ledger is JSON's null");
 
-            if (!FlowStepLedgers.IsOf(document.Attempt, written: null, run.Attempt, began: null))
+            if (!FlowStepLedgers.IsOf(document.Attempt, run.Attempt))
             {
                 return null;
             }
@@ -522,7 +520,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
             var written = new DateTimeOffset(fileSystem.LastWriteTimeUtc(ledger), TimeSpan.Zero);
             var stopped = document.RunDirectory is { } records && LastWrittenUnder(fileSystem, records) is { } moved && moved > written ? moved : written;
 
-            return new FlowCutAttempt(new FlowStepAttempt(run.Attempt, Legs: lines.Count == 0 ? null : [.. lines.Select(FlowStepLeg.Of)]), [], stopped) { NamesItsAttempt = document.Attempt is not null };
+            return new FlowCutAttempt(new FlowStepAttempt(run.Attempt, Legs: lines.Count == 0 ? null : [.. lines.Select(FlowStepLeg.Of)]), [], stopped) { NamesItsAttempt = true };
         }
         catch (Exception failed) when (KnownCauses.FileFailure(failed) || failed is JsonException or InvalidOperationException || KnownCauses.Answerable(failed))
         {
@@ -963,8 +961,8 @@ public sealed class BuildStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// answered for the run's record (<see cref="FlowStepResult.Affected"/>), however the legs ended. A step of no work item
 /// has no changes to ask of, and every test of its legs runs, its output saying why. A step that runs the run's work items
 /// together (<c>filterFrom: items</c>) gives each leg what they kept on it (<see cref="FlowStepRun.Together"/>), and so does
-/// one whose filter read <c>run.affectedTests</c> while the record held units of no known giver: each leg whole for them,
-/// saying why (<see cref="FlowAffectedTestsFile.Unsourced"/>). Each red
+/// one whose filter read what is not known: each leg whole for it,
+/// saying why (<see cref="FlowAffectedTestsFile.WholeFor"/>). Each red
 /// leg is proved before the step answers - who broke each red test, run again with and without the item's own changes, or
 /// at a step of no work item, the gate, again in its tree and without each item that selected it (<see cref="RedProof"/>) -
 /// holding the step's tree until its attempt ends; each red entry of its output says each red test's verdict, and a leg

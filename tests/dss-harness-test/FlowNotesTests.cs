@@ -346,7 +346,7 @@ public sealed class FlowNotesTests
     public void TheReport_SaysEachNote_AndWhichItemsAnswerEachOther()
     {
         var other = FromAnAgent("n2", "It is not.") with { From = new FlowNoteFrom(ItemSteps.One, "lexer", $"{ItemSteps.One}.implement"), To = new FlowNoteTo(ItemSteps.Two, "parser"), Kind = "fault" };
-        var flow = new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, [], [], At);
+        var flow = new FlowFile(2, "o1", "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, [], [], At);
         var report = FlowRunReport.Of(new FlowRunReportSource(new OrchestratorLayout("o1", Path.GetTempPath()), flow)
         {
             Notes = [new FlowNoteFate(FromAnAgent(), $"{ItemSteps.One}.implement", At, Over: false), new FlowNoteFate(other, null, null, Over: false)],
@@ -365,7 +365,7 @@ public sealed class FlowNotesTests
     {
         static long Cost(int count)
         {
-            var flow = new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0,
+            var flow = new FlowFile(2, "o1", "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0,
                 [.. Enumerable.Range(0, count).Select(at => ItemSteps.Group($"rounds#1.items[{at}]", $"i{at}", carriesOn: $"rounds#1.items[{at}]"))], [], At);
             var notes = Notes([.. Enumerable.Range(0, count).Select(at => Hint($"n{at + 1}", $"rounds#1.items[{at}]", $"t{at}"))]);
             return Core.Work.Counted(() => Assert.Equal(count, FlowNoteFate.Of(notes, flow, FlowItems.Of(flow), _ => []).Count));

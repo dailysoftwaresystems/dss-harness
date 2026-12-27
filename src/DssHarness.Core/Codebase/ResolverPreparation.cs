@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Agents;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 
@@ -248,13 +249,13 @@ public sealed class ResolverPreparation(IProcessRunner runner, IEnumerable<strin
         if (command is ResolverCommand.Told told)
         {
             var failed = ran is { } together ? together.Failed : (await RunAsync(entry, told, directory, cancellationToken).ConfigureAwait(false)).Failed;
-            prepared = new ResolverPrepared.Ran(entry.Language, project, told.Shown, directory, failed, Withheld(entry));
+            prepared = new ResolverPrepared.Ran(entry.Language, project, told.ShownIn(directory, root), directory, failed, Withheld(entry));
         }
         else
         {
             // What its command needs that cannot be told is said as the project's doubt, nothing run.
             var untold = (ResolverCommand.Untold)command;
-            prepared = new ResolverPrepared.Unrun(entry.Language, project, untold.Shown, directory, untold.Why);
+            prepared = new ResolverPrepared.Unrun(entry.Language, project, untold.ShownIn(directory, root), directory, untold.Why);
         }
 
         _prepared[(entry.Language, project)] = (prepared, await entry.StandingAsync(project, cancellationToken).ConfigureAwait(false));
@@ -481,11 +482,39 @@ public abstract record ResolverCommand
     {
     }
 
-    /// <summary>The command as a record and a doubt show it: its words joined.</summary>
-    public abstract string Shown { get; }
+    /// <summary>The command as a record and a doubt show it: one a person pastes in <paramref name="directory"/>, where it ran, each path of the tree written from there, in any tree that holds the same files.</summary>
+    /// <param name="directory">The folder it runs in, absolute.</param>
+    /// <param name="root">The tree's root, absolute.</param>
+    public abstract string ShownIn(string directory, string root);
+
+    /// <summary><paramref name="word"/> as a person types it as one word of a command: in quotes where a shell would part it.</summary>
+    /// <param name="word">The word, as its program is given it.</param>
+    internal static string Typed(string word) => word.Length > 0 && word.All(character => char.IsLetterOrDigit(character) || "-_./\\:=+@%~,".Contains(character, StringComparison.Ordinal)) ? word : $"\"{word}\"";
 
     /// <summary>The words of <paramref name="program"/> and <paramref name="arguments"/>, joined as a command is shown.</summary>
-    private static string Joined(string program, IReadOnlyList<string> arguments) => string.Join(' ', [program, .. arguments]);
+    private string Joined(string program, IReadOnlyList<string> arguments, string directory, string root)
+        => string.Join(' ', arguments.Select(argument => string.Join(';', argument.Split(';').Select(part => From(part, directory, root)))).Prepend(program).Select(Typed));
+
+    /// <summary><paramref name="part"/>, a path or what a value is given by with one after its <c>=</c>, with a path of the tree written from <paramref name="directory"/>.</summary>
+    private string From(string part, string directory, string root)
+    {
+        var at = part.IndexOf('=', StringComparison.Ordinal) + 1;
+
+        // A value may be written otherwise than it is read, a path's blank as %20: what it names is what the program reads.
+        var values = at > 0 ? Values : null;
+        var path = values is null ? part[at..] : values.Read(part[at..]);
+
+        if (!Path.IsPathFullyQualified(path) || !PathContainment.IsInsideOrSame(root, path, PathCase.ComparisonOf(PathCase.Comparer)))
+        {
+            return part;
+        }
+
+        var from = PathContainment.Forward(Path.GetRelativePath(directory, path));
+        return part[..at] + (values is null ? from : values.Write(from));
+    }
+
+    /// <summary>How the program is given what stands after an argument's <c>=</c>; null where it reads each as it is written.</summary>
+    public ResolverValues? Values { get; init; }
 
     /// <summary>The toolchain's command that prepares the project: run once, from its folder.</summary>
     /// <param name="Program">The program.</param>
@@ -493,7 +522,7 @@ public abstract record ResolverCommand
     public sealed record Told(string Program, IReadOnlyList<string> Arguments) : ResolverCommand
     {
         /// <inheritdoc/>
-        public override string Shown => Joined(Program, Arguments);
+        public override string ShownIn(string directory, string root) => Joined(Program, Arguments, directory, root);
     }
 
     /// <summary>
@@ -502,6 +531,9 @@ public abstract record ResolverCommand
     /// </summary>
     public sealed record Untold : ResolverCommand
     {
+        private readonly string _program;
+        private readonly IReadOnlyList<string> _told;
+
         /// <summary>The command <paramref name="program"/> <paramref name="told"/>, as far as it is told, not run for <paramref name="why"/>.</summary>
         /// <param name="program">The program it would run.</param>
         /// <param name="told">Its arguments as far as they are told.</param>
@@ -512,17 +544,23 @@ public abstract record ResolverCommand
             ArgumentNullException.ThrowIfNull(told);
             ArgumentException.ThrowIfNullOrWhiteSpace(why);
 
-            Shown = Joined(program, told);
+            _program = program;
+            _told = [.. told];
             Why = why;
         }
 
         /// <inheritdoc/>
-        public override string Shown { get; }
+        public override string ShownIn(string directory, string root) => Joined(_program, _told, directory, root);
 
         /// <summary>Why it is not run: what it needs that cannot be told.</summary>
         public string Why { get; }
     }
 }
+
+/// <summary>How a program that reads a value otherwise than it is written is given one, as MSBuild is a blank written <c>%20</c>.</summary>
+/// <param name="Read">A value as the program reads it, of what is written.</param>
+/// <param name="Write">What is written, of a value as the program is to read it.</param>
+public sealed record ResolverValues(Func<string, string> Read, Func<string, string> Write);
 
 /// <summary>
 /// What the resolver's preparation did for a project, one of two cases and never both, as its command is
@@ -554,7 +592,7 @@ public abstract record ResolverPrepared
     public string Project { get; }
 
     /// <summary>
-    /// The project's own command, its words joined: what ran, or what would have, as far as it is told. Where one command prepared it with others
+    /// The project's own command, as a person pastes it in <see cref="Directory"/> (<see cref="ResolverCommand.ShownIn"/>): what ran, or what would have, as far as it is told. Where one command prepared it with others
     /// (<see cref="IResolverPreparationEntry.PrepareAllAsync"/>), which does for each what its own does, it is its own all the same, so what is kept of a project says nothing of which others were not ready.
     /// </summary>
     public string Command { get; }

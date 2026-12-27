@@ -266,12 +266,11 @@ public sealed record LaunchIsolation(
     public ProcessIsolation? ForClaudeCode => Mechanism is not null && ClaudeCode is not null ? new ProcessIsolation(Mechanism, ClaudeCode) { Says = Said() } : null;
 
     /// <summary>
-    /// What every launch whose ground writes a linked worktree - an agent an earlier version of this tool made - says as it
-    /// starts, each tree one saying: inside the isolation the work writes the tree's own git directory alone, so git add and
-    /// git fetch fail there, and the remedy names the verbs that give the agent a repository of its own. Empty where no tree
+    /// What every launch whose ground writes a linked worktree says as it starts, each tree one saying: inside the isolation
+    /// the work writes the tree's own git directory alone, so git add and git fetch fail there. Empty where no tree
     /// the ground writes is a linked worktree, and where it runs under no mechanism, whose denial nothing fails.
     /// </summary>
-    public IReadOnlyList<string> LegacyWorktrees { get; init; } = [];
+    public IReadOnlyList<string> LinkedWorktrees { get; init; } = [];
 
     /// <summary>
     /// What a launch says as an attempt of it starts a process of the agent's - Claude Code's - with no isolation of the
@@ -506,13 +505,11 @@ public sealed record ExecutionIsolation(
     public string? Outside { get; init; }
 
     /// <summary>
-    /// What an execution whose ground writes a linked worktree - a leg pinned to a plain worktree, an agent an earlier
-    /// version of this tool made - says on the leg's line as its work starts, each tree one saying: inside the isolation
-    /// the work writes the tree's own git directory alone, so git add and git fetch fail there, and the remedy names the
-    /// verbs that give the agent a repository of its own. Empty where no tree the ground writes is a linked worktree, and
+    /// What an execution whose ground writes a linked worktree - a leg pinned to a plain worktree - says on the leg's line as its work starts, each tree one saying: inside the isolation
+    /// the work writes the tree's own git directory alone, so git add and git fetch fail there. Empty where no tree the ground writes is a linked worktree, and
     /// where it runs under no mechanism, whose denial nothing fails.
     /// </summary>
-    public IReadOnlyList<string> LegacyWorktrees { get; init; } = [];
+    public IReadOnlyList<string> LinkedWorktrees { get; init; } = [];
 
     /// <summary>
     /// What is said as its work starts of each place it hides that a link leads onto a drive of the Windows machine, in a WSL
@@ -905,7 +902,7 @@ public sealed class AgentIsolation(
             ClaudeCode = held.ClaudeCode,
             Release = held.Release,
             After = held.After,
-            LegacyWorktrees = held.Legacy,
+            LinkedWorktrees = held.LinkedWorktrees,
             HiddenOnADrive = held.HiddenOnADrive,
             Readable = held.Readable,
         };
@@ -964,7 +961,7 @@ public sealed class AgentIsolation(
             Release = release,
             After = held.After,
             Outside = outside,
-            LegacyWorktrees = held.Legacy,
+            LinkedWorktrees = held.LinkedWorktrees,
             HiddenOnADrive = held.HiddenOnADrive,
             Readable = held.Readable,
         };
@@ -1094,13 +1091,12 @@ public sealed class AgentIsolation(
         var cachesRoot = Path.Combine(root, IsolationCaches.Directory);
         var comparer = PathCase.Comparer;
 
-        // A tree the ground writes that is one of git's linked worktrees - an agent an earlier version of this tool made -
-        // is said at the launch: the work writes its own git directory alone there, so git add and git fetch fail inside the
-        // isolation, and the remedy names the verbs that give the agent a repository of its own.
-        var legacy = gitPlaces.Directories
+        // A tree the ground writes that is one of git's linked worktrees is said at the start: the work writes its own git
+        // directory alone there, so git add and git fetch fail inside the isolation.
+        var linkedWorktrees = gitPlaces.Directories
             .Where(directory => ground.WritableRoots.Any(writable => comparer.Equals(PlaceOf(writable), PlaceOf(directory.Tree)))
                 && !comparer.Equals(Real(directory.GitDirectory), Real(directory.CommonDirectory)))
-            .Select(directory => $"'{directory.Tree}' is a linked worktree an earlier version made: git add and fetch fail there; delete-agent and a new agent give it a repository of its own")
+            .Select(directory => $"'{directory.Tree}' is one of git's linked worktrees: git add and git fetch fail there inside the isolation")
             .ToList();
 
         // What is written: the ground's roots, and what git writes of a tree that is itself written - its own git directory,
@@ -1192,7 +1188,7 @@ public sealed class AgentIsolation(
             return LedAway(spelt)?.Said();
         }
 
-        return new Held(mode, mechanism, built.Profile with { LedAway = LedSince }, built.ClaudeCode is { } claude ? claude with { LedAway = LedSince } : null, null, null, legacy, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)))
+        return new Held(mode, mechanism, built.Profile with { LedAway = LedSince }, built.ClaudeCode is { } claude ? claude with { LedAway = LedSince } : null, null, null, linkedWorktrees, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)))
         {
             HiddenOnADrive = built.HiddenOnADrive,
             Readable = built.Readable,
@@ -1200,7 +1196,7 @@ public sealed class AgentIsolation(
     }
 
     /// <summary>A decision as the builder makes it, before it is a launch's or an execution's.</summary>
-    private sealed record Held(string Mode, IIsolationMechanism? Mechanism, IsolationProfile? Profile, IsolationProfile? ClaudeCode, string? Without, string? Remedy, IReadOnlyList<string> Legacy, Action? Release, Func<Action<WaitTold>?, CancellationToken, Task<string?>>? After = null)
+    private sealed record Held(string Mode, IIsolationMechanism? Mechanism, IsolationProfile? Profile, IsolationProfile? ClaudeCode, string? Without, string? Remedy, IReadOnlyList<string> LinkedWorktrees, Action? Release, Func<Action<WaitTold>?, CancellationToken, Task<string?>>? After = null)
     {
         /// <summary>The place no reader can tell that leaves it no mechanism under either mode (<see cref="IsolationDecision.Unplaced"/>).</summary>
         public UnplacedPlace? Unplaced { get; init; }
@@ -2557,8 +2553,8 @@ public sealed class AgentIsolation(
     /// <c>worktrees/</c>, hold no write (<see cref="GitPlacesAsync"/>); a linked worktree's is its
     /// directory under the common directory's <c>worktrees/</c>, and the common directory itself - its <c>objects/</c>,
     /// its <c>refs/</c> and its <c>reftable/</c> wherever the repository keeps them, its <c>logs/</c> and Git LFS's
-    /// <c>lfs/</c> - is read-only to the work, so git add and git fetch fail inside the isolation there, an agent an
-    /// earlier version made and a leg pinned to a plain worktree among them. What is left in a git directory it wrote
+    /// <c>lfs/</c> - is read-only to the work, so git add and git fetch fail inside the isolation there, a leg
+    /// pinned to a plain worktree among them. What is left in a git directory it wrote
     /// that no rule holds is looked at once the work has run
     /// (<see cref="IsolationDecision.AfterwardAsync(CancellationToken)"/>).
     /// </summary>

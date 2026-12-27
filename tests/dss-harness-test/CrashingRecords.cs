@@ -91,11 +91,11 @@ internal sealed class CrashingRecords(IFlowRecords inner, Func<FlowUpdatesFile, 
     }
 
     /// <inheritdoc/>
-    public override void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
+    public override void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid)
     {
         if (!_ended)
         {
-            base.AffectedTests(ids, entries, beganSchema1, unknownsSaid);
+            base.AffectedTests(ids, entries, unknownsSaid);
         }
     }
 

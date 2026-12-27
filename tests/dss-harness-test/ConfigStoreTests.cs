@@ -296,8 +296,8 @@ public sealed class ConfigStoreTests
 
     /// <summary>
     /// Every options the harness reads a file of its own with but a saved ledger's, whose reader holds them to itself
-    /// (<c>OutageLedgerTests</c> holds those): the configuration's, the state files' whole and a line at a time, the host
-    /// agent's and a frozen definition's.
+    /// (<c>OutageLedgerTests</c> holds those): the configuration's, the state files' whole and a line at a time, and the host
+    /// agent's.
     /// </summary>
     private static readonly JsonSerializerOptions[] ReadingOptions =
         [
@@ -305,7 +305,6 @@ public sealed class ConfigStoreTests
             JsonStateFile.Options,
             JsonStateFile.LineOptions,
             Core.Hosts.HostAgentProtocol.JsonOptions,
-            Core.Orchestration.Flow.FrozenDefinition.ReadOptions,
         ];
 
     /// <summary>
@@ -1002,8 +1001,6 @@ public sealed class ConfigStoreTests
     [InlineData(".git/worktrees")]
     [InlineData(".m")]
     [InlineData(".m/trees")]
-    [InlineData(".mutations")]
-    [InlineData(".mutations/trees")]
     [InlineData(".legs")]
     [InlineData(".Legs/trees")]
     public void Load_RejectsAWorktreesRootThatIsOrIsInsideGitTheOrchestratorsDirectoryOrASlot(string root)
@@ -2260,22 +2257,6 @@ public sealed class ConfigStoreTests
             },
             1_000,
             "hosts looked up among their entries");
-
-    /// <summary>
-    /// A test section's <c>configs</c> was written by init and checked against buildConfigs, and nothing read
-    /// it: a file naming release there tested only the config each leg names. Refused as the key nothing reads it is, saying what
-    /// decides the config a leg tests.
-    /// </summary>
-    [Theory]
-    [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "configs": ["debug"] } } ] }""", "project 'main' test configs")]
-    [InlineData("""{ "legs": { "nix": { "test": { "configs": [] } } } }""", "leg 'nix' test configs")]
-    public void Load_RefusesATestSectionsConfigs_AsAKeyNothingReads(string json, string owner)
-    {
-        var exception = LoadInvalid(json);
-
-        Assert.Contains($"{owner} is not read, and never was", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("Each leg builds and tests the one build config its 'config' names", exception.Message, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void Load_RejectsAToolPlatformThatIsNotOne()
@@ -3629,24 +3610,6 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// exec, whose named commands no command ever ran, is refused wherever the file still says it - given empty, holding
-    /// entries, in any case - saying that each is a set-up's command now and how to run one: a file that still declares it
-    /// reads as declaring something the tool does.
-    /// </summary>
-    [Theory]
-    [InlineData("""{ "exec": {} }""")]
-    [InlineData("""{ "Exec": {} }""")]
-    [InlineData("""{ "exec": { "e2e": { "command": ["docker", "compose", "up"] } } }""")]
-    public void Exec_IsRefused_EvenEmpty_SayingSetUpTookItsPlace(string json)
-    {
-        var exception = LoadInvalid(json);
-
-        Assert.Contains("exec is no longer read, and no command ever ran what it named.", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("\"setUp\": { \"<name>\": { \"up\": [\"<program>\", \"<argument>\"], \"down\": [\"<program>\", \"<argument>\"] } }", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("'dssharness up <name>' and 'dssharness down <name>'", exception.Message, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A set-up's commands written in a shape that is no list of commands - a number, an empty list, a map naming nothing, a
     /// platform's entry that is no list, a platform named twice, a list mixing words and commands, a word or a command's word
     /// that is no string, a command in a phase's shape with a key it does not take, without its command, or naming a
@@ -3925,85 +3888,27 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// A key this tool retired is refused like any unknown one, saying what took its place: told only
-    /// that compilerCacheDirectory is unknown, a reader deletes the line and loses the per-host store
-    /// it was there for.
+    /// A key nothing reads is refused wherever it is written, naming it, what an earlier build read among them: a key that
+    /// loads is a key that is read, and no build keeps a word of what one was.
     /// </summary>
     [Theory]
-    [InlineData("""{ "hosts": { "local": { "compilerCacheDirectory": "/cache" } } }""", "hosts.local compilerCacheDirectory")]
-    [InlineData("""{ "hosts": { "ssh": { "mac.mini": { "repositoryPath": "/r", "CompilerCacheDirectory": "/cache" } } } }""", "hosts.ssh 'mac.mini' compilerCacheDirectory")]
-    [InlineData("""{ "hosts": { "wsl": { "Ubuntu": { "repositoryPath": "~/r", "compilerCacheDirectory": "/cache" } } } }""", "hosts.wsl 'Ubuntu' compilerCacheDirectory")]
-    public void ARetiredKey_IsRefused_SayingWhatTookItsPlace(string json, string where)
+    [InlineData("""{ "exec": {} }""", "exec")]
+    [InlineData("""{ "hosts": { "local": { "compilerCacheDirectory": "/cache" } } }""", "compilerCacheDirectory")]
+    [InlineData("""{ "projects": [ { "name": "main", "type": "cmake", "test": { "configs": ["debug"] } } ] }""", "configs")]
+    [InlineData("""{ "agentProviders": [] }""", "agentProviders")]
+    [InlineData("""{ "agentTiers": { "best": [] } }""", "agentTiers")]
+    [InlineData("""{ "providers": [{ "name": "zai", "apiKeyName": "ZAI_API_KEY" }] }""", "apiKeyName")]
+    [InlineData("""{ "agentClients": { "claude-api": { "contextTokens": 1000000 } } }""", "contextTokens")]
+    [InlineData("""{ "agentPolicy": { "commandTimeoutSeconds": 60 } }""", "commandTimeoutSeconds")]
+    [InlineData("""{ "agentPolicy": { "maxCommandTimeoutSeconds": 3600 } }""", "maxCommandTimeoutSeconds")]
+    [InlineData("""{ "agentContext": { "continuation": {} } }""", "continuation")]
+    [InlineData("""{ "agentWebSearch": { "resultsPerSource": 3 } }""", "resultsPerSource")]
+    public void AKeyNothingReads_IsRefusedNamingIt(string json, string key)
     {
-        var exception = LoadInvalid(json);
+        var refused = LoadInvalid(json).Message;
 
-        Assert.Contains($"{where} is no longer read", exception.Message, StringComparison.Ordinal);
-        Assert.Contains("\"CCACHE_DIR\"", exception.Message, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The agent sections of the plan before the configuration owned them are refused naming the sections that
-    /// replaced them, so a reader moves their meaning instead of deleting their lines.
-    /// </summary>
-    [Theory]
-    [InlineData("""{ "agentProviders": [] }""", "agentProviders is no longer read: a provider and its models are declared under providers, and a step names none of it - a model's code is listed by one provider, which it names")]
-    [InlineData("""{ "agentProviders": [{ "name": "anthropic" }] }""", "agentProviders is no longer read: a provider and its models are declared under providers, and a step names none of it - a model's code is listed by one provider, which it names")]
-    [InlineData("""{ "agentTiers": { "best": [] } }""", "agentTiers is no longer read: which models a tier runs on, in the order they are tried, is declared under tierConfig")]
-    public void TheRetiredAgentSections_AreRefusedNamingWhatTookTheirPlace(string json, string expected)
-    {
-        var exception = LoadInvalid(json);
-
-        Assert.Contains(expected, exception.Message, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The one-name form of a provider's keys, of the plan before 2026-10-20, is refused naming the list that
-    /// replaced it: a reader moves the key's name into the list instead of deleting its line.
-    /// </summary>
-    [Theory]
-    [InlineData("""{ "providers": [{ "name": "zai", "apiKeyName": "ZAI_API_KEY" }] }""", "providers 'zai': 'apiKeyName' is no key of a provider: list its keys under apiKeyNames, in the order they are tried")]
-    [InlineData("""{ "providers": [{ "apiKeyName": "ZAI_API_KEY" }] }""", "providers #1: 'apiKeyName' is no key of a provider: list its keys under apiKeyNames, in the order they are tried")]
-    public void AProvidersOneNameFormOfItsKeys_IsRefusedNamingTheList(string json, string expected)
-    {
-        var exception = LoadInvalid(json);
-
-        Assert.Contains(expected, exception.Message, StringComparison.Ordinal);
-    }
-
-    /// <summary>Both retired agent sections in one file are each refused, each naming what took its place: neither hides the other.</summary>
-    [Fact]
-    public void BothRetiredAgentSections_AreEachRefused()
-    {
-        using var temp = new TempDirectory();
-        var path = temp.WriteFile("config.json", """{ "agentProviders": [], "agentTiers": {} }""");
-
-        var exception = Assert.Throws<ConfigException>(() => CreateStore().Load(path));
-
-        Assert.Equal(
-            $"'{path}' could not be read, for it has 2 problem(s):"
-                + $"{Environment.NewLine}  - agentProviders is no longer read: a provider and its models are declared under providers, and a step names none of it - a model's code is listed by one provider, which it names"
-                + $"{Environment.NewLine}  - agentTiers is no longer read: which models a tier runs on, in the order they are tried, is declared under tierConfig",
-            exception.Message);
-    }
-
-    /// <summary>
-    /// A client's contextTokens and maxOutputTokens, keys of a client before 2026-10-19, are refused naming the model's
-    /// keys that hold them now: no key of a client holds a size, which is its model's, under its provider.
-    /// </summary>
-    [Fact]
-    public void AClientsRetiredSizes_AreRefusedNamingTheModelsKeys()
-    {
-        using var temp = new TempDirectory();
-        var path = temp.WriteFile("config.json", """{ "agentClients": { "claude-api": { "contextTokens": 1000000, "maxOutputTokens": 128000 }, "glm": { "maxOutputTokens": 131072 } } }""");
-
-        var exception = Assert.Throws<ConfigException>(() => CreateStore().Load(path));
-
-        Assert.Equal(
-            $"'{path}' could not be read, for it has 3 problem(s):"
-                + $"{Environment.NewLine}  - agentClients 'claude-api': 'contextTokens' is no key of a client: what a model's context holds is its own entry's contextTokens, under its provider"
-                + $"{Environment.NewLine}  - agentClients 'claude-api': 'maxOutputTokens' is no key of a client: the most a model's reply holds is its own entry's maxOutputTokens, under its provider"
-                + $"{Environment.NewLine}  - agentClients 'glm': 'maxOutputTokens' is no key of a client: the most a model's reply holds is its own entry's maxOutputTokens, under its provider",
-            exception.Message);
+        Assert.Contains($"'{key}'", refused, StringComparison.Ordinal);
+        Assert.DoesNotContain("no longer read", refused, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -4101,62 +4006,6 @@ public sealed class ConfigStoreTests
             $"'{path}' could not be read, for it has 2 problem(s):{Environment.NewLine}  - providers[0] 'zai' api 'api.z.ai' is no absolute https address; an address is the company's own or a gateway's, and http only for localhost"
                 + $"{Environment.NewLine}  - agentPolicy.restrictions[0] 'Fly(a*b)' is no rule this tool reads: the verbs are Write, Read and Web",
             exception.Message);
-    }
-
-    /// <summary>
-    /// agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, for no agent runs a command line: a
-    /// configuration that names either is refused, each said - one never hides the other - naming what bounds a leg tool's
-    /// run, and nothing of it is read.
-    /// </summary>
-    [Fact]
-    public void CommandTimeoutSeconds_IsRefusedNamingWhatBoundsALegTool()
-    {
-        var both = LoadInvalid("""{ "agentPolicy": { "commandTimeoutSeconds": 60, "maxCommandTimeoutSeconds": 3600 } }""");
-
-        foreach (var key in new[] { "commandTimeoutSeconds", "maxCommandTimeoutSeconds" })
-        {
-            Assert.Contains(
-                $"agentPolicy.{key} is no longer read: no agent runs a command line. A leg tool's run is bounded as a leg step's is - its "
-                    + "legs' own bounds, the step's stallSeconds, timeoutMinutes and budget - and a program an agent runs by the step's alone",
-                both.Message,
-                StringComparison.Ordinal);
-        }
-
-        var one = LoadInvalid("""{ "agentPolicy": { "commandTimeoutSeconds": 60 } }""");
-
-        Assert.Contains("agentPolicy.commandTimeoutSeconds is no longer read: no agent runs a command line.", one.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("maxCommandTimeoutSeconds", one.Message, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A Run(...) rule is retired, for no agent runs a command line: one the configuration declares is refused by its index,
-    /// whatever its pattern says, saying to delete it - and a rule of another verb beside it reads.
-    /// </summary>
-    [Fact]
-    public void ARunRule_IsRefusedAsRetired()
-    {
-        var exception = LoadInvalid("""{ "agentPolicy": { "restrictions": ["Write(.github/**)", "Run(git push *)", "Run(a*b)"] } }""");
-
-        foreach (var (at, rule) in new[] { (1, "Run(git push *)"), (2, "Run(a*b)") })
-        {
-            Assert.Contains(
-                $"agentPolicy.restrictions[{at}] '{rule}' is no longer read: no agent runs a command line, and no rule narrows which program "
-                    + "its run capability runs; delete the rule",
-                exception.Message,
-                StringComparison.Ordinal);
-        }
-
-        Assert.DoesNotContain("restrictions[0]", exception.Message, StringComparison.Ordinal);
-    }
-
-    /// <summary>An unknown key that was never read is refused as unknown, with nothing said to take its place.</summary>
-    [Fact]
-    public void AnUnknownKey_IsNotMistakenForARetiredOne()
-    {
-        var exception = LoadInvalid("""{ "hosts": { "local": { "compilerCache": "/cache" } } }""");
-
-        Assert.Contains("compilerCache", exception.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("no longer read", exception.Message, StringComparison.Ordinal);
     }
 
     /// <summary>

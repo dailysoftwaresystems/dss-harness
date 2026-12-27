@@ -31,6 +31,9 @@ Where a line says that a step left no output, that thing was not read or did not
 
 ## The plan
 
+Builders of items at work side by side can list one another's items and send one another a note, by tools the engine gives them: an
+item that has its builder tell another's needs nothing more.
+
 Summary: {plan.latest.summary}
 
 The plan's own definition of done: {plan.latest.done}

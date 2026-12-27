@@ -46,7 +46,7 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
         {
             if (await gitClient.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false) is { } head)
             {
-                size = await WorktreeRoom.OnDiskAsync(gitClient, main, head, cancellationToken).ConfigureAwait(false);
+                size = await WorktreeRoom.OnDiskAsync(gitClient, fileSystem, main, head, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))

@@ -265,7 +265,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
             return new(null, _ => old) { TooOld = true };
         }
 
-        var (info, untold) = await AskAsync(["--info"], folder, new Dictionary<string, string?>(_environment, StringComparer.Ordinal) { [UiLanguage] = "en" }, cancellationToken).ConfigureAwait(false);
+        var (info, untold) = await AskAsync(["--info"], folder, _environment, cancellationToken).ConfigureAwait(false);
 
         if (untold is not null)
         {

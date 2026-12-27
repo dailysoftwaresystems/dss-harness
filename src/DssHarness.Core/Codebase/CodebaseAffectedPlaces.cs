@@ -281,6 +281,9 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>What each include of a file asked of stands within (<see cref="HoldersIn"/>).</summary>
     private readonly Dictionary<string, (Dictionary<int, ExtractNode> Held, HashSet<int> Unheld)> _holders = new(StringComparer.Ordinal);
 
+    /// <summary>The lines of each file asked of whose texts may be used where nothing is told (<see cref="IsNamed"/>).</summary>
+    private readonly Dictionary<string, HashSet<int>> _untold = new(StringComparer.Ordinal);
+
     /// <summary>What each file asked of includes, at any remove, itself among it, by id (<see cref="IsOfItsOwnMacro"/>).</summary>
     private readonly Dictionary<string, HashSet<string>> _includes = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Test, string? Type), int> _runOrders = [];
@@ -535,6 +538,12 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
         if (change.Id is { } id && queries.PartIn(id, change.Path) is { } part)
         {
+            // Whether a macro is defined at all is asked where nothing uses it (#ifdef), which no compiler says: one that was not there before, or is no more, is what its file is loaded with.
+            if (part.Node.Textual && !_was[change].Any(was => was.Held))
+            {
+                yield return Step(Key(Loaded, file), Holds);
+            }
+
             foreach (var step in OfText(change.Path, part.Node, changed: true))
             {
                 yield return step;
@@ -586,6 +595,26 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         {
             yield return Step(Key(Loaded, CodeGraphIds.FileId(path)), Holds);
         }
+    }
+
+    /// <summary>
+    /// Whether all that may use the text <paramref name="node"/> is in the file at <paramref name="path"/>, a macro's, is told: a compiler bound the file in every unit that reads it, something names the
+    /// macro, and its resolver marks no use of it as one that may be where nothing says (<see cref="CodeGraphResolverMarks.UsesUntold"/>).
+    /// </summary>
+    private bool IsNamed(string path, ExtractNode node)
+    {
+        if (!IsBoundFile(path))
+        {
+            return false;
+        }
+
+        if (!_untold.TryGetValue(path, out var untold))
+        {
+            untold = _untold[path] = Work.Each(queries.ExtractOf(path)!.Dynamic)
+                .Where(mark => mark.Kind is CodeGraphResolverMarks.UsesUntold or CodeGraphResolverMarks.PartlyBound).Select(mark => mark.Kind == CodeGraphResolverMarks.PartlyBound ? 0 : mark.Line).ToHashSet();
+        }
+
+        return !untold.Contains(0) && !untold.Contains(node.Start) && _index.Sure(node.Id.Whole(), Naming).Any(step => step.To != node.Id.Whole());
     }
 
     /// <summary>Whether each macro the use <paramref name="id"/> in the file at <paramref name="path"/> is of is defined there or in what that includes, at any remove, or by no file of the tree: then it is one thing to all that include the file.</summary>
@@ -972,7 +1001,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
                 RunsIt);
         }
 
-        if ((node.Top && !node.WithHolder) || node.Textual)
+        if ((node.Top && !node.WithHolder) || (node.Textual && !IsNamed(path, node)))
         {
             yield return Step(Key(Loaded, file), Holds);
         }

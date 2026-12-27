@@ -229,13 +229,6 @@ public sealed record FlowEvent(
 /// The plan update this instance was raised to plan, by its id - the visit of the step the <c>amend</c> block names; null
 /// for every step an update did not raise.
 /// </param>
-/// <param name="Told">
-/// Each telling of the step by a plan update, as a record an earlier build wrote kept them inside it: read for ever, never
-/// written - the resume that takes such a run up makes the step's log whole of them once and writes its record naming the
-/// log (<c>FlowResume.Load</c>). This build keeps them in the step's own log of them beside its record (<see cref="ToldKept"/>), a line for each
-/// telling and for each taking out of one, written once, so a step told by as many updates as a run takes writes what they are,
-/// never every telling again at each write of its record. Null where none did, and in every record this build writes.
-/// </param>
 /// <param name="EndedFor">
 /// The plan update a piece of which ended this visit in order, by its id: a step in flight in an instance of the work-item
 /// group the piece brought to rest, from when it was stopped, and that instance's own group record from the moment the
@@ -299,25 +292,20 @@ public sealed record FlowEvent(
 /// The record of a visit of the recovery: what it puts right (<see cref="FlowRecoveryThread"/>), decided as the visit was
 /// made and written with its first record, so a resume goes on in the thread the session that made it chose - the
 /// visits that go on with one diagnostician's conversation and work in its agent are the same in every session. Null
-/// for every other record: a visit's record that keeps none is one only a release older than 0.7.0 wrote, refused
-/// where it is met (<see cref="FlowStepRecord.OnlyOlderReleasesWrote"/>).
+/// for every other record: every visit's record keeps it.
 /// </param>
 /// <param name="RaisedByAttempt">
 /// A handler's or a recovery's visit: the attempt of the instance <paramref name="RaisedBy"/> names whose ending raised
 /// it, written with its first record - a source run again as a new attempt raises its handlers anew for that attempt's
-/// ending, so which raise answers which ending is read from here. Null for every other record. A visit of the recovery a
-/// release up to 0.7.2 made names none - those releases wrote it of a handler's visit alone - and is read as attempt 0,
-/// which no source's attempt is; a handler's visit whose record names none is one only a release older than 0.7.0 wrote,
-/// refused where it is met (<see cref="FlowStepRecord.OnlyOlderReleasesWrote"/>).
+/// ending, so which raise answers which ending is read from here. Null for every other record.
 /// </param>
 /// <param name="Reruns">
 /// A visit of the recovery that ended done: what it sent the run back to as what it put right runs again - each by the id
 /// of the instance it sent back, the step whose failure it took or the reporter of an issue it fixed - each written in
 /// the same write as that decision, the redirect or the question the redirect asks, so a session that goes on decides
 /// none of them again, whatever became of it: made, given up by a <c>no</c>, dropped with a work item a plan update
-/// brings to rest, or resetting nothing. Empty from its done record until one is decided; null for every other record:
-/// a done visit whose record keeps none is one only a release older than 0.7.0 wrote, refused where it is met
-/// (<see cref="FlowStepRecord.OnlyOlderReleasesWrote"/>). A handler put right is run again as a new visit, whose own first
+/// brings to rest, or resetting nothing. Empty from its done record until one is decided; null for every other record.
+/// A handler put right is run again as a new visit, whose own first
 /// record says it (<see cref="RaisedByAttempt"/>).
 /// </param>
 /// <param name="Retried">
@@ -406,7 +394,6 @@ public sealed record FlowStepRecord(
     bool? Copied = null,
     IReadOnlyList<FlowTargetRecord>? Targets = null,
     string? RaisedByUpdate = null,
-    IReadOnlyList<FlowStepTold>? Told = null,
     string? EndedFor = null,
     string? PieceOf = null,
     string? AgainOf = null,
@@ -484,8 +471,7 @@ public sealed record FlowStepRecord(
     /// How far the step's own log of its tellings by plan updates reads (<see cref="OrchestratorLayout.StepToldFileName"/>):
     /// its lines up to the byte this names are the record's, folded into what the step was told by
     /// <see cref="FlowStepTellings.Fold"/> - lines past it a crash between the log's write and the record's left, none of
-    /// the record's, which the next write of the log cuts. Null where the step was told nothing, and in a record an earlier
-    /// build wrote, whose tellings, where it kept any, are its own (<see cref="Told"/>).
+    /// the record's, which the next write of the log cuts. Null where the step was told nothing.
     /// </summary>
     public FlowStepToldKept? ToldKept { get; init; }
 
@@ -561,6 +547,27 @@ public sealed record FlowStepRecord(
     /// there is none.
     /// </summary>
     public IReadOnlyList<string>? WaitsCut { get; init; }
+
+    /// <summary>
+    /// A triage's whose visit checks other small issues too: the id of each one's triage, in the order asked. Null where it
+    /// checks its own alone.
+    /// </summary>
+    public IReadOnlyList<string>? ChecksToo { get; init; }
+
+    /// <summary>
+    /// What such a visit answered, by the id of each one's triage: its verdict, or null where the issue was found larger and has a
+    /// visit of its own. Kept whole in the write that says the visit answered, so a session that takes the run up gives each its
+    /// verdict from here. Null until it answered, and for every other record.
+    /// </summary>
+    public JsonObject? Verdicts { get; init; }
+
+    /// <summary>
+    /// The id of the triage whose visit checks, or checked, this one's issue. Null for one that has a visit of its own.
+    /// </summary>
+    public string? CheckedIn { get; init; }
+
+    /// <summary>True for a triage of a small issue that has a visit of its own because another's did not settle it: found larger there, refused, or that visit ended without an answer; and for that visit, whose new attempt checks its own issue alone. Null for every other.</summary>
+    public bool? CheckedAlone { get; init; }
 
     /// <summary>
     /// True for a create-agent step that made its agent within a used workflow whose use, or one around it, says a
@@ -657,8 +664,6 @@ public sealed record FlowStepRecord(
             : RaisedByAttempt < 1 ? $"it was raised for attempt {RaisedByAttempt.Value.ToString(CultureInfo.InvariantCulture)}, and the first is 1"
             : RaisedByUpdate is not null && !FlowUpdateIds.IsId(RaisedByUpdate) ? $"'{RaisedByUpdate}' is not an update's id"
             : LeftBy is not null && !FlowInstanceId.IsId(LeftBy) ? $"'{LeftBy}' is not an instance id"
-            : Told?.Any(told => !FlowUpdateIds.IsId(told.Update) || string.IsNullOrWhiteSpace(told.How)) == true ? "one it was told holds no update or no way it reached it"
-            : ToldKept is not null && Told is not null ? "it names its log of tellings and holds tellings of its own"
             : ToldKept?.Problem() is { } kept ? $"its log of tellings: {kept}"
             : EndedFor is not null && !FlowUpdateIds.IsId(EndedFor) ? $"it was ended for '{EndedFor}', which is not an update's id"
             : PieceOf is not null && !FlowUpdateIds.IsId(PieceOf) ? $"it carries a piece of '{PieceOf}', which is not an update's id"
@@ -714,6 +719,11 @@ public sealed record FlowStepRecord(
             : SolvedSince == false ? "it says its issue was not solved since, which a record says by saying nothing"
             : SolvedSince is not null && Issue is null ? "it says its issue was solved since it was decided on, and only a triage's record does"
             : WaitsCut is not null && (Group || WaitsCut.Count == 0) ? "it says which issues it waits for no more, and names none, or is a group, which waits for none"
+            : ChecksToo is not null && (Issue is null || ChecksToo.Count == 0) ? "it says which issues its visit checks too, and names none, or is no triage's"
+            : Verdicts is not null && ChecksToo is null ? "it holds what its visit answered of other issues, and names none it checks"
+            : CheckedIn is not null && (Issue is null || CheckedAlone is not null || ChecksToo is not null) ? "it says another's visit checks its issue, and is no triage's, has a visit of its own, or checks others"
+            : CheckedAlone == false ? "it says it was not sent to a visit of its own, which a record says by saying nothing"
+            : CheckedAlone is not null && Issue is null ? "it says its issue has a visit of its own, and only a triage's record does"
             : OwnPool == false ? "it says its agent counts in no use's own pool, which a record says by saying nothing"
             : OwnPool is not null && (Type != "create-agent" || Made is null) ? "it says its agent counts in a use's own pool, and only a create-agent step that made one does"
             : FirstAttemptBegan is not null && AttemptBegan is null ? "it says where its first attempt began, and says no attempt began"
@@ -747,52 +757,6 @@ public sealed record FlowStepRecord(
 
         return Thread is { } thread && thread.PlacedIn(tree, out why) is null ? $"puts right the failure of a step, and {why}" : null;
     }
-
-    /// <summary>
-    /// What this record is, and what it lacks that only a release older than 0.7.0 left out, where it is in a shape only such
-    /// a release wrote: a visit of the recovery that keeps no thread (<see cref="Thread"/>), one that ended done and keeps no
-    /// list of what it sent the run back to (<see cref="Reruns"/>), a handler's visit that names no attempt of what raised
-    /// it (<see cref="RaisedByAttempt"/>), a handler's visit that is a group whose record says it never started, a step
-    /// whose redirect the run owes names a question withdrawn (<paramref name="askedWithdrawn"/>), or a step
-    /// other than a visit of the recovery whose redirect the run owes names no question beside the question it asked of the
-    /// agents that redirect would leave open (<paramref name="askedUnnamed"/>). Every release from 0.7.0 on writes each of
-    /// them with the visit's first record, or with its done record, makes a handler's group running in its first record,
-    /// writes a redirect out of the run's records before it withdraws its question,
-    /// and names a redirect's question in the question's own write. The one owner of those shapes: every reader of a run's records
-    /// beside its definition refuses a run whose records hold one (<see cref="FlowPlaced.RefuseWhatOnlyOlderReleasesWrote"/>),
-    /// before anything is written. Null for every other record.
-    /// </summary>
-    /// <param name="place">The declared step the record is an instance of; null where it names none.</param>
-    /// <param name="askedUnnamed">
-    /// The question this step asked of open agents that the redirect it is owed names not, where one is still in play
-    /// (<see cref="FlowRedirectRecord.AskedUnnamed"/>); null where none is, and for a reader that holds no questions.
-    /// </param>
-    /// <param name="askedWithdrawn">
-    /// The question withdrawn that a redirect owed by this step names (<see cref="FlowRedirectRecord.AskedWithdrawn"/>);
-    /// null where none does, and for a reader that holds no questions.
-    /// </param>
-    /// <param name="takingUp">
-    /// Whether the reader takes the run up, which alone reads which attempt's report raised a triage (<see cref="ReportedIn"/>)
-    /// and where a group's ending stands in the run's order (<see cref="EndedIn"/>).
-    /// </param>
-    /// <param name="holdsSteps">
-    /// Whether the run records an instance in this one: only of a group that holds one does the take-up read where its ending
-    /// stands, and 0.7.2 wrote none of a group that failed as it was drawn, its <c>when</c> unread.
-    /// </param>
-    internal string? OnlyOlderReleasesWrote(FlowScope.Placed? place, string? askedUnnamed = null, string? askedWithdrawn = null, bool takingUp = false, bool holdsSteps = false)
-        => place is null ? null
-            : IsRecoveryVisit(place) && Thread is null ? "a visit of its recovery whose record keeps no thread"
-            : IsRecoveryVisit(place) && State == nameof(FlowInstanceState.Done) && Reruns is null
-                ? "a visit of its recovery that ended done whose record keeps no list of what it sent the run back to"
-            : place.Step.On is not null && RaisedBy is not null && RaisedByAttempt is null ? "a handler's visit whose record names no attempt of what raised it"
-            : place.Step.On is not null && place.Step.IsGroup && RaisedBy is not null && State == nameof(FlowInstanceState.NotStarted)
-                ? "a handler's visit that is a group whose record says it never started"
-            : askedWithdrawn is not null ? $"a step whose owed redirect names the question '{askedWithdrawn}', which was withdrawn"
-            : askedUnnamed is not null && !place.IsRecovery ? $"a step whose owed redirect names not the question '{askedUnnamed}' it asked of the agents that redirect would leave open"
-            : takingUp && Issue is not null && ReportedIn is null ? "a triage whose record names no attempt of the step that reported its issue"
-            : takingUp && holdsSteps && State is nameof(FlowInstanceState.Failed) or nameof(FlowInstanceState.Stopped) && EndedIn is null
-                ? "a group that ended whose record keeps no place of its ending in the run's order"
-            : null;
 
     /// <summary>
     /// Whether this is the record of a visit of the recovery: its place is a recovery's own and it names what raised it
@@ -1187,7 +1151,7 @@ public sealed record FlowHandlerState(string Handler, string State)
 
 /// <summary>
 /// A redirect the run owes and has not made yet, as a line of the run's step log says it (<see cref="FlowRedirectsTurn"/>) -
-/// and as <c>flow.json</c> holds it in a state of <see cref="FlowState.WholeSchema"/>: written before the first reset, made
+/// and held so: written before the first reset, made
 /// once, and never changed but in the question it asks.
 /// </summary>
 /// <param name="Handler">The handler that named it, by its instance id.</param>
@@ -1258,89 +1222,6 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
     }
 
     /// <summary>
-    /// For each step one of <paramref name="redirects"/> is owed by that names a question withdrawn, by the step's id: that
-    /// question. A redirect and its question are one fact, and from 0.7.0 on the run's records lose the redirect before its
-    /// question is withdrawn, wherever it is dropped; the pair is what an older release left, which withdrew the question
-    /// first (<see cref="FlowStepRecord.OnlyOlderReleasesWrote"/>). Read in one walk of each, linear in them.
-    /// </summary>
-    /// <param name="redirects">The redirects the run owes.</param>
-    /// <param name="questions">The run's questions.</param>
-    internal static IReadOnlyDictionary<string, string> AskedWithdrawn(IReadOnlyList<FlowRedirectRecord> redirects, IReadOnlyList<FlowQuestionEntry> questions)
-    {
-        ArgumentNullException.ThrowIfNull(redirects);
-        ArgumentNullException.ThrowIfNull(questions);
-
-        var asked = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        if (redirects.Count == 0)
-        {
-            return asked;
-        }
-
-        var withdrawn = Work.Each(questions).Where(question => question.State == "withdrawn").Select(question => question.Id).ToHashSet(StringComparer.Ordinal);
-
-        foreach (var owed in Work.Each(redirects))
-        {
-            if (owed.Question is { } question && withdrawn.Contains(question))
-            {
-                asked[owed.Handler] = question;
-            }
-        }
-
-        return asked;
-    }
-
-    /// <summary>
-    /// For each step one of <paramref name="redirects"/> is owed by that names no question, by the step's id: the newest
-    /// question of open agents that step asked which no owed redirect names and which is still in play - open, or answered
-    /// with a <c>no</c> a record of <paramref name="steps"/> still waits on, which a resume carries out at its start. One
-    /// answered <c>yes</c> is no such shape: that answer is carried out by the redirect asking no more, which the state
-    /// says though the record of the step that asked could not be written after it. The pair is what a release older than 0.7.0 left where its process ended between a redirect's first ask, written alone,
-    /// and the write after that named it; from 0.7.0 on the redirect names its question in the question's own write
-    /// (<see cref="FlowStepRecord.OnlyOlderReleasesWrote"/> reads which step is in such a shape). Read in one walk of each of
-    /// the three, linear in them.
-    /// </summary>
-    /// <param name="redirects">The redirects the run owes.</param>
-    /// <param name="questions">The run's questions, in the order raised.</param>
-    /// <param name="steps">The run's records.</param>
-    internal static IReadOnlyDictionary<string, string> AskedUnnamed(IReadOnlyList<FlowRedirectRecord> redirects, IReadOnlyList<FlowQuestionEntry> questions, IReadOnlyList<FlowStepRecord> steps)
-    {
-        ArgumentNullException.ThrowIfNull(redirects);
-        ArgumentNullException.ThrowIfNull(questions);
-        ArgumentNullException.ThrowIfNull(steps);
-
-        var named = new HashSet<string>(StringComparer.Ordinal);
-        var namingNone = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var owed in Work.Each(redirects))
-        {
-            _ = owed.Question is { } question ? named.Add(question) : namingNone.Add(owed.Handler);
-        }
-
-        var asked = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        if (namingNone.Count == 0)
-        {
-            return asked;
-        }
-
-        var waitedOn = Work.Each(steps).Select(step => step.Question).OfType<string>().ToHashSet(StringComparer.Ordinal);
-
-        foreach (var question in Work.Each(questions))
-        {
-            if (question is { Kind: "openAgents", RaisedBy.Step: { } step }
-                && namingNone.Contains(step)
-                && !named.Contains(question.Id)
-                && (question.State == "open" || (question.State == "answered" && question.Answers is [.., { Answer: FlowQuestions.No }] && waitedOn.Contains(question.Id))))
-            {
-                asked[step] = question.Id;
-            }
-        }
-
-        return asked;
-    }
-
-    /// <summary>
     /// What is wrong with this record as one of its run's (<see cref="Problem()"/>), then with the instances it names, which
     /// only a reader that holds every record of the run can tell: each is one the run's records hold - a step it resets
     /// by this record's own link of it (<see cref="Links"/>) - for a resume makes the redirect from what they name. Null
@@ -1378,7 +1259,7 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
 /// every write of the session's records, which says the steps that changed in a line of their log; changed alone
 /// (<see cref="OrchestrationStore.Rewrite"/>) by whatever changes no step.
 /// </summary>
-/// <param name="Schema">The file's schema: <see cref="CurrentSchema"/>, or <see cref="WholeSchema"/> in a run an earlier release wrote last.</param>
+/// <param name="Schema">The file's schema: <see cref="CurrentSchema"/>.</param>
 /// <param name="Run">The run's name.</param>
 /// <param name="Definition">The definition's name.</param>
 /// <param name="DefinitionDigest">The SHA-256 of the definition as it ran, frozen in <c>definition.json</c>.</param>
@@ -1396,9 +1277,7 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
 /// </param>
 /// <param name="InputCopies">
 /// True where the run keeps a copy of each file its own inputs of the kind <c>file</c> named, made as it was created -
-/// every run this build makes - which its steps read for those inputs in every session (<see cref="FlowInputs.AsRead"/>);
-/// one left out by a run given such a file is one only a release older than 0.7.2 wrote, whose take-up is refused
-/// (<see cref="FlowInputs.OnlyOlderReleasesWrote"/>).
+/// every run this build makes - which its steps read for those inputs in every session (<see cref="FlowInputs.AsRead"/>).
 /// </param>
 /// <param name="StoppingSince">
 /// When a stop was applied that the session which applied it ends with - the run's hard stop, or a stop once its pause
@@ -1472,8 +1351,8 @@ public sealed record FlowRedirectRecord(string Handler, string Target, IReadOnly
 /// </param>
 /// <param name="Log">
 /// The log the run's inputs and steps are in, and how much of it is the run's (<see cref="FlowStepsAt"/>): what makes a change
-/// of them the run's, for the log's line is on the disk before this names its end. Null in a state of
-/// <see cref="WholeSchema"/>, which holds them itself, and in one a session or a reader holds in memory that is not written yet.
+/// of them the run's, for the log's line is on the disk before this names its end. Null
+/// alone in one a session or a reader holds in memory that is not written yet.
 /// </param>
 public record FlowState(
     int Schema,
@@ -1499,27 +1378,6 @@ public record FlowState(
 {
     /// <summary>The schema this build writes: the facts alone, and the log that holds the run's inputs and steps (<see cref="Log"/>).</summary>
     public const int CurrentSchema = 2;
-
-    /// <summary>
-    /// The file a run's steps stand in, for what names it to a person, as the run's facts say it - never which files are there,
-    /// for a resume of a run an earlier release wrote last makes the log before the facts name it, and one cut off between the
-    /// two leaves a log that holds no step of the run's: the one document that holds the whole state, where they name no log;
-    /// the log otherwise, and where they are gone or do not read.
-    /// </summary>
-    /// <param name="layout">The run.</param>
-    /// <param name="state">The run's facts; null where they are gone or do not read.</param>
-    public static string StepsIn(OrchestratorLayout layout, FlowState? state)
-    {
-        ArgumentNullException.ThrowIfNull(layout);
-
-        return state is { Log: null } ? layout.FlowFile : layout.StepsFile;
-    }
-
-    /// <summary>
-    /// The schema a release up to 0.7.2 wrote: the whole state as one document (<see cref="FlowFile"/>), read for ever, and
-    /// written over as it was read until a session takes the run up, which turns it (<see cref="OrchestrationStore.WriteFlowOver"/>).
-    /// </summary>
-    public const int WholeSchema = 1;
 
     /// <summary>
     /// What this state holds of the requests asked of the run's engine - handed on, acted on, closed, taken back by
@@ -1596,10 +1454,11 @@ public record FlowState(
     public FlowState Seen(FlowStopFile? found) => With(Requests.Seen(found));
 
     /// <summary>What is wrong with these facts; null when nothing is.</summary>
-    public virtual string? Problem()
-        => new SchemaAlone(Schema).Problem(WholeSchema, CurrentSchema) is { } schema ? schema
-            : Schema == WholeSchema && Log is not null ? "its schema is 1, whose state holds the run's steps itself, and it names a log of them"
-            : Schema == CurrentSchema && Log is null ? "it names no log of the run's steps"
+    public virtual string? Problem() => FactsProblem() ?? (Log is null ? "it names no log of the run's steps" : null);
+
+    /// <summary>As <see cref="Problem"/>, but that it may name no log yet: a state held in memory, not written.</summary>
+    protected string? FactsProblem()
+        => new SchemaAlone(Schema).Problem(CurrentSchema) is { } schema ? schema
             : Log?.Problem() is { } log ? $"the log of the run's steps it names: {log}"
             : string.IsNullOrWhiteSpace(Run) ? "it names no run"
             : string.IsNullOrWhiteSpace(Definition) ? "it names no definition"
@@ -1636,8 +1495,7 @@ public sealed record FlowStepsAt(string File, long Through)
 /// of it, an amendment, and a pause's answer - and by the facts the run's advisor is told and the manifest of its output logs.
 /// The runners of its own steps read none of it: what a step looks at of the others it is handed as the engine holds it
 /// (<see cref="FlowStepRun.Held"/>). Whatever else reads the run reads its facts alone. On the disk the facts are <c>flow.json</c> and the rest is the log beside it, made one again as it is read
-/// (<see cref="OrchestrationStore.ReadFlow"/>); a state of <see cref="FlowState.WholeSchema"/>, which an earlier release wrote,
-/// is this as one document.
+/// (<see cref="OrchestrationStore.ReadFlow"/>).
 /// </summary>
 /// <param name="Schema">As <see cref="FlowState.Schema"/>.</param>
 /// <param name="Run">As <see cref="FlowState.Run"/>.</param>
@@ -1650,8 +1508,7 @@ public sealed record FlowStepsAt(string File, long Through)
 /// <param name="Steps">Every step instance, in the order the run made them.</param>
 /// <param name="Next">
 /// The steps that would start now, in the order they would start. Written nowhere: a fact of the steps
-/// (<see cref="FlowAdmissionOrder.Next"/>), worked out as they are read; as it was written in a state of
-/// <see cref="FlowState.WholeSchema"/>.
+/// (<see cref="FlowAdmissionOrder.Next"/>), worked out as they are read.
 /// </param>
 /// <param name="StartedAt">As <see cref="FlowState.StartedAt"/>.</param>
 /// <param name="StartCommit">As <see cref="FlowState.StartCommit"/>.</param>
@@ -1699,8 +1556,7 @@ public sealed record FlowFile(
 {
     /// <summary>
     /// Where the values its records carry on came from, by the numbers they name them by (<see cref="FlowOrigin"/>), as the
-    /// run's step log says them - those no record names any more among them: what a line of the log is made of, never a member
-    /// of the document an earlier release wrote.
+    /// run's step log says them - those no record names any more among them: what a line of the log is made of.
     /// </summary>
     internal IReadOnlyDictionary<long, FlowOriginKept> Origins { get; init; } = System.Collections.Immutable.ImmutableDictionary<long, FlowOriginKept>.Empty;
 
@@ -1781,7 +1637,7 @@ public sealed record FlowFile(
     {
         var ids = Instances();
 
-        return base.Problem() ?? StepsProblem(ids) ?? RedirectsProblem(ids);
+        return FactsProblem() ?? StepsProblem(ids) ?? RedirectsProblem(ids);
     }
 
     /// <summary>What is wrong with the redirects it owes (<see cref="FlowRedirectRecord.Problem(FlowInstanceTree)"/>); null when nothing is.</summary>
@@ -2177,10 +2033,9 @@ public sealed record WorkflowInstances(
 /// <summary>
 /// The run's list of issues it found and left: each proven on the base commit, with a title and a description, so it is
 /// shown to the user in the end. Created empty with the run; an entry added at each triage answer <c>list</c>. Kept as a
-/// log of its changes, <c>pre-existing-issues.jsonl</c> (<see cref="PreExistingIssuesChange"/>); an earlier release kept
-/// this record whole, in <c>pre-existing-issues.json</c>.
+/// log of its changes, <c>pre-existing-issues.jsonl</c> (<see cref="PreExistingIssuesChange"/>).
 /// </summary>
-/// <param name="Schema">The record's schema whole, 1, which a document of an earlier release says; a log of its changes says its own.</param>
+/// <param name="Schema">The record's schema whole, 1; a log of its changes says its own.</param>
 /// <param name="Run">The run's name.</param>
 /// <param name="UpdatedAt">When its last change was written; the least time there is where none was.</param>
 /// <param name="Issues">Each issue found, in the order they were added.</param>
@@ -2260,22 +2115,20 @@ public sealed record PreExistingIssuesChange(
 
 /// <summary>
 /// The run's record of affected tests: the test units each test step that keeps them ran, kept as a log of its changes,
-/// <c>affected-tests.jsonl</c> (<see cref="FlowAffectedChange"/>), so a pause, a stop or a crash after a write loses none;
-/// an earlier release kept this record whole, in <c>affected-tests.json</c>. Created empty with the run. A step
+/// <c>affected-tests.jsonl</c> (<see cref="FlowAffectedChange"/>), so a pause, a stop or a crash after a write loses none.
+/// Created empty with the run. A step
 /// that keeps its filter's units (<c>affected</c>) keeps them under the key it names before its legs run - joined to what
 /// the key kept before, never smaller, and kept for a work item a plan update takes back, whose undo is still its change;
 /// taken out only where a step of its own owner that fills the key is skipped by its <c>when</c>; and refused under a key
 /// another owner's entry holds (<see cref="FlowAffectedTests.IsOf"/>) - and they are names for every leg. A step whose units are its work item's changes'
 /// (<c>filterFrom: changes</c> or <c>both</c>) keeps under its item what each leg chose, merged and never shrunk: a leg run
 /// whole stays whole (<see cref="FlowAffectedTests.Legs"/>). <c>run.affectedTests</c> reads every name kept; a step that
-/// runs the run's work items together (<c>filterFrom: items</c>) reads them leg by leg (<see cref="Together"/>). A record
-/// of schema 1 - what releases 0.6.21 to 0.7.2 wrote - is read by what it says, which is not who gave each unit it kept: none of
-/// them is carried to a runner, and each leg runs whole at such a step, and at one whose filter reads
-/// <c>run.affectedTests</c> (<see cref="AsWritten"/>, <see cref="Unsourced"/>) - and such a step that keeps its units keeps
-/// what it read as not known with them (<see cref="FlowAffectedTests.Unknown"/>), so the gate runs each leg whole for it too,
-/// as it does for a step that keeps its units and was given no filter (<see cref="FlowAffectedTests.Unfiltered"/>).
+/// runs the run's work items together (<c>filterFrom: items</c>) reads them leg by leg (<see cref="Together"/>). A step
+/// that keeps its units and whose filter read what is not known keeps why with them (<see cref="FlowAffectedTests.Unknown"/>),
+/// so the gate runs each leg whole for it too, as it does for one that keeps its units and was given no filter
+/// (<see cref="FlowAffectedTests.Unfiltered"/>).
 /// </summary>
-/// <param name="Schema">The record's schema whole: <see cref="CurrentSchema"/>, or 1 as a document of an earlier release says it; a log of its changes says its own.</param>
+/// <param name="Schema">The record's schema whole: <see cref="CurrentSchema"/>; a log of its changes says its own.</param>
 /// <param name="Run">The run's name.</param>
 /// <param name="UpdatedAt">When its last change was written; the least time there is where none was.</param>
 /// <param name="Entries">Each entry, in the order each was first written.</param>
@@ -2285,7 +2138,7 @@ public sealed record FlowAffectedTestsFile(
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset UpdatedAt,
     IReadOnlyList<FlowAffectedTests> Entries) : IOwnedRecord<FlowAffectedTestsFile, FlowAffectedChange>
 {
-    /// <summary>The schema this build holds the record as; it reads 1 as well, each unit of it one of no known giver (<see cref="AsWritten"/>).</summary>
+    /// <summary>The schema this build holds the record as.</summary>
     public const int CurrentSchema = 2;
 
     /// <summary>The schema the log of its changes says.</summary>
@@ -2309,12 +2162,11 @@ public sealed record FlowAffectedTestsFile(
             UpdatedAt = line.At,
             Entries = RecordEntries<FlowAffectedTests>.Over(Entries).With(line.Drop ?? [], line.Put ?? []),
             UnknownsSaid = line.UnknownsSaid is { } said ? FlowAffectedSaid.Over(UnknownsSaid).With(said) : UnknownsSaid,
-            BeganSchema1 = BeganSchema1 || line.BeganSchema1,
         };
     }
 
     /// <summary>All the record holds as one change; null where it holds nothing.</summary>
-    public FlowAffectedChange? Whole() => Change([], Entries, UnknownsSaid, BeganSchema1);
+    public FlowAffectedChange? Whole() => Change([], Entries, UnknownsSaid);
 
     /// <summary>What was kept, taken out and said since <paramref name="before"/>, as one change; null where nothing was.</summary>
     /// <param name="before">The record before.</param>
@@ -2324,42 +2176,24 @@ public sealed record FlowAffectedTestsFile(
 
         var (drop, put) = RecordEntries<FlowAffectedTests>.Over(Entries).Since(RecordEntries<FlowAffectedTests>.Over(before.Entries));
 
-        return Change(drop, put, FlowAffectedSaid.Over(UnknownsSaid).Since(FlowAffectedSaid.Over(before.UnknownsSaid)), BeganSchema1 && !before.BeganSchema1);
+        return Change(drop, put, FlowAffectedSaid.Over(UnknownsSaid).Since(FlowAffectedSaid.Over(before.UnknownsSaid)));
     }
 
-    private FlowAffectedChange? Change(IReadOnlyList<string> drop, IReadOnlyList<FlowAffectedTests> put, IReadOnlyList<string> said, bool beganSchema1)
-        => drop.Count + put.Count + said.Count == 0 && !beganSchema1 ? null
-            : new(UpdatedAt, put.Count == 0 ? null : put, drop.Count == 0 ? null : drop, said.Count == 0 ? null : said) { BeganSchema1 = beganSchema1 };
+    private FlowAffectedChange? Change(IReadOnlyList<string> drop, IReadOnlyList<FlowAffectedTests> put, IReadOnlyList<string> said)
+        => drop.Count + put.Count + said.Count == 0 ? null
+            : new(UpdatedAt, put.Count == 0 ? null : put, drop.Count == 0 ? null : drop, said.Count == 0 ? null : said);
 
     /// <summary>
-    /// It as its writer kept it, the one reading of a record by its schema, never guessed entry by entry: of
-    /// <see cref="CurrentSchema"/>, as it is; of schema 1, what releases 0.6.21 to 0.7.2 wrote, each entry's units as units of no known
-    /// giver (<see cref="FlowAffectedTests.Unsourced"/>) - that release kept a step's filter written out as a list, a
-    /// person's, among its units, beside the names an expression yielded, an agent's, and said nothing of who gave each - so
-    /// none is read as either: no runner is given one as its filter, for an agent's text never reaches a runner as its
-    /// syntax, and none is looked up in a listing as a name, for a person's pattern would then select fewer; none reaches
-    /// <c>run.affectedTests</c>, and a step that runs the run's work items together, or whose filter reads
-    /// <c>run.affectedTests</c>, runs each leg whole for such an entry, saying why (<see cref="Unsourced"/>) - more tests,
-    /// never fewer. That release said no owner of an entry either, though it kept each for the step its <c>by</c> names: read
-    /// so, each is of the work item that step is of, as the run's record of its steps says it (<paramref name="items"/>,
-    /// <see cref="FlowItems.ItemOf"/>), or of none - the one reading of an earlier release's entry's owner
-    /// (<see cref="FlowAffectedTests.Item"/>), so a later step of that item joins it and another owner's never does. Read so,
-    /// it is a record of <see cref="CurrentSchema"/>, written back as one, marked as of a run that release began
-    /// (<see cref="BeganSchema1"/>) - as is one of <see cref="CurrentSchema"/> any entry of which holds such units. Either
-    /// way it says every why its entries say which tests they select is not known among those it has said
-    /// (<see cref="UnknownsSaid"/>), each once: a record of <see cref="CurrentSchema"/> that is marked where it must be and
-    /// says each already is returned as it is, itself - but that each entry of a run that names its instances by keys is held
-    /// among them, so what it says names an instance by its spelling (<see cref="FlowAffectedTests.Among"/>). Linear in what
-    /// it holds.
+    /// It as its writer kept it, each entry of a run that names its instances by keys held among them, so what it says names
+    /// an instance by its spelling (<see cref="FlowAffectedTests.Among"/>); and every why its entries say which tests they
+    /// select is not known among those it has said (<see cref="UnknownsSaid"/>), each once. Linear in what it holds.
     /// </summary>
-    /// <param name="items">The run's work items, as its record of its steps names them (<see cref="FlowItems.Of(FlowFile)"/>): read of a record of schema 1, for the work item of each entry, and of one whose run names its instances by keys, for what each entry says of them (<see cref="FlowItems.Ids"/>).</param>
+    /// <param name="items">The run's work items, as its record of its steps names them (<see cref="FlowItems.Of(FlowFile)"/>): for what each entry says of them (<see cref="FlowItems.Ids"/>).</param>
     public FlowAffectedTestsFile AsWritten(FlowItems items)
     {
         ArgumentNullException.ThrowIfNull(items);
 
-        var read = Schema == 1 ? this with { Schema = CurrentSchema, BeganSchema1 = true, Entries = [.. Entries.Select(entry => entry with { Units = [], Unsourced = entry.Units, Item = items.ItemOf(entry.By) })] }
-            : BeganSchema1 || !Entries.Any(entry => entry.Unsourced.Count > 0) ? this
-            : this with { BeganSchema1 = true };
+        var read = this;
 
         // What an entry says names its work item by its spelling, so each is held among the run's instances before any why
         // of it is said; where every id is its own spelling, each is that already.
@@ -2378,25 +2212,9 @@ public sealed record FlowAffectedTestsFile(
     /// the order first said, for the run's whole life (<see cref="FlowAffectedSaid"/>): each written as it is first said and
     /// none ever taken out, so a value of <c>run.affectedTests</c> a step kept - a use's output, a block's list - that says one is read as
     /// one whose tests are not known (<see cref="Read"/>) though the entry that said it is removed since, or says it no
-    /// more; a why the record never said is refused. None in a record of schema 1, which says none of them: read so, it says
-    /// its entries' (<see cref="AsWritten"/>).
+    /// more; a why the record never said is refused.
     /// </summary>
     public IReadOnlyList<string> UnknownsSaid { get; init; } = [];
-
-    /// <summary>
-    /// Whether the run began on a record of schema 1 - an earlier release's: 0.6.21, 0.6.22, 0.6.23, 0.7.0, 0.7.1 and 0.7.2
-    /// each wrote it - the lasting mark of it, for the run's whole life. Such a release writes its record in schema 1 from
-    /// the run's start, and only this release writes another, so a record of schema 1 is one such a release began -
-    /// and the first time this release reads one (<see cref="AsWritten"/>) it keeps the mark, written with its first change
-    /// of it, though every entry that holds a unit of no known giver (<see cref="FlowAffectedTests.Unsourced"/>) is removed
-    /// later: so a value that release made, whose texts no entry holds as units of no known giver - any may be a unit it
-    /// kept - is still read as one whose tests are not
-    /// known (<see cref="FlowAffected072.Holds"/>, <see cref="Read"/>), never as an agent's names. A run whose record cannot
-    /// tell is none: the run's record is made with it and a resume refuses a run that holds none. Left out where false;
-    /// never in a record of schema 1, which that release wrote.
-    /// </summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool BeganSchema1 { get; init; }
 
     /// <summary>
     /// What is wrong with the work item an entry of <paramref name="entries"/> says it is of among the run's instances
@@ -2414,14 +2232,10 @@ public sealed record FlowAffectedTestsFile(
 
     /// <summary>What is wrong with this record read whole, its entries each by its shape; null when nothing is.</summary>
     public string? Problem()
-        => new SchemaAlone(Schema).Problem(1, CurrentSchema)
+        => new SchemaAlone(Schema).Problem(CurrentSchema)
             ?? (string.IsNullOrWhiteSpace(Run) ? "it names no run"
-            : Schema == 1 && BeganSchema1 ? $"its schema is 1, and it says what only a record of schema {CurrentSchema.ToString(CultureInfo.InvariantCulture)} says: that a release from 0.6.21 to 0.7.2 began the run"
             : UnknownsSaid is null ? "it says what it keeps and not the whys it has said which tests an entry selects is not known"
-            : Schema == 1 && UnknownsSaid.Count > 0 ? $"its schema is 1, and it says what only a record of schema {CurrentSchema.ToString(CultureInfo.InvariantCulture)} says: the whys it has said which tests an entry selects is not known"
             : Whole()?.Problem(Begun(Run)) is { } problem ? problem
-            : Schema == 1 && Entries.FirstOrDefault(entry => entry.Item is not null || entry.KeptIn != 0 || entry.Legs is not null || entry.Unasked || entry.Named.Count > 0 || entry.Filters.Count > 0 || entry.Unsourced.Count > 0 || entry.Unknown.Count > 0 || entry.Unfiltered is not null || entry.Untested.Count > 0 || entry.Nowhere.Count > 0 || entry.Ran.Count > 0 || entry.Reported.Count > 0 || entry.Unplaced.Count > 0) is { } later
-                ? $"its schema is 1, and its entry '{later.Key}' says what only a record of schema {CurrentSchema.ToString(CultureInfo.InvariantCulture)} says"
             : null);
 
     /// <summary>The member a filter as a person wrote it is held under in <c>run.affectedTests</c> (<see cref="ValueOf"/>).</summary>
@@ -2434,50 +2248,24 @@ public sealed record FlowAffectedTestsFile(
     public const string UnknownMember = "unknown";
 
     /// <summary>
-    /// Why which tests the units of no known giver <paramref name="entry"/> holds (<see cref="FlowAffectedTests.Unsourced"/>)
-    /// select is not known, as <c>run.affectedTests</c> says it under <see cref="UnknownMember"/>: the one wording of it, which
-    /// <see cref="Read"/> matches against the record.
-    /// </summary>
-    /// <param name="entry">An entry that holds units of no known giver.</param>
-    public static string UnknownOf(FlowAffectedTests entry)
-        => $"{FlowAffectedTests.UnsourcedSaid($"{(entry ?? throw new ArgumentNullException(nameof(entry))).Said}'s")}, so which tests they select is not known";
-
-    /// <summary>
     /// Why which tests <paramref name="entry"/> selects is not known, each as <c>run.affectedTests</c> says it under
-    /// <see cref="UnknownMember"/>, in order: its units of no known giver (<see cref="UnknownOf"/>), then each reason its
+    /// <see cref="UnknownMember"/>, in order: each reason its
     /// step ran every test of its legs (<see cref="FlowAffectedTests.RanWholeBecause"/>, <see cref="FlowAffectedWholeReason.UnknownOf"/>) -
     /// given no filter, or what its filter read not known - the one list of it, which the value says
     /// (<see cref="ValueOf"/>), the run's record keeps as said (<see cref="FlowAffectedSaid"/>), a step's filter is held to
-    /// (<see cref="Read"/>) and a step that read it says after the entries alone where none of them says it
-    /// (<see cref="Unsourced"/>). None where what it selects is known.
+    /// (<see cref="Read"/>) and a step that read it says as it runs every leg whole
+    /// (<see cref="WholeFor"/>). None where what it selects is known.
     /// </summary>
     /// <param name="entry">An entry of the run's record of affected tests.</param>
     public static IEnumerable<string> UnknownsOf(FlowAffectedTests entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
 
-        if (entry.Unsourced.Count > 0)
-        {
-            yield return UnknownOf(entry);
-        }
-
         foreach (var reason in entry.RanWholeBecause)
         {
             yield return reason.UnknownOf(entry);
         }
     }
-
-    /// <summary>
-    /// Why which tests a value a run a release from 0.6.21 to 0.7.2 began holds select is not known where no entry of the record holds what
-    /// it holds as units of no known giver: a text of it may be a unit that release kept - an entry it replaced whole on a
-    /// later visit of its key, or one either release removed where its step was skipped, held it - or a name this release
-    /// made, which no reading can tell apart. As a value the resume reads says it under <see cref="UnknownMember"/>
-    /// (<see cref="FlowAffected072.Read"/>), and as a step's filter reads any object of that shape the record does not say
-    /// in such a run (<see cref="Read"/>): the one wording of it, true of either, which a step whose filter reads it says
-    /// after the entries as it runs every leg whole (<see cref="FlowAffectedTogether.Unknown"/>).
-    /// </summary>
-    public static string UnknownOfGone
-        => $"{FlowAffectedTests.UnsourcedSaid("the run's")}; a value made from them may hold one no entry of the run's record holds as a unit of no known giver, so which tests they select is not known";
 
     /// <summary>
     /// Every unit any of <paramref name="entries"/> keeps, each entry's in turn - the names every leg is given, the filters a
@@ -2488,13 +2276,11 @@ public sealed record FlowAffectedTestsFile(
     /// holds it under <see cref="FilterMember"/>, given its runner as written by a step's filter that reads it
     /// (<see cref="Read"/>) - so a person's pattern is never looked up as a name, and an agent's name never reaches a runner as
     /// its filter. A leg an item ran whole is not in it, which a step that runs the run's work items together reads leg by
-    /// leg (<see cref="Together"/>), and nor is a unit of no known giver a record of a release from 0.6.21 to 0.7.2 kept
-    /// (<see cref="FlowAffectedTests.Unsourced"/>), which is neither a name nor a person's filter: in its place, where its
-    /// entry stands, an object says why which tests they select is not known (<see cref="UnknownMember"/>) - and so it says,
-    /// where an entry stands, that its step was given no filter and ran every test of its legs
+    /// leg (<see cref="Together"/>): where an entry stands, an object says why which tests it selects is not known
+    /// (<see cref="UnknownMember"/>) - that its step was given no filter and ran every test of its legs
     /// (<see cref="FlowAffectedTests.Unfiltered"/>) and each why the filter that kept it read was not known
     /// (<see cref="FlowAffectedTests.Unknown"/>), each why once (<see cref="UnknownsOf"/>) - so the value says when it is not known, through whatever expression reads it - a step whose filter
-    /// yields one runs every leg whole (<see cref="Read"/>, <see cref="Unsourced"/>), a template's text says it, and the
+    /// yields one runs every leg whole (<see cref="Read"/>, <see cref="WholeFor"/>), a template's text says it, and the
     /// check refuses any other expression that decides what runs and reads it.
     /// </summary>
     /// <param name="entries">The entries of a record of affected tests, in their order.</param>
@@ -2524,7 +2310,7 @@ public sealed record FlowAffectedTestsFile(
                 value.Add(name);
             }
 
-            // Why what it selects is not known - its units, its step given no filter, what its filter read: each once.
+            // Why what it selects is not known - its step given no filter, what its filter read: each once.
             foreach (var why in UnknownsOf(entry).Where(unknown.Add))
             {
                 value.Add(UnknownObject(why));
@@ -2535,19 +2321,8 @@ public sealed record FlowAffectedTestsFile(
     }
 
     /// <summary>
-    /// The object that says, under <see cref="UnknownMember"/> alone, why which tests units of no known giver select is not
-    /// known, for a value a resume reads (<see cref="FlowAffected072.Read"/>): <paramref name="entry"/>'s
-    /// (<see cref="UnknownOf"/>), or, where no entry holds them, the one saying so (<see cref="UnknownOfGone"/>) - built by
-    /// the one builder of it (<see cref="UnknownObject"/>).
-    /// </summary>
-    /// <param name="entry">The entry that holds them; <see langword="null"/> where none does.</param>
-    public static JsonObject UnknownObjectOf(FlowAffectedTests? entry)
-        => UnknownObject(entry is null ? UnknownOfGone : UnknownOf(entry));
-
-    /// <summary>
     /// The object that says, under <see cref="UnknownMember"/> alone, <paramref name="why"/> which tests a value holds is not
-    /// known - the one builder of it, for <c>run.affectedTests</c> (<see cref="ValueOf"/>) and for a value a resume reads
-    /// (<see cref="FlowAffected072.Read"/>). <see cref="UnknownIn"/> recognises it.
+    /// known - the one builder of it, for <c>run.affectedTests</c> (<see cref="ValueOf"/>). <see cref="UnknownIn"/> recognises it.
     /// </summary>
     /// <param name="why">Why it is not known, in the words the run's record says it in.</param>
     public static JsonObject UnknownObject(string why) => new() { [UnknownMember] = why };
@@ -2555,7 +2330,7 @@ public sealed record FlowAffectedTestsFile(
     /// <summary>
     /// What <paramref name="item"/> says is not known where it is an object of <see cref="UnknownObject"/>'s shape - one
     /// member, <see cref="UnknownMember"/>, holding a text - the one recogniser of it, for a step's filter
-    /// (<see cref="Read"/>) and for a value a resume reads (<see cref="FlowAffected072.Read"/>); else <see langword="null"/>.
+    /// (<see cref="Read"/>); else <see langword="null"/>.
     /// </summary>
     /// <param name="item">An item of a value; <see langword="null"/> for a null one.</param>
     public static string? UnknownIn(JsonNode? item)
@@ -2563,7 +2338,7 @@ public sealed record FlowAffectedTestsFile(
 
     /// <summary>
     /// The schema of one item of <see cref="ValueOf"/>: a name, as text; a filter as a person wrote it, a closed object
-    /// that holds it under <see cref="FilterMember"/>; or why which tests units of no known giver select is not known, a
+    /// that holds it under <see cref="FilterMember"/>; or why which tests it selects is not known, a
     /// closed object that holds it under <see cref="UnknownMember"/>.
     /// </summary>
     public static JsonObject ValueItemSchema()
@@ -2604,27 +2379,22 @@ public sealed record FlowAffectedTestsFile(
     /// as a person wrote it, given its runner as written, but only one a person wrote out as a list in the flow configuration
     /// (<paramref name="written"/>, <see cref="WrittenIn"/>) - wherever the value was kept, and though the entry of the run's
     /// record that held it is removed since: one that holds any other text was made by no person, and an agent's
-    /// text never becomes a runner's filter; and each object that says why which tests units of no known giver select is not
+    /// text never becomes a runner's filter; and each object that says why which tests it selects is not
     /// known (<see cref="UnknownMember"/>), only one the run's record has said (<paramref name="said"/>,
-    /// <see cref="UnknownsSaid"/>, <see cref="UnknownsOf"/>) - of an entry's units of no known giver, its step given no
+    /// <see cref="UnknownsSaid"/>, <see cref="UnknownsOf"/>) - of an entry's step given no
     /// filter, or what the filter that kept it read - though the entry that said it is removed since, or says it no more,
-    /// for the value says what is not known still - or, where the run is one
-    /// a release from 0.6.21 to 0.7.2 began (<paramref name="beganSchema1"/>), that a value may hold units that release kept which no entry holds
-    /// as units of no known giver (<see cref="UnknownOfGone"/>) - and, in such a run, any other object of that shape
-    /// (<see cref="UnknownIn"/>) as that one: that release may have written it - where the step reads any, every leg runs
-    /// whole (<see cref="Unsourced"/>), never refused. Why it is read as none
-    /// of them, where it is not: a list of anything else, a filter no person wrote, or, in a run this release began, an
-    /// unknown the record never said. None of any where it read nothing or null.
+    /// for the value says what is not known still - where the step reads any, every leg runs
+    /// whole (<see cref="WholeFor"/>), never refused. Why it is read as none
+    /// of them, where it is not: a list of anything else, a filter no person wrote, or an unknown the record never said. None of any where it read nothing or null.
     /// </summary>
     /// <param name="value">What the expression yielded, as JSON; <see langword="null"/> where it read nothing or null.</param>
     /// <param name="expression">The expression, as the step writes it.</param>
     /// <param name="said">Every why the run's record of affected tests has said which tests an entry selects is not known (<see cref="FlowAffectedSaid"/>).</param>
     /// <param name="written">Every filter a person wrote out as a list in the flow configuration (<see cref="WrittenIn"/>).</param>
-    /// <param name="beganSchema1">Whether a release from 0.6.21 to 0.7.2 began the run (<see cref="BeganSchema1"/>).</param>
     /// <param name="names">The names it yielded, in their order.</param>
     /// <param name="filters">The filters as a person wrote them it yielded, in their order.</param>
     /// <param name="unknown">Why which tests it reads is not known, each it yielded, once, in the order first yielded.</param>
-    public static string? Read(JsonNode? value, string expression, FlowAffectedSaid said, IReadOnlySet<string> written, bool beganSchema1, out IReadOnlyList<string> names, out IReadOnlyList<string> filters, out IReadOnlyList<string> unknown)
+    public static string? Read(JsonNode? value, string expression, FlowAffectedSaid said, IReadOnlySet<string> written, out IReadOnlyList<string> names, out IReadOnlyList<string> filters, out IReadOnlyList<string> unknown)
     {
         ArgumentNullException.ThrowIfNull(said);
         ArgumentNullException.ThrowIfNull(written);
@@ -2671,16 +2441,9 @@ public sealed record FlowAffectedTestsFile(
                     // What the record said, of an entry that may be removed since or say it no more: not known still.
                     unknowns.Add(given);
                 }
-                else if (beganSchema1)
-                {
-                    // In a run a release from 0.6.21 to 0.7.2 began, a value the resume read may say what that release
-                    // kept, which no record of this release said: read so, never refused, in the words the record can
-                    // stand behind.
-                    unknowns.Add(UnknownOfGone);
-                }
                 else
                 {
-                    return $"'{expression}' yields that '{given}', which the run's record of affected tests never said: only the record says which of its units no one knows the giver of";
+                    return $"'{expression}' yields that '{given}', which the run's record of affected tests never said: only the record says what of it is not known";
                 }
             }
             else
@@ -2692,7 +2455,7 @@ public sealed record FlowAffectedTestsFile(
         names = read;
         filters = held;
 
-        // Each why once: two objects a value holds may say one, and the text no entry holds may stand for many.
+        // Each why once: two objects a value holds may say one.
         unknown = [.. unknowns.Distinct(StringComparer.Ordinal)];
         return null;
     }
@@ -2704,7 +2467,7 @@ public sealed record FlowAffectedTestsFile(
     /// on it, each visit's joined; a leg any entry ran whole runs whole, and so does one an
     /// entry that chose leg by leg holds no choice for now - its step's leg ended before it chose, or never ran, or the
     /// newest visit of its steps owes it one (<see cref="Testing.Affected.AffectedLeg.Owed"/>) - and every leg, where an
-    /// entry holds units of no known giver (<see cref="FlowAffectedTests.Unsourced"/>), or says its step ran every test of
+    /// entry says its step ran every test of
     /// its legs - it was given no filter, or what its filter read is not known (<see cref="FlowAffectedTests.RanWhole"/>) -
     /// for what that entry needs there is not known: the union of a whole leg with anything is the whole leg, more tests and never fewer. Each such leg says
     /// which entries leave it whole, and why.
@@ -2715,31 +2478,16 @@ public sealed record FlowAffectedTestsFile(
 
     /// <summary>
     /// What a test step whose filter yields that which tests it reads is not known (<see cref="Read"/>, as
-    /// <c>run.affectedTests</c> says it) runs where <paramref name="entries"/> hold units of no known giver - a run a release from 0.6.21 to 0.7.2 began, whose gate read them
-    /// so (<see cref="FlowAffectedTests.Unsourced"/>): every leg whole, each such entry said once in the record's order, in
-    /// the words a step that runs the run's work items together says it (<see cref="FlowAffectedTogether.Of"/>) - for what
-    /// they name is in no value it reads (<see cref="ValueOf"/>), and a step given less, or skipped as naming no test, would
-    /// run fewer than that release did - and each other why it yields, said after them (<see cref="FlowAffectedTogether.Unknown"/>):
-    /// that it may hold units that release kept which no entry holds as such (<see cref="UnknownOfGone"/>), or a why the
-    /// record says of an entry (<see cref="UnknownsOf"/>) - every leg whole
-    /// for them, whatever entry holds such units now. <see langword="null"/> where none holds such units and it
-    /// yields no unknown: what it reads is every unit kept. One step for each entry and each why.
+    /// <c>run.affectedTests</c> says it) runs: every leg whole, saying each why (<see cref="FlowAffectedTogether.Unknown"/>),
+    /// for a step given less, or skipped as naming no test, would run fewer than the entry that says it did.
+    /// <see langword="null"/> where it yields no unknown: what it reads is every unit kept.
     /// </summary>
-    /// <param name="entries">The entries of a record of affected tests, in their order.</param>
     /// <param name="unknown">Why which tests the step's filter reads is not known, each it yielded, once (<see cref="Read"/>).</param>
-    public static FlowAffectedTogether? Unsourced(IEnumerable<FlowAffectedTests> entries, IReadOnlyCollection<string> unknown)
+    public static FlowAffectedTogether? WholeFor(IReadOnlyList<string> unknown)
     {
-        ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(unknown);
 
-        var held = Work.Each(entries).Where(entry => entry.Unsourced.Count > 0).ToList();
-
-        // A why an entry said among the entries says is not said again after them.
-        var heldSaid = held.SelectMany(UnknownsOf).ToHashSet(StringComparer.Ordinal);
-
-        return held.Count > 0 || unknown.Count > 0
-            ? new(held) { Unknown = [.. Work.Each(unknown).Where(why => !heldSaid.Contains(why))] }
-            : null;
+        return unknown.Count > 0 ? new([]) { Unknown = unknown } : null;
     }
 }
 
@@ -2754,10 +2502,6 @@ public sealed record FlowAffectedChange(
     IReadOnlyList<string>? Drop = null,
     IReadOnlyList<string>? UnknownsSaid = null) : ILoggedLine<FlowAffectedTestsFile>
 {
-    /// <summary>Whether it marks the run as one a release from 0.6.21 to 0.7.2 began, for good (<see cref="FlowAffectedTestsFile.BeganSchema1"/>). Left out where false.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool BeganSchema1 { get; init; }
-
     /// <summary>
     /// Why this change may not follow what <paramref name="file"/> holds, said of the record as its subject; null where it
     /// may: each entry right by itself and its key's only one, each key taken out one that holds an entry, and each why said
@@ -2773,7 +2517,7 @@ public sealed record FlowAffectedChange(
         IReadOnlyList<string> whys = UnknownsSaid ?? [];
         var said = FlowAffectedSaid.Over(file.UnknownsSaid);
 
-        return put.Count + drop.Count + whys.Count == 0 && !(BeganSchema1 && !file.BeganSchema1) ? "it makes and changes nothing"
+        return put.Count + drop.Count + whys.Count == 0 ? "it makes and changes nothing"
             : whys.Any(string.IsNullOrWhiteSpace) ? "it says it has said why which tests an entry selects is not known, and why is empty, or spaces alone"
             : whys.Any(said.Says) || Twice(whys) is not null ? "it says twice a why it has said which tests an entry selects is not known"
             : put.Select(entry => entry.Problem()).FirstOrDefault(problem => problem is not null) is { } problem ? problem
@@ -2868,231 +2612,38 @@ public sealed class FlowAffectedSaid : IReadOnlyList<string>
 }
 
 /// <summary>
-/// The run's record of affected tests as a resume reads it for the values a run a release from 0.6.21 to 0.7.2 began made from
-/// <c>run.affectedTests</c> (<see cref="Read"/>): each unit of no known giver it holds (<see cref="FlowAffectedTests.Unsourced"/>),
-/// by the first entry that holds it - read once where the run resumes, so each record the resume places asks whether it
-/// holds any at once (<see cref="Holds"/>), and each value is read in work linear in that value, the record never read again
-/// for it: a resume takes work linear in the run.
-/// </summary>
-public sealed class FlowAffected072
-{
-    /// <summary>Each unit of no known giver the record holds, by the first entry that holds it.</summary>
-    private readonly Dictionary<string, FlowAffectedTests> _holders = new(StringComparer.Ordinal);
-
-    /// <summary>Whether a release from 0.6.21 to 0.7.2 began the run (<see cref="FlowAffectedTestsFile.BeganSchema1"/>).</summary>
-    private readonly bool _beganSchema1;
-
-    /// <summary>Reads the record once: each entry, and each unit of no known giver it holds.</summary>
-    /// <param name="entries">The entries of the run's record of affected tests, in their order, as the resume read them.</param>
-    /// <param name="beganSchema1">Whether a release from 0.6.21 to 0.7.2 began the run, as the record says (<see cref="FlowAffectedTestsFile.BeganSchema1"/>).</param>
-    public FlowAffected072(IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1)
-    {
-        ArgumentNullException.ThrowIfNull(entries);
-        _beganSchema1 = beganSchema1;
-
-        foreach (var entry in Work.Each(entries))
-        {
-            foreach (var unit in Work.Each(entry.Unsourced))
-            {
-                _holders.TryAdd(unit, entry);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Whether a release from 0.6.21 to 0.7.2 began the run (<see cref="FlowAffectedTestsFile.BeganSchema1"/>), for its whole life - though no
-    /// entry holds units of no known giver any longer: a record that holds such units is marked so as it is read
-    /// (<see cref="FlowAffectedTestsFile.AsWritten"/>), so the mark alone tells. Where it is not, this release began the run
-    /// and made every value it reads saying what is not known (<see cref="FlowAffectedTestsFile.ValueOf"/>), and no value is
-    /// read again.
-    /// </summary>
-    public bool Holds => _beganSchema1;
-
-    /// <summary>
-    /// <paramref name="kept"/>, what a group's record kept - its use's inputs, or its output, an object - with each value in
-    /// it that a run a release from 0.6.21 to 0.7.2 began made from <c>run.affectedTests</c>, wherever <paramref name="place"/> says one
-    /// sits (<see cref="WorkflowValidator.AffectedKept"/>) - a member of it by its name, and inside that a member, each item,
-    /// or the value itself a unit, at any depth - read as this release reads that record
-    /// (<see cref="FlowAffectedTestsFile.ValueOf"/>). That release made each list
-    /// of it a flat list of the units its record kept, saying nothing of who gave each: in such a list each unit an entry
-    /// of no known giver holds is in its place that entry's object saying why which tests they select is not known
-    /// (<see cref="FlowAffectedTestsFile.UnknownOf"/>), each entry once, where the first of its units stood, and a unit
-    /// standing alone is its entry's object; each text no entry holds as a unit of no known giver may be a unit it kept
-    /// then - that release replaced an entry whole on a later visit of its key, and both releases remove one where its step
-    /// is skipped - or a name this release made, which no reading tells apart: the object saying so
-    /// (<see cref="FlowAffectedTestsFile.UnknownOfGone"/>), once, where the first of them stood; anything else is kept as it
-    /// is. While the record holds such units, every list this release makes from it says what is not known, so a list that
-    /// says nothing of it was made by that release, or by this one after no entry held such units any longer: either may
-    /// hold a unit that release kept. That is read for the run's whole life, the record marking the run as one that release
-    /// began (<see cref="Holds"/>), though no entry holds such units any longer. So a filter that reads such a list - the value itself, or one a
-    /// member of it holds - runs every leg whole, saying why (<see cref="FlowAffectedTestsFile.Read"/>), never given those
-    /// units as an agent's names. A list that already says what is not known - this release made it - is kept as it is, and
-    /// where the run is not one that release began the value is answered untouched. One walk along the places, a step for each
-    /// member and each item it goes through, the value read in place.
-    /// </summary>
-    /// <param name="kept">What the group's record kept, an object, a copy the caller owns; null where it kept none.</param>
-    /// <param name="place">The place of it, an object whose members hold the values made from <c>run.affectedTests</c>; null where none does.</param>
-    /// <returns><paramref name="kept"/>, read in place.</returns>
-    public JsonNode? Read(JsonNode? kept, WorkflowValidator.AffectedPlace? place)
-    {
-        if (kept is not JsonObject value || place is null || !Holds)
-        {
-            return kept;
-        }
-
-        var pending = new Stack<(JsonNode Value, WorkflowValidator.AffectedPlace Place)>([(value, place)]);
-
-        while (pending.TryPop(out var at))
-        {
-            switch (at.Value)
-            {
-                case JsonObject inner:
-                    ReadMembers(inner, at.Place, pending);
-                    break;
-
-                case JsonArray list when at.Place.Items is { } items:
-                    ReadList(list, items, pending);
-                    break;
-            }
-        }
-
-        return kept;
-    }
-
-    /// <summary>
-    /// Reads each member of <paramref name="value"/> in place at its place in <paramref name="place"/> (<see cref="Read"/>):
-    /// one standing alone where a unit may is its object (<see cref="Told"/>); every other is read on at its place. One step
-    /// for each member.
-    /// </summary>
-    private void ReadMembers(JsonObject value, WorkflowValidator.AffectedPlace place, Stack<(JsonNode Value, WorkflowValidator.AffectedPlace Place)> pending)
-    {
-        // The members as they stood: one read as its object is written over in the walk.
-        foreach (var (name, member) in Work.Each(value).ToList())
-        {
-            if (member is null || place.Member(name) is not { } under)
-            {
-                continue;
-            }
-
-            if (Told(member, under) is { } told)
-            {
-                value[name] = told;
-            }
-            else
-            {
-                pending.Push((member, under));
-            }
-        }
-    }
-
-    /// <summary>
-    /// Reads <paramref name="list"/> in place, each item at <paramref name="items"/> (<see cref="Read"/>): where an item may
-    /// be a unit, each unit of no known giver it holds is its entry's object, each entry once, where the first of its units
-    /// stood, and each text no entry holds as such, which may be a unit it kept, the object saying so, once, where the
-    /// first of them stood (<see cref="FlowAffectedTestsFile.UnknownObjectOf"/>)
-    /// - unless the list already says what is not known: this release made it, and it is kept as it is; every other item
-    /// is read on at its place. One step for each item.
-    /// </summary>
-    private void ReadList(JsonArray list, WorkflowValidator.AffectedPlace items, Stack<(JsonNode Value, WorkflowValidator.AffectedPlace Place)> pending)
-    {
-        if (!items.Unit)
-        {
-            foreach (var item in Work.Each(list))
-            {
-                if (item is not null)
-                {
-                    pending.Push((item, items));
-                }
-            }
-
-            return;
-        }
-
-        var was = Work.Each(list).ToList();
-
-        // A list that already says what is not known, this release made: kept as it is. Only an object of that shape says it
-        // (FlowAffectedTestsFile.UnknownIn): one that merely holds the member is read as any other item.
-        if (was.Any(item => FlowAffectedTestsFile.UnknownIn(item) is not null))
-        {
-            return;
-        }
-
-        var told = new HashSet<FlowAffectedTests>(ReferenceEqualityComparer.Instance);
-        var gone = false;
-        list.Clear();
-
-        foreach (var item in was)
-        {
-            if (item is JsonValue value && value.TryGetValue<string>(out var unit))
-            {
-                // A unit that release kept: its entry's object, each entry once; a text no entry holds as such, which may be
-                // one, the object saying so, once.
-                var holder = _holders.GetValueOrDefault(unit);
-
-                if (holder is not null ? told.Add(holder) : !gone)
-                {
-                    gone |= holder is null;
-                    list.Add(FlowAffectedTestsFile.UnknownObjectOf(holder));
-                }
-
-                continue;
-            }
-
-            list.Add(item);
-
-            if (item is not null)
-            {
-                pending.Push((item, items));
-            }
-        }
-    }
-
-    /// <summary>
-    /// <paramref name="value"/>'s object where it is a text standing alone at a place where a unit may
-    /// (<see cref="WorkflowValidator.AffectedPlace.Unit"/>), which may be a unit a release from 0.6.21 to 0.7.2 kept: its entry's, or, where
-    /// no entry holds it as such, the one saying it may be one (<see cref="FlowAffectedTestsFile.UnknownObjectOf"/>); else
-    /// <see langword="null"/>.
-    /// </summary>
-    private JsonObject? Told(JsonNode value, WorkflowValidator.AffectedPlace place)
-        => place.Unit && value is JsonValue alone && alone.TryGetValue<string>(out var unit) ? FlowAffectedTestsFile.UnknownObjectOf(_holders.GetValueOrDefault(unit)) : null;
-}
-
-/// <summary>
 /// The run's record of affected tests read together, for a step that runs what its work items kept (<c>filterFrom:
 /// items</c>): asked of each leg it runs (<see cref="Of"/>). Made by <see cref="FlowAffectedTestsFile.Together"/> - or,
-/// of the entries that hold units of no known giver alone and what else the step's filter read as not known, each leg
-/// whole for them, for a step whose filter yields what is not known (<see cref="FlowAffectedTestsFile.Unsourced"/>).
+/// of no entry and what the step's filter read as not known, each leg whole for it
+/// (<see cref="FlowAffectedTestsFile.WholeFor"/>).
 /// </summary>
 /// <param name="Entries">The record's entries, in their order.</param>
 public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entries)
 {
     /// <summary>
-    /// Why which tests the value a step's filter read holds is not known, each it read that no entry among
-    /// <see cref="Entries"/> says (<see cref="FlowAffectedTestsFile.Read"/>) - that it may hold units an earlier release kept
-    /// which no entry holds as such (<see cref="FlowAffectedTestsFile.UnknownOfGone"/>), or a why the run's record has said
-    /// of an entry, one removed since among them (<see cref="FlowAffectedSaid"/>, <see cref="FlowAffectedTestsFile.UnknownsOf"/>):
-    /// that its step ran every test of its legs, or what the filter that kept it read - each once: every leg runs whole for
-    /// them too, each said after the entries (<see cref="Of"/>). Set by <see cref="FlowAffectedTestsFile.Unsourced"/> alone.
+    /// Why which tests the value a step's filter read holds is not known (<see cref="FlowAffectedTestsFile.Read"/>), each a why
+    /// the run's record has said of an entry, one removed since among them (<see cref="FlowAffectedSaid"/>,
+    /// <see cref="FlowAffectedTestsFile.UnknownsOf"/>), once: every leg runs whole for them, each said (<see cref="Of"/>).
+    /// Set by <see cref="FlowAffectedTestsFile.WholeFor"/> alone.
     /// </summary>
     public IReadOnlyList<string> Unknown { get; init; } = [];
 
     /// <summary>
-    /// Whether no leg could run anything: no entry names a unit for every leg, holds one of no known giver, says its step
+    /// Whether no leg could run anything: no entry names a unit for every leg, says its step
     /// ran every test of its legs (<see cref="FlowAffectedTests.RanWhole"/>), or chose leg by leg - so whatever legs the step
     /// runs, each would run none, and the step is skipped as a filter that reads no unit is.
     /// </summary>
-    public bool HoldsNothing => Entries.All(entry => entry.Everywhere.Count == 0 && entry.Filters.Count == 0 && entry.Unsourced.Count == 0 && entry.RanWhole.Count == 0 && entry.Legs is null);
+    public bool HoldsNothing => Entries.All(entry => entry.Everywhere.Count == 0 && entry.Filters.Count == 0 && entry.RanWhole.Count == 0 && entry.Legs is null);
 
     /// <summary>
     /// What <paramref name="leg"/> runs: every test of it, where a work item's choice ran it whole or one that owes a choice
     /// leg by leg holds none for it now - its step's leg ended before it chose, was never one of the step's legs, or the
-    /// newest visit of its steps owes it one - or where an entry holds units of no known giver, a record of a release from
-    /// 0.6.21 to 0.7.2 (<see cref="FlowAffectedTests.Unsourced"/>), or says its step ran every test of its legs - it was
+    /// newest visit of its steps owes it one - or where an entry says its step ran every test of its legs - it was
     /// given no filter, its filterWhen read false or it giving none, a work item's step whose units are its changes' among
     /// them, or what its filter read is not known (<see cref="FlowAffectedTests.RanWhole"/>) - for what it needs on any leg
     /// is not known then, saying which and why (<see cref="FlowAffectedTests.WholeOnSaid"/>), each entry once in the
-    /// record's order, and after them each why the step's own filter read that no entry
-    /// says (<see cref="Unknown"/>); a step's filter's units, kept under the key it filled, are given by their names and filters alone,
+    /// record's order, and after them each why the step's own filter read
+    /// (<see cref="Unknown"/>); a step's filter's units, kept under the key it filled, are given by their names and filters alone,
     /// whatever its legs listed of them (<see cref="FlowAffectedTests.Legs"/>); else the units of its listing each work
     /// item's choice holds on it - not those its runner listed for a name or under
     /// a filter as written, which come back as the names and the filters given every leg - every entry's names for every
@@ -3116,11 +2667,6 @@ public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entri
             named.AddRange(entry.Everywhere);
             filters.AddRange(entry.Filters);
 
-            if (entry.Unsourced.Count > 0)
-            {
-                whole.Add($"{FlowAffectedTests.UnsourcedSaid($"{entry.Said}'s")}, so none is given its runner, and what it needs there is not known");
-            }
-
             // Where the entry leaves the leg whole - its step ran every test of its legs, or its item's choice ran the leg
             // whole or holds none for it now - each why, said by the entry; else what its item's choice holds on it.
             var chosen = entry.ChoiceOf(leg);
@@ -3129,7 +2675,7 @@ public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entri
             {
                 whole.AddRange(at);
             }
-            else if (entry.Unsourced.Count == 0 && entry.Chosen && chosen is not null)
+            else if (entry.Chosen && chosen is not null)
             {
                 units.AddRange(chosen.Units.Where(unit => unit.Source is not (Testing.Affected.AffectedSources.Named or Testing.Affected.AffectedSources.Filter)).Select(unit => unit.Name));
             }
@@ -3145,8 +2691,7 @@ public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entri
 
 /// <summary>
 /// One entry of the run's record of affected tests: a step's filter's units under the key it names, or a work item's
-/// choice leg by leg under the item. Read as releases 0.6.21 to 0.7.2 wrote it - a key, units, who and when - with what a record of
-/// schema 2 adds left at its default.
+/// choice leg by leg under the item.
 /// </summary>
 /// <param name="Key">
 /// What the entry is kept under: the key the step that kept its filter's units names - in the shipped flow, the work item's
@@ -3155,8 +2700,7 @@ public sealed record FlowAffectedTogether(IReadOnlyList<FlowAffectedTests> Entri
 /// <param name="Units">
 /// The names a step's filter read where it is an expression - an agent's - given to every leg and found in each one's
 /// listing, each once, in the order its filter read them; none where it ran none or its filter is written out as a list
-/// (<see cref="FlowAffectedTests.Filters"/>), none of a work item's choice, whose named units are <see cref="FlowAffectedTests.Named"/>,
-/// and none once read from a record of a release from 0.6.21 to 0.7.2, whose units are of no known giver (<see cref="FlowAffectedTests.Unsourced"/>).
+/// (<see cref="FlowAffectedTests.Filters"/>), and none of a work item's choice, whose named units are <see cref="FlowAffectedTests.Named"/>.
 /// </param>
 /// <param name="By">The instance that kept them last.</param>
 /// <param name="At">When it kept them last.</param>
@@ -3171,9 +2715,7 @@ public sealed record FlowAffectedTests(
 
     /// <summary>
     /// The work item it is of - the instance that first carried it, so two items of one name never share a choice: the
-    /// item whose choice it is, or the item of the step whose filter's units it keeps under the key that step filled - of
-    /// an entry a record of a release from 0.6.21 to 0.7.2 kept, which says no owner, the item of the step its
-    /// <see cref="By"/> names (<see cref="FlowAffectedTestsFile.AsWritten"/>); <see langword="null"/> for a step of no work
+    /// item whose choice it is, or the item of the step whose filter's units it keeps under the key that step filled; <see langword="null"/> for a step of no work
     /// item's. It says the item as it was when it was kept: whose units it holds is the item that one is one with as the
     /// run's steps read it now (<see cref="OwnerAmong"/>). An entry holds one owner's units (<see cref="IsOf"/>): no join
     /// takes another owner's in, so no two items ever share an entry, and the gate's red proof credits each with its own
@@ -3257,7 +2799,7 @@ public sealed record FlowAffectedTests(
     /// Where in the run's own order it was kept last, as it stands: a count, never a clock, which says seconds alone - so of
     /// two that stand under one key, the record's and one a step's own record holds because no write of the record did
     /// (<see cref="FlowStepRecord.Keeping"/>), or one a skip took out (<see cref="FlowStepRecord.TookOut"/>), which is the
-    /// later is always known. 0 in an entry a release from 0.6.21 to 0.7.2 kept, which every other is later than; left out then.
+    /// later is always known.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public long KeptIn { get; init; }
@@ -3276,20 +2818,17 @@ public sealed record FlowAffectedTests(
     /// The filter a person wrote out as a list in the flow configuration for the step that kept it - under
     /// <c>filterFrom: named</c>, or <c>both</c> for a work item's choice - each once, in the order written: given to every leg
     /// as written where the run's work items run together, its runner listing what it selects, and never found in a listing
-    /// as a name. Never one a record of a release from 0.6.21 to 0.7.2 kept, which does not say who wrote it (<see cref="Unsourced"/>).
+    /// as a name.
     /// </summary>
     public IReadOnlyList<string> Filters { get; init; } = [];
 
     /// <summary>
-    /// The units a record of a release from 0.6.21 to 0.7.2 kept in it, each once in the order kept (<see cref="FlowAffectedTestsFile.AsWritten"/>):
-    /// that release kept a step's filter written out as a list - a person's - among its units, beside the names its
-    /// expression yielded - an agent's - and said nothing of who gave each, so none is read as either. None is given a runner,
-    /// as its filter or as a name, none reaches <c>run.affectedTests</c>, and a step that runs the run's work items together,
-    /// or whose filter reads <c>run.affectedTests</c>, runs every leg whole for the entry, for what it needs is not known
-    /// (<see cref="FlowAffectedTogether.Of"/>, <see cref="FlowAffectedTestsFile.Unsourced"/>); kept, and never fewer, for a
-    /// reader. None in an entry this build kept alone.
+    /// The units a release up to 0.7.2 kept without saying who gave each: an entry that holds any is refused
+    /// (<see cref="OlderRelease"/>). Releases 0.7.3 and 0.8.0 wrote the member empty in every entry, which reads as null does.
     /// </summary>
-    public IReadOnlyList<string> Unsourced { get; init; } = [];
+    [JsonPropertyName("unsourced")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? OfAnOlderRelease { get; init; }
 
     /// <summary>
     /// Why which tests the filter of the step that kept it read is not known, each it read, once, in the order read
@@ -3353,8 +2892,7 @@ public sealed record FlowAffectedTests(
     /// (<see cref="RanWhole"/>) - given no filter, or what its filter read not known - so what it needs on any leg is not
     /// known; else, of its work item's choice leg by leg (<see cref="Chosen"/>), that it keeps none on the leg - its step's
     /// leg ended before it chose, or was never one of its legs - ran the leg whole, or owes the leg a choice for its newest
-    /// changes (<see cref="Testing.Affected.AffectedLeg.Owed"/>). None where it chose units of the leg, keeps units of no
-    /// known giver - said apart, of the whole record (<see cref="Unsourced"/>) - or keeps a step's filter's units, given by
+    /// changes (<see cref="Testing.Affected.AffectedLeg.Owed"/>). None where it chose units of the leg, or keeps a step's filter's units, given by
     /// their names and filters alone. The one rule of it, which the gate reads (<see cref="FlowAffectedTogether.Of"/>) and
     /// the red proof of any step reads too: a test of a leg it leaves whole that it did not select is one whether it
     /// selected is not known, for this reason (<c>RedProof</c>). Each clause names the leg, so it reads the same wherever it
@@ -3368,7 +2906,7 @@ public sealed record FlowAffectedTests(
             return [.. whole.Select(why => $"ran every test of its legs: {why}")];
         }
 
-        if (Unsourced.Count > 0 || !Chosen || Legs is null)
+        if (!Chosen || Legs is null)
         {
             return [];
         }
@@ -3386,14 +2924,6 @@ public sealed record FlowAffectedTests(
     /// </summary>
     /// <param name="chosen">Its choice of the leg; <see langword="null"/> where it keeps none.</param>
     public IReadOnlyList<string> WholeOnSaid(Testing.Affected.AffectedLeg? chosen) => [.. WholeOn(chosen).Select(why => $"{Said} {why}")];
-
-    /// <summary>
-    /// Why units of no known giver (<see cref="Unsourced"/>) are read as neither a person's filter nor an agent's names - the
-    /// one wording of it, whatever reads it.
-    /// </summary>
-    /// <param name="whose">Whose units they are, as a possessive: <c>its</c>, or an entry's or a work item's said so.</param>
-    public static string UnsourcedSaid(string whose)
-        => $"a release from 0.6.21 to 0.7.2 kept {whose} units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded";
 
     /// <summary>
     /// What each leg of the item's test steps chose, merged visit by visit and never shrunk - a unit once chosen stays, and a
@@ -3433,7 +2963,7 @@ public sealed record FlowAffectedTests(
     /// whole - with each test of it its run named red and what that step's proof made of it, the newest last: what the gate
     /// reads as the item's own result of a test it selected (<see cref="RanOf"/>). A step of the item given its filter's
     /// units keeps how each came out on each leg in the entry it keeps them in, under the key it filled. Merged by leg and
-    /// unit, the newest's kept and never fewer. None in a record of schema 1, which releases 0.6.21 to 0.7.2 wrote.
+    /// unit, the newest's kept and never fewer.
     /// </summary>
     public IReadOnlyList<FlowAffectedRan> Ran { get; init; } = [];
 
@@ -3548,11 +3078,6 @@ public sealed record FlowAffectedTests(
             said.Add($"given every leg as a person wrote its filter: {string.Join(", ", Filters)}");
         }
 
-        if (Unsourced.Count > 0)
-        {
-            said.Add($"{UnsourcedSaid("its")}, so none is given a runner, and every leg runs whole at the gate: {string.Join(", ", Unsourced)}");
-        }
-
         if (RanWhole is [_, ..] whole)
         {
             said.Add($"its step ran every test of its legs, and every leg runs whole at the gate: {Output.ReportText.Clauses(whole)}");
@@ -3664,7 +3189,6 @@ public sealed record FlowAffectedTests(
         {
             Units = [.. Units.Concat(later.Units).Distinct(StringComparer.Ordinal)],
             Filters = [.. Filters.Concat(later.Filters).Distinct(StringComparer.Ordinal)],
-            Unsourced = [.. Unsourced.Concat(later.Unsourced).Distinct(StringComparer.Ordinal)],
             Unknown = [.. Unknown.Concat(later.Unknown).Distinct(StringComparer.Ordinal)],
             Unfiltered = later.Unfiltered ?? Unfiltered,
             Name = later.Name ?? Name,
@@ -3754,12 +3278,11 @@ public sealed record FlowAffectedTests(
     /// <summary>What is wrong with this entry; null when nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Key) ? "an entry names no key"
-            : Units is null || Named is null || Filters is null || Unsourced is null || Unknown is null || Untested is null || Nowhere is null || Ran is null ? $"the entry '{Key}' says what it keeps and not every list it is made of"
+            : Units is null || Named is null || Filters is null || Unknown is null || Untested is null || Nowhere is null || Ran is null ? $"the entry '{Key}' says what it keeps and not every list it is made of"
             : Units.Any(string.IsNullOrWhiteSpace) ? $"the entry '{Key}' holds a unit that is empty, or spaces alone"
             : Filters.Any(string.IsNullOrWhiteSpace) ? $"the entry '{Key}' holds a filter that is empty, or spaces alone"
-            : Unsourced.Any(string.IsNullOrWhiteSpace) ? $"the entry '{Key}' holds a unit a release from 0.6.21 to 0.7.2 kept that is empty, or spaces alone"
             : Units.Distinct(StringComparer.Ordinal).Count() != Units.Count ? $"the entry '{Key}' holds a unit twice"
-            : Unsourced.Distinct(StringComparer.Ordinal).Count() != Unsourced.Count ? $"the entry '{Key}' holds a unit a release from 0.6.21 to 0.7.2 kept twice"
+            : OfAnOlderRelease is { Count: > 0 } ? OlderRelease.Wrote($"the entry '{Key}' holds units that do not say who gave them")
             : Unknown.Any(string.IsNullOrWhiteSpace) ? $"the entry '{Key}' says its filter read what is not known, and why is empty, or spaces alone"
             : Unknown.Distinct(StringComparer.Ordinal).Count() != Unknown.Count ? $"the entry '{Key}' says twice why what its filter read is not known"
             : Unfiltered is { } unfiltered && string.IsNullOrWhiteSpace(unfiltered) ? $"the entry '{Key}' says its step was given no filter, and why is empty, or spaces alone"
@@ -4686,7 +4209,7 @@ public sealed record PreExistingProof(string Kind, string At, string? File = nul
 /// its changes, <c>next-round.jsonl</c> (<see cref="FlowNextRoundChange"/>); an earlier release kept this record whole, in
 /// <c>next-round.json</c>.
 /// </summary>
-/// <param name="Schema">The record's schema whole, 1, which a document of an earlier release says; a log of its changes says its own.</param>
+/// <param name="Schema">The record's schema whole, 1; a log of its changes says its own.</param>
 /// <param name="Run">The run's name.</param>
 /// <param name="UpdatedAt">When its last change was written; the least time there is where none was.</param>
 /// <param name="Issues">Each issue owed a next round, in the order added.</param>
@@ -5745,6 +5268,18 @@ public sealed record FlowSnapshotStep(
 
     /// <summary>The triages whose issues a step waits for no more (<see cref="FlowStepRecord.WaitsCut"/>); null where there is none.</summary>
     public IReadOnlyList<string>? WaitsCut { get; init; }
+
+    /// <summary>The triages whose issues a triage's visit checks too (<see cref="FlowStepRecord.ChecksToo"/>); null where there is none.</summary>
+    public IReadOnlyList<string>? ChecksToo { get; init; }
+
+    /// <summary>What such a visit answered of them (<see cref="FlowStepRecord.Verdicts"/>); null until it did.</summary>
+    public JsonObject? Verdicts { get; init; }
+
+    /// <summary>The triage whose visit checks a triage's issue (<see cref="FlowStepRecord.CheckedIn"/>); null for one that has its own.</summary>
+    public string? CheckedIn { get; init; }
+
+    /// <summary>A triage another's visit did not settle, which has its own (<see cref="FlowStepRecord.CheckedAlone"/>); null for every other.</summary>
+    public bool? CheckedAlone { get; init; }
 
     /// <summary>A create-agent step whose agent counts in a use's own pool (<see cref="FlowStepRecord.OwnPool"/>); null for every other.</summary>
     public bool? OwnPool { get; init; }

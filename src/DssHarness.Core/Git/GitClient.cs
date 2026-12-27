@@ -1335,6 +1335,22 @@ public sealed partial class GitClient(
         string path,
         CancellationToken cancellationToken = default)
     {
+        // A submodule's of a repository whose git directory the work writes is named to no git (GitDirectoryPins.Mirrors): asked in
+        // it, over its mirror, which is of a directory that holds a HEAD alone. One with none is no repository to git either.
+        if (pins?.Mirrors(path) == true)
+        {
+            if (!_fileSystem.IsFileOrUnlooked(Path.Combine(path, "HEAD")))
+            {
+                return null;
+            }
+
+            var inside = await AskRepositoryAsync(path, ["rev-parse", "--git-dir"], cancellationToken).ConfigureAwait(false);
+
+            return inside.Succeeded ? path
+                : !inside.TimedOut && inside.StandardError.Contains("not a git repository", StringComparison.OrdinalIgnoreCase) ? null
+                : throw GitFailure.Of($"git could not tell whether '{path}' is a repository: {inside.FailureSentence}");
+        }
+
         // Its separators '/' as git writes a path: a '.git' file's own path is read from what stands before the last of those
         // alone, so one spelt with some of each was read from a directory above the one it is in.
         var result = await RunQueryAsync(
@@ -1363,12 +1379,16 @@ public sealed partial class GitClient(
     public async Task<int> CountCommitsAsync(
         string directory,
         IReadOnlyList<string> revisions,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? kept = null)
     {
-        var result = await RunAsync(
+        var result = await RunCoreAsync(
             directory,
-            ["rev-list", "--count", .. revisions],
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            ["rev-list", "--count", .. Reading(kept), .. revisions],
+            echoOutput: false,
+            indexFile: null,
+            LeftOut(kept),
+            cancellationToken).ConfigureAwait(false);
 
         return ReadCount(result);
     }
@@ -1376,7 +1396,8 @@ public sealed partial class GitClient(
     public async Task<int> CountRepositoryCommitsAsync(
         string gitDirectory,
         IReadOnlyList<string> revisions,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? kept = null)
     {
         var result = await AskRepositoryAsync(
             gitDirectory,
@@ -1385,11 +1406,18 @@ public sealed partial class GitClient(
             // refuses it rather than guessing (measured on git 2.45.1: "fatal: ambiguous argument
             // 'HEAD': both revision and filename", where later releases take the revision). Every
             // revision is a revision; no path follows.
-            ["rev-list", "--count", .. revisions, "--"],
-            cancellationToken).ConfigureAwait(false);
+            ["rev-list", "--count", .. Reading(kept), .. revisions, "--"],
+            cancellationToken,
+            LeftOut(kept)).ConfigureAwait(false);
 
         return ReadCount(result);
     }
+
+    /// <summary>What has git read the commits to leave out, where there are any: read before the command line's own <c>--not</c>, which would turn each about. One the repository holds no object of, as it borrows none, reaches nothing it counts and is passed over.</summary>
+    private static string[] Reading(IReadOnlyList<string>? kept) => kept is [_, ..] ? ["--ignore-missing", "--stdin"] : [];
+
+    /// <summary>The commits <paramref name="kept"/> as git reads each to leave out with all it reaches; null where there is none.</summary>
+    private static ChildInput? LeftOut(IReadOnlyList<string>? kept) => kept is [_, ..] ? Lines([.. kept.Select(commit => $"^{commit}")]) : null;
 
     public async Task<IReadOnlyList<GitTouch>> CountTouchesAsync(
         string directory,
@@ -2334,6 +2362,10 @@ public sealed partial class GitClient(
         => RunCoreAsync(directory, arguments, echoOutput: false, indexFile: null, standardInput: null, cancellationToken, makes: true);
 
     /// <inheritdoc/>
+    public Task<GitCommandResult> RunInRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+        => AskRepositoryAsync(gitDirectory, arguments, cancellationToken);
+
+    /// <inheritdoc/>
     public Task<GitCommandResult> RunWithinAsync(
         string directory,
         IReadOnlyList<string> arguments,
@@ -3239,15 +3271,16 @@ public sealed partial class GitClient(
     /// agent's, so nothing is fetched (<see cref="GitOwnSettings.FetchNothing"/>). Named so, git opens it as it stands:
     /// where trees are pinned, it is asked so only where it is a submodule's repository the isolation seals
     /// (<see cref="GitDirectoryPins.Seals"/>), and refused, said, anywhere else in a pinned tree or git directory
-    /// (<see cref="GitMirrors.MeetAsync"/>), never asked over what the work wrote there.
+    /// (<see cref="GitMirrors.MeetAsync"/>), never asked over what the work wrote there: a submodule's of a repository whose
+    /// git directory the work writes is named to no git, which runs in it, over a mirror (<see cref="GitDirectoryPins.Mirrors"/>).
     /// </summary>
-    private Task<GitCommandResult> AskRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    private Task<GitCommandResult> AskRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken, ChildInput? standardInput = null)
         => RunCoreAsync(
             gitDirectory,
-            [$"--git-dir={gitDirectory}", $"--work-tree={gitDirectory}", .. arguments],
+            pins?.Mirrors(gitDirectory) == true ? arguments : [$"--git-dir={gitDirectory}", $"--work-tree={gitDirectory}", .. arguments],
             echoOutput: false,
             indexFile: null,
-            standardInput: null,
+            standardInput,
             cancellationToken,
             fetches: false);
 

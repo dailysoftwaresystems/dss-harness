@@ -19,11 +19,8 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Measured with Microsoft.Testing.Platform 2.5.1 and 1.9.1 and xUnit v3 4.0.2 and 3.2.2. <c>--list-tests json</c> says
-/// each test's id and class; a platform that takes no value there exits 5. xUnit v3 hands its own runner the command line
-/// that holds <c>-automated</c>, which lists as JSON too, by the same ids as long as it lists a theory's rows as the
-/// platform does (<c>-preEnumerateTheories</c>); it reads none of the platform's filters, so what they choose is told by
-/// the names the platform's plain listing shows. xUnit v3's own listing ends on Linux (Ubuntu 24.04, .NET SDK 10.0.115)
+/// Measured with Microsoft.Testing.Platform 2.5.1 and xUnit v3 4.0.2. <c>--list-tests json</c> says
+/// each test's id and class; a platform of version 1 takes no value there and exits 5, and is refused, naming the least. xUnit v3's own listing ends on Linux (Ubuntu 24.04, .NET SDK 10.0.115)
 /// with the terminal's reset, <c>ESC [ 0 m</c>, on a line of its own - on Windows it goes through the console and reaches
 /// no pipe - so a listing is read as the one JSON value it begins with (<see cref="Read"/>). A file of arguments, named
 /// after <c>@</c>, takes any number of them, a line each; where they are ids, one the platform would read there as
@@ -58,20 +55,14 @@ internal static class TestApplications
     /// <summary>The option that says it.</summary>
     private const string IgnoredCodes = "--ignore-exit-code";
 
-    /// <summary>The earliest platform measured to list as JSON, as a refusal names it.</summary>
-    private const string ListsAsJson = "Microsoft.Testing.Platform 2.5.1";
+    /// <summary>The least platform here that lists as JSON, read of its code, as a refusal names it.</summary>
+    private const string ListsAsJson = "Microsoft.Testing.Platform 2.3.3";
 
     /// <summary>The option that chooses tests by their path in the platform's tree of them, which goes with none that gives their ids.</summary>
     private const string ByTree = "--treenode-filter";
 
-    /// <summary>The name of xUnit v3's option on the platform that says which explicit tests it runs, without its dashes.</summary>
-    private const string ExplicitName = "explicit";
-
     /// <summary>xUnit v3's filters that go with none of those that name a class or a method.</summary>
     private static readonly string[] OtherFilters = ["--filter", "--filter-query"];
-
-    /// <summary>The line an application's plain listing ends on.</summary>
-    private static readonly Regex Found = LinearRegex.Compile(@"^Test discovery summary: found (?<count>\d+) test\(s\)");
 
     /// <summary>The reports an application may write of each test, as each is asked for: xUnit v3's own, then the platform's extension's.</summary>
     public static IReadOnlyList<string> Reports { get; } = ["--report-xunit-trx", "--report-trx"];
@@ -262,7 +253,7 @@ internal static class TestApplications
         {
             RefuseConfigured(tests, application, handed);
 
-            var found = await FindAsync(tests, application, arguments, handed, cancellationToken).ConfigureAwait(false);
+            var found = await FindAsync(tests, application, arguments, cancellationToken).ConfigureAwait(false);
 
             if (application.Shown is { } shown && shown != found.Count)
             {
@@ -286,7 +277,7 @@ internal static class TestApplications
             foreach (var (application, found) in listed)
             {
                 RefuseUnreadIds(application, found);
-                RefuseOtherIds(application, found, await FindAsync(tests, application, arguments, handed, cancellationToken).ConfigureAwait(false));
+                RefuseOtherIds(application, found, await FindAsync(tests, application, arguments, cancellationToken).ConfigureAwait(false));
             }
         }
 
@@ -397,7 +388,7 @@ internal static class TestApplications
     /// </summary>
     private static void RefuseConfigured(SplitTests tests, TestApplication application, IReadOnlyList<string> handed)
     {
-        var named = DotnetTest.OptionValues(handed, TestingPlatformConfiguration.Option.TrimStart('-')).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
+        var named = DotnetTest.OptionValues(handed, DotnetOptions.ConfigFileName).LastOrDefault() ?? TestingPlatformConfiguration.Beside(application.Path);
 
         // As the application reads it: from where it starts, where that is known (SplitTests.StartOf).
         if (SpeltPath.Whole(named, tests.StartOf(application.Path) ?? (Path.IsPathFullyQualified(named) ? named : null)) is not { } file || !tests.Files.IsFileOrUnlooked(file))
@@ -413,12 +404,11 @@ internal static class TestApplications
             if (entries.Any(entry => string.Equals(entry.Section, TestingPlatformConfiguration.VariablesSection, StringComparison.OrdinalIgnoreCase)))
             {
                 // No list of variable names is kept: any of them reaches the process that runs the tests, and on 2.3.3 the exit
-                // codes passed over are that process's own to say. On 1.9.1 the section did nothing; no version is kept.
+                // codes passed over are that process's own to say.
                 throw Unlisted(
                     $"'{file}' gives '{application.Path}' environment variables in its '{TestingPlatformConfiguration.VariablesSection}', a section "
-                    + "the platform reads from 2.3.3 on: every variable in it reaches the process that runs the tests, where it may decide "
-                    + "how they run in shards, which is read of the leg's command alone. Give them in the invocation's env instead; on 1.9.1 "
-                    + "the section did nothing, and it is refused there all the same, since no version is kept");
+                    + "the platform reads: every variable in it reaches the process that runs the tests, where it may decide "
+                    + "how they run in shards, which is read of the leg's command alone. Give them in the invocation's env instead");
             }
 
             var configured = entries
@@ -450,14 +440,12 @@ internal static class TestApplications
     }
 
     /// <summary>
-    /// The tests <paramref name="arguments"/> choose of <paramref name="application"/>, none of them run; what it reads of
-    /// them (<paramref name="handed"/>) says which explicit tests it runs, where its own runner lists them.
+    /// The tests <paramref name="arguments"/> choose of <paramref name="application"/>, none of them run.
     /// </summary>
     private static async Task<IReadOnlyList<ApplicationTest>> FindAsync(
         SplitTests tests,
         TestApplication application,
         IReadOnlyList<string> arguments,
-        IReadOnlyList<string> handed,
         CancellationToken cancellationToken)
     {
         var listing = Listing(arguments, tests.Files, null, tests.StartOf(application.Path), own: false);
@@ -469,27 +457,10 @@ internal static class TestApplications
             return listed;
         }
 
-        // An older platform: xUnit's own runner lists every test of the application, and the platform's plain listing
-        // says which of them are chosen.
-        var own = await AskAsync(tests, application, ["-automated", "-list", "full", "-preEnumerateTheories"], cancellationToken).ConfigureAwait(false);
-        var (all, unread) = ReadXunit(own.Output, application.Path, DotnetTest.OptionValues(handed, ExplicitName).LastOrDefault());
-
-        if (own.ExitCode != 0 || all is null)
-        {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"'{application.Path}' cannot list its tests as JSON, which says the class each is of: {json.Said}. Asked of xUnit's own runner, {own.Said}"
-                + $"{(unread is null ? string.Empty : $", which {unread}")}. No test was run. "
-                + $"{ListsAsJson} can, and so can an xUnit v3 application's own runner.");
-        }
-
-        var shown = await AskAsync(tests, application, [.. listing, "--list-tests"], cancellationToken).ConfigureAwait(false);
-
-        return Chosen(all, shown.Output, out var why)
-            ?? throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"The tests of '{application.Path}' could not be told apart by what each runs as: {why}. No test was run. "
-                + $"{ListsAsJson} lists them as JSON, which says it.");
+        throw new HarnessException(
+            HarnessExit.CommandFailed,
+            $"'{application.Path}' cannot list its tests as JSON, which says the class each is of: {json.Said}. No test was run. "
+            + $"{ListsAsJson} can, which xUnit v3 4.0 brings: give its project that or a later one.");
     }
 
     /// <summary>Asks <paramref name="application"/> something, what it says in English.</summary>
@@ -575,56 +546,6 @@ internal static class TestApplications
                     "The leg's test applications write no report of each test that every one of them writes alike - "
                     + $"{Reports[0]}, which xUnit v3 writes, or {Reports[1]} - so nothing would say which tests a shard ran. No test was "
                     + "run. Add the Microsoft.Testing.Extensions.TrxReport package to each of them.");
-
-    /// <summary>
-    /// Those of <paramref name="all"/> that <paramref name="listing"/> shows, or null, with why, where that cannot be told:
-    /// a shown name of several tests chooses them only where it is shown as often as there are of them.
-    /// </summary>
-    private static IReadOnlyList<ApplicationTest>? Chosen(IReadOnlyList<ApplicationTest> all, string listing, out string? why)
-    {
-        var lines = LineEnds.Lines(listing);
-        var end = lines.TakeWhile(line => !Found.IsMatch(line)).Count();
-
-        if (end == lines.Count)
-        {
-            why = "it does not say how many tests it found";
-            return null;
-        }
-
-        var shown = lines.Take(end).Where(line => line.StartsWith("  ", StringComparison.Ordinal)).Select(line => line[2..]).ToList();
-        var found = Found.Match(lines[end]).Groups["count"].Value;
-
-        if (found != shown.Count.ToString(CultureInfo.InvariantCulture))
-        {
-            why = $"it says it found {found} tests and shows {shown.Count}";
-            return null;
-        }
-
-        var known = all.ToLookup(test => test.Shown, StringComparer.Ordinal);
-        var chosen = new List<ApplicationTest>();
-
-        foreach (var name in shown.GroupBy(name => name, StringComparer.Ordinal))
-        {
-            var tests = known[name.Key].ToList();
-
-            if (tests.Count == 0)
-            {
-                why = $"it shows a test as '{name.Key}', which its own runner lists none by";
-                return null;
-            }
-
-            if (tests.Count != name.Count())
-            {
-                why = $"it shows {tests.Count} tests as '{name.Key}' and chooses {name.Count()} of them";
-                return null;
-            }
-
-            chosen.AddRange(tests);
-        }
-
-        why = null;
-        return chosen;
-    }
 
     private static IReadOnlyList<ApplicationTest> Classed(IReadOnlyList<ApplicationTest> tests, string named)
         => tests.FirstOrDefault(test => test.Class is null) is { } classless

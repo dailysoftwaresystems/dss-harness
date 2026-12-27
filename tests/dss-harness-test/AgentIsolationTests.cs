@@ -54,28 +54,6 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
-    /// Git's file that leads a git directory to its common one is named in one place (<see cref="AgentIsolation.CommonDirectoryFile"/>),
-    /// the name git writes, and a linked worktree's stamp is read from it: told where the git directory holds it, none where
-    /// it does not. Red where the stamp named a file of its own spelling that git never writes, and no linked worktree was
-    /// ever told again.
-    /// </summary>
-    [Fact]
-    public void GitsCommonDirectoryFile_IsNamedOnce_ALinkedWorktreesStampReadFromIt()
-    {
-        using var temp = new TempDirectory();
-        var files = new HarnessFactory().FileSystem;
-        var linked = temp.Combine("linked");
-        var none = temp.Combine("none");
-        Directory.CreateDirectory(linked);
-        Directory.CreateDirectory(none);
-        File.WriteAllText(Path.Combine(linked, "commondir"), "../..\n");
-
-        Assert.Equal(("commondir", "commondir"), (AgentIsolation.CommonDirectoryFile, WorktreeStamp.FileOf(ownRepository: false)));
-        Assert.NotNull(WorktreeStamp.Of(files, linked, ownRepository: false));
-        Assert.Null(WorktreeStamp.Of(files, none, ownRepository: false));
-    }
-
-    /// <summary>
     /// A launch's gits run with a bare repository used only where it is named (<see cref="AgentIsolation.GitVariables"/>),
     /// a default, over the real git: a git given it and started in a bare repository - as a <c>-C</c> or a <c>cd</c> starts it
     /// - is refused and runs nothing that repository configures, an alias here; git given no such setting runs it, the
@@ -438,7 +416,7 @@ public sealed class AgentIsolationTests
         Assert.Equal(AgentIsolation.ItsOwnDirectory, await File.ReadAllTextAsync(Path.Combine(own, AgentIsolation.CommonDirectoryFile), Token));
         Assert.False(File.Exists(Path.Combine(git, "config.worktree")) || Directory.Exists(Path.Combine(git, "modules")), "a place in the main checkout's git directory, which nothing inside writes, is made");
         Assert.False(Directory.Exists(launch), launch);
-        Assert.Empty(isolated.LegacyWorktrees);
+        Assert.Empty(isolated.LinkedWorktrees);
 
         // Each pin carries the launch's hidden places - the Claude Code directory among them, which only Claude Code's own
         // layer writes - of which the mirror of its tree holds nothing, and the places its work writes - its caches among
@@ -482,7 +460,7 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
-    /// A step over a linked worktree an earlier version of this tool made writes, by its launch's profile, the worktree's
+    /// A step over one of git's linked worktrees writes, by its launch's profile, the worktree's
     /// own git directory alone - its directory under the main checkout's .git/worktrees/ - and nothing of the common
     /// directory it shares: no object, no ref, no log and no large-file store of the main checkout's is written or held by
     /// any rule, so git add and git fetch fail inside the isolation there, and the launch says so at its start; a
@@ -490,12 +468,12 @@ public sealed class AgentIsolationTests
     /// repository's.
     /// </summary>
     [Fact]
-    public async Task ALegacyLinkedWorktree_WritesItsOwnGitDirectoryAlone_AndSaysSo_AMainsReplacementNotItsAnswer()
+    public async Task ALinkedWorktree_WritesItsOwnGitDirectoryAlone_AndSaysSo_AMainsReplacementNotItsAnswer()
     {
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var worktree = await kit.CreateLegacyAgentAsync("a1");
+        var worktree = await kit.LinkedWorktreeAsync("a1");
         var work = kit.Layout.WorkDirectory("a1");
         Directory.CreateDirectory(work);
         var launch = Path.Combine(kit.Layout.Directory, "steps", "think");
@@ -546,8 +524,8 @@ public sealed class AgentIsolationTests
         Assert.DoesNotContain(claudeCode.Writes, write => IsolationProfile.Covers(Path.Combine(git, "objects"), write.Path) || IsolationProfile.Covers(Path.Combine(git, "refs"), write.Path) || IsolationProfile.Covers(Path.Combine(git, "logs"), write.Path));
         Assert.False(Directory.Exists(Path.Combine(git, "refs", "replace")), "a place of the main checkout's git directory, read-only to the work, is made");
         Assert.Equal(
-            [$"'{worktree}' is a linked worktree an earlier version made: git add and fetch fail there; delete-agent and a new agent give it a repository of its own"],
-            isolated.LegacyWorktrees);
+            [$"'{worktree}' is one of git's linked worktrees: git add and git fetch fail there inside the isolation"],
+            isolated.LinkedWorktrees);
 
         // A replacement in the main checkout is not this launch's to answer: it writes no ref of that repository's.
         var replaced = (await kit.Harness.RunGitAsync(kit.Main, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim();
@@ -1042,7 +1020,7 @@ public sealed class AgentIsolationTests
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var worktree = await kit.CreateLegacyAgentAsync("a1");
+        var worktree = await kit.LinkedWorktreeAsync("a1");
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var layout = new HarnessLayout(kit.Main, kit.Main);
         var git = Path.Combine(kit.Main, ".git");

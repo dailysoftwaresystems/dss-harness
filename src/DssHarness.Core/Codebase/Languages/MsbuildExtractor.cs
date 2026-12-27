@@ -141,7 +141,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     private static readonly string[] Endings = [".csproj", ".slnx", .. UnreadProjects.Select(project => project.Ending)];
 
     /// <inheritdoc/>
-    public int Version => 14;
+    public int Version => 15;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(Endings);
@@ -465,6 +465,7 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
             Dynamic = [.. dynamic, .. files.Doubts],
             Items = files.Items,
             Code = unread ? NoCode : items?.Code,
+            TakesUnseenCode = !unread && items?.TakesUnseenCode == true,
             Generates = unread ? null : items?.Generates,
             Analyzers = unread ? null : items?.Analyzers,
             ProjectsUnseen = items?.ProjectsUnseen ?? false,

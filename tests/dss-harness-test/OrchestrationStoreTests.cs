@@ -1137,7 +1137,7 @@ public sealed class OrchestrationStoreTests
     /// </summary>
     [Theory]
     [InlineData("no worktrees root", "it only reads, and records a worktree and no worktrees root it was made under")]
-    [InlineData("a linked worktree", "it only reads, and records its worktree as one of git's linked worktrees, and an agent that only reads is given a 'repository' of its own")]
+    [InlineData("a linked worktree", "a release before v0.6.19 made this agent, its worktree one of git's linked worktrees")]
     [InlineData("a root and no worktree", "it only reads, records no worktree, and records the worktrees root '")]
     [InlineData("a base and no tree", "it only reads, records no worktree, and records the base '")]
     [InlineData("a move of its base", "it only reads, and records a move of a base to")]

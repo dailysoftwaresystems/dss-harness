@@ -4987,9 +4987,12 @@ public sealed class CodebaseGraphService(
                     Whole(resolver.Language, WholeBound, whole);
                 }
 
+                // Said as every tree says a reason: no note names where this one stands, by whichever path a program told it.
+                var spelt = binding.Anew.Count == 0 ? null : CodeGraphTreeRoot.Spelling(_service._fileSystem, _tree, tree.Place);
+
                 foreach (var anew in binding.Anew)
                 {
-                    Note(ResolvedAnew(_run, _view, anew));
+                    Note(ResolvedAnew(_run, _view, PathsInText.FromRoot(spelt?.Invoke(anew) ?? anew, _tree, tree.Place, PathCase.Nearest(_service._fileSystem, _tree))));
                 }
 
                 // Each file bound to another thing than it was, with the name its extract is kept by now: written all together, then taken by the entries.

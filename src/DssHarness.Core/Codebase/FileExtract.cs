@@ -99,6 +99,13 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public IReadOnlyList<ExtractDynamic> Dynamic { get; init; } = [];
 
     /// <summary>
+    /// Whether it holds a place its implementation could not bind: each of <see cref="Dynamic"/> but one that is no want of a binding (<see cref="ExtractDynamic.IsUnbound"/>). The one rule of the word
+    /// <c>dynamic</c> on a node's line, and of whether the graph is sure of the file.
+    /// </summary>
+    [JsonIgnore]
+    internal bool HoldsUnbound => Dynamic.Any(mark => mark.IsUnbound);
+
+    /// <summary>
     /// The string literals the file holds, each value once however many times the file writes it, with every place it is
     /// written - its line and the node whose code holds it: the values the data of the code is written in - what the
     /// files' join reads, a literal naming a file - interpolated and template strings giving their constant
@@ -162,6 +169,12 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// as its code. False of every other file.
     /// </summary>
     public bool SaysOfCode { get; init; }
+
+    /// <summary>
+    /// Of a project or a file projects import, whether it takes in code no reading of it names: a <c>Compile</c> item by a value not seen, or an import of a file that is not seen, or that nothing reads as one. A file such an
+    /// item took in is known by no project file once it is gone. Not said of a package's own build files, which take in the package's.
+    /// </summary>
+    public bool TakesUnseenCode { get; init; }
 
     /// <summary>
     /// Whether what the file says may give a project code to compile against that the projects a project file's own references
@@ -3584,6 +3597,13 @@ public sealed record ExtractSettings(string Kind, int Rank, IReadOnlyDictionary<
 /// </param>
 public sealed record ExtractDynamic(int Line, string Why, string Kind)
 {
+    /// <summary>
+    /// Whether the graph may lack something for it: false of a macro some use of which is not told (<see cref="CodeGraphResolverMarks.UsesUntold"/>), which says how wide a change of that macro is and
+    /// nothing of what else its file holds.
+    /// </summary>
+    [JsonIgnore]
+    internal bool IsUnbound => Kind != CodeGraphResolverMarks.UsesUntold;
+
     /// <summary>
     /// Whether code written there, or from there on, is no part of the extract: a file that stops parsing, a branch of a
     /// conditional that is not read, code a macro writes. A change of the file may be one of what is not read.

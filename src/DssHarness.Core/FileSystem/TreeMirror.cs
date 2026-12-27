@@ -49,7 +49,7 @@ namespace DssHarness.Core.FileSystem;
 /// a worktree's own files (<c>config.worktree</c>, <c>commondir</c>, <c>gitdir</c>) and each remote it records the old way
 /// (in <c>remotes</c>, <c>branches</c>) left out and said; so are its submodules' and its linked worktrees' git directories
 /// (<c>modules</c>, <c>worktrees</c>) and, where the git directory held is the tree's own, every <c>.git</c> file in its work
-/// tree, as the tool mirrors no submodule or linked worktree of such a repository (<see cref="OthersOut"/>). Where the
+/// tree, as a submodule of such a repository is asked over a mirror of its own and a linked worktree of it not at all (<see cref="OthersOut"/>). Where the
 /// isolation seals it from the work, the configuration is the person's own, kept whole: the file itself, by its inode, or,
 /// where it includes another - which git over the mirror would read as it stands - or holds a conditional include on the
 /// git directory - which git over the mirror would weigh against the mirror's - made by the tool with each such condition
@@ -170,7 +170,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// Why a submodule's or a linked worktree's git directory in a git directory the mirror holds, or a <c>.git</c> file in the
     /// work tree of a repository whose git directory it holds, is left out, as a refusal says it.
     /// </summary>
-    internal const string OthersOut = "a submodule's or a linked worktree's, of a repository whose git directory the work writes: the tool mirrors none of them, and asks no question in one";
+    internal const string OthersOut = "a submodule's or a linked worktree's, of a repository whose git directory the work writes: the mirror holds none of them - a submodule is asked over a mirror of its own, and no question in a linked worktree";
 
     /// <summary>Why a git directory's remotes recorded the old way are left out of it, as a refusal says it.</summary>
     private const string RemotesOut = "a git directory's remote recorded the old way (in remotes or branches), which names a place, and git over the mirror is given none";
@@ -248,6 +248,9 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>What answers the object directories an <c>objects/info/alternates</c> the mirror holds may name - the pinned repositories' - asked at each sync.</summary>
     private readonly Func<IReadOnlyList<GitObjectStore>> _objects;
 
+    /// <summary>What answers for an object directory that is a submodule's of a pinned repository (<see cref="GitDirectoryPins.SubmoduleStoreOf"/>); null for any other.</summary>
+    private readonly Func<string, GitObjectStore?> _submoduleObjects;
+
     /// <summary>
     /// Whether any live launch's work may write the directory given, whole, with why where that cannot be told (<see cref="GitDirectoryPins.Writing"/>): what an
     /// <c>objects/info/alternates</c> the work cannot write may name besides the pinned repositories' objects, and which of
@@ -298,7 +301,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// <summary>The hash of the tree's index's bytes the copy was made from, as they were before any refresh; null while none is.</summary>
     private byte[]? _takenHash;
 
-    private TreeMirror(IHeldNative native, HiddenPlaces hidden, string tree, string anchor, string gitDirectory, string commonDirectory, string gitWithin, string place, bool gitMirrored, Func<IReadOnlyList<GitObjectStore>> objects, Func<string, WrittenAnswer> workWrites, Func<IReadOnlyList<string>> configurations, Func<string, string?> environment, bool windows)
+    private TreeMirror(IHeldNative native, HiddenPlaces hidden, string tree, string anchor, string gitDirectory, string commonDirectory, string gitWithin, string place, bool gitMirrored, Func<IReadOnlyList<GitObjectStore>> objects, Func<string, GitObjectStore?> submoduleObjects, Func<string, WrittenAnswer> workWrites, Func<IReadOnlyList<string>> configurations, Func<string, string?> environment, bool windows)
     {
         _native = native;
         _hidden = hidden;
@@ -310,6 +313,7 @@ internal sealed partial class TreeMirror : IDisposable
         _place = place;
         _gitMirrored = gitMirrored;
         _objects = objects;
+        _submoduleObjects = submoduleObjects;
         _workWrites = workWrites;
         _configurations = configurations;
         _environment = environment;
@@ -450,13 +454,14 @@ internal sealed partial class TreeMirror : IDisposable
     /// </param>
     /// <param name="environment">Reads the environment git reads its home from; this process's own where null, which every git of the tool's inherits.</param>
     /// <param name="platform">Says which system git runs on, for how it reads a remote's address (<see cref="GitTransport.Of"/>); this machine where null.</param>
+    /// <param name="submoduleObjects">Answers for an object directory that is a submodule's of a pinned repository, which an alternates may name as it may one of <paramref name="objects"/>; none is where null.</param>
     /// <exception cref="ArgumentException"><paramref name="place"/> is no whole path below a root.</exception>
     /// <exception cref="IOException">
     /// What was there could not be removed, or the place could not be made; or <paramref name="gitDirectory"/> is neither its
     /// common directory nor a linked worktree's record in it, which no mirror holds.
     /// </exception>
     /// <exception cref="UnauthorizedAccessException">This process may not remove what was there, or make the place.</exception>
-    public static TreeMirror Hold(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored = false, Func<IReadOnlyList<GitObjectStore>>? objects = null, string? commonDirectory = null, Func<string, WrittenAnswer>? workWrites = null, string? anchor = null, Func<IReadOnlyList<string>>? configurations = null, Func<string, string?>? environment = null, Platform.IHostPlatform? platform = null)
+    public static TreeMirror Hold(IHeldNative native, HiddenPlaces hidden, string tree, string gitDirectory, string place, bool gitMirrored = false, Func<IReadOnlyList<GitObjectStore>>? objects = null, string? commonDirectory = null, Func<string, WrittenAnswer>? workWrites = null, string? anchor = null, Func<IReadOnlyList<string>>? configurations = null, Func<string, string?>? environment = null, Platform.IHostPlatform? platform = null, Func<string, GitObjectStore?>? submoduleObjects = null)
     {
         ArgumentNullException.ThrowIfNull(native);
         ArgumentNullException.ThrowIfNull(hidden);
@@ -503,7 +508,7 @@ internal sealed partial class TreeMirror : IDisposable
                 ex);
         }
 
-        return new TreeMirror(native, hidden, tree, from, gitDirectory, common, within, place, gitMirrored, objects ?? (() => []), workWrites ?? (_ => WrittenAnswer.Written), configurations ?? (() => []), environment ?? Environment.GetEnvironmentVariable, (platform ?? new Platform.HostPlatform()).Current == Platform.PlatformId.Windows) { Finished = finished };
+        return new TreeMirror(native, hidden, tree, from, gitDirectory, common, within, place, gitMirrored, objects ?? (() => []), submoduleObjects ?? (_ => null), workWrites ?? (_ => WrittenAnswer.Written), configurations ?? (() => []), environment ?? Environment.GetEnvironmentVariable, (platform ?? new Platform.HostPlatform()).Current == Platform.PlatformId.Windows) { Finished = finished };
     }
 
     /// <summary>
@@ -1127,6 +1132,20 @@ internal sealed partial class TreeMirror : IDisposable
         /// <summary>The pinned repositories' object directories, each by its directory, as this sync found them: asked once a sync.</summary>
         private IReadOnlyDictionary<string, GitObjectStore> Stores => _stores ??= GitObjectStore.ByObjects(owner._objects());
 
+        /// <summary>The submodules' object directories asked of this sync, each judged once (<see cref="PinnedStore"/>).</summary>
+        private readonly Dictionary<string, GitObjectStore?> _submoduleStores = new(PathCase.Comparer);
+
+        /// <summary>The object directory <paramref name="whole"/> where it is a pinned repository's or that of a submodule of one; null where it is neither.</summary>
+        private GitObjectStore? PinnedStore(string whole)
+        {
+            if (Stores.TryGetValue(whole, out var store) || _submoduleStores.TryGetValue(whole, out store))
+            {
+                return store;
+            }
+
+            return _submoduleStores[whole] = owner._submoduleObjects(whole);
+        }
+
         /// <summary>
         /// The one walk of the chains of alternates this sync reads (<see cref="GitAlternatesWalk"/>), which every alternates it
         /// makes asks - the tree's and each borrowed store's - so each store is read and judged once a sync however many name
@@ -1135,7 +1154,7 @@ internal sealed partial class TreeMirror : IDisposable
         /// (<see cref="Bytes(string, out string)"/>) - never into a hidden place, never waiting on a pipe.
         /// </summary>
         private GitAlternatesWalk Alternates => _alternates ??= new GitAlternatesWalk(
-            whole => Stores.TryGetValue(whole, out var store) ? store.Written : owner._workWrites(whole).Writes,
+            whole => PinnedStore(whole)?.Written ?? owner._workWrites(whole).Writes,
             store => Bytes(System.IO.Path.Join(store, GitAlternates.Information, GitAlternates.FileName), out var held) is { } read
                 ? (read, System.IO.Path.GetDirectoryName(held!)!)
                 : null);
@@ -1891,7 +1910,7 @@ internal sealed partial class TreeMirror : IDisposable
         /// The <c>objects/info/alternates</c> of a git directory the mirror holds (<paramref name="level"/>'s, its file
         /// <paramref name="name"/>), read as the configuration is (<see cref="Bytes(string, out string)"/>) and as git reads it
         /// (<see cref="GitAlternates.Named"/>) - each line made whole from the object directory as the system names it, as git
-        /// resolves one - and kept as a copy made by the tool where each object directory it names is a pinned repository's,
+        /// resolves one - and kept as a copy made by the tool where each object directory it names is a pinned repository's or a submodule's of one,
         /// or, in a git directory the isolation seals, which the work cannot write the file of, one the work cannot write - a
         /// clone made with <c>--reference</c> keeps its objects - and left out and said where any other is named, as git over
         /// the mirror would open whatever that holds. What git reads is the whole chain - each store's own alternates in turn,
@@ -1937,13 +1956,12 @@ internal sealed partial class TreeMirror : IDisposable
                 // names them so.
                 var ownAsNamed = string.Equals(System.IO.Path.GetDirectoryName(level.Named), own, PathCase.Compared) ? objects : own;
                 bool IsOwn(string whole) => string.Equals(whole, own, PathCase.Compared) || string.Equals(whole, ownAsNamed, PathCase.Compared);
-                GitObjectStore? Pinned(string whole) => Stores.GetValueOrDefault(whole);
 
                 var lines = GitAlternates.Named(bytes, objects);
 
                 // What git over the mirror reads along each line's chain, asked of this sync's one walk: in a git directory
                 // the work writes only a pinned repository's line is kept, so only those are followed.
-                Alternates.Walk(lines.Where(whole => !IsOwn(whole) && (!level.Own || Pinned(whole) is not null)));
+                Alternates.Walk(lines.Where(whole => !IsOwn(whole) && (!level.Own || PinnedStore(whole) is not null)));
                 var named = new StringBuilder();
 
                 foreach (var whole in lines)
@@ -1956,7 +1974,7 @@ internal sealed partial class TreeMirror : IDisposable
 
                     var reach = Alternates.ReachOf(whole);
 
-                    if (Pinned(whole) is not { } store)
+                    if (PinnedStore(whole) is not { } store)
                     {
                         if (level.Own || reach is not null)
                         {

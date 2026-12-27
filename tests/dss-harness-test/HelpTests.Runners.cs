@@ -76,12 +76,12 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
     }
 
-    /// <summary>The runners topic names the record a resumed run skips its steps by, and the one an earlier release kept.</summary>
+    /// <summary>The runners topic names the record a resumed run skips its steps by, and the older one a run is refused over.</summary>
     [Fact]
     public void RunnersTopic_NamesTheRecordAResumedRunSkipsStepsBy()
         => Assert.Contains(
             "What a leg's steps completed is a line to a step in its run's directory, segments-<leg>.jsonl, put there as each step ends; "
-                + "the segments-<leg>.json a release up to 0.7.2 kept is read where there is none, and turned into it by the next attempt.",
+                + "where there is none and the segments-<leg>.json a release up to 0.7.2 kept stands, the run is refused naming it.",
             Prose.Words(HelpText.Of("runners").StandardOutput),
             StringComparison.Ordinal);
 

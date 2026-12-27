@@ -866,6 +866,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
 
         return WaitsOf(wired, scope, step.IsAlways) is { Count: > 0 } waits ? waits
             : run.WaitsForTheIssues(step) && run.IssuesUndecidedAnew ? [FlowWaits.IssuesDecided]
+            : step is { CheckedIn: { } by, Verdict: null } && run.At(by) is { Left: true, Verdicts: null } visit ? [FlowWaits.CheckedIn(visit.Spelling)]
             : run.WaitsForTheDisagreements(step) && run.DisagreementsOpenAnew is { Count: > 0 } asked ? [.. asked.Select(FlowWaits.Answer)]
             : HeldByAFix(scope) is { Count: > 0 } fixes ? fixes
             : run.WaitsForTheDisk(step) is { } shortOf ? [shortOf]
@@ -937,7 +938,8 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
     {
         var (word, key) = step.Step.Type switch
         {
-            "reason" => (FlowWaits.ReasoningAgents, FlowUseKey.MaxReasoningAgents),
+            // One another's visit answered for already asks no agent, so it neither waits for a seat nor takes one.
+            "reason" when step.Verdict is null => (FlowWaits.ReasoningAgents, FlowUseKey.MaxReasoningAgents),
             "create-agent" => (FlowWaits.OpenAgents, FlowUseKey.MaxOpenAgents),
             { } type when WorkflowStepTypes.LegSteps.Contains(type) => (FlowWaits.ParallelProcesses, FlowUseKey.MaxParallelProcesses),
             _ => (null, default),
@@ -954,7 +956,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
         left = key switch
         {
             FlowUseKey.MaxReasoningAgents => (governing is null ? run.Limits.MaxReasoningAgents : governing.Own.MaxReasoningAgents!.Value)
-                - running.Count(other => other.Step.Type == "reason" && IsOfItsPool(other)),
+                - running.Count(other => other is { Step.Type: "reason", Verdict: null } && IsOfItsPool(other)),
             FlowUseKey.MaxOpenAgents => (governing is null ? run.Limits.MaxOpenAgents : governing.Own.MaxOpenAgents!.Value)
                 - running.Count(other => other.Step.Type == "create-agent" && IsOfItsPool(other))
                 - run.Created.Count(other => other is { HasASeat: true, State: FlowInstanceState.NotStarted } && IsOfItsPool(other))

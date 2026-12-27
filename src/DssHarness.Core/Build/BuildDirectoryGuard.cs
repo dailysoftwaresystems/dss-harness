@@ -36,6 +36,9 @@ public sealed record BuildDirectoryRecord(
     /// <summary>Where FetchContent puts what it fetches, <c>&lt;name&gt;-src</c> for each source, or null where it did not say.</summary>
     public string? FetchContentBaseDirectory { get; init; }
 
+    /// <summary>What CMake has every program of C and C++ link (<c>CMAKE_&lt;LANG&gt;_STANDARD_LIBRARIES</c>), as it writes it on a command.</summary>
+    public IReadOnlyList<string> StandardLibraries { get; init; } = [];
+
     /// <summary>The cmake that configured it (<c>CMAKE_COMMAND</c>), whole, or null where it did not say.</summary>
     public string? Command { get; init; }
 }
@@ -90,6 +93,7 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
         string? generator = null;
         string? fetchBase = null;
         string? command = null;
+        var standard = new List<string>();
         var fetched = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var line in _fileSystem.ReadAllText(cache).Split('\n'))
@@ -97,6 +101,11 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
             var text = line.Trim();
 
             fetchBase ??= ValueOf(text, FetchContentBase);
+
+            if ((ValueOf(text, "CMAKE_C_STANDARD_LIBRARIES") ?? ValueOf(text, "CMAKE_CXX_STANDARD_LIBRARIES")) is { } libraries)
+            {
+                standard.AddRange(libraries.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            }
 
             // FETCHCONTENT_SOURCE_DIR_<NAME>:PATH=<directory>, one to each dependency FetchContent declared - and by its type
             // alone, since CMake marks each advanced with an entry of the same name and -ADVANCED:INTERNAL after it.
@@ -126,6 +135,7 @@ public sealed class BuildDirectoryGuard(IFileSystem fileSystem, IHostPlatform pl
             FetchContentSources = fetched,
             FetchContentBaseDirectory = fetchBase,
             Command = command,
+            StandardLibraries = standard,
         };
     }
 

@@ -38,8 +38,7 @@ public sealed record QueuedUnit(SlotEntry Holder, string Tenant, int Priority, d
 /// </param>
 /// <param name="Share">
 /// The unaged share (<see cref="DispatchOrder.UnagedShareOf"/>) a debt is paid back at while the tenant has no unit
-/// waiting: the share of the unit it last started. The share of a row a build before this one kept, where it kept none:
-/// a weight and a priority of 1.
+/// waiting: the share of the unit it last started, and where none is said, that of a weight and a priority of 1.
 /// </param>
 public sealed record TenantDeficit(string Tenant, double Deficit, double Share = DispatchOrder.LocalWeight * DispatchOrder.LeastPriority);
 
@@ -77,10 +76,9 @@ public sealed record DispatchRecord(IReadOnlyList<QueuedUnit> Units, IReadOnlyLi
 /// for ever: the holders end, none is granted beside them meanwhile, and it fits.
 /// </para>
 /// <para>
-/// An entry of the slots' record with no row is an older build's, which admits its own leg while the leg is fewer from
-/// the front of the line than every count up to it allows: it is counted holding exactly where that build holds it, and
-/// while one waits no unit behind it is granted a slot - that build counts every unit ahead of its own, so a unit granted
-/// behind it would run beside it once the units ahead of it left.
+/// An entry of the slots' record with no row - the record of the rows was removed while its unit stood - holds: what it was
+/// granted is not known, and a slot granted beside one that runs would pass the machine's count. A unit that waits puts its
+/// row back as it looks again.
 /// </para>
 /// </remarks>
 internal static class DispatchOrder
@@ -127,7 +125,7 @@ internal static class DispatchOrder
     /// and the tenants' deficits.
     /// </summary>
     /// <param name="line">The entries of the slots' record still standing, in the order they asked.</param>
-    /// <param name="rows">The row of each entry this build asked; an entry with none is an older build's.</param>
+    /// <param name="rows">The row of each entry; an entry with none holds.</param>
     /// <param name="tenants">The tenants' deficits, as the record keeps them.</param>
     /// <param name="machine">The machine's own count of heavy legs, where its settings file declares one.</param>
     /// <param name="now">When the queue is read: what the waits are counted to, and what a grant is marked with.</param>
@@ -147,39 +145,17 @@ internal static class DispatchOrder
         ArgumentNullException.ThrowIfNull(tenants);
         ArgumentNullException.ThrowIfNull(comparer);
 
-        var older = OlderBuildsHolding(line, machine);
         var holders = new List<(SlotEntry Entry, int At)>();
         var candidates = new List<Waiter>();
-        var behind = new List<SlotEntry>();
         var granted = new Dictionary<SlotEntry, QueuedUnit>(rows);
-        var olderWaits = false;
 
         for (var at = 0; at < line.Count; at++)
         {
             var entry = line[at];
 
-            if (!rows.TryGetValue(entry, out var row))
-            {
-                if (older.Contains(entry))
-                {
-                    holders.Add((entry, at));
-                }
-                else
-                {
-                    olderWaits = true;
-                    behind.Add(entry);
-                }
-
-                continue;
-            }
-
-            if (row.HeldSinceUtc is not null)
+            if (!rows.TryGetValue(entry, out var row) || row.HeldSinceUtc is not null)
             {
                 holders.Add((entry, at));
-            }
-            else if (olderWaits)
-            {
-                behind.Add(entry);
             }
             else
             {
@@ -244,7 +220,7 @@ internal static class DispatchOrder
 
         return new Reading(
             [.. holders.OrderBy(holder => holder.At).Select(holder => holder.Entry)],
-            [.. order.Where(entry => !grantedNow.Contains(entry)), .. behind],
+            [.. order.Where(entry => !grantedNow.Contains(entry))],
             granted,
             record,
             comparer);
@@ -258,8 +234,7 @@ internal static class DispatchOrder
 
         // The deficit of every tenant the order counted, to the round the granting stopped at. A tenant with a unit
         // waiting keeps its credit with its debt; one with none keeps a debt - paid back at the share the record holds -
-        // and drops a credit, spent already on the unit it started; one whose units wait only behind an older build's
-        // keeps what it had, its debt paid back the same way and its credit held for the units that wait.
+        // and drops a credit, spent already on the unit it started.
         IReadOnlyList<TenantDeficit> Deficits(double at)
         {
             var counted = new Dictionary<string, TenantDeficit>(comparer);
@@ -269,8 +244,6 @@ internal static class DispatchOrder
                 counted[turn.Tenant] = turn.Kept(at);
             }
 
-            var waitingBehind = new HashSet<string>(behind.Where(rows.ContainsKey).Select(entry => rows[entry].Tenant), comparer);
-
             foreach (var standing in kept.Values)
             {
                 if (counted.ContainsKey(standing.Tenant))
@@ -278,38 +251,11 @@ internal static class DispatchOrder
                     continue;
                 }
 
-                var paid = standing.Deficit < 0 ? Math.Min(0, standing.Deficit + (at * standing.Share)) : standing.Deficit;
-
-                counted[standing.Tenant] = standing with { Deficit = waitingBehind.Contains(standing.Tenant) ? paid : Math.Min(0, paid) };
+                counted[standing.Tenant] = standing with { Deficit = standing.Deficit < 0 ? Math.Min(0, standing.Deficit + (at * standing.Share)) : 0 };
             }
 
             return [.. counted.Where(entry => entry.Value.Deficit != 0).Select(entry => entry.Value)];
         }
-    }
-
-    /// <summary>
-    /// The entries an older build counts holding: the front of the line, each fewer legs from the front than the fewest any
-    /// leg up to it allows at once - or, where the machine declares its own count, than that count - exactly as a build
-    /// before the queue's own record decides it, every unit of the line counted.
-    /// </summary>
-    private static HashSet<SlotEntry> OlderBuildsHolding(IReadOnlyList<SlotEntry> line, int? machine)
-    {
-        var holding = new HashSet<SlotEntry>();
-        var fewest = int.MaxValue;
-
-        foreach (var entry in line)
-        {
-            fewest = machine ?? Math.Min(fewest, entry.Slots);
-
-            if (holding.Count >= fewest)
-            {
-                break;
-            }
-
-            holding.Add(entry);
-        }
-
-        return holding;
     }
 
     /// <summary>A unit waiting to be granted a slot: its entry, its row and where it stands in the line.</summary>
@@ -386,10 +332,9 @@ internal static class DispatchOrder
     /// <summary>The queue as one look read it.</summary>
     /// <param name="Holders">The units holding slots, in the order they asked.</param>
     /// <param name="Waiting">
-    /// The units waiting, in the order the queue serves them; the units behind an older build's waiting entry last, in
-    /// the order they asked.
+    /// The units waiting, in the order the queue serves them.
     /// </param>
-    /// <param name="Rows">The row of each unit this build asked, its grant marked where this look granted it a slot.</param>
+    /// <param name="Rows">The row of each unit, its grant marked where this look granted it a slot.</param>
     /// <param name="Record">What the look keeps beside the slots' record: the rows of the units standing, and the tenants' deficits.</param>
     /// <param name="Comparer">How two tenants are told apart.</param>
     internal sealed record Reading(
@@ -423,8 +368,7 @@ internal static class DispatchOrder
                 holding ? null : new QueueAhead(@class, [.. ahead.Select(TenantAhead).Distinct(Comparer)]));
         }
 
-        // The tenant of one unit ahead: its row's, where this build asked it; an older build's entry has no row, and is the
-        // local tenant's, whose repository was not said.
+        // The tenant of one unit ahead: its row's; one with no row is the local tenant's, whose repository is not known.
         private string TenantAhead(SlotEntry entry)
             => Rows.GetValueOrDefault(entry)?.Tenant ?? MachineDispatchQueue.TenantOf(null);
     }

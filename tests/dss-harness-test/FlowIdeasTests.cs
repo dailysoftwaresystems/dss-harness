@@ -459,7 +459,7 @@ public sealed class FlowIdeasTests
         var layout = OrchestratorLayout.Of(new HarnessLayout("C:/r", "C:/r"), "r1");
         Assert.Contains(
             "a workaround was chosen for question q1 (pause), and leaves unsolved: the check is still slow",
-            FlowReports.LeftForAPerson(layout, new FlowFile(1, "r1", "flow", "d", new Dictionary<string, string>(), "Done", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch), File(asked.ToEntry()), FlowEngineState.NoEngine));
+            FlowReports.LeftForAPerson(layout, new FlowFile(2, "r1", "flow", "d", new Dictionary<string, string>(), "Done", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch), File(asked.ToEntry()), FlowEngineState.NoEngine));
     }
 
     /// <summary>No record recommends a workaround, and none is offered on a question of whether one thing is done, nor where no answer can carry one out.</summary>
@@ -1110,61 +1110,6 @@ public sealed class FlowIdeasTests
         Assert.Equal((null, "idea", "yes"), (FlowAnswerRules.WordOf(null, " "), FlowAnswerRules.WordOf(null, "wait"), FlowAnswerRules.WordOf("yes", "wait")));
     }
 
-    /// <summary>
-    /// What a release up to 0.7.2 left of a run's questions is read in this release's words by whoever reads it: each question's
-    /// answers, the one recommended, those it was given and its type; the changed answers of its updates; and the answers its
-    /// inbox holds still. A word another kind takes to this day stands.
-    /// </summary>
-    [Fact]
-    public void TheRecordsOfAnEarlierRelease_AreReadInTheWordsOfThisOne()
-    {
-        using var temp = new TempDirectory();
-        var harness = new HarnessFactory();
-        var store = harness.OrchestrationStore;
-        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
-        harness.RunStands(layout);
-
-        FlowQuestionEntry Entry(string id, string kind, string recommended, string answered, params string[] options)
-            => new(id, "open", kind, DateTimeOffset.UnixEpoch, [], [.. options.Select(option => new FlowQuestionOption(option, "as it was said"))], [new FlowAnswerRecord(answered, DateTimeOffset.UnixEpoch)], Recommendation: new("given", recommended));
-
-        FlowUpdateEntry Changed(string id, string question, string from, string to)
-            => new(id, FlowUpdateCauses.ChangedAnswer, FlowUpdateStates.Done, DateTimeOffset.UnixEpoch, Question: question, FromAnswer: from, ToAnswer: to);
-
-        _ = EarlierRelease.KeepWhole(layout.QuestionsFile, new FlowQuestionsFile(1, "r1", DateTimeOffset.UnixEpoch,
-        [
-            Entry("q1", "runBudget", "abort", "more", "more", "abort"),
-            Entry("q2", "openAgents", "retry", "stay", "retry", "stay", "abort"),
-            Entry("q3", "turnLimit", "more", "retry", "retry", "more", "abort"),
-            Entry("q4", "ask", "decide", "answer", "answer", "decide", "abort"),
-            Entry("q5", "recoveryBound", "direct", "direct", "more", "direct", "abort"),
-        ]));
-        _ = EarlierRelease.KeepWhole(layout.UpdatesFile, new FlowUpdatesFile(1, "r1", DateTimeOffset.UnixEpoch, [Changed("u1", "q2", "stay", "retry"), Changed("u2", "q3", "more", "retry")]));
-        System.IO.File.WriteAllText(layout.InboxFile, """
-            {"schema":1,"answers":[
-              {"id":"a","question":"q1","answer":"more","at":"2026-12-01 00:00:00"},
-              {"id":"b","question":"q3","answer":"more","at":"2026-12-01 00:00:00"},
-              {"id":"c","question":"q4","answer":"answer","at":"2026-12-01 00:00:00","text":"the left one"}]}
-            """);
-
-        Assert.Equal(
-            [
-                "runBudget yesNo: yes, no, idea; recommended no; answered yes",
-                "openAgents yesNo: yes, no, abort, idea; recommended yes; answered no",
-                "turnLimit how: retry, more, abort, idea; recommended more; answered retry",
-                "ask how: decide, abort, idea; recommended decide; answered answer",
-                "recoveryBound how: more, fix, abort, idea; recommended fix; answered fix",
-            ],
-            store.ReadFlowQuestions(layout)!.Questions.Select(question =>
-                $"{question.Kind} {question.Type}: {string.Join(", ", question.Options.Select(option => option.Answer))}; recommended {question.Recommendation!.Answer}; answered {question.Answers.Single().Answer}"));
-        Assert.Equal(["no to yes", "more to retry"], store.ReadFlowUpdates(layout)!.Updates.Select(update => $"{update.FromAnswer} to {update.ToAnswer}"));
-        Assert.Equal(["yes", "more", "idea"], store.ReadInbox(layout)!.Answers.Select(answer => answer.Answer));
-
-        // An update taken over that document turns the log it makes too.
-        _ = store.AddUpdate(layout, DateTimeOffset.UnixEpoch, id => new(id, FlowUpdateCauses.Amendment, FlowUpdateStates.Queued, DateTimeOffset.UnixEpoch, Amendment: "only the parser"));
-        Assert.False(System.IO.File.Exists(OrchestratorLayout.EarlierFileOf(layout.UpdatesFile)));
-        Assert.Equal(["no to yes", "more to retry", " to "], store.ReadFlowUpdates(layout)!.Updates.Select(update => $"{update.FromAnswer} to {update.ToAnswer}"));
-    }
-
     /// <summary>An idea typed while the recommendation is sought is weighed once that is given, which it is told; any other answer meanwhile settles the question, and the idea is said overtaken.</summary>
     [Theory]
     [InlineData(false)]
@@ -1261,7 +1206,7 @@ public sealed class FlowIdeasTests
         var waiting = new FlowIdea("start over", DateTimeOffset.UnixEpoch);
         FlowQuestionEntry Entry(params FlowIdea[] ideas)
             => new("q1", "open", "turnLimit", DateTimeOffset.UnixEpoch, [], FlowQuestions.HeldOptionsOf("turnLimit", null, ["retry", "more"]), [], ProblemShown: new("it stopped"), Recommendation: new("given", "more", Why: "it is near"), Type: FlowQuestions.How, Ideas: ideas);
-        var flow = new FlowFile(1, "r1", "flow", "d", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var flow = new FlowFile(2, "r1", "flow", "d", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var layout = OrchestratorLayout.Of(new HarnessLayout("C:/r", "C:/r"), "r1");
         string Left(FlowQuestionEntry entry) => Assert.Single(FlowReports.LeftForAPerson(layout, flow, File(entry), FlowEngineState.NoEngine));
 

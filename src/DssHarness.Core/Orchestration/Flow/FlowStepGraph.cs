@@ -310,7 +310,12 @@ public sealed class FlowStepGraph : IDisposable
                 {
                     if (leads && await itemChanges.OfAsync(place, context, run.Instance, run.Items, reach: false, sides: false, cancellationToken).ConfigureAwait(false) is { } own)
                     {
-                        changed = ChangedBy(own, queries, worktree?.Agent);
+                        // Whether what a fold took out is gone, or was put back since, only the main tree says: its view is asked where a worktree's holds one still.
+                        using var main = worktree is not null && HoldsOneAFoldTookOut(own, queries, worktree.Agent)
+                            ? (await CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, agent: null, GraphAgentsWork.OfTheRun(context, null), cancellationToken).ConfigureAwait(false)).Read
+                            : null;
+
+                        changed = ChangedBy(own, queries, worktree?.Agent, main is null ? null : new CodebaseGraphQueries(main));
                     }
                     else if (FlowGraphSyncs.ChangesBase(record, place.StartCommit) is { } against)
                     {
@@ -403,7 +408,11 @@ public sealed class FlowStepGraph : IDisposable
     /// <summary>
     /// What a step's work item changed itself, as the step's pack starts from it in <paramref name="view"/>, the view it is
     /// served: each declaration once for each file. One the view holds there is told as the view holds it - added where
-    /// any change of the item's added it there, else changed - whatever another item did to it since. One it does not is
+    /// any change of the item's added it there, else changed - whatever another item did to it since - but for one the item took
+    /// out where the view is of a tree that has it still: no fold has taken that yet, or the view is of a worktree older than
+    /// the fold, and the main tree has it no more - it is told taken out, as it was. The item's newest change of a declaration
+    /// is, in a worktree's view, what its own agent did there and no fold took, whatever another agent did in its own
+    /// (<see cref="NewestIn"/>). One the view does not hold is
     /// taken out where the item's newest change of it took it out, and is left out otherwise: another took it out, or the
     /// view is of a tree that holds none of it yet. Where a declaration's lines differ is told only where its one change
     /// is the worktree's this view is of: a folded change's lines have moved since, and a registry's rows tell none, for
@@ -413,15 +422,20 @@ public sealed class FlowStepGraph : IDisposable
     /// <param name="own">What the item changed itself.</param>
     /// <param name="view">The view the step is served.</param>
     /// <param name="worktree">The agent whose worktree the view is of; null where it is of the base.</param>
-    private static CodebaseGraphChanges ChangedBy(ItemOwnChanges own, CodebaseGraphQueries view, string? worktree)
+    /// <param name="main">The main tree's view, where <paramref name="view"/> is of a worktree that holds one a fold took out (<see cref="HoldsOneAFoldTookOut"/>); null where it is not, or was not read, and then such a one is told taken out.</param>
+    internal static CodebaseGraphChanges ChangedBy(ItemOwnChanges own, CodebaseGraphQueries view, string? worktree, CodebaseGraphQueries? main)
     {
         var nodes = new List<CodeChangedNode>();
 
         foreach (var changes in own.Declarations.GroupBy(change => (change.Id, change.Path)))
         {
-            var newest = changes.Last();
+            var newest = NewestIn(changes, worktree);
 
-            if (view.Part(newest.Id, newest.Path) is { } card)
+            // One a fold took out is there again only where the main tree has it: another put it back.
+            var gone = newest.Change == CodeChanges.Removed
+                && (newest.Fold is null || (worktree is not null && main?.Part(newest.Id, newest.Path) is null));
+
+            if (!gone && view.Part(newest.Id, newest.Path) is { } card)
             {
                 var change = changes.Any(one => one.Change == CodeChanges.Added) ? CodeChanges.Added : CodeChanges.Changed;
                 var lines = changes.All(one => one.Fold is null && one.Agent == worktree) ? newest.Lines : [];
@@ -455,6 +469,23 @@ public sealed class FlowStepGraph : IDisposable
             Doubts = [.. own.Doubts.Where(doubt => doubt.Path is null).Select(doubt => doubt.Why).Distinct(StringComparer.Ordinal)],
         };
     }
+
+    /// <summary>
+    /// The newest of an item's <paramref name="changes"/> of one declaration, oldest first and what is not folded last, agent by
+    /// agent: what the agent of the <paramref name="worktree"/> a view is of did there and no fold took, where it did, for
+    /// that tree holds its own work and none of another's; else the last.
+    /// </summary>
+    private static ItemDeclaration NewestIn(IEnumerable<ItemDeclaration> changes, string? worktree)
+        => changes.LastOrDefault(change => change.Fold is null && change.Agent == worktree) ?? changes.Last();
+
+    /// <summary>
+    /// Whether <paramref name="view"/>, of the worktree of <paramref name="worktree"/>, holds a declaration a fold of the item's
+    /// took out: the tree is older than that fold, or another put the declaration back since, which only the main tree says.
+    /// </summary>
+    internal static bool HoldsOneAFoldTookOut(ItemOwnChanges own, CodebaseGraphQueries view, string worktree)
+        => own.Declarations.GroupBy(change => (change.Id, change.Path))
+            .Select(changes => NewestIn(changes, worktree))
+            .Any(newest => newest is { Change: CodeChanges.Removed, Fold: not null } && view.Part(newest.Id, newest.Path) is not null);
 
     /// <summary>
     /// Where the step's graph tool keeps the results its answers' pages read from: its own directory's

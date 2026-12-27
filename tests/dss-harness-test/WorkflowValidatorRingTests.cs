@@ -26,7 +26,7 @@ public sealed class WorkflowValidatorRingTests
         """;
 
     /// <summary>What a refusal says after it names what a key that decides what runs reads of the record.</summary>
-    private const string Unknown = ", which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known";
+    private const string Unknown = ", which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known";
 
     /// <summary>
     /// Two uses each given what the other held the iteration before, the one with a boolean beside and the other a text, hold
@@ -136,95 +136,6 @@ public sealed class WorkflowValidatorRingTests
             : [];
 
         Assert.Equal([.. read, $"'items.rounds.after.forEach' reads run.affectedTests through the output 'told' the use 'items.rounds.{(swapped ? "first" : "second")}' declares from it{Unknown}"], Validated(definition));
-
-        foreach (var use in new[] { "first", "second" })
-        {
-            var kept = WorkflowValidator.AffectedKept(definition, definition.PlaceOf($"items.rounds.{use}"));
-
-            Assert.True(kept.Inputs!.Member("given")!.Unit);
-            Assert.True(kept.Inputs!.Member("given")!.Items!.Unit);
-            Assert.True(kept.Outputs!.Member("told")!.Unit);
-            Assert.True(kept.Outputs!.Member("told")!.Items!.Unit);
-        }
-    }
-
-    /// <summary>
-    /// A use given its whole output of the iteration before holds the record under its own output, and under that one's, at any step
-    /// down; one given a member of what it held so finds it there. Red where what holds itself is taken to hold the record once.
-    /// </summary>
-    [Fact]
-    public void AUseGivenItsWholeOutputBack_HoldsTheAffectedTestsAtEveryStepDown()
-    {
-        var definition = Loop("orient.hasLegs", ("part", "previous.part ?? run.affectedTests"), ("deep", "previous.part.told.told.told"));
-        var down = WorkflowValidator.AffectedKept(definition, definition.PlaceOf("items.rounds.part")).Outputs!;
-
-        for (var step = 0; step < 100; step++)
-        {
-            Assert.False(down.Unit);
-            Assert.Null(down.Member("outcome"));
-            down = down.Member("told")!;
-            Assert.True(down.Items!.Unit);
-        }
-
-        Assert.True(WorkflowValidator.AffectedKept(definition, definition.PlaceOf("items.rounds.deep")).Outputs!.Member("told")!.Items!.Unit);
-    }
-
-    /// <summary>
-    /// Three outputs of one use, each given back of the next, with what another use declares beside the one, the record beside the
-    /// second, and a third use's output beside the last, hold what all three do, whichever of its inputs and outputs the used
-    /// workflow declares first. Red where a key read before the one that turned is not told all it came to.
-    /// </summary>
-    /// <param name="turn">How many places the used workflow's inputs and outputs are turned round from a, b, c.</param>
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    public void ThreeOutputsOfAUseGivenBackRound_EachHoldWhatAllDo(int turn)
-    {
-        string[] names = [.. new[] { "a", "b", "c" }.Skip(turn), .. new[] { "a", "b", "c" }.Take(turn)];
-        var definition = Resolved(
-            """
-            name: default
-            steps:
-              - name: sub
-                use: ./sub/sub.yml
-              - name: other
-                use: ./other/other.yml
-              - name: rounds
-                repeat:
-                  until: "part.outcome == 'done'"
-                  maxIterations: 2
-                steps:
-                  - name: part
-                    use: ./three/three.yml
-                    with:
-                      a: 'previous.part.b ?? sub'
-                      b: 'previous.part.c ?? run.affectedTests'
-                      c: 'previous.part.a ?? other'
-            """,
-            ("flow/sub/sub.yml", "name: sub\noutputs:\n  - name: told\n    from: run.affectedTests\nsteps:\n  - name: chore\n    type: orient\n"),
-            ("flow/other/other.yml", "name: other\noutputs:\n  - name: kept\n    from: run.affectedTests\nsteps:\n  - name: chore\n    type: orient\n"),
-            ("flow/three/three.yml", $"""
-                name: three
-                inputs:
-                {string.Join('\n', names.Select(name => $"  - name: {name}\n    kind: value"))}
-                outputs:
-                {string.Join('\n', names.Select(name => $"  - name: {name}\n    from: input.{name}"))}
-                steps:
-                  - name: chore
-                    type: orient
-                """));
-        var kept = WorkflowValidator.AffectedKept(definition, definition.PlaceOf("rounds.part"));
-
-        foreach (var name in new[] { "a", "b", "c" })
-        {
-            foreach (var held in new[] { kept.Inputs!.Member(name)!, kept.Outputs!.Member(name)! })
-            {
-                Assert.True(held.Items!.Unit);
-                Assert.True(held.Member("told")!.Items!.Unit);
-                Assert.True(held.Member("kept")!.Items!.Unit);
-            }
-        }
     }
 
     /// <summary>
@@ -256,7 +167,6 @@ public sealed class WorkflowValidatorRingTests
                     Assert.Equal(
                         [$"'items.rounds.after.forEach' reads run.affectedTests through the output 'told' the use 'items.rounds.p{size:D4}' declares from it{Unknown}"],
                         Validated(definition));
-                    Assert.Same(WorkflowValidator.AffectedPlace.AffectedTests, WorkflowValidator.AffectedKept(definition, definition.PlaceOf("items.rounds.hub")).Outputs!.Member("told"));
                 };
             },
             50,

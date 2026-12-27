@@ -56,7 +56,7 @@ public sealed class TypeScriptAgentTreeTests
             Core,
             new CodeFileSide.Blob((await kit.Harness.RunGitAsync(tree, ["rev-parse", $"HEAD:{Core}"], Token)).StandardOutput.Trim()),
             new CodeFileSide.Bytes(file, FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))));
-        Chosen(await SidesAffected.AskAsync(kit.Harness.CodebaseGraph, request with { Worktree = new CodebaseGraphWorktree("a1", tree) }, "one", "work item one", [sides], [], programs: false, Token));
+        Chosen(await SidesAffected.AskAsync(kit.Harness.CodebaseGraph, request with { Worktree = new CodebaseGraphWorktree("a1", tree) }, "one", "work item one", [sides], [], programs: false, _ => throw new Xunit.Sdk.XunitException("No changed file says how a build is made."), Token));
 
         static void Chosen(AffectedAsk ask)
         {

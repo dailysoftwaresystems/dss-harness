@@ -63,7 +63,6 @@ public sealed class ResultDigestRecordTests
         Assert.Equal(60, digest.Diagnostics.Count(diagnostic => diagnostic.Severity == "warning"));
         Assert.Same(digest.Diagnostics[^1], digest.First);
         Assert.Equal((1, 60, 0), (digest.Errors, digest.Warnings, digest.Notes));
-        Assert.Equal(0, digest.DiagnosticsLeftOut);
         Assert.Equal([new Counted("CS8618", 60), new Counted("CS0103", 1)], digest.ByCode);
         Assert.Equal([new Counted("src/W1.cs", 20), new Counted("src/W2.cs", 20), new Counted("src/W0.cs", 20), new Counted("src/E.cs", 1)], digest.ByFile);
         Assert.Null(digest.Problem());
@@ -93,7 +92,6 @@ public sealed class ResultDigestRecordTests
         Assert.Equal(failures.Select(failure => failure.Id), digest.Failures.Select(failure => failure.Id));
         Assert.Equal(unparsed, digest.Unparsed);
         Assert.Equal((250, 250, 70), (digest.Failed, digest.Errored, digest.UnparsedCount));
-        Assert.Equal((0, 0), (digest.FailuresLeftOut, digest.UnparsedLeftOut));
         Assert.Equal((500, 70), (digest.Document()["failures"]!.AsArray().Count, digest.Document()["unparsed"]!.AsArray().Count));
         Assert.False(digest.Document().ContainsKey("leftOut"));
 
@@ -222,7 +220,6 @@ public sealed class ResultDigestRecordTests
         Assert.Equal((false, false), (document["diagnostics"]![0]!.AsObject().ContainsKey("stackCut"), document["failures"]![0]!["exception"]!.AsObject().ContainsKey("stackCut")));
         Assert.Equal(frames.Select(frame => frame.Text), read.Diagnostics[0].Stack.Select(frame => frame.Text));
         Assert.Equal(frames.Select(frame => frame.Text), read.Failures[0].Exception!.Stack.Select(frame => frame.Text));
-        Assert.Equal((0, 0), (read.Diagnostics[0].StackCut, read.Failures[0].Exception!.StackCut));
 
         var rendered = ResultDigest.Handed(digest, [], PhaseParsers.AsRead, LongLog).Digest!["first"]!["stack"]!.AsArray().Select(line => line!.GetValue<string>());
 

@@ -223,12 +223,13 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     private static readonly string[] BoundAway = ["preprocessor-branches", "untyped-values", "untyped-reads", "generic-extensions", "project-code"];
 
     /// <summary>What is said of a file taken out that no project file names, to follow it.</summary>
-    internal const string TakenInByNone = "it was taken out, and no project file says it took it in: a project that compiled it all the same, by a value its file does not tell or an item taken out too, is not known, "
+    internal const string TakenInByNone = "it was taken out, and no project file says it took it in: a project that compiled it all the same, by a value its file does not tell, is not known, "
         + $"so a test of it may be missed - `{ToolPackage.Command} {TestService.CommandName}` without {AffectedSince.Option} runs every one";
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Each source no project file of the tree says it takes in, though one may have compiled it, by a value no text tells or by an item the change took out. None of a file whose project went with it, nor where no project stands.
+    /// Each source no project file of the tree says it takes in, though one may have compiled it, for a project file there takes in code by what is not seen (<see cref="FileExtract.TakesUnseenCode"/>), or imports a file the tree does not hold. None of a file whose project
+    /// went with it, nor where every project file tells all it takes in: an item the change took out ran its project's tests.
     /// </remarks>
     public IEnumerable<(string Path, string Why)> CompiledByNone(CodeFilesTakenOut taken)
     {
@@ -248,13 +249,23 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             return [];
         }
 
-        // Asked of the project files themselves: the graph holds no set of a folder the file was the last of.
-        var sets = new CodeFileSets(Work.Each(taken.Standing).Where(path => MsbuildExtractor.Reads(path) || XmlExtractor.IsBuild(path)).Select(path => (Path: path, Extract: taken.ExtractOf(path)))
-            .Where(file => file.Extract is not null).SelectMany(file => CodeFileSet.Named(file.Path, file.Extract!)).DistinctBy(set => set.Id, StringComparer.Ordinal));
+        // Asked of the project files themselves: the graph holds no set of a folder the file was the last of. Where each tells all it takes in and none names it, nothing of the tree compiled it, and nothing is said; one named in other
+        // letter case only is named where the file system tells no case apart.
+        var files = Work.Each(taken.Standing).Where(path => MsbuildExtractor.Reads(path) || XmlExtractor.IsBuild(path)).Select(path => (Path: path, Extract: taken.ExtractOf(path))).ToList();
+        var named = files.Where(file => file.Extract is not null).SelectMany(file => CodeFileSet.Named(file.Path, file.Extract!)).DistinctBy(set => set.Id, StringComparer.Ordinal).ToList();
+        var sets = new CodeFileSets(named);
+        var standing = new Lazy<HashSet<string>>(() => taken.Standing.ToHashSet(StringComparer.Ordinal));
+        var unseen = files.Exists(file => file.Extract is null or { TakesUnseenCode: true } || file.Extract.Imports.Any(import => IsUnheld(file.Path, import)));
+        var inAnyCase = new CodeFileSets(named.Select(set => new CodeFileSet(set.Pattern.ToLowerInvariant())).DistinctBy(set => set.Id, StringComparer.Ordinal));
 
-        return [.. sources.Where(path => sets.Holding(path, null).Count == 0).Select(path => (path, TakenInByNone))];
+        return [.. sources.Where(path => sets.Holding(path, null).Count == 0 && (unseen || inAnyCase.Holding(path.ToLowerInvariant(), null).Count > 0)).Select(path => (path, TakenInByNone))];
 
         static bool IsProject(string path) => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+
+        // An import of a file projects import that the tree does not hold, as one git ignores: what it takes in, nothing read. One of the nearest file above, or of every level's, names one that need not be there.
+        bool IsUnheld(string path, ExtractImport import)
+            => import is { Form: CodeImportForms.Relative, From: null, EveryLevel: false } && XmlExtractor.IsBuild(import.Target)
+                && !(CodeGraphIds.Normalize(CodeGraphIds.In(CodeGraphIds.DirectoryOf(path), import.Target)) is { } named && standing.Value.Contains(named));
 
         bool Below(string path)
         {

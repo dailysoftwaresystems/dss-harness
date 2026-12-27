@@ -645,86 +645,6 @@ public sealed class FlowStepMeasureTests
     }
 
     /// <summary>
-    /// A step an earlier release recorded whose totals are not its entries' - release 0.7.2 added turns' dollars as doubles,
-    /// so a step whose three attempts spent 0.1, 0.2 and 0.3 dollars, each entry saying its own, said 0.6000000000000001 in
-    /// all - says its entries' exact sum, 0.6, once its run is taken up, though it never changes again, and the run's spend
-    /// says the same to the bit. Red where a resume keeps the totals a record read (FlowStepMeasure.HeldByItsEntries in
-    /// FlowResume.Load).
-    /// </summary>
-    [Fact]
-    public async Task AStepsTotalsAnEarlierReleaseSummedAsDoubles_AreItsEntriesExactSum_OnceTakenUp()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse("""
-            name: flow
-            steps:
-              - name: first
-                type: orient
-                retries: 2
-              - name: second
-                type: reason
-                prompt: two.md
-                outputs: two.json
-                dependsOn: [first]
-            """);
-        var runner = new Runner()
-            .OnAsync("first", (run, attempt) =>
-            {
-                run.Events.Used(new FlowTurnSpend(new AgentUsage(100, 10, 0, 0, 0, 0), ((double[])[0.1, 0.2, 0.3])[attempt - 1], Serving: "model-x"));
-
-                return Task.FromResult(attempt < 3
-                    ? FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "it did not finish")
-                    : FlowStepResult.Ended(passed: true, HarnessExit.Success));
-            })
-            .OnAsync("second", (run, asked) => Task.FromResult(asked == 1
-                ? FlowStepResult.Asking(new FlowQuestion(FlowQuestions.RunsOwn, "ask", "second", "which way?", FlowQuestions.OptionsOf("ask", step: null)))
-                : FlowStepResult.Ended(passed: true, HarnessExit.Success)));
-
-        // The retries' waits pass at once: the clock moves by what each waited, never the machine's.
-        var clock = new JumpingClock(Began);
-        var (harness, layout, records) = Records("r1", temp.Path, definition, clock);
-
-        using (records)
-        {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
-
-            Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
-        }
-
-        // The records as release 0.7.2 left them: one state document, and the first step's totals its attempts' dollars
-        // added as doubles in their order, each attempt's entry saying its own.
-        EarlierRelease.Flow(layout);
-
-        foreach (var file in Directory.GetFiles(layout.Directory, OrchestratorLayout.StepRecordFileName, SearchOption.AllDirectories).Append(layout.FlowFile))
-        {
-            var node = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
-
-            foreach (var step in (node["steps"]?.AsArray().Select(step => step!.AsObject()) ?? [node]).Where(step => step["instance"]!.GetValue<string>() == "first"))
-            {
-                step["measure"]!["totals"]!["usd"] = 0.1 + 0.2 + 0.3;
-            }
-
-            File.WriteAllText(file, node.ToJsonString());
-        }
-
-        var (_, _, again) = Records("r1", temp.Path, definition, clock);
-
-        using (again)
-        {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, resume: TakeUp(harness, layout, definition), records: again);
-
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "idea", "the left one", out var refused), refused);
-            Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
-        }
-
-        var done = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
-
-        Assert.Equal(
-            (Bits(0.6), Bits(0.6), 3),
-            (Bits(done.Steps.Single(step => step.Instance == "first").Measure!.Totals!.Usd!.Value), Bits(done.Spent.Usd), done.Steps.Single(step => step.Instance == "first").Measure!.Attempts!.Count));
-    }
-
-    /// <summary>
     /// The run's dollars are the exact sum of its measures' however each part was kept: three advices of 0.1, 0.2 and 0.3
     /// dollars kept on one step make its advice 0.6, their exact sum rounded once, and the run, charged with each by what it
     /// moved the step's spend, says the same to the bit - where a running sum of them is 0.6000000000000001. Red where a
@@ -852,7 +772,8 @@ public sealed class FlowStepMeasureTests
     /// <summary>
     /// A sum of the run's spend that passes the largest double is refused before the step's measure, or the run's own, takes
     /// the part, so no record holds what the run's spent does not: two steps of one turn of 1e308 dollars each, and a step's
-    /// 1e308 with the advisor's 1e308 on the run's own question, each end the session refused, code 12, naming the prices -
+    /// 1e308 with the 1e308 of an advisor that weighs an idea a person typed to the run's own question, the one advice asked
+    /// of that question, each end the session refused, code 12, naming the prices -
     /// the second step's record without the turn, the run's spent without the advice - and the run is reported and taken up
     /// again, its spend the sum of what its records hold. Red where the step's measure or the run's own is given the part
     /// before the run is charged (FlowCoordinator.Charge, FlowCoordinator.ChargeAdvice): the report and every resume then sum
@@ -908,6 +829,13 @@ public sealed class FlowStepMeasureTests
         using (records)
         {
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: records, advisor: advised ? new DearAdvisor() : null);
+
+            if (advised)
+            {
+                Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+                Assert.True(coordinator.TryAnswer("q1", FlowQuestions.Idea, "go on, by the small door", out var problem), problem);
+            }
+
             var refused = await Assert.ThrowsAsync<HarnessException>(async () => await coordinator.EndsAsync(Token));
 
             Assert.Equal((HarnessExit.ConfigInvalid, refusal), (refused.ExitCode, refused.Message));
@@ -942,12 +870,12 @@ public sealed class FlowStepMeasureTests
         Assert.Equal(Bits(1e308), Bits(harness.OrchestrationStore.ReadSpeltFlow(layout)!.Spent.Usd));
     }
 
-    /// <summary>An advisor whose every recommendation costs 1e308 dollars, at the prices of its model 'advisor-x'.</summary>
+    /// <summary>An advisor whose every weighing of an idea costs 1e308 dollars, at the prices of its model 'advisor-x'.</summary>
     private sealed class DearAdvisor : IFlowAdvisorRunner
     {
         /// <inheritdoc/>
         public Task<FlowAdvice> AdviseAsync(FlowAdvisorCall call, CancellationToken cancellationToken)
-            => Task.FromResult(new FlowAdvice("abort", "what is left is small", null, Model: "advisor-x", Directory: "steps/run/advice/1", Usd: 1e308, Tokens: 10));
+            => Task.FromResult(new FlowAdvice("abort", "what is left is small", null, Model: "advisor-x", Directory: "steps/run/advice/1", Usd: 1e308, Tokens: 10) { Idea = new(FlowIdea.DoesNotHold, ["src/a.cs:1"]) });
     }
 
     /// <summary>The exact sum of <paramref name="amounts"/>, rounded once: what an attempt's dollars are, however its turns were charged.</summary>
@@ -1368,104 +1296,6 @@ public sealed class FlowStepMeasureTests
     }
 
     /// <summary>
-    /// A run an earlier release left paused, which ended the entry of no attempt a handoff stopped, has each such attempt
-    /// ended at the resume: the one the step stands stopped on, at when it stopped - since when it has waited for the resume
-    /// - with the account its stream gives, nothing of it charged again and never as one a crash cut off; and the one before
-    /// it, whose end nothing recorded, where it began, saying so. The attempt after them goes on as any does. Red where the
-    /// resume leaves either open - each is then read as running for ever, beside the attempt that does - charges the
-    /// stopped one's stream again, or says the engine's process ended.
-    /// </summary>
-    [Fact]
-    public async Task AResume_EndsEveryAttemptAnEarlierReleaseHandedOffAndNeverEnded()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse("""
-            name: flow
-            steps:
-              - name: think
-                type: reason
-                prompt: work.md
-                outputs: work.json
-            """);
-        var runner = new Runner();
-        _ = runner.OnAsync("think", async (run, _) =>
-        {
-            await runner.Starts.AskedAsync(run.Telling!.Handoff, Token);
-            return FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off") with { AnswersTheStop = true };
-        });
-        var (harness, layout, records) = Records("r1", temp.Path, definition, new ManualClock(Began));
-
-        using (records)
-        {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(Began), records: records);
-            var session = coordinator.RunAsync(Token);
-            await runner.StartedAsync("think");
-            coordinator.RequestPause("command");
-
-            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
-        }
-
-        // As an earlier release left it, paused twice: no attempt it handed off ended, its own record the truth of it.
-        var file = layout.OwnStepRecordFile("think");
-        var left = harness.OrchestrationStore.ReadStepRecord(file)!;
-        harness.OrchestrationStore.WriteStepRecord(file, left with
-        {
-            Attempt = 2,
-            Error = null,
-            FinishedAt = null,
-            EndedIn = null,
-            Measure = left.Measure! with
-            {
-                Attempts =
-                [
-                    new FlowStepAttempt(1, StartedAt: Began, Reports: 1, Runs: [new FlowStepSpan(Began)]),
-                    new FlowStepAttempt(2, StartedAt: Began.AddMinutes(10), Reports: 1, Runs: [new FlowStepSpan(Began.AddMinutes(10))]),
-                ],
-                WaitingOn = [FlowWaits.Resume],
-                WaitingSince = Began.AddMinutes(12),
-            },
-        });
-
-        var resumedAt = Began.AddHours(1);
-        var (_, _, again) = Records("r1", temp.Path, definition, new ManualClock(resumedAt));
-        var spent = new FlowTurnSpend(new AgentUsage(600, 100, 0, 0, 0, 0), 0.25, Serving: "model-x");
-        var account = new CutAccount(new FlowCutAttempt(new FlowStepAttempt(0, Model: "model-x", Turns: 2), [spent, spent], Began.AddMinutes(13)));
-
-        using (again)
-        {
-            var end = await TestAdvice.Coordinator(
-                definition,
-                new Runner(),
-                new RunnerFacts(),
-                new ManualClock(resumedAt),
-                resume: TakeUp(harness, layout, definition),
-                records: again,
-                streamAccount: account).EndsAsync(Token);
-
-            Assert.Equal(FlowRunStatus.Done, end.Status);
-        }
-
-        var asked = Assert.Single(account.Asked);
-        Assert.Equal(("think", 2), (asked.Spelling, asked.Attempt));
-
-        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
-        var think = flow.Steps.Single().Measure!;
-
-        Assert.Equal(
-            new (int, string?, string?, DateTimeOffset?, string?, int?)[]
-            {
-                (1, "Stopped", "it is over, and neither how nor when it ended was recorded", Began, null, null),
-                (2, "Stopped", null, Began.AddMinutes(12), "model-x", 2),
-                (3, "Done", null, resumedAt, null, null),
-            },
-            think.Attempts!.Select(entry => (entry.N, entry.Outcome, entry.Error, entry.FinishedAt, entry.Model, entry.Turns)));
-        Assert.Equal(
-            [[new FlowStepSpan(Began, Began)], [new FlowStepSpan(Began.AddMinutes(10), Began.AddMinutes(12))], [new FlowStepSpan(resumedAt, resumedAt)]],
-            think.Attempts!.Select(entry => entry.Runs!));
-        Assert.Equal((2880.0, 0), (think.Paused - (left.Measure!.Paused ?? 0), flow.Spent.Tokens));
-    }
-
-    /// <summary>
     /// An attempt that asked, was answered and was cut off by a crash as it went on is completed from its stream charging
     /// only the turns past what its own record was charged: the turn its first run spent, written before the answer, is
     /// never charged again, and the turn the crash kept the engine from reading is charged once - the run's spend the
@@ -1552,71 +1382,6 @@ public sealed class FlowStepMeasureTests
         Assert.Equal([new FlowStepWait("q1", 3600.0)], think.Waited);
         Assert.Equal(3595.0, think.Paused);
         Assert.Equal((1000, 0.375), (flow.Spent.Tokens, flow.Spent.Usd));
-    }
-
-    /// <summary>
-    /// A run a build that kept no measures recorded is resumed with what it had spent carried whole beside the measures
-    /// kept since (<c>spent.unmeasured</c>): its total is never lost for want of a measure, nor counted twice once one is kept.
-    /// </summary>
-    [Fact]
-    public async Task ARunRecordedWithoutMeasures_CarriesItsSpendBesideTheMeasuresKeptSince()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse("""
-            name: flow
-            steps:
-              - name: asker
-                type: reason
-                prompt: ask.md
-                outputs: ask.json
-            """);
-        var runner = new Runner().OnAsync("asker", (run, asked) =>
-        {
-            run.Events.Used(new FlowTurnSpend(new AgentUsage(1000, 200, 0, 0, 0, 0), asked == 1 ? 0.25 : 0.125, Serving: "model-x"));
-
-            return Task.FromResult(asked == 1
-                ? FlowStepResult.Asking(new FlowQuestion(FlowQuestions.RunsOwn, "ask", "asker", "what now?", FlowQuestions.OptionsOf("ask", step: null)))
-                : FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        });
-        var (harness, layout, records) = Records("r1", temp.Path, definition);
-
-        using (records)
-        {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), records: records);
-
-            Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
-        }
-
-        // The records as a build that kept no measures left them: the run's spend and its steps in flow.json, and no step's
-        // measure.
-        EarlierRelease.Flow(layout);
-
-        foreach (var file in Directory.GetFiles(layout.Directory, OrchestratorLayout.StepRecordFileName, SearchOption.AllDirectories).Append(layout.FlowFile))
-        {
-            var node = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
-
-            foreach (var step in node["steps"]?.AsArray().Select(step => step!.AsObject()) ?? [node])
-            {
-                _ = step.Remove("measure");
-            }
-
-            File.WriteAllText(file, node.ToJsonString());
-        }
-
-        var (_, _, again) = Records("r1", temp.Path, definition);
-
-        using (again)
-        {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: again);
-
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "idea", "go on", out var refused), refused);
-            Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
-        }
-
-        var spent = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Spent;
-
-        Assert.Equal(new FlowUnmeasuredSpend(0.25, 1200), spent.Unmeasured);
-        Assert.Equal((2400, 0.375), (spent.Tokens, spent.Usd));
     }
 
     /// <summary>
@@ -1794,7 +1559,7 @@ public sealed class FlowStepMeasureTests
             ],
             durationWarningFactor: 0);
         harness.FileSystem.CreateDirectory(directory);
-        harness.FileSystem.WriteAllTextAtomic(ledger, report.ToJson(cancelled: false, unfinished: []) + "\n", TestContext.Current.CancellationToken);
+        harness.FileSystem.WriteAllTextAtomic(ledger, report.ToJson(cancelled: false, unfinished: [], attempt: 1) + "\n", TestContext.Current.CancellationToken);
         harness.FileSystem.SetLastWriteTimeUtc(ledger, written.UtcDateTime);
 
         var (_, _, again) = Records("r1", temp.Path, definition, new ManualClock(Began.AddHours(1)));
@@ -1892,7 +1657,7 @@ public sealed class FlowStepMeasureTests
             [new LegEntry { Leg = "linux", Verdict = LegVerdict.Passed, Duration = TimeSpan.FromSeconds(30) }],
             durationWarningFactor: 0);
         harness.FileSystem.CreateDirectory(directory);
-        harness.FileSystem.WriteAllTextAtomic(ledger, report.ToJson(cancelled: false, unfinished: []) + "\n", TestContext.Current.CancellationToken);
+        harness.FileSystem.WriteAllTextAtomic(ledger, report.ToJson(cancelled: false, unfinished: [], attempt: 1) + "\n", TestContext.Current.CancellationToken);
         harness.FileSystem.SetLastWriteTimeUtc(ledger, Began.AddSeconds(30).UtcDateTime);
 
         var resumedAt = Began.AddHours(1);

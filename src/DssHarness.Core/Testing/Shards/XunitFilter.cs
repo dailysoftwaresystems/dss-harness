@@ -6,8 +6,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// What xUnit.net v3's own runner - the test program itself - chooses of its tests by the filters of its command line, as
 /// it chooses them. Ported from xUnit.net 4.0.2, read from its packages: the in-process console's command line
 /// (<c>CommandLineParserBase</c>, <c>CommandLine</c>), and how its filters match (<c>XunitFilters</c>,
-/// <c>XunitSimpleFilters</c>, <c>XunitQueryFilters</c>, <c>QueryFilterParser</c> and the filters it builds). 3.2.2 reads
-/// them alike, but takes no <c>-displayName</c> and no <c>-filterVSTest</c>, which it refuses as unknown options.
+/// <c>XunitSimpleFilters</c>, <c>XunitQueryFilters</c>, <c>QueryFilterParser</c> and the filters it builds).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -163,12 +162,11 @@ internal sealed class XunitFilter
     }
 
     /// <summary>
-    /// The filter <paramref name="own"/>, the runner's own arguments, give it, as a runner of <paramref name="major"/> reads
+    /// The filter <paramref name="own"/>, the runner's own arguments, give it, as the runner reads
     /// them; null where the runner refuses it, or where it chooses by what is not read here (<see cref="Unfiltered"/>).
     /// </summary>
     /// <param name="own">Its own arguments.</param>
-    /// <param name="major">The major version of the xUnit.net it runs on.</param>
-    public static XunitFilter? Read(IReadOnlyList<string> own, int major)
+    public static XunitFilter? Read(IReadOnlyList<string> own)
     {
         ArgumentNullException.ThrowIfNull(own);
 
@@ -198,13 +196,11 @@ internal sealed class XunitFilter
                     case "METHOD-" or "NOMETHOD": Add(excluded, Field.Method, value); break;
                     case "NAMESPACE": Add(included, Field.Namespace, value); break;
                     case "NAMESPACE-" or "NONAMESPACE": Add(excluded, Field.Namespace, value); break;
-                    case "DISPLAYNAME" when major >= 4: Add(included, Field.DisplayName, value); break;
-                    case "DISPLAYNAME-" when major >= 4: Add(excluded, Field.DisplayName, value); break;
+                    case "DISPLAYNAME": Add(included, Field.DisplayName, value); break;
+                    case "DISPLAYNAME-": Add(excluded, Field.DisplayName, value); break;
                     case "TRAIT": traits.Add(Trait(value)); break;
                     case "TRAIT-" or "NOTRAIT": notTraits.Add(Trait(value)); break;
                     case "FILTER": queries.Add(QueryOf(value, pattern => Kept(pattern))); break;
-
-                    // A display name filter is an option 3.x does not know, which it refuses.
                     default: return null;
                 }
             }

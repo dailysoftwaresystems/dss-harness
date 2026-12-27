@@ -94,7 +94,7 @@ internal sealed class ItemFollowing
 
         var run = Facts();
 
-        if (run is FlowFile || run.Log!.Through < _place.Bytes)
+        if (run.Log!.Through < _place.Bytes)
         {
             ReadWhole(Named);
             return;
@@ -196,17 +196,8 @@ internal sealed class ItemFollowing
     private void ReadWhole(FlowNamedItem named)
     {
         var run = Facts();
-        FlowFile flow;
-
-        if (run is FlowFile whole)
-        {
-            (flow, _held, _place) = (whole, null, default);
-        }
-        else
-        {
-            (_held, _place) = FileHeld.Said(_layout.StepsFile, () => FlowStepsLog.ReadOn(_fileSystem, _layout.StepsFile, held: null, from: default, run.Log!.Through, each: null));
-            flow = FlowFile.Of(run, _held!.Inputs, _held.Steps, [], _held.Redirects);
-        }
+        (_held, _place) = FileHeld.Said(_layout.StepsFile, () => FlowStepsLog.ReadOn(_fileSystem, _layout.StepsFile, held: null, from: default, run.Log!.Through, each: null));
+        var flow = FlowFile.Of(run, _held!.Inputs, _held.Steps, [], _held.Redirects);
 
         Run = run;
         _items = FlowItems.Of(flow);

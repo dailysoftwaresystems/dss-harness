@@ -74,7 +74,7 @@ public sealed class CodeGraphToyProviderTests
         var shop = tree.ToyToolchain.Started[0];
 
         // What the environment this row runs in keeps from the install is said after it (ResolverPrepared.Ran), where it holds such a name.
-        var why = $"src/shop.toy is bound by no build: 'toy install {shop.Arguments[1]} --offline' in '{shop.WorkingDirectory}' failed: error TOY01: {Missing}";
+        var why = $"src/shop.toy is bound by no build: 'toy install shop.toyproj --offline' in '{shop.WorkingDirectory}' failed: error TOY01: {Missing}";
         var said = Assert.Single(queries.UnreadOf(queries.Card("toy:Shop.Total")));
         Assert.True(said == why || said.StartsWith($"{why} - it ran without the names this tool keeps from what it starts: ", StringComparison.Ordinal), said);
         Assert.Equal(0, queries.Card("toy:Shop.Total").Callers);

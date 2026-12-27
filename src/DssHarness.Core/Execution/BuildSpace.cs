@@ -55,7 +55,7 @@ public sealed record BuildSpace([property: JsonRequired] string Directory, [prop
 
     /// <summary>
     /// This space, saying what the mutation workers and the copies kept in the leg's tree held, each where there was any:
-    /// the one way a clean says it, of a leg here, of the workers an earlier version kept and of a host's answer alike, so a
+    /// the one way a clean says it, of a leg here and of a host's answer alike, so a
     /// number is never said beside how many it leaves out (<see cref="KeptSpace"/>).
     /// </summary>
     /// <param name="workers">What the workers held.</param>
@@ -104,17 +104,9 @@ internal sealed record KeptSpace
 
     /// <summary>What a measuring found there.</summary>
     /// <param name="each">What each of them holds, left aside ones among them; <see langword="null"/> for one that could not be counted.</param>
-    /// <param name="listed">Whether every one there is among them; where not, what they hold is no word of what is there.</param>
     /// <exception cref="Results.HarnessException">They pass what a count of bytes holds together.</exception>
-    public static KeptSpace There(IReadOnlyList<long?> each, bool listed = true)
+    public static KeptSpace There(IReadOnlyList<long?> each)
     {
-        // Where not every one was listed, neither how much they hold nor how many could not be counted is known: a count of
-        // those it met would read as all that could not be.
-        if (!listed)
-        {
-            return Unlisted;
-        }
-
         var uncounted = each.Count(bytes => bytes is null);
 
         return uncounted > 0 ? new(null, uncounted) : new(Sync.SyncServe.Together(each.OfType<long>(), "the copies kept in a tree"), null);

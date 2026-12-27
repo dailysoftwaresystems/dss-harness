@@ -64,7 +64,7 @@ public sealed class FlowComingCapsTests
 
     /// <summary>The state of a run whose records are <paramref name="steps"/>.</summary>
     private static FlowFile File(params IReadOnlyList<FlowStepRecord> steps)
-        => new(1, "r1", "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, steps, [], AsOf);
+        => new(2, "r1", "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, steps, [], AsOf);
 
     /// <summary>What the run's status says is left.</summary>
     private static string LeftOf(WorkflowDefinition definition, FlowUpdatesFile? updates, params IReadOnlyList<FlowStepRecord> steps)

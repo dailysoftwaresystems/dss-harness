@@ -20,6 +20,9 @@ internal static class CMakeNinjaRule
     /// <summary>What ends the name of what a rule that links a program does.</summary>
     private const string ProgramLinker = "_EXECUTABLE_LINKER";
 
+    /// <summary>What ends the name of what a rule that makes a static library does.</summary>
+    private const string LibraryLinker = "_STATIC_LIBRARY_LINKER";
+
     /// <summary>What ends the name of what a rule that compiles one source into an object does, whatever its language.</summary>
     private const string Compiler = "_COMPILER";
 
@@ -37,6 +40,9 @@ internal static class CMakeNinjaRule
 
     /// <summary>Whether <paramref name="edge"/> links a program.</summary>
     public static bool LinksAProgram(NinjaEdge edge) => Does(edge).EndsWith(ProgramLinker, StringComparison.Ordinal);
+
+    /// <summary>Whether <paramref name="edge"/> puts objects together in a static library.</summary>
+    public static bool MakesAStaticLibrary(NinjaEdge edge) => Does(edge).EndsWith(LibraryLinker, StringComparison.Ordinal);
 
     /// <summary>What <paramref name="edge"/>'s rule does, as its name says before the target's: the whole name where it serves none.</summary>
     private static string Does(NinjaEdge edge)

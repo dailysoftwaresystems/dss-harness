@@ -41,9 +41,6 @@ public sealed class FlowAffectedKept
         /// <summary>The instance that first carried the work item it holds the units of (<see cref="FlowAffectedTests.Item"/>).</summary>
         Item,
 
-        /// <summary>That it holds units of no known giver (<see cref="FlowAffectedTests.Unsourced"/>).</summary>
-        Unsourced,
-
         /// <summary>That the gate runs every leg whole for it (<see cref="FlowAffectedTests.RanWhole"/>).</summary>
         EveryLeg,
 
@@ -83,9 +80,6 @@ public sealed class FlowAffectedKept
 
         return At(PlacesOf(item, items));
     }
-
-    /// <summary>Each entry that holds units of no known giver (<see cref="FlowAffectedTests.Unsourced"/>), in the record's order.</summary>
-    public IReadOnlyList<FlowAffectedTests> Unsourced => At(Places((Found.Unsourced, null, null)));
 
     /// <summary>Where each entry of the work item <paramref name="item"/> stands in the record's order (<see cref="Of(string, FlowItems)"/>).</summary>
     /// <param name="item">The work item, by any instance that carries it.</param>
@@ -180,11 +174,6 @@ public sealed class FlowAffectedKept
         if (entry.Item is { } item)
         {
             keys.Add((Found.Item, null, item));
-        }
-
-        if (entry.Unsourced.Count > 0)
-        {
-            keys.Add((Found.Unsourced, null, null));
         }
 
         if (entry.RanWhole.Count > 0)

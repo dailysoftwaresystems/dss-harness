@@ -408,11 +408,11 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
-    /// An issue is typed by the five members the run gives of one: each is read, and any other, or a place in it as in a list,
+    /// An issue is typed by the members the run gives of one: each is read, and any other, or a place in it as in a list,
     /// is refused where the definition is checked. Red where a read of an issue may be anything.
     /// </summary>
     [Theory]
-    [InlineData("!empty(issue.title) && !empty(issue.description) && !empty(issue.where) && !empty(issue.evidence) && issue.blocks", null)]
+    [InlineData("!empty(issue.title) && !empty(issue.description) && !empty(issue.where) && !empty(issue.evidence) && issue.blocks && issue.reaches == 'nothing' && empty(issue.beside)", null)]
     [InlineData("!empty(issue.nope)", "reads 'issue.nope', and the pre-existing issue has no property 'nope'")]
     [InlineData("!empty(issue[0].title)", "reads 'issue[0].title', and the pre-existing issue says 'issue' is an object, which is no list to index")]
     public void AnIssue_IsReadByTheMembersTheRunGivesOfOne(string when, string? refusal)
@@ -1941,47 +1941,6 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
-    /// The agent keys a step, the advisor and the reporter took before the configuration owned them: each is refused
-    /// naming what replaced it, so a reader moves the key's meaning instead of deleting its line.
-    /// </summary>
-    [Fact]
-    public void RetiredAgentKeys_AreRefusedNamingWhatReplacedThem()
-    {
-        Assert.Equal(
-            [
-                "line 5, column 3: 'fallback' is not a key of advisor; a fallback is the order of the tier's models in tierConfig.",
-                "line 6, column 3: 'provider' is not a key of advisor; a model's code is listed by one provider, which it names.",
-                "line 11, column 3: 'fallback' is not a key of reporter; a fallback is the order of the tier's models in tierConfig.",
-                "line 12, column 3: 'provider' is not a key of reporter; a model's code is listed by one provider, which it names.",
-                "line 17, column 5: 'fallback' is not a key of a step; a fallback is the order of the tier's models in tierConfig.",
-                "line 18, column 5: 'provider' is not a key of a step; a model's code is listed by one provider, which it names.",
-            ],
-            Refusals(
-                """
-                name: default
-                advisor:
-                  agent: advisor
-                  prompt: prompts/recommend.md
-                  fallback: [m1]
-                  provider: someone
-                reporter:
-                  agent: reporter
-                  statusPrompt: prompts/status.md
-                  askPrompt: prompts/ask.md
-                  fallback: [m2]
-                  provider: someone
-                steps:
-                  - name: think
-                    type: reason
-                    agent: thinker
-                    fallback: [m5]
-                    provider: someone
-                    prompt: prompts/think.md
-                    outputs: schemas/think.json
-                """));
-    }
-
-    /// <summary>
     /// V38's config half, for each agent the definition runs: what a step names is resolved against the
     /// configuration's providers and tiers, so a model no provider lists, a tier nothing defines, an effort a model
     /// does not take, a client that does not reach the provider, and a step that names neither where the config names
@@ -2260,7 +2219,7 @@ public sealed class WorkflowValidatorTests
 
         // A definition's own problems are said with the file that holds them, once wherever it is named.
         Assert.Equal(
-            ["agents/worker.md: line 4, column 1: 'fallback' is not a key of an agent; a fallback is the order of the tier's models in tierConfig."],
+            [$"agents/worker.md: line 4, column 1: 'fallback' is not a key of an agent. Known: '{string.Join("', '", AgentDefinitionParser.Known)}'."],
             WorkflowValidator.Validate(Parse("""
                 name: default
                 steps:
@@ -2736,8 +2695,8 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
-    /// run.affectedTests holds no leg an item ran whole, and while the run's record holds units a run a release from 0.6.21 to 0.7.2 began
-    /// kept of no known giver it says which tests they select is not known: a test step's filter that reads it runs every
+    /// run.affectedTests holds no leg an item ran whole, and says of an entry whose step ran every test of its
+    /// legs that which tests it selects is not known: a test step's filter that reads it runs every
     /// leg whole then, but an expression that decides what else runs cannot - each of the six keys that decide it: a
     /// forEach whose items feed a filter, a when, a filterWhen, a repeat's until and its blocking, a preAnswer's when - so
     /// one that reads it, itself or through an input its use fills with it, is refused; a use's with that fills an input
@@ -2796,12 +2755,12 @@ public sealed class WorkflowValidatorTests
 
         Assert.Equal(
             [
-                "'each.forEach' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'gate.last.when' reads run.affectedTests through the input 'tests' its use 'gate' fills with it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'picky.filterWhen' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'again.repeat.until' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'again.repeat.blocking' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'ask.preAnswer.when' reads run.affectedTests, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'each.forEach' reads run.affectedTests, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'gate.last.when' reads run.affectedTests through the input 'tests' its use 'gate' fills with it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'picky.filterWhen' reads run.affectedTests, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'again.repeat.until' reads run.affectedTests, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'again.repeat.blocking' reads run.affectedTests, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'ask.preAnswer.when' reads run.affectedTests, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
             ],
             WorkflowValidator.Validate(definition, hasCommitTemplate: false).Where(problem => problem.Contains("reads run.affectedTests", StringComparison.Ordinal)));
     }
@@ -2900,20 +2859,19 @@ public sealed class WorkflowValidatorTests
 
         Assert.Equal(
             [
-                "'after.when' reads run.affectedTests through the output 'told' the use 'part' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'gathered.when' reads run.affectedTests through the output 'told' the use 'block.inner' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'whole.when' reads run.affectedTests through the output 'told' the use 'part' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'nested.when' reads run.affectedTests through the output 'got' the use 'outer' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'newest.when' reads run.affectedTests through the output 'last' the use 'outer' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'via.when' reads run.affectedTests through the output 'got' the use 'fed' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'after.when' reads run.affectedTests through the output 'told' the use 'part' declares from it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'gathered.when' reads run.affectedTests through the output 'told' the use 'block.inner' declares from it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'whole.when' reads run.affectedTests through the output 'told' the use 'part' declares from it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'nested.when' reads run.affectedTests through the output 'got' the use 'outer' declares from it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'newest.when' reads run.affectedTests through the output 'last' the use 'outer' declares from it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'via.when' reads run.affectedTests through the output 'got' the use 'fed' declares from it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
             ],
             WorkflowValidator.Validate(definition, hasCommitTemplate: false).Where(problem => problem.Contains("reads run.affectedTests", StringComparison.Ordinal)));
     }
 
     /// <summary>
     /// A use a loop gives what it held the iteration before, or run.affectedTests where none was, holds the record in what it is
-    /// given and in what it declares from that: an expression that decides what runs and reads either is refused, and what it
-    /// keeps in both is read back as the record's. Red where what is met again while it is read is taken to hold nothing for
+    /// given and in what it declares from that: an expression that decides what runs and reads either is refused. Red where what is met again while it is read is taken to hold nothing for
     /// good, so what was asked first decides which of the two is found (AskedOnce).
     /// </summary>
     [Fact]
@@ -2952,15 +2910,10 @@ public sealed class WorkflowValidatorTests
 
         Assert.Equal(
             [
-                "'rounds.part.chore.when' reads run.affectedTests through the input 'given' its use 'rounds.part' fills with it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
-                "'rounds.after.when' reads run.affectedTests through the output 'told' the use 'rounds.part' declares from it, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'rounds.part.chore.when' reads run.affectedTests through the input 'given' its use 'rounds.part' fills with it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
+                "'rounds.after.when' reads run.affectedTests through the output 'told' the use 'rounds.part' declares from it, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known",
             ],
             WorkflowValidator.Validate(definition, hasCommitTemplate: false).Where(problem => problem.Contains("reads run.affectedTests", StringComparison.Ordinal)));
-
-        var kept = WorkflowValidator.AffectedKept(definition, definition.PlaceOf("rounds.part"));
-
-        Assert.Same(WorkflowValidator.AffectedPlace.AffectedTests, kept.Inputs!.Member("given"));
-        Assert.Same(WorkflowValidator.AffectedPlace.AffectedTests, kept.Outputs!.Member("told"));
     }
 
     /// <summary>

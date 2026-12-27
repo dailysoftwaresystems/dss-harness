@@ -11,7 +11,7 @@ namespace DssHarness.Tests;
 /// enough to be met; steps that run alone, always, again, or only where an expression holds; handlers that send the run
 /// back; a recovery and the triage of issues that were there before, one reported early and one by a step that always runs;
 /// for one of every five seeds, a plan whose updates the run takes, one of whose items owns the file the issues are in; and
-/// one of four more, each for one seed of every four: two agents' trees each with a step that reasons in it, beside a commit
+/// one of four more, each for one seed of every four: two agents' trees each with a step that goes on reading in it, beside a commit
 /// that holds the main tree for writing while steps that claim nothing end before it (<see cref="Crowd"/>); steps sent back
 /// while one of them runs and one waits (<see cref="SentBack"/>); a loop that asks at the step it decides at
 /// (<see cref="LoopThatAsks"/>); or a workflow with more steps that run legs than it lets run at once (<see cref="OneProcess"/>).
@@ -345,35 +345,29 @@ internal sealed class RandomFlow
     }
 
     /// <summary>
-    /// Two agents, and once both are made: a commit, which holds the main tree for writing; two steps that claim nothing, so
-    /// that most passes end one of them while the commit still runs and the next walk begins with the main tree written; a
-    /// step that reasons in each agent's tree, which then waits on the main tree and keeps its own; and a rebase of the second
-    /// agent, which the step reasoning there bars. Drawn of no chance, so the rest of the workflow is drawn as it would be;
-    /// none of it is a step another waits for.
+    /// Two steps that only read, and once both are done: a commit, which holds the main tree for writing; two steps that claim
+    /// nothing, so that most passes end one of them while the commit still runs and the next walk begins with the main tree
+    /// written; a step that goes on with each one's work in its agent's tree, which then waits on the main tree, read by an
+    /// agent that only reads, and keeps its own. Drawn of no chance, so the rest of the workflow is drawn as it would be; none
+    /// of it is a step another waits for.
     /// </summary>
     private void Crowd(StringBuilder text, string facts)
     {
         var (first, second) = (Named("step-"), Named("step-"));
-        Header(text, 2, first, "create-agent", [facts]);
-        Line(text, 2, "  agent: builder");
-        Header(text, 2, second, "create-agent", [facts]);
-        Line(text, 2, "  agent: builder");
+        Header(text, 2, first, "reason", [facts]);
+        Asked(text, 2);
+        Header(text, 2, second, "reason", [facts]);
+        Asked(text, 2);
         Header(text, 2, Named("step-"), "commit", [first, second], "message: what was done");
 
-        foreach (var (type, agent) in new (string Type, string? Agent)[] { ("ci-read", null), ("ci-read", null), ("reason", first), ("reason", second), ("rebase", second) })
+        foreach (var resumed in new[] { null, null, first, second })
         {
-            Header(text, 2, Named("step-"), type, [first, second]);
+            Header(text, 2, Named("step-"), resumed is null ? "ci-read" : "reason", [first, second]);
 
-            if (type == "reason")
+            if (resumed is not null)
             {
                 Asked(text, 2);
-                Line(text, 2, "  agent: builder");
-                Line(text, 2, $"  in: {agent}");
-                Line(text, 2, "  access: write");
-            }
-            else if (agent is not null)
-            {
-                Line(text, 2, $"  of: {agent}");
+                Line(text, 2, $"  resume: {resumed}");
             }
         }
     }

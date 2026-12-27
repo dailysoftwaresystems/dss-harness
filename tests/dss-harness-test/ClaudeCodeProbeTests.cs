@@ -38,8 +38,8 @@ public sealed class ClaudeCodeProbeTests
     /// <summary>The environment variable that narrows a run to some channels, comma-separated (all of them where it is not set).</summary>
     public const string ChannelsVariable = "DSSHARNESS_TESTS_LIVE_CLAUDE_CHANNELS";
 
-    /// <summary>The channels the probe runs against: the oldest version this tool takes (<see cref="DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService.Needed"/>), the npm <c>stable</c> tag and <c>latest</c>.</summary>
-    private static readonly string[] AllChannels = ["oldest", "stable", "latest"];
+    /// <summary>The channels the probe runs against: what the npm <c>stable</c> and <c>latest</c> tags name, or the versions recorded (<see cref="ClaudeCodeProbe.Recorded"/>).</summary>
+    private static readonly string[] AllChannels = ["stable", "latest"];
 
     /// <summary>A model id that names no model, for the launches that need the provider to refuse one.</summary>
     private const string UnknownModel = "claude-no-such-model-0-0";

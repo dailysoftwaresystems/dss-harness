@@ -165,7 +165,7 @@ internal sealed record LegStart(SlotEntry Holder, int Stood = 0, DateTimeOffset?
     [System.Text.Json.Serialization.JsonIgnore]
     public long Claimed => StartedUtc is null ? 0 : Math.Max(0, (Expected ?? 0) - Took);
 
-    /// <summary>Whether nothing is kept of its start: a build before this one admitted it, or the record was removed.</summary>
+    /// <summary>Whether nothing is kept of its start: the record was removed while it ran.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Untold { get; init; }
 }
@@ -173,8 +173,8 @@ internal sealed record LegStart(SlotEntry Holder, int Stood = 0, DateTimeOffset?
 /// <summary>One of the heavy legs in line, and whether it holds a slot: what a dry run reads to say where a holder's leg stands.</summary>
 /// <param name="Entry">The leg's entry in the record.</param>
 /// <param name="HoldsSlot">
-/// Whether it holds one of the machine's slots: the queue granted it one (<see cref="QueuedUnit.HeldSinceUtc"/>), or, for
-/// an entry an older build wrote, the front of the line its build reads holds it.
+/// Whether it holds one of the machine's slots: the queue granted it one (<see cref="QueuedUnit.HeldSinceUtc"/>), or
+/// its row is gone (<see cref="DispatchOrder"/>).
 /// </param>
 public sealed record SlotInLine(SlotEntry Entry, bool HoldsSlot);
 
@@ -236,8 +236,8 @@ internal sealed record RoomStanding(bool Fits, DiskSpace? Disk, long Claimed, IR
 /// </param>
 /// <param name="TenantsAhead">
 /// Who stands ahead of it in the heavy class, as a wait on the queue is told (<see cref="QueueAhead"/>): each unit ahead's
-/// tenant, in the order they stand, an entry an older build asked named by the tenant <see cref="MachineDispatchQueue.LocalTenant"/>
-/// - the local tenant, whose repository was not said. <see langword="null"/> where it holds, for nothing waits on its place.
+/// tenant, in the order they stand, one whose row is gone named by the tenant <see cref="MachineDispatchQueue.LocalTenant"/>
+/// - the local tenant, whose repository is not known. <see langword="null"/> where it holds, for nothing waits on its place.
 /// </param>
 internal sealed record SlotStanding(
     bool Holding,
@@ -299,19 +299,18 @@ public sealed record DispatchClass(
 /// <param name="Entry">Its entry in the slots' record: its tree, leg, command, process and run.</param>
 /// <param name="Queued">
 /// What the queue keeps of it beside its entry - its tenant, weight, priority, cost and aging bound, and since when it
-/// holds; <see langword="null"/> for an entry an older build wrote, which that build admits by the order the line was asked in.
+/// holds; <see langword="null"/> for one whose row is gone, which holds.
 /// </param>
 /// <param name="Waited">How long it has waited, by when it asked; <see langword="null"/> where it holds.</param>
 /// <param name="Share">
 /// What its tenant is credited each round it waits (<see cref="DispatchOrder.ShareOf"/>): its weight times its priority,
 /// doubled for each whole aging period it has waited - past any number where its aging bound is no minutes or its
-/// doublings pass what a number holds, and then a debt is gone in one round; <see langword="null"/> where it holds, or an
-/// older build asked it.
+/// doublings pass what a number holds, and then a debt is gone in one round; <see langword="null"/> where it holds.
 /// </param>
 /// <param name="Deficit">
 /// Its tenant's deficit, the credit a unit's cost is charged against as it starts, as the queue last kept it - below
 /// nothing where its tenant still owes for a unit it started; <see langword="null"/>
-/// where it holds, or an older build asked it.
+/// where it holds.
 /// </param>
 public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan? Waited, double? Share, double? Deficit)
 {
@@ -355,15 +354,12 @@ public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan?
 /// leg that has run with a configuration's error.
 /// </para>
 /// <para>
-/// The slots' record keeps the members every build sharing it reads, and nothing more: a build that found a member it
-/// does not know would refuse the record whole, and with it every heavy leg it runs. What the queue keeps of each unit
+/// The slots' record keeps what tells each leg and its process, and the count it allows. What the queue keeps of each unit
 /// beyond them - its tenant, weight, priority, cost, aging bound and its hold mark - and each tenant's deficit
 /// are kept in a record of their own beside it (<see cref="QueuePathFor"/>), read and written only while the slots'
 /// record is held, so the two change as one; a row whose entry has left the slots' record counts for nothing, and goes
-/// with the next change. An entry with no row is an older build's, which admits its own leg while the leg is fewer from
-/// the front of the line than every count up to it allows: it is counted holding exactly where that build holds it, and
-/// while one of them waits no unit behind it is granted a slot, since that build counts every unit ahead of its own -
-/// so builds of both kinds on one machine never run more legs than its count.
+/// with the next change. An entry whose row is gone - its
+/// record removed by hand while the leg stood - is counted holding, and a leg that waits puts its row back as it looks again.
 /// </para>
 /// <para>
 /// Named by what tells this machine from every other, never by its name, which a Mac takes from each network it joins:
@@ -379,8 +375,8 @@ public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan?
 /// </para>
 /// <para>
 /// The process class keeps the same records as the heavy class, read by the same rules, in files of its own beside them
-/// (<see cref="ProcessPathFor"/>): a build from before it never reads them, and would count a shard found among the heavy
-/// legs as one. A leg takes its heavy slot before any of its shards asks the process class, and a unit of the process class
+/// (<see cref="ProcessPathFor"/>), so no shard is ever counted among the heavy
+/// legs. A leg takes its heavy slot before any of its shards asks the process class, and a unit of the process class
 /// asks for nothing more while it holds its slot - not a heavy leg's, nor another of its own - so each one granted ends by
 /// its runner's end, and no two commands wait on each other, whatever the two counts.
 /// </para>
@@ -388,7 +384,7 @@ public sealed record DispatchUnit(SlotEntry Entry, QueuedUnit? Queued, TimeSpan?
 /// Beside the slots, the room each admitted leg's build still needed as it was placed, by the filesystem it fills, claimed
 /// whole as it was let start and held, like its slot, until its work ends: a command counts the room its own legs need as
 /// it places them, and two commands each placing one leg on one host both found it room and filled its disk between them.
-/// Kept in a record of its own beside the slots', which a build from before it never reads.
+/// Kept in a record of its own beside the slots'.
 /// </para>
 /// <para>
 /// And, in a third record beside them, the leg making room on each filesystem from other trees' idle builds, held while it
@@ -520,8 +516,7 @@ public sealed class MachineDispatchQueue(
     public static string PeaksPathFor(string slots) => Path.ChangeExtension(slots, ".peaks");
 
     /// <summary>
-    /// The file what is kept of the heavy legs' starts is in, beside the slots' record: a file of its own, for a build before
-    /// this one refuses a record holding a member it does not know.
+    /// The file what is kept of the heavy legs' starts is in, beside the slots' record.
     /// </summary>
     /// <param name="slots">The slots' record.</param>
     public static string StartsPathFor(string slots) => Path.ChangeExtension(slots, ".starts.json");
@@ -919,7 +914,7 @@ public sealed class MachineDispatchQueue(
     /// <summary>
     /// Has <paramref name="place"/>, a heavy leg that holds its slot, stand among those about to start, and answers the
     /// starts it stands behind: of each leg that came to stand so before it - let start since, or still about to be -
-    /// and of each among <paramref name="holders"/> that has no row, which a build before this one admitted. Each stands by a
+    /// and of each among <paramref name="holders"/> whose start is not kept, the record removed while it ran. Each stands by a
     /// number given it under the slots' record's own lock, so of two asking together one stands first and the other sees it
     /// start; one that came to stand later is behind this leg in turn, so no leg waits for a stream of later ones.
     /// </summary>

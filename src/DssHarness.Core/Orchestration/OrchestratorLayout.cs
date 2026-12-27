@@ -179,13 +179,14 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     public const string NextRoundFileName = "next-round.jsonl";
 
     /// <summary>
-    /// Where an earlier release kept the record the log <paramref name="log"/> keeps a line for each change of
-    /// (<see cref="EntryLog{TFile, TLine}"/>): beside it, by the same name, one document of JSON written whole; null for the
-    /// run's plan (<see cref="WorkflowPlanFileName"/>), its notes (<see cref="NotesFileName"/>) and an agent's issues (<see cref="IssuesFileName"/>), which no release
-    /// kept but as their logs - so a file of that name beside one is never read as it, nor taken away by its writer.
+    /// Where a release up to 0.7.2 kept the record the log <paramref name="log"/> keeps a line for each change of
+    /// (<see cref="EntryLog{TFile, TLine}"/>): beside it, by the same name, one document of JSON written whole, whose read is
+    /// refused; null for the run's plan (<see cref="WorkflowPlanFileName"/>), its notes (<see cref="NotesFileName"/>) and an
+    /// agent's issues (<see cref="IssuesFileName"/>), which no release kept but as their logs - so a file of that name beside
+    /// one is none of such a release's.
     /// </summary>
     /// <param name="log">The log.</param>
-    public static string? EarlierFileOf(string log)
+    public static string? OlderFileOf(string log)
         => Path.GetFileName(log) is WorkflowPlanFileName or NotesFileName or IssuesFileName ? null : Path.ChangeExtension(log, ".json");
 
     /// <summary>The name of the file an agent's item keeps its closure ledger in, under the agent's directory.</summary>
@@ -1224,7 +1225,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>What a place may hold as it was given, as a sentence says it.</summary>
     private const string WordsWithin = "an input's value or a person's words in it as they were given";
 
-    /// <summary>The records of a run, by name, that an input's value or a person's words may stand in as they were given, each a log and the document an earlier release kept it in alike.</summary>
+    /// <summary>The records of a run, by name, that an input's value or a person's words may stand in as they were given, each a log and the document a release up to 0.7.2 kept it in alike: such a run is refused, and what its directory holds is still kept from a zip no mask was made for.</summary>
     private static IEnumerable<(string Name, string Holds)> RecordsOfWords
         => new (string Name, string Holds)[]
         {
@@ -1240,8 +1241,8 @@ public sealed record OrchestratorLayout(string Name, string Directory)
             (PreExistingIssuesFileName, "the older issues"),
             (ReportFileName, "the report"),
             (ReportJsonFileName, "the report"),
-        }.SelectMany(record => record.Name.EndsWith(".jsonl", StringComparison.Ordinal) && EarlierFileOf(record.Name) is { } earlier
-            ? new[] { record, (earlier, record.Holds) }
+        }.SelectMany(record => record.Name.EndsWith(".jsonl", StringComparison.Ordinal) && OlderFileOf(record.Name) is { } older
+            ? new[] { record, (older, record.Holds) }
             : [record]);
 
     /// <summary>

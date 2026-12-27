@@ -208,9 +208,6 @@ public static partial class HelpTopics
             + "for each key and model of each entry of a step's order or of a side-task's turn that ran, however it ended, a week's file "
             + "dropped whole once its week ended seven days before an entry is recorded, read where "
             + $"balanceKeyUsage chooses a key ('{ToolPackage.Command} help agent-clients')"),
-        ($"{HarnessLayout.OrchestratorsDirectoryName}/{DssHarness.Core.Agents.AgentKeySpend.EarlierFileName}",
-            "ignored; what each key spent as an earlier release kept it, whole: read with the week's files until none of its lines is "
-            + "within the week, then dropped"),
         ($"{HarnessLayout.SideTasksDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the side-tasks' records, in the main checkout, "
             + $"and never sent to a host by sync ('{ToolPackage.Command} help side-tasks')"),
@@ -240,11 +237,6 @@ public static partial class HelpTopics
             + $"sent to a host by sync ('{ToolPackage.Command} help mutations')"),
         ($"{HarnessLayout.MutationsDirectoryName}/<key><mark>-<n>/",
             $"ignored; a worker, a repository of its own, building in {VariantKey.BuildRootName}/<key>, and its claim beside it"),
-        ($"{HarnessLayout.FormerMutationsDirectoryName}/",
-            "ignored whole, with no placeholder, an empty one left there removed by init; where an earlier version kept the "
-            + "tree's mutation workers, never made again: "
-            + "never sent to a host by sync nor deleted by one, and what is left there removed by clean --former-workers, or "
-            + "with the tree"),
         ($"{VariantKey.BuildRootName}/<variant>/",
             "ignored, by the processor its name begins with; where a leg of that variant builds in the tree itself, with what the tool "
             + "keeps beside it under its name after a dot - any other file under build/ is the repository's own, and no rule of init's rules on it"),
@@ -369,15 +361,6 @@ public static partial class HelpTopics
         builder.AppendLine("whole copy of the tree, so a program of the repository's own that walks the tree");
         builder.AppendLine("from its root - a census, a guard over every file - must leave out what the block");
         builder.AppendLine("ignores, as git does, or it reads every file once more for each copy kept there.");
-        AppendWrapped(
-            builder,
-            $"{HarnessLayout.FormerMutationsDirectoryName}, where an earlier version kept the tree's mutation workers before "
-            + $"they moved to {HarnessLayout.MutationsDirectoryName}, keeps its rule in the block for ever - the directory ignored "
-            + "whole, with no placeholder, since nothing is made there again - so what that version left there, each worker a "
-            + "repository of its own, never reads as work to commit; sync withholds it by name too, and no agent writes "
-            + "there. The placeholder that version's init wrote there, still empty, init removes, the directory with it where "
-            + "nothing else is left, for the repository to commit its removal; one holding anything is left, and said. "
-            + "clean --former-workers removes what is left there, as does whatever removes the tree.");
         builder.AppendLine();
         builder.AppendLine("A block an earlier build wrote under the markers of the tool's former name");
         builder.AppendLine($"('{GitIgnoreManager.RetiredBeginMarker}') is the managed block too: init");

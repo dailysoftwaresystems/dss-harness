@@ -181,7 +181,7 @@ public sealed class FlowSlicesTests
         => new(instance, instance.Split('.')[^1], Group: false, state, 1, 1, [], [], type, At(started), state == nameof(FlowInstanceState.Done) ? At(started + 1) : null) { AttemptBegan = started };
 
     private static FlowFile Flow(params FlowStepRecord[] steps)
-        => new(1, OrchestrationKit.Orchestrator, "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, [.. steps], [], At(0));
+        => new(2, OrchestrationKit.Orchestrator, "flow", "digest", new Dictionary<string, string>(StringComparer.Ordinal), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, [.. steps], [], At(0));
 
     /// <summary>Every file below <paramref name="directory"/>, with its length and when it was written.</summary>
     private static IReadOnlyList<(string File, long Length, DateTime Written)> Files(string directory)

@@ -291,10 +291,26 @@ public interface IBuildService
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <exception cref="HarnessException">The build tool could not say what it built.</exception>
     Task<IReadOnlyList<CompiledSource>?> CompiledAsync(HarnessConfig config, BuildRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// What a change of how the leg's build is made changes of what it makes: the build as it stands, made, held against one configured, and never built, of the tree as it was before the change.
+    /// Asked only of a leg that is built.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="request">The leg's build, as it was made.</param>
+    /// <param name="before">What each changed file of the tree was.</param>
+    /// <param name="runs">Answers which of the programs of the build it is given, each whole, run what changed: asked of those a step of the project's own takes in, where there are any.</param>
+    /// <param name="cancellationToken">Stops the configure and the reads.</param>
+    Task<BuildChanges> ChangedAsync(
+        HarnessConfig config,
+        BuildRequest request,
+        IReadOnlyList<FileBefore> before,
+        Func<IReadOnlyList<string>, IReadOnlyList<string>> runs,
+        CancellationToken cancellationToken = default);
 }
 
 /// <inheritdoc cref="IBuildService"/>
-public sealed class BuildService(
+public sealed partial class BuildService(
     PhaseRunner phaseRunner,
     BuildDirectoryGuard buildDirectoryGuard,
     CMakeToolchainReader toolchainReader,

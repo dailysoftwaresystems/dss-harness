@@ -21,7 +21,7 @@ namespace DssHarness.Tests;
 /// <remarks>
 /// Person-run alone: skipped unless <see cref="RecordsVariable"/> names where its records go (under <c>.temp\</c>), never in
 /// continuous integration, for it asks the network and, for the GitHub sources, signs in with the machine's <c>gh</c>
-/// login. A sitemap source is checked with a small <c>maxPages</c>, so its first index is read in minutes: its sitemap,
+/// login. A sitemap source is checked by its sitemap,
 /// its <c>robots.txt</c> and its pages are what is checked, and the entry's other keys are as built in. A source whose
 /// live answer no longer reads is fixed with its entry, or its kind's version raised.
 /// </remarks>
@@ -114,7 +114,7 @@ public sealed class WebSearchLiveTests
 
     /// <summary>
     /// A worked example of sources a person configures - the Federal Register's JSON API and digital.gov's guidance by its sitemap - beside the
-    /// built-ins, each sitemap source's <c>maxPages</c> small enough that its first index is read in minutes.
+    /// built-ins.
     /// </summary>
     private static AgentWebSearchConfig WorkedExample()
         => new()
@@ -143,11 +143,9 @@ public sealed class WebSearchLiveTests
                       "site": "https://digital.gov",
                       "sitemap": "https://digital.gov/sitemap.xml",
                       "include": ["/guides/**", "/resources/**", "/topics/**"],
-                      "maxPages": 12,
                       "refreshDays": 14
                     }
                     """),
-                ["mdn"] = Element("""{ "maxPages": 30 }"""),
             },
         };
 

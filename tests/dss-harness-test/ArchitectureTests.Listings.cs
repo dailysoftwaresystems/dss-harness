@@ -301,9 +301,6 @@ public sealed partial class ArchitectureTests
     /// </summary>
     private static readonly Dictionary<string, string> RemovalsWhereALinkLeads = new(StringComparer.Ordinal)
     {
-        [@"DssHarness.Core\Agents\AgentKeySpend.cs|AgentKeySpend.Drop: IsFileOrUnlooked(earlier)"] = "the record goes only once every line of it was read and is past its week: a link to nothing holds no record",
-        [@"DssHarness.Core\Commands\InitService.cs|InitService.RetireFormerPlaceholder: IsDirectoryOrUnlooked(path)"] = "a link there is the repository's own: init removes nothing through one",
-        [@"DssHarness.Core\Commands\InitService.cs|InitService.RetireFormerPlaceholder: IsFileOrUnlooked(placeholder)"] = "only the empty file an earlier version wrote goes, read first: a link to nothing is none it wrote",
         [@"DssHarness.Core\Orchestration\OrchestratorService.cs|OrchestratorService.RemoveEmptyGroup: IsDirectoryOrUnlooked(group)"] = "only an empty directory goes: a link there is none of the deleted orchestrator's",
         [@"DssHarness.Core\Runners\RunnerRunService.cs|RunnerRunService.RemoveWorkingSpace: IsDirectoryOrUnlooked(run)"] = "only an empty directory goes: the one the run's own was in",
         [@"DssHarness.Core\Runs\BuildDirectoryRemoval.cs|BuildDirectoryRemoval.Remove: IsDirectoryOrUnlooked(directory)"] = "what goes is the room a build takes, and a link that leads to no directory takes none",
@@ -468,6 +465,7 @@ public sealed partial class ArchitectureTests
     /// </summary>
     private static readonly Dictionary<string, string> CurrentDirectoryReaders = new(StringComparer.Ordinal)
     {
+        [@"DssHarness.BuildTool\MSBuildCalls.cs|Session.DepthOf"] = "how deep a folder is as MSBuild, standing in it, is told: past every link",
         [@"DssHarness.Core\Platform\IProcessContext.cs|ProcessContext.CurrentDirectory"] = "the read itself, behind the seam every command's is taken through",
         [@"DssHarness.Core\Application\CommandSession.cs|CommandSession.RunAsync"] = "where a command acts that was given no --directory, or one relative (CommandDirectory.Resolve)",
         [@"DssHarness.Core\Orchestration\Flow\FlowOutputLogs.cs|FlowOutputLogs.CheckAsync"] = "a relative --output-logs",
@@ -523,6 +521,37 @@ public sealed partial class ArchitectureTests
             Prose.Words($"Every source that reads it stands in one table (`ArchitectureTests.{nameof(CurrentDirectoryReaders)}`)."),
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
+    }
+
+    /// <summary>The sources that ask the system for its temporary directory, by their paths relative to <c>src</c> and the member that asks, each with why.</summary>
+    private static readonly Dictionary<string, string> TemporaryDirectoryReaders = new(StringComparer.Ordinal)
+    {
+        [@"DssHarness.BuildTool\MSBuildCalls.cs|Session.ApartOf"] = "a program of its own beside the tool, which holds none of its core",
+        [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|PhysicalFileSystem.TemporaryDirectory"] = "the seam's own reading, which every other source asks (IFileSystem.TemporaryDirectory)",
+        [@"DssHarness.Core\Processes\ProcessRunner.cs|ProcessRunner.StatusName"] = "a socket this process listens on, held by the system and no file system's: never written, read or listed",
+        [@"DssHarness.Core\Processes\ProcessRunner.cs|ProcessRunner.StatusPlaces"] = "where that socket may stand, tried in order",
+    };
+
+    /// <summary>
+    /// The system's temporary directory is asked of the file system's seam (<see cref="DssHarness.Core.FileSystem.IFileSystem.TemporaryDirectory"/>):
+    /// each source that asks the runtime for it, or for a place made in it, stands in one table with why, so what is written
+    /// there goes where the file system it is written through keeps it. Red where a source asks that the table does not name,
+    /// or an entry no longer does.
+    /// </summary>
+    [Fact]
+    public void TheTemporaryDirectory_IsAskedOfTheSystemOnlyWhereTheTableSaysWhy()
+    {
+        string[] names = [nameof(Path.GetTempPath), nameof(Path.GetTempFileName), nameof(Directory.CreateTempSubdirectory)];
+
+        StandAsTheTableSays(
+            TemporaryDirectoryReaders,
+            SourcesUnderSrc()
+                .SelectMany(source => CSharpSyntaxTree.ParseText(string.Join('\n', source.Lines)).GetRoot(TestContext.Current.CancellationToken)
+                    .DescendantNodes()
+                    .OfType<InvocationExpressionSyntax>()
+                    .Where(call => names.Contains(Called(call), StringComparer.Ordinal))
+                    .Select(call => $"{source.Relative}|{TypeOf(call)}.{MemberOf(call)}"))
+                .ToHashSet(StringComparer.Ordinal));
     }
 
     /// <summary>

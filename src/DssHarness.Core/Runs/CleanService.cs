@@ -35,13 +35,6 @@ public sealed record CleanRequest(
     HostId? Here = null)
 {
     /// <summary>
-    /// Whether the clean removes the workers an earlier version of this tool kept beside the repository's trees, or in
-    /// their <see cref="HarnessLayout.FormerMutationsDirectoryName"/> (<see cref="CleanService.FormerWorkersOption"/>), on
-    /// each machine a selected leg runs on, and nothing else.
-    /// </summary>
-    public bool FormerWorkers { get; init; }
-
-    /// <summary>
     /// Whether the clean removes the copies hosts keep of worktrees gone from this machine
     /// (<see cref="CleanService.GoneCopiesOption"/>), told by the tree this machine's record names, on every host the
     /// record names one on - or, where legs are named, those a named leg can run on - and nothing else.
@@ -106,13 +99,6 @@ public sealed class CleanService(
     public const string DryRunOption = "--dry-run";
 
     /// <summary>
-    /// The option that removes the workers an earlier version of this tool kept beside the repository's trees, or in
-    /// their <see cref="HarnessLayout.FormerMutationsDirectoryName"/>, and nothing else, passed on to a host as it was
-    /// given here.
-    /// </summary>
-    public const string FormerWorkersOption = "--former-workers";
-
-    /// <summary>
     /// The option that removes the copies hosts keep of worktrees gone from this machine, told by the tree this machine's
     /// record names, and nothing else.
     /// </summary>
@@ -153,17 +139,6 @@ public sealed class CleanService(
 
         var context = await _contextLoader.LoadAsync(request.Directory, cancellationToken).ConfigureAwait(false);
 
-        // Each removes one thing and nothing else: asked for both, neither is the clean asked for.
-        if (request.FormerWorkers && request.GoneCopies)
-        {
-            return Stopped(
-                HarnessExit.UsageError,
-                $"{FormerWorkersOption} and {GoneCopiesOption} each remove one thing and nothing else: run the clean once for each.",
-                [],
-                context.Config.Defaults.DurationWarningFactor,
-                []);
-        }
-
         // Driven by the record, never by the legs: a host keeps the copies a gone tree left whether or not a leg runs there.
         if (request.GoneCopies)
         {
@@ -194,9 +169,6 @@ public sealed class CleanService(
 
         LegExecution execution;
 
-        // The machines whose former workers a leg of this clean has taken, each by the first leg that runs there.
-        var machines = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
-
         // Through the executor every leg-running command uses, so each leg ends with a line of its own: a host
         // that stops answering skips its own legs and no other's, and an interrupted clean still says what it
         // had removed, naming the legs it left.
@@ -211,7 +183,6 @@ public sealed class CleanService(
                                 context,
                                 placed.Single(leg => string.Equals(leg.Name, plan.Name, StringComparison.Ordinal)),
                                 request,
-                                machines,
                                 ledger,
                                 token)
                             .ConfigureAwait(false),
@@ -254,19 +225,10 @@ public sealed class CleanService(
         HarnessContext context,
         PlacedLeg leg,
         CleanRequest request,
-        ConcurrentDictionary<string, string> machines,
         LegLedger ledger,
         CancellationToken cancellationToken)
     {
         var started = Stopwatch.GetTimestamp();
-
-        if (request.FormerWorkers)
-        {
-            return await FormerWorkersAsync(context, leg, request, machines, cancellationToken).ConfigureAwait(false) with
-            {
-                Duration = Stopwatch.GetElapsedTime(started),
-            };
-        }
 
         // The lock a build of this leg takes, so a build holding it is seen, and a build about to take it is kept out.
         var building = leg.BuildLock(RunId.New(), CommandName);
@@ -357,147 +319,6 @@ public sealed class CleanService(
                 onOutage: outage => ledger.Outage(leg.Name, outage),
                 cancellationToken: cancellationToken)
             .ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Removes, or measures, the workers an earlier version of this tool kept beside each tree of the repository on the
-    /// machine <paramref name="leg"/> runs on, or in its <see cref="HarnessLayout.FormerMutationsDirectoryName"/>, once a
-    /// machine, by the first leg that runs there: here, beside and in the main checkout and every worktree git records,
-    /// and beside each worktree gone since that workers were left beside; on a host, asked of it from its home, beside and
-    /// in its copy of the main checkout and each worktree's copy beside it, and beside each removed since. No version kept
-    /// one beside a leg's copy of a tree, so none is looked for there, and those kept in one go with its tree's; where the
-    /// trees cannot all be listed, those of the trees that are known go, and the leg ends saying why - failed where git
-    /// could not list them, file-failed where the disk could not say. Every place of every tree is listed before any worker
-    /// goes, in one removal, so where one cannot be looked in - a tree's .legs, a slot - none goes, and the leg ends naming
-    /// it, in what the code it was raised in comes to by the one map of the code copies were left with
-    /// (<see cref="Verdicts.OfACopyLeft"/>): file-failed for a file it met. The line carries its verdict and its code
-    /// together from the removal, by the one rule of a removal that leaves copies (<see cref="WorkersRemoval.EndBeside"/>),
-    /// the trees that could not be listed weighed beside the workers left - so a worker left for a refusal (13) ends the
-    /// clean in 13, never in the failed verdict's 20.
-    /// </summary>
-    private async Task<LegEntry> FormerWorkersAsync(
-        HarnessContext context,
-        PlacedLeg leg,
-        CleanRequest request,
-        ConcurrentDictionary<string, string> machines,
-        CancellationToken cancellationToken)
-    {
-        var first = machines.GetOrAdd(leg.Named.ToString(), leg.Name);
-
-        if (!string.Equals(first, leg.Name, StringComparison.Ordinal))
-        {
-            return leg.Entry(LegVerdict.Passed, $"the workers an earlier version kept on {Said(leg)} are {(request.DryRun ? "measured" : "cleaned")} with leg '{first}'");
-        }
-
-        var removal = WorkersRemoval.None;
-        var unlisted = new List<ReachedVerdict>();
-        KeptSpace holds;
-        string looked;
-
-        try
-        {
-            if (leg.Dispatched)
-            {
-                // Asked of the host from its home, where its copies are kept together: every copy of the repository there
-                // may be gone - an agent's, removed by a version that removed only the workers kept in it - and the
-                // workers beside them still there.
-                var main = HostCopies.RepositoryPathOf(context, leg.Host.Host);
-
-                looked = $"'{main}' or a copy beside it";
-                removal = await _transports
-                    .For(leg.Host)
-                    .RemoveFormerWorkersBesideCopiesAsync(main, request.DryRun, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            else
-            {
-                // The leg's own tree first: known where the others cannot be listed. Then each tree gone since that workers
-                // were left beside. Each where its workers are, once: one tree reached by two spellings - a link along the
-                // way, a separator spelt otherwise - would have its workers measured twice. All in one removal, which lists
-                // every place of every tree before any worker goes.
-                var found = await _trees.HereAsync(context, request.Here, cancellationToken).ConfigureAwait(false);
-                var known = found.Trees.Where(tree => !tree.LegCopy).Select(tree => tree.Root).Prepend(leg.TreeRoot).DistinctBy(WorkersOf, _platform.PathComparer()).ToList();
-                IReadOnlyList<string> gone;
-
-                if (found.Unlisted is { } why)
-                {
-                    unlisted.Add(ReachedVerdict.Of(LegVerdict.Failed, $"not every tree beside the main checkout could be listed, so no worker beside one unlisted was looked for: {why}"));
-                }
-
-                try
-                {
-                    gone = [.. FormerTreesGone(context)];
-                }
-                catch (Exception ex) when (KnownCauses.FileFailure(ex) && Verdicts.ForFailure(ex) is { } reached)
-                {
-                    gone = [];
-                    unlisted.Add(reached with { Detail = $"the worktrees deleted since could not be looked for, so none beside them was: {ex.Message.TrimEnd('.')}" });
-                }
-
-                // Every tree that fits the line, and the rest where git keeps them all: the main checkout and each worktree.
-                looked = Names.Line([.. known.Select(tree => $"'{tree}'")], "what 'git worktree list' prints");
-                removal = await _localTransport
-                    .RemoveFormerWorkersAsync([.. known.Concat(gone).DistinctBy(WorkersOf, _platform.PathComparer())], request.DryRun, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-
-            holds = request.DryRun ? removal.There(listed: unlisted.Count == 0) : KeptSpace.Gone(removal.Bytes);
-        }
-        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
-        {
-            // Raised before any worker went, here and on a host alike: the removal lists every place first, and a place
-            // that cannot be looked in stops it there, so it has nothing removed to say - file-failed for a file it met
-            // or a list git did not give, failed for a program it ran, as the code says by the one map of the code copies were left with.
-            return leg.Entry(Verdicts.OfACopyLeft(ex.ExitCode), ex.Message.TrimEnd('.')) with { Space = WorkersAlone(leg.BuildDirectory) };
-        }
-
-        // None is said to be there only where none was left either - one a sweep holds, or one not removed, is there - but
-        // somebody's, which is no worker, and the removal was not stopped, which leaves those it never reached unnamed; else
-        // none went, or none would.
-        var said = new List<string>
-        {
-            removal.Removed.Count == 0
-                ? !removal.Interrupted && removal.Left.All(worker => worker.As == WorkerLeftAs.Somebodys)
-                    ? $"no worker an earlier version kept beside or in {looked} is there"
-                    : $"no worker an earlier version kept beside or in {looked} {(request.DryRun ? "would be" : "was")} removed"
-                : $"{(request.DryRun ? string.Empty : "removed ")}{ReportText.Counted(removal.Removed.Count, "worker")} an earlier version kept "
-                    + $"beside or in its trees, {DiskSpace.Size(removal.Bytes)}: {string.Join(", ", removal.Removed.Select(worker => $"'{worker.Path}'"))}",
-        };
-
-        // One held, or left for another reason, may not be counted either, which its reason does not say.
-        said.AddRange(removal.Left.Select(worker => worker.Holds?.Unmeasured is { } uncounted && !worker.Why.Contains(uncounted.Why, StringComparison.Ordinal)
-            ? $"{worker.Told().TrimEnd('.')}, and {WorkerLeft.Uncounted(worker.Path, uncounted).Why}"
-            : worker.Told()));
-
-        if (removal.Interrupted)
-        {
-            said.Add(LocalSyncTransport.StoppedPartWay);
-        }
-
-        said.AddRange(unlisted.Select(left => left.Detail));
-
-        // A place the walk could not see past ended the removal once a worker had gone: the line says which went, and the
-        // place then refuses the run, as for any part of a leg's clean.
-        if (removal.Untold is { } place)
-        {
-            var ended = leg.Entry(LegVerdict.Stopped, ReportText.Apart([.. said, RestNotCleaned])) with
-            {
-                Space = WorkersAlone(leg.BuildDirectory).With(holds, copies: null),
-            };
-
-            // Met on a host, it is said as that host's: the path alone reads as one of this machine's.
-            return ended.WithRefusalMet(leg.Dispatched ? KnownCauses.InOtherWords(place.Raised(), why => $"{leg.Host.Host}: {why}") : place.Raised());
-        }
-
-        // The verdict and the code together from the removal, the trees that could not be listed weighed beside the workers
-        // left by the one rule of a removal that leaves copies: a former worker left for a refusal is 13, never 20.
-        var end = removal.EndBeside([.. unlisted.Select(left => (left.Verdict, Verdicts.ExitCodeFor(left.Verdict)))]);
-
-        return leg.Entry(end.Verdict, ReportText.Apart(said)) with
-        {
-            ExitCode = end.ExitCode,
-            Space = WorkersAlone(leg.BuildDirectory).With(holds, copies: null),
-        };
     }
 
     /// <summary>
@@ -628,46 +449,6 @@ public sealed class CleanService(
         // The host's line is what became of its copies by the one rule of a removal that leaves copies (HostCopyRemoval.Verdict).
         return (removal.Verdict, removal.ExitCode, said, removal.Interrupted);
     }
-
-    /// <summary>
-    /// Where the workers an earlier version kept beside <paramref name="tree"/> are, with the links to the directory they
-    /// are in followed: the one place two spellings of the tree name alike. The tree itself is not followed, since what
-    /// was kept beside a link is beside the link. Spelt as given where those links lead round to themselves; but where
-    /// they lead past a place the walk could not see past - a link that could not be read or followed among them
-    /// (<see cref="UntoldPathException"/>) - raised before any worker goes, and the clean refused
-    /// naming the place: no worker is removed by a spelling that may lead anywhere.
-    /// </summary>
-    private string WorkersOf(string tree)
-    {
-        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tree));
-
-        try
-        {
-            return Path.GetDirectoryName(whole) is { Length: > 0 } parent ? Path.Combine(_fileSystem.ResolveLinks(parent), Path.GetFileName(whole)) : whole;
-        }
-        catch (IOException)
-        {
-            return whole;
-        }
-    }
-
-    /// <summary>
-    /// The worktrees of the repository on this machine that are gone, beside which an earlier version kept workers that
-    /// are still there: in the worktrees root or a directory of it, which hold the repository's worktrees alone.
-    /// </summary>
-    /// <exception cref="IOException">The worktrees root, or a directory of it, could not be looked in.</exception>
-    /// <exception cref="UnauthorizedAccessException">The same, for want of leave.</exception>
-    private IEnumerable<string> FormerTreesGone(HarnessContext context)
-    {
-        var root = context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root);
-
-        return _fileSystem.IsDirectoryOrUnlooked(root)
-            ? [.. new[] { root }.Concat(_fileSystem.EnumerateDirectories(root)).SelectMany(directory => _localTransport.FormerWorkerTrees(directory, _ => true))]
-            : [];
-    }
-
-    /// <summary>The machine a leg runs on, as a line says it.</summary>
-    private static string Said(PlacedLeg leg) => leg.Named.Kind == HostKind.Local ? "this machine" : leg.Named.ToString();
 
     /// <summary>
     /// The space of a leg whose build directory was not measured - a link, locked, or not removable - which says its

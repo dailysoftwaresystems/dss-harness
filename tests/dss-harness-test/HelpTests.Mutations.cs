@@ -132,15 +132,7 @@ public sealed partial class HelpTests
             + "cannot be removed keeps it, in the code of what left it so, until that is put right - or --force deletes the worktree with that worker in it. "
             + "A directory there under a worker's name that no sync made goes with the worktree, or the host's copy, as everything "
             + "else in it does, and is said. No copy of a tree carries its workers, and a sync into a host's copy never deletes that "
-            + "copy's own. Workers an earlier version of this tool kept beside a tree, as <tree>.mutation-<key><mark>-<n>, or in "
-            + "it, as <tree>/.mutations/<key><mark>-<n> - which init keeps out of git whole, with no placeholder, and no sync sends "
-            + "or deletes - are no workers to a sweep: nothing counts one, and clean --former-workers removes them - beside and in "
-            + "each tree of the repository on each machine a selected leg runs on, here and on hosts, and beside each one deleted "
-            + "since, a dry run listing each with its size - keeping one a sweep of that version still claims by the claim file "
-            + "beside it; those in a worktree, or a host's copy, also go with it as its workers do. Each beside a tree holds a .git "
-            + "of its own that git records no worktree at, so until then one below the worktrees root is said as any such directory: "
-            + "list-worktree warns of it, and delete-orchestrator, and delete-worktree of an orchestrator's directory with or "
-            + $"without --force, refuse ({HarnessExit.Refused}) while one is below it.",
+            + "copy's own.",
             "built whole before it drives an arm: that sync withholds the worker's own build directory, build/<key>, itself, "
             + "whatever sync.neverTransfer says, and sync.maxDeleteFraction judges only what mirrors the tree the sweep read. "
             + "Of the tree itself a sweep reads every file and writes none: its workers, and "
@@ -243,8 +235,8 @@ public sealed partial class HelpTests
             $"The record is {HarnessLayout.MutationRecordDirectoryRelative} in the main checkout, whichever tree swept: "
             + "<leg>.jsonl for each leg, a log each verdict is appended to as a line, and the tables its entries name in "
             + $"{ArmVerdictRecord.TablesDirectoryName}/<leg>/",
-            "The <leg>.json an earlier version kept a leg's verdicts in is read once, where no log is there yet, carried into "
-            + "the log whole, and never written again.",
+            "The <leg>.json a release before v0.6.22 kept a leg's verdicts in is not read: where no log is there yet the leg's record "
+            + "cannot be read, said naming that file, which is left as it is.",
             "a host's copy keeps none, so a leg swept there tells this machine instead - each verdict as a "
             + "line on the host's standard error that this machine reads as the arm ends there and never relays, a sweep "
             + "stopped part way or cut off keeping what it had judged - and a sweep typed by hand in a copy the harness "

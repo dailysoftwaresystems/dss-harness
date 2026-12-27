@@ -275,9 +275,15 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
         {
             Work.Step();
 
-            if (Within(unit, path, file, link.Within, link.Line) is { } from)
+            // The reader looks for what a macro is used in by the place itself: none is none, whatever the line holds.
+            if ((link.Kind != ClangLinkKind.Macro || link.Within >= 0) && Within(unit, path, file, link.Within, link.Line) is { } from)
             {
                 Link(unit, link, from, references, edges, marks);
+            }
+            else if (link.Kind == ClangLinkKind.Macro)
+            {
+                // Used in no declaration - a condition on the file's lines, a line that is a macro's use alone: by the file as it is loaded.
+                edges.UnionWith(Nodes(unit, link.Symbol, link.Line, marks).Where(macro => !CodeGraphOutside.Is(macro)).Select(macro => (CodeGraphIds.FileId(path), macro, link.Line, CodeEdgeKinds.Uses)));
             }
         }
 
@@ -302,6 +308,13 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
         foreach (var place in unit.Unbound[file])
         {
             Work.Step();
+
+            if (place.Kind == ClangUnboundKind.Macro)
+            {
+                _ = marks.Add((place.Line, "this macro may be used where nothing says: a file the graph does not hold names it, or a macro joins words that make its name. A change of it is taken for one of all its file is loaded with", CodeGraphResolverMarks.UsesUntold, string.Empty));
+                continue;
+            }
+
             _ = marks.Add((
                 place.Line,
                 place.Kind == ClangUnboundKind.Specialized
@@ -563,8 +576,9 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
 
         return [.. nodes.Distinct(StringComparer.Ordinal)];
 
+        // The one macro the reader makes no node of is a header's guard, which each such header tests: nothing the graph lacks.
         void Unplaced(string path, int declaredAt)
-            => marks.Add((line, $"'{symbol.Name}' is declared in '{path}' at line {declaredAt.ToString(CultureInfo.InvariantCulture)}, where the graph holds no node of it", CodeGraphResolverMarks.Unplaced, string.Empty));
+            => _ = symbol.Kind != ClangSymbolKind.Macro && marks.Add((line, $"'{symbol.Name}' is declared in '{path}' at line {declaredAt.ToString(CultureInfo.InvariantCulture)}, where the graph holds no node of it", CodeGraphResolverMarks.Unplaced, string.Empty));
     }
 
     /// <summary>

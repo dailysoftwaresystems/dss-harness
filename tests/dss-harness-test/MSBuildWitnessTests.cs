@@ -276,6 +276,30 @@ public sealed class MSBuildWitnessTests
     }
 
     /// <summary>
+    /// What the harness keeps of which project each thing was made of, cut as it was written - a thing's place without its
+    /// project - tells nothing of what was made, and is said as what a stopped build left is, never raised: nothing is proved
+    /// by it, and the next build starts from clean. Red where the lines are taken two by two whatever their count.
+    /// </summary>
+    [Fact]
+    public void WhatIsKeptOfWhatWasMade_CutAsItWasWritten_IsNotKnown_AndNeverRaised()
+    {
+        using var leg = new Leg();
+
+        leg.Witness.BeginBuild();
+        leg.Lists(("T", true));
+        leg.Built(("T", "T.dll", true));
+        leg.Tested("T.dll");
+        Assert.Null(leg.Witness.MadeOfAnother());
+        Assert.Null(leg.Witness.WhyUntold());
+
+        File.AppendAllText(MSBuildWitness.MakersOf(leg.Whole("."), leg.BuildDirectory), $"{leg.Output("U.dll")}\n");
+
+        const string Cut = "a build that was stopped did not say all it made";
+        Assert.Equal(Cut, leg.Witness.WhyUntold());
+        Assert.Equal($"what MSBuild said of its build and its tests could not be read: {Cut}", leg.Beside("App.slnx").MadeOfAnother());
+    }
+
+    /// <summary>
     /// What WPF has MSBuild make beside a project, by another name at each build, makes what it does as that project: one
     /// thing is no more made of two for it. One whose own name is like it is a project.
     /// </summary>
@@ -1839,7 +1863,6 @@ public sealed class MSBuildWitnessTests
     [InlineData("exact", "otherwise")]
     [InlineData("upper", "otherwise")]
     [InlineData("cut", "otherwise")]
-    [InlineData("older", "older")]
     [InlineData("none", "none")]
     [InlineData("unsaid", "unsaid")]
     public void ARecordWhoseCalibrationIsNotTheHarnesss_NamesNoFileByItsDigests_SayingWhy(string calibration, string? why)
@@ -1862,8 +1885,7 @@ public sealed class MSBuildWitnessTests
             "exact" => $"18.0.37 {Digest(key, text.ToUpperInvariant(), text.ToUpperInvariant())}",
             "upper" => $"18.0.37 {Digest(key, text, text)}",
             "cut" => $"18.0.37 {Digest(key, text, text.ToUpperInvariant())[..^1]}",
-            "older" => "17.9.8",
-            "none" => "17.10.4",
+            "none" => "18.0.37",
             _ => null,
         };
 
@@ -1885,8 +1907,7 @@ public sealed class MSBuildWitnessTests
         var reason = why switch
         {
             "otherwise" => "MSBuild 18.0.37 made its digest of the harness's calibration text otherwise than the harness does, and none of its digests is believed",
-            "older" => $"MSBuild 17.9.8 is older than {MSBuildWitness.DigestsSince}, whose StableStringHash is the first to take an algorithm, and made no digest",
-            "none" => "MSBuild 17.10.4 made no digest of the harness's calibration text, and none of its digests is believed",
+            "none" => "MSBuild 18.0.37 made no digest of the harness's calibration text, and none of its digests is believed",
             "unsaid" => "the record says no digest of the harness's calibration text, as one an older harness wrote does not, and none of its digests is believed",
             _ => null,
         };
@@ -2115,8 +2136,8 @@ public sealed class MSBuildWitnessTests
 
     /// <summary>
     /// The calibration a record says (<see cref="ReportDigest.Calibration"/>) is made as every digest of it is: where MSBuild
-    /// is given the key and is new enough to take the algorithm (<see cref="MSBuildWitness.DigestsSince"/>), and never
-    /// otherwise, as an older one fails the build it is asked in; of the calibration text, which the targets file spells
+    /// is given the key, and never
+    /// otherwise; of the calibration text, which the targets file spells
     /// with a reference for each character beyond ASCII, as it is and in upper case, beside MSBuild's version.
     /// </summary>
     [Fact]
@@ -2130,10 +2151,9 @@ public sealed class MSBuildWitnessTests
         Assert.Equal(
             [
                 ((string?)null, "false"),
-                ($"'{key}' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '{MSBuildWitness.DigestsSince}'))", "true"),
+                ($"'{key}' != ''", "true"),
             ],
             digests);
-        Assert.Equal("17.10", MSBuildWitness.DigestsSince);
         Assert.Equal("'$(_DssHarnessDigests)' == 'true'", (string?)calibration.Attribute("Condition"));
         Assert.Equal(
             $"{ReportDigest.Mark}{ReportDigest.WholeKind}$([MSBuild]::StableStringHash('{key}{ReportDigest.Calibration}', 'Sha256')){ReportDigest.Apart}"
@@ -2517,8 +2537,7 @@ public sealed class MSBuildWitnessTests
     [Fact]
     public void AProjectWhoseBuildSaidNothing_LeavesNothingProved_NamingIt()
     {
-        const string Why = " said nothing, so nothing says which tests it made: a project of it sets CustomAfterDirectoryBuildTargets itself, "
-            + "or its MSBuild is older than 17.8, which reads none";
+        const string Why = " said nothing, so nothing says which tests it made: a project of it sets CustomAfterDirectoryBuildTargets itself";
 
         using (var leg = new Leg())
         {

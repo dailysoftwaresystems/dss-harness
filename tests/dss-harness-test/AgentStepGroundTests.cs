@@ -107,6 +107,52 @@ public sealed class AgentStepGroundTests
     }
 
     /// <summary>
+    /// An agent that only reads, whose step names the commit it works at, reads of the main checkout the run's records and the
+    /// legs' logs, and no file of the repository's: a fold writes those while it reads. What a rule of the configuration refuses
+    /// beneath the main checkout stays refused there. Red where the main checkout is a root of it, and where the rule is matched
+    /// relative to its roots alone.
+    /// </summary>
+    [Fact]
+    public void AReadOnlyAgentAtACommitItsStepNames_ReadsNoFileOfTheMainTree_ButTheRunsRecordsAndTheLegsLogs()
+    {
+        using var main = new TempDirectory();
+        var worktree = Path.Combine(main.Path, ".harness-config", "worktrees", "r1", "a1");
+        var run = Path.Combine(main.Path, ".orchestrators", "r1");
+        var work = Path.Combine(run, "agents", "a1", "work");
+        main.WriteFile("src/b.cs", "half folded");
+        main.WriteFile(".orchestrators/r1/flow.json", "{}");
+        main.WriteFile(".orchestrators/r1/kept/private.json", "{}");
+        main.WriteFile(".orchestrators/r2/flow.json", "{}");
+        main.WriteFile(".harness-config/runs/1/test.log", "red");
+        Directory.CreateDirectory(Path.Combine(worktree, "src"));
+        Directory.CreateDirectory(work);
+        File.WriteAllText(Path.Combine(worktree, "src", "b.cs"), "as the commit holds it");
+        var config = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Restrictions = ["Read(.orchestrators/r1/kept/**)"] } };
+
+        // As every file tool of the agent decides a place: held to its roots, then asked of its policy.
+        string? Refused(string? commit, string path)
+        {
+            var ground = AgentStepGround.Of(config, Definition(), Step() with { Commit = commit }, new AgentWorkspace(worktree, work, main.Path, [], worktree, run) { OnlyReads = true }, webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
+            return DssHarness.Core.Agents.Runtime.DecidedPlaces.On(new PhysicalFileSystem(FilePermissionsFactory.Create()), HostDoubles.Platform(), ground).Read(Path.Combine(main.Path, path)).Denied?.Rule;
+        }
+
+        foreach (var path in new[] { ".harness-config/worktrees/r1/a1/src/b.cs", ".orchestrators/r1/flow.json", ".harness-config/runs/1/test.log" })
+        {
+            Assert.Equal((path, null, null), (path, Refused(null, path), Refused("abc123", path)));
+        }
+
+        foreach (var path in new[] { "src/b.cs", ".orchestrators/r2/flow.json" })
+        {
+            Assert.Equal((path, null, DssHarness.Core.Agents.Runtime.ConfinedPaths.RootsRule), (path, Refused(null, path), Refused("abc123", path)));
+        }
+
+        foreach (var commit in new[] { null, "abc123" })
+        {
+            Assert.Contains("Read(.orchestrators/r1/kept/**)", Refused(commit, ".orchestrators/r1/kept/private.json"), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// A run with no tree - a read-only agent whose record an older tool wrote, naming none, until its step's start makes
     /// one - reads the main checkout and the run's inputs, and writes its work directory alone.
     /// </summary>

@@ -70,6 +70,6 @@ public sealed class CMakeCompilesTests
         var (compiles, untold) = Reader().Compiles(build.Path, null);
 
         Assert.Empty(compiles);
-        Assert.Equal($"CMake said nothing of how '{build.Path}' is compiled: a build of the leg configures it asking, which CMake answers from version 3.20", untold);
+        Assert.Equal($"CMake said nothing of how '{build.Path}' is compiled: a build of the leg configures it asking", untold);
     }
 }

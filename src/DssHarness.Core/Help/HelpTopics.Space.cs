@@ -82,22 +82,6 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            $"clean {CleanService.FormerWorkersOption} removes only the workers an earlier version of this tool kept beside the "
-            + "repository's trees, as <tree>.mutation-<key><mark>-<n>, or in them, as "
-            + $"<tree>/{HarnessLayout.FormerMutationsDirectoryName}/<key><mark>-<n>, once a machine: here beside and in the main "
-            + "checkout and every worktree, and beside each worktree deleted since in the worktrees root; on each host a "
-            + "selected leg runs on, asked of it from its home, beside and in its copy of the main checkout and each "
-            + "worktree's copy beside it, and beside each removed since, whatever copy the host holds - and in the copies "
-            + $"each of those trees keeps in its {HarnessLayout.LegsDirectoryName}. With --dry-run it lists each with its size. "
-            + "One a sweep of that version still claims, by the claim file beside it, is kept, refused-locked; one no sync "
-            + "made is said and left; one whose marker does not hold what the harness writes is left failed, and ends the "
-            + $"clean in that refusal's code ({HarnessExit.Refused}), never the failed verdict's own ({HarnessExit.CommandFailed}). "
-            + "Where the worktrees, or those deleted since, cannot be listed, the leg ends saying so - "
-            + "file-failed, whether git could not list them or the disk could not say - once the workers of the "
-            + "trees it knows are dealt with.");
-        builder.AppendLine();
-        AppendWrapped(
-            builder,
             $"clean {CleanService.GoneCopiesOption} removes only the copies hosts keep of worktrees gone from this machine, "
             + "told by the tree this machine's record of host copies names - never by the name a copy is kept under, so a "
             + "worktree here that bears a gone one's name, a live agent's among them, keeps its own copies. It is driven by "
@@ -127,8 +111,7 @@ public static partial class HelpTopics
             + "line names the record, and so does the line the clean ends on - one saying it records none where it does. "
             + "The clean ends in the code of the copy its verdict ranks first among every host's, the highest code among them - "
             + $"{HarnessExit.Refused} for a copy kept failed for a refusal, or refused-locked; {HarnessExit.CommandFailed} only where a "
-            + $"program failed there; where nothing failed, an unreachable host ends it {HarnessExit.Incomplete}. "
-            + $"It cannot be given with {CleanService.FormerWorkersOption} ({HarnessExit.UsageError}).");
+            + $"program failed there; where nothing failed, an unreachable host ends it {HarnessExit.Incomplete}.");
         builder.AppendLine();
         builder.AppendLine($"  {ToolPackage.Command} clean --legs linux-arm64-debug,linux-arm64-release");
         builder.AppendLine($"  {ToolPackage.Command} clean --legs linux-arm64-debug --dry-run");
@@ -148,8 +131,7 @@ public static partial class HelpTopics
         builder.AppendLine("or, in a dry run, what is there. Where a dry run could not count them all, what an");
         builder.AppendLine("earlier removal left aside among them, it gives no such number: 'workersUncounted' or");
         builder.AppendLine("'copiesUncounted' says how many it could not, each named on the leg's line with why, or");
-        builder.AppendLine("neither is given where they could not be listed, which the line says;");
-        builder.AppendLine($"{CleanService.FormerWorkersOption} says its workers, here and on a host, by the same rule. Its 'removed'");
+        builder.AppendLine("neither is given where they could not be listed, which the line says. Its 'removed'");
         builder.AppendLine("is true only where the build directory itself went, whole; its 'buildBytes' counts what");
         builder.AppendLine("earlier removals of it had left aside too. A leg whose build directory was left or not measured - a link, locked or");
         builder.AppendLine("not removable - carries a space saying, with 'removed' false, what went of what was");

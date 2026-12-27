@@ -3718,7 +3718,7 @@ public sealed partial class TestServiceTests
             => $"2 test applications were each given one file for a report by {by}, whose value the targets file did not say"
                 + $"{(why is null ? string.Empty : $" ({why})")}, so nothing says whether they wrote one file";
 
-        const string Older = "MSBuild 17.9.8 is older than 17.10, whose StableStringHash is the first to take an algorithm, and made no digest";
+        const string None = "MSBuild 18.0.37 made no digest of the harness's calibration text, and none of its digests is believed";
         const string Otherwise = "MSBuild 18.0.37 made its digest of the harness's calibration text otherwise than the harness does, and none of its digests is believed";
         var (first, second) = (Application(a, results, "--report-trx-filename=_"), Application(b, results, "--report-trx-filename", "_"));
 
@@ -3727,14 +3727,14 @@ public sealed partial class TestServiceTests
             Judged([first, second], [read], StringComparer.Ordinal));
         Assert.Equal(Verdict(null, $"its {Unknown(null)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"), Judged([first, second], [], StringComparer.Ordinal));
         Assert.Equal(
-            Verdict($"{Unknown($"{Older}; {Otherwise}")}, and the leg's results may hold one application's report of it alone; {DotnetTest.OwnReportFiles}", null),
-            Judged([Undigested(first, Otherwise), Undigested(second, Older)], [read], StringComparer.Ordinal));
+            Verdict($"{Unknown($"{Otherwise}; {None}")}, and the leg's results may hold one application's report of it alone; {DotnetTest.OwnReportFiles}", null),
+            Judged([Undigested(first, Otherwise), Undigested(second, None)], [read], StringComparer.Ordinal));
         Assert.Equal(
-            Verdict(null, $"its {Unknown(Older)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
-            Judged([first, Undigested(second, Older)], [], StringComparer.Ordinal));
+            Verdict(null, $"its {Unknown(None)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
+            Judged([first, Undigested(second, None)], [], StringComparer.Ordinal));
         Assert.Equal(
-            Verdict(null, $"its {Unknown(Older)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
-            Judged([Undigested(first, Older), Undigested(second, Older)], [], StringComparer.Ordinal));
+            Verdict(null, $"its {Unknown(None)}. {DotnetTest.Sentence(DotnetTest.OwnReportFiles)}"),
+            Judged([Undigested(first, None), Undigested(second, None)], [], StringComparer.Ordinal));
 
         // A file a note before the run named, said as it is or as a digest, whether the results read it or not: said once.
         Assert.Equal(

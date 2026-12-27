@@ -113,9 +113,16 @@ internal static class RealIsolation
     /// <param name="files">What the isolation is told of the machine's files, where a test stands a machine's in; the real ones where left out.</param>
     /// <param name="windowsProfile">The profile the Windows machine names as its user's, where a test stands a WSL distribution's files in.</param>
     /// <param name="configHome">What XDG_CONFIG_HOME names to the isolation; nothing where left out.</param>
-    public static async Task<StepLaunch> StepLaunchAsync(TempDirectory temp, TempDirectory home, IIsolationPlatform platform, Func<Core.FileSystem.IFileSystem, Core.FileSystem.IFileSystem>? files = null, string? windowsProfile = null, string? configHome = null)
+    /// <param name="before">What the main checkout is given before the step's worktree is made; nothing where left out.</param>
+    public static async Task<StepLaunch> StepLaunchAsync(TempDirectory temp, TempDirectory home, IIsolationPlatform platform, Func<Core.FileSystem.IFileSystem, Core.FileSystem.IFileSystem>? files = null, string? windowsProfile = null, string? configHome = null, Func<OrchestrationKit, Task>? before = null)
     {
         var kit = await OrchestrationKit.PrepareAsync(temp);
+
+        if (before is not null)
+        {
+            await before(kit);
+        }
+
         var worktree = await kit.CreateAgentAsync("a1");
         var slot = HarnessLayout.SecretSlotDirectoriesUnder(kit.Main)[0];
         Directory.CreateDirectory(slot);

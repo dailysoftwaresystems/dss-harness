@@ -131,12 +131,6 @@ public sealed class InitService(
             // placeholder kept in each (see the remarks above).
             .. HarnessLayout.RootSlots(worktrees.Root).SelectMany(slot => Slot(slot, keep)),
 
-            // Where an earlier version kept what a slot above keeps now: the directory whole, and no placeholder, since
-            // nothing is made there again. What that version left there - mutation workers, each a repository of its own -
-            // stays on disk until clean --former-workers removes it, and with this rule gone would read as untracked
-            // repositories in git status.
-            .. HarnessLayout.FormerRootSlots.Select(slot => new ManagedIgnoreRule($"/{slot}/", [$"{slot}/{any}", $"{slot}/{folder}/{any}"], Ignores: true)),
-
             // Where each leg builds in the tree itself, and what the tool keeps beside such a directory, by the processors the
             // legs are of: a build's output is remade, never tracked. A leg another machine runs builds in a host's copy, whose
             // .gitignore is this one.
@@ -348,13 +342,6 @@ public sealed class InitService(
             EnsurePlaceholderDirectory(root, directory, actions);
         }
 
-        // A slot the layout no longer makes keeps no placeholder: the one an earlier version wrote there would keep the
-        // directory in every clone and every worktree for ever, with nothing to hold.
-        foreach (var slot in HarnessLayout.FormerRootSlots)
-        {
-            RetireFormerPlaceholder(root, Path.Combine(root, slot), actions);
-        }
-
         // The own files of each shipped workflow the configuration declares - one init creates declares the implementation
         // workflow: the whole set where the repository has no definition of it yet, and where it has one, only the missing
         // shipped files that definition names; each one there is kept, whatever it holds, so an init that stopped part way
@@ -557,7 +544,7 @@ public sealed class InitService(
 
         var checkout = context.Layout.MainCheckoutRoot;
         var files = await _gitClient.ResolveCommitAsync(checkout, "HEAD", cancellationToken).ConfigureAwait(false) is { } head
-            ? await WorktreeRoom.ForFilesAsync(_gitClient, checkout, head, cancellationToken).ConfigureAwait(false)
+            ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, checkout, head, cancellationToken).ConfigureAwait(false)
             : 0;
 
         foreach (var name in context.Config.Workflows ?? [])
@@ -795,38 +782,6 @@ public sealed class InitService(
 
         _fileSystem.WriteAllTextAtomic(placeholder, string.Empty, CancellationToken.None);
         actions.Add($"created {Describe(root, placeholder)}");
-    }
-
-    /// <summary>
-    /// Removes the placeholder an earlier version wrote in the slot at <paramref name="path"/>, one the layout no longer
-    /// makes (<see cref="HarnessLayout.FormerRootSlots"/>): its rule ignores the directory whole, so nothing else there is
-    /// tracked, and the repository commits the placeholder's removal as it commits what init writes. Only the empty file
-    /// init wrote goes; one holding anything is the repository's own, left and said. The directory goes with it where
-    /// nothing else is left there - what that version left there, its workers among them, keeps it until it is removed.
-    /// Nothing is removed through a link, as nothing is written through one.
-    /// </summary>
-    private void RetireFormerPlaceholder(string root, string path, List<string> actions)
-    {
-        var placeholder = Path.Combine(path, HarnessLayout.GitKeepFileName);
-
-        if (!_fileSystem.IsDirectoryOrUnlooked(path) || _fileSystem.IsLink(path) || !_fileSystem.IsFileOrUnlooked(placeholder))
-        {
-            return;
-        }
-
-        if (_fileSystem.ReadAllText(placeholder).Length > 0)
-        {
-            actions.Add($"note    {Describe(root, placeholder)} was left: it holds more than the placeholder an earlier version wrote in a slot no longer made");
-            return;
-        }
-
-        _fileSystem.DeleteFile(placeholder);
-        actions.Add($"removed {Describe(root, placeholder)} (the placeholder of a slot no longer made, ignored whole now: commit its removal)");
-
-        if (!_fileSystem.EnumerateFiles(path, recursive: false).Any() && !_fileSystem.EnumerateDirectories(path).Any())
-        {
-            _fileSystem.DeleteDirectory(path);
-        }
     }
 
     /// <summary>

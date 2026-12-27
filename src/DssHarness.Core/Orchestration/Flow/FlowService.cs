@@ -503,7 +503,7 @@ public sealed partial class FlowService(
             resolved = FlowInputs.Resolve(workflow, given);
             checkout = await FlowCheckout.ReadAsync(_gitClient, context.Layout.MainCheckoutRoot, workflow, _platform, cancellationToken).ConfigureAwait(false);
             files = _pathBudget.Bounds(context.Config.Worktrees.PathLimit) && checkout.Head is { } head
-                ? await WorktreeRoom.ForFilesAsync(_gitClient, context.Layout.MainCheckoutRoot, head, cancellationToken).ConfigureAwait(false)
+                ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, context.Layout.MainCheckoutRoot, head, cancellationToken).ConfigureAwait(false)
                 : 0;
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
@@ -594,7 +594,7 @@ public sealed partial class FlowService(
             return refused;
         }
 
-        var (entry, changed) = await EntryAsync(context.Layout.RepositoryRoot, layout, ResumeCommand, cancellationToken).ConfigureAwait(false);
+        var (entry, changed) = await EntryAsync(context.Layout.RepositoryRoot, layout, cancellationToken).ConfigureAwait(false);
 
         if (changed is { } refusedEntry)
         {
@@ -752,6 +752,8 @@ public sealed partial class FlowService(
                 return unreadForChange;
             }
 
+            SayWhatItCosts(questions, set.Kind, answer);
+
             if (liveForChange is not null)
             {
                 return HandChangeOver(layout, run, set, answer, changes, unmasked, json);
@@ -759,7 +761,7 @@ public sealed partial class FlowService(
 
             // The session is held to the definition it began with, as a resume is, and begins with the change: the
             // engine holds the set to its window and to once, and the change goes by the gates every update passes.
-            var (entryOfChange, changedDefinition) = await EntryAsync(context.Layout.RepositoryRoot, layout, AnswerCommand, cancellationToken).ConfigureAwait(false);
+            var (entryOfChange, changedDefinition) = await EntryAsync(context.Layout.RepositoryRoot, layout, cancellationToken).ConfigureAwait(false);
 
             if (changedDefinition is { } refusedChange)
             {
@@ -848,6 +850,8 @@ public sealed partial class FlowService(
             return NothingAsked(layout, AnswerCommand, RunEnd.RefusedByItsRecords(owed), json);
         }
 
+        SayWhatItCosts(questions, asked.Kind, answer);
+
         // Where an engine is running the run, the answer is handed to it and the command returns: it lands in the
         // inbox under an id of its own, the engine takes it at its poll, and no second engine is started. An engine
         // whose session ends before it took it leaves it there, and the next session of the run takes it - this
@@ -899,7 +903,7 @@ public sealed partial class FlowService(
 
             try
             {
-                (declared, var changed) = await EntryAsync(context.Layout.RepositoryRoot, layout, AnswerCommand, cancellationToken).ConfigureAwait(false);
+                (declared, var changed) = await EntryAsync(context.Layout.RepositoryRoot, layout, cancellationToken).ConfigureAwait(false);
 
                 if (changed is { } refusedEntry)
                 {
@@ -1232,7 +1236,7 @@ public sealed partial class FlowService(
         // both and never neither.
         var unread = PlaceMet.Of(kept);
         var unseen = unread is null ? kept : null;
-        FlowRecordPath[] records = [new("questions", _store.StandsIn(layout.QuestionsFile)), new("inbox", layout.InboxFile)];
+        FlowRecordPath[] records = [new("questions", layout.QuestionsFile), new("inbox", layout.InboxFile)];
         var code = saidAt is not null ? HarnessExit.Refused
             : unseen is null ? HarnessExit.Success
             : KnownCauses.UnplacedCode(unseen);
@@ -1334,9 +1338,8 @@ public sealed partial class FlowService(
     /// claim itself.
     /// </summary>
     /// <param name="layout">The run's layout, as the command read it.</param>
-    /// <param name="dropped">Takes each sentence of what the read dropped; null where nothing does.</param>
-    private (WorkflowDefinition? Frozen, string? Gone) DefinitionOf(OrchestratorLayout layout, Action<string>? dropped = null)
-        => _store.OfTheRun(layout, () => _store.ReadToChange(() => _store.ReadDefinition(layout, dropped)));
+    private (WorkflowDefinition? Frozen, string? Gone) DefinitionOf(OrchestratorLayout layout)
+        => _store.OfTheRun(layout, () => _store.ReadToChange(() => _store.ReadDefinition(layout)));
 
     /// <summary>
     /// The definition the run the command read began with, or why it cannot be read (<see cref="OrchestrationStore.ReadDefinitionOrWhy"/>),
@@ -1582,7 +1585,7 @@ public sealed partial class FlowService(
             $"the amendment is recorded as update {entry.Id} of run '{run}', and is taken first when the run is next gone on with",
             ["this command starts nothing; resume-orchestrator, or an answer, takes it before anything else runs", .. HowJudged()]);
 
-        return Ended(layout, AmendCommand, recorded, json, records: [new FlowRecordPath("updates", _store.StandsIn(layout.UpdatesFile))]);
+        return Ended(layout, AmendCommand, recorded, json, records: [new FlowRecordPath("updates", layout.UpdatesFile)]);
 
         // What becomes of a disagreement with a work item, where the workflow judges one.
         IReadOnlyList<string> HowJudged()
@@ -3032,17 +3035,14 @@ public sealed partial class FlowService(
     /// workflows the check resolved, each at the commit the run began with and read from the run's own copy first, go with
     /// the entry: the session keeps them again in that copy once it has claimed the run (<see cref="Resumed"/>), so a
     /// session reads every file it began with whatever a pruning did meanwhile, and nothing is written under the run's
-    /// folder before the claim holds the run to being there. What an earlier release kept that this build retired - in the
-    /// frozen definition, and in the agents' files of the remote workflows the run began with - is dropped, never refused,
-    /// and said once the entry holds, each a warning under <paramref name="command"/> (<see cref="FrozenDefinition.Dropped"/>).
+    /// folder before the claim holds the run to being there.
     /// Each refusal is made here as the end it is (<see cref="RunEnd"/>): one worded from the run's records - its definition
     /// gone or not there, its workflow no longer one that holds - is the records', said as gone over a run gone since; a
     /// check that could not run and a configuration that cannot be read now are plain, and keep their code and words.
     /// </summary>
-    private async Task<(CheckedEntry? Entry, RunEnd? Refused)> EntryAsync(string definitionTree, OrchestratorLayout layout, string command, CancellationToken cancellationToken)
+    private async Task<(CheckedEntry? Entry, RunEnd? Refused)> EntryAsync(string definitionTree, OrchestratorLayout layout, CancellationToken cancellationToken)
     {
-        var dropped = new List<string>();
-        var (frozen, gone) = DefinitionOf(layout, dropped.Add);
+        var (frozen, gone) = DefinitionOf(layout);
 
         if (gone is not null)
         {
@@ -3083,11 +3083,6 @@ public sealed partial class FlowService(
             return (null, RunEnd.OfItsRecords(CommandOutcome.Refused(
                 $"run '{layout.Name}' began of workflow '{frozen.Name}', which the repository's config no longer declares as one that holds{resolvedRemote}; a run goes on only under the definition it began with. Nothing of the run was changed.",
                 report.Workflows.FirstOrDefault()?.Lines ?? [WorkflowValidationReports.NoneDeclared])));
-        }
-
-        foreach (var sentence in dropped.Concat(check.Dropped))
-        {
-            FlowTerminal.Warn(_output, command, sentence);
         }
 
         // Held to what the run began with before the session claims the run, whose claim sweeps (EveryRun), so a session
@@ -3256,6 +3251,21 @@ public sealed partial class FlowService(
         catch (Exception untold) when (KnownCauses.Meaning(untold) is { Defect: false, Untold: not null })
         {
             return (null, $"the key slot could not be read: {untold.Message.TrimEnd('.')}", untold);
+        }
+    }
+
+    /// <summary>
+    /// Says, before a person's own idea is weighed, that its weighing costs beyond the run's budget, where the budget's question
+    /// stands open: no other advice is paid for then (<see cref="FlowRecommendation.OverBudget"/>).
+    /// </summary>
+    /// <param name="questions">The run's questions.</param>
+    /// <param name="kind">The kind of the question answered.</param>
+    /// <param name="answer">The answer given.</param>
+    private void SayWhatItCosts(FlowQuestionsFile questions, string kind, string answer)
+    {
+        if (answer == FlowQuestions.Idea && questions.Questions.Any(question => question is { State: "open", Kind: FlowQuestions.RunBudget }))
+        {
+            _output.Info(AnswerCommand, FlowAnswerDoes.WeighedBeyondTheBudget(kind));
         }
     }
 
@@ -3455,8 +3465,7 @@ public sealed partial class FlowService(
                     ? WorkflowValidator.AgentModels(
                         definition,
                         providers,
-                        (named, owner) => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadText(context.Layout, owner ?? definition.Name, named, "an agent definition"),
-                        DefinitionReading.OfRun)
+                        (named, owner) => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadText(context.Layout, owner ?? definition.Name, named, "an agent definition"))
                     : null,
                 (owner, named) => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadText(context.Layout, owner ?? definition.Name, named, "a workflow file"),
                 (run, agent, token) => DeleteReadingAgentAsync(_store, _agents, _log, warn, context.Layout.MainCheckoutRoot, layout, agent, token),
@@ -4520,7 +4529,7 @@ public sealed partial class FlowService(
     /// <param name="saidAt">The place <paramref name="said"/> says already, the first met; null where it says none.</param>
     private CommandOutcome? AnswerOfWeighed((FlowQuestionEntry? Took, FlowRefusedAnswer? Refused) weighed, OrchestratorLayout layout, string run, string answer, string question, IReadOnlyList<string> said, bool json, PlaceMet? met = null, LetGoBeside? beside = null, PlaceMet? saidAt = null)
     {
-        FlowRecordPath[] records = [new("questions", _store.StandsIn(layout.QuestionsFile)), new("inbox", layout.InboxFile)];
+        FlowRecordPath[] records = [new("questions", layout.QuestionsFile), new("inbox", layout.InboxFile)];
         CommandOutcome outcome;
 
         if (weighed.Took is not null)
@@ -4899,9 +4908,7 @@ public sealed partial class FlowService(
     /// <summary>
     /// Every record a session of the run writes, by what it is and its path - the inbox where the session took or left an
     /// answer in it, and, where the run uses remote workflows, its own copy of them and the user's workflow cache the
-    /// check that let the session begin read them from and fetched them into. A record kept as a log of its changes is named
-    /// where it stands (<see cref="OrchestrationStore.StandsIn"/>), and the run's steps in the file its facts say holds them
-    /// (<see cref="FlowState.StepsIn"/>).
+    /// check that let the session begin read them from and fetched them into.
     /// </summary>
     /// <param name="layout">The run.</param>
     /// <param name="inbox">Whether the session took or left an answer in the inbox.</param>
@@ -4911,18 +4918,18 @@ public sealed partial class FlowService(
         [
             new("run", layout.Directory),
             new("state", layout.FlowFile),
-            new("steps", FlowState.StepsIn(layout, state)),
+            new("steps", layout.StepsFile),
             new("status", layout.WorkflowStatusFile),
             new("plan", layout.WorkflowPlanFile),
-            new("questions", _store.StandsIn(layout.QuestionsFile)),
-            new("updates", _store.StandsIn(layout.UpdatesFile)),
-            new("issues", _store.StandsIn(layout.PreExistingIssuesFile)),
-            new("affectedTests", _store.StandsIn(layout.AffectedTestsFile)),
+            new("questions", layout.QuestionsFile),
+            new("updates", layout.UpdatesFile),
+            new("issues", layout.PreExistingIssuesFile),
+            new("affectedTests", layout.AffectedTestsFile),
             new("definition", layout.DefinitionFile),
             new("events", layout.EventsFile),
             new("report", layout.ReportFile),
             new("reportJson", layout.ReportJsonFile),
-            new("folds", _store.StandsIn(layout.FoldsFile)),
+            new("folds", layout.FoldsFile),
             .. RemoteRecordsOf(layout),
             .. FixPlansOf(layout),
             .. inbox ? new[] { new FlowRecordPath("inbox", layout.InboxFile) } : [],

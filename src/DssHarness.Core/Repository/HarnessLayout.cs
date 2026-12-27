@@ -251,19 +251,9 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// <remarks>
     /// Two characters: a worker is a second tree, built as deep as the first, so on a machine whose paths are bounded
     /// every character its path adds is one the tree's own path must leave free. A consumer's mutant path, kept under
-    /// <see cref="FormerMutationsDirectoryName"/> and built in a directory named by the variant, came to 277 characters.
+    /// a longer name and built in a directory named by the variant, came to 277 characters.
     /// </remarks>
     public const string MutationsDirectoryName = ".m";
-
-    /// <summary>
-    /// The directory at the root of a tree where an earlier version of this tool kept the tree's mutation workers,
-    /// <c>&lt;tree&gt;/.mutations/&lt;key&gt;&lt;mark&gt;-&lt;n&gt;</c>: read for ever, and never made. What that version left
-    /// there are former workers, each a repository of its own: <c>init</c> keeps the directory out of git whole, so none
-    /// reads as untracked work; no sync carries it or deletes it in a copy; no agent writes there; and
-    /// <c>clean --former-workers</c>, and whatever removes a tree, removes the workers in it, a claim that version's sweep
-    /// still holds keeping one.
-    /// </summary>
-    public const string FormerMutationsDirectoryName = ".mutations";
 
     /// <summary>
     /// The directory at the root of a tree where the tree's own copies are kept,
@@ -309,14 +299,6 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     public static IReadOnlyList<string> NamedRootSlots { get; } = [OrchestratorsDirectoryName, MutationsDirectoryName, LegsDirectoryName, SideTasksDirectoryName, DownloadsDirectoryName];
 
     /// <summary>
-    /// The directories at the root of a tree an earlier version of this tool kept copies in, under a name the layout no
-    /// longer makes (<see cref="FormerMutationsDirectoryName"/>): never a root slot - no placeholder, nothing made there -
-    /// and still the tool's own wherever a tree holds one. <c>init</c> keeps each out of git whole, the never-transfer
-    /// floor holds each, and each is among the tool's state (<see cref="StatePaths"/>).
-    /// </summary>
-    public static IReadOnlyList<string> FormerRootSlots { get; } = [FormerMutationsDirectoryName];
-
-    /// <summary>
     /// The credential slots that hold connection data, relative to the harness directory: one
     /// directory per ssh host and one per WSL distribution. With <see cref="ValueSlots"/>, the one
     /// list of the credential slots, which every list naming them is made from.
@@ -360,7 +342,7 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>
     /// Where the tool's own state is, relative to a tree's root with forward separators: the root
-    /// slots (<see cref="RootSlots"/>), the former ones (<see cref="FormerRootSlots"/>), and what it keeps under the
+    /// slots (<see cref="RootSlots"/>), and what it keeps under the
     /// harness directory - its runs,
     /// its hosts' copies record, its mutation record, a worker's dependency sources, the pieces of a
     /// file a sync is bringing in, what its builds said, the checkout's own codebase graph, the run lock and a synced copy's marker. One list, from the names this layout already holds, so whatever
@@ -376,7 +358,6 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
         return
         [
             .. RootSlots(worktreesRoot),
-            .. FormerRootSlots,
             RunsDirectoryRelative,
             HostCopiesDirectoryRelative,
             AgentsWorkDirectoryRelative,

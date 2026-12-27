@@ -47,46 +47,6 @@ public sealed record AgentToolDefinition(string Name, AgentCapability Needs, boo
 }
 
 /// <summary>
-/// A tool an earlier release gave its agents and this one gives none (<see cref="AgentTools.RetiredTools"/>).
-/// </summary>
-/// <param name="Name">The name it was given by.</param>
-/// <param name="Needs">The capability that gave it, as a stream an earlier release stored says what a call of it did.</param>
-/// <param name="Gone">Why it is gone.</param>
-/// <param name="DoneBy">Each part of its work and the tool that does it now, in the order a refusal says them.</param>
-/// <param name="SaidBy">
-/// The members of its input a line of an account says a call of it by, in order, each a string or a list of strings: never
-/// its input whole.
-/// </param>
-public sealed record AgentRetiredTool(string Name, AgentCapability Needs, string Gone, IReadOnlyList<AgentRetiredJob> DoneBy, IReadOnlyList<string> SaidBy)
-{
-    /// <summary>
-    /// What a call of it is answered on a step given <paramref name="given"/>: why it is gone, then each part of its work
-    /// whose tool the step is given - never a tool it is not given, which a call would only meet refused again - and where
-    /// it is given none of them, what it is given (<see cref="AgentTools.GivenSaid"/>).
-    /// </summary>
-    /// <param name="given">The tools the step is given, by the runtime's names.</param>
-    public string Refusal(IReadOnlyCollection<string> given)
-    {
-        ArgumentNullException.ThrowIfNull(given);
-
-        var doing = DoneBy.Where(job => given.Contains(job.Tool, StringComparer.Ordinal)).Select(job => job.Said).ToList();
-
-        return doing.Count == 0
-            ? $"{Name} is retired: {Gone}; this step is given none of the tools that do its work now: {AgentTools.GivenSaid(given)}"
-            : $"{Name} is retired: {Gone}; {ReportText.Listed(doing, "and")}";
-    }
-}
-
-/// <summary>A part of a retired tool's work and the tool that does it now.</summary>
-/// <param name="Job">The part, as a refusal says it before the tool: "build".</param>
-/// <param name="Tool">The tool that does it now, by the runtime's name.</param>
-public sealed record AgentRetiredJob(string Job, string Tool)
-{
-    /// <summary>The part said with its tool: "build with build_leg".</summary>
-    public string Said => $"{Job} with {Tool}";
-}
-
-/// <summary>
 /// What a step's run gives its tools beyond its capabilities: the web search's sources, the graph's operations and
 /// whether its reads answer from it, the leg tools it is given and its look at the run's issues - the facts
 /// <see cref="AgentTools.Offered"/> chooses a step's tools by, and nothing else.
@@ -270,31 +230,6 @@ public static class AgentTools
     public const string DocumentAddress = Hosts.ToolPackage.ProjectUrl + "/blob/main/" + DocumentPath;
 
     /// <summary>
-    /// The tools an earlier release gave its agents and this one gives none, each with why and what does its work now: no
-    /// row of <see cref="Registry"/>, kept so a conversation an earlier release began - which may call one, its stored
-    /// tools declaring it - is answered why each call of it is refused, a stream it stored still reads
-    /// (<see cref="ClaudeCode.ClaudeCodeTools.ServedAs"/>, <see cref="AgentStreamAccount"/>), and <see cref="DocumentPath"/>
-    /// says each.
-    /// </summary>
-    public static IReadOnlyList<AgentRetiredTool> RetiredTools { get; } =
-    [
-        new(
-            "run_command",
-            AgentCapability.Run,
-            "no agent runs a command line",
-            [
-                new("build", AgentLegCalls.BuildToolName),
-                new("test", AgentMeasureSupport.ToolName),
-                new("list a leg's tests", AgentLegCalls.ListTestsToolName),
-                new("run a runner config.json declares", AgentLegCalls.RunRunnerToolName),
-                new("run one program with its arguments", AgentProgramCalls.ToolName),
-                new("read history", GitHistory),
-                new("read this tool's own state", HarnessRead),
-            ],
-            ["program", "args"]),
-    ];
-
-    /// <summary>
     /// What a refusal says a step is given, after naming what it was not: every refusal of a tool's call that names the
     /// step's tools says them so.
     /// </summary>
@@ -323,20 +258,15 @@ public static class AgentTools
 
     /// <summary>
     /// Whether a call of <paramref name="tool"/> given <paramref name="input"/> may leave the tree's files otherwise than it
-    /// found them: one that <see cref="Writes"/>, a runner of the repository's, a program it runs, and an earlier release's command.
+    /// found them: one that <see cref="Writes"/>, a runner of the repository's, and a program it runs.
     /// </summary>
     /// <param name="tool">The tool, by the runtime's name.</param>
     /// <param name="input">The call's input, as JSON; null where it is not told.</param>
     public static bool MayWrite(string tool, string? input)
-        => Writes(tool, input) || tool == AgentLegCalls.RunRunnerToolName || AgentProgramCalls.IsOne(tool) || Retired(tool) is { Needs: AgentCapability.Run };
+        => Writes(tool, input) || tool == AgentLegCalls.RunRunnerToolName || AgentProgramCalls.IsOne(tool);
 
-    /// <summary>
-    /// The capability of each tool a stream may name: every tool of <see cref="Registry"/>, and every one of
-    /// <see cref="RetiredTools"/>, which a stream an earlier release stored still holds.
-    /// </summary>
-    internal static IReadOnlyDictionary<string, AgentCapability> Needs => field ??= Registry.Select(tool => (tool.Name, tool.Needs))
-        .Concat(RetiredTools.Select(tool => (tool.Name, tool.Needs)))
-        .ToDictionary(tool => tool.Name, tool => tool.Needs, StringComparer.Ordinal);
+    /// <summary>The capability of each tool a stream may name: every tool of <see cref="Registry"/>.</summary>
+    internal static IReadOnlyDictionary<string, AgentCapability> Needs => field ??= Registry.ToDictionary(tool => tool.Name, tool => tool.Needs, StringComparer.Ordinal);
 
     /// <summary>The operation a <c>graph</c> call's input asks; null for one that does not read, which runs no operation.</summary>
     /// <param name="input">The call's input, as JSON.</param>
@@ -353,10 +283,6 @@ public static class AgentTools
             return null;
         }
     }
-
-    /// <summary>The retired tool <paramref name="name"/> names (<see cref="RetiredTools"/>); null where it names none.</summary>
-    /// <param name="name">The tool, by the runtime's name.</param>
-    public static AgentRetiredTool? Retired(string name) => RetiredTools.FirstOrDefault(tool => string.Equals(tool.Name, name, StringComparison.Ordinal));
 
     /// <summary>
     /// Every tool an agent may be given, in the registry's order, as help and <see cref="DocumentPath"/> say them: the
@@ -517,7 +443,7 @@ public static class AgentTools
             new(NoteSlice, AgentCapability.Write, false,
                 "Tells the agent at work on another slice (a work item of this run) something about the code that affects what it is doing: a place it uses or owns that you renamed, moved, "
                 + "changed or removed, a fault you found in its code, or something you need of it. Not for progress, thanks, questions of taste or what it cannot act on: each note costs that agent attention, and nobody answers one. "
-                + "The place is given as the other slice knows it, before your change. Nothing is sent where the other slice neither owns the file nor uses the place, and the answer says so; the same note is not sent twice.",
+                + "The place is given as the other slice knows it, before your change; a file it is to make, which list_slices names among its paths, is one. Nothing is sent where the other slice neither owns the file nor uses the place, and the answer says so; the same note is not sent twice.",
                 Schema(
                     ("slice", Text("The slice it is for, as list_slices names it."), true),
                     ("kind", NoteKind(), true),

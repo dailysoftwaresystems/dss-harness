@@ -229,16 +229,14 @@ public sealed record FlowProofTest(
     /// <summary>
     /// Whether which work items selected it is not known. Where none is known to have: an entry of the run's record of
     /// affected tests, as the engine hands the step its entries, may have selected it and whether it did cannot be told -
-    /// units of no known
-    /// giver (<see cref="FlowAffectedTests.Unsourced"/>), an item whose entry leaves its leg whole at the gate - its step
+    /// an item whose entry leaves its leg whole at the gate - its step
     /// ran every test of its legs, or its choice keeps none on the leg or owes it one, said in the entry's own words
     /// (<see cref="FlowAffectedTests.WholeOnSaid"/>) - a choice of its leg's units no listing ties it to, or a filter as a person
     /// wrote it whose run's reports may not name every test it ran - its <see cref="Why"/> saying which; then it is
     /// never said selected by no work item (<see cref="Said"/>). Where some are: the same unknowns of the other items, its
     /// <see cref="Why"/> saying so last - one rule for each (<c>RedProof</c> <c>Unknown</c>); then it is held red only in
     /// the combined code only where each item whose selection is not known kept runs of its leg that each passed, the test
-    /// itself passing in each that ran it and some run naming it, never beside units of no known giver, which keep none
-    /// (<see cref="CombinedOnly"/>).
+    /// itself passing in each that ran it and some run naming it (<see cref="CombinedOnly"/>).
     /// </summary>
     public bool SelectedUnknown { get; init; }
 
@@ -894,31 +892,14 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
             string NameOf(string item) => others.NameOf(item);
 
-            // Whose units of no known giver (FlowAffectedTests.Unsourced) the record holds, in its order: every entry's that
-            // holds them but the step's own item's - one of a work item, the item of the step that kept it, said once as the
-            // item is, and one a step of no work item kept said by its key, as every reader of such units says it
-            // (FlowAffectedTogether.Of).
-            IReadOnlyList<string> unsourced =
-            [
-                .. held.Affected.Unsourced
-                    .Where(entry => entry.Item is null || !entry.IsOf(_item, items))
-                    .Select(entry => $"{(entry.OwnerAmong(items) is { } item ? NameOf(item) : entry.Said)}'s")
-                    .Distinct(StringComparer.Ordinal),
-            ];
-
-            // Units a record of a release from 0.6.21 to 0.7.2 kept, of no known giver, its runners were given as their filters: what they
-            // selected is not known on any leg, whichever entry holds them, and how a test came out in the runs they were
-            // given to no record keeps.
-            var unsourcedSaid = unsourced is [_, ..] ? FlowAffectedTests.UnsourcedSaid(ReportText.Listed(unsourced, "and")) : null;
-
             foreach (var test in before)
             {
                 var reached = others.MaySelect(test).Select(selector => (Selector: selector, Reach: selector.Reach(test))).ToList();
-                var unknown = Unknown(test, [.. reached.Where(each => each.Reach is null).Select(each => each.Selector)], unsourcedSaid);
+                var unknown = Unknown(test, [.. reached.Where(each => each.Reach is null).Select(each => each.Selector)]);
 
                 // Red only in the combined code where every item's selection of it is known, each that selected it passed it in
                 // its own run, and each that may have, its selection not known, kept runs of its leg that passed it: any other
-                // unknown - units of no known giver, a choice or a filter's run with no kept run that passed it - may have
+                // unknown - a choice or a filter's run with no kept run that passed it - may have
                 // selected it and been red there.
                 test.Evidence = [.. reached.Select(each => each.Reach).OfType<FlowProofReach>()];
                 test.SelectedUnknown = unknown.Count > 0;
@@ -983,8 +964,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
         /// <summary>
         /// Who may have selected <paramref name="test"/> though whether they did is not known - the one rule of every unknown
-        /// selection, a record of a release from 0.6.21 to 0.7.2 and one of this build alike - each kind once, its items together: units of no
-        /// known giver the record holds (<paramref name="unsourcedSaid"/>), which keep no run; each of
+        /// selection - each kind once, its items together: each of
         /// <paramref name="unreached"/> - an item none of whose entries selected it - whose entry leaves the test's leg whole
         /// at the gate: its step ran every test of its legs, or its choice keeps none on the leg or owes it one, said in the
         /// entry's own words (<see cref="Selector.WholeAtGate"/>, <see cref="Selector.WholeBecause"/>); each that
@@ -998,14 +978,9 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         /// every item of it kept runs of the test's leg that passed it (<see cref="Selector.PassedOn"/>), which tell how it came
         /// out there if they selected it.
         /// </summary>
-        private static List<Unknowing> Unknown(TestState test, IReadOnlyList<Selector> unreached, string? unsourcedSaid)
+        private static List<Unknowing> Unknown(TestState test, IReadOnlyList<Selector> unreached)
         {
             var unknown = new List<Unknowing>();
-
-            if (unsourcedSaid is not null)
-            {
-                unknown.Add(new Unknowing($"{unsourcedSaid}, so whether they selected it", null, Passed: false));
-            }
 
             if (unreached.Where(selector => selector.WholeAtGate(test)).ToList() is [_, ..] whole)
             {
@@ -1639,9 +1614,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         /// One entry, read once: the names it gives every leg, with what they chose of each leg in the gate's own run, told
         /// once for each line's choice (<see cref="NamesGivenEveryLeg"/>); what each leg listed or chose of it - a work item's
         /// choice and a step's filter's units alike, one shape - and its results, those of each leg it ran under a filter as a
-        /// person wrote it given its runner as written among them. Units of no known giver it holds
-        /// (<see cref="FlowAffectedTests.Unsourced"/>) are read of every entry that holds them, whatever its item
-        /// (<see cref="FlowAffectedKept.Unsourced"/>), never here.
+        /// person wrote it given its runner as written among them.
         /// Read, never compared: a class, so the memo it holds is no part of what it is.
         /// </summary>
         private sealed class Kept(NamesGivenEveryLeg everywhere, IReadOnlyDictionary<string, Chose> legs, FlowAffectedResults results, FlowAffectedTests entry)
@@ -1888,8 +1861,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         public string? OwnerWhy { get; set; }
 
         /// <summary>
-        /// Who else may have selected it, beside the items known to have, and why whether they did is not known - units of no
-        /// known giver the run's record holds (<see cref="FlowAffectedTests.Unsourced"/>), an item whose entry leaves its leg
+        /// Who else may have selected it, beside the items known to have, and why whether they did is not known - an item whose entry leaves its leg
         /// whole at the gate (its step ran every test of its legs, or its choice keeps none on the leg or owes it one), said in
         /// the entry's own words, a choice no listing ties it to, a filter's run that may not report every test
         /// (<c>Unknown</c>); said last in its why, beside what selected it. Null

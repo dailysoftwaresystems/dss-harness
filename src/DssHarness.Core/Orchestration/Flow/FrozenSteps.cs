@@ -8,8 +8,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// it, and every step an entry of its own - its own members, with its own steps and its use's recovery's left out - beside
 /// where it stands: how many entries before it its parent is, none for a step of the flow or of the flow's recovery, and
 /// which of its parent's lists holds it. One entry a step however deep it nests, each written at the same depth, so the text
-/// grows with the steps alone, never with how deep they nest. An earlier release wrote each step inside its parent, and such
-/// a file is read as it was written (<see cref="FrozenDefinition.Read"/>).
+/// grows with the steps alone, never with how deep they nest. A release up to 0.7.2 wrote each step inside its parent, and
+/// such a file is refused (<see cref="FrozenDefinition.Read"/>).
 /// </summary>
 /// <param name="Definition">The definition, its steps and its recovery's left out.</param>
 /// <param name="Steps">Every step of it, each after its parent, in the order the definition holds them.</param>

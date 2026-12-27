@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Agents.Policy;
@@ -40,7 +41,7 @@ public static class WindowsNames
             var rest = segments[at][drive.Length..];
             var colon = rest.IndexOf(':', StringComparison.Ordinal);
             var named = colon > 0 ? rest[..colon] : rest;
-            var trimmed = named.TrimEnd('.', ' ');
+            var trimmed = PlatformPaths.WindowsEndless(named);
 
             // A segment of dots alone is a relative step; one left empty by the trim is read as the step its dots spell.
             var read = named.Trim('.').Length == 0 ? named

@@ -75,9 +75,8 @@ public static partial class HelpTopics
             + "that ran - one that was stopped or refused on its way among them - appended to the file of its week, so a run "
             + "that moved keys while it worked books what each key spent to that key, a key's week read of this week's file "
             + "and the last's, and a week's file dropped whole, after an entry's line, once its week ended seven days before "
-            + "that entry, a file another program holds waited for and what cannot be dropped said apart from the line, which stands "
-            + $"({HarnessLayout.OrchestratorsDirectoryName}/{DssHarness.Core.Agents.AgentKeySpend.EarlierFileName}, which an earlier release kept, read with them "
-            + "until none of its lines is within the week, then dropped); what the same key spends elsewhere - another repository, another "
+            + "that entry, a file another program holds waited for and what cannot be dropped said apart from the line, which stands; "
+            + "what the same key spends elsewhere - another repository, another "
             + "machine, another tool - is not seen. Each request an API client sends, and each Claude Code launch, goes "
             + "through the gate of its provider and key (below), beside the orchestrator's maxReasoningAgents.");
         builder.AppendLine();
@@ -185,8 +184,7 @@ public static partial class HelpTopics
             + "never the stream whole again, and the record's pages are laid "
             + "on from its last page over the part alone, the marks of its new pages appended to a log beside it, so "
             + $"{Agents.Runtime.AgentTools.ReadResult} finds them with that page read alone, never laying the record whole "
-            + "again. The keys of "
-            + "agentContext.continuation that once bounded it are retired and refused, naming what replaces them - and the "
+            + "again. The "
             + "first user message holds the parts in their order: the run context, the plan updates, the continuation record "
             + "and the step's prompt as the task. The run context says what an agent would otherwise open the configuration for: "
             + "whether it may ask the person and how often it still may, each leg with what tells it from the others, the anchor "
@@ -196,7 +194,13 @@ public static partial class HelpTopics
             + "where the attempt's first launch sends it, it is made before the attempt begins, so a record it reads that does "
             + "not read refuses the step with no attempt begun, and an attempt whose first launch cannot begin - none of its "
             + "first model's keys held, its client or price refusing it - makes none; the message as sent is kept in the step's "
-            + $"{OrchestratorLayout.StepUserFileName}, masked.");
+            + $"{OrchestratorLayout.StepUserFileName}, masked. "
+            + "Reason steps of one group given one prompt and one schema, each with an agent of its own, and the visits of a step "
+            + $"whose prompt holds the heading '{Agents.AgentPromptParts.OwnPart}', share their task: the run context and the prompt as far as "
+            + "that heading are sent as the system prompt, alike for each, and the agent's definition and the rest in its first message, "
+            + "so a provider's cache gives the task to each after the first; the heading counts where the prompt's file holds it, "
+            + "never where a value does; and of those on one model the others start once the "
+            + "first's answer has begun, its request failed or is to be sent again, or 20 seconds passed.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -288,11 +292,8 @@ public static partial class HelpTopics
         builder.AppendLine("string, Write(.github/**), Read(secrets/**) or Web(pastebin.com): Write and Read path");
         builder.AppendLine("patterns as gitignore reads them, matched against the path as it stands under each of the");
         builder.AppendLine("agent's roots; Web one domain, the domain and every name under it, or Web(*) the web");
-        builder.AppendLine("whole. A Run(...) rule an earlier release read is refused wherever it is written, saying");
-        builder.AppendLine("to delete it: no agent runs a command line, and no rule narrows which program its run");
-        builder.AppendLine("capability runs. One that release kept - in a run's frozen definition, or in the remote workflow");
-        builder.AppendLine("a run began with or its agents' files, which nobody edits - is dropped instead, never");
-        builder.AppendLine("refused, and the session that goes on with the run says each it dropped.");
+        builder.AppendLine("whole. No rule is of commands: no agent runs a command line, and none narrows which program");
+        builder.AppendLine("its run capability runs.");
         builder.AppendLine("Declared under agentPolicy.restrictions in config.json, and a workflow's");
         builder.AppendLine("definitions and steps add their own to them, all applied together - each read where its");
         builder.AppendLine("file is, a rule that does not read refused there. agentPolicy.webDomains");
@@ -307,7 +308,8 @@ public static partial class HelpTopics
         builder.AppendLine($"(http:/\\host, gopher:/host, http:///host), or no slash after an {slashed[..lastScheme].TrimEnd()}");
         builder.AppendLine($"{slashed[lastScheme..]} scheme (https:host) - or whose host is spelled beyond ASCII (its xn-- form is read");
         builder.AppendLine("as written), names no host this can decide, and is denied. Refused always, not");
-        builder.AppendLine("configurable: writes outside an agent's writable roots, and every read and write of a");
+        builder.AppendLine("configurable: writes in a submodule of its worktree, which no fold takes a change of,");
+        builder.AppendLine("writes outside an agent's writable roots, and every read and write of a");
         builder.AppendLine("credential slot or a Claude Code directory of the run's, or of a place the user keeps");
         builder.AppendLine("credentials in (the isolation's list, below), and every search over one.");
         builder.AppendLine("No agent starts while this tool itself runs elevated: its step is recorded never started,");
@@ -355,8 +357,8 @@ public static partial class HelpTopics
             builder,
             "The protected paths (agentPolicy.protectedPaths, true where nothing is said) are the writes Claude Code guards, "
             + "refused on every client so a role is not stopped on one where it passes on another, and this tool's own besides, "
-            + "the same for every version of Claude Code it takes. Those Claude Code guards - what 2.1.331 lists, and what 2.1.352 "
-            + "and 2.1.354 were seen to guard besides - each a name in any letter case, at "
+            + "the same for every version of Claude Code it takes. Those Claude Code guards - what its own list names, and what "
+            + "it was seen to guard besides - each a name in any letter case, at "
             + "any depth, with everything beneath it: "
             + string.Join(", ", Agents.Policy.AgentPolicy.ClaudeCodeGuardedPaths.Select(path => $"Write({path})"))
             + " - a .claude refused whole, the worktrees Claude Code lets through beneath it too. This tool's own, a person's ssh keys, a shell's start and the package managers' files: "

@@ -1353,6 +1353,7 @@ public sealed class FlowSessionsTests
                     CreatedAt = DateTimeOffset.UtcNow,
                     State = AgentStates.Live,
                     Worktree = "r1/a1",
+                    Tree = AgentRecord.TreeRepository,
                     WorktreesRoot = ".harness-config/worktrees",
                 });
         }
@@ -1375,7 +1376,7 @@ public sealed class FlowSessionsTests
         Assert.Equal("second", second.Run.Name);
 
         // One an older tool wrote, with no tree, holds nothing either.
-        harness.OrchestrationStore.WriteAgent(other, agent with { Access = AgentRecord.AccessRead, Worktree = null, WorktreesRoot = null });
+        harness.OrchestrationStore.WriteAgent(other, agent with { Access = AgentRecord.AccessRead, Tree = null, Worktree = null, WorktreesRoot = null });
         Released(harness, second.Run);
 
         var third = await sessions.CreateAsync(layout, definition, () => ChildSweep.None, FlowService.RunCommand, InputGround(layout), wantedName: "third", cancellationToken: Token);

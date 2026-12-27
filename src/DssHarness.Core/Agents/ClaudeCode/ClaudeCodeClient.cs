@@ -601,7 +601,7 @@ public sealed class ClaudeCodeClient(
             // A deny rule is left out only where it would cover a root the launch writes, as names compare beneath each root
             // on its own volume: exactly where it cannot say, so no deny is dropped for another place.
             files.WriteAllTextAtomic(settings, ClaudeSettings.Render(_given, run.Ground!, new PathCase.Asking(files).Permitting, isolated: whole is not null, cacheTtl: ClaudeSettings.CacheTtlOf(run.Entries?.Client)), cancellationToken);
-            files.WriteAllTextAtomic(system, run.Mask.Redact(run.SystemPrompt), cancellationToken);
+            files.WriteAllTextAtomic(system, run.Mask.Redact(SystemPrompt), cancellationToken);
 
             // The engine's tool server, which every launch takes its tools from - read_result, every step's, at the least.
             var mcp = Path.Combine(directory, ClaudeLaunch.McpFileName);
@@ -846,6 +846,9 @@ public sealed class ClaudeCodeClient(
             return ended;
         }
 
+        /// <summary>The system prompt a launch appends to Claude Code's own.</summary>
+        private string SystemPrompt => AgentPromptParts.SystemOf(run, AgentPromptParts.NewConversation(Descriptor.GoesOnWith, run));
+
         /// <summary>The step's prompt, as the first message of a launch.</summary>
         /// <param name="cancellationToken">Stops the making of the continuation the message sends.</param>
         private async Task<string> UserPromptAsync(CancellationToken cancellationToken)
@@ -1007,7 +1010,7 @@ public sealed class ClaudeCodeClient(
                 await Emit(new SessionStarted(
                     ClientName,
                     named,
-                    FileContentHash.OfText(Masked(run.SystemPrompt)),
+                    FileContentHash.OfText(Masked(SystemPrompt)),
                     init.Tools,
                     run.Skills,
                     HandedConversation: false,
@@ -2265,7 +2268,11 @@ public sealed class ClaudeCodeClient(
         private async Task SayAsync(string text, AgentMessageKind kind, int? taken = null, string? posted = null)
         {
             var masked = Masked(text);
-            await Emit(new MessageSent(masked, kind) { Id = posted }).ConfigureAwait(false);
+            await Emit(new MessageSent(masked, kind)
+            {
+                Id = posted,
+                Shared = kind == AgentMessageKind.FirstPrompt && AgentPromptParts.SharedOf(run, AgentPromptParts.NewConversation(Descriptor.GoesOnWith, run)) is { } shared ? Masked(shared) : null,
+            }).ConfigureAwait(false);
             // Each message carries an id of the engine's, by which the interrupt's receipt names the messages it dropped, and
             // by which Claude Code's echo says a message of the engine's reached the agent.
             var id = Guid.NewGuid().ToString("D");

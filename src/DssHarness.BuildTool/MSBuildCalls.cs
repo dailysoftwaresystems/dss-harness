@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using DssHarness.Core.Codebase.MSBuild;
 using Microsoft.Build.Construction;
 using Microsoft.Build.Definition;
 using Microsoft.Build.Evaluation;
@@ -47,13 +48,31 @@ internal sealed class MSBuildCalls(string sdk)
     /// </summary>
     private sealed class Session(string sdk) : IDisposable
     {
+        /// <summary>
+        /// The metadata MSBuild gives every item of the times of the file it names: each is a look at the disk as it is read, and nothing here reads one but a project whose file names it, to make an item's name of it. So
+        /// they are answered for such a project alone; the SDK's own files read them for a target's property.
+        /// </summary>
+        private static readonly string[] Times = ["ModifiedTime", "CreatedTime", "AccessedTime"];
+
+        /// <summary>
+        /// How much deeper than the deepest folder that asks the one is that an evaluation is compared in (<see cref="ApartOf"/>): one deeper is enough for those, and a tree whose projects each lie a little deeper
+        /// than the last would have each compared anew at every depth. More than a tree has folders in each other, as a rule; one that has more is compared once again.
+        /// </summary>
+        private const int Beyond = 20;
+
         private readonly ProjectCollection _projects = new();
         private readonly Heard _heard = new();
         private (Question Of, Project Project)? _last;
         private bool _building;
 
-        /// <summary>Of each file read, by its path: whether it is not the SDK's, whether it names <see cref="StartedFrom"/>, and whether it calls a function of a type's, which may read by the folder it is evaluated in. The SDK's own do neither for what this asks.</summary>
-        private readonly Dictionary<string, (bool Own, bool StartedFrom, bool Calls)> _files = [];
+        /// <summary>How many evaluations the comparison by folder made (<see cref="ApartOf"/>), told with each build's answer.</summary>
+        private int _compared;
+
+        /// <summary>Of each file read, by its path: whether it is not the SDK's, whether it names <see cref="StartedFrom"/>, whether it may read by the folder it is evaluated in, by a function (<see cref="CSharpFunctions.ReadsByFolder"/>) or a time of an item's file, whether it names a time of an item's file (<see cref="Times"/>), and each folder a <c>\</c> of its follows (<see cref="Standing"/>). The SDK's own do none but the last for what this asks.</summary>
+        private readonly Dictionary<string, (bool Own, bool StartedFrom, bool Calls, bool Times, HashSet<string> Folders)> _files = [];
+
+        /// <summary>The names of the folders in each folder asked of.</summary>
+        private readonly Dictionary<string, List<string>> _folders = [];
 
         /// <summary>What is known of the evaluation of each project another refers to, by its path and what it was given (<see cref="Under"/>).</summary>
         private readonly Dictionary<(string Path, string Under), Referred> _referred = [];
@@ -119,7 +138,10 @@ internal sealed class MSBuildCalls(string sdk)
             }
 
             Write(to, question.Properties, state.GetPropertyValue);
+            to.WriteNumber("Compared", _compared);
+            _compared = 0;
             to.WriteStartObject("Items");
+            var times = project.Imports.Select(import => import.ImportedProject.FullPath).Prepend(project.FullPath).Any(file => ReadOf(file).Times);
 
             foreach (var type in question.Items)
             {
@@ -130,7 +152,7 @@ internal sealed class MSBuildCalls(string sdk)
                     to.WriteStartObject();
                     to.WriteString("Identity", item.EvaluatedInclude);
 
-                    foreach (var name in ((ITaskItem)item).MetadataNames.Cast<string>().Where(name => name != "Identity"))
+                    foreach (var name in ((ITaskItem)item).MetadataNames.Cast<string>().Where(name => name != "Identity" && (times || !Times.Contains(name, StringComparer.OrdinalIgnoreCase))))
                     {
                         to.WriteString(name, item.GetMetadataValue(name));
                     }
@@ -183,14 +205,17 @@ internal sealed class MSBuildCalls(string sdk)
         /// <summary>
         /// Why the evaluation MSBuild made here of the project at <paramref name="path"/>, which the one asked refers to, is not the one a run of its own would make: it was made in the folder the first build
         /// was begun from (<paramref name="first"/>), or in the project's own where it was asked itself, and a run of the asked one's own makes it in <paramref name="from"/>. What it is made of may read by that folder
-        /// anywhere - a function given a relative path, one of the SDK's given a value the project wrote - so the evaluations themselves are compared, each made once in each folder. One alike in two folders, of
-        /// whose files none but the SDK's calls a function, is alike in every other. A value that differs counts where what was built could read it (<see cref="Reads"/>). Null where none does.
+        /// anywhere - a function given a relative path, one of the SDK's given a value the project wrote - so the evaluations themselves are compared, each made once in each folder; and first with one made in a folder
+        /// deeper than each, which tells of them all at once where nothing is by the folder. A value that differs counts where what was built could read it (<see cref="Reads"/>). Null where none does.
         /// </summary>
         private string? ApartOf(string path, IDictionary<string, string> given, string from, string first)
         {
             var referred = Referring(path, given);
 
-            if (referred.Alike)
+            var others = referred.Stood.Prepend(first).Where(folder => folder != from).Distinct().ToList();
+            var deepest = others.Append(from).Max(folder => DepthOf(folder, from));
+
+            if (deepest <= referred.AlikeTo && others.TrueForAll(folder => Standing(referred, folder) == Standing(referred, from)))
             {
                 return null;
             }
@@ -198,32 +223,32 @@ internal sealed class MSBuildCalls(string sdk)
             if (referred.First is null)
             {
                 (referred.First, referred.Files) = EvaluatedIn(first, from, path, given);
-                referred.Apart[first] = new Dictionary<string, (string? Named, string? Value)>();
             }
-
-            var here = ApartIn(from);
 
             if (MovedOf(path, given, () => referred.Files) is { } moved)
             {
                 return moved;
             }
 
-            foreach (var folder in referred.Stood.Prepend(first).Where(folder => folder != from).Distinct())
+            if (others.Count == 0)
+            {
+                return null;
+            }
+
+            if (AlikeWherever() && others.TrueForAll(folder => Standing(referred, folder) == Standing(referred, from)))
+            {
+                // On Windows compared with nothing more, but by one that stands deeper.
+                referred.First = OperatingSystem.IsWindows() ? null : referred.First;
+                return null;
+            }
+
+            var here = ApartIn(from);
+
+            foreach (var folder in others)
             {
                 var there = ApartIn(folder);
 
-                if (here.Count == 0 && there.Count == 0)
-                {
-                    referred.Alike = !referred.Files.Any(file => ReadOf(file).Calls);
-
-                    if (referred.Alike)
-                    {
-                        // Compared with nothing more.
-                        referred.First = null;
-                        return null;
-                    }
-                }
-                else if (here.Keys.Concat(there.Keys).Where(name => In(here, name) != In(there, name) && Reads(path, referred, (here.TryGetValue(name, out var value) ? value : there[name]).Named)).ToList() is { Count: > 0 } apart && OfTheFolder(apart) is { } name)
+                if (here.Keys.Concat(there.Keys).Where(name => In(here, name) != In(there, name) && Reads(path, referred, (here.TryGetValue(name, out var value) ? value : there[name]).Named)).ToList() is { Count: > 0 } apart && OfTheFolder(apart) is { } name)
                 {
                     return $"'{path}', which it is built with, reads something by a relative path: its {name} is another evaluated in '{folder}', as here, and in '{from}', as by a run of this project's own";
                 }
@@ -231,13 +256,63 @@ internal sealed class MSBuildCalls(string sdk)
 
             return null;
 
+            // Whether, but for the folders that stand in it (Standing), the evaluation is one in every folder no deeper than one made for it, deeper than each asked of, with the first's such folders alone. Two paths made whole of one relative path from folders of two depths are two, unless it goes
+            // up to the root from both - and then it does from each folder less deep. So one alike in both, of whose files none but the SDK's reads by the folder in another way, is alike in all of those.
+            bool AlikeWherever()
+            {
+                if (referred.ByFolder ??= referred.Files.Any(file => ReadOf(file).Calls))
+                {
+                    return false;
+                }
+
+                if (deepest <= referred.AlikeTo)
+                {
+                    return true;
+                }
+
+                var made = Directory.CreateTempSubdirectory("dssharness-buildtool-").FullName;
+
+                try
+                {
+                    var folder = made;
+                    int depth;
+
+                    while ((depth = DepthOf(folder, from)) < deepest + Beyond)
+                    {
+                        folder = Directory.CreateDirectory(Path.Combine(folder, "d")).FullName;
+                    }
+
+                    foreach (var name in Standing(referred, first).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        Directory.CreateDirectory(Path.Combine(folder, name));
+                    }
+
+                    var alike = Differing(referred.First, EvaluatedIn(folder, from, path, given).Values).Count == 0;
+                    referred.ByFolder = !alike;
+                    referred.AlikeTo = alike ? depth : referred.AlikeTo;
+                    return alike;
+                }
+                finally
+                {
+                    Directory.Delete(made, recursive: true);
+                }
+            }
+
             // What the evaluation in the folder leaves otherwise than the one in the first folder does, null for what it leaves none of.
             IReadOnlyDictionary<string, (string? Named, string? Value)> ApartIn(string folder)
             {
-                if (!referred.Apart.TryGetValue(folder, out var apart))
+                // One that reads nothing by the folder but which folders stand in it is one in all in which the same do.
+                var of = referred.ByFolder == true ? folder : Standing(referred, folder);
+
+                if (of == (referred.ByFolder == true ? first : Standing(referred, first)))
+                {
+                    return new Dictionary<string, (string? Named, string? Value)>();
+                }
+
+                if (!referred.Apart.TryGetValue(of, out var apart))
                 {
                     var (values, _) = EvaluatedIn(folder, from, path, given);
-                    referred.Apart[folder] = apart = Differing(referred.First, values);
+                    referred.Apart[of] = apart = Differing(referred.First, values);
                 }
 
                 return apart;
@@ -258,6 +333,110 @@ internal sealed class MSBuildCalls(string sdk)
 
             static Dictionary<string, (string? Named, string? Value)> Differing(Dictionary<string, (string? Named, string Value)> one, Dictionary<string, (string? Named, string Value)> other)
                 => one.Keys.Concat(other.Keys).Distinct().Where(name => one.GetValueOrDefault(name).Value != other.GetValueOrDefault(name).Value).ToDictionary(name => name, name => (one.TryGetValue(name, out var had) ? had.Named : other[name].Named, (string?)other.GetValueOrDefault(name).Value));
+        }
+
+        /// <summary>
+        /// The names of the folders in <paramref name="folder"/> by which MSBuild may read the project's files otherwise there, on every system but Windows: it takes a value with a <c>\</c> for a path, and writes each as
+        /// <c>/</c>, where the value's first name is a folder's in the one it stands in (dotnet/msbuild main's <c>FileUtilities.MaybeAdjustFilePath</c>) - <c>obj\</c> is <c>obj/</c> once that folder is there. Those of its folders that a
+        /// <c>\</c> follows in one of the project's files, or that a value of a property or of an item's metadata begins with, for such a value may be made of that one; and, where one of its own files writes a <c>\</c> after what it reads of an item
+        /// (<see cref="OfAnItem"/>), each part of an item's name, for that may be its folder. None on Windows, which reads both alike.
+        /// </summary>
+        private string Standing(Referred referred, string folder)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return string.Empty;
+            }
+
+            if (!referred.Standing.TryGetValue(folder, out var standing))
+            {
+                if (!_folders.TryGetValue(folder, out var names))
+                {
+                    _folders[folder] = names = [.. Directory.EnumerateDirectories(folder).Select(one => Path.GetFileName(one)).Order(StringComparer.Ordinal)];
+                }
+
+                referred.Begins ??= BeginsOf(referred.First!, referred.Files.Any(file => ReadOf(file) is { Own: true } own && own.Folders.Contains(OfAnItem)));
+                referred.Standing[folder] = standing = string.Join('\0', names.Where(name => referred.Begins.Contains(name) || referred.Files.Any(file => ReadOf(file).Folders.Contains(name))));
+            }
+
+            return standing;
+        }
+
+        /// <summary>What <see cref="FoldersOf"/> says of a text that writes a <c>\</c> after a metadata's value or an item list's, as <c>%(RecursiveDir)\</c> or <c>@(Kept)\</c>: no folder is named so.</summary>
+        private const string OfAnItem = "%(";
+
+        /// <summary>What each value of a property, and of a metadata of an item or of its type, begins with in <paramref name="values"/> (<see cref="EvaluatedIn"/>), up to a separator; and each part of an item's name where <paramref name="items"/> says so.</summary>
+        private static HashSet<string> BeginsOf(Dictionary<string, (string? Named, string Value)> values, bool items)
+        {
+            var begins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (said, (named, value)) in values)
+            {
+                if (named is null)
+                {
+                    continue;
+                }
+
+                var property = said.StartsWith("property ", StringComparison.Ordinal);
+
+                // Of an item its name, then each of its metadata, as Name=Value: the name counts below alone, or each folder of a project's own would.
+                foreach (var one in property ? value.Split(';') : value.Split('\0').Where(part => part.Contains('=', StringComparison.Ordinal)).SelectMany(part => part[(part.IndexOf('=', StringComparison.Ordinal) + 1)..].Split(';')))
+                {
+                    var trimmed = one.Trim();
+                    begins.Add(trimmed.IndexOfAny(['/', '\\']) is var end and > 0 ? trimmed[..end] : trimmed);
+                }
+
+                if (items && !property)
+                {
+                    begins.UnionWith(value.Split('\0').SelectMany(part => part.Split('/', '\\')));
+                }
+            }
+
+            return begins;
+        }
+
+        /// <summary>
+        /// Each name a <c>\</c> follows in <paramref name="text"/>: what stands before it back to a mark no first name of a path of MSBuild's holds; and <see cref="OfAnItem"/> where one follows a metadata's value or an item list's.
+        /// </summary>
+        private static HashSet<string> FoldersOf(string text)
+        {
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var (begins, read) = (0, 0);
+
+            for (var at = 0; at < text.Length; at++)
+            {
+                if (text[at] == '\\' && text[begins..at].Trim() is { Length: > 0 } name)
+                {
+                    folders.Add(name);
+                }
+                else if (text[at] == '\\' && at > 0 && text[at - 1] == ')' && text.LastIndexOf('(', at - 1, at - 1 - read) is var opens and > 0 && text[opens - 1] is '%' or '@')
+                {
+                    folders.Add(OfAnItem);
+                }
+
+                if (text[at] is '\\' or '/' or ';' or '\'' or '"' or '`' or '<' or '>' or '=' or '(' or ')' or ',' or '|' or '\r' or '\n')
+                {
+                    begins = at + 1;
+                    read = text[at] == '\\' ? at : read;
+                }
+            }
+
+            return folders;
+        }
+
+        /// <summary>How deep <paramref name="folder"/> is as a process that stands in it is told, past every link; after it the process stands in <paramref name="from"/> again.</summary>
+        private static int DepthOf(string folder, string from)
+        {
+            Directory.SetCurrentDirectory(folder);
+
+            try
+            {
+                return Directory.GetCurrentDirectory().Count(character => character == Path.DirectorySeparatorChar);
+            }
+            finally
+            {
+                Directory.SetCurrentDirectory(from);
+            }
         }
 
         /// <summary>
@@ -310,6 +489,7 @@ internal sealed class MSBuildCalls(string sdk)
         private (Dictionary<string, (string? Named, string Value)> Values, IReadOnlyList<string> Files) EvaluatedIn(string folder, string from, string path, IDictionary<string, string> given)
         {
             Directory.SetCurrentDirectory(folder);
+            _compared++;
 
             try
             {
@@ -360,13 +540,18 @@ internal sealed class MSBuildCalls(string sdk)
             return _referred.TryGetValue(evaluated, out var referred) ? referred : _referred[evaluated] = new Referred();
         }
 
-        private (bool Own, bool StartedFrom, bool Calls) ReadOf(string file)
+        private (bool Own, bool StartedFrom, bool Calls, bool Times, HashSet<string> Folders) ReadOf(string file)
         {
             if (!_files.TryGetValue(file, out var read))
             {
                 var own = !file.StartsWith(sdk, StringComparison.OrdinalIgnoreCase);
                 var text = own && File.Exists(file) ? File.ReadAllText(file) : string.Empty;
-                _files[file] = read = (own, text.Contains(StartedFrom, StringComparison.OrdinalIgnoreCase), text.Contains("]::", StringComparison.Ordinal));
+                var times = Times.Any(time => text.Contains(time, StringComparison.OrdinalIgnoreCase));
+
+                // The time of an item's file, asked as the project is evaluated, is of what is at its path from the folder MSBuild stands in.
+                // Those of the SDK's own files too: they are read whole for it, once.
+                var folders = OperatingSystem.IsWindows() || !File.Exists(file) ? [] : FoldersOf(own ? text : File.ReadAllText(file));
+                _files[file] = read = (own, text.Contains(StartedFrom, StringComparison.OrdinalIgnoreCase), times || CSharpFunctions.ReadsByFolder(text), times, folders);
             }
 
             return read;
@@ -421,8 +606,14 @@ internal sealed class MSBuildCalls(string sdk)
         /// <summary>What its evaluation in the first folder left, by what each is said as, with the name a target reads it by; null before it was made.</summary>
         public Dictionary<string, (string? Named, string Value)>? First { get; set; }
 
-        /// <summary>What its evaluation in each folder left otherwise than <see cref="First"/>.</summary>
+        /// <summary>What its evaluation in each folder left otherwise than <see cref="First"/>; in one of those that have the same folders, by their names (<see cref="Standing"/>), where nothing else is by the folder (<see cref="ByFolder"/>).</summary>
         public Dictionary<string, IReadOnlyDictionary<string, (string? Named, string? Value)>> Apart { get; } = [];
+
+        /// <summary>Of each folder asked of, the names <see cref="Session.Standing"/> tells of it.</summary>
+        public Dictionary<string, string> Standing { get; } = [];
+
+        /// <summary>What a value of each of its properties begins with, up to a separator; null before it is asked for.</summary>
+        public HashSet<string>? Begins { get; set; }
 
         /// <summary>What is another each time it is evaluated, wherever.</summary>
         public HashSet<string> EachTime { get; } = [];
@@ -439,8 +630,11 @@ internal sealed class MSBuildCalls(string sdk)
         /// <summary>The files it is made of.</summary>
         public IReadOnlyList<string> Files { get; set; } = [];
 
-        /// <summary>Whether it is alike in whichever folder.</summary>
-        public bool Alike { get; set; }
+        /// <summary>How deep a folder may be for it to be alike in it as in every other no deeper with the same folders (<see cref="Standing"/>); -1 where that is not known.</summary>
+        public int AlikeTo { get; set; } = -1;
+
+        /// <summary>Whether it may be another by the folder, so that each folder's own is compared: a file of its own reads by it, or it was another in a folder made to tell; null before it is known.</summary>
+        public bool? ByFolder { get; set; }
     }
 
     /// <summary>The global properties an evaluation is given, as one text, whatever the order and the case of their names.</summary>

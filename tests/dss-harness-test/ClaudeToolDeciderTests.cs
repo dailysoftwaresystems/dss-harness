@@ -221,7 +221,6 @@ public sealed class ClaudeToolDeciderTests : IDisposable
         Assert.Equal(AgentGraphSupport.ToolName, ClaudeCodeTools.ServedAs("mcp__dssharness__graph"));
         Assert.Equal(AgentMeasureSupport.ToolName, ClaudeCodeTools.ServedAs("mcp__dssharness__measure"));
         Assert.Equal(AgentTools.ViewFile, ClaudeCodeTools.ServedAs("mcp__dssharness__view_file"));
-        Assert.Equal("run_command", ClaudeCodeTools.ServedAs("mcp__dssharness__run_command"));
         Assert.Null(ClaudeCodeTools.ServedAs("mcp__dssharness__no_such_tool"));
         Assert.Null(ClaudeCodeTools.ServedAs("mcp__other__web_fetch"));
         Assert.Null(ClaudeCodeTools.ServedAs("web_fetch"));

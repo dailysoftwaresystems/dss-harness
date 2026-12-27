@@ -648,6 +648,7 @@ public sealed class CodebaseGraphRecordsTests
             Lack = new ExtractLack("toy", "its tool is not installed here: install it") { Project = "src/toy.proj" },
             Generates = ["csharp"],
             SaysOfCode = true,
+            TakesUnseenCode = true,
             ProjectsUnseen = true,
         };
 
@@ -752,6 +753,7 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal("a shell", back.Unread);
         Assert.Equal(["csharp"], back.Generates!);
         Assert.True(back.SaysOfCode);
+        Assert.True(back.TakesUnseenCode);
         Assert.True(back.ProjectsUnseen);
 
         // A use of a macro that is a test by the macro it is written by, read back as one.

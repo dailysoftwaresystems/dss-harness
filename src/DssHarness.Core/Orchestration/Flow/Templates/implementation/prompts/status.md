@@ -18,7 +18,7 @@ them, and add no number they do not hold.
 2. Say what is happening now, in two or three sentences that someone who has not watched can follow: which stage of
    the work the run is at, and what the steps in progress are doing.
 3. Say what is done and what is left, by the work and not by counts alone.
-   Where the records' `pre-existing-issues.jsonl`, or `pre-existing-issues.json` where no `.jsonl` is there -
+   Where the records' `pre-existing-issues.jsonl` -
    lists issues found that were there before the run, say how many, and name each by its title,
    with what was decided of it where it holds `decided`: ignored, planned, or built by a workaround that leaves it open. In the `.jsonl` each
    line after its first is one change, its `put` the issues it added or changed, and the newest line that holds an

@@ -1,3 +1,5 @@
+using DssHarness.Core.Anchors;
+using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Repository;
@@ -41,7 +43,8 @@ public interface IItemAffected
 /// <param name="graph">Reads the view of the tree the step works in.</param>
 /// <param name="fileSystem">Says whether the run has a graph.</param>
 /// <param name="store">Reads the run's sync log, which says what the view owes.</param>
-public sealed class ItemAffected(ItemChanges changes, ICodebaseGraphService graph, IFileSystem fileSystem, OrchestrationStore store) : IItemAffected
+/// <param name="trees">Says what a file was without the item's changes.</param>
+public sealed class ItemAffected(ItemChanges changes, ICodebaseGraphService graph, IFileSystem fileSystem, OrchestrationStore store, RerunTree trees) : IItemAffected
 {
     /// <summary>
     /// The ask of the step <paramref name="instance"/> of a work item, the view of <paramref name="worksIn"/>'s tree as it
@@ -102,14 +105,27 @@ public sealed class ItemAffected(ItemChanges changes, ICodebaseGraphService grap
         var view = new CodebaseGraphQueries(read);
         var (affecting, before, untold) = Affecting(own with { Doubts = [.. own.Doubts, .. Owed(layout, worksIn)] }, view);
 
+        var programs = AffectedRunners.StartPrograms(context.Config, context.Layout.RepositoryRoot, fileSystem);
+
         return new AffectedAsk(
             own.Item,
             name,
             named,
-            AffectedTests.Of(CodebaseAffected.Of(view, affecting, before, untold), AffectedRunners.StartPrograms(context.Config, context.Layout.RepositoryRoot, fileSystem)))
+            AffectedTests.Of(CodebaseAffected.Of(view, affecting, before, untold), programs))
         {
+            Before = programs && affecting.Count > 0 ? await BeforeAsync().ConfigureAwait(false) : [],
             Unheld = [.. own.Before.Where(part => part.Unheld is not null).Select(part => new AffectedUnheld(part.Unheld!) { Fold = part.Fold })],
         };
+
+        // Its sides, which no other ask needs: told again with them.
+        async Task<IReadOnlyList<FileBefore>> BeforeAsync()
+        {
+            var (tree, why) = worksIn is null ? (context.Layout.MainCheckoutRoot, null) : changes.WorktreeOf(layout, context, worksIn);
+
+            return tree is not null && await changes.OfAsync(place, context, instance, items, reach: false, sides: true, cancellationToken).ConfigureAwait(false) is { } sided
+                ? await trees.BeforeAsync(tree, sided.InTreeOf(worksIn), AnchorIdRules.From(context.Config.Anchors), layout.TempDirectory, cancellationToken).ConfigureAwait(false)
+                : [.. affecting.Select(change => change.Path).Distinct(StringComparer.Ordinal).Select(path => new FileBefore(path, true, null, why ?? "the item is no more"))];
+        }
     }
 
     /// <summary>

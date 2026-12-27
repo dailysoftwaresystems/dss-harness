@@ -233,11 +233,11 @@ internal sealed class StepsLogHeld(FlowRunRecords kept) : IFlowRecords
     public void FixPlan(string name, string plan) => _kept.FixPlan(name, plan);
 
     /// <inheritdoc/>
-    public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, bool beganSchema1, IReadOnlyList<string> unknownsSaid)
+    public void AffectedTests(FlowInstanceTree ids, IReadOnlyList<FlowAffectedTests> entries, IReadOnlyList<string> unknownsSaid)
     {
         lock (_gate)
         {
-            Written(() => _kept.AffectedTests(ids, entries, beganSchema1, unknownsSaid));
+            Written(() => _kept.AffectedTests(ids, entries, unknownsSaid));
         }
     }
 

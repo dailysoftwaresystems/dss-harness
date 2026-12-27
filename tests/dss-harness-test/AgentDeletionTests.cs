@@ -494,7 +494,7 @@ public sealed class AgentDeletionTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var worktree = await kit.CreateAgentAsync("ag");
         OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
-        var stamp = Path.Combine(worktree, ".git", WorktreeStamp.RepositoryFileName);
+        var stamp = Path.Combine(worktree, ".git", WorktreeStamp.FileName);
         var agents = kit.Harness.Agents(new UnknowableFileSystem(kit.Harness.FileSystem, stamp), kit.Harness.AnchorRegistryService);
 
         var dry = await agents.DeleteAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: false, discardUncommitted: false, Token);
@@ -523,7 +523,7 @@ public sealed class AgentDeletionTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var worktree = await kit.CreateAgentAsync("ag");
         OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
-        var stamp = Path.Combine(worktree, ".git", WorktreeStamp.RepositoryFileName);
+        var stamp = Path.Combine(worktree, ".git", WorktreeStamp.FileName);
         var agents = kit.Harness.Agents(new UnknowableFileSystem(kit.Harness.FileSystem, stamp), kit.Harness.AnchorRegistryService);
 
         await using var held = await HoldTheWorktreeAsync(kit, worktree);
@@ -557,7 +557,7 @@ public sealed class AgentDeletionTests
         var worktree = await kit.CreateAgentAsync("ag");
         OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
         var layout = new HarnessLayout(kit.Main, kit.Main);
-        var stamp = Path.Combine(worktree, ".git", WorktreeStamp.RepositoryFileName);
+        var stamp = Path.Combine(worktree, ".git", WorktreeStamp.FileName);
         var agents = kit.Harness.Agents(new UnknowableFileSystem(kit.Harness.FileSystem, stamp), kit.Harness.AnchorRegistryService);
         File.WriteAllText(layout.LockFile, "not the lock");
         var locked = Assert.Throws<HarnessException>(() => kit.Harness.RunLock.Read(layout)).Message;
@@ -2432,7 +2432,8 @@ public sealed class AgentDeletionTests
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        kit.Harness.FileSystem.DeleteDirectory(await kit.CreateLegacyAgentAsync("ag"));
+        kit.Harness.FileSystem.DeleteDirectory(await kit.CreateAgentAsync("ag", empty: true));
+        kit.Harness.FileSystem.DeleteDirectory(await kit.LinkedWorktreeAsync("ag"));
         var agents = kit.Harness.Agents(new UnwritableRecord(kit.Harness.FileSystem, kit.Layout.AgentRecordFile("ag")), kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.DeleteAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, discardUncommitted: true, Token);
@@ -2510,8 +2511,7 @@ public sealed class AgentDeletionTests
 
     /// <summary>
     /// git's record of another worktree that cannot be read, whose name could be the one git gave the agent's, keeps nothing of
-    /// an agent whose own record reads: its worktree, one of git's linked worktrees as an earlier version made them, is named by
-    /// that record before its removal, so the other's is another's after it too - the dry run goes through (0) and so does the
+    /// an agent whose worktree is gone, where git's own record of one at that place reads: it is named by that record before its removal, so the other's is another's after it too - the dry run goes through (0) and so does the
     /// --apply. Red where the record is looked for after the removal as if none had named the worktree (AgentService.LeftAsync's
     /// named): the --apply ended incomplete over a record the dry run had told for another's.
     /// </summary>
@@ -2520,16 +2520,19 @@ public sealed class AgentDeletionTests
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var tree = await kit.CreateLegacyAgentAsync("ag");
+        var tree = await kit.CreateAgentAsync("ag", empty: true);
+        kit.Harness.FileSystem.DeleteDirectory(tree);
+        await kit.LinkedWorktreeAsync("ag");
         var other = temp.Combine("elsewhere", "ag");
         await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", other);
         var record = (await kit.Harness.GitClient.GetLocationAsync(other, Token))!.GitDirectory;
 
         Assert.Equal("ag1", Path.GetFileName(record));
+        kit.Harness.FileSystem.DeleteDirectory(tree);
 
         var agents = kit.Harness.Agents(new Held(kit.Harness.FileSystem, Path.Combine(record, "gitdir"), denied: true), kit.Harness.AnchorRegistryService);
-        var dry = await agents.DeleteAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: false, discardUncommitted: false, Token);
-        var applied = await agents.DeleteAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, discardUncommitted: false, Token);
+        var dry = await agents.DeleteAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: false, discardUncommitted: true, Token);
+        var applied = await agents.DeleteAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, discardUncommitted: true, Token);
 
         Assert.True(dry.Succeeded, OrchestrationKit.Describe(dry));
         Assert.True(applied.Succeeded, OrchestrationKit.Describe(applied));
@@ -2599,7 +2602,7 @@ public sealed class AgentDeletionTests
         }
 
         var agents = kit.Harness.Agents(
-            first == "a stamp" ? new UnknowableFileSystem(kit.Harness.FileSystem, Path.Combine(worktree, ".git", WorktreeStamp.RepositoryFileName)) : kit.Harness.FileSystem,
+            first == "a stamp" ? new UnknowableFileSystem(kit.Harness.FileSystem, Path.Combine(worktree, ".git", WorktreeStamp.FileName)) : kit.Harness.FileSystem,
             kit.Harness.AnchorRegistryService,
             hostCopies: new HostCopyRemover(new NoHosts(), new NoHosts(), kit.Harness.RunLock, new Held(kit.Harness.FileSystem, HostCopyRecord.PathOf(layout)), kit.Harness.Platform));
 
@@ -3401,8 +3404,8 @@ public sealed class AgentDeletionTests
     }
 
     /// <summary>
-    /// The real file system, except that the times of the file a worktree's stamp is taken from - of a linked worktree or of an
-    /// agent's repository of its own - are held by another program.
+    /// The real file system, except that the times of the file the stamp of an agent's repository is taken from are
+    /// held by another program.
     /// </summary>
     private sealed class StampHeld(IFileSystem inner) : PassThroughFileSystem(inner)
     {
@@ -3416,8 +3419,7 @@ public sealed class AgentDeletionTests
             => Stamps(path) ? throw new IOException(Why) : base.LastWriteTimeUtc(path);
 
         private static bool Stamps(string path)
-            => path.EndsWith(Path.DirectorySeparatorChar + WorktreeStamp.FileOf(ownRepository: false), StringComparison.Ordinal)
-                || path.EndsWith(Path.DirectorySeparatorChar + WorktreeStamp.FileOf(ownRepository: true), StringComparison.Ordinal);
+            => path.EndsWith(Path.DirectorySeparatorChar + WorktreeStamp.FileName, StringComparison.Ordinal);
     }
 
     /// <summary>

@@ -1003,6 +1003,19 @@ public static class PlatformPaths
     }
 
     /// <summary>
+    /// <paramref name="name"/> without the dots and spaces at its end, which Windows drops from the last name of a path it is
+    /// handed (<c>npm.cmd. </c> is <c>npm.cmd</c>): the one spelling of that rule, for every reading of a name as Windows
+    /// reaches it. Empty where that is all it is.
+    /// </summary>
+    /// <param name="name">A name, or a path by its last one.</param>
+    public static string WindowsEndless(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        return name.TrimEnd('.', ' ');
+    }
+
+    /// <summary>
     /// The parts of <paramref name="path"/> below where it starts as a system takes them making a whole path of its text:
     /// <c>.</c> and empty ones dropped and each <c>..</c> taking the part before it away, never past where it starts
     /// (<see cref="Walked"/>); and on Windows, read at either separator, its own tidying first and last - a part a separator
@@ -1035,7 +1048,7 @@ public static class PlatformPaths
 
         if (names[^1].Length > 0 && parts.Count > 0)
         {
-            var last = parts[^1].TrimEnd('.', ' ');
+            var last = WindowsEndless(parts[^1]);
 
             if (last.Length > 0)
             {

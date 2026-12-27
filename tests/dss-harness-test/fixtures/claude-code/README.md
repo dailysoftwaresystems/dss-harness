@@ -10,8 +10,7 @@ One folder a channel, each the curated recordings of one probe of it. A channel'
 only while its recordings are of a version this tool takes, and no two folders hold the same
 version:
 
-- `oldest` - 2.1.331, the oldest version this tool takes, recorded 2026-12-21.
-- `stable` - 2.1.352, what the npm `stable` dist-tag named, recorded 2026-12-21.
+- `stable` - 2.1.352, the oldest version this tool takes, what the npm `stable` dist-tag named, recorded 2026-12-21.
 - `latest` - 2.1.354, what the npm `latest` dist-tag named, recorded 2026-12-21.
 
 `ClaudeCodeProbe.Recorded` lists the channels kept, each with its version, and a test holds that list to
@@ -94,11 +93,11 @@ rate limit's members of these rules, so a recording curated without them is refu
 ## Regenerating
 
 Install each channel into a scratch npm prefix of its own under one root, never globally:
-`npm install --prefix <root>/<channel> @anthropic-ai/claude-code@<version>` for `oldest`
-(2.1.331), `stable` and `latest`. Set `DSSHARNESS_TESTS_LIVE_CLAUDE` to one channel's
+`npm install --prefix <root>/<channel> @anthropic-ai/claude-code@<version>` for `stable`
+and `latest`. Set `DSSHARNESS_TESTS_LIVE_CLAUDE` to one channel's
 `claude` (`<root>/<channel>/node_modules/@anthropic-ai/claude-code/bin/claude.exe` on Windows); the
-other channels are looked for beside it, and `DSSHARNESS_TESTS_LIVE_CLAUDE_CHANNELS` (for example
-`oldest,latest`) narrows a run. Each of the probe's points is a test of its own, run against every
+other channel is looked for beside it, and `DSSHARNESS_TESTS_LIVE_CLAUDE_CHANNELS` (for example
+`latest`) narrows a run. Each of the probe's points is a test of its own, run against every
 channel at once. Each launch is made as a person's terminal makes it: a Claude Code session's own
 variables (`CLAUDECODE`, `CLAUDE_CODE_*`, `ANTHROPIC_*` and the like), which a test run from inside
 one inherits, are cleared from its environment, since one of them changes what the probe measures.

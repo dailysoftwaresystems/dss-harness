@@ -2794,8 +2794,7 @@ public sealed class HeavyCommandsTests : IDisposable
     /// npm's .npmrc as npm's ini reads it - a key alone true, one given nothing true for a flag, the last of two standing,
     /// a list, quotes, a comment after a value, a section's keys none of npm's but one named as the option or as a part of
     /// it, over which a variable that gives the option stands as over any value of it - with what npm
-    /// fills from a variable told by no reading where it may be one, and never else; yarn 1's .yarnrc, its --cwd for every
-    /// command or one; pnpm's workspace file, its global, read as written beside a key pnpm fills from a variable, which
+    /// fills from a variable told by no reading where it may be one, and never else; pnpm's workspace file, its global, read as written beside a key pnpm fills from a variable, which
     /// may be its global, so pnpm is heavy beside one alone too, saying why - but where a variable gives its global, which
     /// stands over what such a key may give as over one written. Light where the file says what leaves the
     /// command where it is; where a variable says so over it; where a word names the directory over it; where the program
@@ -2834,12 +2833,6 @@ public sealed class HeavyCommandsTests : IDisposable
     [InlineData(".npmrc", "workspaces=true", null, "npm --version", null)]
     [InlineData(".npmrc", "workspaces=true\nglobal=true", null, "pnpm run build", null)]
     [InlineData(".npmrc", "workspaces=true\n--cwd=web", null, "yarn run build", null)]
-    [InlineData(".yarnrc", "--cwd \"web\"", null, "yarn run build", "in the directory the '--cwd' of '{0}' names")]
-    [InlineData(".yarnrc", "lastUpdateCheck 1\n\"--run.cwd\" web", null, "yarn run build", "in the directory the '--run.cwd' of '{0}' names")]
-    [InlineData(".yarnrc", "--*.cwd web", null, "yarn run build", "in the directory the '--*.cwd' of '{0}' names")]
-    [InlineData(".yarnrc", "# --cwd web\n--install.flat true # --cwd web\ncwd web", null, "yarn run build", null)]
-    [InlineData(".yarnrc", "--cwd web", null, "yarn --cwd . run build", null)]
-    [InlineData(".yarnrc", "--cwd web", null, "npm run build", null)]
     [InlineData("pnpm-workspace.yaml", "global: true", null, "pnpm run build", "*global: true")]
     [InlineData("pnpm-workspace.yaml", "global: false", null, "pnpm run build", null)]
     [InlineData("pnpm-workspace.yaml", "global: true", "PNPM_CONFIG_GLOBAL=false", "pnpm run build", null)]
@@ -2878,36 +2871,67 @@ public sealed class HeavyCommandsTests : IDisposable
     }
 
     /// <summary>
-    /// A --cwd among yarn's words stands over the --cwd its project's .yarnrc gives it only where it is surely yarn's own:
-    /// before its command, a command of its own that hands nothing on, or a line with a -- after it. After its run's script's name,
-    /// or a script's named as its command, yarn 1 hands it to the script: no move of yarn's, the file's move stands, and the
-    /// script is handed an option, so yarn is heavy by its name - as it was when the word was read as yarn's, so these
-    /// rows pin the reading, and the set-up's (LegSetUpsTests.ASettingsFileThatMovesAManager_IsRefusedInASetUp) go red
-    /// where every word before a -- is read as yarn's own (ProgramTable.DirectoryOf, ProxiedWords.OwnUntil); and the --
-    /// row where where a line's -- stands is not read (SharedWords' _ended).
+    /// A --cwd is yarn's own as its first word alone, or among those of its add: one after its command is that command's, or
+    /// what it runs', so yarn is heavy by its name, handed an option, or its script here read. Red where every word before a -- is read as yarn's own (ProgramRow.MovedUntil).
     /// </summary>
     [Theory]
-    [InlineData("yarn run build --cwd .", "yarn")]
-    [InlineData("yarn run build --cwd . --", null)]
-    [InlineData("yarn build --cwd .", "yarn")]
-    [InlineData("yarn --cwd . run build", null)]
-    [InlineData("yarn install --cwd .", null)]
-    public void AWordYarnHandsItsScript_IsNoneOfItsOwn(string command, string? heavy)
+    [InlineData("yarn --cwd web run build", "dotnet")]
+    [InlineData("yarn --cwd=web run build", "dotnet")]
+    [InlineData("yarn run build --cwd web", "yarn")]
+    [InlineData("yarn run build -- --cwd web", null)]
+    [InlineData("yarn build --cwd web", "yarn")]
+    [InlineData("yarn install --cwd web", "yarn")]
+    [InlineData("yarn add x --cwd web", "dotnet")]
+    public void ACwd_IsYarnsOwnAsItsFirstWord(string command, string? heavy)
     {
         _temp.WriteFile("package.json", """{ "scripts": { "build": "eslint ." } }""");
-        _temp.WriteFile(".yarnrc", "--cwd web\n");
+        _temp.WriteFile(Path.Combine("web", "package.json"), """{ "scripts": { "build": "dotnet build", "postinstall": "dotnet build" } }""");
 
-        Assert.Equal(new CommandsRun(heavy, null), HeavyCommands.Read(command.Split(' '), Place(_temp.Path)));
+        Assert.Equal(heavy, HeavyCommands.Read(command.Split(' '), Place(_temp.Path)).Heavy);
+    }
+
+    /// <summary>
+    /// A command of yarn's in a project of yarn 1's is refused, 13, before anything of it is read, saying what tells it - the
+    /// packageManager of the project or of the workspace above it, up to the tree's root, or the yarn.lock yarn 1 wrote - and
+    /// what to use instead; a project another says otherwise of nearer, a later yarn's settings or lock file, another
+    /// manager's command, and yarn asked its version are read as ever. Red where nothing looks for it (RunnerStart.ServedYarn).
+    /// </summary>
+    [Theory]
+    [InlineData("package.json", """{ "packageManager": "yarn@1.22.22+sha512.a" }""", "yarn install", "names 'yarn@1.22.22+sha512.a' as its package manager")]
+    [InlineData("yarn.lock", "# THIS IS AN AUTOGENERATED FILE.\n# yarn lockfile v1\n\n", "yarnpkg", "is one yarn 1 wrote")]
+    [InlineData("yarn.lock", "# yarn lockfile v1\r\n", "yarn run build", "is one yarn 1 wrote")]
+    [InlineData("yarn.lock", "# yarn lockfile v1\n", "npm run build", null)]
+    [InlineData("yarn.lock", "# yarn lockfile v1\n", "yarn --version", null)]
+    [InlineData("yarn.lock", "__metadata:\n  version: 8\n", "yarn run build", null)]
+    [InlineData("package.json", """{ "packageManager": "yarn@4.19.0" }""", "yarn run build", null)]
+    [InlineData("package.json", """{ "packageManager": "yarn@10.0.0" }""", "yarn run build", null)]
+    public void AProjectOfYarn1s_IsRefused(string file, string text, string command, string? why)
+    {
+        var told = _temp.WriteFile(file, text);
+        _temp.WriteFile(Path.Combine("web", "package.json"), """{ "scripts": { "build": "eslint ." } }""");
+        CommandsRun Read() => HeavyCommands.Read(command.Split(' '), new CommandPlace(_temp.Combine("web"), _temp.Path, _harness.Platform.PlatformKey, _harness.FileSystem, _ => null, () => []));
+
+        if (why is null)
+        {
+            Assert.Null(Read().Heavy);
+            return;
+        }
+
+        var refused = Assert.Throws<HarnessException>(Read);
+        Assert.Equal((HarnessExit.Refused, $"'{told}' {why}, and yarn 1 is not served: move the project to yarn 4 ('corepack use yarn@4' in its root), npm or pnpm."), (refused.ExitCode, refused.Message));
+
+        // What stands nearer says which yarn it is.
+        _temp.WriteFile(Path.Combine("web", ".yarnrc.yml"), "nodeLinker: node-modules\n");
+        Assert.Null(Record.Exception(() => { Read(); }));
     }
 
     /// <summary>
     /// Two settings files on one way up are both read: npm's project's .npmrc that leaves it where it is hides not the one
-    /// of the workspace above, which npm reads in its place, nor yarn's nearest .yarnrc that names no directory one above
-    /// that does. Red where a walk ends at the first file it finds (ManagerSettings.OfNpm, ManagerSettings.OfYarn).
+    /// of the workspace above, which npm reads in its place. Red where a walk ends at the first file it finds
+    /// (ManagerSettings.OfNpm).
     /// </summary>
     [Theory]
     [InlineData(".npmrc", "workspaces=false\n", "global=true\n", "npm run build")]
-    [InlineData(".yarnrc", "--flat true\n", "--cwd web\n", "yarn run build")]
     public void ASettingsFileBelowAnother_HidesNotTheOneAbove(string file, string near, string above, string command)
     {
         _temp.WriteFile("package.json", """{ "workspaces": ["pkg"], "scripts": { "build": "eslint ." } }""");
@@ -2929,7 +2953,6 @@ public sealed class HeavyCommandsTests : IDisposable
     public void AManagersProjectPastAPlaceTheWalkCannotSeePast_IsRaisedNamingIt()
     {
         _temp.WriteFile("package.json", """{ "scripts": { "install": "eslint ." } }""");
-        _temp.WriteFile(".yarnrc", "--cwd web\n");
 
         var untold = new UntoldOn(_harness.FileSystem, nameof(IFileSystem.ResolveLinks), _temp.Path);
         var place = new CommandPlace(_temp.Path, _temp.Path, _harness.Platform.PlatformKey, untold, _ => null, () => []);
@@ -2943,7 +2966,7 @@ public sealed class HeavyCommandsTests : IDisposable
     /// The .npmrc npm reads is its root's, wherever below it npm starts: the project's own, or the one of a project above
     /// whose workspaces hold that project, which npm reads in its place, never the project's then - never one beside where
     /// npm starts, nor one above whose packages do not hold the project; the project a word's --prefix names has its own.
-    /// yarn 1's is in every directory from where it starts up. Red where the file is sought beside the start, where the
+    /// Red where the file is sought beside the start, where the
     /// root's is left out or the workspace's own read beside it, or where a project above is read whatever its packages
     /// (ManagerSettings.OfNpm, NpmWorkspaces.RootOf).
     /// </summary>
@@ -2956,9 +2979,6 @@ public sealed class HeavyCommandsTests : IDisposable
     [InlineData("mid/pkg/.npmrc", "mid/pkg", "npm run build", true)]
     [InlineData("pkg/.npmrc", "", "npm run build", false)]
     [InlineData("pkg/.npmrc", "", "npm --prefix pkg run build", true)]
-    [InlineData(".yarnrc", "pkg/src", "yarn run build", true)]
-    [InlineData("pkg/src/.yarnrc", "pkg/src", "yarn run build", true)]
-    [InlineData("pkg/src/.yarnrc", "pkg", "yarn run build", false)]
     public void TheSettingsFilesAManagerReads_AreThoseOfTheProjectItRunsIn(string file, string start, string command, bool read)
     {
         const string Light = """{ "scripts": { "build": "eslint ." } }""";
@@ -2970,7 +2990,7 @@ public sealed class HeavyCommandsTests : IDisposable
             _temp.WriteFile(Path.Combine([.. project.Split('/'), "package.json"]), Light);
         }
 
-        _temp.WriteFile(Path.Combine(file.Split('/')), file.EndsWith(".yarnrc", StringComparison.Ordinal) ? "--cwd web\n" : "global=true\n");
+        _temp.WriteFile(Path.Combine(file.Split('/')), "global=true\n");
 
         var from = start.Length == 0 ? _temp.Path : _temp.Combine(start.Split('/'));
         Directory.CreateDirectory(from);
@@ -2981,14 +3001,12 @@ public sealed class HeavyCommandsTests : IDisposable
 
     /// <summary>
     /// A settings file that is there and cannot be read may hold anything: the command is heavy by its manager's name, saying
-    /// the file and what its read said - but yarn's where a word names its directory, which stands over what it may hold.
+    /// the file and what its read said.
     /// Red where it is read as one that is not there.
     /// </summary>
     [Theory]
     [InlineData(".npmrc", "npm run build", true)]
     [InlineData(".npmrc", "yarn run build", false)]
-    [InlineData(".yarnrc", "yarn run build", true)]
-    [InlineData(".yarnrc", "yarn --cwd . run build", false)]
     public void ASettingsFileThatDoesNotRead_LeavesItsManagerHeavy_SayingWhy(string file, string command, bool heavy)
     {
         Scripts([("build", "eslint .")]);
@@ -3031,13 +3049,12 @@ public sealed class HeavyCommandsTests : IDisposable
 
     /// <summary>
     /// The settings files of a manager's project are read once for a line, however many commands its scripts run there, in
-    /// steps linear in their lines - counted at the path the row wrote, so one the machine holds above (a .yarnrc in the
-    /// account's home) is not. Red where each command reads its file again (ProjectScripts.Moves), or a line goes through
+    /// steps linear in their lines - counted at the path the row wrote, so one the machine holds above is not.
+    /// Red where each command reads its file again (ProjectScripts.Says), or a line goes through
     /// those before it.
     /// </summary>
     [Theory]
     [InlineData(".npmrc", "npm", "workspace{0}=x", "workspaces=false")]
-    [InlineData(".yarnrc", "yarn", "--run.folder{0} x", "--flat true")]
     public void AManagersSettingsFiles_AreReadOnceForALine_InStepsLinearInThem(string file, string manager, string line, string last)
     {
         LinearWork.Holds(
@@ -3059,16 +3076,14 @@ public sealed class HeavyCommandsTests : IDisposable
     }
 
     /// <summary>
-    /// A settings file above many projects a manager's scripts move it to is read once for a line, by its path, and yarn's
-    /// way up from each walked once, in steps linear in the projects and the file's lines - counted at the path the row
+    /// A settings file above many projects a manager's scripts move it to is read once for a line, by its path, in steps linear in the projects and the file's lines - counted at the path the row
     /// wrote, so one the machine holds above is not, each project and line named at one width, so each costs the same. Each
     /// project gives the next one's script's name too, for a manager moved where it starts reads its words there as well
-    /// (yarn's --cwd, npm's --prefix), and yarn runs a name the project gives no script as a program, heavy by its name. Red where what a file says is kept by the directory the manager starts
-    /// in alone (ProjectScripts.Says), or yarn's way up is walked again from each (ProjectScripts.WayUp).
+    /// (npm's --prefix). Red where what a file says is kept by the directory the manager starts
+    /// in alone (ProjectScripts.Says).
     /// </summary>
     [Theory]
     [InlineData(".npmrc", "npm --prefix ../p{0} run s{0}", "workspace{0}=x", "workspaces=false")]
-    [InlineData(".yarnrc", "yarn --cwd ../p{0} run s{0}", "--run.folder{0} x", "--flat true")]
     public void ASettingsFileAboveManyProjects_IsReadOnceForALine_InStepsLinearInThem(string file, string run, string line, string last)
     {
         var manager = run.Split(' ')[0];
@@ -3100,18 +3115,13 @@ public sealed class HeavyCommandsTests : IDisposable
     }
 
     /// <summary>
-    /// yarn's way up to its .yarnrc is walked once from each directory for a check, so a way up from below one walked
-    /// before ends where it meets it: steps linear in the directories it starts in, however deep each lies. Red where the
-    /// way up from each start is walked again to the root (ProjectScripts.WayUp).
+    /// Which yarn a project is of is looked for once in each directory for a check, so a look from below one looked from
+    /// before ends where it meets it: steps linear in the projects yarn starts in, however deep each lies. Red where the way
+    /// up from each is gone again to the tree's root (ProjectScripts.FirstYarn).
     /// </summary>
     [Fact]
-    public void YarnsWayUp_IsWalkedOnceFromEachDirectory_InStepsLinearInThem()
-    {
-        _temp.WriteFile(".yarnrc", "--flat true\n");
-
-        var yarn = ProgramTable.RowOf("yarn")!;
-
-        LinearWork.Holds(
+    public void WhichYarnAProjectIsOf_IsLookedForOnceInEachDirectory()
+        => LinearWork.Holds(
             count =>
             {
                 var starts = Enumerable.Range(1, count).Select(depth => Path.Combine([_temp.Path, .. Enumerable.Repeat("p", depth)])).ToList();
@@ -3120,16 +3130,11 @@ public sealed class HeavyCommandsTests : IDisposable
                 {
                     var scripts = new ProjectScripts();
 
-                    foreach (var start in starts)
-                    {
-                        // What it finds the machine may say past the row's own .yarnrc, which names no directory.
-                        Assert.NotNull(ManagerSettings.Moving(yarn, new RunnerTree(_harness.FileSystem, start, scripts) { Project = _ => new ReadPlace(start, null) { From = start } }));
-                    }
+                    Assert.All(starts, start => Assert.Null(scripts.FirstYarn(_harness.FileSystem, start, _temp.Path)));
                 };
             },
             8,
             "the directories yarn starts in, one below the other");
-    }
 
     /// <summary>
     /// npm's root is found from each project in steps linear in the projects it starts in: projects side by side, each a
@@ -4237,9 +4242,8 @@ public sealed class HeavyCommandsTests : IDisposable
     }
 
     /// <summary>
-    /// yarn's installs run the project's lifecycle scripts, yarn 1's and yarn 4's at once (yarn 1.22.22's lib/cli.js, yarn
-    /// 4.19.0's bin/yarn.js): given no command, install, and each command either runs an install after - add with a package
-    /// named too, as yarn 1 wraps it - and its pack, npm publish and version theirs; another of its commands is not read
+    /// yarn's installs run the project's lifecycle scripts (yarn 4.19.0's bin/yarn.js): given no command, install, and each
+    /// command it runs an install after - add with a package named too - and its pack, npm publish and version theirs; another of its commands is not read
     /// here, for yarn runs a project's script or a package's program by its name too: heavy by yarn's name. Which of
     /// pnpm's commands install is not read from its code: every command of its (RunnerStart.PnpmCommands) but a script's
     /// run and those that run a program is read as an install running every lifecycle script the project defines, pnpm's

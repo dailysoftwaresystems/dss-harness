@@ -1080,7 +1080,7 @@ public sealed class CSharpResolverTests
         await CSharpTrees.BindAsync(build, temp, entries);
         var gone = MsbuildDouble.Written(temp.Combine("App", "App.csproj"), "net8.0", build.IntermediateOf(temp.Combine("App", "App.csproj"), "net8.0"))[0];
         File.Delete(gone);
-        var why = $"its build for net8.0 is not compiled: its source '{gone}' is not there";
+        var why = $"its build for net8.0 is not compiled: its source '{Path.GetFileName(gone)}' is not there";
 
         var bound = await CSharpTrees.BindAsync(build, temp, entries);
 
@@ -1440,7 +1440,7 @@ public sealed class CSharpResolverTests
 
         Assert.Equal(["msbuild", "restore"], build.Started.Select(request => MsbuildDouble.Verb(request)));
         Assert.Equal(
-            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: not restored: 'dotnet msbuild {project} -nologo -noAutoResponse -t:Restore -Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false -getProperty:MSBuildProjectFullPath' in '{Path.GetDirectoryName(project)}' failed: {project} : error NU1101: Unable to find package Gone. No packages exist with this id in source(s): offline - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it", CodeGraphResolverMarks.Unbound),
+            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: not restored: 'dotnet msbuild App.csproj -nologo -noAutoResponse -t:Restore -Property:RestoreConfigFile=../nuget.config -RestoreProperty:RestoreConfigFile=../nuget.config -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false -getProperty:MSBuildProjectFullPath' in 'App' failed: App/App.csproj : error NU1101: Unable to find package Gone. No packages exist with this id in source(s): offline - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it", CodeGraphResolverMarks.Unbound),
             bound["App/Shop.cs"].Extract.Dynamic[0]);
         Assert.All(bound["App/Shop.cs"].Extract.References, reference => Assert.Equal([], reference.Targets!));
     }
@@ -1453,8 +1453,8 @@ public sealed class CSharpResolverTests
     [Theory]
     [InlineData("error NU1101: Unable to find package Microsoft.NETCore.App.Ref. No packages exist with this id in source(s): offline", Lacking)]
     [InlineData("error NU1102: Unable to find package Microsoft.NETCore.App.Ref with version (= 10.0.15)", Lacking)]
-    [InlineData("error NU1301: Unable to load the service index for source https://feed.example/v3/index.json.", " - a package source the repository's NuGet configuration names was not reached, or asks for a sign-in: run 'dotnet restore App/App.csproj --interactive' once, which signs in where the source asks for it")]
-    [InlineData("error NU1900: Warning As Error: Error occurred while getting package vulnerability data", " - a package source was not reached, or asks for a sign-in, so nothing told whether the packages have known vulnerabilities, a warning this project takes for an error: run 'dotnet restore App/App.csproj --interactive' once, which signs in where the source asks for it, or name NU1900 in the project's WarningsNotAsErrors")]
+    [InlineData("error NU1301: Unable to load the service index for source https://feed.example/v3/index.json.", " - a package source the repository's NuGet configuration names was not reached, or asks for a sign-in: run 'dotnet restore App/App.csproj --interactive' from the tree's root once, which signs in where the source asks for it")]
+    [InlineData("error NU1900: Warning As Error: Error occurred while getting package vulnerability data", " - a package source was not reached, or asks for a sign-in, so nothing told whether the packages have known vulnerabilities, a warning this project takes for an error: run 'dotnet restore App/App.csproj --interactive' from the tree's root once, which signs in where the source asks for it, or name NU1900 in the project's WarningsNotAsErrors")]
     [InlineData("error MSB4019: The imported project was not found", "")]
     public async Task ARestoreThatLacksAPackage_WithNoSourceNamed_NamesItAndHowToHaveIt_AndItsProjectIsLackingWhole(string error, string toHaveIt)
     {
@@ -1475,7 +1475,7 @@ public sealed class CSharpResolverTests
     }
 
     /// <summary>What a person does for a package no source was asked for.</summary>
-    private const string Lacking = " - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run 'dotnet restore App/App.csproj' once where its packages can be had, which keeps what it lacks there";
+    private const string Lacking = " - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run 'dotnet restore App/App.csproj' from the tree's root once, where its packages can be had, which keeps what it lacks there";
 
     /// <summary>
     /// A tree of one project, <c>App/App.csproj</c> - an SDK project, or <paramref name="spec"/> - of one file, <c>App/Shop.cs</c>;

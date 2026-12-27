@@ -340,7 +340,7 @@ internal sealed class GraphLookupsHeld : IGraphLookups
         => CodebaseGraphQueries.Split(named.Qualified).Concat(CodebaseGraphQueries.Split(named.Summary ?? string.Empty)).Concat(CodebaseGraphQueries.Split(named.Path));
 
     /// <inheritdoc/>
-    public GraphFileSaid? Said(string path) => Extract(path) is { } extract ? new(extract.Bound, extract.Dynamic.Count > 0, [.. extract.Marks], GraphFileSaid.LacksOf(extract)) : null;
+    public GraphFileSaid? Said(string path) => Extract(path) is { } extract ? new(extract.Bound, extract.HoldsUnbound, [.. extract.Marks], GraphFileSaid.LacksOf(extract)) : null;
 
     /// <inheritdoc/>
     public IReadOnlyList<(string From, int Line)> Making(string path)

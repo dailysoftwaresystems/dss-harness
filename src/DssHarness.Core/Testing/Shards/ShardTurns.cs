@@ -12,8 +12,10 @@ namespace DssHarness.Core.Testing.Shards;
 /// <param name="most">How many shards may run at once, at least one.</param>
 public sealed class ShardTurns(int most)
 {
-    // Never disposed: a turn given back after its run was abandoned finds it, and it holds nothing of the system's.
-    private readonly SemaphoreSlim _turns = new(most > 0 ? most : throw new ArgumentOutOfRangeException(nameof(most), most, "At least one shard always may run."));
+    // Counted here and by no semaphore of the runtime's, which hands a wait its one turn before it says what else is free: what is free and who waits are one under this lock.
+    private readonly Lock _turning = new();
+    private readonly LinkedList<Waiting> _waiting = new();
+    private int _free = most > 0 ? most : throw new ArgumentOutOfRangeException(nameof(most), most, "At least one shard always may run.");
 
     /// <summary>How many shards may run at once.</summary>
     public int Most { get; } = most;
@@ -31,12 +33,20 @@ public sealed class ShardTurns(int most)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(upTo, 1);
 
-        return TakesOneFree() ? new TurnsTaken(_turns, 1 + FreeOnes(upTo - 1)) : null;
+        lock (_turning)
+        {
+            var taken = Math.Min(upTo, _free);
+
+            _free -= taken;
+
+            return taken > 0 ? new TurnsTaken(this, taken) : null;
+        }
     }
 
     /// <summary>
     /// Takes the turns that are free now, up to <paramref name="upTo"/> of them together (<see cref="TryTake"/>); where none
-    /// is, waits for one, then takes each other that is free with it: held until the answer is disposed.
+    /// is, waits for one, which those that wait are given in the order they came, and has with it each other that is free once
+    /// each of them has one: held until the answer is disposed.
     /// </summary>
     /// <param name="upTo">The most it takes, at least one.</param>
     /// <param name="waits">Told once, where none is free and it waits.</param>
@@ -55,40 +65,110 @@ public sealed class ShardTurns(int most)
         }
 
         waits?.Invoke();
-        await _turns.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        return new TurnsTaken(_turns, 1 + FreeOnes(upTo - 1));
-    }
+        var waiting = new Waiting(upTo);
+        TurnsTaken? taken;
 
-    /// <summary>Takes each of up to <paramref name="most"/> turns that is free now; how many it took.</summary>
-    private int FreeOnes(int most)
-    {
-        var taken = 0;
-
-        while (taken < most && TakesOneFree())
+        // One may have come back since the look.
+        lock (_turning)
         {
-            taken++;
+            taken = TryTake(upTo);
+
+            if (taken is null)
+            {
+                _waiting.AddLast(waiting.Place);
+            }
         }
 
-        return taken;
+        if (taken is not null)
+        {
+            return taken;
+        }
+
+        await using (cancellationToken.Register(() => Stop(waiting, cancellationToken)).ConfigureAwait(false))
+        {
+            return await waiting.Taken.Task.ConfigureAwait(false);
+        }
     }
 
-    /// <summary>
-    /// Whether a turn was free now, and is taken. Asked under the semaphore's own lock, which a zero-timeout
-    /// <see cref="SemaphoreSlim.WaitAsync(int, CancellationToken)"/> takes and answers at once, never leaving a waiter: a
-    /// zero-timeout <see cref="SemaphoreSlim.Wait(int, CancellationToken)"/> reads the count outside it, and a give-back
-    /// hands its waiters their turns before it counts the rest, so a wait it woke could find the rest not yet free.
-    /// </summary>
-    private bool TakesOneFree() => _turns.WaitAsync(0, CancellationToken.None).GetAwaiter().GetResult();
+    /// <summary>Gives <paramref name="count"/> turns back: one to each that waits, in order, while there are any; then what is left to those served, in order, up to what each asked.</summary>
+    internal void GiveBack(int count)
+    {
+        var served = new List<Waiting>();
+
+        lock (_turning)
+        {
+            _free += count;
+
+            while (_free > 0 && _waiting.First is { } first)
+            {
+                Work.Step();
+                _waiting.RemoveFirst();
+                _free--;
+                served.Add(first.Value);
+            }
+
+            foreach (var waiting in served)
+            {
+                var more = Math.Min(waiting.UpTo - 1, _free);
+
+                _free -= more;
+                waiting.Given = 1 + more;
+            }
+        }
+
+        foreach (var waiting in served)
+        {
+            waiting.Taken.SetResult(new TurnsTaken(this, waiting.Given));
+        }
+    }
+
+    /// <summary>Ends a wait with no turn, unless one has reached it.</summary>
+    private void Stop(Waiting waiting, CancellationToken cancellationToken)
+    {
+        lock (_turning)
+        {
+            if (waiting.Place.List is null)
+            {
+                return;
+            }
+
+            _waiting.Remove(waiting.Place);
+        }
+
+        waiting.Taken.SetCanceled(cancellationToken);
+    }
+
+    /// <summary>One that waits for a turn.</summary>
+    private sealed class Waiting
+    {
+        public Waiting(int upTo)
+        {
+            UpTo = upTo;
+            Place = new(this);
+        }
+
+        /// <summary>The most it takes.</summary>
+        public int UpTo { get; }
+
+        /// <summary>Where it stands among those that wait; in no list once it is served or stopped.</summary>
+        public LinkedListNode<Waiting> Place { get; }
+
+        /// <summary>How many it was given.</summary>
+        public int Given { get; set; }
+
+        /// <summary>What it is answered: what goes on from it runs by itself, never in the give-back.</summary>
+        public TaskCompletionSource<TurnsTaken> Taken { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 }
 
 /// <summary>Turns taken together, each given back once.</summary>
 public sealed class TurnsTaken : IDisposable
 {
-    private readonly SemaphoreSlim _turns;
+    private readonly ShardTurns _turns;
     private readonly Lock _giving = new();
 
-    internal TurnsTaken(SemaphoreSlim turns, int count)
+    internal TurnsTaken(ShardTurns turns, int count)
     {
         _turns = turns;
         Count = count;
@@ -107,7 +187,7 @@ public sealed class TurnsTaken : IDisposable
         {
             if (Count > count)
             {
-                _turns.Release(Count - count);
+                _turns.GiveBack(Count - count);
                 Count = count;
             }
         }

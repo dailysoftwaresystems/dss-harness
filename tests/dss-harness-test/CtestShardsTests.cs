@@ -348,4 +348,12 @@ public sealed class CtestShardsTests : IDisposable
         => Shards.Tests(_temp.Path, "ctest", results => ["--test-dir", "b", "-L", "net", .. more?.Invoke(results) ?? []], answers);
 
     private static TestUnit Unit(string name) => new(name, [new ListedTest(name, name)]);
+
+    /// <summary>A command that names the build directory names the side before in its stead, which stands within it, once: named again within itself there is no such directory, and ctest says nothing of why.</summary>
+    [Theory]
+    [InlineData("/x/build", "/x/build", "/x/build/.harness-before/b")]
+    [InlineData("--test-dir=/x/build", "/x/build", "--test-dir=/x/build/.harness-before/b")]
+    [InlineData("/x", "/x/build", "/x")]
+    public void TheSideBefore_IsNamedOnce_InTheBuildsStead(string word, string build, string named)
+        => Assert.Equal(named, CtestShards.InStead(word, build, build + "/.harness-before/b", StringComparison.Ordinal));
 }

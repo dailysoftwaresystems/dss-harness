@@ -89,7 +89,7 @@ public sealed class ClaudeCodeUpdateService(
     Output.IHarnessOutput? output = null)
 {
     /// <summary>The version this tool needs, the oldest it takes: one the probe recorded and seen running every model <c>init</c> writes, by its number and never a channel's name.</summary>
-    public const string Needed = "2.1.331";
+    public const string Needed = "2.1.352";
 
     /// <summary>The name in the tool's own environment that turns installing and updating off.</summary>
     public const string UpdatesVariable = "DISABLE_UPDATES";
@@ -146,7 +146,7 @@ public sealed class ClaudeCodeUpdateService(
     /// whose arguments cmd.exe reads again, or a PowerShell script, which only PowerShell starts.
     /// </summary>
     private static bool IsBatch(string program)
-        => BatchFiles.Is(program) || Path.GetExtension(program.TrimEnd('.', ' ')).Equals(".ps1", StringComparison.OrdinalIgnoreCase);
+        => BatchFiles.Is(program) || Path.GetExtension(PlatformPaths.WindowsEndless(program)).Equals(".ps1", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Makes the Claude Code a run's step or a side-task needs ready, or the refusal that says why it cannot be, in the

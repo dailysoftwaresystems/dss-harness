@@ -2684,12 +2684,11 @@ public sealed class LegRunService(
             ledger.Transition(leg.Name, heldOutside);
         }
 
-        // A leg whose ground writes a linked worktree an earlier version of this tool made says so on its line, as a
-        // launch over one says it at its start: inside the isolation git add and git fetch fail there, and the remedy
-        // names the verbs that give the agent a repository of its own.
-        foreach (var legacy in held.LegacyWorktrees)
+        // A leg whose ground writes one of git's linked worktrees says so on its line, as a launch over one says it at its
+        // start: inside the isolation git add and git fetch fail there.
+        foreach (var linked in held.LinkedWorktrees)
         {
-            ledger.Transition(leg.Name, legacy);
+            ledger.Transition(leg.Name, linked);
         }
 
         foreach (var hidden in held.HiddenOnADrive)
