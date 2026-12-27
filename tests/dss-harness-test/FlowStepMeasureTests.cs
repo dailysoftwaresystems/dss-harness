@@ -2960,6 +2960,8 @@ public sealed class FlowStepMeasureTests
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
             int asked;
+            var held = _held.GetValueOrDefault(run.Step.Name);
+            var script = _scripts.GetValueOrDefault(run.Step.Name, (_, _) => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
 
             lock (_begun)
             {
@@ -2967,9 +2969,7 @@ public sealed class FlowStepMeasureTests
                 _begun.Made(run.Step.Name);
             }
 
-            var answer = _held.TryGetValue(run.Step.Name, out var held)
-                ? held.Hand(cancellationToken)
-                : _scripts.GetValueOrDefault(run.Step.Name, (_, _) => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run, asked).WaitAsync(cancellationToken);
+            var answer = held is not null ? held.Hand(cancellationToken) : script(run, asked).WaitAsync(cancellationToken);
 
             return await answer;
         }

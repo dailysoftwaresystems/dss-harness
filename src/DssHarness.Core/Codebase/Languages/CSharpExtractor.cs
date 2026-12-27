@@ -1,6 +1,9 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Walks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -218,6 +221,54 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
     /// <summary>The limits of the reading of syntax alone (<see cref="CodeUnseen"/>) a file the compiler binds has not: what its binding reads exactly, or says otherwise.</summary>
     private static readonly string[] BoundAway = ["preprocessor-branches", "untyped-values", "untyped-reads", "generic-extensions", "project-code"];
+
+    /// <summary>What is said of a file taken out that no project file names, to follow it.</summary>
+    internal const string TakenInByNone = "it was taken out, and no project file says it took it in: a project that compiled it all the same, by a value its file does not tell or an item taken out too, is not known, "
+        + $"so a test of it may be missed - `{ToolPackage.Command} {TestService.CommandName}` without {AffectedSince.Option} runs every one";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each source no project file of the tree says it takes in, though one may have compiled it, by a value no text tells or by an item the change took out. None of a file whose project went with it, nor where no project stands.
+    /// </remarks>
+    public IEnumerable<(string Path, string Why)> CompiledByNone(CodeFilesTakenOut taken)
+    {
+        ArgumentNullException.ThrowIfNull(taken);
+        var sources = taken.Files.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (sources.Count == 0 || !Work.Each(taken.Standing).Any(IsProject))
+        {
+            return [];
+        }
+
+        var projects = taken.Files.Where(IsProject).Select(CodeGraphIds.DirectoryOf).ToHashSet(StringComparer.Ordinal);
+        sources = [.. sources.Where(path => !Below(path) && !taken.IsBuilt(path))];
+
+        if (sources.Count == 0)
+        {
+            return [];
+        }
+
+        // Asked of the project files themselves: the graph holds no set of a folder the file was the last of.
+        var sets = new CodeFileSets(Work.Each(taken.Standing).Where(path => MsbuildExtractor.Reads(path) || XmlExtractor.IsBuild(path)).Select(path => (Path: path, Extract: taken.ExtractOf(path)))
+            .Where(file => file.Extract is not null).SelectMany(file => CodeFileSet.Named(file.Path, file.Extract!)).DistinctBy(set => set.Id, StringComparer.Ordinal));
+
+        return [.. sources.Where(path => sets.Holding(path, null).Count == 0).Select(path => (path, TakenInByNone))];
+
+        static bool IsProject(string path) => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+
+        bool Below(string path)
+        {
+            for (var folder = CodeGraphIds.DirectoryOf(path); ; folder = CodeGraphIds.DirectoryOf(folder))
+            {
+                Work.Step();
+
+                if (projects.Contains(folder) || folder.Length == 0)
+                {
+                    return projects.Contains(folder);
+                }
+            }
+        }
+    }
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(

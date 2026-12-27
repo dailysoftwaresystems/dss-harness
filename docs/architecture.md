@@ -18329,7 +18329,7 @@ project whose folder holds it where its build's default globs take it (not below
 below one whose name begins with a dot); where the tree holds no project, and the change adds none, alone. A file the
 change took out - as the change says, never the disk (`CodeGraphTree.TakenOut`) - is told beside those by each project that says
 it takes it in from beside itself, by its own file or a `.props` or `.targets` of the tree its evaluation read, whether or not a
-graph was there before, and is untold where such a project could not be read, which may import any such file of the tree. Where no project holds it or says so it is read alone, and the answer says so by the file's name, for an item
+graph was there before, and is untold where such a project could not be read, which may import any such file of the tree. Where no project holds it or says so it is read alone, and the answer says so by the file's name (`ICodeGraphExtractor.CompiledByNone`), for an item
 named by a value no text tells, or one that went too, may have been some project's: a loose file no
 project compiled, or one of a project that went with it, whose dependents named it by its path and changed too. Where none of
 those tells them - a project the change adds, which no sync has read, holds the file, or no project holds one that stands - its units

@@ -82,9 +82,11 @@ public sealed class FlowAdviceTests
         /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
             starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
 
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run);
+            return script(run);
         }
 
         /// <inheritdoc/>

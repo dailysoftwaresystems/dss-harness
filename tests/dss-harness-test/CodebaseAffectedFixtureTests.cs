@@ -1,4 +1,5 @@
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 
 namespace DssHarness.Tests;
 
@@ -157,7 +158,7 @@ public sealed class CodebaseAffectedFixtureTests
             {
                 // A C# file taken out that no project took in, nor embeds, is said: a value no project file tells may have named it.
                 var said = made == "taken out" && change.By != AffectedBy.Embedded && change.Path.StartsWith("samples/", StringComparison.Ordinal) && change.Path.EndsWith(".cs", StringComparison.Ordinal)
-                    ? $", {GraphAffectedDoubts.Unheld} {change.Path}: {CodebaseAffected.TakenInByNone}" : string.Empty;
+                    ? $", {GraphAffectedDoubts.Unheld} {change.Path}: {CSharpExtractor.TakenInByNone}" : string.Empty;
                 expected.Add($"{change.By}: {change.Path} {made}: {(change.Bound ? change.Test : null) ?? "reaches no test"}{said}");
                 told.Add($"{change.By}: {change.Path} {made}: {Told(affected)}");
             }

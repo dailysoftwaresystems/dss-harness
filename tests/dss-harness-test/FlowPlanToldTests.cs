@@ -643,22 +643,26 @@ public sealed class FlowPlanToldTests
         /// <inheritdoc/>
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            _starts.Made(run.Spelling);
             Started.Add(run.Spelling);
             Tellings[run.Spelling] = run.Telling;
             PlanTolds[run.Spelling] = run.PlanTold;
-            _look?.Invoke(run);
+            var look = _look;
+            var launches = !_beforeItsLaunch.Contains(run.Step.Name);
+            var answers = Answers(run, cancellationToken);
+
+            _starts.Made(run.Spelling);
+            look?.Invoke(run);
 
             try
             {
-                return await AnswerAsync(run, cancellationToken).ConfigureAwait(false);
+                return await answers().ConfigureAwait(false);
             }
             finally
             {
                 // A launch began on the prompt that holds what plan updates told the work, but where the step answers
                 // before any launch of its agent: a reason step's runner says so as its run ends, answered or raised, just
                 // before the engine is handed what it came to.
-                if (run.PlanTold is not null && !_beforeItsLaunch.Contains(run.Step.Name))
+                if (run.PlanTold is not null && launches)
                 {
                     run.Events.PlanToldTaken();
                 }
@@ -676,37 +680,42 @@ public sealed class FlowPlanToldTests
             return gate;
         }
 
-        /// <summary>Answers one run as its step was scripted, or held.</summary>
-        private async Task<FlowStepResult> AnswerAsync(FlowStepRun run, CancellationToken cancellationToken)
+        /// <summary>What answers one run, as its step is scripted, or held, when this is called.</summary>
+        private Func<Task<FlowStepResult>> Answers(FlowStepRun run, CancellationToken cancellationToken)
         {
-            if (_instanceGates.TryGetValue(run.Spelling, out var held))
-            {
-                _ = await held.Hand(cancellationToken).ConfigureAwait(false);
-            }
+            var held = _instanceGates.GetValueOrDefault(run.Spelling);
+            var script = _scripts.GetValueOrDefault(run.Step.Name);
+            var slow = _slow.GetValueOrDefault(run.Step.Name);
+            var gate = _gates.GetValueOrDefault(run.Step.Name);
 
-            if (_scripts.TryGetValue(run.Step.Name, out var script))
+            return async () =>
             {
-                return script(run);
-            }
-
-            if (_slow.TryGetValue(run.Step.Name, out var slow))
-            {
-                try
+                if (held is not null)
                 {
-                    return await slow(run, cancellationToken).ConfigureAwait(false);
+                    _ = await held.Hand(cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception ex)
+
+                if (script is not null)
                 {
-                    throw new InvalidOperationException($"the async script of '{run.Spelling}' threw: {ex.GetType().Name}: {ex.Message}", ex);
+                    return script(run);
                 }
-            }
 
-            if (_gates.TryGetValue(run.Step.Name, out var gate))
-            {
-                return await gate.Hand(cancellationToken).ConfigureAwait(false);
-            }
+                if (slow is not null)
+                {
+                    try
+                    {
+                        return await slow(run, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException($"the async script of '{run.Spelling}' threw: {ex.GetType().Name}: {ex.Message}", ex);
+                    }
+                }
 
-            return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+                return gate is not null
+                    ? await gate.Hand(cancellationToken).ConfigureAwait(false)
+                    : FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            };
         }
 
         /// <summary>What a step's run does as its handoff turn runs, before the turn answers; null where it does nothing.</summary>

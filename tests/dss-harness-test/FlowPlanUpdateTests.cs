@@ -237,15 +237,17 @@ public sealed class FlowPlanUpdateTests
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
             Started.Add(run.Spelling);
+            var script = _scripts.GetValueOrDefault(run.Step.Name);
+            var gate = _gates.GetValueOrDefault(run.Step.Name);
 
             _starts.Made(run.Spelling);
 
-            if (_scripts.TryGetValue(run.Step.Name, out var script))
+            if (script is not null)
             {
                 return script(run);
             }
 
-            if (_gates.TryGetValue(run.Step.Name, out var gate))
+            if (gate is not null)
             {
                 return await gate.Hand(cancellationToken).ConfigureAwait(false);
             }

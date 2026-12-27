@@ -134,11 +134,17 @@ public sealed class MsbuildExtractor : ICodeGraphExtractor
     /// <param name="path">The file's path, relative to the tree with forward separators.</param>
     public static string ProjectId(string path) => $"{Name}:{path}";
 
+    /// <summary>Whether the file at <paramref name="path"/> is a project's or a solution's, by its ending.</summary>
+    internal static bool Reads(string path) => Endings.Any(ending => path.EndsWith(ending, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>How the names of the files it reads end.</summary>
+    private static readonly string[] Endings = [".csproj", ".slnx", .. UnreadProjects.Select(project => project.Ending)];
+
     /// <inheritdoc/>
     public int Version => 14;
 
     /// <inheritdoc/>
-    public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions([".csproj", ".slnx", .. UnreadProjects.Select(project => project.Ending)]);
+    public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(Endings);
 
     /// <inheritdoc/>
     public bool Outlines => true;

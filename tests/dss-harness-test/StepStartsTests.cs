@@ -1,4 +1,5 @@
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
@@ -544,6 +545,84 @@ public sealed class StepStartsTests
     [InlineData(false, "while (true)", "{", "}", "await Task.Delay(1, cancellationToken);")]
     public void TheReadingOfTheRowsOfTheStarts_SaysEachFormHeldWithNeitherAHandNorABound(bool refused, params string[] lines)
         => Assert.Equal(refused ? [lines[^1]] : [], Unheld(lines));
+
+    /// <summary>
+    /// A run waits on the hold its step has as its start is told, whatever the row that start wakes gives the step at once:
+    /// opening that hold ends that run, and the other is the next run's. Red where the runner tells the start first and only
+    /// then takes the hold: the run waits on the next one's, and opening its own ends nobody.
+    /// </summary>
+    [Fact]
+    public async Task ARunIsHeldByTheHoldItsStartFound_NotByOneTheRowItWokePutThere()
+    {
+        var runner = new FlowPlanUpdateTests.FakeRunner();
+        var first = runner.Hold("build");
+        StepStarts.Gate<FlowStepResult>? next = null;
+        runner.Starts.AsMade = _ => next ??= runner.Hold("build");
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: build\n    type: orient\n");
+        var coordinator = TestAdvice.Coordinator(definition, runner, new FlowPlanUpdateTests.RunnerFacts(), new JumpingClock());
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        await runner.StartedAsync("build");
+        _ = first.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+        Assert.Equal(FlowRunStatus.Done, (await runner.Starts.Ended(session, "the session never ended, its step's own hold open")).Status);
+        Assert.NotNull(next);
+    }
+
+    /// <summary>
+    /// Every runner of a test's tells a start last: what it answers from is taken, and what it keeps of the run kept, before the
+    /// row that start wakes acts. Told first, the row may give the step another hold, or read what is not kept yet, before the
+    /// runner's own thread goes on - on a slow machine alone (<see cref="ARunIsHeldByTheHoldItsStartFound_NotByOneTheRowItWokePutThere"/>).
+    /// Read of the sources.
+    /// </summary>
+    [Fact]
+    public void ARunnerTellsAStart_OnceItHoldsAllItAnswersFromAndHasKeptTheRun()
+        => Assert.Empty(RowsOfTheStarts().SelectMany(file => TakenLate(file.Lines).Select(line => $"{file.Name}: {line}")));
+
+    /// <summary>
+    /// The reading of <see cref="ARunnerTellsAStart_OnceItHoldsAllItAnswersFromAndHasKeptTheRun"/> says each form a runner takes
+    /// what it answers from, or keeps a run, in after it told the start, and none before it or of another member.
+    /// </summary>
+    /// <param name="late">Whether the last of the lines is late.</param>
+    /// <param name="lines">The lines of a source.</param>
+    [Theory]
+    [InlineData(true, "_starts.Made(run.Spelling);", "if (_gates.TryGetValue(run.Step.Name, out var gate))")]
+    [InlineData(true, "Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));", "", "return _scripts.GetValueOrDefault(run.Step.Name, _ => Done)(run);")]
+    [InlineData(true, "starts.Made(spelling);", "if (_deaf.Contains(run.Step.Name))")]
+    [InlineData(true, "_starts.Made(spelling);", "return _heldTurns.ContainsKey(run.Step.Name) ? ended.Task : Answers();")]
+    [InlineData(true, "_starts.Made(spelling);", "Runs.Add(run);")]
+    [InlineData(true, "_begun.Made(spelling);", "Given[run.Attempt] = run.Handoff;")]
+    [InlineData(true, "_starts.Made(spelling);", "return _gates[run.Step.Name].Hand(cancellationToken);")]
+    [InlineData(false, "var gate = _gates.GetValueOrDefault(run.Step.Name);", "Runs.Add(run);", "_starts.Made(spelling);")]
+    [InlineData(false, "_starts.Made(spelling);", "// _gates.TryGetValue(run.Step.Name, out var gate)")]
+    [InlineData(false, "_starts.Made(spelling);", "return script(run);")]
+    [InlineData(false, "            _starts.Made(spelling);", "        }", "", "        public Runner On(string step)", "            _scripts[step] = script;")]
+    public void TheReadingOfTheRowsOfTheStarts_SaysWhatARunnerTakesOrKeepsLate(bool late, params string[] lines)
+        => Assert.Equal(late ? [lines[^1]] : [], TakenLate(lines));
+
+    /// <summary>
+    /// Each of <paramref name="lines"/>, trimmed, that reads or writes a table of the runner's own - a hold, a script, a run kept -
+    /// after a line of the same member told a start.
+    /// </summary>
+    private static IEnumerable<string> TakenLate(IEnumerable<string> lines)
+    {
+        var tells = Reading($@"\b(?:\w*[sS]tarts|_begun)\.{nameof(StepStarts.Made)}\(");
+        var table = Reading(@"(?<![\w.])(?:_\w+|[A-Z]\w*)(?:\.(?:TryGetValue|GetValueOrDefault|Contains|ContainsKey|Add|TryAdd|Remove)\(|\[)");
+        var member = Reading(@"^ +(?:public|private|internal|protected)\b");
+        var told = false;
+
+        foreach (var line in lines.Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)))
+        {
+            told &= !member.IsMatch(line);
+
+            if (told && table.IsMatch(line))
+            {
+                yield return line.Trim();
+            }
+
+            told |= tells.IsMatch(line);
+        }
+    }
 
     /// <summary>
     /// Every row that watches its records for what comes after its watch begins, begins it before it lets go what that comes of:

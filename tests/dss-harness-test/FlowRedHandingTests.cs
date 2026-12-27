@@ -39,8 +39,6 @@ public sealed class FlowRedHandingTests
         /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
-
             if (run.Prompts?.GetValueOrDefault("prompt") is { } prompt)
             {
                 lock (Prompts)
@@ -50,7 +48,11 @@ public sealed class FlowRedHandingTests
                 }
             }
 
-            return Task.FromResult(_scripts.GetValueOrDefault(run.Step.Name, _ => FlowStepResult.Ended(passed: true, HarnessExit.Success))(run));
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
+            return Task.FromResult(script(run));
         }
 
         /// <inheritdoc/>

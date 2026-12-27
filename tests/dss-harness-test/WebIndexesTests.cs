@@ -44,11 +44,13 @@ public sealed class WebIndexesTests
         using var harness = new Harness(site);
         var settings = Settings(include: ["/guides/**"]);
 
+        var answers = site.Hold();
         var first = harness.Indexes.Search(directory.Path, settings, "tokenizer", FirstFive, Open);
 
         Assert.True(first.Filling);
         Assert.Empty(first.Hits);
 
+        answers.SetResult();
         await harness.Indexes.FilledAsync(directory.Path);
 
         var answer = harness.Indexes.Search(directory.Path, settings, "tokenizer", FirstFive, Open);
@@ -701,7 +703,9 @@ public sealed class WebIndexesTests
         await harness.Indexes.FilledAsync(directory.Path);
         Assert.Equal(2, WebIndexState.Read(Files, directory.Path, Site).Known);
 
+        var answers = site.Hold();
         Assert.Null(harness.Indexes.Search(directory.Path, blog, "x", FirstFive, Open).Known);
+        answers.SetResult();
         await harness.Indexes.FilledAsync(directory.Path);
 
         Assert.Equal(0, harness.Indexes.Search(directory.Path, blog, "x", FirstFive, Open).Known);
@@ -1124,11 +1128,14 @@ public sealed class WebIndexesTests
             """;
         var settings = Settings() with { Site = "https://new.example.test" };
 
+        var answers = site.Hold();
         var answer = harness.Indexes.Search(directory.Path, settings, "guide", FirstFive, Open);
-        await harness.Indexes.FilledAsync(directory.Path);
 
         Assert.Equal((0, true), (answer.Held, answer.Filling));
         Assert.Empty(answer.Hits);
+
+        answers.SetResult();
+        await harness.Indexes.FilledAsync(directory.Path);
 
         // What the new site's fill read is the index its searches read.
         var after = harness.Indexes.Search(directory.Path, settings, "tokenizer", FirstFive, Open);
@@ -1716,7 +1723,23 @@ public sealed class WebIndexesTests
             </urlset>
             """;
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        private Task _answers = Task.CompletedTask;
+
+        /// <summary>Has every request from here on wait until what it gives is set: a fill begun now has read nothing while a test judges what the search that began it answered.</summary>
+        public TaskCompletionSource Hold()
+        {
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _answers = held.Task;
+            return held;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await _answers.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return await AnswerAsync(request).ConfigureAwait(false);
+        }
+
+        private Task<HttpResponseMessage> AnswerAsync(HttpRequestMessage request)
         {
             lock (Asked)
             {

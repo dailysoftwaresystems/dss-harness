@@ -13338,6 +13338,15 @@ public sealed class FlowResumeTests
             }
         }
 
+        /// <summary>The gate a run is held on, of its instance or else of its step, as it stands; null where neither is held.</summary>
+        private StepStarts.Gate<FlowStepResult>? HeldOn(FlowStepRun run)
+        {
+            lock (_gates)
+            {
+                return _gates.GetValueOrDefault(run.Spelling) ?? _gates.GetValueOrDefault(run.Step.Name);
+            }
+        }
+
         public Runner Hold(string step)
         {
             _ = Gate(step);
@@ -13373,37 +13382,43 @@ public sealed class FlowResumeTests
 
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            var held = _asyncScripts.GetValueOrDefault(run.Step.Name);
+            var asking = _asking.Contains(run.Step.Name);
+            var script = _scripts.GetValueOrDefault(run.Step.Name);
+            var gate = HeldOn(run);
+
             lock (_starts)
             {
                 Started.Add(run.Spelling);
                 Items.Add((run.Spelling, run.Item));
                 Issues.Add((run.Spelling, run.Issue?.Title));
                 Answers[$"{run.Spelling}@{run.Attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)}"] = run.Answers;
-                _starts.Made(run.Spelling, AttemptOf(run.Spelling, run.Attempt));
                 Given[run.Attempt] = run.Handoff;
 
                 if (run.Step.Name == "work")
                 {
                     ItemsWorked.Add(run.Item.AsTemplateText());
                 }
+
+                _starts.Made(run.Spelling, AttemptOf(run.Spelling, run.Attempt));
             }
 
-            if (_asyncScripts.TryGetValue(run.Step.Name, out var held))
+            if (held is not null)
             {
                 return held(run, cancellationToken);
             }
 
-            if (_asking.Contains(run.Step.Name))
+            if (asking)
             {
                 return Task.FromResult(FlowStepResult.AtLimit("turns"));
             }
 
-            if (_scripts.TryGetValue(run.Step.Name, out var script))
+            if (script is not null)
             {
                 return Task.FromResult(script(run));
             }
 
-            if (_gates.TryGetValue(run.Spelling, out var gate) || _gates.TryGetValue(run.Step.Name, out gate))
+            if (gate is not null)
             {
                 return HeldAsync(gate, run, cancellationToken);
             }

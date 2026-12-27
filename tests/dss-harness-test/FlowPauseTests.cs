@@ -168,24 +168,31 @@ public sealed class FlowPauseTests
                 Runs.Add(run);
             }
 
+            var script = _scripts.GetValueOrDefault(run.Step.Name);
+            var works = _works.GetValueOrDefault(run.Step.Name);
+            var gate = _gates.GetValueOrDefault(run.Step.Name);
+            var deaf = _deaf.Contains(run.Step.Name);
+            var answering = _answering.Contains(run.Step.Name);
+            var turning = _heldTurns.GetValueOrDefault(run.Step.Name);
+
             _starts.Made(run.Spelling);
 
-            if (_scripts.TryGetValue(run.Step.Name, out var script))
+            if (script is not null)
             {
                 return Task.FromResult(script(run));
             }
 
-            if (_works.TryGetValue(run.Step.Name, out var works) && works(run) is { } answered)
+            if (works?.Invoke(run) is { } answered)
             {
                 return Task.FromResult(answered);
             }
 
-            if (!_gates.TryGetValue(run.Step.Name, out var gate))
+            if (gate is null)
             {
                 return Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             }
 
-            if (_deaf.Contains(run.Step.Name))
+            if (deaf)
             {
                 return gate.Hand();
             }
@@ -196,14 +203,14 @@ public sealed class FlowPauseTests
             var ended = new TaskCompletionSource<FlowStepResult>();
             _ = cancellationToken.Register(() => ended.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "stopped")), useSynchronizationContext: false);
 
-            if (_answering.Contains(run.Step.Name) || _heldTurns.ContainsKey(run.Step.Name))
+            if (answering || turning is not null)
             {
                 // Held on the test's hand until it opens or the stop ends the step: no longer held once the stop has. What the
                 // hand opens with reaches the step; the stop ends it "stopped", by the registration above.
                 _ = gate.Hand(cancellationToken).ContinueWith(done => ended.TrySetFromTask(done), cancellationToken, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
 
-            if (_heldTurns.TryGetValue(run.Step.Name, out var turning))
+            if (turning is not null)
             {
                 // The turn stays open until the run is stopped or the test ends it; the held turn is said to begin once
                 // the engine has asked for the handoff, as a client that took the question would say it.
@@ -211,7 +218,7 @@ public sealed class FlowPauseTests
                 return ended.Task;
             }
 
-            return _answering.Contains(run.Step.Name) ? ended.Task : AnswersAsync(run, gate, cancellationToken);
+            return answering ? ended.Task : AnswersAsync(run, gate, cancellationToken);
         }
 
         /// <summary>

@@ -78,6 +78,13 @@ public interface ICodeGraphExtractor
     /// <param name="path">The project file's path, relative to the tree with forward separators.</param>
     IReadOnlyList<string> UnreadFilesOf(string path) => [];
 
+    /// <summary>
+    /// Each file of its language a change took out that a build may have compiled though no project file says so, with why that is not known, to follow the file: said by the implementation whose files projects take in by items
+    /// no file tells whole. None of a language whose files say themselves what they are built with.
+    /// </summary>
+    /// <param name="taken">What the change took out, and the tree without it.</param>
+    IEnumerable<(string Path, string Why)> CompiledByNone(CodeFilesTakenOut taken) => [];
+
     /// <summary>The files beside a project file it reads, by name, whose code may say what the project is built on, which no reading of it tells.</summary>
     IReadOnlyList<string> ProjectsSaidBeside => [];
 
@@ -468,3 +475,10 @@ public sealed record CodeGraphExtractorHelp(string Reads, IReadOnlyList<CodeGrap
     /// </summary>
     public string? Holds { get; init; }
 }
+
+/// <summary>What a change took out of a tree, as an implementation is asked who compiled it (<see cref="ICodeGraphExtractor.CompiledByNone"/>).</summary>
+/// <param name="Files">Each file it took out, once, by its path, relative to the tree with forward separators.</param>
+/// <param name="Standing">Each file the tree holds without them.</param>
+/// <param name="ExtractOf">What the graph holds of one of those; null where it holds nothing of it.</param>
+/// <param name="IsBuilt">Whether a project the graph holds builds the file at a path, though the tree holds it no more.</param>
+public sealed record CodeFilesTakenOut(IReadOnlyList<string> Files, IReadOnlyList<string> Standing, Func<string, FileExtract?> ExtractOf, Func<string, bool> IsBuilt);

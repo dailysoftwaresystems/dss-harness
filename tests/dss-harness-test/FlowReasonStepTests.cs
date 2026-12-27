@@ -38,10 +38,12 @@ public sealed class FlowReasonStepTests
 
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            Runs.Add(run);
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
             Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
 
-            Runs.Add(run);
-            return Task.FromResult(_scripts.GetValueOrDefault(run.Step.Name, _ => FlowStepResult.Ended(passed: true, HarnessExit.Success))(run));
+            return Task.FromResult(script(run));
         }
 
         public Task<string?> HandoffAsync(FlowStepRun run, CancellationToken cancellationToken) => Task.FromResult<string?>(null);

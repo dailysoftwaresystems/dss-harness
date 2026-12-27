@@ -1217,18 +1217,20 @@ public sealed class WorkflowStatusTests
 
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            _starts.Made(run.Spelling);
+            StepStarts.Gate<FlowStepResult>? gate;
 
             lock (_gates)
             {
-                if (!_gates.TryGetValue(run.Spelling, out var gate))
+                if (!_gates.TryGetValue(run.Spelling, out gate))
                 {
                     gate = new StepStarts.Gate<FlowStepResult>(_starts);
                     _gates.Add(run.Spelling, gate);
                 }
-
-                return gate.Hand(cancellationToken);
             }
+
+            _starts.Made(run.Spelling);
+
+            return gate.Hand(cancellationToken);
         }
 
         public Task<string?> HandoffAsync(FlowStepRun run, CancellationToken cancellationToken)

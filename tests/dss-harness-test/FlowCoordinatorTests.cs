@@ -110,9 +110,11 @@ public sealed partial class FlowCoordinatorTests
                 Tokens[spelling] = cancellationToken;
             }
 
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
             _starts.Made(spelling, DssHarness.Core.Work.Uncounted(() => $"{spelling}@{run.Attempt}"));
 
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run).NamedIn(run);
+            return script(run).NamedIn(run);
         }
 
         /// <inheritdoc/>

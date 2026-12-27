@@ -968,12 +968,15 @@ public sealed class FlowOthersTests
                 Runs.Add(run);
             }
 
+            var held = _held.GetValueOrDefault(run.Step.Name);
+            var script = _scripts.GetValueOrDefault(run.Step.Name);
+
             // What the runner keeps for its test, spelt as no step of what a row counts: the engine's own work is.
             _starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
 
-            var result = _held.TryGetValue(run.Step.Name, out var held) && held(run, cancellationToken) is { } waiting
+            var result = held?.Invoke(run, cancellationToken) is { } waiting
                 ? await waiting.ConfigureAwait(false)
-                : _scripts.TryGetValue(run.Step.Name, out var script) && script(run) is { } scripted ? scripted : FlowStepResult.Ended(passed: true, HarnessExit.Success);
+                : script?.Invoke(run) ?? FlowStepResult.Ended(passed: true, HarnessExit.Success);
 
             EndOf(run.Step.Name).TrySetResult();
             return result;

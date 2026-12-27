@@ -459,7 +459,8 @@ public sealed class CodeGraphExtractorsTests
 
         var naming = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(file => !file.StartsWith(own, StringComparison.OrdinalIgnoreCase) && !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .SelectMany(file => languages.Where(name => Names(File.ReadAllText(file), name)).Select(name => $"{Path.GetRelativePath(root, file)} names {name}"))
+            .Select(file => (File: file, Text: File.ReadAllText(file)))
+            .SelectMany(read => languages.Where(name => Names(read.Text, name)).Select(name => $"{Path.GetRelativePath(root, read.File)} names {name}"))
             .ToList();
 
         Assert.Contains("MarkdownExtractor", languages);

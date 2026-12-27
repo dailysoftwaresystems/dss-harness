@@ -217,27 +217,31 @@ public sealed class FlowPlanPiecesTests
         /// <inheritdoc/>
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            _starts.Made(run.Spelling);
-
             Started.Add(run.Spelling);
             _asked[run.Spelling] = run;
+            var script = _scripts.GetValueOrDefault(run.Step.Name);
+            var withToken = _withToken.GetValueOrDefault(run.Step.Name);
+            var slow = _slow.GetValueOrDefault(run.Step.Name);
+            var gate = _gates.GetValueOrDefault(run.Step.Name);
 
-            if (_scripts.TryGetValue(run.Step.Name, out var script))
+            _starts.Made(run.Spelling);
+
+            if (script is not null)
             {
                 return script(run);
             }
 
-            if (_withToken.TryGetValue(run.Step.Name, out var withToken))
+            if (withToken is not null)
             {
                 return await withToken(run, cancellationToken).ConfigureAwait(false);
             }
 
-            if (_slow.TryGetValue(run.Step.Name, out var slow))
+            if (slow is not null)
             {
                 return await slow(run).ConfigureAwait(false);
             }
 
-            if (_gates.TryGetValue(run.Step.Name, out var gate))
+            if (gate is not null)
             {
                 return await gate.Hand(cancellationToken).ConfigureAwait(false);
             }

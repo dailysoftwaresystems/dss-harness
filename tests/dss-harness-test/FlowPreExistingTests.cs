@@ -95,6 +95,8 @@ public sealed class FlowPreExistingTests
         {
             // What the runner keeps for its test, spelt as no step of what a row counts: the engine's own work is.
             Started.Add((DssHarness.Core.Work.Uncounted(() => run.Spelling), run.Issue?.Title));
+            var script = _scripts.GetValueOrDefault(run.Step.Name, (_, _) => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
             _starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
 
             // A held step hears the stop, as a machine step's runner does: one a stop or a pause that says all cancels
@@ -103,7 +105,7 @@ public sealed class FlowPreExistingTests
             // to run out the handoff's bound. However the call ends, a hand it was held on lets it go before it does.
             return await _starts.UnlessAsked(
                 run.Telling?.Handoff,
-                over => _scripts.GetValueOrDefault(run.Step.Name, (_, _) => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run, over),
+                over => script(run, over),
                 _ => FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off") with { AnswersTheStop = true },
                 cancellationToken);
         }

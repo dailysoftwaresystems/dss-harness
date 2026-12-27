@@ -4589,6 +4589,15 @@ public sealed class FlowRecordsTests
             }
         }
 
+        /// <summary>The gate a run is held on, of its instance or else of its step, as it stands; null where neither is held.</summary>
+        private StepStarts.Gate<FlowStepResult>? HeldOn(FlowStepRun run)
+        {
+            lock (_gates)
+            {
+                return _gates.GetValueOrDefault(run.Spelling) ?? _gates.GetValueOrDefault(run.Step.Name);
+            }
+        }
+
         public Runner Hold(string step)
         {
             _ = Gate(step);
@@ -4610,19 +4619,22 @@ public sealed class FlowRecordsTests
 
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            var script = _scripts.GetValueOrDefault(run.Step.Name);
+            var gate = HeldOn(run);
+
             lock (_starts)
             {
                 Started.Add(run.Spelling);
-                _starts.Made(run.Spelling);
                 Given[run.Attempt] = run.Handoff;
+                _starts.Made(run.Spelling);
             }
 
-            if (_scripts.TryGetValue(run.Step.Name, out var script))
+            if (script is not null)
             {
                 return script(run);
             }
 
-            if (_gates.TryGetValue(run.Spelling, out var gate) || _gates.TryGetValue(run.Step.Name, out gate))
+            if (gate is not null)
             {
                 return await gate.Hand(cancellationToken).ConfigureAwait(false);
             }

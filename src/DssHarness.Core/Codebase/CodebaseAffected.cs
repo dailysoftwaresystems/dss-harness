@@ -1,10 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
-using DssHarness.Core.Codebase.Languages;
-using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
-using DssHarness.Core.Testing;
-using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
@@ -731,56 +727,21 @@ public sealed class CodebaseAffected
     private static GraphAffectedDoubt LedDoubt(string path, string file)
         => new(GraphAffectedDoubts.NotRead, path, $"it leads to '{file}', which changed, by a link the graph does not follow");
 
-    /// <summary>What is said of a C# file taken out that no project file names, to follow it.</summary>
-    internal const string TakenInByNone = "it was taken out, and no project file says it took it in: a project that compiled it all the same, by a value its file does not tell or an item taken out too, is not known, "
-        + $"so a test of it may be missed - `{ToolPackage.Command} {TestService.CommandName}` without {AffectedSince.Option} runs every one";
-
     /// <summary>
-    /// The doubt of each C# file the change took out that no project file of the tree says it takes in, though one may have compiled it, by a value no text tells or by an item the change took out: nothing keeps which.
-    /// None of a file whose project went with it, nor where no project stands.
+    /// The doubt of each file the change took out that a build may have compiled though nothing says which, as the implementations of the languages say
+    /// (<see cref="ICodeGraphExtractor.CompiledByNone"/>).
     /// </summary>
     private IEnumerable<GraphAffectedDoubt> TakenOut(IReadOnlyList<GraphAffecting> changes)
     {
         var gone = changes.Where(change => !change.Rebound && !_queries.Files.ContainsKey(change.Path)).Select(change => change.Path).Distinct(StringComparer.Ordinal).ToList();
-        var sources = gone.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToList();
 
-        if (sources.Count == 0 || !Work.Each(_queries.Files.Keys).Any(IsProject))
+        if (gone.Count == 0)
         {
-            yield break;
+            return [];
         }
 
-        var projects = gone.Where(IsProject).Select(CodeGraphIds.DirectoryOf).ToHashSet(StringComparer.Ordinal);
-
-        sources = [.. sources.Where(path => !Below(path) && _queries.Affecting.BuildersOf(path).Count == 0)];
-
-        if (sources.Count == 0)
-        {
-            yield break;
-        }
-
-        // Asked of the project files themselves: the graph holds no set of a folder the file was the last of.
-        var sets = new CodeFileSets(Work.Each(_queries.Files).Where(file => (file.Value.Language == MsbuildExtractor.Name || XmlExtractor.IsBuild(file.Key)) && CodeFileStates.Declares(file.Value.State)).Select(file => (file.Key, Extract: _queries.ExtractOf(file.Key)))
-            .Where(file => file.Extract is not null).SelectMany(file => CodeFileSet.Named(file.Key, file.Extract!)).DistinctBy(set => set.Id, StringComparer.Ordinal));
-
-        foreach (var path in sources.Where(path => sets.Holding(path, null).Count == 0))
-        {
-            yield return new(GraphAffectedDoubts.Unheld, path, TakenInByNone);
-        }
-
-        static bool IsProject(string path) => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
-
-        bool Below(string path)
-        {
-            for (var folder = CodeGraphIds.DirectoryOf(path); ; folder = CodeGraphIds.DirectoryOf(folder))
-            {
-                Work.Step();
-
-                if (projects.Contains(folder) || folder.Length == 0)
-                {
-                    return projects.Contains(folder);
-                }
-            }
-        }
+        var taken = new CodeFilesTakenOut(gone, _queries.Files.Keys.ToList(), _queries.ExtractOf, path => _queries.Affecting.BuildersOf(path).Count > 0);
+        return CodeGraphExtractors.OfThisBuild.All.SelectMany(extractor => extractor.CompiledByNone(taken)).Select(file => new GraphAffectedDoubt(GraphAffectedDoubts.Unheld, file.Path, file.Why));
     }
 
     /// <summary>The doubt of the file at <paramref name="path"/> its resolver's mark <paramref name="mark"/> says it did not bind whole, in its resolver's words.</summary>
