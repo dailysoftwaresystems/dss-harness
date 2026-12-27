@@ -127,6 +127,7 @@ public sealed class FlowPreExistingTests
     {
         private readonly TaskCompletionSource<bool> _seen = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly List<(Func<FlowSnapshot, bool> Holds, TaskCompletionSource<bool> Seen)> _later = [];
+        private readonly HashSet<(string Instance, string To)> _wrote = [];
         private readonly Lock _gate = new();
         private FlowSnapshot? _last;
 
@@ -182,12 +183,22 @@ public sealed class FlowPreExistingTests
             return starts.Written(seen.Task, said);
         }
 
+        /// <summary>
+        /// Completes once <paramref name="instance"/> was written in <paramref name="state"/>, whatever it stands in as this is
+        /// asked: a state passes - a failed visit is paused as its question is asked - and a step that waits for it may ask only
+        /// after, where the machine is slow.
+        /// </summary>
+        /// <param name="instance">The instance, by its whole spelling.</param>
+        /// <param name="state">The state.</param>
+        public RunWait<bool> Wrote(string instance, FlowInstanceState state)
+            => Until(snapshot => _wrote.Contains((instance, state.ToString())) || snapshot.Steps.Any(step => step.Instance == instance && step.State == state), $"'{instance}' {state}");
+
         /// <inheritdoc/>
         public override void Write(FlowChangeKind kind, FlowSnapshot snapshot, string? instance = null, string? from = null, string? to = null, int? attempt = null, string? detail = null)
         {
             base.Write(kind, snapshot, instance, from, to, attempt, detail);
 
-            var of = AsWritten is null ? null : snapshot.Said(instance);
+            var of = instance is null || to is null ? null : snapshot.Said(instance);
             snapshot = snapshot.Said();
 
             if (waitsFor(snapshot))
@@ -198,6 +209,11 @@ public sealed class FlowPreExistingTests
             lock (_gate)
             {
                 _last = snapshot;
+
+                if (of is not null)
+                {
+                    _ = _wrote.Add((of, to!));
+                }
 
                 foreach (var met in _later.Where(wait => wait.Holds(snapshot)).ToList())
                 {
@@ -14042,14 +14058,14 @@ public sealed class FlowPreExistingTests
             return asked.Id;
         }
 
-        /// <summary>Answers <paramref name="result"/> once the engine wrote <paramref name="instance"/> in <paramref name="state"/>.</summary>
+        /// <summary>Answers <paramref name="result"/> once the engine wrote <paramref name="instance"/> in <paramref name="state"/>, though it stands in another by now (<see cref="Watched.Wrote"/>).</summary>
         /// <param name="over">What tells the call that waits has ended besides.</param>
         /// <param name="instance">The instance waited for.</param>
         /// <param name="state">The state it is waited for in.</param>
         /// <param name="result">What the step that waits answers.</param>
         public async Task<FlowStepResult> AfterAsync(CancellationToken over, string instance, FlowInstanceState state, FlowStepResult result)
         {
-            await Watched.Until(snapshot => snapshot.Steps.Any(step => step.Instance == instance && step.State == state)).WaitAsync(over);
+            await Watched.Wrote(instance, state).WaitAsync(over);
             return result;
         }
 

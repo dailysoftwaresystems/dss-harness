@@ -126,15 +126,18 @@ public sealed class AgentStepStart
             return null;
         }
 
-        var scratch = (await AgentScratch.IgnoredAsync(fileSystem, git, tree, cancellationToken).ConfigureAwait(false)).Select(path => PathCase.Refusing(path).Text).ToHashSet(StringComparer.Ordinal);
+        // A tree with no scratch yet holds none of what git tracks there: each is among what the listing below says is gone, so git is asked nothing more for it.
+        var none = fileSystem.KindOf(AgentScratch.Of(tree)) == PathKind.None;
         var file = Path.Combine(stepDirectory, OrchestratorLayout.StepUntrackedFileName);
 
         if (Read(fileSystem, file) is { } kept)
         {
-            return new AgentStepStart(tree, kept) { ScratchTracked = scratch };
+            return new AgentStepStart(tree, kept) { ScratchTracked = Keyed(await AgentScratch.IgnoredAsync(fileSystem, git, tree, cancellationToken).ConfigureAwait(false)) };
         }
 
-        var untracked = (await git.ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false))
+        var tracked = none ? [] : await AgentScratch.IgnoredAsync(fileSystem, git, tree, cancellationToken).ConfigureAwait(false);
+        var working = await git.ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false);
+        var untracked = working
             .Where(listed => listed.Untracked)
             .Select(listed => listed.Name.Text)
             .Distinct(StringComparer.Ordinal)
@@ -151,7 +154,12 @@ public sealed class AgentStepStart
             }
         }, cancellationToken);
 
-        return new AgentStepStart(tree, untracked) { ScratchTracked = scratch };
+        return new AgentStepStart(tree, untracked)
+        {
+            ScratchTracked = Keyed(none ? working.Where(listed => !listed.Untracked).Select(listed => listed.Name.Text).Where(AgentScratch.Holds) : tracked),
+        };
+
+        static HashSet<string> Keyed(IEnumerable<string> paths) => paths.Select(path => PathCase.Refusing(path).Text).ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>The paths the step's directory keeps, where its first start wrote them; null where it wrote none.</summary>

@@ -1157,9 +1157,10 @@ public sealed class HostInspectorTests
     [Fact]
     public async Task AHostWhoseWindowRunsOut_IsRefusedNamingIt_AndIsNotWaitedForAgain()
     {
-        var wakeLookup = new WakingLookup(answersOnCall: int.MaxValue, takes: TimeSpan.FromSeconds(1));
+        var clock = new ManualClock();
+        var wakeLookup = new WakingLookup(answersOnCall: int.MaxValue, looked: () => clock.Advance(TimeSpan.FromSeconds(1)));
 
-        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(), resolves: false, wakeWaitSeconds: 1, wakeLookup: wakeLookup);
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(), resolves: false, wakeWaitSeconds: 1, wakeLookup: wakeLookup, wakeClock: clock);
 
         var report = await fixture.InspectAsync(HostId.Ssh(SshName));
         var calls = wakeLookup.Calls;
@@ -1167,7 +1168,7 @@ public sealed class HostInspectorTests
 
         Assert.False(report.Available);
         Assert.Contains("over the 1 seconds wakeWaitSeconds gives it to wake", report.Reason, StringComparison.Ordinal);
-        Assert.True(calls > 0);
+        Assert.Equal(1, calls);
         Assert.Equal(report.Reason, again.Reason);
         Assert.Equal(calls, wakeLookup.Calls);
 
@@ -1181,14 +1182,16 @@ public sealed class HostInspectorTests
     /// <summary>
     /// A host whose name answers but whose connections go untaken for the whole window - or are taken by
     /// something that never says it is an ssh server, as a sleeping host's are - is refused naming the window,
-    /// and, asked for again in the same command, refused at once rather than connected to again.
+    /// and, asked for again in the same command, refused at once rather than connected to again. On a clock each wait
+    /// between tries moves: a connection at once and one after each tenth of the window's second but the last, however
+    /// loaded the machine is.
     /// </summary>
     [Theory]
     [InlineData("ssh: connect to host host.invalid port 2222: Connection refused\n")]
     [InlineData("Connection timed out during banner exchange\nConnection to host.invalid port 2222 timed out\n")]
     public async Task AHostWhoseConnectionsGoUntakenForTheWindow_IsRefusedNamingIt_AndIsNotTriedAgain(string said)
     {
-        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(), wakeWaitSeconds: 1, wakePoll: TimeSpan.FromMilliseconds(100));
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(), wakeWaitSeconds: 1, wakePoll: TimeSpan.FromMilliseconds(100), wakeClock: new JumpingClock());
         fixture.Commands.ShellProbe = HostResults.Failed(HostProbes.SshFailed, said);
 
         var report = await fixture.InspectAsync(HostId.Ssh(SshName));
@@ -1196,7 +1199,7 @@ public sealed class HostInspectorTests
         var again = await fixture.InspectAsync(HostId.Ssh(SshName));
 
         Assert.False(report.Available);
-        Assert.True(probes > 1);
+        Assert.Equal(10, probes);
 
         // Each connection the window made is a try, said by its count's word.
         Assert.Contains($"; tried {ReportText.Times(probes)} over the 1 seconds wakeWaitSeconds gives it to wake", report.Reason, StringComparison.Ordinal);
@@ -1244,21 +1247,17 @@ public sealed class HostInspectorTests
         Assert.DoesNotContain(unreached.Commands.Calls, call => call.Command.StandardInput.Read().Contains("\"hold\"", StringComparison.Ordinal));
     }
 
-    /// <summary>A name that answers from a given lookup on, each lookup taking the time it is told to.</summary>
-    private sealed class WakingLookup(int answersOnCall, TimeSpan takes = default) : INameLookup
+    /// <summary>A name that answers from a given lookup on, each lookup doing what it is told to, such as taking time on the test's clock.</summary>
+    private sealed class WakingLookup(int answersOnCall, Action? looked = null) : INameLookup
     {
         public int Calls { get; private set; }
 
-        public async Task<IReadOnlyList<string>> LookupAsync(string name, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<string>> LookupAsync(string name, CancellationToken cancellationToken = default)
         {
             Calls++;
+            looked?.Invoke();
 
-            if (takes > TimeSpan.Zero)
-            {
-                await Task.Delay(takes, cancellationToken);
-            }
-
-            return Calls >= answersOnCall ? ["192.0.2.7"] : [];
+            return Task.FromResult<IReadOnlyList<string>>(Calls >= answersOnCall ? ["192.0.2.7"] : []);
         }
     }
 
@@ -2224,6 +2223,7 @@ public sealed class HostInspectorTests
             INameLookup? wakeLookup = null,
             int holdAwakeSeconds = 0,
             TimeSpan? wakePoll = null,
+            TimeProvider? wakeClock = null,
             IWslDiskImages? diskImages = null,
             IReadOnlyList<string>? resolvesTo = null,
             IHarnessOutput? output = null,
@@ -2317,7 +2317,7 @@ public sealed class HostInspectorTests
                 secrets,
                 addresses,
                 programs,
-                new SshWakeWindow(wakeLookup ?? Substitute.For<INameLookup>(), TimeProvider.System, wakePoll ?? TimeSpan.Zero),
+                new SshWakeWindow(wakeLookup ?? Substitute.For<INameLookup>(), wakeClock ?? new ManualClock(), wakePoll ?? TimeSpan.Zero),
                 CopyRefusals,
                 output);
 

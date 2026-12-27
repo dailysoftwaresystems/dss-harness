@@ -30,6 +30,9 @@ public sealed partial class ImplementationFlowTests
             Assert.True(one.Count <= OfOneItem, $"a run of one item started git {Said(one)}");
             Assert.True(three.Count - one.Count <= 2 * OfEachMore, $"a run of one item started git {Said(one)}\na run of three started it {Said(three)}");
 
+            // No tree of the run has a scratch as its agent starts, so none is asked what git tracks there.
+            Assert.DoesNotContain(three, git => git.Arguments.Contains(".temp"));
+
             // Where a tree is, and what its making proved of it, is asked once: by the making itself, for every agent's tree.
             foreach (var tree in three.Where(git => git.WorkingDirectory?.Contains(".worktrees", StringComparison.Ordinal) == true).GroupBy(git => git.WorkingDirectory, StringComparer.OrdinalIgnoreCase))
             {
@@ -37,7 +40,11 @@ public sealed partial class ImplementationFlowTests
             }
 
             static string Said(IReadOnlyList<ProcessRequest> gits)
-                => $"{gits.Count.ToString(CultureInfo.InvariantCulture)} times: {string.Join(", ", gits.GroupBy(CountingProcesses.Named, StringComparer.Ordinal).OrderByDescending(asked => asked.Count()).Select(asked => $"{asked.Key} {asked.Count().ToString(CultureInfo.InvariantCulture)}"))}";
+                => $"{gits.Count.ToString(CultureInfo.InvariantCulture)} times: {string.Join(", ", gits.GroupBy(CountingProcesses.Named, StringComparer.Ordinal).OrderByDescending(asked => asked.Count()).Select(asked => $"{asked.Key} {asked.Count().ToString(CultureInfo.InvariantCulture)}"))}\n{string.Join('\n', gits.Select(Line))}";
+
+            // Each start in its order, by the tree it was asked in: a count that is over on one machine alone says there which question it was.
+            static string Line(ProcessRequest git)
+                => $"  {(git.WorkingDirectory is { } at && at.LastIndexOf(".worktrees", StringComparison.Ordinal) is > 0 and var from ? at[from..] : "main")}: {string.Join(' ', git.Arguments)}";
         }
 
         /// <summary>

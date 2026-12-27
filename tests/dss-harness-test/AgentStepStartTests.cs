@@ -1,4 +1,5 @@
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Results;
 
@@ -82,6 +83,35 @@ public sealed class AgentStepStartTests : IDisposable
         Assert.Equal(["before.o", "obj/old.o"], later!.Untracked);
         Assert.False(later.Holds("calc.o"));
         Assert.Equal(["{\"paths\":2}", "\"before.o\"", "\"obj/old.o\""], File.ReadAllLines(Path.Combine(_step, OrchestratorLayout.StepUntrackedFileName)));
+    }
+
+    /// <summary>
+    /// What git tracks in the scratch is known as the step first starts whether the scratch stands or not, and a tree with none is asked nothing for it: the one listing of its files says what is gone. Red where a file the repository
+    /// keeps there is taken for scratch, or git is started once more for a tree that has none.
+    /// </summary>
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public async Task WhatGitTracksInTheScratch_IsKnown_AndATreeWithoutOneIsAskedNothingMore(bool stands, int asked)
+    {
+        await _harness.InitializeGitRepositoryAsync(_tree, Token);
+        Directory.CreateDirectory(Path.Combine(_tree, ".temp"));
+        File.WriteAllText(Path.Combine(_tree, ".temp", "Kept.sh"), "kept\n");
+        File.WriteAllText(Path.Combine(_tree, ".tempest"), "no scratch\n");
+        await _harness.CommitAllAsync(_tree, "the tracked files", Token);
+        File.Delete(Path.Combine(_tree, ".tempest"));
+
+        if (!stands)
+        {
+            Directory.Delete(Path.Combine(_tree, ".temp"), recursive: true);
+        }
+
+        var counted = new CountingProcesses(_harness.ProcessRunner);
+        var start = await AgentStepStart.OfAsync(_harness.FileSystem, new GitClient(counted, _harness.Output, WindowsDouble.Disks(), localVariables: _harness.LocalVariables), Ground(writes: ["Makefile"]), _tree, _step, _harness.Platform.PathComparison, Token);
+
+        Assert.True(start!.TracksInScratch(".temp/kept.sh"));
+        Assert.Single(start.ScratchTracked);
+        Assert.Equal(asked, counted.Started.Count(git => git.Arguments.Contains("ls-files")));
     }
 
     /// <summary>

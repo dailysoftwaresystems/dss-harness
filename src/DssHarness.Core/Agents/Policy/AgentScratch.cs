@@ -23,6 +23,10 @@ public static class AgentScratch
     /// <param name="tree">The tree the agent works in.</param>
     public static string Of(string tree) => Path.Combine(tree, DirectoryName);
 
+    /// <summary>Whether <paramref name="relative"/>, as git names a path from the top of a tree, is the scratch or lies in it.</summary>
+    /// <param name="relative">The path.</param>
+    internal static bool Holds(string relative) => relative == DirectoryName || relative.StartsWith(DirectoryName + "/", StringComparison.Ordinal);
+
     /// <summary>
     /// Makes the scratch of the tree at <paramref name="tree"/> where nothing stands there, before anything is written into it,
     /// and its <c>.gitignore</c> where none does, which changes nothing of a file git tracks there. All else there is left as it is.
