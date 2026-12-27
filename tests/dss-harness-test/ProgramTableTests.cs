@@ -403,50 +403,21 @@ public sealed partial class ProgramTableTests
     }
 
     /// <summary>
-    /// yarn 1's own words end where it hands the rest on to what its command runs, as its src/cli/index.js reads them (yarn
-    /// 1.22.22): its command the first word no option is, nor a value of one of its own; a word none of its commands is put
-    /// back as its run's script's name, which its run keeps, an --into right after it its own with its value; a command of
-    /// its own that hands nothing on, or a -- anywhere, every word its own; each of the commands that hand words on keeping as
-    /// many as PROXY_COMMANDS says - node none, create, workspaces and run one, workspace two - an --into right after them its
-    /// own with its value. Red where a script named as its command ends its own words at its name, an --into after it handed
-    /// on, or a command keeps another count (ProxiedWords.OwnUntil, ProgramTable.YarnProxied).
+    /// The words that may move yarn are its first alone, with its value, and each of its add's, as its cli reads them (yarn
+    /// 4.9.2's lib.ts, checkCwd); every word may be one of a program that does not say so. Red where a word after its command
+    /// is read as its own (ProgramRow.MovedUntil).
     /// </summary>
     [Theory]
-    [InlineData("yarn node --cwd .", 2)]
-    [InlineData("yarn create app --cwd .", 3)]
-    [InlineData("yarn workspaces run --cwd .", 3)]
-    [InlineData("yarn workspace a b --cwd .", 4)]
-    [InlineData("yarn workspace a b --into web --cwd .", 6)]
-    [InlineData("yarn build --cwd .", 2)]
-    [InlineData("yarn build --into web --cwd .", 4)]
-    [InlineData("yarn run build --cwd .", 3)]
-    [InlineData("yarn run build --into web --cwd .", 5)]
-    [InlineData("yarn --cwd . install --x", 5)]
-    [InlineData("yarn run up -- --cwd .", 6)]
-    public void YarnsOwnWords_EndWhereItHandsTheRestOn(string command, int own)
-    {
-        Assert.Equal(own, ProgramTable.YarnProxied.OwnUntil(command.Split(' ')));
-    }
-
-    /// <summary>
-    /// How a program hands words on cannot be made with a command for the words none of its commands is that is none of
-    /// those that hand words on: it would have no count of words to keep for them, and its reading of such a word would
-    /// fail. Refused where it is made, naming both; the one made with one of them reads such a word as that command. Red
-    /// where nothing holds the command to them (ProxiedWords.Otherwise).
-    /// </summary>
-    [Fact]
-    public void HowAProgramHandsWordsOn_IsRefusedWhereItsCommandForAnyOtherWordHandsNoneOn()
-    {
-        var kept = new Dictionary<string, int>(StringComparer.Ordinal) { ["run"] = 1, ["workspace"] = 2 };
-        var commands = new HashSet<string>(StringComparer.Ordinal) { "run", "workspace", "exec" };
-
-        var refused = Assert.Throws<ArgumentException>(() => new ProxiedWords(kept, commands, "exec", ["--cwd"], "--into"));
-
-        Assert.Equal(
-            "'exec', the command a word none of its own commands is runs as, is none of those that hand words on: 'run', 'workspace'. (Parameter 'Otherwise')",
-            refused.Message);
-        Assert.Equal(3, new ProxiedWords(kept, commands, "workspace", ["--cwd"], "--into").OwnUntil(["yarn", "build", "a", "b"]));
-    }
+    [InlineData("yarn --cwd . install --x", 3)]
+    [InlineData("yarn --cwd=. install", 2)]
+    [InlineData("yarn --cwd", 2)]
+    [InlineData("yarn run build --cwd .", 2)]
+    [InlineData("yarn install --cwd .", 2)]
+    [InlineData("yarn add x --cwd .", 5)]
+    [InlineData("yarn", 1)]
+    [InlineData("npm run build --prefix .", 5)]
+    public void TheWordsThatMayMoveAProgram_AreYarnsFirstAlone(string command, int until)
+        => Assert.Equal(until, ProgramTable.RowOf(command.Split(' ')[0])!.MovedUntil(command.Split(' ')));
 
     /// <summary>
     /// Where an option's value stands is read alike by every spelling of it (ProgramTable.ValueOf): an option whose value is

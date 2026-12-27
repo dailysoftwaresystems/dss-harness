@@ -142,25 +142,24 @@ public sealed class AgentRunnerTests
     }
 
     /// <summary>
-    /// A launch over a linked worktree an earlier version of this tool made says so at its start, in its own stream, right
-    /// after the run starts - each tree one saying - for inside the isolation git add and git fetch fail there, and the
-    /// remedy names the verbs that give the agent a repository of its own.
+    /// A launch over one of git's linked worktrees says so at its start, in its own stream, right
+    /// after the run starts - each tree one saying - for inside the isolation git add and git fetch fail there.
     /// </summary>
     [Fact]
-    public async Task ALaunchOverALegacyLinkedWorktree_SaysSoAtItsStart()
+    public async Task ALaunchOverALinkedWorktree_SaysSoAtItsStart()
     {
         using var temp = new TempDirectory();
         var client = new FakeClient { Name = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName, Script = (run, _, _) => Task.FromResult(Completed(run)) };
         var isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0"), null, null)
         {
-            LegacyWorktrees = [$"'{Path.Combine(temp.Path, "wt")}' is a linked worktree an earlier version made: git add and fetch fail there; delete-agent and a new agent give it a repository of its own"],
+            LinkedWorktrees = [$"'{Path.Combine(temp.Path, "wt")}' is one of git's linked worktrees: git add and git fetch fail there inside the isolation"],
         };
         var seen = new List<AgentEvent>();
 
         await Runner(client).RunAsync(Step(temp) with { Isolation = isolation }, new Collecting(seen), TestContext.Current.CancellationToken);
 
         Assert.Equal(["runStarted", "notice", "runFinished"], seen.Select(Kind));
-        Assert.Equal(new Notice(isolation.LegacyWorktrees[0]) { At = seen[1].At, Seq = 2 }, seen[1]);
+        Assert.Equal(new Notice(isolation.LinkedWorktrees[0]) { At = seen[1].At, Seq = 2 }, seen[1]);
     }
 
     /// <summary>

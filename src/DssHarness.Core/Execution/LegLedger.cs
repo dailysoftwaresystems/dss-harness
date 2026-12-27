@@ -43,8 +43,7 @@ public sealed record LegEntry
     /// <summary>
     /// The code its verdict was reached in, where the verdict alone does not say it: a clean's line of a host whose copies
     /// of gone trees were dealt with carries the code its removal ends in (<see cref="Worktrees.HostCopyRemoval.ExitCode"/>),
-    /// or the refusal's own where one refused the whole removal; a clean's line of the workers an earlier version kept the
-    /// code their removal ends in (<see cref="Sync.WorkersRemoval.EndBeside"/>), here and on a host alike; a clean's line of
+    /// or the refusal's own where one refused the whole removal; a clean's line of
     /// a leg on this machine the code its workers' and copies' removal ends in, a worker or a copy left because whether a run holds it cannot be told among
     /// them (<see cref="Sync.WorkerLeft.Untold"/>) - so a copy left failed for a refusal (13) ends the clean in 13, never in
     /// the failed verdict's 20; a clean's line of a leg a host cleaned the code that host's line carried

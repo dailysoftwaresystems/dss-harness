@@ -29,7 +29,7 @@ public sealed partial class HelpTests
 {
     /// <summary>
     /// The agent-clients topic says what the tool runtime is: each tool from the one table, the paths' refusals, that no
-    /// tool runs a command and what a retired tool's call is answered, a child's environment, the fetch and its records, the calls of a turn, the answer's first page and the
+    /// tool runs a command, a child's environment, the fetch and its records, the calls of a turn, the answer's first page and the
     /// pages read_result reads the whole in - each name and bound read from the type that holds it.
     /// </summary>
     [Fact]
@@ -82,10 +82,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "No tool runs a command line. The leg tools - measure, list_tests, build_leg and run_runner, under run, given where the repository declares legs "
                 + "('help workflows') - build, test and run only what config.json declares, through the harness's own services as a leg step "
-                + "does, each bounded as a leg step is - its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; "
-                + "agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying "
-                + "what to delete. A call of a tool an earlier release gave - run_command, which a conversation that release began still "
-                + "declares - is refused, saying which of the step's own tools do its work now. The environment of harness_read's child, and the claude child's before "
+                + "does, each bounded as a leg step is - its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget. The environment of harness_read's child, and the claude child's before "
                 + "its own names are set, loses every name the configuration appoints",
             prose,
             StringComparison.Ordinal);
@@ -109,8 +106,8 @@ public sealed partial class HelpTests
                 + "size, a line at a time, its pattern matched in time linear in each line, so one that needs backtracking - a backreference, a lookaround, an "
                 + "atomic group - is refused, naming what it holds. Every file find_files matches and every line search_files matches is given, with as many lines "
                 + "of context as are asked - each file beneath the directory searched decided as its own read, so one that holds a credential slot (the main "
-                + "checkout holds the tool's own) is searched with the slot's files left out and counted, never read; its "
-                + $"max_results is refused, naming page. {DssHarness.Core.Agents.Runtime.AgentGlob.Grammar} One whose brace or bracket nothing closes is refused, "
+                + "checkout holds the tool's own) is searched with the slot's files left out and counted, never read. "
+                + $"{DssHarness.Core.Agents.Runtime.AgentGlob.Grammar} One whose brace or bracket nothing closes is refused, "
                 + "and one that takes no file is answered so, never as files in which no line matches. Both leave the harness's own files below the "
                 + "directory out - .harness-config and what it keeps beside it - and say in one line how many and the path that reaches them; "
                 + "search_files given a file as its path searches that file.",
@@ -214,7 +211,7 @@ public sealed partial class HelpTests
                 + "backreference, a lookaround, an atomic group - is refused, naming what it holds. Every file `find_files` matches and every line "
                 + "`search_files` matches is given, with as many lines of context as are asked - each file beneath the directory searched decided as its own "
                 + "read, so one that holds a credential slot (the main checkout holds the tool's own) is searched with the slot's files left out and "
-                + $"counted, never read; its `max_results` is refused, naming `page`. {DssHarness.Core.Agents.Runtime.AgentGlob.Grammar} One whose brace or bracket "
+                + $"counted, never read. {DssHarness.Core.Agents.Runtime.AgentGlob.Grammar} One whose brace or bracket "
                 + "nothing closes is refused, and one that takes no file is answered so, never as files in which no line matches. Both leave "
                 + "the harness's own files below the directory out - `.harness-config` and what it keeps beside it - and say in one line how many "
                 + "and the `path` that reaches them; `search_files` given a file as its `path` searches that file.",
@@ -238,10 +235,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "No tool runs a command line. The leg tools - `measure`, `list_tests`, `build_leg` and `run_runner`, under `run`, given where the repository declares "
                 + "legs - build, test and run only what `config.json` declares, through the harness's own services as a leg step does, each bounded "
-                + "as a leg step is - its legs' own bounds, the step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` "
-                + "and `maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to delete. A call of a tool an "
-                + "earlier release gave - `run_command`, which a conversation that release began still declares - is refused, saying which of the "
-                + "step's own tools do its work now ([Agent tools](docs/tools.md#retired-tools)). The environment of `harness_read`'s child, and the `claude` child's, loses "
+                + "as a leg step is - its legs' own bounds, the step's `stallSeconds`, `timeoutMinutes` and budget. The environment of `harness_read`'s child, and the `claude` child's, loses "
                 + "every name the configuration appoints",
             readme,
             StringComparison.Ordinal);
@@ -404,7 +398,6 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Codebase.CodeFileText)}.{nameof(DssHarness.Core.Codebase.CodeFileText.Spans)}",
             nameof(PhaseRunner),
             nameof(DssHarness.Core.Agents.AgentChildSettings),
-            $"{nameof(DssHarness.Core.Agents.Runtime.AgentTools)}.{nameof(DssHarness.Core.Agents.Runtime.AgentTools.RetiredTools)}",
             nameof(DssHarness.Core.Web.WebAddresses),
             nameof(DssHarness.Core.Web.WebPageText),
             nameof(DssHarness.Core.Agents.AgentCallRecords),

@@ -869,45 +869,6 @@ public sealed class ItemChangesTests : AsTheEngineRuns
     }
 
     /// <summary>
-    /// A run an earlier release started and this one goes on with: each path its fold changed is a doubt, never nothing,
-    /// and stays one when a later fold is recorded exactly; and an intent it left as it crashed doubts every path it meant
-    /// to write, until the next attempt finds it changed none and folds it again, told. Whatever else that release took
-    /// of an agent it made, it recorded nowhere: each such agent is a doubt of no one file, and one made since is none.
-    /// </summary>
-    [Fact]
-    public async Task ARunAnEarlierReleaseStarted_IsDoubtedWhereThatReleaseRecordedNothing_AndToldFromThereOn()
-    {
-        using var temp = new TempDirectory();
-        var (kit, items) = await ReadyAsync(temp);
-        var mine = await items.AgentAsync(ItemSteps.One, "a1");
-        var theirs = await items.AgentAsync(ItemSteps.Two, "a2");
-        Edit(mine, Planner, Answer);
-        Edit(theirs, Pricer, Answer);
-        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
-        _ = await IntendAsync(kit, items, $"{ItemSteps.Two}.fold", "a2");
-        AsAnEarlierReleaseWroteIt(kit);
-        const string Doubted = "doubt src/Planner.cs: 'f1' was folded by an earlier release, which kept nothing of what it changed";
-        const string Intended = "doubt src/Pricer.cs: 'f2' was folded by an earlier release, which kept nothing of what it changed";
-
-        static string Made(string agent)
-            => $"doubt : agent '{agent}' was made by an earlier release, which kept nothing of what a refresh, a rebase, a seed or a fold run by hand took of its changes";
-
-        Assert.All(items.Ledger.Folds, fold => Assert.Equal(((bool?)null, (bool?)null), (fold.Told, fold.Began)));
-        await EachOwnsAsync(items, [Made("a1"), Doubted], [Priced, Made("a2"), Intended]);
-
-        Edit(mine, Planner, FirstOfPlan);
-        await EachOwnsAsync(items, [Planned, Made("a1"), Doubted], [Priced, Made("a2"), Intended]);
-
-        await items.FoldAsync($"{ItemSteps.One}.refold", "a1");
-        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
-        await EachOwnsAsync(items, [Planned, Made("a1"), Doubted], [Priced, Made("a2")]);
-
-        var fresh = await items.AgentAsync("rounds#1.items[2]", "a3");
-        Edit(fresh, Shop, ("Pricer.Price()", "Pricer.Price() + 1"));
-        Assert.Equal(["changed Shop.Open | src/Shop.cs"], await items.SaidAsync("rounds#1.items[2]"));
-    }
-
-    /// <summary>
     /// What a fold recorded and is gone, or does not read - its owner a step of an item rather than the item's own instance
     /// among them, as the run's instances read it - is a doubt of no one file: any may have changed. It is one of that item
     /// alone.
@@ -2118,50 +2079,6 @@ public sealed class ItemChangesTests : AsTheEngineRuns
         Assert.All((await items.ChangesAsync(ItemSteps.One)).Declarations.Concat((await items.ChangesAsync(Added)).Declarations), node => Assert.True(node.OwnerKnown, node.Name));
     }
 
-    /// <summary>
-    /// An earlier release did not record whether a piece of an update was work added under a name an item had, or that
-    /// item's work done again, and visited that item again for either: the two are one item, so each is tested for what
-    /// both changed, and nobody is said to have made any of it - by what a fold recorded before the second began too. One
-    /// whose name no other has is its own, and so is one that carries no piece, such as an item of a later round, whatever
-    /// its name: what each changed is known to be its own.
-    /// </summary>
-    /// <param name="againOf">The instance the second visits again; null where it visits none.</param>
-    [Theory]
-    [InlineData(null)]
-    [InlineData(ItemSteps.One)]
-    public async Task TwoItemsAnEarlierReleaseDidNotTellApart_AreOne_AndNobodyIsSaidToHaveMadeItsChanges(string? againOf)
-    {
-        const string Alike = "rounds#2.items[0]";
-        const string Fresh = "rounds#2.items[1]";
-        const string Later = "rounds#3.items[0]";
-        string[] both = [Ranked, "changed Shop.Open | src/Shop.cs"];
-        using var temp = new TempDirectory();
-        var (_, items) = await ReadyAsync(temp);
-        items.Record(ItemSteps.Group(ItemSteps.One, "plan"), ItemSteps.Group(ItemSteps.Two, "price"));
-        Edit(await items.AgentAsync(ItemSteps.One, "a1"), Planner, Answer);
-        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
-        Assert.True(Assert.Single((await items.ChangesAsync(ItemSteps.One)).Declarations).OwnerKnown);
-
-        items.Record(ItemSteps.Group(Alike, "plan", pieceOf: "u1", againOf: againOf), ItemSteps.Group(Fresh, "fresh", pieceOf: "u1"));
-        Edit(await items.AgentAsync(Alike, "a3"), Shop, ("Pricer.Price()", "Pricer.Price() + 1"));
-        Edit(await items.AgentAsync(Fresh, "a4"), Pricer, Answer);
-        items.Record(ItemSteps.Group(Later, "price"));
-        Edit(await items.AgentAsync(Later, "a2"), Planner, FirstOfPlan);
-
-        await EachOwnsAsync(items, both, []);
-        Assert.Equal(both, await items.SaidAsync(Alike));
-        Assert.Equal([Priced], await items.SaidAsync(Fresh));
-        Assert.True(Assert.Single((await items.ChangesAsync(Fresh)).Declarations).OwnerKnown);
-        Assert.Equal([Planned], await items.SaidAsync(Later));
-        Assert.True(Assert.Single((await items.ChangesAsync(Later)).Declarations).OwnerKnown);
-
-        var changes = await items.ChangesAsync(Alike, sides: true);
-        Assert.Equal(ItemSteps.One, changes.Item);
-        Assert.All(changes.Declarations, node => Assert.False(node.OwnerKnown, node.Name));
-        Assert.Equal([("src/Planner.cs", false), ("src/Shop.cs", false)], changes.Sides.Select(sides => (sides.Path, sides.OwnerKnown)));
-        Assert.Empty(changes.Doubts);
-    }
-
     /// <summary>An agent's deletion folds its work and takes its worktree: what its fold recorded is all that tells it, and tells the same.</summary>
     [Fact]
     public async Task WhatADeletionsFoldTook_IsTold_OnceTheAgentIsGone()
@@ -2590,6 +2507,41 @@ public sealed class ItemChangesTests : AsTheEngineRuns
         Assert.Empty(graph.Viewed);
     }
 
+    /// <summary>An item that changed how a build is made carries what each file it changed was, for a leg to configure the tree as it was; and so does one that changed another file, which a build may be made by too.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnItemsAsk_OfAChangedCMakeLists_CarriesWhatItsFilesWere(bool isChanged)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, "CMakeLists.txt", "project(a)\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "a build", Token);
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+        var agent = await items.AgentAsync(ItemSteps.One, "a1");
+        Edit(agent, Pricer, Answer);
+
+        if (isChanged)
+        {
+            File.WriteAllText(Path.Combine(agent, "CMakeLists.txt"), "project(b)\n");
+        }
+
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit) with { Worktree = new CodebaseGraphWorktree("a1", agent) }, Token);
+        var (_, affected) = Asking(kit, viewless: false);
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        context.Config.Projects.Add(new ProjectConfig { Name = "calc", Type = "cmake", Path = ".", Test = new TestConfig { All = new TestInvocation { Runner = "ctest", Args = ["--test-dir", "{buildDir}"] } } });
+        context.Config.Legs["calc"] = new LegConfig { Project = "calc", Os = kit.Harness.Platform.PlatformKey, Processor = kit.Harness.Platform.Processor, Config = "debug" };
+
+        var ask = await affected.AskAsync(items.Place(), context, ItemSteps.One, items.Items, "a1", "cart", [], Token);
+
+        Assert.Null(ask!.Problem());
+        Assert.True(ask.Answer.ProgramsAsked);
+        Assert.Equal(isChanged ? ["CMakeLists.txt: project(a)"] : [], ask.Before.Where(file => file.Path == "CMakeLists.txt").Select(file => $"{file.Path}: {System.Text.Encoding.UTF8.GetString(file.Content!).TrimEnd()}"));
+        Assert.Equal(isChanged ? 2 : 1, ask.Before.Count);
+        Assert.Equal(isChanged, ask.Answer.Doubts.Any(doubt => doubt.Why == AffectedTests.ToldByTheBuild));
+        Assert.DoesNotContain(ask.Answer.Untested, untested => untested.Change.Path == "CMakeLists.txt");
+    }
+
     /// <summary>Memory that runs out as an item's sides are compared ends its ask with it: never a doubt of each file, which chooses no test.</summary>
     [Fact]
     public async Task AnItemsAsk_WhereMemoryRunsOut_EndsWithIt_AndSaysNoDoubt()
@@ -2775,7 +2727,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
         var graph = new Told(kit.Harness.CodebaseGraph) { Viewless = viewless };
         var changes = new ItemChanges(kit.Harness.OrchestrationStore, kit.Harness.AgentService, graph, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Output);
 
-        return (graph, new ItemAffected(changes, graph, kit.Harness.FileSystem, kit.Harness.OrchestrationStore));
+        return (graph, new ItemAffected(changes, graph, kit.Harness.FileSystem, kit.Harness.OrchestrationStore, kit.Harness.RerunTree));
     }
 
     /// <summary>The sync of the kit's base view as the run's steps ask it.</summary>
@@ -2951,31 +2903,6 @@ public sealed class ItemChangesTests : AsTheEngineRuns
         }
 
         return id;
-    }
-
-    /// <summary>
-    /// Leaves the run as the release before this one wrote it: in its ledger no entry says what its agent changed was told,
-    /// or that its write began, and no move is named, with nothing kept beside it; and no agent's record says its changes
-    /// are kept.
-    /// </summary>
-    private static void AsAnEarlierReleaseWroteIt(OrchestrationKit kit)
-    {
-        EarlierRelease.KeepWhole(kit.Layout.FoldsFile, kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!, ledger =>
-        {
-            _ = ledger.Remove("moves");
-
-            foreach (var fold in ledger["folds"]!.AsArray())
-            {
-                _ = fold!.AsObject().Remove("told");
-                _ = fold.AsObject().Remove("began");
-            }
-        });
-        Directory.Delete(Path.Combine(kit.Layout.Directory, OrchestratorLayout.OwnChangesDirectoryName), recursive: true);
-
-        foreach (var agent in kit.Harness.OrchestrationStore.Agents(kit.Layout))
-        {
-            kit.Harness.OrchestrationStore.UpdateAgent(kit.Layout, agent.Name, current => current with { ChangesKept = null });
-        }
     }
 
     /// <summary>The real file system, but that what would write <paramref name="file"/> throws as no failed write does, so nothing takes it for one.</summary>

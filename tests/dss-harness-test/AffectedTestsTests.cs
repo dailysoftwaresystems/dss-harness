@@ -757,6 +757,7 @@ public sealed class AffectedTestsTests
         var ask = Ask(tests: [Reached(Test("One", CodeTestFrameworks.Catch2) with { Groups = ["Shop", null] }, "src/One.cs")]) with
         {
             Named = [new AffectedNamed("Shop.CartTests", AffectedNamers.Plan)],
+            Before = [Core.Build.FileBefore.Of("CMakeLists.txt", "project(a)\n"u8.ToArray()), new("new.c", false, null), new("held.bin", true, null, "it is no text")],
         };
 
         Assert.Equivalent(ask, AffectedAsk.OfCarried(Convert.ToBase64String(ask.Carried())), strict: true);

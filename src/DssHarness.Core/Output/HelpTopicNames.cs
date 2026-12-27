@@ -53,6 +53,9 @@ public static class HelpTopicNames
     /// <summary>The topic <c>agent-clients</c>.</summary>
     public const string AgentClients = "agent-clients";
 
+    /// <summary>The topic <c>agent-tools</c>.</summary>
+    public const string AgentTools = "agent-tools";
+
     /// <summary>The topic <c>side-tasks</c>.</summary>
     public const string SideTasks = "side-tasks";
 
@@ -71,8 +74,8 @@ public static class HelpTopicNames
     /// <summary>The topic <c>secrets</c>.</summary>
     public const string Secrets = "secrets";
 
-    /// <summary>The topic <c>tools</c>.</summary>
-    public const string Tools = "tools";
+    /// <summary>The topic <c>host-tools</c>: named so that an agent's model, which is offered these names, does not open it to learn its own tools (<see cref="AgentTools"/>).</summary>
+    public const string Tools = "host-tools";
 
     /// <summary>The topic <c>runners</c>.</summary>
     public const string Runners = "runners";
@@ -106,6 +109,7 @@ public static class HelpTopicNames
         CodebaseGraphLanguages,
         WebSearch,
         AgentClients,
+        AgentTools,
         SideTasks,
         AgentDefinitions,
         Skills,

@@ -1,13 +1,11 @@
-using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Worktrees;
 
 /// <summary>
-/// Which worktree a directory is, as opposed to where it is: told by a file in the worktree's own git directory that is
-/// written once, when the worktree is made - a linked worktree's <see cref="AgentIsolation.CommonDirectoryFile"/>, which git writes, and an agent's
-/// repository's <c>objects/info/alternates</c>, which its making writes and nothing writes again. A new worktree made at the
-/// same path gets a new one; repairing a linked worktree, moving it, or rewriting its .git file leaves it as it is.
+/// Which repository of an agent's a directory is, as opposed to where it is: told by a file in its git directory that is
+/// written once, when it is made - <c>objects/info/alternates</c>, which nothing writes again. A new one made at the same
+/// path gets a new one.
 /// </summary>
 /// <remarks>
 /// The file's creation and last-write times, as ticks. The file's id would say it more surely, and the runtime reads no
@@ -16,28 +14,23 @@ namespace DssHarness.Core.Worktrees;
 /// </remarks>
 public static class WorktreeStamp
 {
-    /// <summary>The file in an agent's repository's git directory the stamp is taken from, relative to it.</summary>
-    public static readonly string RepositoryFileName = Path.Combine("objects", "info", "alternates");
-
-    /// <summary>The file the stamp of a worktree of the kind given is taken from, relative to its git directory.</summary>
-    /// <param name="ownRepository">Whether the worktree is an agent's repository of its own rather than a linked worktree.</param>
-    public static string FileOf(bool ownRepository) => ownRepository ? RepositoryFileName : AgentIsolation.CommonDirectoryFile;
+    /// <summary>The file in the repository's git directory the stamp is taken from, relative to it.</summary>
+    public static readonly string FileName = Path.Combine("objects", "info", "alternates");
 
     /// <summary>
-    /// The stamp of the worktree whose own git directory is <paramref name="administrativeDirectory"/>; null where the
+    /// The stamp of the repository whose git directory is <paramref name="administrativeDirectory"/>; null where the
     /// directory holds no such file.
     /// </summary>
     /// <param name="fileSystem">Reads the file's times.</param>
-    /// <param name="administrativeDirectory">The worktree's own git directory, as git names it.</param>
-    /// <param name="ownRepository">Whether the worktree is an agent's repository of its own rather than a linked worktree.</param>
+    /// <param name="administrativeDirectory">The repository's git directory, as git names it.</param>
     /// <exception cref="IOException">The file is there, or may be, and its times could not be read: never read as no stamp.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read them.</exception>
-    public static string? Of(IFileSystem fileSystem, string administrativeDirectory, bool ownRepository)
+    public static string? Of(IFileSystem fileSystem, string administrativeDirectory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(administrativeDirectory);
 
-        var file = Path.Combine(administrativeDirectory, FileOf(ownRepository));
+        var file = Path.Combine(administrativeDirectory, FileName);
 
         return fileSystem.KindOf(file) == PathKind.File
             ? $"{fileSystem.CreationTimeUtc(file).Ticks}:{fileSystem.LastWriteTimeUtc(file).Ticks}"

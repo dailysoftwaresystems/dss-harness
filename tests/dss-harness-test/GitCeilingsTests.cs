@@ -81,7 +81,7 @@ public sealed class GitCeilingsTests
         using var temp = new TempDirectory();
         var (harness, main, worktree) = await MadeAsync(temp, repository: true, unsayable);
 
-        foreach (var (tree, copy) in new[] { (worktree, ".mutations"), (worktree, ".legs"), (main, ".mutations"), (main, ".legs") })
+        foreach (var (tree, copy) in new[] { (worktree, ".m"), (worktree, ".legs"), (main, ".m"), (main, ".legs") })
         {
             var inside = Directory.CreateDirectory(Path.Combine(tree, copy, "one")).FullName;
             var answered = await StepAsync(inside, ["rev-parse", "--show-prefix"]);
@@ -157,6 +157,7 @@ public sealed class GitCeilingsTests
             State = AgentStates.Live,
             Base = (await harness.RunGitAsync(temp.Path, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim(),
             Worktree = "o1/a2",
+            Tree = AgentRecord.TreeRepository,
             WorktreesRoot = "older",
         });
 
@@ -574,7 +575,7 @@ public sealed class GitCeilingsTests
         var harness = new HarnessFactory();
         var main = temp.Combine(unsayable ? $"ma{Path.PathSeparator}in" : "main");
         Directory.CreateDirectory(main);
-        File.WriteAllText(Path.Combine(main, ".gitignore"), "trees/\n.mutations/\n.legs/\n");
+        File.WriteAllText(Path.Combine(main, ".gitignore"), "trees/\n.m/\n.legs/\n");
         File.WriteAllText(Path.Combine(main, "a.txt"), "one\n");
         await harness.InitializeGitRepositoryAsync(main, Token);
         File.WriteAllText(Path.Combine(main, "a.txt"), "two\n");

@@ -6,7 +6,11 @@ namespace DssHarness.Core.Git;
 /// <summary>What a checkout of a commit writes (<see cref="IGitClient.SizeOfCheckOutAsync"/>).</summary>
 /// <param name="Bytes">What the files whose size the repository tells come to.</param>
 /// <param name="Untold">How many more there are, whose size it does not tell: a partial clone holds neither them nor how large they are.</param>
-public sealed record GitCheckOutSize(long Bytes, int Untold);
+public sealed record GitCheckOutSize(long Bytes, int Untold)
+{
+    /// <summary>Whether the commit names submodules, whose files are none of these.</summary>
+    public bool NamesSubmodules { get; init; }
+}
 
 public sealed partial class GitClient
 {
@@ -53,7 +57,7 @@ public sealed partial class GitClient
             await NameWhatPointersStandForAsync(directory, sizes, cancellationToken).ConfigureAwait(false);
         }
 
-        return new(files.Sum(file => sizes.GetValueOrDefault(file.ObjectId)), files.Count(file => !sizes.ContainsKey(file.ObjectId)));
+        return new(files.Sum(file => sizes.GetValueOrDefault(file.ObjectId)), files.Count(file => !sizes.ContainsKey(file.ObjectId))) { NamesSubmodules = files.Exists(file => file.Name.Text == ".gitmodules") };
     }
 
     /// <summary>Puts, for each blob of <paramref name="sizes"/> that is the pointer of a file Git LFS keeps here, the size it names in the place of its own.</summary>

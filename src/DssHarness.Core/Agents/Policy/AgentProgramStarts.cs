@@ -308,17 +308,23 @@ internal static class AgentProgramStarts
     /// <summary>
     /// What keeps npm from the scripts of the packages it installs, in the environment it is started with, which goes before every
     /// file's setting, a package's own among them: that it runs none, that what it starts itself is git, man and no browser, and
-    /// that it installs in the project; and where it writes, which a project's <c>.npmrc</c> could else name: its cache and its logs where npm keeps them by itself (<see cref="Persons"/>), a package it packs where it works, and
-    /// no workspace asked for. npm reads the <c>${NAME}</c> and the <c>~</c> itself.
+    /// that it installs in the project; and where it writes, which a project's <c>.npmrc</c> could else name: a package it packs where it works, and
+    /// no workspace asked for. Its cache and its logs stay where the person's own settings put them, unless a file of the tree names either (<see cref="HooksOffHere"/>).
     /// </summary>
     public static IReadOnlyDictionary<string, string> HooksOff { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["npm_config_ignore_scripts"] = "true", ["npm_config_git"] = "git", ["npm_config_viewer"] = "man", ["npm_config_browser"] = "false",
         ["npm_config_global"] = "false", ["npm_config_location"] = "user",
-        ["npm_config_cache"] = NpmCache, ["npm_config_logs_dir"] = NpmCache + "/_logs", ["npm_config_pack_destination"] = ".", ["npm_config_workspaces"] = "null",
+        ["npm_config_pack_destination"] = ".", ["npm_config_workspaces"] = "null",
     };
 
-    /// <summary>Those of <see cref="HooksOff"/> that keep what the environment the program starts with says already, by the name or by its other usual spelling, for npm reads either: the person's own choice, which no agent makes.</summary>
+    /// <summary>
+    /// <see cref="HooksOff"/> where an <c>.npmrc</c> of the tree names npm's cache or its logs, which goes before the person's own file and may name a place outside: both where npm keeps them by itself, or where the
+    /// environment says (<see cref="Persons"/>). npm reads the <c>${NAME}</c> and the <c>~</c> itself.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> HooksOffHere { get; } = new Dictionary<string, string>(HooksOff, StringComparer.Ordinal) { ["npm_config_cache"] = NpmCache, ["npm_config_logs_dir"] = NpmCache + "/_logs" };
+
+    /// <summary>Those of <see cref="HooksOffHere"/> that keep what the environment the program starts with says already, by the name or by its other usual spelling, for npm reads either: the person's own choice, which no agent makes.</summary>
     public static IReadOnlyDictionary<string, string> Persons { get; } = new Dictionary<string, string>(StringComparer.Ordinal) { ["npm_config_cache"] = "NPM_CONFIG_CACHE", ["npm_config_logs_dir"] = "NPM_CONFIG_LOGS_DIR" };
 
     /// <summary>The words that have npm work in a workspace of the project's, which may be a folder outside the agent's tree.</summary>
@@ -421,6 +427,7 @@ internal static class AgentProgramStarts
     /// <param name="settings">Finds the file of deno's settings, above where it starts or what its words name, that holds a text; null where none does.</param>
     /// <param name="npms">Where npm works by itself, started where the program is (<see cref="AgentProgramRule.NpmsPlace"/>).</param>
     /// <param name="npmrc">The setting by which an <c>.npmrc</c> of where npm works may have it write outside the agent's tree; null where none does.</param>
+    /// <param name="keeps">Whether an <c>.npmrc</c> of where npm works names where it keeps its cache or its logs; none does where null.</param>
     /// <param name="composers">Why composer may write outside the agent's tree by what its project's file names; null where it does not.</param>
     public static PackageHooks? HooksOf(
         string name,
@@ -430,6 +437,7 @@ internal static class AgentProgramStarts
         Func<string, string?>? settings = null,
         Func<(string? Above, bool Apart)>? npms = null,
         Func<string?>? npmrc = null,
+        Func<bool>? keeps = null,
         Func<string?>? composers = null)
     {
         if (Interpreted(name, words, called, version) is { } given)
@@ -553,7 +561,7 @@ internal static class AgentProgramStarts
 
         // Before every other word, for one of them may take the next for its value.
         return version() is not { } npm ? new($"its version could not be read beside its file, and an npm before {NpmSince.Major} runs scripts of packages, which a shell reads, whatever it is told")
-            : Since(npm, NpmSince) ? new(null, place.Apart ? [NpmApart] : null, HooksOff, place.Apart ? $"{NoScript} ({NpmApart}, which this tool gave it, for as a workspace of a folder above your tree it would have installed there)" : NoScript) { First = place.Apart }
+            : Since(npm, NpmSince) ? new(null, place.Apart ? [NpmApart] : null, keeps?.Invoke() == true ? HooksOffHere : HooksOff, place.Apart ? $"{NoScript} ({NpmApart}, which this tool gave it, for as a workspace of a folder above your tree it would have installed there)" : NoScript) { First = place.Apart }
             : new($"it is npm {npm}, and an npm before {NpmSince.Major} runs scripts of packages, which a shell reads, whatever it is told");
     }
 

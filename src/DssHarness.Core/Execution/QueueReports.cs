@@ -74,12 +74,12 @@ public static class QueueReports
     /// <param name="name">The class.</param>
     public static string NameOf(DispatchClassName name) => JsonNamingPolicy.CamelCase.ConvertName(name.ToString());
 
-    /// <summary>What a unit is weighed by, as its line says it: its tenant and what the fair order rests on, or that an older build asked it.</summary>
+    /// <summary>What a unit is weighed by, as its line says it: its tenant and what the fair order rests on, or that its row is gone.</summary>
     private static string Weighed(DispatchUnit unit)
     {
         if (unit.Queued is not { } queued)
         {
-            return "asked by an older build, which admits it in the order the line was asked in";
+            return "what the queue kept of it is gone, so it is counted holding";
         }
 
         var said = $"tenant '{queued.Tenant}', cost {Number(queued.Cost)}";
@@ -114,13 +114,12 @@ public static class QueueReports
 
     /// <summary>
     /// One unit as the document says it: its entry's own fields, and what the fair order weighs it by - its share null where
-    /// it holds, an older build asked it, or the share is past any number a document holds: an aging bound of no minutes,
+    /// it holds, or the share is past any number a document holds: an aging bound of no minutes,
     /// or more doublings than a number holds, under which a debt is gone in one round.
     /// </summary>
     private static JsonObject Unit(DispatchUnit unit) => new()
     {
         ["tenant"] = unit.Queued?.Tenant,
-        ["olderBuild"] = unit.Queued is null,
         ["weight"] = unit.Queued?.Weight,
         ["priority"] = unit.Queued?.Priority,
         ["cost"] = unit.Queued?.Cost,

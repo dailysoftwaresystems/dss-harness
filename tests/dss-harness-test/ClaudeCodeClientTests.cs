@@ -120,6 +120,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
                 "--mcp-config", Path.Combine(kit.StepDirectory, ClaudeLaunch.McpFileName),
                 "--settings", Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName),
                 "--append-system-prompt-file", Path.Combine(kit.StepDirectory, ClaudeLaunch.SystemFileName),
+                "--exclude-dynamic-system-prompt-sections",
                 "--json-schema", AgentEnvelope.Schema(new AgentOutput("o", Schema)),
                 "--add-dir", kit.WorkDirectory, "--add-dir", kit.Temp.Path,
             ],
@@ -140,6 +141,37 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal("initialize", read[0]["request"]?["subtype"]?.GetValue<string>());
         Assert.Equal("user", read[1]["type"]?.GetValue<string>());
         Assert.Equal("do the work", read[1]["message"]?["content"]?.GetValue<string>());
+    }
+
+    /// <summary>
+    /// Two agents that share a task are appended one system prompt, byte for byte, which holds the task, and are sent what is
+    /// their own in their first message alone; nothing Claude Code writes of its place comes before it, for its launch says so.
+    /// </summary>
+    [Fact]
+    public async Task AgentsThatShareATask_AreAppendedItAlike_AndSentTheirOwnPartAsTheirMessage()
+    {
+        var sent = new List<(string System, string First)>();
+
+        foreach (var definition in new[] { "you review errors", "you review tests" })
+        {
+            using var kit = new Kit();
+            kit.Script([new JsonObject()]);
+            var sink = new Sink();
+
+            await kit.Client().RunAsync(kit.Run() with { SystemPrompt = definition, RunContext = "the facts", OwnFrom = kit.Run().UserPrompt.Length }, sink, Token);
+
+            var launch = Assert.Single(kit.Launches());
+            Assert.Contains("--exclude-dynamic-system-prompt-sections", launch.Arguments);
+            sent.Add((File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SystemFileName)), launch.Read[1]["message"]!["content"]!.GetValue<string>()));
+            Assert.Equal("do the work", AgentPromptParts.TaskOf(sink.Events.OfType<MessageSent>().First()));
+        }
+
+        Assert.Equal(sent[0].System, sent[1].System);
+        Assert.Contains("do the work", sent[0].System, StringComparison.Ordinal);
+        Assert.Contains("the facts", sent[0].System, StringComparison.Ordinal);
+        Assert.DoesNotContain("the facts", sent[0].First, StringComparison.Ordinal);
+        Assert.Equal(sent[0].First.Replace("errors", "tests", StringComparison.Ordinal), sent[1].First);
+        Assert.Contains("you review errors", sent[0].First, StringComparison.Ordinal);
     }
 
     /// <summary>A root that is not there as the launch starts - the run's downloads before its first - is not named to Claude Code; one that is there is.</summary>
@@ -513,7 +545,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// <summary>
     /// A Claude Code launch serves reads and writes through the harness, and no command: <c>--tools</c> names none of
     /// Claude Code's own - no <c>Bash</c>, <c>Read</c>, <c>Edit</c> or <c>Write</c> - and the launch is served the
-    /// runtime's file tools, each with an ask rule, and no tool that runs a command, <c>run_command</c> retired; a served
+    /// runtime's file tools, each with an ask rule, and no tool that runs a command; a served
     /// read and write go through the tool runtime. Red where a launch keeps Claude Code's own shell or file tools:
     /// <c>--tools</c> names them, or the init offers them.
     /// </summary>
@@ -559,32 +591,6 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal([true, true], finished.Select(call => call.Ok));
         Assert.All(finished, call => Assert.True(call.Ran));
         Assert.Contains("1\talpha", finished[0].Result, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A stream an earlier release's Claude Code launch stored holds its calls of <c>run_command</c> by the name the
-    /// engine's tool server served it by, <c>mcp__dssharness__run_command</c>: each is read as the runtime's tool it was -
-    /// paired with its answer, its input as written - by the one reading of a stream's calls, so the account and
-    /// class-closure read it as they read an API client's. No launch is served it now.
-    /// </summary>
-    [Fact]
-    public void AStoredCallOfRunCommand_IsReadAsTheRuntimesTool()
-    {
-        var served = ClaudeCodeTools.ServedName("run_command");
-        AgentEvent[] stream =
-        [
-            new RunStarted(1),
-            new AssistantMessage("checking", [new AgentToolCall("toolu_1", served)]),
-            new ToolCallFinished("toolu_1", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "clean"),
-        ];
-
-        Assert.Equal("mcp__dssharness__run_command", served);
-        Assert.Equal("run_command", AgentStreamCalls.ToolOf(served));
-
-        var call = Assert.Single(AgentStreamCalls.Answered(stream));
-
-        Assert.Equal(("toolu_1", "run_command", "git"), (call.Id, call.Tool, call.Input["program"]!.GetValue<string>()));
-        Assert.DoesNotContain(served, Given);
     }
 
     /// <summary>

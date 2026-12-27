@@ -398,7 +398,7 @@ public sealed class WorktreeServiceTests
             """);
         var context = await harness.ContextLoader.LoadAsync(temp.Path, token);
         var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", token);
-        var files = await WorktreeRoom.ForFilesAsync(harness.GitClient, temp.Path, head!, token);
+        var files = await WorktreeRoom.ForFilesAsync(harness.GitClient, harness.FileSystem, temp.Path, head!, token);
         var (start, tree) = DssHarness.Core.Orchestration.Flow.FlowRunPaths.AtStart(harness.PathBudget, context, "r1", definition, platform.PlatformKey, files);
 
         // A limit one over what the start needs: the start passes, and the worktree it reckoned from must too.
@@ -709,7 +709,7 @@ public sealed class WorktreeServiceTests
         Assert.DoesNotContain("357e24cw", said, StringComparison.Ordinal);
         Assert.DoesNotContain("holds a .git entry", said, StringComparison.Ordinal);
 
-        var old = await WorkerAsync(harness, created.Path + ".mutation-357e24cw-1", token);
+        var old = await WorkerAsync(harness, created.Path + ".other", token);
 
         before = (Out: harness.StandardOutput.ToString().Length, Error: harness.StandardError.ToString().Length);
         listed = await harness.WorktreeService.ListAsync(temp.Path, token);
@@ -717,7 +717,7 @@ public sealed class WorktreeServiceTests
 
         Assert.Equal(["wt"], listed.Select(listing => listing.Name));
         Assert.Contains(
-            $"list-worktree: WARN - 'wt.mutation-357e24cw-1' holds a .git entry, and git records no worktree there: {WorktreeInspector.UnrecordedWhy}. "
+            $"list-worktree: WARN - 'wt.other' holds a .git entry, and git records no worktree there: {WorktreeInspector.UnrecordedWhy}. "
             + $"It is not listed, and no worktree can be made at its path until it is gone; look inside for anything wanted, then delete '{old}'.",
             said,
             StringComparison.Ordinal);
@@ -726,13 +726,12 @@ public sealed class WorktreeServiceTests
 
     /// <summary>
     /// Deleting a worktree removes the mutation workers kept in it, of whichever variant and its self-test's among
-    /// them, and those an earlier version kept in its .mutations, and says so; another worktree's are never touched. A
+    /// them, and says so; another worktree's are never touched. A
     /// directory in its slot under a worker's name that nothing says the harness made goes with the worktree, as
-    /// everything else the worktree holds, and is said; one an earlier version of this tool kept beside the worktree is
-    /// known to nothing here, and stays.
+    /// everything else the worktree holds, and is said.
     /// </summary>
     [Fact]
-    public async Task DeleteAsync_RemovesTheMutationWorkersKeptInTheWorktree_AndNoneKeptBesideIt()
+    public async Task DeleteAsync_RemovesTheMutationWorkersKeptInTheWorktree()
     {
         using var temp = new TempDirectory();
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -745,9 +744,7 @@ public sealed class WorktreeServiceTests
         var selfTest = await WorkerAsync(harness, Slot(created.Path, "357e24cs-1"), cancellationToken);
         var swept = await WorkerAsync(harness, Slot(created.Path, "357e24cw-1"), cancellationToken);
         var anothers = await WorkerAsync(harness, Slot(other.Path, "357e24cw-1"), cancellationToken);
-        var old = await WorkerAsync(harness, created.Path + ".mutation-357e24cw-1", cancellationToken);
-        var former = await WorkerAsync(harness, HarnessLayout.InSlot(created.Path, HarnessLayout.FormerMutationsDirectoryName, "357e24cw-2"), cancellationToken);
-        var held = harness.FileSystem.DirectorySize(selfTest) + harness.FileSystem.DirectorySize(swept) + harness.FileSystem.DirectorySize(former);
+        var held = harness.FileSystem.DirectorySize(selfTest) + harness.FileSystem.DirectorySize(swept);
 
         // A directory under a worker's name that no sync made; and a claim a sweep died holding, which holds nothing.
         var somebodys = Slot(created.Path, "357e24cw-3");
@@ -767,12 +764,10 @@ public sealed class WorktreeServiceTests
         Assert.False(Directory.Exists(swept));
         Assert.False(File.Exists(swept + MutationWorkers.ClaimSuffix), "a dead sweep's claim goes with the worker it claimed");
         Assert.False(Directory.Exists(somebodys));
-        Assert.False(Directory.Exists(former), "a worker an earlier version kept in the worktree's .mutations is left behind");
         Assert.True(Directory.Exists(anothers));
-        Assert.True(Directory.Exists(old), "a worker an earlier version kept beside the worktree is a person's to delete");
         Assert.Equal(
             [
-                $"removed 3 mutation worker(s) kept in it, {DiskSpace.Size(held)}: '{selfTest}', '{swept}', '{former}'",
+                $"removed 2 mutation worker(s) kept in it, {DiskSpace.Size(held)}: '{selfTest}', '{swept}'",
                 $"'{somebodys}', named as a mutation worker though nothing says the harness made it, went with it",
             ],
             (outcome.Outcome.Details ?? []).Where(line => line.Contains("mutation worker", StringComparison.Ordinal)));
@@ -1425,39 +1420,6 @@ public sealed class WorktreeServiceTests
         Assert.False(Directory.Exists(created.Path));
         Assert.False(Directory.Exists(worker));
         Assert.Contains($"the mutation workers kept in it could not be looked for, and went with it: {why}", forced.Outcome.Details ?? []);
-    }
-
-    /// <summary>
-    /// A worktree gone already, or whose directory is gone with git's record still there, took the workers kept in it
-    /// with it: deleting it again, or clearing that record, removes no worker and says none - and one an earlier version
-    /// of this tool kept beside it is known to nothing here, and stays.
-    /// </summary>
-    [Fact]
-    public async Task AWorktreeGone_OrWhoseDirectoryIsGone_RemovesNoWorkerAnEarlierVersionKeptBesideIt()
-    {
-        using var temp = new TempDirectory();
-        var cancellationToken = TestContext.Current.CancellationToken;
-        var harness = await PrepareCommittedAsync(temp);
-        var gone = await harness.WorktreeService.CreateAsync(temp.Path, "wt", useRandomName: false, cancellationToken);
-        var cleared = await harness.WorktreeService.CreateAsync(temp.Path, "wt2", useRandomName: false, cancellationToken);
-
-        Assert.True(gone.Succeeded && cleared.Succeeded, gone.Outcome.Message + cleared.Outcome.Message);
-
-        var oldOfGone = await WorkerAsync(harness, gone.Path + ".mutation-357e24cw-1", cancellationToken);
-        var oldOfCleared = await WorkerAsync(harness, cleared.Path + ".mutation-357e24cw-1", cancellationToken);
-
-        Assert.True((await harness.WorktreeService.DeleteAsync(temp.Path, "wt", force: false, deleteEvidence: false, cancellationToken: cancellationToken)).Succeeded);
-        harness.FileSystem.DeleteDirectory(cleared.Path);
-
-        var again = await harness.WorktreeService.DeleteAsync(temp.Path, "wt", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
-        var clearing = await harness.WorktreeService.DeleteAsync(temp.Path, "wt2", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
-
-        Assert.Equal(HarnessExit.Refused, again.Outcome.ExitCode);
-        Assert.Equal("No worktree named 'wt'.", again.Outcome.Message);
-        Assert.True(clearing.Succeeded, clearing.Outcome.Message);
-        Assert.DoesNotContain(clearing.Outcome.Details ?? [], line => line.Contains("mutation worker", StringComparison.Ordinal));
-        Assert.True(Directory.Exists(oldOfGone));
-        Assert.True(Directory.Exists(oldOfCleared));
     }
 
     /// <summary>
@@ -3111,7 +3073,7 @@ public sealed class WorktreeServiceTests
 
     /// <summary>
     /// The copies hosts keep in a tree are found by one walk of it held as itself, each directory outside them looked in once,
-    /// the walk never going into a copy - nor into what a slot's family claims, a mutation worker in .m or .mutations or a leg
+    /// the walk never going into a copy - nor into what a slot's family claims, a mutation worker in .m or a leg
     /// copy in .legs, removed apart, nor its .git, nor through a link: a directory link (a junction on Windows) leading to
     /// another tree's copy is met as the link it is - so it is linear in the directories of the tree outside its copies, and
     /// the copy beyond the link is neither found nor touched. Every other entry of a slot is walked as the tree is, so a host's
@@ -3134,8 +3096,7 @@ public sealed class WorktreeServiceTests
         var claimed = new[]
         {
             Path.Combine(tree, HarnessLayout.MutationsDirectoryName, worker),
-            Path.Combine(tree, HarnessLayout.FormerMutationsDirectoryName, worker),
-            RemovalAside.Of(Path.Combine(tree, HarnessLayout.FormerMutationsDirectoryName, worker)),
+            RemovalAside.Of(Path.Combine(tree, HarnessLayout.MutationsDirectoryName, worker)),
             Path.Combine(tree, HarnessLayout.LegsDirectoryName, variant.CopyKey),
         };
 
@@ -3165,7 +3126,6 @@ public sealed class WorktreeServiceTests
                 Path.Combine(tree, HarnessLayout.LegsDirectoryName, "hosts"),
                 Path.Combine(tree, HarnessLayout.MutationsDirectoryName),
                 unclaimed,
-                Path.Combine(tree, HarnessLayout.FormerMutationsDirectoryName),
                 Path.Combine(tree, "hosts"),
                 Path.Combine(tree, "x"),
                 Path.Combine(tree, "x", "y"),

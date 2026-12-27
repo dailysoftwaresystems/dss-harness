@@ -916,6 +916,197 @@ public sealed class ClangFrameworkTests
         Assert.Equal(2, tree.Affected("tests/cart.cpp", "cpp:tests/cart.cpp:REGISTERED(one)").Tests.Count);
     }
 
+    /// <summary>
+    /// A macro whose text changed chooses the tests of what uses it: a function, another macro's text, a condition within a function, a macro given it; and every test of what
+    /// includes its file where a macro may join its name, or the file whose lines a condition on it chooses.
+    /// </summary>
+    [Theory]
+    [InlineData("LIMIT 10", "LIMIT 11", "Direct Given Other Within")]
+    [InlineData("LEVEL_debug 3", "LEVEL_debug 4", "Chosen Direct Given Joined None Other Passed Within")]
+    [InlineData("TWICE(x) ((x) * 2)", "TWICE(x) ((x) * 3)", "Given Passed")]
+    [InlineData("LARGE 1", "LARGE 0", "Chosen Direct")]
+    [InlineData("UNUSED 1", "UNUSED 2", "Chosen Direct Given Joined None Other Passed Within")]
+    public void AMacrosText_ChoosesTheTestsOfWhatUsesIt(string text, string changed, string tests)
+    {
+        (string Path, string Text)[] files =
+        [
+            ("limits.h", """
+                #pragma once
+                #define LIMIT 10
+                #define OTHER (LIMIT + 1)
+                #define LEVEL_debug 3
+                #define LEVEL(x) LEVEL_##x
+                #define TWICE(x) ((x) * 2)
+                #define EACH(f) f(2)
+                #define LARGE 1
+                #define UNUSED 1
+
+                """),
+            ("use.hpp", """
+                #pragma once
+                #include "limits.h"
+                inline int direct() { return LIMIT; }
+                inline int other() { return OTHER; }
+                inline int joined() { return LEVEL(debug); }
+                inline int given() { return TWICE(LIMIT); }
+                inline int passed() { return EACH(TWICE); }
+                inline int none() { return 1; }
+                inline int within() {
+                #if LIMIT > 10
+                  return 1;
+                #else
+                  return 0;
+                #endif
+                }
+
+                """),
+            ("chosen.hpp", "#pragma once\n#include \"limits.h\"\n#if LARGE\ninline int chosen() { return 1; }\n#else\ninline int chosen() { return 2; }\n#endif\n"),
+            ("tests/use.cpp", """
+                #include <gtest/gtest.h>
+                #include "../use.hpp"
+                TEST(Shop, Other) { EXPECT_EQ(11, other()); }
+                TEST(Shop, Joined) { EXPECT_EQ(3, joined()); }
+                TEST(Shop, Given) { EXPECT_EQ(20, given()); }
+                TEST(Shop, Passed) { EXPECT_EQ(4, passed()); }
+                TEST(Shop, Within) { EXPECT_EQ(0, within()); }
+                TEST(Shop, None) { EXPECT_EQ(1, none()); }
+
+                """),
+            ("tests/chosen.cpp", """
+                #include <gtest/gtest.h>
+                #include "../chosen.hpp"
+                TEST(Shop, Chosen) { EXPECT_EQ(1, chosen()); }
+                TEST(Shop, Direct) { EXPECT_EQ(10, LIMIT); }
+
+                """),
+        ];
+        var before = AffectedTree.Of(files);
+        files[0].Text = files[0].Text.Replace($"#define {text}\n", $"#define {changed}\n", StringComparison.Ordinal);
+        var tree = before.With(files);
+
+        Assert.NotEqual(before.TextOf("limits.h"), tree.TextOf("limits.h"));
+
+        Assert.Equal(tests.Split(' ').Select(test => $"Shop.{test}"), Chosen(before, tree));
+    }
+
+    /// <summary>
+    /// A header's guard, which the header tests and another file may, is nothing the graph lacks: neither file bears a mark, no node of the header says it is dynamic, a change of the header or of a
+    /// function of it is told with no doubt and chooses the tests of what it changed, and an answer about it may miss nothing.
+    /// </summary>
+    [Fact]
+    public void AHeadersGuard_IsNoWantOfTheGraph()
+    {
+        var tree = AffectedTree.Of(
+            ("guarded.hpp", "#ifndef GUARDED_HPP\n#define GUARDED_HPP\ninline int one() { return 1; }\ninline int two() { return 2; }\n#endif\n"),
+            ("tests/test.cpp", """
+                #include <gtest/gtest.h>
+                #ifndef GUARDED_HPP
+                #include "../guarded.hpp"
+                #endif
+                TEST(Of, One) { EXPECT_EQ(1, one()); }
+                TEST(Of, Two) { EXPECT_EQ(2, two()); }
+                """));
+
+        foreach (var path in (string[])["guarded.hpp", "tests/test.cpp"])
+        {
+            Assert.Empty(tree.Queries.ExtractOf(path)!.Dynamic);
+            Assert.False(tree.Queries.Dynamic(path));
+            Assert.Null(tree.Queries.UnsureOfFile(path));
+            Assert.Empty(tree.Affected(path).Doubts);
+        }
+
+        var one = tree.Affected("guarded.hpp", "cpp:one()");
+
+        Assert.Empty(one.Doubts);
+        Assert.Equal(["Of.One"], one.Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name));
+        Assert.Empty(tree.Queries.NotBound.Of(new("cpp") { Names = ["one"], Reached = ["cpp:one()"], MayRead = _ => true }));
+        Assert.Empty(tree.Queries.NotBound.Of(new("cpp") { Names = ["GUARDED_HPP"], MayRead = _ => true, IsNone = true }));
+    }
+
+    /// <summary>A macro another joins the name of, where no thing of the code stands for it, chooses every test of what includes its file, though another use of it is told.</summary>
+    [Theory]
+    [InlineData("ENABLE_JIT 1", "ENABLE_JIT 0", "#define ENABLE(name) ENABLE_##name", "inline int joined() {\n#if ENABLE(JIT)\n  return 1;\n#else\n  return 2;\n#endif\n}", "ENABLE_JIT")]
+    [InlineData("TYPE_small short", "TYPE_small char", "#define TYPE(name) TYPE_##name", "struct Header { TYPE(small) size; };\ninline int joined() { return sizeof(Header); }", "sizeof(TYPE_small)")]
+    [InlineData("NAME_debug \"debug\"", "NAME_debug \"trace\"", "#define NAME(name) NAME_##name", "inline const char *joined() { return \"a \" NAME(debug); }", "NAME_debug[0]")]
+    [InlineData("ALIGN_big 16", "ALIGN_big 32", "#define ALIGN(name) ALIGN_##name", "struct alignas(ALIGN(big)) Header { int size; };\ninline int joined() { return sizeof(Header); }", "ALIGN_big")]
+    [InlineData("LEVEL_debug 3", "LEVEL_debug 4", "#define LEVEL(name) LEVEL_##name\n#define PICK LEVEL", "inline int joined() { return PICK(debug); }", "LEVEL_debug")]
+    public void AMacroWhoseNameAnotherJoins_ChoosesTheTestsOfAllThatIncludesItsFile(string text, string changed, string joining, string joined, string direct)
+        => Assert.Equal(
+            ["Shop.Direct", "Shop.Joined"],
+            ChosenOf($"#define {text}\n", $"#define {changed}\n", $"{joining}\n{joined}\ninline int direct() {{ return {direct}; }}\n", "TEST(Shop, Joined) { (void)joined(); EXPECT_EQ(1, 1); }\nTEST(Shop, Direct) { EXPECT_EQ(1, direct()); }\n"));
+
+    /// <summary>Of several declarations on one line, the one a macro's name stands in is the one that uses it; and each a line's type is of.</summary>
+    [Theory]
+    [InlineData("SMALL", "enum Size { Small = SMALL, Large = LARGE };", "Small", "Large", "First")]
+    [InlineData("LARGE", "enum Size { Small = SMALL, Large = LARGE };", "Small", "Large", "Second")]
+    [InlineData("SMALL", "inline int small() { return SMALL; } inline int large() { return LARGE; }", "small()", "large()", "First")]
+    [InlineData("SMALL", "static const int small = SMALL, large = 2;", "small", "large", "First Second")]
+    [InlineData("LARGE", "static const int small = SMALL, large = LARGE;", "small", "large", "Second")]
+    public void AMacro_IsUsedByTheDeclarationOfItsLineThatHoldsIt(string macro, string code, string first, string second, string tests)
+        => Assert.Equal(
+            tests.Split(' ').Select(test => $"Shop.{test}"),
+            ChosenOf("#define SMALL 1\n#define LARGE 5\n", $"#define SMALL {(macro == "SMALL" ? "3" : "1")}\n#define LARGE {(macro == "LARGE" ? "6" : "5")}\n", $"{code}\n", $"TEST(Shop, First) {{ EXPECT_EQ(1, {first}); }}\nTEST(Shop, Second) {{ EXPECT_EQ(1, {second}); }}\n"));
+
+    /// <summary>A constant with no value of its own is one more than the one before it: what changes that one, comes before it or goes changes it, up to the next with a value of its own.</summary>
+    [Theory]
+    [InlineData("First = BASE, Second, Third, Own = 7, After", "First = BASE, Second, Third, Own = 7, After", "BASE 200")]
+    [InlineData("First = 100, Second, Third, Own = 7, After", "First = 101, Second, Third, Own = 7, After", "BASE 100")]
+    [InlineData("First = 100, Second, Third, Own = 7, After", "First = 100, Between, Second, Third, Own = 7, After", "BASE 100")]
+    [InlineData("First = 100, Between, Second, Third, Own = 7, After", "First = 100, Second, Third, Own = 7, After", "BASE 100")]
+    public void AConstantCountedOn_ChangesWithTheOneBeforeIt(string was, string constants, string macro)
+        => Assert.Equal(
+            ["Shop.Second", "Shop.Third"],
+            ChosenOf("#define BASE 100\n", $"#define {macro}\n", Of(was), "TEST(Shop, Second) { EXPECT_EQ(1, Second); }\nTEST(Shop, Third) { EXPECT_EQ(1, Third); }\nTEST(Shop, Own) { EXPECT_EQ(7, Own); }\nTEST(Shop, After) { EXPECT_EQ(8, After); }\n", Of(constants)));
+
+    private static string Of(string constants) => $"enum Code {{\n{string.Join('\n', constants.Split(", ").Select(one => $"  {one},"))}\n}};\n";
+
+    /// <summary>A macro a header outside the graph names, as a system's asks what a tree defines for it, chooses every test of what includes its file, though a use in the tree is told.</summary>
+    [Fact]
+    public void AMacroAHeaderOutsideTheGraphReads_ChoosesTheTestsOfAllThatIncludesItsFile()
+        => Assert.Equal(
+            ["Shop.Direct", "Shop.Outside"],
+            ChosenOf("#define NDEBUG 1\n", "#define NDEBUG 2\n", "#include <assert.h>\ninline int outside() { assert(1); return 1; }\ninline int direct() { return NDEBUG; }\n", "TEST(Shop, Outside) { EXPECT_EQ(1, outside()); }\nTEST(Shop, Direct) { EXPECT_EQ(1, direct()); }\n"));
+
+    /// <summary>The tests chosen where the header of macros <paramref name="macros"/> becomes <paramref name="changed"/>, under code that includes it, itself changed to <paramref name="then"/> where that is given.</summary>
+    private static IEnumerable<string> ChosenOf(string macros, string changed, string code, string tests, string? then = null)
+    {
+        (string Path, string Text)[] files =
+        [
+            ("config.h", $"#pragma once\n{macros}"),
+            ("use.hpp", $"#pragma once\n#include \"config.h\"\n{code}"),
+            ("tests/use.cpp", $"#include <gtest/gtest.h>\n#include \"../use.hpp\"\n{tests}"),
+        ];
+        var before = AffectedTree.Of(files);
+        files[0].Text = $"#pragma once\n{changed}";
+        files[1].Text = $"#pragma once\n#include \"config.h\"\n{then ?? code}";
+
+        return Chosen(before, before.With(files));
+    }
+
+    /// <summary>A macro that comes or goes chooses every test of what includes its file, for a condition may ask whether it is defined, which clang tells of none.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMacroThatComesOrGoes_ChoosesTheTestsOfAllThatIncludesItsFile(bool goes)
+    {
+        const string Without = "#pragma once\n#define LIMIT 1\n";
+        const string With = Without + "#define FAST 1\n";
+        (string Path, string Text)[] files =
+        [
+            ("limits.h", goes ? With : Without),
+            ("use.hpp", "#pragma once\n#include \"limits.h\"\n#ifdef FAST\ninline int asked() { return 1; }\n#else\ninline int asked() { return 2; }\n#endif\ninline int within() {\n#if FAST\n  return 1;\n#else\n  return 0;\n#endif\n}\n"),
+            ("tests/use.cpp", "#include <gtest/gtest.h>\n#include \"../use.hpp\"\nTEST(Shop, Asked) { EXPECT_EQ(1, asked()); }\nTEST(Shop, Within) { EXPECT_EQ(1, within()); }\n"),
+        ];
+        var before = AffectedTree.Of(files);
+        files[0].Text = goes ? Without : With;
+
+        Assert.Equal(["Shop.Asked", "Shop.Within"], Chosen(before, before.With(files)));
+    }
+
+    /// <summary>The tests the changes from <paramref name="before"/> to <paramref name="tree"/> choose, by name.</summary>
+    private static IEnumerable<string> Chosen(AffectedTree before, AffectedTree tree)
+        => tree.AffectedSince(before, [.. tree.ChangesSince(before)]).Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name).Order(StringComparer.Ordinal);
+
     /// <summary>One that source uses itself, in another it writes out and in code of its own, is no less met by a test that calls it.</summary>
     [Theory]
     [InlineData(false)]

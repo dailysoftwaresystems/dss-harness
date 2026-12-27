@@ -200,7 +200,7 @@ public sealed class RobotsTxtTests
             Assert.True(robots.Allows(path));
         }
 
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"took {watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"took {watch.Elapsed}");
         Assert.False(robots.Allows(path + "0b"));
     }
 

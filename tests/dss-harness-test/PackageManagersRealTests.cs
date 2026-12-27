@@ -19,8 +19,8 @@ public sealed class PackageManagersRealTests
 {
     private static readonly IFileSystem Files = new HarnessFactory().FileSystem;
 
-    /// <summary>What the tool sets, but where the test's own cache goes, as a person's is kept.</summary>
-    private static readonly IReadOnlyDictionary<string, string> HooksOff = AgentProgramStarts.HooksOff.Where(set => set.Key != "npm_config_cache").ToDictionary(set => set.Key, set => set.Value);
+    /// <summary>What the tool sets where no file of the tree names npm's cache.</summary>
+    private static readonly IReadOnlyDictionary<string, string> HooksOff = AgentProgramStarts.HooksOff;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -72,7 +72,7 @@ public sealed class PackageManagersRealTests
         {
             var environment = new Dictionary<string, string?> { ["HOME"] = home, ["USERPROFILE"] = home, ["LOCALAPPDATA"] = home, ["npm_config_update_notifier"] = "false", ["npm_config_cache"] = null };
 
-            foreach (var (key, value) in kept ? AgentProgramStarts.HooksOff : new Dictionary<string, string>())
+            foreach (var (key, value) in kept ? AgentProgramStarts.HooksOffHere : new Dictionary<string, string>())
             {
                 environment[key] = value;
             }

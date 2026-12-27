@@ -13,8 +13,9 @@ namespace DssHarness.Core.Agents.Runtime;
 /// that is an address of the web, climbing nowhere, is none.
 /// </summary>
 /// <remarks>
-/// Lexical, and never a program's grammar: a path inside a script's text (<c>python -c</c>), or in a list of several, is
-/// not told, and what holds that program is the isolation it runs in.
+/// Lexical, and never a program's grammar: a path in a list of several is not told, and what holds that program is the
+/// isolation it runs in. So it is with a path inside code written out as an argument (<c>python -c</c>), as with one inside a
+/// script's file: that argument is known by its place (<see cref="ProgramJudged.Texts"/>) and is not asked of here.
 /// </remarks>
 internal static class AgentProgramPaths
 {

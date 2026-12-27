@@ -861,7 +861,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         kit.Harness.OrchestrationStore.WriteFlow(
             layout,
             new FlowFile(
-                1,
+                2,
                 OrchestrationKit.Orchestrator,
                 "flow",
                 "digest",
@@ -4231,37 +4231,30 @@ public sealed class CheckStepRunnerTests : IDisposable
         // did not succeed - and measured it again after its fix, passing; it measured z, its stream's text saying passed
         // where its record keeps a failure, and measured another cell than the one the record names. The record of the
         // implementation's second call is kept only in the rework's step, whose stream does not hold it; the record of the
-        // rework's last call is an earlier release's, of a variant and a filter, and the one before it names no tests, so
-        // what either measured cannot be held to the cell.
+        // rework's last call names no tests, so what it measured cannot be held to the cell.
         WriteStream(kit.Harness, kit.Layout, "builder", MeasureCalls(("toolu_1", true), ("toolu_3", true)), step: "impl-1");
-        WriteStream(kit.Harness, kit.Layout, "builder", MeasureCalls(("toolu_2", false), ("toolu_4", true), ("toolu_5", true), ("toolu_6", true), ("toolu_7", true), ("toolu_8", true)), step: "rework-1");
+        WriteStream(kit.Harness, kit.Layout, "builder", MeasureCalls(("toolu_2", false), ("toolu_4", true), ("toolu_5", true), ("toolu_6", true), ("toolu_8", true)), step: "rework-1");
         WriteMeasure(kit.Layout, "builder", "impl-1", "toolu_1", "rate:x", Measured("passed"));
         WriteMeasure(kit.Layout, "builder", "rework-1", "toolu_2", "rate:y", Measured("failed"), written: failed);
         WriteMeasure(kit.Layout, "builder", "rework-1", "toolu_3", "rate:w", Measured("passed"));
         WriteMeasure(kit.Layout, "builder", "rework-1", "toolu_4", "rate:z", Measured("failed"), tests: ["Rate-z"]);
         WriteMeasure(kit.Layout, "builder", "rework-1", "toolu_5", "rate:other", Measured("passed"));
         WriteMeasure(kit.Layout, "builder", "rework-1", "toolu_6", "rate:y", Measured("passed"), written: failed.AddMinutes(1));
-        var earlier = DssHarness.Core.Agents.AgentMeasureSupport.RecordFileOf(kit.Layout.AgentStepDirectory("builder", "rework-1"), "toolu_7");
         var testless = DssHarness.Core.Agents.AgentMeasureSupport.RecordFileOf(kit.Layout.AgentStepDirectory("builder", "rework-1"), "toolu_8");
-        Directory.CreateDirectory(Path.GetDirectoryName(earlier)!);
         Directory.CreateDirectory(Path.GetDirectoryName(testless)!);
-        File.WriteAllText(earlier, """{"leg":"windows","variant":"debug","filter":"Rate","cell":"rate:u","result":"passed"}""" + "\n");
         File.WriteAllText(testless, """{"leg":"windows","cell":"rate:t","result":"passed"}""" + "\n");
 
         var judged = await Closure(kit, Weighing("src/Home.cs")).RunAsync(
             ClosureRun(
                 kit,
                 Class("c-rate", home: "src/Home.cs", symbol: "Home"),
-                Measuring(("rate:x", "toolu_1", "passed"), ("rate:y", "toolu_2", "failed-fixed"), ("rate:w", "toolu_3", "passed"), ("rate:z", "toolu_4", "passed"), ("rate:v", "toolu_5", "passed"), ("rate:u", "toolu_7", "passed"), ("rate:t", "toolu_8", "passed"))),
+                Measuring(("rate:x", "toolu_1", "passed"), ("rate:y", "toolu_2", "failed-fixed"), ("rate:w", "toolu_3", "passed"), ("rate:z", "toolu_4", "passed"), ("rate:v", "toolu_5", "passed"), ("rate:t", "toolu_8", "passed"))),
             Token);
 
         Assert.Equal(
             [
                 $"class 'c-rate': the neighbour 'rate:w' is measured by the call 'toolu_3', whose record '{DssHarness.Core.Agents.AgentMeasureSupport.RecordFileOf(kit.Layout.AgentStepDirectory("builder", "impl-1"), "toolu_3")}' cannot be read",
                 "class 'c-rate': the neighbour 'rate:z' is 'passed' in the record, but the call 'toolu_4' that measured it answered 'failed'",
-                $"class 'c-rate': the neighbour 'rate:u' is measured by the call 'toolu_7', whose record '{earlier}' is an earlier release's measure - "
-                    + "it gave variant and filter and named no tests as the leg's listing names them - so it measured nothing this check holds "
-                    + "the cell to: measure the cell again, naming its tests as list_tests gives them",
                 $"class 'c-rate': the neighbour 'rate:t' is measured by the call 'toolu_8', whose record '{testless}' cannot be read",
             ],
             [.. judged.Output!["problems"]!.AsArray().Select(problem => problem!.GetValue<string>())]);
@@ -4444,8 +4437,7 @@ public sealed class CheckStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// A search is made by a call whose tool ran, however its program exited: in a stream an earlier release wrote - its
-    /// agents given <c>run_command</c>, which this one retires and whose streams still read - rg exits 1 finding nothing, a
+    /// A search is made by a call whose tool ran, however its program exited: rg exits 1 finding nothing, a
     /// call that did not succeed and the very evidence a class of one site rests on, so a search citing it stands. A call
     /// that never ran - refused, or its input unread - searched nothing, and a search citing it is refused as one; so is a
     /// call that did not succeed in a stream written before its client said whether it ran, read by whether it went through.
@@ -4458,17 +4450,16 @@ public sealed class CheckStepRunnerTests : IDisposable
         var kit = await OrchestrationKit.PrepareAsync(temp);
         await HomedAgentAsync(kit);
 
-        // A stream an earlier release wrote: its agent searched with run_command, retired since.
         WriteStream(
             kit.Harness,
             kit.Layout,
             "builder",
             [
-                new DssHarness.Core.Agents.ToolCallStarted("toolu_7", "run_command", DssHarness.Core.Agents.AgentToolRunner.Harness),
+                new DssHarness.Core.Agents.ToolCallStarted("toolu_7", DssHarness.Core.Agents.AgentProgramCalls.ToolName, DssHarness.Core.Agents.AgentToolRunner.Harness),
                 new DssHarness.Core.Agents.ToolCallFinished("toolu_7", Ok: false, TimeSpan.Zero, """{"program":"rg","args":["-n","RateOf","src"]}""", "exit 1, after 0.1 s; it printed nothing", Ran: true),
                 new DssHarness.Core.Agents.ToolCallStarted("toolu_8", "Grep", DssHarness.Core.Agents.AgentToolRunner.ClaudeCode),
                 new DssHarness.Core.Agents.ToolCallFinished("toolu_8", Ok: false, TimeSpan.Zero, """{"pattern":"RateOf"}""", "denied by the policy", Ran: false),
-                new DssHarness.Core.Agents.ToolCallStarted("toolu_9", "run_command", DssHarness.Core.Agents.AgentToolRunner.Harness),
+                new DssHarness.Core.Agents.ToolCallStarted("toolu_9", DssHarness.Core.Agents.AgentProgramCalls.ToolName, DssHarness.Core.Agents.AgentToolRunner.Harness),
                 new DssHarness.Core.Agents.ToolCallFinished("toolu_9", Ok: false, TimeSpan.Zero, """{"program":"rg","args":["RateOf"]}""", "exit 1"),
             ]);
 

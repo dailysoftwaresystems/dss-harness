@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 using NSubstitute;
@@ -20,72 +19,16 @@ public sealed class ShippedCopiesTests
 {
     private const string Name = WorkflowTemplates.ShippedWorkflowName;
 
-    /// <summary>A file as 0.7.2 shipped it, which this version ships otherwise.</summary>
-    private const string FixesOf072 =
-        """
-        An issue the list says is being fixed is the recovery's: no work item fixes it or rewrites its lines. An item that
-        needs its fix names the issue under needs, by its id as the list gives it, and the run holds the item until that fix
-        has ended, so it builds on the tree the fix leaves; an item that owns a file the fix holds waits for it alike. An item
-        names under needs only an issue the list says is being fixed or fixed, or joined to one still being triaged: the run
-        holds an item that needs that one until that triage has ended, and then until the fix it goes with has.
+    /// <summary>A file as an earlier release shipped it, which this version ships otherwise.</summary>
+    private const string OldFixes = "An issue the list says is being fixed is the recovery's.\n";
 
-        """;
-
-    /// <summary>A file as 0.6.17 shipped it, at a path no version since ships.</summary>
-    private const string ScopeOf0617 =
-        """
-        Say which aspects of a review this change has anything of.
-
-        ## The change
-
-        The item: {item.title}
-
-        It is what this run changed under these paths since commit `{orient.startCommit}`: {item.ownedPaths}
-
-        Read it in the main tree: `git diff {orient.startCommit} HEAD -- <paths>` shows it, with the paths above after `--`.
-
-        ## What to return
-
-        For each of the five aspects - errors, tests, types, comments, simplicity - true or false. Where you are not sure,
-        true.
-
-        """;
+    /// <summary>A file as an earlier release shipped it, at a path this version does not ship.</summary>
+    private const string OldScope = "Say which aspects of a review this change has anything of.\n";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
-    /// The list of what the releases before the record shipped is closed: no release adds to it, for each since records what
-    /// it writes. Where the repository's tags are at hand, it holds what they do and no more.
-    /// </summary>
-    [Fact]
-    public void TheListOfTheReleasesBeforeTheRecord_IsClosed_AndIsWhatTheirTagsHold()
-    {
-        var text = ShippedCopies.ReleasedText().ReplaceLineEndings("\n");
-
-        Assert.Equal("ce4871442343b945e03317a48961345cc9af26811bd6bead2f58865c4bf35561", ShippedCopies.DigestOf(Encoding.UTF8.GetBytes(text)));
-
-        const string Templates = "src/DssHarness.Core/Orchestration/Flow/Templates";
-        var tags = Git("tag", "--list", "v0.6.*", "v0.7.*").Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Where(tag => Version.TryParse(tag[1..], out var version) && version >= new Version(0, 6, 17) && version <= new Version(0, 7, 2))
-            .ToList();
-        var listed = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.Split(' ', 3)).Select(parts => (Digest: parts[0], File: parts[2])).ToHashSet();
-        var own = WorkflowTemplates.ToolOwnFiles.Select(file => $"{Name}/{file}").ToHashSet(StringComparer.Ordinal);
-
-        Assert.SkipWhen(tags.Count == 0, "This checkout has no tags to hold the list against.");
-
-        var held = tags.SelectMany(tag => Git("ls-tree", "-r", tag, Templates).Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            .Distinct(StringComparer.Ordinal)
-            .Select(line => (Blob: line.Split(' ', '\t')[2], File: line.Split('\t')[1][(Templates.Length + 1)..]))
-            .Where(entry => !own.Contains(entry.File))
-            .Select(entry => (ShippedCopies.DigestOf(Encoding.UTF8.GetBytes(Git("cat-file", "blob", entry.Blob))), entry.File))
-            .ToHashSet();
-
-        Assert.Equal(held.Order(), listed.Order());
-    }
-
-    /// <summary>
-    /// A copy is this version's, an earlier release's that nobody edited - by the list, or by the record of what was written -
-    /// or edited; a checkout's line endings are no edit, and a file nobody can tell of is edited.
+    /// A copy is this version's, an earlier release's that nobody edited, by the record of what was written, or edited; a checkout's line endings are no edit, and a file nobody can tell of is edited.
     /// </summary>
     [Fact]
     public async Task ACopy_IsCurrent_OfAnEarlierRelease_OrEdited()
@@ -93,8 +36,8 @@ public sealed class ShippedCopiesTests
         using var temp = new TempDirectory();
         var harness = await InitializedAsync(temp);
 
-        Put(temp, "fixes.md", FixesOf072.ReplaceLineEndings("\r\n"));
-        Put(temp, "prompts/review-scope.md", ScopeOf0617.ReplaceLineEndings("\n"));
+        Put(temp, "fixes.md", OldFixes.ReplaceLineEndings("\r\n"));
+        Put(temp, "prompts/review-scope.md", OldScope);
         Put(temp, "closure.md", "as some version wrote it\n");
         Put(temp, "done.md", "mine\n");
         Put(temp, "baseline.md", WorkflowTemplates.TextOf("baseline.md")!.ReplaceLineEndings("\r\n"));
@@ -103,7 +46,7 @@ public sealed class ShippedCopiesTests
         var lines = File.ReadAllLines(record).Where(line => !line.EndsWith(" fixes.md", StringComparison.Ordinal) && !line.EndsWith(" closure.md", StringComparison.Ordinal));
 
         // As a merge leaves it, with marks no line is told by.
-        File.WriteAllLines(record, [.. lines, "<<<<<<< ours", $"{ShippedCopies.DigestOf("as some version wrote it\n"u8)} 0.9.0 closure.md", "=======", $"{ShippedCopies.DigestOf("x"u8)} 0.9.0 ../../config.json"]);
+        File.WriteAllLines(record, [.. lines, "<<<<<<< ours", Line("fixes.md", OldFixes), Line("prompts/review-scope.md", OldScope), $"{ShippedCopies.DigestOf("as some version wrote it\n"u8)} 0.9.0 closure.md", "=======", $"{ShippedCopies.DigestOf("x"u8)} 0.9.0 ../../config.json"]);
 
         var there = Read(harness, temp);
         var standing = there.ToDictionary(copy => copy.File, copy => copy.Standing);
@@ -116,11 +59,11 @@ public sealed class ShippedCopiesTests
 
         File.Delete(record);
 
-        // With no record: what the list tells, and else edited, never taken for a version's own.
+        // With no record nothing tells an earlier release's: each is edited, never taken for a version's own.
         standing = Read(harness, temp).ToDictionary(copy => copy.File, copy => copy.Standing);
 
         Assert.Equal(
-            (ShippedStanding.Older, ShippedStanding.Edited, ShippedStanding.Edited, ShippedStanding.Current),
+            (ShippedStanding.Edited, ShippedStanding.Edited, ShippedStanding.Edited, ShippedStanding.Current),
             (standing["fixes.md"], standing["closure.md"], standing["done.md"], standing["baseline.md"]));
     }
 
@@ -134,9 +77,9 @@ public sealed class ShippedCopiesTests
         using var temp = new TempDirectory();
         var harness = await InitializedAsync(temp);
 
-        Put(temp, "fixes.md", FixesOf072);
-        Put(temp, "done.md", "mine\n");
         File.Delete(At(temp, ShippedCopies.RecordName));
+        PutOlder(temp, "fixes.md", OldFixes);
+        Put(temp, "done.md", "mine\n");
 
         var before = Snapshot(temp);
         var plain = await harness.InitService.InitializeAsync(temp.Path, new InitRequest(UpdateWorkflows: new(DryRun: true, RemoveRetired: false), DryRun: true), Token);
@@ -156,7 +99,7 @@ public sealed class ShippedCopiesTests
             $"note    .harness-config/workflows/{Name}/ is behind what this version ships: 1 file(s) as an earlier release shipped them, 1 edited file(s); "
                 + "'dssharness init --update-workflows' updates the first and puts this version's beside each of the others",
             told.Details!);
-        Assert.Equal((FixesOf072, "mine\n"), (Text(temp, "fixes.md"), Text(temp, "done.md")));
+        Assert.Equal((OldFixes, "mine\n"), (Text(temp, "fixes.md"), Text(temp, "done.md")));
 
         var updated = await UpdateAsync(harness, temp);
 
@@ -241,14 +184,14 @@ public sealed class ShippedCopiesTests
         using var temp = new TempDirectory();
         var harness = await InitializedAsync(temp);
 
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
         Put(temp, $"{Name}.yml", "<<<<<<< ours\nname: [unclosed\n");
 
         var refused = await UpdateAsync(harness, temp);
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.StartsWith($"the {Name} workflow could not be looked at to its end with its 1 unedited file(s) brought to version 1.0.0, so none was written over", refused.Message, StringComparison.Ordinal);
-        Assert.Equal(FixesOf072, Text(temp, "fixes.md"));
+        Assert.Equal(OldFixes, Text(temp, "fixes.md"));
     }
 
     /// <summary>
@@ -291,8 +234,8 @@ public sealed class ShippedCopiesTests
         var harness = await InitializedAsync(temp);
         const string Retired = "prompts/review-scope.md";
 
-        Put(temp, "fixes.md", FixesOf072);
-        Put(temp, Retired, ScopeOf0617);
+        PutOlder(temp, "fixes.md", OldFixes);
+        PutOlder(temp, Retired, OldScope);
         Put(
             temp,
             $"{Name}.yml",
@@ -314,7 +257,7 @@ public sealed class ShippedCopiesTests
         Assert.True(updated.Succeeded, updated.Message);
         Assert.Equal(WorkflowTemplates.TextOf("fixes.md"), Text(temp, "fixes.md"));
         Assert.Contains($"note    {Shown(Retired)} is shipped no more, and is left: a declared workflow names it", updated.Details!);
-        Assert.Equal(ScopeOf0617, Text(temp, Retired));
+        Assert.Equal(OldScope, Text(temp, Retired));
     }
 
     /// <summary>
@@ -357,7 +300,7 @@ public sealed class ShippedCopiesTests
         var old = $"{WorkflowTemplates.TextOf($"{Name}.yml")}# before\n";
         var fails = true;
 
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
         File.Delete(At(temp, "affected.md"));
         Put(temp, $"{Name}.yml", old);
         File.AppendAllText(At(temp, ShippedCopies.RecordName), $"{ShippedCopies.DigestOf(Encoding.UTF8.GetBytes(old))} 0.9.0 {Name}.yml\n");
@@ -393,7 +336,7 @@ public sealed class ShippedCopiesTests
         using var temp = new TempDirectory();
         var harness = await InitializedAsync(temp);
 
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
         File.Delete(At(temp, "affected.md"));
         Directory.CreateDirectory(At(temp, "affected.md"));
 
@@ -401,7 +344,7 @@ public sealed class ShippedCopiesTests
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.StartsWith($"'{Shown("affected.md")}' is no file", refused.Message, StringComparison.Ordinal);
-        Assert.Equal(FixesOf072, Text(temp, "fixes.md"));
+        Assert.Equal(OldFixes, Text(temp, "fixes.md"));
     }
 
     /// <summary>
@@ -420,7 +363,7 @@ public sealed class ShippedCopiesTests
         var harness = await InitializedAsync(temp);
         var layout = await LayoutAsync(harness, temp.Path);
 
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
 
         // Held with no share of its deletion, as an editor may, from right before the write until its rename was refused.
         FileStream? holder = null;
@@ -465,7 +408,7 @@ public sealed class ShippedCopiesTests
         using var temp = new TempDirectory();
         var harness = await InitializedAsync(temp);
 
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
         File.SetAttributes(At(temp, "fixes.md"), FileAttributes.ReadOnly);
 
         try
@@ -474,7 +417,7 @@ public sealed class ShippedCopiesTests
 
             Assert.Equal(HarnessExit.FileFailed, failed.ExitCode);
             Assert.StartsWith($"'{Shown("fixes.md")}' could not be changed: ", failed.Message, StringComparison.Ordinal);
-            Assert.Equal(FixesOf072, Text(temp, "fixes.md"));
+            Assert.Equal(OldFixes, Text(temp, "fixes.md"));
         }
         finally
         {
@@ -503,7 +446,7 @@ public sealed class ShippedCopiesTests
 
             return real.CheckAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<IReadOnlyDictionary<string, string>>(2), call.ArgAt<CancellationToken>(3));
         });
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
         Put(temp, "../mine/mine.yml", "name: mine\nsteps:\n  - name: go\n    use: owner/repo/x/x.yml@v1\n");
         Put(temp, "../both/both.yml", $"name: both\nsteps:\n  - name: far\n    use: owner/repo/x/x.yml@v1\n  - name: near\n    use: ../{Name}/shard-tests/shard-tests.yml\n");
 
@@ -528,7 +471,7 @@ public sealed class ShippedCopiesTests
         var harness = await InitializedAsync(temp);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
 
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
         Put(temp, "prompts/triage.md", "as it was\n");
         File.AppendAllText(At(temp, ShippedCopies.RecordName), $"{ShippedCopies.DigestOf("as it was\n"u8)} 0.9.0 prompts/triage.md\n");
 
@@ -586,7 +529,7 @@ public sealed class ShippedCopiesTests
         Directory.Delete(prompts);
         TestLinks.OrSkip(() => Directory.CreateSymbolicLink(prompts, outside.Path));
         File.Delete(outside.Combine("triage.md"));
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
 
         var refused = await UpdateAsync(harness, temp);
         var plain = await harness.InitService.InitializeAsync(temp.Path, Token);
@@ -594,7 +537,7 @@ public sealed class ShippedCopiesTests
         Assert.Equal((HarnessExit.Refused, HarnessExit.Refused), (refused.ExitCode, plain.ExitCode));
         Assert.Contains("leads to", refused.Message, StringComparison.Ordinal);
         Assert.False(File.Exists(outside.Combine("triage.md")));
-        Assert.Equal(FixesOf072, Text(temp, "fixes.md"));
+        Assert.Equal(OldFixes, Text(temp, "fixes.md"));
     }
 
     /// <summary>
@@ -614,7 +557,7 @@ public sealed class ShippedCopiesTests
             path => path == $"{Name}/x/x.yml" ? "name: x\nsteps:\n  - name: only\n    type: build\n" : null);
 
         Assert.Empty(uses.Problems);
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
         await harness.CommitAllAsync(temp.Path, "all", Token);
 
         foreach (var name in new[] { "begins", "uses", "unread" })
@@ -626,7 +569,7 @@ public sealed class ShippedCopiesTests
 
             if (name != "begins")
             {
-                harness.OrchestrationStore.WriteFlow(run, new FlowFile(1, name, "other", FlowRunContext.DigestOf(uses.Definition), new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
+                harness.OrchestrationStore.WriteFlow(run, new FlowFile(2, name, "other", FlowRunContext.DigestOf(uses.Definition), new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
             }
 
             if (name == "unread")
@@ -652,7 +595,7 @@ public sealed class ShippedCopiesTests
         Assert.True(updated.Succeeded, updated.Message);
         Assert.Contains(updated.Details!, line => line.StartsWith("note    this is a worktree: a run reads the main checkout's files", StringComparison.Ordinal));
         Assert.Equal(WorkflowTemplates.TextOf("fixes.md"), File.ReadAllText(Path.Combine(worktree, ".harness-config", "workflows", Name, "fixes.md")));
-        Assert.Equal(FixesOf072, Text(temp, "fixes.md"));
+        Assert.Equal(OldFixes, Text(temp, "fixes.md"));
     }
 
     /// <summary>
@@ -672,15 +615,15 @@ public sealed class ShippedCopiesTests
         var run = OrchestratorLayout.Of(context.Layout, "o1");
         var definition = WorkflowFileParser.Parse("other.yml", "name: other\nsteps:\n  - name: go\n    type: build\n");
 
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
         harness.RunStands(run);
         harness.OrchestrationStore.WriteDefinition(run, definition);
-        harness.OrchestrationStore.WriteFlow(run, new FlowFile(1, "o1", workflow, FlowRunContext.DigestOf(definition), new Dictionary<string, string>(), status, new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
+        harness.OrchestrationStore.WriteFlow(run, new FlowFile(2, "o1", workflow, FlowRunContext.DigestOf(definition), new Dictionary<string, string>(), status, new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
 
         var outcome = await UpdateAsync(harness, temp);
 
         Assert.Equal(refuses ? HarnessExit.Refused : HarnessExit.Success, outcome.ExitCode);
-        Assert.Equal(refuses ? FixesOf072 : WorkflowTemplates.TextOf("fixes.md"), Text(temp, "fixes.md"));
+        Assert.Equal(refuses ? OldFixes : WorkflowTemplates.TextOf("fixes.md"), Text(temp, "fixes.md"));
 
         if (refuses)
         {
@@ -702,19 +645,19 @@ public sealed class ShippedCopiesTests
         var harness = await InitializedAsync(temp);
         const string Retired = "prompts/review-scope.md";
 
-        Put(temp, Retired, ScopeOf0617);
+        PutOlder(temp, Retired, OldScope);
 
         var said = await UpdateAsync(harness, temp);
 
         Assert.Contains($"note    {Shown(Retired)} is shipped no more, nobody edited it and no declared workflow names it: 'init --update-workflows --remove-retired' takes it out", said.Details!);
         Assert.True(File.Exists(At(temp, Retired)));
 
-        Put(temp, Retired, $"{ScopeOf0617}mine\n");
+        Put(temp, Retired, $"{OldScope}mine\n");
         await UpdateAsync(harness, temp, removeRetired: true);
 
         Assert.True(File.Exists(At(temp, Retired)));
 
-        Put(temp, Retired, ScopeOf0617);
+        PutOlder(temp, Retired, OldScope);
 
         var removed = await UpdateAsync(harness, temp, removeRetired: true);
 
@@ -733,7 +676,7 @@ public sealed class ShippedCopiesTests
         using var temp = new TempDirectory();
         var harness = await InitializedAsync(temp);
 
-        Put(temp, "fixes.md", FixesOf072);
+        PutOlder(temp, "fixes.md", OldFixes);
 
         var checkedNow = new WorkflowValidationReport(temp.Path, [new WorkflowCheck(Name, [$"ok {Shown($"{Name}.yml")} (1 step, 1 reasoning)"])]);
         var copies = harness.ShippedCopiesUpdate.Told(checkedNow);
@@ -819,6 +762,16 @@ public sealed class ShippedCopiesTests
         File.WriteAllText(At(temp, file), text);
     }
 
+    /// <summary>Puts <paramref name="text"/> as an earlier release wrote it: noted in the record beside the workflow.</summary>
+    private static void PutOlder(TempDirectory temp, string file, string text)
+    {
+        Put(temp, file, text);
+        File.AppendAllText(At(temp, ShippedCopies.RecordName), $"{Line(file, text)}\n");
+    }
+
+    /// <summary>The record's line of <paramref name="file"/> as release 0.9.0 wrote it.</summary>
+    private static string Line(string file, string text) => $"{ShippedCopies.DigestOf(Encoding.UTF8.GetBytes(text))} 0.9.0 {file}";
+
     private static IReadOnlyList<string> Snapshot(TempDirectory temp)
         =>
         [
@@ -826,21 +779,4 @@ public sealed class ShippedCopiesTests
                 .Order(StringComparer.Ordinal)
                 .Select(file => $"{file} {ShippedCopies.DigestOf(File.ReadAllBytes(file))}"),
         ];
-
-    private static string Git(params string[] arguments)
-    {
-        var start = new ProcessStartInfo("git") { RedirectStandardOutput = true, WorkingDirectory = Prose.RepositoryRoot(), StandardOutputEncoding = Encoding.UTF8 };
-
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        using var git = Process.Start(start)!;
-        var said = git.StandardOutput.ReadToEnd();
-
-        git.WaitForExit();
-
-        return git.ExitCode == 0 ? said : string.Empty;
-    }
 }

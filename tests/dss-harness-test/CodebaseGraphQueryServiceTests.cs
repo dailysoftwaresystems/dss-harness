@@ -9,6 +9,7 @@ using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -501,7 +502,7 @@ public sealed class CodebaseGraphQueryServiceTests
         }
         else
         {
-            File.Delete(Path.Combine(worktree, ".git"));
+            Directory.Move(Path.Combine(worktree, ".git"), worktree + "-git");
         }
 
         var service = Service(tree.Restarted());
@@ -652,12 +653,16 @@ public sealed class CodebaseGraphQueryServiceTests
             State = AgentStates.Live,
             Base = await tree.HeadAsync(),
             Worktree = "run/ann",
+            Tree = AgentRecord.TreeRepository,
             WorktreesRoot = ".harness-config/worktrees",
         };
         tree.Harness.OrchestrationStore.WriteAgent(tree.Run, agent);
         tree.WorktreesRoot = ".harness-config/worktrees";
         var worktree = agent.WorktreePath(tree.Layout)!;
-        await tree.RunGitAsync("worktree", "add", "--detach", worktree);
+        Directory.CreateDirectory(Path.GetDirectoryName(worktree)!);
+        Assert.Null((await new AgentRepositories(tree.Harness.GitClient, tree.Harness.FileSystem).MakeAsync(tree.Layout.MainCheckoutRoot, WorktreeAddress.Nested("run", "ann"), worktree, Token)).Failure);
+        Directory.CreateDirectory(Path.Combine(worktree, ".git", "info"));
+        File.Copy(Path.Combine(tree.Tree, ".git", "info", "exclude"), Path.Combine(worktree, ".git", "info", "exclude"), overwrite: true);
         CodebaseGraphTree.WriteIn(worktree, "src/Extra.cs", "namespace Demo;\n\npublic static class Extra\n{\n}\n");
         CodebaseGraphTree.WriteIn(worktree, "src/LeftOut.cs", "namespace Demo;\n\npublic static class LeftOut\n{\n}\n");
         tree.Shaped(graph.Shape);

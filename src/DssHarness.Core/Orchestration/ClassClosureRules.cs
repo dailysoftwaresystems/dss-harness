@@ -590,18 +590,10 @@ public sealed record ClassHomeAudit(IReadOnlyList<string> Consolidated, IReadOnl
 public sealed record ClassClosureMeasure(string Record, ClassClosureMeasured? Measured)
 {
     /// <summary>
-    /// Why the record says nothing a cell is held to, where <see cref="Measured"/> is null, as a problem says it after the
-    /// record's path: it cannot be read, or it is an earlier release's.
-    /// </summary>
-    public string Unread { get; init; } = "cannot be read";
-
-    /// <summary>
     /// What the measure call <paramref name="callId"/>, held by the stream of the step kept at
     /// <paramref name="stepDirectory"/>, measured, as its record says it, and when the record was written
     /// (<see cref="FileSystem.IFileSystem.LastWriteTimeUtc"/>): unread, and named by its path, where no record that reads
-    /// as one is there - one that names no leg, tests or cell, or no result a measure call answers - and unread saying why
-    /// where it is an earlier release's, which gave a variant and a runner's filter (<see cref="Agents.AgentMeasureSupport.RetiredIn"/>):
-    /// what such a call ran is no tests named as the leg's listing names them, so no measurement this check holds a cell to.
+    /// as one is there - one that names no leg, tests or cell, or no result a measure call answers.
     /// </summary>
     /// <param name="fileSystem">The file system the step's records are read on.</param>
     /// <param name="stepDirectory">The directory of the step whose stored stream holds the call.</param>
@@ -610,16 +602,6 @@ public sealed record ClassClosureMeasure(string Record, ClassClosureMeasured? Me
     {
         var record = Agents.AgentMeasureSupport.RecordFileOf(stepDirectory, callId);
         var said = Agents.AgentMeasureSupport.RecordOf(fileSystem, stepDirectory, callId);
-
-        if (said is { } kept && Agents.AgentMeasureSupport.RetiredIn(kept) is [_, ..] retired)
-        {
-            return new(record, Measured: null)
-            {
-                Unread = $"is an earlier release's measure - it gave {ReportText.Listed(retired.Select(member => member.Member), "and")} and named no tests as the leg's listing "
-                    + "names them - so it measured nothing this check holds the cell to: measure the cell again, naming its tests as "
-                    + $"{Agents.AgentLegCalls.ListTestsToolName} gives them",
-            };
-        }
 
         return new(
             record,
@@ -1825,7 +1807,7 @@ public static class ClassClosureRules
             // whose tests it ran, and which tests they were stands beside the cell for the review to judge.
             if (cited.Measured is not { } measured)
             {
-                problems.Add($"class '{entry.Class}': {named} is measured by {CallSaid(measuredBy)}, whose record '{cited.Record}' {cited.Unread}");
+                problems.Add($"class '{entry.Class}': {named} is measured by {CallSaid(measuredBy)}, whose record '{cited.Record}' cannot be read");
                 continue;
             }
 

@@ -94,20 +94,20 @@ public sealed class NestedWorktreeTests
 
     /// <summary>
     /// The directory named for an orchestrator is never deleted while a directory in it holds a .git of its own that git
-    /// records no worktree at - a worker an earlier version of this tool kept beside an agent's worktree - --force or not:
+    /// records no worktree at - a repository somebody made beside an agent's worktree - --force or not:
     /// what it holds is a person's to look at, and goes with nothing here. Said beside the worktrees there where there are
     /// any, and alone where there are none.
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnOrchestratorsDirectoryHoldingAnOldWorker_IsRefused_EvenForced(bool withAgent)
+    public async Task AnOrchestratorsDirectoryHoldingARepositoryOfItsOwn_IsRefused_EvenForced(bool withAgent)
     {
         using var temp = new TempDirectory();
         var cancellationToken = TestContext.Current.CancellationToken;
         var harness = await PrepareAsync(temp);
         var directory = Path.Combine(Root(temp), "o1");
-        var old = Path.Combine(directory, "api.mutation-357e24cw-1");
+        var old = Path.Combine(directory, "api.other");
 
         Directory.CreateDirectory(temp.Combine(HarnessLayout.OrchestratorsDirectoryName, "o1"));
 

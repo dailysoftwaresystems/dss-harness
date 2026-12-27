@@ -183,23 +183,15 @@ public sealed class CommitStepTests : AsTheEngineRuns
 
     /// <summary>
     /// The refusal of paths changed since their folds, more than a line has room for, sends the reader to the file the run's
-    /// ledger stands in: the document an earlier release kept whole, until a change of it is written, and the log after.
+    /// ledger stands in.
     /// </summary>
-    /// <param name="earlier">Whether an earlier release wrote the ledger.</param>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task MorePathsChangedSinceThanALineNames_AreReadInTheFileTheLedgerStandsIn(bool earlier)
+    [Fact]
+    public async Task MorePathsChangedSinceThanALineNames_AreReadInTheFileTheLedgerStandsIn()
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         (string Path, string Text)[] folded = [.. Enumerable.Range(0, (Core.Pages.PageRoom.Line / 100) + 1).Select(n => ($"{new string('p', 100)}{n}.txt", "folded\n"))];
         _ = await FoldedAsync(kit, "items[0].fold", folded);
-
-        if (earlier)
-        {
-            _ = EarlierRelease.KeepWhole(kit.Layout.FoldsFile, kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!);
-        }
 
         foreach (var (path, _) in folded)
         {
@@ -209,8 +201,7 @@ public sealed class CommitStepTests : AsTheEngineRuns
         var changed = await Runner(kit).RunAsync(Run(kit, Step(), "items[0].fold"), Token);
 
         Assert.Equal(HarnessExit.Refused, changed.Exit);
-        Assert.Contains($"against the run's {(earlier ? "folds.json" : "folds.jsonl")}) have changed since; ", changed.Error, StringComparison.Ordinal);
-        Assert.Equal(earlier, !File.Exists(kit.Layout.FoldsFile));
+        Assert.Contains("against the run's folds.jsonl) have changed since; ", changed.Error, StringComparison.Ordinal);
     }
 
     /// <summary>

@@ -86,3 +86,9 @@ runs:
           echo "::error::The package carries no dssharness-buildtool.dll that starts."
           exit 1
         fi
+
+        # The same program runs C#'s generators, started with a file of its own that names no assembly.
+        if ! dotnet exec --depsfile "${program%.dll}.compiler.deps.json" "$program" compiler . < /dev/null; then
+          echo "::error::The package's dssharness-buildtool.dll does not start to run a compiler."
+          exit 1
+        fi

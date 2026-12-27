@@ -535,6 +535,24 @@ public sealed partial class ImplementationFlowTests
     }
 
     /// <summary>
+    /// The workflow's lines without its one entry that begins with the line <paramref name="head"/>, its indent aside: a step, or a
+    /// key with what it holds. The entry ends by its shape - before the first line indented no deeper than its head - never at a
+    /// neighbour named here, for the order the shipped workflow declares its entries in is its own to change.
+    /// </summary>
+    private static string[] WithoutEntry(string[] lines, string head)
+    {
+        var from = Array.FindIndex(lines, line => line.Trim() == head);
+
+        Assert.True(from >= 0 && Array.FindLastIndex(lines, line => line.Trim() == head) == from, $"the shipped workflow holds no one entry '{head}' to take out");
+
+        var to = Array.FindIndex(lines, from + 1, line => line.Trim().Length > 0 && Indent(line) <= Indent(lines[from]));
+
+        return [.. lines[..from], .. to < 0 ? [] : lines[to..]];
+
+        static int Indent(string line) => line.Length - line.TrimStart().Length;
+    }
+
+    /// <summary>
     /// Takes the model of the reporter's tier that signs in with the machine's login out of it, tier and model both:
     /// the tier holds the keyed model alone, so a slot that holds no key holds none for the reporter.
     /// </summary>
@@ -3259,7 +3277,7 @@ public sealed partial class ImplementationFlowTests
 
         /// <summary>
         /// A repository's own copy of the pipeline from before a later round told what it reads - no review-delta step, each
-        /// aspect behind the scope alone, the prompt without its text - still validates and runs as it did: the scope and
+        /// aspect behind the scope alone, no step at a commit it told, the prompt without its text - still validates and runs as it did: the scope and
         /// correctness every round, and the aspects the scope names, each over the whole.
         /// </summary>
         [Fact]
@@ -3269,11 +3287,10 @@ public sealed partial class ImplementationFlowTests
             var kit = await PrepareAsync(temp);
             var pipeline = Path.Combine(kit.Tree.Path, ".harness-config", "workflows", "implementation", "item-pipeline");
             var workflow = Path.Combine(pipeline, "item-pipeline.yml");
-            var text = File.ReadAllText(workflow);
-            var (from, to) = (text.IndexOf("      - name: review-delta\n", StringComparison.Ordinal), text.IndexOf("      - name: review-scope\n", StringComparison.Ordinal));
 
-            Assert.True(from >= 0 && to > from, $"{from} {to}");
-            text = text.Remove(from, to - from)
+            // Its comments aside, which speak of the step and are read by no one.
+            var lines = WithoutEntry(File.ReadAllText(workflow).Split('\n'), "- name: review-delta").Where(line => !line.TrimStart().StartsWith('#') && line.Trim() != "commit: '{review-delta.commit}'");
+            var text = string.Join('\n', lines)
                 .Replace("        dependsOn: [review-delta]\n        when: 'review-delta.first'\n", string.Empty, StringComparison.Ordinal)
                 .Replace("[review-delta, review-scope]", "[review-scope]", StringComparison.Ordinal)
                 .Replace("            when: \"any(review-delta.aspects, it == 'correctness')\"\n", string.Empty, StringComparison.Ordinal)
@@ -3313,15 +3330,7 @@ public sealed partial class ImplementationFlowTests
             var kit = await PrepareAsync(temp);
 
             // The errors reviewer is a step of the item pipeline the entry uses, taken out of the pipeline's own file.
-            var workflow = Path.Combine(kit.Tree.Path, ".harness-config", "workflows", "implementation", "item-pipeline", "item-pipeline.yml");
-            var lines = File.ReadAllLines(workflow).ToList();
-            var from = lines.FindIndex(line => line.Trim().Equals("- name: errors", StringComparison.Ordinal));
-            var to = lines.FindIndex(from + 1, line => line.Trim().Equals("- name: tests", StringComparison.Ordinal));
-
-            Assert.True(from >= 0 && to > from, $"{from} {to}");
-            lines.RemoveRange(from, to - from);
-            File.WriteAllLines(workflow, lines);
-            await kit.Harness.CommitAllAsync(kit.Tree.Path, "the entry without the errors reviewer", Token);
+            await EditWorkflowAsync(kit, Path.Combine("item-pipeline", "item-pipeline.yml"), lines => WithoutEntry(lines, "- name: errors"));
 
             kit.Agents.Queue("review-scope", Completed(Scope(true, false, false, false, false)));
 
@@ -4456,24 +4465,14 @@ public sealed partial class ImplementationFlowTests
 
             var starting = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
-            // Each retry's wait, once it is armed - the only waits the clock holds - is passed in its turn, while the session
-            // runs: one that ends first armed no more of them, and what it did is the assertions' to say.
-            foreach (var wait in retries)
-            {
-                if (await Task.WhenAny(clock.WaitingAsync(), starting).WaitAsync(Bound, Token) == starting)
-                {
-                    break;
-                }
-
-                clock.Advance(wait);
-            }
+            await PassAsync(clock, retries[^1], starting);
 
             var paused = await starting;
 
-            Assert.Equal(FlowExit.Paused, paused.ExitCode);
+            Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.ExitCode} {paused.Message} | {Shown(kit)}");
 
             // No mend was raised: the builder's agent was asked once, for the item's implement alone.
-            Assert.Single(kit.Agents.Of("implementer"));
+            Assert.True(kit.Agents.Of("implementer").Count == 1, $"the builder was asked {kit.Agents.Of("implementer").Count} times | {Shown(kit)}");
             Assert.Equal(4, kit.Steps.Of("test").Count(run => run.Step.Name == "verify"));
 
             var diagnoses = kit.Agents.Of("diagnostician");
@@ -4485,6 +4484,51 @@ public sealed partial class ImplementationFlowTests
 
             Assert.True(asked.RaisedBy?.Step?.Contains("direction", StringComparison.Ordinal) == true, Shown(kit));
             Assert.Contains("The tree will not settle while the verify runs", asked.ProblemShown!.Happened, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Passes each wait <paramref name="clock"/> holds once it is armed, whichever step's it is, until
+        /// <paramref name="running"/> ends: each by <paramref name="longest"/>, the longest it holds.
+        /// </summary>
+        private static async Task PassAsync(TimerClock clock, TimeSpan longest, Task running)
+        {
+            while (await Task.WhenAny(clock.WaitingAsync(), running).WaitAsync(Bound, Token) != running)
+            {
+                await clock.AdvanceAsync(longest);
+            }
+        }
+
+        /// <summary>
+        /// A machine with no room for one git - as the run is oriented, or as the first reading agent's repository is made -
+        /// costs the run that step's retry and nothing else: the step runs again and the run reaches its end, no agent asked
+        /// what went wrong and no person anything.
+        /// </summary>
+        [Theory]
+        [InlineData("symbolic-ref", 2, "orient")]
+        [InlineData("init", 1, "intake.triage")]
+        public async Task AMachineWithNoRoomForOneGit_CostsItsStepOneRetry_AndTheRunGoesOnToItsEnd(string git, int at, string step)
+        {
+            using var temp = new TempDirectory();
+            var (started, asked) = (false, 0);
+            NoRoomOnce full = null!;
+            TimeSpan[] retries = [.. Enumerable.Range(0, 3).Select(retry => FlowRetry.Wait(LegExit.InputsMoved, OutcomeCause.None, retry)!.Value)];
+            var clock = new TimerClock(holds: retries);
+            var kit = await PrepareAsync(
+                temp,
+                clock: clock,
+
+                // The step's own question alone: which branch the main checkout is on the command that begins the run asks first.
+                processes: inner => full = new NoRoomOnce(inner, request => started && request.Arguments.Contains(git) && Interlocked.Increment(ref asked) == at));
+            started = true;
+
+            var starting = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            await PassAsync(clock, retries[^1], starting);
+            var done = await starting;
+
+            Assert.True(full.Met);
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(2, kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(one => one.Instance == step).Attempt);
+            Assert.Empty(kit.Agents.Of("diagnostician"));
         }
 
         /// <summary>
@@ -5440,6 +5484,94 @@ public sealed partial class ImplementationFlowTests
             Assert.Equal([(A, string.Empty, AWrites, 0, (string?)null), (B, string.Empty, BWrites, 0, (string?)null)], atGate.Views.Select(Viewed));
         }
 
+        /// <summary>
+        /// While one work item is reviewed another is folded and committed: every step of a review's round works at the commit
+        /// the round was told, so it holds nothing of the main tree. A reviewer that starts after the other item's commit is
+        /// brought to its own round's commit all the same, and so is each of the round, told apart from the main checkout's
+        /// newer one. Red where a reviewer names no commit: the other item's fold waits for the whole review.
+        /// </summary>
+        [Fact]
+        public async Task WhileOneItemIsReviewed_AnotherIsFoldedAndCommitted_AndEveryReviewerStandsAtTheCommitItsRoundWasTold()
+        {
+            const string B = "rounds#1.items[1]";
+            using var temp = new TempDirectory();
+            Held? reviewer = null;
+            MachineHold? verify = null;
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**"), One("b", "src/b/**"))));
+                    agents.Answer = step => Writes(step, ("src/a/**", "src/a/a.cs", "a\n"), ("src/b/**", "src/b/b.cs", "b\n"));
+                    reviewer = agents.Hold("reviewer-correctness", step => OwnedBy(step) == "src/a/**");
+                },
+                machine: steps => verify = steps.Hold("test", run => run.Spelling.StartsWith($"{B}.", StringComparison.Ordinal)));
+            var started = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            FlowStepRecord? Of(string step) => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps.FirstOrDefault(one => one.Instance == step);
+
+            // a's review is under way, one of its reviewers held; b, built and at its tests till then, is folded and committed on a main tree that has moved on.
+            await WhenAsync(() => kit.Agents.Of("reviewer-correctness").Count == 1, () => Shown(kit));
+            await kit.Harness.RunGitAsync(kit.Tree.Path, ["commit", "--quiet", "--allow-empty", "-m", "The main tree moved on"], Token);
+            verify!.Open();
+            await WhenAsync(() => Of($"{B}.checkpoint")?.State == nameof(FlowInstanceState.Done), () => Shown(kit));
+
+            Assert.False(started.IsCompleted);
+            reviewer!.Open();
+
+            var done = await started;
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            var steps = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
+            var told = steps.Where(step => step.Instance.EndsWith(".review-delta", StringComparison.Ordinal)).ToDictionary(step => step.Instance[..step.Instance.LastIndexOf('.')], step => step.Output!["commit"]!.GetValue<string>());
+            var read = steps.Where(step => step.Type == "reason" && step.Agent is not null && told.Keys.Any(round => step.Instance.StartsWith($"{round}.review", StringComparison.Ordinal))).ToList();
+
+            Assert.Equal(2, told.Values.Distinct(StringComparer.Ordinal).Count());
+            Assert.Contains(read, step => step.Instance.EndsWith(".review-scope", StringComparison.Ordinal));
+            Assert.Contains(read, step => step.Instance.EndsWith(".correctness", StringComparison.Ordinal));
+            Assert.All(read, step => Assert.Equal(
+                told.Single(round => step.Instance.StartsWith($"{round.Key}.", StringComparison.Ordinal)).Value,
+                kit.Harness.OrchestrationStore.ReadAgent(kit.RunOf(), step.Agent!)!.Base));
+        }
+
+        /// <summary>
+        /// While one work item is built another is folded and committed: a builder works in its own tree, and holds nothing of
+        /// the main tree. Red where a step that writes claims a read of the main tree: the other item's fold waits for the
+        /// whole build.
+        /// </summary>
+        [Fact]
+        public async Task WhileOneItemIsBuilt_AnotherIsFoldedAndCommitted()
+        {
+            using var temp = new TempDirectory();
+            Held? builder = null;
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**"), One("b", "src/b/**"))));
+                    agents.Answer = step => Writes(step, ("src/a/**", "src/a/a.cs", "a\n"), ("src/b/**", "src/b/b.cs", "b\n"));
+                    builder = agents.Hold("implementer", step => OwnedBy(step) == "src/a/**");
+                });
+            var started = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            FlowStepRecord? Of(string step) => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())?.Steps.FirstOrDefault(one => one.Instance == step);
+
+            await WhenAsync(() => Of("rounds#1.items[1].checkpoint")?.State == nameof(FlowInstanceState.Done), () => Shown(kit));
+
+            Assert.False(started.IsCompleted);
+            Assert.Null(Of("rounds#1.items[0].fold"));
+            builder!.Open();
+
+            var done = await started;
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+        }
+
         /// <summary>The paths each work item of these runs owns.</summary>
         private static readonly string[] OwnedPaths = ["src/a/**", "src/b/**", "src/c/**"];
 
@@ -5684,36 +5816,6 @@ public sealed partial class ImplementationFlowTests
                     }
                 }
             }
-        }
-
-        /// <summary>
-        /// The shipped flow's run an earlier release began - its advisor's kinds frozen empty, as each release that read an
-        /// advisor wrote them, and its flow.json recording that release's digest of its own form - is answered and resumed
-        /// under the shipped entry unchanged, never refused as a definition changed since: what the entry and the frozen
-        /// definition say is compared, each as this build reads it, and the record of what the run began with is kept.
-        /// </summary>
-        [Fact]
-        public async Task TheShippedFlowsRunAnEarlierReleaseBegan_IsAnsweredAndResumedUnderTheEntryUnchanged()
-        {
-            using var temp = new TempDirectory();
-            var kit = await PrepareAsync(temp, agents => agents.Queue("triage", Asked("Which report is it?"), Completed(Triage(stops: [Stop()]))));
-
-            var triage = await StartAsync(kit, "request=Ship the orders report.");
-
-            Assert.Equal(FlowExit.Paused, triage.ExitCode);
-
-            var digest = EarlierRelease.Freeze(kit.RunOf(), EarlierRelease.WithKinds(EarlierRelease.Frozen(kit.RunOf())));
-            var stopped = await AnswerAsync(kit, FlowQuestions.Idea, "The orders report, weekly.");
-
-            // The answer is taken and the run goes on to the stop triage reported, put to the person.
-            Assert.Equal(FlowExit.Paused, stopped.ExitCode);
-            Assert.Equal(["q2"], kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open.Select(question => question.Id));
-
-            var resumed = await ResumeAsync(kit);
-
-            Assert.Equal(HarnessExit.Refused, resumed.ExitCode);
-            Assert.Equal("nothing of this run can run until the question of step 'blocked' is answered; answer-orchestrator answers it", resumed.Message);
-            Assert.Equal(digest, kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.DefinitionDigest);
         }
 
         /// <summary>
@@ -6308,7 +6410,7 @@ public sealed partial class ImplementationFlowTests
         {
             // Another company's models alone: npm sits ready with the package, and no step of the run looks at it.
             using (var other = new TempDirectory())
-            using (var ready = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.340", program: "2.1.340"))
+            using (var ready = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.360", program: "2.1.360"))
             {
                 var kit = await PrepareAsync(
                     other,
@@ -6405,7 +6507,7 @@ public sealed partial class ImplementationFlowTests
 
             // Every step on the fake claude: the tiers name Claude first, npm holds the package, and no launch falls back.
             using (var claude = new TempDirectory())
-            using (var ready = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.340", program: "2.1.340"))
+            using (var ready = new ClaudeCodeUpdateServiceTests.Kit(package: "2.1.360", program: "2.1.360"))
             {
                 WalkingClient client = null!;
                 var kit = await PrepareAsync(
@@ -8452,8 +8554,7 @@ public sealed partial class ImplementationFlowTests
             using var withoutAdvisor = new TempDirectory();
             var third = await PrepareAsync(withoutAdvisor);
 
-            await EditWorkflowAsync(third, lines => lines.TakeWhile(line => !line.Equals("advisor:", StringComparison.Ordinal))
-                .Concat(lines.SkipWhile(line => !line.Equals("reporter:", StringComparison.Ordinal))).ToArray());
+            await EditWorkflowAsync(third, lines => WithoutEntry(lines, "advisor:"));
 
             var refused = await StartAsync(third, "request=Ship the orders report.");
 
@@ -8951,8 +9052,8 @@ public sealed partial class ImplementationFlowTests
                     agents =>
                     {
                         agents.Queue("planner", Completed(Plan(One())));
-                        firstImplement = agents.Hold("implementer", step => step.StepSpelt().StartsWith("rounds#1", StringComparison.Ordinal));
-                        reviewer = agents.Hold("reviewer-correctness");
+                        firstImplement = agents.Hold("implementer", step => step.Attempt == 1 && step.StepSpelt().StartsWith("rounds#1", StringComparison.Ordinal));
+                        reviewer = agents.Hold("reviewer-correctness", step => step.Attempt == 1);
                     });
 
                 var parked = await StartAsync(kit, "request=Ship the orders report.");
@@ -8967,11 +9068,11 @@ public sealed partial class ImplementationFlowTests
 
                 // The agent's own account of where its work stands, as its runner records it when the client answers the
                 // handoff turn: what the pause's turn reads back of the step's record.
+                var handedOff = new AgentRunResult(AgentRunStatus.HandedOff, Handoff: new AgentHandoff("Done: the report's shape stands; the seeding is half applied."));
+
                 File.WriteAllText(
                     Path.Combine(implement.RecordDirectory!, AgentRunner.ResultFileName),
-                    System.Text.Json.JsonSerializer.Serialize(
-                        new AgentRunResult(AgentRunStatus.HandedOff, Handoff: new AgentHandoff("Done: the report's shape stands; the seeding is half applied.")),
-                        DssHarness.Core.FileSystem.JsonStateFile.Options));
+                    System.Text.Json.JsonSerializer.Serialize(handedOff, DssHarness.Core.FileSystem.JsonStateFile.Options));
 
                 var pausing = PauseAsync(kit);
 
@@ -8981,7 +9082,7 @@ public sealed partial class ImplementationFlowTests
 
                 // The run says its pause before the agent is asked: one that answers in between is left to its answer, with no handoff.
                 _ = await implement.Handoff!.WhenAsked.WaitAsync(Bound, Token);
-                firstImplement.Open();
+                firstImplement.Open(handedOff);
 
                 var paused = await pausing;
 
@@ -9044,7 +9145,7 @@ public sealed partial class ImplementationFlowTests
                     () => $"the second pause never began | {Shown(kit)}");
 
                 _ = await reading.Handoff!.WhenAsked.WaitAsync(Bound, Token);
-                reviewer.Open();
+                reviewer.Open(new AgentRunResult(AgentRunStatus.HandedOff, Handoff: new AgentHandoff(WhyNone: "it gave no account")));
 
                 var pausedAgain = await pausingAgain;
 
@@ -9364,16 +9465,15 @@ public sealed partial class ImplementationFlowTests
                 Assert.Equal(nameof(FlowRunStatus.Paused), parked.Status);
                 Assert.Equal(nameof(FlowInstanceState.Done), parked.Steps.Single(step => step.Instance == "rounds#1.items[0].verify").State);
 
-                // What the run spent once its pause was complete is the recommendation of the budget's own question alone,
-                // kept on the run's own measure: the build the pause left running spent none of it.
-                Assert.NotNull(parked.Spent!.Advice);
-                Assert.Equal(atPause.Spent!.Usd - (atPause.Spent.Advice?.Usd ?? 0), parked.Spent.Usd - (parked.Spent.Advice.Usd ?? 0), 6);
+                // Nothing was spent once the pause was complete: the build it left running spends none, and no advisor is
+                // asked about the budget's own question.
+                Assert.Null(parked.Spent!.Advice);
+                Assert.Equal(atPause.Spent!.Usd, parked.Spent.Usd, 6);
 
                 var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
-                // The budget's own question was put to the advisor before the person was left with it, as every question is.
-                Assert.Contains(asked.Recommendation!.State, new[] { "given", "notObtained" });
-                Assert.True(Directory.Exists(Path.Combine(kit.RunOf().InstanceDirectory(FlowQuestions.RunsOwn, agent: null), "advice", "1")), Shown(kit));
+                Assert.Equal(FlowRecommendation.SpendsNone, asked.Recommendation);
+                Assert.False(Directory.Exists(Path.Combine(kit.RunOf().InstanceDirectory(FlowQuestions.RunsOwn, agent: null), "advice")), Shown(kit));
                 Assert.Equal("runBudget", asked.Kind);
                 Assert.Equal(["yes", "no", "idea"], asked.Options.Select(option => option.Answer).ToArray());
                 Assert.Contains("of 40.00 USD", asked.ProblemShown!.Happened, StringComparison.Ordinal);

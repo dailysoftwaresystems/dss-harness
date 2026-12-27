@@ -27,6 +27,44 @@ namespace DssHarness.Tests;
 
 public sealed partial class HelpTests
 {
+    /// <summary>What a person must know of the submodules in an agent's worktree stands whole in one place of the help, and in one of the README.</summary>
+    [Fact]
+    public void SubmodulesInAnAgentsWorktree_AreToldWhole_InTheHelpAndTheReadme()
+    {
+        const string Brings = "git submodule update --init --recursive";
+        var help = Prose.Words(HelpTopics.Render(HelpTopicNames.Orchestrators));
+
+        Assert.Contains(
+            "Submodules. An agent's worktree holds each submodule its commit records, one inside another too, at the commit recorded, so its legs "
+            + "build with that code. Each is a repository of its own there that borrows the objects of the main checkout's. This tool fetches none: run "
+            + $"'{Brings}' in the main checkout before a run. One the main checkout lacks, or lacks that commit of, is an empty directory in the "
+            + $"worktree; {AgentService.CreateCommand} says so with the git command that brings it, and the agent is told the same. Worktrees "
+            + $"made after it hold it; a live agent's is given it when {AgentService.RebaseCommand} next moves its base to a new commit; until then, make the agent again.",
+            help,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"commit a submodule's new commit in the main tree, and {AgentService.RebaseCommand} brings it to a live agent. {AgentService.RefreshCommand} and "
+            + $"{AgentService.SeedCommand} hand over nothing of one. An agent reads a submodule and builds with it, and does not change it: its file tools refuse a "
+            + $"write there, no fold takes one, and what a program changed there {AgentService.FoldCommand} names, file by file, and leaves; "
+            + $"{AgentService.RebaseCommand} names what it discards where a submodule moves or goes.",
+            help,
+            StringComparison.Ordinal);
+
+        var readme = Prose.Words(Prose.Document("README.md"));
+        Assert.Contains(
+            "## Submodules in an agent's worktree An agent's worktree holds each submodule its commit records, one inside another too, at the commit "
+            + "recorded. So its legs build a project that needs that code.",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains($"DssHarness fetches no submodule. Run this in the main checkout before a run: ```bash {Brings} ```", readme, StringComparison.Ordinal);
+        Assert.Contains(
+            $"What a program changed there `{AgentService.FoldCommand}` names, file by file, and leaves; `{AgentService.RebaseCommand}` names what it discards where a "
+            + "submodule moves or goes. To change a submodule, commit and push in its own "
+            + "repository, then commit the new commit in the main tree.",
+            readme,
+            StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// The topic and the README say that a file of the run another program holds ends no wait of a pause or a stop, as the
     /// waits behave (<c>FlowService.PauseLooked</c>, <c>FlowRunOwner.HolderOrHold</c>): never that every read that fails ends one.
@@ -515,7 +553,7 @@ public sealed partial class HelpTests
     [Theory]
     [InlineData("list-orchestrator", "--json Print the listing as one JSON document.")]
     [InlineData("fold-agent", "--json Print the outcome as one JSON document, the whole of standard output:")]
-    [InlineData("delete-worktree", "and the copies kept in each - the mutation workers in .m and those an earlier version kept in .mutations, and on this machine the leg copies in .legs and the copies hosts keep that lie in it;")]
+    [InlineData("delete-worktree", "and the copies kept in each - the mutation workers in .m, and on this machine the leg copies in .legs and the copies hosts keep that lie in it;")]
     [InlineData("clean", "and the copies of its tree it works in on this machine (.legs), wherever the leg runs,")]
     [InlineData("clean", "remove nothing, and exit as the clean would: 13 where a run holds the leg, a sweep its workers or a run its copy.")]
     public async Task EachCommandsOwnHelp_SaysWhatItDoesToCopies_AndWhatItsJsonPrints(string command, string expected)
@@ -879,7 +917,7 @@ public sealed partial class HelpTests
     /// agent's is, brought to the main checkout's HEAD as each of its steps starts by a forced checkout and a clean of what
     /// git does not track, never folded; a record naming no tree given one; never open, so the limit leaves it out;
     /// nothing recorded of it when create-agent runs again; no session, --session beside --reads-only refused; a deletion
-    /// that removes its tree, saying what has nothing to act on; and the retired option refused, naming its replacement.
+    /// that removes its tree, saying what has nothing to act on.
     /// </summary>
     [Fact]
     public async Task OrchestratorsTopic_SaysWhatTheVerbsDoWithAnAgentThatOnlyReads()
@@ -897,8 +935,7 @@ public sealed partial class HelpTests
                 + "committed or pushed. A record an older tool wrote, naming no tree, is given one as its next step starts.",
             "It records no session - --session beside --reads-only is a usage error - and delete-agent removes its tree, folding "
                 + "nothing and looking for no transcript, and marks it deleted; --discard-uncommitted and the allowances have "
-                + "nothing to act on there, and it says so. --no-worktree, which made an agent with no worktree, is retired, and "
-                + "refused naming --reads-only.",
+                + "nothing to act on there, and it says so.",
             "create-agent <o> <a> --model <id> [--empty | --reads-only] [--session <id>]",
             $"--parallel, {OrchestratorRecord.DefaultParallel} unless given, is the most open agents at once - every agent with a "
                 + "worktree not yet deleted, and every worktree git lists below the orchestrator's directory: create-agent refuses "
@@ -1120,7 +1157,7 @@ public sealed partial class HelpTests
                 + "left, and what its loops left; the tests each work item affected, each entry of the run's record of affected "
                 + "tests as it reads, each leg's choice counted by what chose each unit, the units named and run nowhere, what the "
                 + "graph missed - each unit a check named that no change chose and that failed in a run of the item's - and what "
-                + "ran besides its choice, each such unit that did not, both said where every leg chose now and none ran whole - and their totals; who broke each red test the run's test steps "
+                + "ran besides its choice, each such unit that did not, both said where every leg chose now and none ran whole - and their totals, with what the choice saved: the units run of those listed, how long they worked, and an estimate for all listed, each unit left out taken as long as its leg's that ran; who broke each red test the run's test steps "
                 + "proved - its verdict, what the run's red results say of it, its owner or not known, and how it came out in each "
                 + "run of its proof - with each proof's count of each verdict, its runs, the views of a copy it made and whether it "
                 + "ended, and their totals; and the signals a reader starts from",

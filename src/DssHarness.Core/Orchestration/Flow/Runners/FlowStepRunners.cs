@@ -46,7 +46,8 @@ public interface IFlowAnswerCheckRunner
 /// step over. The view of the run's codebase graph of a step that reads it (<see cref="ReadsViewAtStart"/>) is synced
 /// where it starts, before its runner is asked; and a reason step whose answer the flow's checks judge is handed, before
 /// its runner is asked, what those checks find wrong with an answer, each asked of the runner of its own type
-/// (<see cref="IFlowAnswerCheckRunner"/>).
+/// (<see cref="IFlowAnswerCheckRunner"/>). A step of a type that only reads (<see cref="WorkflowStepTypes.StepType.OnlyReads"/>)
+/// and that the machine did not answer ends unmeasured, to be run again, whatever it was asking (<see cref="Unanswered.Ending"/>).
 /// </summary>
 public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 {
@@ -116,9 +117,20 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
             run = run with { AnswerCorrections = corrections };
         }
 
-        return await (run.Step.Type is { } type && _byType.TryGetValue(type, out var runner)
-            ? runner.RunAsync(run, cancellationToken)
-            : _none.RunAsync(run, cancellationToken)).ConfigureAwait(false);
+        var onlyReads = run.Step.Type is { } asked && WorkflowStepTypes.Find(asked) is { OnlyReads: true };
+
+        try
+        {
+            return await (run.Step.Type is { } type && _byType.TryGetValue(type, out var runner)
+                ? runner.RunAsync(run, cancellationToken)
+                : _none.RunAsync(run, cancellationToken)).ConfigureAwait(false);
+        }
+        catch (Exception raised) when (onlyReads
+            && (KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is { } ending)
+        {
+            // Whichever of its questions it was, the step had changed nothing: it says nothing of the work, and is run again.
+            throw ending;
+        }
     }
 
     /// <summary>

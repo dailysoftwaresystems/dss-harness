@@ -242,20 +242,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         Assert.Null(AgentMeasureSupport.RecordOf(_harness.FileSystem, _step, "toolu_cellless"));
 
-        // A variant or a filter, which an earlier release's measure took, is refused in the tool's own words, saying what
-        // does its work now and how the tool is called - before its schema reads the call, nothing run and no record kept.
-        var retired = await Call(runtime, AgentMeasureSupport.ToolName, "call_4", ("leg", "windows"), ("variant", "debug"), ("filter", "Shape"), ("cell", "the old cell"));
-
-        Assert.Equal(
-            (false, false, "variant is no longer taken: the leg is built as its own configuration declares, the one build a measurement of it runs; "
-                + "filter is no longer taken: name the tests to run in tests, each exactly as list_tests gives it, for a runner's own filter is never given; "
-                + "measure takes leg (string), tests? (array), cell (string)"),
-            (retired.Ok, retired.Ran, retired.Text));
-        Assert.Equal(
-            "filter is no longer taken: name the tests to run in tests, each exactly as list_tests gives it, for a runner's own filter is never given; measure takes leg (string), tests? (array), cell (string)",
-            (await Call(runtime, AgentMeasureSupport.ToolName, "call_5", ("leg", "windows"), ("filter", ""), ("cell", "the old cell"))).Text);
         Assert.Equal("the red cell", asked.Cell);
-        Assert.Null(AgentMeasureSupport.RecordOf(_harness.FileSystem, _step, "call_4"));
     }
 
     /// <summary>A call of a tool the step was not given is refused, and recorded as every denial is: a line, an event, its end.</summary>
@@ -281,56 +268,6 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         runtime.Dispose();
         var line = JsonNode.Parse(Assert.Single(File.ReadAllLines(Path.Combine(_step, AgentCallRecords.DenialsFileName))))!;
         Assert.Equal(AgentToolRuntime.ToolsRule, line["rule"]!.GetValue<string>());
-    }
-
-    /// <summary>
-    /// A call of a tool an earlier release gave - run_command, which a conversation that release began may still call - is
-    /// refused on a step given every capability, saying why the tool is gone and what does its work now, and recorded as
-    /// every denial is; nothing is started.
-    /// </summary>
-    [Fact]
-    public async Task ACallOfARetiredTool_IsRefusedSayingWhatDoesItsWorkNow_NothingStarted()
-    {
-        var processes = new Uncontaining();
-        var runtime = Open(processes: processes);
-
-        var result = await Call(runtime, "run_command", ("program", "git"), ("args", new[] { "status" }));
-
-        Assert.Equal((false, false), (result.Ok, result.Ran));
-        var given = runtime.Tools.Select(tool => tool.Name).ToList();
-
-        Assert.Equal(AgentTools.Retired("run_command")!.Refusal(given), result.Text);
-        Assert.All(
-            AgentTools.Retired("run_command")!.DoneBy.Where(job => !given.Contains(job.Tool, StringComparer.Ordinal)),
-            job => Assert.DoesNotContain(job.Tool, result.Text, StringComparison.Ordinal));
-
-        var denied = Assert.Single(_events.All.OfType<PermissionDenied>());
-        Assert.Equal(("run_command", "run_command", AgentToolRuntime.ToolsRule), (denied.Tool, denied.Subject, denied.Rule));
-        Assert.Empty(processes.Started);
-    }
-
-    /// <summary>
-    /// The refusal of a retired tool's call names, of the tools that do its work now, those the step is given alone - the
-    /// leg tools on a step whose repository declares legs and runners, none on one whose repository declares none - and
-    /// where the step is given none of them, the tools it is given, as every refusal that names the step's tools says them.
-    /// </summary>
-    [Fact]
-    public void ARetiredToolsRefusal_NamesOnlyTheToolsTheStepIsGiven()
-    {
-        var retired = AgentTools.Retired("run_command")!;
-
-        Assert.Equal(
-            "run_command is retired: no agent runs a command line; build with build_leg, test with measure, list a leg's tests with list_tests, run a runner config.json declares with run_runner, read history with git_history and read this tool's own state with harness_read",
-            retired.Refusal(["view_file", "build_leg", "measure", "list_tests", "run_runner", "git_history", "harness_read"]));
-        Assert.Equal(
-            "run_command is retired: no agent runs a command line; test with measure",
-            retired.Refusal(["view_file", "measure"]));
-        Assert.Equal(
-            "run_command is retired: no agent runs a command line; this step is given none of the tools that do its work now: it is given view_file, find_files",
-            retired.Refusal(["view_file", "find_files"]));
-        Assert.Equal(
-            $"run_command is retired: no agent runs a command line; this step is given none of the tools that do its work now: {AgentTools.GivenSaid([])}",
-            retired.Refusal([]));
     }
 
     /// <summary>
@@ -1662,30 +1599,6 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal(
             "search_files's input does not hold: $.context: -1 is less than 0, the least it may be; search_files takes pattern (string), path? (string), glob? (string), case_insensitive? (boolean), context? (integer)",
             (await Call(runtime, AgentTools.SearchFiles, ("pattern", "a"), ("context", -1))).Text);
-    }
-
-    /// <summary>
-    /// max_results is refused before anything is searched, naming page and read_result - every matching line is given, a
-    /// page at a time - however it is given; the call ran nothing.
-    /// </summary>
-    [Fact]
-    public async Task MaxResults_IsRefusedNamingPage()
-    {
-        Write("src/a.cs", "beta\n");
-        var runtime = Open();
-
-        foreach (var most in new object[] { 1, 500, 0 })
-        {
-            var refused = await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("max_results", most));
-
-            Assert.Equal((false, false), (refused.Ok, refused.Ran));
-            Assert.StartsWith(AgentToolRuntime.MaxResultsRetired + "; search_files takes ", refused.Text, StringComparison.Ordinal);
-            Assert.Contains("page", refused.Text, StringComparison.Ordinal);
-            Assert.Contains(AgentTools.ReadResult, refused.Text, StringComparison.Ordinal);
-        }
-
-        var schema = JsonNode.Parse(AgentTools.Registry.Single(tool => tool.Name == AgentTools.SearchFiles).Schema)!;
-        Assert.Null(schema["properties"]!["max_results"]);
     }
 
     /// <summary>

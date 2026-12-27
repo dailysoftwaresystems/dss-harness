@@ -105,7 +105,7 @@ public sealed class CodebaseAffected
         var lacked = changes.Count > 0 && _places.Lacked.Lacking.Count > 0;
         Lacking = lacked ? LackingOf(began) : [];
         Unstated = lacked ? UnstatedOf() : [];
-        Doubts = [.. Unstated.Select(UnstatedDoubt).Concat(Lacking.Select(LackingDoubt)).Concat(changes.SelectMany(change => Unheld(change).Concat(MetBy(queries, change, _lacking.Contains(change.Path))))).Concat(_ledTo.SelectMany(of => of.Value.Select(led => LedDoubt(led, of.Key)))).Concat(TakenOut(changes)).Concat(untold).Concat(changes.Count == 0 ? [] : Unreferenced().Concat(UnboundNames())).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id))];
+        Doubts = [.. Unstated.Select(UnstatedDoubt).Concat(Lacking.Select(LackingDoubt)).Concat(changes.SelectMany(change => Unheld(change).Concat(MetBy(queries, change, _lacking.Contains(change.Path))))).Concat(_ledTo.SelectMany(of => of.Value.Select(led => LedDoubt(led, of.Key)))).Concat(TakenOut(changes)).Concat(untold).Concat(changes.Count == 0 ? [] : Unreferenced().Concat(UnboundNames()).Concat(ByShape())).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id))];
         Unbounded = [.. Doubts.Where(doubt => doubt.Path.Length == 0)];
 
         var reached = _walk.Reached.Where(IsListed).ToList();
@@ -632,6 +632,47 @@ public sealed class CodebaseAffected
             }
         }
     }
+
+    /// <summary>
+    /// The doubt of each file that declares a member changed, or come to from a change, which a type met by its shape has too
+    /// (<see cref="CodebaseAffectedIndex.ShapesOf"/>): no compiler says whether its class stands in that type's place anywhere, so the walk
+    /// ends there. Said once a file, of its first such member, with every one of them; linear in what the changes reach.
+    /// </summary>
+    private IEnumerable<GraphAffectedDoubt> ByShape()
+    {
+        if (!_queries.Affecting.HasShapes)
+        {
+            return [];
+        }
+
+        var changed = Changes.Where(change => change.Id is not null && !change.Rebound).Select(change => (change.Path, Id: change.Id!)).Distinct().ToList();
+        var own = changed.Select(change => change.Id).ToHashSet(StringComparer.Ordinal);
+
+        return Work.Each(changed.Select(change => (change.Path, change.Id, Changed: true))
+                .Concat(_walk.Reached.Select(_places.NodeOf).OfType<string>().Distinct(StringComparer.Ordinal).Where(id => !own.Contains(id))
+                    .Select(id => (Path: _queries.PartsOf(id).Select(part => part.Path).FirstOrDefault() ?? string.Empty, Id: id, Changed: false))))
+            .Select(member => (member.Path, member.Id, member.Changed, Shapes: _queries.Affecting.ShapesOf(member.Id)))
+            .Where(member => member.Shapes is not null)
+            .GroupBy(member => member.Path, StringComparer.Ordinal)
+            .Select(file =>
+            {
+                string[] said = [.. new[] { (Changed: true, Words: "changed in it"), (Changed: false, Words: "in it comes to what changed") }
+                    .Select(kind => (Named: file.Where(member => member.Changed == kind.Changed).Select(member => $"'{NameOf(member.Id)}'").Distinct(StringComparer.Ordinal).ToList(), kind.Words))
+                    .Where(kind => kind.Named.Count > 0)
+                    .Select(kind => $"{ReportText.Listed(kind.Named, "and")} {(kind.Named.Count > 1 ? kind.Words.Replace("comes", "come", StringComparison.Ordinal) : kind.Words)}")];
+
+                return new GraphAffectedDoubt(
+                    GraphAffectedDoubts.UnboundName,
+                    file.Key,
+                    $"{string.Join(", ", said)}, and may be reached through {ReportText.Listed([.. file.Select(member => CodebaseAffectedIndex.ShapeSaid(NameOf(member.Shapes!.Value.First), member.Shapes!.Value.Count)).Distinct(StringComparer.Ordinal)], "and")}, for a class stands in for a type that has its members without naming it, so a test that reaches the change through that alone is not chosen")
+                {
+                    Id = file.First().Id,
+                };
+            });
+    }
+
+    /// <summary>The declaration <paramref name="id"/> names, by its qualified name.</summary>
+    private string NameOf(string id) => _queries.PartsOf(id).Select(part => part.Node.Qualified.Whole()).FirstOrDefault() ?? id;
 
     /// <summary>
     /// Each lack a changed file of whose language no project the graph reads builds, so nothing says what is built on it

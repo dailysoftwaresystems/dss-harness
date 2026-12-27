@@ -135,8 +135,8 @@ public sealed class ProcessKernel : IProcessKernel
         };
 
     /// <summary>
-    /// The memory the process holds that no other shares, in bytes: on Linux what of it is resident less what is of a file or
-    /// shared (<c>/proc/&lt;id&gt;/statm</c>), on macOS its footprint, what the system itself weighs a process by;
+    /// The memory the process holds that no other shares, in bytes: on Linux what of it is of no file and not
+    /// shared, resident or written out to swap (<c>RssAnon</c> and <c>VmSwap</c> of <c>/proc/&lt;id&gt;/status</c>), on macOS its footprint, what the system itself weighs a process by;
     /// <see langword="null"/> where it ended or will not say.
     /// </summary>
     /// <param name="id">The process.</param>
@@ -151,18 +151,34 @@ public sealed class ProcessKernel : IProcessKernel
 
         try
         {
-            var pages = File.ReadAllText(Path.Combine(Of(id), "statm")).Split(' ');
+            var status = File.ReadAllLines(Path.Combine(Of(id), "status"));
 
-            return pages.Length > 2
-                && long.TryParse(pages[1], NumberStyles.None, CultureInfo.InvariantCulture, out var resident)
-                && long.TryParse(pages[2], NumberStyles.None, CultureInfo.InvariantCulture, out var shared)
-                    ? Math.Max(0, resident - shared) * Environment.SystemPageSize
-                    : null;
+            return Kibibytes(status, "RssAnon:") is { } resident ? (resident + (Kibibytes(status, "VmSwap:") ?? 0)) * 1024 : null;
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return null;
         }
+    }
+
+    /// <summary>The count the line of <paramref name="status"/> that begins with <paramref name="name"/> gives, in the unit the kernel writes there; null where none does.</summary>
+    private static long? Kibibytes(string[] status, string name)
+        => Array.Find(status, line => line.StartsWith(name, StringComparison.Ordinal)) is { } line
+            && long.TryParse(line[name.Length..].Replace("kB", string.Empty, StringComparison.Ordinal).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : null;
+
+    /// <summary>
+    /// The memory this process holds that no other shares, in bytes, as <see cref="OwnMemory(int)"/> says it, and on Windows what it committed. Never what of it is resident: a system short of
+    /// memory writes a process's out, or on macOS keeps it compressed, and it is held all the same.
+    /// </summary>
+    internal long OwnMemory()
+    {
+        if (_platform.Current != PlatformId.Windows)
+        {
+            return OwnMemory(Environment.ProcessId) ?? Environment.WorkingSet;
+        }
+
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.PrivateMemorySize64;
     }
 
     /// <summary>The bytes of libproc's <c>rusage_info_v0</c>: a uuid of 16, then ten counts of 8.</summary>

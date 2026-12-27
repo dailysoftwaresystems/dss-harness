@@ -978,6 +978,12 @@ public static class CodeGraphResolverMarks
     public const string Unplaced = "unplaced";
 
     /// <summary>
+    /// A text that takes its name's place (<see cref="ExtractNode.Textual"/>), some use of which its resolver may not be told: marked at its line, linked to each use that is told, and a change of
+    /// it is one of its file as it is loaded. No want of a binding, so none of <see cref="IsOne"/>.
+    /// </summary>
+    public const string UsesUntold = "uses-untold";
+
+    /// <summary>
     /// What each kind says of where it is - of the whole file (<see cref="IsWholeFile"/>), of a line otherwise: the one list
     /// of the kinds a resolver marks, and the words every doubt and card says each in.
     /// </summary>

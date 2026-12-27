@@ -529,7 +529,7 @@ public sealed class CtestHoldingTests : IDisposable, IListsItsFixture<CtestShard
             })) with { ForSelection = true };
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
 
-        Assert.Equal([["-list", "full/json"], ["-assemblyInfo"]], asked.Select(command => command.Arguments));
+        Assert.Equal([["-assemblyInfo"], ["-list", "full/json"]], asked.Select(command => command.Arguments));
         Assert.Equal(["doc_one"], _strategy.Holding(listing, Xunit("Cart")).Select(unit => unit.Name));
         Assert.Equal(["doc_none"], _strategy.Holding(listing, Xunit("Cart", "Line")).Select(unit => unit.Name));
 

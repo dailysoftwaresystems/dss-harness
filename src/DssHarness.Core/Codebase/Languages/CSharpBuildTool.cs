@@ -47,6 +47,15 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
     /// <summary>The SDK of each program that is to read anew before its next question.</summary>
     private readonly HashSet<string> _stale = new(StringComparer.Ordinal);
 
+    /// <summary>The member of a build's answer that says how many evaluations it cost beside MSBuild's own.</summary>
+    internal const string ComparedMember = "Compared";
+
+    /// <summary>
+    /// How many evaluations the programs made to tell whether a project another refers to is evaluated alike in each folder, since this began: it grows with the projects, not with what each refers to, where their files
+    /// read nothing by the folder.
+    /// </summary>
+    internal int Compared { get; private set; }
+
     /// <summary>Has each program read what it is asked of anew: a restore writes what an evaluation imports.</summary>
     public void Moved() => _moved = true;
 
@@ -99,7 +108,9 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
                     cancellationToken: cancellationToken);
             }
 
-            return await running.AskAsync(method, asked, cancellationToken).ConfigureAwait(false);
+            var answer = await running.AskAsync(method, asked, cancellationToken).ConfigureAwait(false);
+            Compared += answer is { } told && told.TryGetProperty(ComparedMember, out var compared) ? compared.GetInt32() : 0;
+            return answer;
         }
         catch (ToolServerException ex) when (ex.Refused is { } refused)
         {
@@ -146,10 +157,14 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
     }
 
     /// <summary>Ends the program <paramref name="one"/> of the SDK at <paramref name="sdk"/>: null, or what is to be said of an end that was not well - every question it did not answer was a start's.</summary>
-    private static async Task<string?> EndedAsync(string sdk, ToolServer one)
+    private static Task<string?> EndedAsync(string sdk, ToolServer one)
+        => EndedAsync(one, $"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}'");
+
+    /// <summary>Ends <paramref name="one"/>, called <paramref name="named"/>: null, or what is to be said of an end that was not well.</summary>
+    internal static async Task<string?> EndedAsync(ToolServer one, string named)
     {
         return await one.EndAsync().ConfigureAwait(false) is { } why
-            ? $"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}', did not end well: {CodeGraphBind.OnOneLine(why)}"
+            ? $"{named}, did not end well: {CodeGraphBind.OnOneLine(why)}"
             : null;
     }
 

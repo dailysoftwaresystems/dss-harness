@@ -132,6 +132,7 @@ public sealed partial class FlowCoordinator
                 Kept(_readyOf[(int)ClassOf(instance)], instance, ready);
                 KeepForItsSeat(instance, ready, seat: cause is SeatOf);
                 KeepAsAFixMaker(instance, waits: true);
+                KeepAsSmall(instance, ready && _classes.Holds.WordOf(ClassOf(instance)) is null);
 
                 // Held by its class's word alone: it stays in its queue, parked, its record saying no word of its own - what
                 // holds it is said once for every step it holds - and it may not start; asked again as that word turns. One

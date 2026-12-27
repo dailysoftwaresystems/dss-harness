@@ -17,11 +17,11 @@ namespace DssHarness.Core.Testing.Shards;
 /// (<see cref="TestApplications"/>), or its own runner's, which is given its tests by their ids.
 /// </summary>
 /// <remarks>
-/// Measured of its own runner with xUnit v3 4.0.2 and 3.2.2. <c>-list full/json</c> lists what its arguments choose and
+/// Measured of its own runner with xUnit v3 4.0.2. <c>-list full/json</c> lists what its arguments choose and
 /// runs none, a theory once for all its rows; <c>-id</c> keeps only tests that <c>-class</c>, or a query, chooses too. Its
 /// file of arguments, named after <c>@@</c>, holds one a line and no comment, and is its whole command line
 /// or refused, so everything it is given is in the file. 4.0.2 says <c>-trx</c> goes with the next major version and takes
-/// <c>-result-trx</c>, which 3.2.2 does not know. It exits 0 where it ran no test, which is caught by what it reported.
+/// <c>-result-trx</c>, which one before 4 does not know: such a program is refused, naming the least. It exits 0 where it ran no test, which is caught by what it reported.
 /// A ctest entry's own filter is read here as the other frameworks' are (<see cref="IReadsItsFilter"/>), as its own runner
 /// reads and matches it (<see cref="XunitFilter"/>, ported from 4.0.2): <c>-class</c>, <c>-method</c>, <c>-namespace</c>,
 /// <c>-trait</c>, <c>-displayName</c>, their exclusions and a query. Not read, so such an entry lists itself by its own
@@ -37,11 +37,14 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     private const string Serialized = "-run";
     private const string File = "@@";
 
-    /// <summary>The first version that takes the second of <see cref="OwnReports"/> in place of the first.</summary>
-    private const int ReportsByResult = 4;
+    /// <summary>The least version of xUnit v3 whose own runner is asked: the first that knows <see cref="Report"/>.</summary>
+    private const int Oldest = 4;
 
-    /// <summary>The options that write a TRX, as each version names it.</summary>
-    private static readonly string[] OwnReports = ["-trx", "-result-trx"];
+    /// <summary>The option that writes a TRX.</summary>
+    private const string Report = "-result-trx";
+
+    /// <summary>It, and the name it had, which its runner still takes.</summary>
+    private static readonly string[] OwnReports = ["-trx", Report];
 
     /// <summary>What its own runner alone takes, and nothing of another runner's.</summary>
     private static readonly string[] OwnOptions =
@@ -55,8 +58,6 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
         "--filter-class", "--filter-not-class", "--filter-method", "--filter-not-method", "--filter-namespace", "--filter-not-namespace",
         "--filter-trait", "--filter-not-trait", "--filter-display-name", "--filter-not-display-name", "--filter-query", "--report-xunit-trx",
     ];
-
-    private static readonly Regex MajorVersion = LinearRegex.Compile(@"^(?<major>\d+)\.");
 
     /// <inheritdoc/>
     public string Runner => "xUnit v3's own executable";
@@ -140,7 +141,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     }
 
     /// <inheritdoc/>
-    /// <remarks>Its own runner's report, by the name each version gives it, taken off with its file; on the testing platform, the command itself.</remarks>
+    /// <remarks>Its own runner's report, by either name of it, taken off with its file; on the testing platform, the command itself.</remarks>
     public TestCommand Unreported(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
@@ -164,9 +165,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
         var units = TestApplications.UnitsOf((await OwnListingAsync(tests, cancellationToken).ConfigureAwait(false)).Tests, ById);
 
-        return DotnetOptions.Values(own, OwnReports).Count > 0
-            ? new TestListing(units)
-            : new TestListing(units, OwnReports[await MajorAsync(tests, "how it is asked for its report", cancellationToken).ConfigureAwait(false) < ReportsByResult ? 0 : 1]);
+        return DotnetOptions.Values(own, OwnReports).Count > 0 ? new TestListing(units) : new TestListing(units, Report);
     }
 
     /// <inheritdoc/>
@@ -189,17 +188,16 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Its listing as JSON, which says each test's assembly, class, method, display name and traits, and the major version
-    /// of the xUnit it runs on, which says which filters it takes: its <see cref="TestListing.About"/> the two.
+    /// Its listing as JSON, which says each test's assembly, class, method, display name and traits: its
+    /// <see cref="TestListing.About"/>.
     /// </remarks>
     async Task<TestListing> IReadsItsFilter.ProgramAsync(SplitTests program, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(program);
 
         var (tests, json) = await OwnListingAsync(program, cancellationToken).ConfigureAwait(false);
-        var major = await MajorAsync(program, "which filters it takes", cancellationToken).ConfigureAwait(false);
 
-        return new TestListing(TestApplications.UnitsOf(tests, ById), major.ToString(CultureInfo.InvariantCulture), json);
+        return new TestListing(TestApplications.UnitsOf(tests, ById), json);
     }
 
     /// <inheritdoc/>
@@ -213,44 +211,38 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
         ArgumentNullException.ThrowIfNull(program);
         ArgumentNullException.ThrowIfNull(listing);
 
-        (int Major, XunitCases? Cases) read = listing.About is [var version, var json]
-            && int.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var major)
-            && TestApplications.ReadXunit(json, Named(program), null).Listed is { } listed
-                ? (major, XunitCases.Of(listed, program.Platform))
-                : (0, null);
+        var cases = listing.About is [var json] && TestApplications.ReadXunit(json, Named(program), null).Listed is { } listed
+            ? XunitCases.Of(listed, program.Platform)
+            : null;
 
-        return tests => read.Cases is { } cases && !OnPlatform(tests) && XunitFilter.Read(Parts(tests.Command).Own, read.Major) is { } filter
+        return tests => cases is not null && !OnPlatform(tests) && XunitFilter.Read(Parts(tests.Command).Own) is { } filter
             ? cases.Chosen(filter)
             : null;
     }
 
     /// <summary>
     /// What its own runner lists of <paramref name="tests"/>' command as JSON, read (<see cref="TestApplications.ReadXunit"/>),
-    /// and the JSON itself.
+    /// and the JSON itself. Which xUnit it runs on is asked first.
     /// </summary>
-    /// <exception cref="HarnessException">It could not list them so.</exception>
+    /// <exception cref="HarnessException">It could not list them so, or runs on an xUnit older than the least (<see cref="Oldest"/>).</exception>
     private static async Task<(IReadOnlyList<ApplicationTest> Tests, string Json)> OwnListingAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         var (before, own) = Parts(tests.Command);
         var named = Named(tests);
+        var about = await tests.Ask(Application(tests) with { Arguments = [.. before, "-assemblyInfo"] }, cancellationToken).ConfigureAwait(false);
+        var version = VersionOf(about.Output) ?? throw Unlisted($"'{named}' did not say which xUnit it runs on: {about.Said}");
+
+        if (version.Major < Oldest)
+        {
+            throw Unlisted($"'{named}' runs on xUnit v3 {version}, and {Oldest}.0 is the least whose own runner is asked: give its project xunit.v3 {Oldest}.0 or a later one");
+        }
+
         var answer = await tests.Ask(Application(tests) with { Arguments = [.. before, .. own, "-list", "full/json"] }, cancellationToken).ConfigureAwait(false);
         var (found, unread) = TestApplications.ReadXunit(answer.Output, named, DotnetOptions.Values(own, "-explicit").LastOrDefault());
 
         return answer.ExitCode == 0 && found is not null
             ? (found, answer.Output)
             : throw Unlisted($"'{named}' could not list its tests as JSON: {answer.Said}{(unread is null ? string.Empty : $", which {unread}")}");
-    }
-
-    /// <summary>The major version of the xUnit <paramref name="tests"/>' program runs on, as it says of its assembly.</summary>
-    /// <param name="tests">The tests.</param>
-    /// <param name="what">What the version says, to end a refusal's sentence.</param>
-    /// <param name="cancellationToken">Stops the asking.</param>
-    /// <exception cref="HarnessException">It did not say.</exception>
-    private static async Task<int> MajorAsync(SplitTests tests, string what, CancellationToken cancellationToken)
-    {
-        var about = await tests.Ask(Application(tests) with { Arguments = [.. Parts(tests.Command).Before, "-assemblyInfo"] }, cancellationToken).ConfigureAwait(false);
-
-        return MajorOf(about.Output) ?? throw Unlisted($"'{Named(tests)}' did not say which xUnit it runs on, so nothing says {what}: {about.Said}");
     }
 
     /// <summary>What starts the executable, saying what it says in English, before its own arguments.</summary>
@@ -316,8 +308,8 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
         return assembly > command.Arguments.Count ? ([], command.Arguments) : ([.. command.Arguments.Take(assembly)], [.. command.Arguments.Skip(assembly)]);
     }
 
-    /// <summary>The major version of the xUnit <paramref name="about"/> says, as its runner writes it of its assembly; null where it does not.</summary>
-    private static int? MajorOf(string about)
+    /// <summary>The version of the xUnit <paramref name="about"/> says, as its runner writes it of its assembly, without what follows its numbers; null where it does not.</summary>
+    private static Version? VersionOf(string about)
     {
         try
         {
@@ -326,9 +318,8 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
             return document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("core-framework", out var framework)
                 && framework.ValueKind == JsonValueKind.String
-                && MajorVersion.Match(framework.GetString()!) is { Success: true } version
-                && int.TryParse(version.Groups["major"].ValueSpan, out var major)
-                    ? major
+                && Version.TryParse(framework.GetString()!.Split('-', '+')[0], out var version)
+                    ? version
                     : null;
         }
         catch (JsonException)

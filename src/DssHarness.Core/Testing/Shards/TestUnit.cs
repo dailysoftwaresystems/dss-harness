@@ -15,6 +15,14 @@ public sealed record ListedTest(string Name, string Given)
     public bool Off { get; init; }
 }
 
+/// <summary>The fixtures of its runner's own that a unit sets up, needs and cleans up, by their names, and what a way names the unit by.</summary>
+/// <param name="Id">The unit's step of a way.</param>
+/// <param name="Said">How that step reads.</param>
+/// <param name="SetsUp">Those it sets up.</param>
+/// <param name="Needs">Those it needs set up.</param>
+/// <param name="CleansUp">Those it cleans up.</param>
+public sealed record UnitFixtures(string Id, string Said, IReadOnlyList<string> SetsUp, IReadOnlyList<string> Needs, IReadOnlyList<string> CleansUp);
+
 /// <summary>
 /// What a leg's tests are dealt by, and the least of them that is ever chosen: a test for ctest, GoogleTest and Catch2, a
 /// test class for the .NET runners and PHPUnit, whatever its list names one for an invocation that has a form of its own,
@@ -30,6 +38,9 @@ public sealed record TestUnit(string Name, IReadOnlyList<ListedTest> Tests)
     /// which are dealt as one; <see langword="null"/> where it may run apart from every other.
     /// </summary>
     public string? Together { get; init; }
+
+    /// <summary>The fixtures it sets up, needs and cleans up, where its runner has such and it has any: by them one chosen brings what runs of it (<see cref="Affected.AffectedTests.Units"/>).</summary>
+    public UnitFixtures? Fixtures { get; init; }
 
     /// <summary>
     /// The source file that holds its tests, by its path from where the leg's tests start, with <c>/</c> between;

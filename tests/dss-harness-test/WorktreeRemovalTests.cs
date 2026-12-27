@@ -2298,8 +2298,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<int> CountRepositoryCommitsAsync(
         string gitDirectory,
         IReadOnlyList<string> revisions,
-        CancellationToken cancellationToken = default)
-        => Call(() => inner.CountRepositoryCommitsAsync(Asking(gitDirectory), revisions, Token(cancellationToken)));
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? kept = null)
+        => Call(() => inner.CountRepositoryCommitsAsync(Asking(gitDirectory), revisions, Token(cancellationToken), kept));
 
     public Task<IReadOnlyList<GitTouch>> CountTouchesAsync(
         string directory,
@@ -2415,11 +2416,11 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<GitPathHistory> ListHeldInHistoryAsync(string directory, string tip, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
         => Call(() => inner.ListHeldInHistoryAsync(directory, tip, paths, Token(cancellationToken)));
 
-    public Task<IReadOnlyList<GitCommitParents>> ListBeyondEveryRefAsync(string directory, IReadOnlyList<string> tips, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<GitCommitParents>> ListBeyondEveryRefAsync(string directory, IReadOnlyList<string> tips, IReadOnlyList<string> kept, CancellationToken cancellationToken = default)
         => Call(() =>
         {
             BeforeListBeyondEveryRef?.Invoke(directory);
-            return inner.ListBeyondEveryRefAsync(directory, tips, Token(cancellationToken));
+            return inner.ListBeyondEveryRefAsync(directory, tips, kept, Token(cancellationToken));
         });
 
     public Task<IReadOnlyList<IReadOnlyList<GitFilePatch>>> ListFilePatchesAsync(string directory, IReadOnlyList<(string Commit, string? Before)> changes, CancellationToken cancellationToken = default)
@@ -2573,8 +2574,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<int> CountCommitsAsync(
         string directory,
         IReadOnlyList<string> revisions,
-        CancellationToken cancellationToken = default)
-        => Call(() => inner.CountCommitsAsync(Asking(directory), revisions, Token(cancellationToken)));
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? kept = null)
+        => Call(() => inner.CountCommitsAsync(Asking(directory), revisions, Token(cancellationToken), kept));
 
     /// <summary>A failure asking whether git ignores a path throws instead of asking git, as a git that cannot read the tree would.</summary>
     public HarnessException? IsIgnoredFailure { get; init; }
@@ -2868,6 +2870,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
 
     public Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
         => InterceptedAsync(directory, arguments, cancellationToken, () => inner.MakeRepositoryAsync(directory, arguments, Token(cancellationToken)));
+
+    public Task<GitCommandResult> RunInRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+        => InterceptedAsync(gitDirectory, arguments, cancellationToken, () => inner.RunInRepositoryAsync(gitDirectory, arguments, Token(cancellationToken)));
 
     /// <summary>A command of git's own words, recorded and answered as the test says, else by <paramref name="asked"/>.</summary>
     private async Task<GitCommandResult> InterceptedAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken, Func<Task<GitCommandResult>> asked)

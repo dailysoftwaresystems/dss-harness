@@ -1600,7 +1600,7 @@ internal sealed class Working : IDisposable
 
                     Write(string.Empty);
                     Write("person:");
-                    Write(AgentPromptParts.TaskOf(sent.Text), Indent);
+                    Write(AgentPromptParts.TaskOf(sent), Indent);
 
                     break;
 
@@ -2264,7 +2264,7 @@ internal sealed class Working : IDisposable
                 // that conversation's, which the stream holds itself, so it stands as the person's message alone.
                 case MessageSent { Which: AgentMessageKind.FirstPrompt } sent when _asked:
                     _given.Add(_count);
-                    Append(sent with { Text = AgentPromptParts.TaskOf(sent.Text), Which = AgentMessageKind.ChatMessage });
+                    Append(sent with { Text = AgentPromptParts.TaskOf(sent), Which = AgentMessageKind.ChatMessage });
                     return;
 
                 case MessageSent { Which: AgentMessageKind.FirstPrompt }:

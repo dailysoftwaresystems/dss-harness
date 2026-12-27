@@ -9,8 +9,7 @@ internal static class RaisedRecords
     /// <paramref name="visit"/> with what the engine records of a visit the ending of <paramref name="source"/> raised: its source and
     /// the attempt of it whose ending raised it, and, for a visit of the recovery, what it puts right - the source's
     /// failure, or <paramref name="issue"/> - and, where it ended done, what it sent the run back to: the step whose failure
-    /// it took, and nothing for an issue. A record that leaves one of them out is in a shape no release since 0.7.0 wrote,
-    /// which every reader refuses (<see cref="FlowStepRecord.OnlyOlderReleasesWrote"/>). The failed step is named as a row
+    /// it took, and nothing for an issue. The failed step is named as a row
     /// names every declared step, by its dotted path, which a release up to 0.7.2 wrote; <see cref="DeclaredSteps.ByPlace"/>
     /// makes of the run's records those this build writes, each by its place.
     /// </summary>

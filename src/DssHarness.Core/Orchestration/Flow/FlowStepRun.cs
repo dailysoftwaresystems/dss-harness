@@ -24,8 +24,26 @@ public sealed record FlowAnswerGiven(string Question, string Answer, string? Tex
 /// <param name="Where">The paths or the command it is in, as the repository spells them.</param>
 /// <param name="Evidence">What showed it to the agent: the calls it made, each with what it asked and found, or the words it was shown.</param>
 /// <param name="Blocks">Whether the issue stops the reporting step's own work.</param>
-public sealed record FlowPreExistingReport(string Title, string Description, string Where, string Evidence, bool Blocks)
+/// <param name="Reaches">What it reaches today, as the reporting step said it - one of <see cref="Nothing"/>, <see cref="Rare"/> and <c>more</c>; null where it said none.</param>
+public sealed record FlowPreExistingReport(string Title, string Description, string Where, string Evidence, bool Blocks, string? Reaches = null)
 {
+    /// <summary><see cref="Reaches"/> of an issue nothing meets today.</summary>
+    public const string Nothing = "nothing";
+
+    /// <summary><see cref="Reaches"/> of an issue only a rare case meets.</summary>
+    public const string Rare = "rare";
+
+    /// <summary>The member of <c>issue</c> that says the others a triage's visit checks beside its own.</summary>
+    internal const string Beside = "beside";
+
+    /// <summary>
+    /// Whether the issue is small, so a triage may check it in one visit with others (<see cref="FlowIssueGroup"/>): the step that
+    /// reported it said nothing meets it today, or only a rare case, and that it stops none of its work. Read of what it said by
+    /// member alone, never of its words; one it said nothing of is not.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsSmall => !Blocks && Reaches is Nothing or Rare;
+
     /// <summary>
     /// The issue this report is of: its title at its place, as each was written - two reports are of one issue where their
     /// keys are equal, however else their words differ. The one reading of an issue's identity, which the engine compares,
@@ -41,23 +59,25 @@ public sealed record FlowPreExistingReport(string Title, string Description, str
         ("where", "string", issue => issue.Where),
         ("evidence", "string", issue => issue.Evidence),
         ("blocks", "boolean", issue => issue.Blocks),
+        ("reaches", "string", issue => issue.Reaches ?? "not said"),
     ];
 
     /// <summary>The issue as an expression and a template read it, by <c>issue</c>; a method, as <see cref="Key"/> is.</summary>
-    internal JsonObject Value() => new(Members.Select(member => KeyValuePair.Create(member.Name, member.Of(this))));
+    /// <param name="beside">What a triage's prompt says of the others its visit checks (<see cref="Beside"/>); empty where there is none.</param>
+    internal JsonObject Value(string beside) => new([.. Members.Select(member => KeyValuePair.Create(member.Name, member.Of(this))), KeyValuePair.Create(Beside, (JsonNode?)beside)]);
 
     /// <summary>What <c>issue</c> is, as a read of it is typed: the members <see cref="Value"/> gives, and no other.</summary>
     internal static Schemas.JsonSchemaSubset.Reading ValueReading { get; } = Schemas.JsonSchemaSubset.Read(new JsonObject
     {
         ["type"] = "object",
         ["additionalProperties"] = false,
-        ["properties"] = new JsonObject(Members.Select(member => KeyValuePair.Create(member.Name, (JsonNode?)new JsonObject { ["type"] = member.Kind }))),
+        ["properties"] = new JsonObject(Members.Select(member => (member.Name, member.Kind)).Append((Beside, "string")).Select(member => KeyValuePair.Create(member.Item1, (JsonNode?)new JsonObject { ["type"] = member.Item2 }))),
     });
 
     /// <summary>
     /// The issues a reason step's output reports under <c>preExisting</c>, in the order it gives them, each as the shipped
     /// schemas spell one - its <c>title</c>, <c>description</c>, <c>where</c> (the paths or the command, a list or one
-    /// text), <c>evidence</c> (the calls that showed it, each as <see cref="Agents.AgentCitations.SaidOf"/> says it, or its words) and <c>blocks</c> - a member the output leaves out read as empty, or false. Empty where the
+    /// text), <c>evidence</c> (the calls that showed it, each as <see cref="Agents.AgentCitations.SaidOf"/> says it, or its words) <c>blocks</c> and <c>reaches</c> - a member the output leaves out read as empty, false, or not said. Empty where the
     /// output reports none; an entry that is no object holding a title names no issue, and is none.
     /// </summary>
     /// <param name="output">The step's output, as its schema held it; null where it gave none.</param>
@@ -85,7 +105,8 @@ public sealed record FlowPreExistingReport(string Title, string Description, str
                     Text(issue["description"]),
                     Text(issue["where"]),
                     Text(issue["evidence"]),
-                    issue["blocks"] is JsonValue blocks && blocks.TryGetValue<bool>(out var stops) && stops)),
+                    issue["blocks"] is JsonValue blocks && blocks.TryGetValue<bool>(out var stops) && stops,
+                    Text(issue["reaches"]) is { Length: > 0 } reaches ? reaches : null)),
         ];
     }
 
@@ -423,10 +444,17 @@ public sealed record FlowStepRun(
     /// <summary>
     /// A triage's: the issue its answer would have a step of the run file, were a person it asks to choose its workaround, judged
     /// by the registries' own door at the answer (<see cref="Agents.IAgentIssues.RefusalsAsync"/>) and handed back with what it
-    /// finds, so nobody is asked about an issue that could not be filed; null of an answer that asks nobody. Null for every
+    /// finds, so nobody is asked about an issue that could not be filed; with the member of the answer it stands under, where that answers
+    /// for several (<see cref="Checks"/>); none of an answer that asks nobody. Null for every
     /// other step, and where the run files no issue.
     /// </summary>
-    public Func<JsonNode, FlowIssueToFile?>? MayFile { get; init; }
+    public Func<JsonNode, IReadOnlyList<(string? Member, FlowIssueToFile Issue)>>? MayFile { get; init; }
+
+    /// <summary>
+    /// A triage's whose visit checks several small issues: the member of its answer each verdict stands under, its own first
+    /// (<see cref="FlowIssueGroup"/>). Empty for every other step, whose answer its schema alone says.
+    /// </summary>
+    public IReadOnlyList<string> Checks { get; init; } = [];
 
     /// <summary>
     /// A reason step's: the checks of the flow that will judge its answer - each step declared beside it of a type that
@@ -449,9 +477,8 @@ public sealed record FlowStepRun(
     /// <summary>
     /// A test step's that runs the run's work items together (<c>filterFrom: items</c>): what they kept, read together leg by
     /// leg where the step started (<see cref="FlowAffectedTestsFile.Together"/>), each leg asked of as it runs. And one's
-    /// whose filter yielded that which tests it reads is not known - <c>run.affectedTests</c> while the record held units of
-    /// no known giver, a run a release from 0.6.21 to 0.7.2 began, or what an entry's filter read so: each leg whole for it
-    /// (<see cref="FlowAffectedTestsFile.Unsourced"/>). Null for every other step.
+    /// whose filter yielded that which tests it reads is not known, as an entry of the record says it: each leg whole for it
+    /// (<see cref="FlowAffectedTestsFile.WholeFor"/>). Null for every other step.
     /// </summary>
     public FlowAffectedTogether? Together { get; init; }
 
@@ -483,13 +510,13 @@ public sealed record FlowStepRun(
     /// The key of the entry of the run's record of affected tests a work item's test step's runner answers how what it was
     /// given came out under, as the engine says it, which kept that entry as the step started: for one given its filter's
     /// units (<c>filterFrom: named</c>) its <c>affected</c>, as the engine filled it, whatever it ran of them - what it was
-    /// given, or every leg whole where its filter read <c>run.affectedTests</c> while the record held units of no known giver
-    /// (<see cref="FlowAffectedTestsFile.Unsourced"/>, which it is handed as <see cref="Together"/>); for one whose units are
+    /// given, or every leg whole where which tests its filter read is not known
+    /// (<see cref="FlowAffectedTestsFile.WholeFor"/>, which it is handed as <see cref="Together"/>); for one whose units are
     /// its item's changes' given none - its filterWhen read false, so every test of its legs runs - the item, under which
     /// each leg it ran is kept as that leg's whole choice (<see cref="FlowAffectedTests.Unfiltered"/>), as a step given no
     /// filter keeps them under its key. Null for every other step, for which no such entry was kept: one that asks what its
     /// item's changes reach keeps its choice under the item, one whose units are its item's changes' that runs every leg
-    /// whole for units of no known giver asks nothing and leaves its item's choice owed, one of no work item keeps no result
+    /// whole for what its filter read as not known asks nothing and leaves its item's choice owed, one of no work item keeps no result
     /// of its own, and one that runs what the run's work items kept (<c>filterFrom: items</c>) keeps nothing. Never worked
     /// out again from the step, which is handed on as given its units by name where it asks nothing: read by the step's runner
     /// as it keeps them and by the engine as it tells what the step's answer keeps (<see cref="AnswerKeeps"/>).
@@ -1373,8 +1400,8 @@ public sealed record FlowStepResult
 
 /// <summary>
 /// One asking of the run's advisor: the question it recommends on, with every text its prompt reads - and nothing of the
-/// run's budget, for an advice is held to its own definition's bounds alone, whatever the run has spent: a question raised
-/// once the run is past its reserve, the budget's own among them, is recommended as any other is.
+/// run's budget, for an advice is held to its own definition's bounds alone, whatever the run has spent. None is
+/// begun once the run is past its reserve until a person allows it more, but of an idea a person types.
 /// </summary>
 /// <param name="Advisor">The orchestrator's advisor block, as the definition declares it.</param>
 /// <param name="Run">The orchestrator run's name.</param>

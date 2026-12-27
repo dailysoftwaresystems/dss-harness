@@ -259,16 +259,6 @@ public sealed class RemoteSyncTransport(
             ?? throw Unanswered($"which mutation workers in '{root}' it removed")) with { Measured = measureOnly };
 
     /// <inheritdoc/>
-    public async Task<WorkersRemoval> RemoveFormerWorkersBesideCopiesAsync(string repositoryPath, bool measureOnly = false, CancellationToken cancellationToken = default)
-        => ((await AskAsync<SyncWorkersAnswer>(
-                    SyncServe.RemoveFormerWorkers,
-                    repositoryPath,
-                    measureOnly ? [SyncServe.MeasureOnly] : [],
-                    cancellationToken)
-                .ConfigureAwait(false))?.Workers
-            ?? throw Unanswered($"which workers an earlier version kept beside or in its copies of '{repositoryPath}' it removed")) with { Measured = measureOnly };
-
-    /// <inheritdoc/>
     public async Task<IReadOnlyList<SyncEntry>> ReadHeldAsync(string root, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(paths);

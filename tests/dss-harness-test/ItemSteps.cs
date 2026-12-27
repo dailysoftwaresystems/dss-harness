@@ -87,7 +87,7 @@ internal sealed class ItemSteps(OrchestrationKit kit)
         => kit.Harness.OrchestrationStore.WriteFlow(
             kit.Layout,
             new FlowFile(
-                1,
+                2,
                 OrchestrationKit.Orchestrator,
                 "flow",
                 "digest",

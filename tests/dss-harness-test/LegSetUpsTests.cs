@@ -561,18 +561,10 @@ public sealed class LegSetUpsTests
         Written("workspaces=${ALL}\n", ".npmrc");
         Assert.Equal(Moved("npm", $"where '{file}' may say, whose workspaces is '${{ALL}}', which npm fills from a variable"), Refusal(null, "npm", "ci"));
 
-        var yarns = Written("--cwd web\n", ".yarnrc");
-
-        Assert.Equal(Moved("yarn", $"in the directory the '--cwd' of '{yarns}' names"), Refusal(null, "yarn", "install"));
-
-        // A --cwd after its run's script's name, or a script's named as its command, is the script's, which yarn 1 hands
-        // on: the file's move stands. Before its command, or after a command of its own that hands nothing on, it is
-        // yarn's and stands over the file.
-        Assert.Equal(Moved("yarn", $"in the directory the '--cwd' of '{yarns}' names"), Refusal(null, "yarn", "run", "up", "--cwd", "."));
-        Assert.Equal(Moved("yarn", $"in the directory the '--cwd' of '{yarns}' names"), Refusal(null, "yarn", "up", "--cwd", "."));
+        // A --cwd is yarn's own as its first word alone, and no file moves it.
+        Written("--cwd web\n", ".yarnrc");
+        Assert.Null(Refusal(null, "yarn", "install"));
         Assert.Null(Refusal(null, "yarn", "--cwd", ".", "run", "up"));
-        Assert.Null(Refusal(null, "yarn", "install", "--cwd", "."));
-        Assert.Null(Refusal(null, "yarn", "--network-timeout", "1000", "install", "--cwd", "."));
 
         // pnpm's workspace file whose keys cannot be told may give its global, the one setting pnpm takes from it: a variable
         // that gives the global stands over it.

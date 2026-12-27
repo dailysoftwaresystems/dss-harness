@@ -1633,7 +1633,7 @@ public sealed class ProcessRunnerTests
     public async Task RunAsync_WritesABeatOnAnInputHeldOpen_UntilTheChildExits_AndNoneOnOneThatIsNot(bool hold)
     {
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("read-lines-for", "1500") with
+            TestHost.ChildRequest("read-lines-for", hold ? ["1500", "still here"] : ["1500"]) with
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,
@@ -1677,7 +1677,7 @@ public sealed class ProcessRunnerTests
         written.Write("two");
 
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("read-lines-for", "1500") with
+            TestHost.ChildRequest("read-lines-for", ["1500", .. hold && beats ? ["still here"] : Array.Empty<string>()]) with
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,

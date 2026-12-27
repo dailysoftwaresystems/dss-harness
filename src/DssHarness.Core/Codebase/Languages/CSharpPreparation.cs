@@ -408,7 +408,7 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     private ResolverCommand Prepared(string project, string root)
         => Given(project, root) switch
         {
-            { Arguments: { } given } => new ResolverCommand.Told(CSharpProjects.Dotnet, Restore(project, given)),
+            { Arguments: { } given } => new ResolverCommand.Told(CSharpProjects.Dotnet, Restore(project, given)) { Values = MSBuilds },
             var (_, why) => new ResolverCommand.Untold(CSharpProjects.Dotnet, Restore(project, []), $"the folder its restore keeps its packages in, which it would restore from alone, cannot be told: {why}"),
         };
 
@@ -457,13 +457,19 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     internal static string ToHaveIt(ResolverPrepared ready, string project)
         => ready is not ResolverPrepared.Ran { Failed: { } failed } ? string.Empty
             : failed.Contains(Unreached, StringComparison.Ordinal)
-                ? $" - a package source the repository's NuGet configuration names was not reached, or asks for a sign-in: run 'dotnet restore {project} --interactive' once, which signs in where the source asks for it"
+                ? $" - a package source the repository's NuGet configuration names was not reached, or asks for a sign-in: run '{Restoring(project)} --interactive' from the tree's root once, which signs in where the source asks for it"
             : failed.Contains(Unaudited, StringComparison.Ordinal)
-                ? $" - a package source was not reached, or asks for a sign-in, so nothing told whether the packages have known vulnerabilities, a warning this project takes for an error: run 'dotnet restore {project} --interactive' once, which signs in where the source asks for it, or name {Unaudited} in the project's WarningsNotAsErrors"
+                ? $" - a package source was not reached, or asks for a sign-in, so nothing told whether the packages have known vulnerabilities, a warning this project takes for an error: run '{Restoring(project)} --interactive' from the tree's root once, which signs in where the source asks for it, or name {Unaudited} in the project's WarningsNotAsErrors"
             : !Unfound.Any(code => failed.Contains(code, StringComparison.Ordinal)) ? string.Empty
             : ready.Command.Contains("RestoreSources=", StringComparison.Ordinal)
-                ? $" - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run 'dotnet restore {project}' once where its packages can be had, which keeps what it lacks there"
+                ? $" - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run '{Restoring(project)}' from the tree's root once, where its packages can be had, which keeps what it lacks there"
                 : " - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it";
+
+    /// <summary>How MSBuild is given the value of a property, as <see cref="Restore"/> writes each.</summary>
+    private static readonly ResolverValues MSBuilds = new(MSBuildArguments.Unescaped, MSBuildArguments.Switched);
+
+    /// <summary>What a person pastes at the tree's root to restore <paramref name="project"/>, a path from there.</summary>
+    private static string Restoring(string project) => $"{CSharpProjects.Dotnet} restore {ResolverCommand.Typed(project)}";
 
     /// <summary>The code NuGet says a source it could not read by: not reached, or not signed in to.</summary>
     private const string Unreached = "NU1301";

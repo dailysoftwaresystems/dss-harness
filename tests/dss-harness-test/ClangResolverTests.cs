@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DssHarness.Core.Agents.Isolation;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
@@ -189,6 +190,57 @@ public sealed class ClangResolverTests
 
         Assert.Equal(["Bad.Runs"], Of("low.hpp", "cpp:low()"));
         Assert.Equal(["Good.Runs"], Of("apart.hpp", "cpp:apart()"));
+    }
+
+    /// <summary>
+    /// A macro another joins the name of is marked, for some use of it may be told by nothing: that is said to who asks for the places of a macro, and says nothing of what else its header holds - no
+    /// line there says <c>dynamic</c>, its outline tells of no place not bound, and the graph is sure of the file. A header with a place clang does not bind is as unsure as ever.
+    /// </summary>
+    [Fact]
+    public async Task AMacroSomeUseOfWhichIsNotTold_MakesNothingElseOfItsHeaderDynamic()
+    {
+        const string Level = "#define LEVEL_debug 3\n#define LEVEL_trace 4\n#define LEVEL(name) LEVEL_##name\n#define KEPT(name) 1\nstruct Low { int size; };\nint low(int x);\n";
+        using var tree = await TreeAsync(
+            ("level.hpp", Level),
+            ("called.hpp", $"#define CALLED_debug 3\n#define CALLED(name) CALLED_##name\nstruct Held {{ int size; }};\ntemplate <class T> int held(T one) {{ return one.count(); }}\n"),
+            ("a.cpp", "#include \"level.hpp\"\n#include \"called.hpp\"\nint low(int x) { return x + LEVEL(debug) + CALLED(debug) + KEPT(trace); }\n"),
+            ("notes.txt", "LEVEL_trace and Low\n"));
+
+        await tree.SyncAsync();
+
+        var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+
+        Assert.Equal([(1, CodeGraphResolverMarks.UsesUntold), (2, CodeGraphResolverMarks.UsesUntold)], queries.ExtractOf("level.hpp")!.Dynamic.Select(mark => (mark.Line, mark.Kind)));
+        Assert.False(queries.Dynamic("level.hpp"));
+        Assert.Null(queries.UnsureOfFile("level.hpp"));
+        Assert.Empty(queries.Unread("level.hpp"));
+        Assert.True(queries.Dynamic("called.hpp"));
+        Assert.StartsWith("line 4: ", Assert.Single(queries.Unread("called.hpp")), StringComparison.Ordinal);
+
+        Assert.DoesNotContain("dynamic", await AskAsync("""{"op":"outline","path":"level.hpp"}"""), StringComparison.Ordinal);
+        Assert.DoesNotContain("macro-uses", await AskAsync("""{"op":"sites","data":"Low"}"""), StringComparison.Ordinal);
+        Assert.Contains("macro-uses (1 file(s))", await AskAsync("""{"op":"sites","data":"LEVEL_debug"}"""), StringComparison.Ordinal);
+
+        // The macro itself, asked of: some use of it is told by nothing, whether the answer gives a caller or none. Its neighbours say nothing of it.
+        const string Untold = "'LEVEL_debug' of level.hpp: this macro may be used where nothing says: ";
+
+        foreach (var ask in (string[])["""{"op":"node","symbol":"LEVEL_debug"}""", """{"op":"related","symbol":"LEVEL_debug","relation":"callers"}""", """{"op":"around","symbol":"LEVEL_debug"}""", """{"op":"impact","symbol":"LEVEL_debug"}"""])
+        {
+            Assert.Contains($"{CodebaseGraphTool.NotWhole}: {Untold}", await AskAsync(ask), StringComparison.Ordinal);
+            Assert.DoesNotContain(CodebaseGraphTool.NotWhole, await AskAsync(ask.Replace("LEVEL_debug", "Low", StringComparison.Ordinal)), StringComparison.Ordinal);
+        }
+
+        // One nothing is told to use is searched for by text, and a type nothing uses, which clang would have said, is not.
+        Assert.Contains("notes.txt:1", await AskAsync("""{"op":"related","symbol":"LEVEL_trace","relation":"callers"}"""), StringComparison.Ordinal);
+        Assert.DoesNotContain("notes.txt", await AskAsync("""{"op":"related","symbol":"Low","relation":"callers"}"""), StringComparison.Ordinal);
+
+        Assert.True(queries.Unsure("cpp:LEVEL_debug"));
+        Assert.False(queries.Unsure("cpp:Low"));
+        Assert.False(queries.Unsure("cpp:low(int)"));
+        Assert.StartsWith("line 1: this macro may be used where nothing says: ", Assert.Single(queries.UnreadOf(queries.Card("cpp:LEVEL_debug"))), StringComparison.Ordinal);
+        Assert.Empty(queries.UnreadOf(queries.Card("cpp:Low")));
+
+        async Task<string> AskAsync(string ask) => (await CodebaseGraphToolTests.AskAsync(CodebaseGraphToolTests.Tool(tree, queries, sync: false), ask)).Text;
     }
 
     /// <summary>A file whose compile holds an option that is not let through is never handed to clang, and says which.</summary>
@@ -396,7 +448,7 @@ public sealed class ClangResolverTests
         Assert.Contains("cpp:gone(int) -> cpp:place()", Steps(before));
         Assert.DoesNotContain(before.Changes, was => was.Change is { Id: "cpp:kept()" });
 
-        var answer = (await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", sides, [], programs: false, TestContext.Current.CancellationToken)).Answer;
+        var answer = (await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", sides, [], programs: false, _ => throw new Xunit.Sdk.XunitException("No changed file says how a build is made."), TestContext.Current.CancellationToken)).Answer;
         Assert.Empty(answer.Lacking);
         Assert.Contains("Shop.Prices", answer.Tests.Select(reached => reached.Test.Qualified));
     }
@@ -1102,6 +1154,7 @@ public sealed class ClangResolverTests
         var none = await OfAsync(tree, "a.cpp");
 
         Assert.Equal(ClangResolver.NoBuild, none.Lack!.Why);
+        Assert.EndsWith("whose CMake is 3.28 or later", ClangResolver.NoBuild, StringComparison.Ordinal);
 
         Compiles(tree, "x", ("a.cpp", []));
         var built = await OfAsync(tree, "a.cpp");

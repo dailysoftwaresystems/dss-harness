@@ -946,6 +946,7 @@ public sealed record CommandPlace(
     internal RunnerTree Runner(string reads, bool alone, Lazy<NpmRoot>? npm = null)
         => new(Files, reads, Scripts)
         {
+            Root = Tree,
             Npm = npm,
             Variable = Unheard is null ? Held : null,
             Spelling = Unheard is null ? Carried.Spelling : null,
@@ -1401,7 +1402,7 @@ public sealed record CommandPlace(
     /// that finds one as <paramref name="walk"/> says finds it: a run of the directory it installs packages into at its end
     /// the project above them, whatever that holds; else the nearest directory holding what makes one a project
     /// (<see cref="ProjectWalk.Marks"/>); and where none does up to the root of the file system, <paramref name="at"/>
-    /// itself, as each manager reads it (npm's <c>this.localPrefix = this.cwd</c>, yarn 1's <c>return base</c>, pnpm's
+    /// itself, as each manager reads it (npm's <c>this.localPrefix = this.cwd</c>, pnpm's
     /// <c>return original</c>). With a <paramref name="tree"/>, its root whole, none where none lies up to it. Each directory
     /// looked at once, by a fixed count of names.
     /// </summary>
@@ -1731,7 +1732,7 @@ public static class HeavyCommands
     /// that its row does not read (<c>pkexec</c>), is heavy by the mover's name where it reads light, and so where a
     /// variable of its environment runs it elsewhere as an option of its would (<c>PNPM_CONFIG_DIR</c>,
     /// <see cref="CommandPlace.Placed"/>), or a settings file of its project does, or may
-    /// (<c>global=true</c> in <c>.npmrc</c>, <c>--cwd</c> in <c>.yarnrc</c>, <c>global: true</c> in
+    /// (<c>global=true</c> in <c>.npmrc</c>, <c>global: true</c> in
     /// <c>pnpm-workspace.yaml</c>, <see cref="CommandPlace.Configured"/>), saying why; and one run in each package of a workspace it finds above where it reads its words (<c>pnpm install</c>,
     /// <see cref="CommandPlace.Sought"/>) is too, each package's scripts unread - read in the workspace's own directory as
     /// well where the tree tells it, the heavier answer. The program it runs in the end is heavy

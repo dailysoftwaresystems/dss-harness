@@ -607,8 +607,8 @@ public sealed class LegAdmission(
 
             // Whether it waits for starts it stands behind, and those as a line last named them; what it first saw of each, by
             // this process's own count of time, for a start is dated by the time of day, which a machine steps; and the legs
-            // of a build before this one that held a slot as it came to stand, whose starts nothing tells: those after them
-            // are behind this one, as that build has them be.
+            // that held a slot as it came to stand and whose starts nothing tells, their record removed: those after them
+            // are behind this one.
             var settling = false;
             IReadOnlyList<LegStart>? behindSaid = null;
             var seen = new Dictionary<LegStart, (long At, TimeSpan Left)>();
@@ -1064,7 +1064,7 @@ public sealed class LegAdmission(
                 => start.Held ? "which waits for the memory it takes itself"
                     : left is not { } most
                     ? "about to start"
-                    : $"{(start.Untold ? "admitted by a dssharness that does not say when it started" : "let start")}, {LedgerReport.SaidDuration(most)} more at most";
+                    : $"{(start.Untold ? "let start when the record no longer says" : "let start")}, {LedgerReport.SaidDuration(most)} more at most";
 
             // Stands to start no more, where it did: what holds the leg back now is no other leg's start.
             void StandBack()

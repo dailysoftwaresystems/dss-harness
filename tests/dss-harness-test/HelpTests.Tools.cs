@@ -28,6 +28,31 @@ namespace DssHarness.Tests;
 public sealed partial class HelpTests
 {
     /// <summary>
+    /// An agent's model that looks for how to use its tools finds a topic of its own among those it is offered: every tool by its name and what it does, short, with what they share; what is installed on a host is a topic whose name
+    /// says so, which its old name still opens.
+    /// </summary>
+    [Fact]
+    public void AnAgentsTools_HaveATopicOfTheirOwn_AndTheHostsAreNamedSo()
+    {
+        var said = HelpText.Of("agent-tools").StandardOutput;
+
+        foreach (var tool in DssHarness.Core.Agents.Runtime.AgentTools.Registry)
+        {
+            Assert.Matches($"(?m)^  {tool.Name}  [A-Z]", said);
+        }
+
+        // What a tool is for, not its own way of saying it: that measure runs tests, and what the graph answers.
+        var words = Prose.Words(said);
+        Assert.Contains("measure Runs tests on a leg and answers how each came out. ", words, StringComparison.Ordinal);
+        Assert.Contains("graph Answers where a name is declared, what uses it and what a change of it reaches. ", words, StringComparison.Ordinal);
+        Assert.InRange(said.Length, 1, 6_000);
+        Assert.Contains("There is no shell: run_program starts one program", Prose.Words(said), StringComparison.Ordinal);
+        Assert.Contains(HelpTopicNames.AgentTools, HelpTopicNames.All);
+        Assert.DoesNotContain("tools", HelpTopicNames.All);
+        Assert.Equal(HelpText.Of("host-tools").StandardOutput, HelpText.Of("tools").StandardOutput);
+    }
+
+    /// <summary>
     /// The tools topic shows how tools is written, an entry of each kind, and config.json reads it as it is shown.
     /// </summary>
     [Fact]

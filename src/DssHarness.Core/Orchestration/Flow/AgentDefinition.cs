@@ -65,18 +65,11 @@ public static class AgentDefinitionParser
     /// </summary>
     /// <param name="text">The file's whole text.</param>
     /// <param name="agent">The agent's name, as a step names it: the file's name, which the definition must say again.</param>
-    /// <param name="reading">
-    /// How the file is read: as one a person edits now, a retired rule refused; or as one an earlier release kept beside a
-    /// run - a remote workflow's, read from the run's own copy - each dropped and kept in what the reading says it dropped
-    /// (<see cref="DefinitionReading.Dropped"/>). <see cref="DefinitionReading.Edited"/> where none is given.
-    /// </param>
     /// <returns>The definition, or null where the file does not read; and every problem, each with its line.</returns>
-    public static (AgentDefinition? Definition, IReadOnlyList<string> Problems) Parse(string text, string agent, DefinitionReading? reading = null)
+    public static (AgentDefinition? Definition, IReadOnlyList<string> Problems) Parse(string text, string agent)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentException.ThrowIfNullOrWhiteSpace(agent);
-
-        reading ??= DefinitionReading.Edited;
 
         var problems = new List<string>();
         var split = Frontmatter.Of(text);
@@ -171,7 +164,7 @@ public static class AgentDefinitionParser
                     break;
 
                 case "restrictions":
-                    restrictions.AddRange(reading.Rules([.. ListOf(value, "restrictions", null, problems, reading.RuleProblem)], $"agent '{agent}'"));
+                    restrictions.AddRange(ListOf(value, "restrictions", null, problems, Agents.Policy.AgentRule.Problem));
                     break;
             }
         }
@@ -233,11 +226,10 @@ public static class AgentDefinitionParser
 
     /// <summary>
     /// A key of another tool's agent files, refused naming the key of this tool's that says it: the engine decides an
-    /// agent's tools and its policy, and a skill is a step's prompt's to name. The retired keys of a step are refused
-    /// here as there (<see cref="WorkflowFileParser.RetiredAgentKey"/>).
+    /// agent's tools and its policy, and a skill is a step's prompt's to name.
     /// </summary>
     private static string? ClaudeKey(string key)
-        => WorkflowFileParser.RetiredAgentKey(key) ?? key switch
+        => key switch
         {
             "tools" => "an agent's tools follow from its capabilities; say those",
             "disallowedTools" => "an agent's restrictions say what it may not run; agentPolicy.restrictions and a step's own add to them",

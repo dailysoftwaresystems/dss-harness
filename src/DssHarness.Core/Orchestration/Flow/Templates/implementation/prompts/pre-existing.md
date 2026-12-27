@@ -1,14 +1,5 @@
-A step of this run reported an issue it met that was there before the run. Check it, and decide what happens to it.
-
-## The issue
-
-Reported by `{source.step}`:
-
-- Title: {issue.title}
-- What is wrong: {issue.description}
-- Where: {issue.where}
-- What the step saw: {issue.evidence}
-- It stops that step's own work: {issue.blocks}
+A step of this run reported an issue it met that was there before the run. It is given last, under your own part.
+Check it, and decide what happens to it.
 
 ## The run
 
@@ -72,3 +63,18 @@ The course; the title and the description; where; the proof; the solution, its d
 and wherever it blocks or is critical, and empty otherwise; the workaround and the priority, empty but for `ask`; whether it blocks, is related and is critical; why the
 course - where it blocks, what it keeps the step from doing, which the person is shown; for `join`, the cause the two share and what shows it; the id it duplicates, where it does; and the id it
 joins, where it does.
+
+## Your own part
+
+The issue you check:
+
+Reported by `{source.step}`:
+
+- Title: {issue.title}
+- What is wrong: {issue.description}
+- Where: {issue.where}
+- What the step saw: {issue.evidence}
+- It stops that step's own work: {issue.blocks}
+- What it reaches today: {issue.reaches}
+
+{issue.beside}

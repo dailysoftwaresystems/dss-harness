@@ -174,10 +174,6 @@ public static class WorkflowValidator
     /// where the configuration cannot be given, and every such step is taken to write, so no definition is refused for a
     /// writer it may have.
     /// </param>
-    /// <param name="reading">
-    /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
-    /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
-    /// </param>
     public static IReadOnlyList<string> Validate(
         WorkflowDefinition definition,
         bool hasCommitTemplate,
@@ -186,12 +182,11 @@ public static class WorkflowValidator
         IReadOnlyList<string>? languages = null,
         Web.Search.WebSearchSources? search = null,
         AgentSkills? skills = null,
-        IFlowRunnerFacts? runners = null,
-        Func<string?, DefinitionReading>? reading = null)
+        IFlowRunnerFacts? runners = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        var check = new Check(definition, hasCommitTemplate, files, providers, languages, search, skills, runners, reading);
+        var check = new Check(definition, hasCommitTemplate, files, providers, languages, search, skills, runners);
         return check.Problems;
     }
 
@@ -205,20 +200,15 @@ public static class WorkflowValidator
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
-        /// <param name="reading">
-        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
-        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
-        /// </param>
         public static IReadOnlyList<string> ModelLevels(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null,
-            Func<string?, DefinitionReading>? reading = null)
+            Func<string, string?, string?>? files = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).Levels();
+            return new Check(definition, hasCommitTemplate: false, files, providers).Levels();
         }
 
         /// <summary>
@@ -231,20 +221,15 @@ public static class WorkflowValidator
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
-        /// <param name="reading">
-        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
-        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
-        /// </param>
         public static IReadOnlyList<(DssHarness.Core.Configuration.AgentProviderConfig Provider, DssHarness.Core.Configuration.AgentModelConfig Model)> ModelsRunOn(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null,
-            Func<string?, DefinitionReading>? reading = null)
+            Func<string, string?, string?>? files = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).Models();
+            return new Check(definition, hasCommitTemplate: false, files, providers).Models();
         }
 
         /// <summary>The model each create-agent step makes its agent for, by its place among the definition's (<see cref="FlowScope.Of"/>): the first model of the first reason
@@ -257,20 +242,15 @@ public static class WorkflowValidator
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
-        /// <param name="reading">
-        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
-        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
-        /// </param>
         public static IReadOnlyDictionary<FlowScope.Placed, string> AgentModels(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null,
-            Func<string?, DefinitionReading>? reading = null)
+            Func<string, string?, string?>? files = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).AgentModels();
+            return new Check(definition, hasCommitTemplate: false, files, providers).AgentModels();
         }
 
     /// <summary>
@@ -313,223 +293,6 @@ public static class WorkflowValidator
     /// copy with other steps among them - is read anew. A step is asked for by its place.
     /// </summary>
     private static readonly ConditionalWeakTable<WorkflowDefinition, IReadOnlyDictionary<FlowScope.Placed, IReadOnlyList<string>>> AgentMadeByDefinition = new();
-
-    /// <summary>
-    /// Where the values the group <paramref name="placed"/> keeps in its records hold what a value made from
-    /// <c>run.affectedTests</c> (<see cref="WorkflowExpressions.AffectedTests"/>) yields, as the check reads what each
-    /// expression yields - itself, through an input of a use around it, through an output a use declares or a list a block
-    /// gathers, through a group's output read whole - and at the depth it sits there (<see cref="AffectedPlace"/>): in the
-    /// inputs its use fills, by its with value or the input's default; and in its output, an output its use declares and a
-    /// list it gathers (<see cref="AffectedValues"/>). None where no group is declared there, or it keeps none so. The engine
-    /// asks it where a run a release from 0.6.21 to 0.7.2 began resumes: a group that release opened or ended keeps each such value as it
-    /// made it, each list made from the record a flat list of the units the record kept - the value itself, or one a member
-    /// of it holds - which the resume reads, at each place this says, as this release reads that record
-    /// (<see cref="FlowAffected072.Read"/>).
-    /// </summary>
-    /// <param name="definition">The workflow, as the run froze it when it began.</param>
-    /// <param name="placed">The group among the definition's placed steps; null for one of no place in it.</param>
-    /// <remarks>
-    /// Every group's are read at once, by one check of the definition, the first time any is asked of it, and kept with the
-    /// definition as long as it is held (<see cref="AffectedKeptByDefinition"/>), as <see cref="AgentMadeInputs"/>'s are.
-    /// </remarks>
-    public static AffectedValues AffectedKept(WorkflowDefinition definition, FlowScope.Placed? placed)
-    {
-        ArgumentNullException.ThrowIfNull(definition);
-
-        var kept = AffectedKeptByDefinition.GetValue(definition, static loaded => new Check(loaded, hasCommitTemplate: false, files: null).AffectedKept());
-
-        return (placed is null ? null : kept.GetValueOrDefault(placed.Same)) ?? AffectedValues.None;
-    }
-
-    /// <summary>
-    /// Where what a group keeps in its records holds what a value made from <c>run.affectedTests</c> yields
-    /// (<see cref="AffectedKept"/>), each the place of one object, whose members (<see cref="AffectedPlace.Member"/>) hold it.
-    /// </summary>
-    /// <param name="Inputs">
-    /// The place of the inputs its use fills, each a member of it by its name; <see langword="null"/> where none holds it.
-    /// </param>
-    /// <param name="Outputs">
-    /// The place of its output - each output its use declares and each list it gathers that none it declares is written
-    /// over a member of it by its name; <see langword="null"/> where none holds it.
-    /// </param>
-    public sealed record AffectedValues(AffectedPlace? Inputs, AffectedPlace? Outputs)
-    {
-        /// <summary>A group that keeps none so.</summary>
-        public static AffectedValues None { get; } = new(null, null);
-    }
-
-    /// <summary>
-    /// Where, in a value, what a value made from <c>run.affectedTests</c> yields sits (<see cref="AffectedKept"/>): the value
-    /// itself as one of the units the run's record kept (<see cref="Unit"/>), a member of it by its name
-    /// (<see cref="Member"/>), each item of it (<see cref="Items"/>) - so <c>run.affectedTests</c> itself is a list each
-    /// item of which is a unit (<see cref="AffectedTests"/>), and a use's output read whole an object a member of which is
-    /// such a list. A place that holds nothing is none, never an empty one. One that is any of several places
-    /// (<see cref="Together"/>) holds them as they are, none copied, and what is asked of it is asked of each of them once
-    /// and kept (<see cref="Joined{TSelf, TAsked}"/>): so it is made in work linear in the places, and a place reached many ways
-    /// through it is never gone through for each of them. One a use in a loop is given back of itself may hold itself, below a
-    /// member or an item of it.
-    /// </summary>
-    public sealed class AffectedPlace : Joined<AffectedPlace, AffectedPlace.Question>
-    {
-        /// <summary>No member of a value holds it.</summary>
-        private static readonly IReadOnlyDictionary<string, AffectedPlace> NoMembers = new Dictionary<string, AffectedPlace>(StringComparer.Ordinal);
-
-        /// <summary>The members that hold it, each by its name; none where the place is any of several.</summary>
-        private readonly IReadOnlyDictionary<string, AffectedPlace> _members;
-
-        /// <summary>Where each item holds it; none where the place is any of several.</summary>
-        private readonly AffectedPlace? _items;
-
-        /// <summary>A place said by its own members and items.</summary>
-        private AffectedPlace(bool unit, IReadOnlyDictionary<string, AffectedPlace> members, AffectedPlace? items)
-            : base(items is null ? members.Values : members.Values.Append(items))
-        {
-            Unit = unit;
-            _members = members;
-            _items = items;
-        }
-
-        /// <summary>The place of a value that may be any of <paramref name="among"/>.</summary>
-        private AffectedPlace(IReadOnlyList<AffectedPlace> among)
-            : base(among)
-            => _members = NoMembers;
-
-        /// <summary>A place <paramref name="ring"/> is to say, open in it until it closes.</summary>
-        private AffectedPlace(JoinedRing<AffectedPlace, Question> ring)
-            : base(ring)
-            => _members = NoMembers;
-
-        /// <summary>What is asked of a place: each item of the value, or its member of a name.</summary>
-        /// <param name="Items">Whether its items are asked for.</param>
-        /// <param name="Name">The member's name; empty where its items are.</param>
-        public readonly record struct Question(bool Items, string Name);
-
-        /// <summary>The place of <c>run.affectedTests</c> itself: a list each item of which is one of the units the record kept.</summary>
-        public static AffectedPlace AffectedTests { get; } = new(false, NoMembers, new AffectedPlace(true, NoMembers, null));
-
-        /// <summary>Whether the value may itself be one of the units the record kept.</summary>
-        public bool Unit { get; private set; }
-
-        /// <summary>Where each item of the value, a list, holds it; <see langword="null"/> where no item does.</summary>
-        public AffectedPlace? Items => Ask(new(Items: true, string.Empty));
-
-        /// <summary>Where the member of the value, an object, named <paramref name="name"/> holds it; <see langword="null"/> where it does not.</summary>
-        /// <param name="name">The member's name.</param>
-        public AffectedPlace? Member(string name) => Ask(new(Items: false, name));
-
-        /// <summary>
-        /// Where what keys that all ask for one another hold sits - uses that are each given what another held the iteration
-        /// before - each read once (<see cref="JoinedRing{TSelf, TAsked}"/>): what their readings take from outside the ring, and
-        /// nothing where they take nothing.
-        /// </summary>
-        internal static IAskedRing<AffectedPlace?> Ring() => new JoinedRing<AffectedPlace, Question>(static ring => new AffectedPlace(ring), otherwise: null);
-
-        /// <inheritdoc/>
-        internal override bool Stands => Unit;
-
-        /// <inheritdoc/>
-        internal override AffectedPlace? Answer(Question asked) => asked.Items ? _items : _members.GetValueOrDefault(asked.Name);
-
-        /// <inheritdoc/>
-        private protected override AffectedPlace? Join(IEnumerable<AffectedPlace> found) => Together(found);
-
-        /// <inheritdoc/>
-        private protected override void Settle(IReadOnlyList<AffectedPlace> among) => Unit = among.Any(place => place.Unit);
-
-        /// <summary>
-        /// What <paramref name="steps"/> walk to inside a value at <paramref name="place"/>: a key the member of that name,
-        /// an index each item; <see langword="null"/> where what they walk to holds nothing.
-        /// </summary>
-        /// <param name="place">The value's place, or <see langword="null"/> where it holds nothing.</param>
-        /// <param name="steps">The segments a read goes on through inside the value.</param>
-        public static AffectedPlace? Walked(AffectedPlace? place, IEnumerable<FlowExpression.Segment> steps)
-        {
-            ArgumentNullException.ThrowIfNull(steps);
-
-            foreach (var step in steps)
-            {
-                if (place is null)
-                {
-                    return null;
-                }
-
-                // One step of the reading for each segment walked.
-                Work.Step();
-                place = step.Key is { } key ? place.Member(key) : place.Items;
-            }
-
-            return place;
-        }
-
-        /// <summary>
-        /// The one place of a value that may be any of <paramref name="places"/>: a unit where any may be one, each member any
-        /// holds at the place they hold it at together, each item likewise, each found where it is asked for;
-        /// <see langword="null"/> where none holds anything. Each place is taken once, however many
-        /// times it is met, and one met alone is answered as it is.
-        /// </summary>
-        /// <param name="places">The places, each or <see langword="null"/>.</param>
-        public static AffectedPlace? Together(IEnumerable<AffectedPlace?> places)
-        {
-            ArgumentNullException.ThrowIfNull(places);
-
-            var distinct = new List<AffectedPlace>();
-            var met = new HashSet<AffectedPlace>(ReferenceEqualityComparer.Instance);
-
-            foreach (var place in places)
-            {
-                // One step of the reading for each place joined.
-                Work.Step();
-
-                if (place is not null && met.Add(place))
-                {
-                    distinct.Add(place);
-                }
-            }
-
-            return distinct.Count <= 1 ? distinct.FirstOrDefault() : new AffectedPlace(distinct);
-        }
-
-        /// <summary>
-        /// The place of an object whose members are <paramref name="members"/>, each by its name at its place, those that
-        /// hold nothing left out; <see langword="null"/> where none holds anything.
-        /// </summary>
-        /// <param name="members">Each member's name and place.</param>
-        public static AffectedPlace? Of(IEnumerable<(string Name, AffectedPlace? Place)> members)
-        {
-            ArgumentNullException.ThrowIfNull(members);
-
-            var held = new Dictionary<string, List<AffectedPlace?>>(StringComparer.Ordinal);
-
-            foreach (var (name, place) in members)
-            {
-                // One step of the reading for each member placed.
-                Work.Step();
-
-                if (place is not null)
-                {
-                    if (!held.TryGetValue(name, out var each))
-                    {
-                        held[name] = each = [];
-                    }
-
-                    each.Add(place);
-                }
-            }
-
-            return held.Count == 0 ? null : new AffectedPlace(false, held.ToDictionary(member => member.Key, member => Together(member.Value)!, StringComparer.Ordinal), null);
-        }
-
-        /// <summary>The place of a list each item of which is at <paramref name="items"/>; <see langword="null"/> where that holds nothing.</summary>
-        /// <param name="items">Where each item holds it, or <see langword="null"/>.</param>
-        public static AffectedPlace? ListOf(AffectedPlace? items) => items is null ? null : new AffectedPlace(false, NoMembers, items);
-    }
-
-    /// <summary>
-    /// Where each loaded definition's groups' values hold what a value made from <c>run.affectedTests</c> yields
-    /// (<see cref="AffectedKept"/>), by the group's place, read once and kept as long as the definition itself is held: by the definition's own instance,
-    /// so a definition made anew is read anew. A group is asked for by its place.
-    /// </summary>
-    private static readonly ConditionalWeakTable<WorkflowDefinition, IReadOnlyDictionary<FlowScope.Placed, AffectedValues>> AffectedKeptByDefinition = new();
 
     /// <summary>
     /// The keys of one provider a definition's steps would read and the slot does not hold, with the steps that would
@@ -664,8 +427,7 @@ public static class WorkflowValidator
             IReadOnlyList<string>? languages = null,
             Web.Search.WebSearchSources? search = null,
             AgentSkills? skills = null,
-            IFlowRunnerFacts? runners = null,
-            Func<string?, DefinitionReading>? reading = null)
+            IFlowRunnerFacts? runners = null)
         {
             _definition = definition;
             _entries = Work.Looked(_placed);
@@ -673,7 +435,6 @@ public static class WorkflowValidator
             _hasCommitTemplate = hasCommitTemplate;
             _runners = runners ?? EveryRunnerWrites.Facts;
             _files = files;
-            _reading = reading ?? (_ => DefinitionReading.Edited);
             _providers = providers;
             _languages = languages;
             _search = search;
@@ -3089,9 +2850,9 @@ public static class WorkflowValidator
             // A solution is a person's to give or to take, so a fix carries none a line of a workflow could say.
             IReadOnlyList<string> offered = kind == FlowQuestions.OlderIssue ? AnswersOf[kind] : [.. AnswersOf[kind].Where(known => known != FlowQuestions.Fix)];
 
-            if (FlowQuestions.NowSaid(kind, answer.Answer) == FlowQuestions.Fix && !offered.Contains(FlowQuestions.Fix, StringComparer.Ordinal))
+            if (answer.Answer == FlowQuestions.Fix && !offered.Contains(FlowQuestions.Fix, StringComparer.Ordinal))
             {
-                _problems.Add($"{where} answers '{kind}' with '{answer.Answer}'{(answer.Answer == FlowQuestions.Fix ? string.Empty : $", which is '{FlowQuestions.Fix}' now")}: the solution it carries out is a person's to give or to take, and no line of a workflow says it. Its answers: {string.Join(", ", offered.Select(known => $"'{known}'"))}.");
+                _problems.Add($"{where} answers '{kind}' with '{answer.Answer}': the solution it carries out is a person's to give or to take, and no line of a workflow says it. Its answers: {string.Join(", ", offered.Select(known => $"'{known}'"))}.");
                 return;
             }
 
@@ -3394,16 +3155,15 @@ public static class WorkflowValidator
                 CheckRead(entry, key, read, $"{entry.Spelt}.{key}");
             }
 
-            // run.affectedTests does not say a leg an item ran whole, nor, while the run's record holds units a run a release
-            // from 0.6.21 to 0.7.2 began kept of no known giver, which tests they select - it says that is not known (FlowAffectedTestsFile.
-            // ValueOf). A test step's filter that yields such a value runs every leg whole; an expression that decides what
+            // run.affectedTests does not say a leg an item ran whole, and of an entry whose step ran every test of its legs it
+            // says that which tests it selects is not known (FlowAffectedTestsFile.ValueOf). A test step's filter that yields such a value runs every leg whole; an expression that decides what
             // else runs cannot, so one that reads it - itself, through an input its use fills with it, or through an output a
             // use declares from it - is refused.
             if (_problems.Count == before && DecidesWhatRuns.Contains(key) && AffectedReadAt(expression, entry, key) is { } at)
             {
                 var how = Through(at);
 
-                _problems.Add($"'{entry.Path}.{key}' reads run.{WorkflowExpressions.AffectedTests}{how}, which holds no leg an item ran whole and, while the run's record holds units a run a release from 0.6.21 to 0.7.2 began kept without saying who gave each, says which tests they select is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known");
+                _problems.Add($"'{entry.Path}.{key}' reads run.{WorkflowExpressions.AffectedTests}{how}, which holds no leg an item ran whole, and says of a step that ran every test of its legs that which tests it selects is not known: what it decides would run fewer then; read it in a test step's filter, which runs every leg whole where it is not known");
             }
 
             // Typed where every name it reads is one the definition holds: a read already refused is not refused again
@@ -4659,9 +4419,7 @@ public static class WorkflowValidator
                 return _agents[key] = null;
             }
 
-            // A file an earlier release kept drops what this build retired, and the check says nothing of it: the session
-            // that goes on with the run says it (WorkflowCheck.Dropped).
-            var (definition, problems) = AgentDefinitionParser.Parse(text, agent, _reading(workflow));
+            var (definition, problems) = AgentDefinitionParser.Parse(text, agent);
 
             foreach (var problem in problems)
             {
@@ -4713,35 +4471,6 @@ public static class WorkflowValidator
             }
 
             return made;
-        }
-
-        /// <summary>
-        /// Where what each group the definition declares keeps holds what a value made from <c>run.affectedTests</c> yields,
-        /// by the group's place (<see cref="WorkflowValidator.AffectedKept"/>): the inputs its use fills, each value a use
-        /// fills an input with read once for them all (<see cref="AffectedFillPlace"/>); and its output, read as a read of it
-        /// whole is (<see cref="AffectedWholePlace"/>) - in work linear in the definition.
-        /// </summary>
-        internal IReadOnlyDictionary<FlowScope.Placed, AffectedValues> AffectedKept()
-        {
-            var kept = new Dictionary<FlowScope.Placed, AffectedValues>();
-
-            foreach (var entry in _byPlace.Values)
-            {
-                if (!entry.Step.IsGroup)
-                {
-                    continue;
-                }
-
-                var inputs = entry.Step.Use is { } use ? AffectedPlace.Of(use.Inputs.Select(input => (input.Name, AffectedFillPlace(entry, input)))) : null;
-                var outputs = AffectedWholePlace(entry);
-
-                if (inputs is not null || outputs is not null)
-                {
-                    kept[entry.Place!.Same] = new AffectedValues(inputs, outputs);
-                }
-            }
-
-            return kept;
         }
 
         /// <summary>
@@ -5071,167 +4800,6 @@ public static class WorkflowValidator
                 return reads;
             });
 
-        /// <summary>
-        /// Where, in what <paramref name="expression"/> yields read where <paramref name="entry"/> sits - or from within the
-        /// group's own place where <paramref name="key"/> says so (<see cref="ScopeOf"/>) - what a value made from <c>run.affectedTests</c> yields
-        /// sits (<see cref="AffectedPlace"/>): the one reading of it, which the resume of a run a release from 0.6.21 to 0.7.2 began reads
-        /// that release's values by (<see cref="AffectedKept"/>). Only what the expression yields is read: a path
-        /// (<see cref="AffectedPathPlace"/>), each term of a <c>??</c>, and each item of each list a <c>union</c> joins, a
-        /// list whose items hold what theirs do; a condition, a comparison, an <c>empty</c> and an <c>any</c> yield a
-        /// boolean, a literal and a placeholder no value made from it, which <see cref="AffectedRead"/> still reads for what
-        /// may decide what runs. The tree is gone down on a stack of this walk's own, a step for each node.
-        /// </summary>
-        /// <param name="expression">The expression.</param>
-        /// <param name="entry">The step whose key it is; a use's own, for what it fills an input with; the place after every step of a use (<see cref="AfterItsSteps"/>), for an output's from.</param>
-        /// <param name="key">The key the expression is, which says where its names are found.</param>
-        private AffectedPlace? AffectedYieldPlace(string expression, Entry entry, string key)
-        {
-            var own = FlowScope.OwnKey.Of(key);
-
-            if (FlowExpression.GrammarProblem(expression) is not null)
-            {
-                return null;
-            }
-
-            var whole = new List<AffectedPlace?>();
-            var items = new List<AffectedPlace?>();
-            var pending = new Stack<(FlowExpression Node, bool Listed)>();
-            pending.Push((FlowExpression.Parse(expression), false));
-
-            while (pending.TryPop(out var at))
-            {
-                // One step of the reading for each node of what the expression yields.
-                Work.Step();
-
-                switch (at.Node)
-                {
-                    case FlowExpression.Coalesce coalesce:
-                        foreach (var term in coalesce.Terms)
-                        {
-                            pending.Push((term, at.Listed));
-                        }
-
-                        break;
-
-                    // What union yields is a list of every item of each list it joins, however deep unions nest.
-                    case FlowExpression.Union union:
-                        foreach (var list in union.Lists)
-                        {
-                            pending.Push((list, true));
-                        }
-
-                        break;
-
-                    case FlowExpression.Path path when AffectedPathPlace(path, entry, own) is { } place:
-                        (at.Listed ? items : whole).Add(at.Listed ? place.Items : place);
-                        break;
-                }
-            }
-
-            return AffectedPlace.Together([.. whole, AffectedPlace.ListOf(AffectedPlace.Together(items))]);
-        }
-
-        /// <summary>
-        /// Where, in what <paramref name="path"/> yields, what a value made from <c>run.affectedTests</c> yields sits: the
-        /// list itself, walked by what follows it; an input of the nearest use around it - the inputs whole, each by its
-        /// name - by what the use fills it with (<see cref="AffectedFillPlace"/>); a step's output by what it reaches
-        /// (<see cref="Reach"/>, <see cref="AffectedHeldPlace"/>), walked by what follows that. One of the run's other names,
-        /// a work item - a forEach that reads the record is refused for itself - and what no step holds yield none.
-        /// </summary>
-        private AffectedPlace? AffectedPathPlace(FlowExpression.Path path, Entry entry, FlowScope.OwnKey? own)
-        {
-            switch (path.Root)
-            {
-                case "run":
-                    return path.Steps is [{ Key: WorkflowExpressions.AffectedTests }, ..] ? AffectedPlace.Walked(AffectedPlace.AffectedTests, path.Steps.Skip(1)) : null;
-
-                // Past every use the inputs are the run's own, a person's; inside one, what its with filled them with.
-                case "input":
-                    // An input by its name: `input` alone names none, which the check refuses (CheckRead), so no checked
-                    // definition reads it.
-                    return path.Steps is [{ Key: { } named }, ..] && UseOf(entry, own) is { } boundary && boundary.Place!.Input(named) is { } input
-                        ? AffectedPlace.Walked(AffectedFillPlace(boundary, input), path.Steps.Skip(1))
-                        : null;
-
-                default:
-                    if (StepRead(entry, path.Root, path.Steps, own) is not { } step)
-                    {
-                        return null;
-                    }
-
-                    var reach = Reach(path.Root, step.Step, step.Left, step.Written);
-                    return AffectedPlace.Walked(AffectedHeldPlace(reach), reach.Rest);
-            }
-        }
-
-        /// <summary>
-        /// Where, in what a read of a step reaches (<paramref name="reach"/>, <see cref="Reach"/>), what a value made from
-        /// <c>run.affectedTests</c> yields sits, before the segments after it: an output a use declares by its from
-        /// (<see cref="AffectedOutputPlace"/>), a list a group gathers by its members' (<see cref="AffectedGatheredPlace"/>),
-        /// a group's output read whole by each name it reaches - each output it declares, then each list it gathers
-        /// (<see cref="AffectedWholePlace"/>). One of the engine's facts of a step, a step's own output and what holds nothing
-        /// hold none.
-        /// </summary>
-        private AffectedPlace? AffectedHeldPlace(StepReach reach)
-            => reach.Kind switch
-            {
-                Reached.Declared => AffectedOutputPlace(reach.Step, reach.Output!),
-                Reached.Gathered => AffectedGatheredPlace(reach.Step, reach.Name!),
-                Reached.Whole => AffectedWholePlace(reach.Step),
-                _ => null,
-            };
-
-        /// <summary>
-        /// Where <paramref name="group"/>'s output read whole holds what a value made from <c>run.affectedTests</c> yields:
-        /// each name it reaches - each output it declares, then each list it gathers (<see cref="OutputNames"/>) - read as a
-        /// read of that name is (<see cref="Held"/>). Found once for each group, however many reads of it whole reach it.
-        /// </summary>
-        private AffectedPlace? AffectedWholePlace(Entry group)
-            => Found.Places.Of(new(PlaceKind.Whole, group.Place!.Same, string.Empty), () => AffectedPlace.Of(OutputNames(group).Select(name =>
-            {
-                var held = Held(group, [new FlowExpression.Segment(name, null)], string.Empty);
-                return (name, AffectedPlace.Walked(AffectedHeldPlace(held), held.Rest));
-            })));
-
-        /// <summary>
-        /// Where what the output <paramref name="output"/> <paramref name="use"/> declares holds what a value made from
-        /// <c>run.affectedTests</c> yields: in what its from yields, read within the use once every step of it may have run,
-        /// as the run reads it when the use ends. Found once for each use's output.
-        /// </summary>
-        private AffectedPlace? AffectedOutputPlace(Entry use, WorkflowOutput output)
-            => Found.Places.Of(new(PlaceKind.Output, use.Place!.Same, output.Name), () => string.IsNullOrWhiteSpace(output.From) ? null : AffectedYieldPlace(output.From, AfterItsSteps(use), FlowScope.OwnKey.Output(output.Name)));
-
-        /// <summary>
-        /// Where the list <paramref name="group"/> gathers under <paramref name="name"/> holds what a value made from
-        /// <c>run.affectedTests</c> yields: in each item, as each item of each member's list of that name holds it, as the
-        /// run gathers each member's list item by item (<c>Gather</c>) and the typing reads it (<see cref="Held"/>): the
-        /// members' that hold one of the name (<see cref="HoldersOf"/>). Found once for each group's name.
-        /// </summary>
-        private AffectedPlace? AffectedGatheredPlace(Entry group, string name)
-            => Found.Places.Of(new(PlaceKind.Gathered, group.Place!.Same, name), () =>
-            {
-                IReadOnlyList<FlowExpression.Segment> under = [new FlowExpression.Segment(name, null)];
-
-                return AffectedPlace.ListOf(AffectedPlace.Together(HoldersOf(group)[name].Select(member =>
-                {
-                    var held = Held(member, under, string.Empty);
-                    return AffectedPlace.Walked(AffectedHeldPlace(held), held.Rest)?.Items;
-                })));
-            });
-
-        /// <summary>
-        /// Where what <paramref name="use"/> fills <paramref name="input"/> with - its with value, or the input's default -
-        /// holds what a value made from <c>run.affectedTests</c> yields, read where the use sits as the run reads it when the
-        /// use opens: a value input's expression by what it yields (<see cref="AffectedYieldPlace"/>); a text, a file and a
-        /// step of the used workflow's directory are none of it. Found once for each use's input.
-        /// </summary>
-        private AffectedPlace? AffectedFillPlace(Entry use, FlowInput input)
-            => Found.Places.Of(new(PlaceKind.Fill, use.Place!.Same, input.Name), () =>
-                (use.Step.With.TryGetValue(input.Name, out var with) ? with : input.Default) is { } given
-                    && input.Kind is not (FlowInput.TextKind or FlowInput.FileKind or FlowInput.StepKind)
-                    ? AffectedYieldPlace(given, use, FlowScope.OwnKey.Fill(input.Name, given: with is not null))
-                    : null);
-
         /// <summary>What a value a reading follows a read to is of (<see cref="PlaceAsked"/>).</summary>
         private enum PlaceKind
         {
@@ -5302,12 +4870,6 @@ public static class WorkflowValidator
             /// <c>run.affectedTests</c>: found where a refusal first says it (<see cref="Reaches(StepReach)"/>).
             /// </summary>
             public Dictionary<PlaceAsked, AffectedVia> Reached { get; } = [];
-
-            /// <summary>
-            /// Where what each use fills each of its inputs with, each output a use declares, each list a group gathers and each
-            /// group's output read whole holds what a value made from <c>run.affectedTests</c> yields.
-            /// </summary>
-            public AskedOnce<PlaceAsked, AffectedPlace?> Places { get; } = new(null, AffectedPlace.Ring);
 
             /// <summary>The nearest of <paramref name="entry"/> and the groups around it that is a forEach, or <see langword="null"/>.</summary>
             /// <param name="entry">Where the read sits, or <see langword="null"/> from the flow's top level.</param>
@@ -6206,9 +5768,6 @@ public static class WorkflowValidator
 
         /// <summary>The text of a file the definition names, by the path it names it with; <see langword="null"/> where no files are given.</summary>
         private readonly Func<string, string?, string?>? _files;
-
-        /// <summary>How the agent files of a workflow are read, by the workflow: as a person edits them, or as an earlier release kept them.</summary>
-        private readonly Func<string?, DefinitionReading> _reading;
 
         /// <summary>
         /// What the configuration says of the runners the definition's <c>run</c> steps name, where the caller gave it; else

@@ -143,7 +143,7 @@ internal static class ListSideTasksCommand
 
     internal static Command Create()
     {
-        var command = new Command(Name, "The repository's side-tasks, newest first: each by its name, when it began and last spoke, its model, its turns and cost, and whether it is open now. Their records are kept until a person removes them.");
+        var command = new Command(Name, "The repository's side-tasks, newest first: each by its name, when it began and last spoke, its model, its turns and cost (so far, while a turn of it runs), and whether it is open now. Their records are kept until a person removes them.");
         command.Options.Add(OrchestrationArguments.Json);
         GlobalOptions.AddTo(command);
 

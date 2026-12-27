@@ -116,7 +116,7 @@ internal sealed record BuildRecord(
     public IReadOnlyDictionary<string, HeldContent> Unsaid { get; init; } = new Dictionary<string, HeldContent>();
 
     /// <summary>The names of the directories a build directory holds that are the harness's, and nothing a build left.</summary>
-    private static readonly string[] Kept = [BuildProof.DirectoryName, MSBuildWitness.DirectoryName];
+    private static readonly string[] Kept = [BuildProof.DirectoryName, MSBuildWitness.DirectoryName, BuildService.BeforeDirectoryName];
 
     /// <summary>Whether <paramref name="relative"/>, below a build directory, is in one of the harness's directories there.</summary>
     /// <param name="relative">A path relative to a build directory, spelled with either separator.</param>

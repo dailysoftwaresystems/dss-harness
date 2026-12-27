@@ -52,12 +52,12 @@ public sealed record FlowQuestionOption(string Answer, string Does, bool Text = 
 /// <param name="State">
 /// <c>given</c>; <c>sought</c> while the advisor runs; <c>deferred</c> where the question was raised while the run was
 /// pausing - sought once the pause is complete - or a stop ended its advice or came first, sought again at the resume;
-/// <c>cancelled</c> where an answer came while the advisor ran; <c>notObtained</c> where it was sought and none
+/// <c>cancelled</c> where an answer came before the advisor was asked or while it ran; <c>notObtained</c> where it was sought and none
 /// was had; or <c>notSought</c> where none has been sought yet - a question its configuration or the run's input answered
 /// at once, which no person was asked. A <c>notSought</c> an earlier build wrote with why none was sought for a question
-/// still open - its orchestrator named no advisor, the advisor's kinds left the question's kind out, the budget's own -
+/// still open - its orchestrator named no advisor, the advisor's kinds left the question's kind out -
 /// is read as it stands, and the recommendation is sought at the next session that can (every question is recommended
-/// before a person is asked it).
+/// before a person is asked it). The budget's own is none it is ever sought for (<see cref="SpendsNone"/>).
 /// </param>
 /// <param name="Answer">The answer recommended, where one was.</param>
 /// <param name="Text">The text recommended with it, where the answer takes one.</param>
@@ -96,6 +96,16 @@ public sealed record FlowRecommendation(
 
     /// <summary>The recommendation a question carries until one is sought - and for good where it was answered at once, by its configuration or the run's input, asking no person.</summary>
     public static FlowRecommendation NotSought { get; } = new("notSought", Why: "no recommendation was sought");
+
+    /// <summary>The recommendation the budget's own question carries (<see cref="FlowQuestions.RunBudget"/>): none, for what asks for more money spends none of it.</summary>
+    public static FlowRecommendation SpendsNone { get; } = new("notSought", Why: "no recommendation: the question is whether to spend more, and asking an advisor would");
+
+    /// <summary>
+    /// The recommendation a question owing one carries while the run is past its budget's reserve: no advice is paid for until
+    /// a person allows more, and it is sought then. A person may answer the question without it meanwhile
+    /// (<see cref="FlowAnswerRules.NextStepOf"/>).
+    /// </summary>
+    public static FlowRecommendation OverBudget { get; } = new("overBudget", Why: "no advice: the run's budget is reached; the advisor is asked once more is allowed");
 
     /// <summary>
     /// The recommendation a question owing one carries where a pause or a stop withholds its advice - asked of the session,
@@ -204,8 +214,7 @@ public sealed record FlowAnswerRecord(
 /// </param>
 /// <param name="Type">
 /// The question's type, one of <see cref="FlowQuestions.Types"/>: whether one thing is done, answered <c>yes</c> or <c>no</c>,
-/// or how to go on, answered by one of its ways; null in the document of an earlier release, which is given it as it is read
-/// (<see cref="FlowQuestions.OfAnEarlierRelease"/>).
+/// or how to go on, answered by one of its ways.
 /// </param>
 /// <param name="Ideas">Every idea a person typed to it, in the order given, each with what was said of it; null where none was.</param>
 /// <param name="Askings">What each asking of the advisor for it was charged; null where none was charged.</param>
@@ -291,12 +300,11 @@ public static class FlowQuestionIds
 /// question said, what was recommended, who answered and what the engine did, an answer handed over through the inbox among
 /// them: one it took under its entry's id (<see cref="FlowAnswerBy.Inbox"/>), one it refused in <see cref="Refused"/>.
 /// Created empty with the run, outside every directory an agent may write, and kept as a log of its changes,
-/// <c>questions.jsonl</c> (<see cref="FlowQuestionsChange"/>); an earlier release kept this record whole, in
-/// <c>questions.json</c>. A step's own record lists only the ids of the questions its step raised. Its texts are masked before
+/// <c>questions.jsonl</c> (<see cref="FlowQuestionsChange"/>). A step's own record lists only the ids of the questions its step raised. Its texts are masked before
 /// they are here: an agent's as its answer is taken, and a person's words as the engine is given them
 /// (<see cref="FlowCoordinator.PersonsWordsMasked"/>), by the session's masks.
 /// </summary>
-/// <param name="Schema">The record's schema whole, 1, which a document of an earlier release says; a log of its changes says its own.</param>
+/// <param name="Schema">The record's schema whole, 1; a log of its changes says its own.</param>
 /// <param name="Run">The run's name.</param>
 /// <param name="UpdatedAt">When its last change was written; the least time there is where none was.</param>
 /// <param name="Questions">Every question in the order raised, answered, open and withdrawn alike.</param>
@@ -358,9 +366,6 @@ public sealed record FlowQuestionsFile(
 
     private FlowQuestionsChange? Change(IReadOnlyList<FlowQuestionEntry> put, IReadOnlyList<FlowRefusedAnswer> refused)
         => put.Count + refused.Count == 0 ? null : new(UpdatedAt, put.Count == 0 ? null : put, refused.Count == 0 ? null : refused);
-
-    /// <summary>This record, read of the document a release up to 0.7.2 kept, as this release says it (<see cref="FlowQuestions.OfAnEarlierRelease"/>).</summary>
-    internal FlowQuestionsFile OfAnEarlierRelease() => this with { Questions = [.. Questions.Select(FlowQuestions.OfAnEarlierRelease)] };
 
     /// <summary>The questions the run leaves open, in the order raised.</summary>
     public IReadOnlyList<FlowQuestionEntry> Open => [.. Questions.Where(question => question.State == "open")];
@@ -550,15 +555,17 @@ public static class FlowAnswerRules
 
     /// <summary>
     /// Whether a question still owes the recommendation it is to be answered with: none sought yet, one a session that
-    /// ended left sought, or one deferred by a pause under way or a stop - never one given, obtained or not, nor an
-    /// agent's own question, which carries its own (<see cref="CarriesItsOwn"/>). The one owner of the rule: the engine
+    /// ended left sought, one deferred by a pause under way or a stop, or one the reached budget withholds - never one given, obtained or not, nor an
+    /// agent's own question, which carries its own (<see cref="CarriesItsOwn"/>), nor the budget's, which asks for more money
+    /// and so spends none on an advisor (<see cref="FlowRecommendation.SpendsNone"/>). The one owner of the rule: the engine
     /// seeks advice by it, and a person's answer is held to it (<see cref="Unrecommended"/>).
     /// </summary>
     /// <param name="kind">The question's kind.</param>
     /// <param name="recommendation">The recommendation it carries; null, as an older questions file may hold it, reads as none sought.</param>
     /// <param name="agentQuestions">How many questions an agent or a step's output wrote into it.</param>
     public static bool OwesRecommendation(string kind, FlowRecommendation? recommendation, int agentQuestions)
-        => (recommendation ?? FlowRecommendation.NotSought).State is "notSought" or "sought" or "deferred"
+        => (recommendation ?? FlowRecommendation.NotSought).State is "notSought" or "sought" or "deferred" or "overBudget"
+            && kind != FlowQuestions.RunBudget
             && !CarriesItsOwn(kind, agentQuestions);
 
     /// <summary>
@@ -566,7 +573,8 @@ public static class FlowAnswerRules
     /// what the run's engine is doing (<see cref="OrchestratorService.EngineOf(OrchestrationStore, FlowRunOwner, OrchestratorLayout)"/>,
     /// the rule <c>answer-orchestrator</c>'s look at the run's owner applies): the one owner of the step every document of
     /// the run names - <c>ask-orchestrator-status</c>'s waits, the report's what is left for a person, which the analyst
-    /// is handed too. A question that owes nothing is answered (<see cref="FlowNextStep.Answer"/>), or, where a person's idea
+    /// is handed too. A question that owes nothing - or whose advice the reached budget withholds, for no one has to allow more
+    /// money to answer it (<see cref="FlowRecommendation.OverBudget"/>) - is answered (<see cref="FlowNextStep.Answer"/>), or, where a person's idea
     /// waits on it and no engine goes on to weigh it, resumed (<see cref="FlowNextStep.ResumeToWeigh"/>). One that still owes the
     /// recommendation it is answered with (<see cref="OwesRecommendation"/>) is, with no engine running the run or a gone
     /// one, the resume's, which seeks it first - no advisor seeks one between sessions (<see cref="FlowNextStep.Resume"/>);
@@ -594,7 +602,7 @@ public static class FlowAnswerRules
 
         var recommendation = question.Recommendation ?? FlowRecommendation.NotSought;
 
-        if (!OwesRecommendation(question.Kind, recommendation, (question.Questions ?? []).Count))
+        if (!OwesRecommendation(question.Kind, recommendation, (question.Questions ?? []).Count) || recommendation.State == FlowRecommendation.OverBudget.State)
         {
             return engine.State is FlowEngineState.None or FlowEngineState.Gone or FlowEngineState.Stopping && (question.Ideas ?? []).Any(idea => idea.State == FlowIdea.Waiting)
                 ? FlowNextStep.ResumeToWeigh
@@ -867,6 +875,14 @@ public static class FlowAnswerDoes
             : Sentences.TryGetValue((kind, answer), out var sentence) ? sentence
             : answer == FlowQuestions.Plan ? "this run makes a plan of the solution and gives you its file, changing no code, and the question stays open for what you decide by it; with a text, a plan of the solution the text gives"
             : OfAPause(answer, text);
+
+    /// <summary>
+    /// What a person is told before an idea they typed to a question of <paramref name="kind"/> is weighed, where the run is past
+    /// its budget's reserve: theirs is the one advice paid for then.
+    /// </summary>
+    /// <param name="kind">The question's kind.</param>
+    public static string WeighedBeyondTheBudget(string kind)
+        => $"{WhoWeighs(kind)} weighs it at a cost beyond the run's budget, which is reached";
 
     /// <summary>Who weighs a person's own idea typed to a question of <paramref name="kind"/>: the run's advisor, save of a disagreement with a work item, which the step that plans an update judges as it judged the first.</summary>
     /// <param name="kind">The question's kind.</param>

@@ -100,8 +100,9 @@ public static class FlowClaims
     /// The claims <paramref name="step"/> holds while it runs: each string its type's table carries, read for the tree
     /// it names - the main tree, or the tree of the agent the step's <c>in</c> or <c>of</c> names - and the forge's
     /// remote for a push and a pull request. A <c>run</c> step whose runner writes the tree holds <em>write</em> on it
-    /// and not run. A reason step holds read on the main tree - none where its <c>commit</c> names the commit its tree is
-    /// brought to, which the main tree never changes - and write on the tree of the agent it works in, whatever
+    /// and not run. A reason step that only reads holds read on the main tree - none where its <c>commit</c> names the commit its tree is
+    /// brought to, which the main tree never changes, and none where it writes, in the tree its <c>in</c>, or that of the step whose
+    /// work it goes on with, names - and write on the tree of the agent it works in, whatever
     /// its access - the agent its <c>in</c> names, the engine's own read-only one it was given, or the one of the step whose
     /// work it goes on with - since its start brings an agent that only reads to the main checkout's HEAD and its work
     /// writes the tree; a reading step that begins work of its own claims nothing of that agent's tree where it is
@@ -134,8 +135,10 @@ public static class FlowClaims
         {
             switch (held)
             {
-                case "read main where it names no commit" when step.Commit is null:
-                    // A step that names the commit its tree is reads nothing of the main tree: a fold goes on beside it.
+                case "read main where it only reads and names no commit" when step.Commit is null && step.In is null:
+                    // A step that names the commit its tree is reads nothing of the main tree, and one that writes works in a
+                    // tree a create-agent step made, which its start brings nothing of the main tree to: a fold goes on beside
+                    // each. An agent that only reads, at no commit named, has the main checkout beside its own tree.
                     claims.Add(new(Main, FlowClaimKind.Read));
                     break;
                 case "read main":

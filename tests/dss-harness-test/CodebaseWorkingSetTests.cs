@@ -326,6 +326,27 @@ public sealed class CodebaseWorkingSetTests
             1000,
             "finding an edit's written lines in a file");
 
+    /// <summary>
+    /// Each place a text stands in a file is told by its line in work linear in the file: a file of n lines alike, the text
+    /// on every one of them. Red where each place's line is counted from the file's start.
+    /// </summary>
+    [Fact]
+    public void EachPlaceATextStands_IsToldByItsLine_InWorkLinearInTheFile()
+    {
+        LinearWork.Holds(
+            size =>
+            {
+                List<string> lines = [.. Enumerable.Repeat("same", size)];
+
+                return () => Assert.Equal(Enumerable.Range(1, size).Select(line => (line, line)), CodebaseWorkingSet.PlacesOf(lines, "same", every: true));
+            },
+            1000,
+            "telling the line of each place a text stands");
+
+        Assert.Empty(CodebaseWorkingSet.PlacesOf(["same", "same"], "same", every: false));
+        Assert.Equal([(2, 3)], CodebaseWorkingSet.PlacesOf(["one", "two ", "three"], "\ntwo\nthree", every: false));
+    }
+
     [Fact]
     public async Task ABody_ServesANode_WhereItsAnswerGivesALineOfIt_WithinItsBoundAndItsCap()
     {

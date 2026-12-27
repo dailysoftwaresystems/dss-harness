@@ -818,33 +818,45 @@ public sealed class FlowUseTests
     });
 
     /// <summary>
-    /// A definition a release up to 0.7.2 froze nested however deep - each step inside its parent, groups then a used
-    /// workflow's recovery below them - is read as it was written and whole, on a stack that holds its levels, for the
-    /// serializer goes one call per level of a step: the definition it froze, digest for digest. Red where it is read on the
-    /// stack it was asked on (FrozenDefinition.Read), or read as this build writes a definition.
+    /// A definition a release up to 0.7.2 froze, each step inside its parent - groups, then a used workflow's recovery below
+    /// them - is refused as one, however deep it nests, with what is left to do with its run and the file left as it is, in
+    /// work linear in the depth. Red where it is read, or where its steps are gone through more than once to tell it.
     /// </summary>
-    /// <param name="depth">How deep the use stands.</param>
-    [Theory]
-    [InlineData(10)]
-    [InlineData(1000)]
-    public void ADefinitionAnEarlierReleaseFrozeNestedAnyDepth_IsReadBackWhole(int depth)
+    [Fact]
+    public void ADefinitionAnEarlierReleaseFroze_IsRefusedByName_InWorkLinearInItsDepth()
     {
         using var temp = new TempDirectory();
-        var (definition, problems) = WorkflowResolver.Resolve(Parse(Nested(depth - 1, "{name: items, use: ./w/w.yml}")), "flow", path => path == "flow/w/w.yml" ? Grouped : null);
         var files = new HarnessFactory().FileSystem;
-        var frozen = temp.Combine("definition.json");
+        var (ten, eleven) = (Refused(10), Refused(11));
 
-        Assert.Empty(problems);
+        Assert.Equal(ten + (990 * (eleven - ten)), Refused(1000));
 
-        // As that release wrote it: the definition whole, as every state file is written, on a stack that holds its levels.
-        File.WriteAllText(
-            frozen,
-            Core.Walks.DeepCalls.RunSized((2L * depth) + 64, FrozenDefinition.FrameBytes, () => System.Text.Json.JsonSerializer.Serialize(definition, Core.FileSystem.JsonStateFile.Options)) + "\n");
+        long Refused(int depth)
+        {
+            var (definition, problems) = WorkflowResolver.Resolve(Parse(Nested(depth - 1, "{name: items, use: ./w/w.yml}")), "flow", path => path == "flow/w/w.yml" ? Grouped : null);
+            var frozen = temp.Combine($"definition-{depth}.json");
 
-        var read = FrozenDefinition.Read(files, frozen)!;
+            Assert.Empty(problems);
 
-        Assert.Equal(FlowRunContext.DigestOf(definition), FlowRunContext.DigestOf(read));
-        Assert.Equal("heal", Assert.Single(Assert.Single(Deepest(read.Steps, depth - 1).Use!.Recover!.Steps).Steps).Name);
+            // As that release wrote it: the definition whole, on a stack that holds its levels. On one line, so that its text
+            // grows with its steps alone.
+            var text = Core.Walks.DeepCalls.RunSized(
+                (2L * depth) + 64,
+                FrozenDefinition.FrameBytes,
+                () => System.Text.Json.JsonSerializer.Serialize(definition, new System.Text.Json.JsonSerializerOptions(Core.FileSystem.JsonStateFile.Options) { WriteIndented = false }));
+            File.WriteAllText(frozen, text);
+
+            var refused = string.Empty;
+            var worked = Core.Work.Counted(() => refused = Assert.Throws<System.Text.Json.JsonException>(() => FrozenDefinition.Read(files, frozen)).Message);
+
+            Assert.Equal(
+                "it holds each step inside its parent, which only a release up to 0.7.2 wrote, and this build reads no record of such a release"
+                + " - finish the run with that release, or delete it with 'dssharness delete-orchestrator'",
+                refused);
+            Assert.Equal(text, File.ReadAllText(frozen));
+
+            return worked;
+        }
     }
 
     /// <summary>The workflow the deepest group uses: one step, and a recovery holding a group of one step.</summary>
@@ -975,7 +987,7 @@ public sealed class FlowUseTests
             Steps = [entry.Steps[0] with { Use = entry.Steps[0].Use! with { Fingerprint = earlier } }],
             Recover = entry.Recover! with { Steps = [entry.Recover.Steps[0] with { Use = entry.Recover.Steps[0].Use! with { Fingerprint = earlier } }] },
         };
-        var file = new FlowFile(1, "r1", "flow", FlowRunContext.DigestOf(frozen), new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", FlowRunContext.DigestOf(frozen), new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var layout = new DssHarness.Core.Orchestration.OrchestratorLayout("r1", Path.Combine(Path.GetTempPath(), "r1"));
 
         // The fingerprints differ, and the digest the run recorded with them: only what the use brings is held the same.

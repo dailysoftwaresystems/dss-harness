@@ -47,7 +47,7 @@ public static partial class HelpTopics
         builder.AppendLine("A shard form is the invocation's own, for any runner, and is asked before every");
         builder.AppendLine("other: see 'A form of its own'. The rest are told by what the invocation runs.");
         builder.AppendLine("xUnit v3's own executable is known by an option only it takes, as its invocation's");
-        builder.AppendLine("filterArg or among its args. So are a GoogleTest program, by any option that begins");
+        builder.AppendLine("filterArg or among its args, and is of version 4 or later. So are a GoogleTest program, by any option that begins");
         builder.AppendLine("with --gtest_, and a Catch2 one, by a reporter given its own file, as");
         builder.AppendLine("xml::out=r.xml, by an option such as --rng-seed or --allow-running-no-tests, or by");
         builder.AppendLine("one of its options given its value after a blank in one argument, as '--order decl'");
@@ -383,7 +383,8 @@ public static partial class HelpTopics
         builder.AppendLine($"{ShardSplit.ShardOption} asks for that the units chosen, dealt, do not reach. A leg whose command");
         builder.AppendLine("has its runner collect its tests by what the codebase graph does not read - pytest given");
         builder.AppendLine("-c, --config-file, --rootdir, -p, or -o of python_files, python_classes or python_functions -");
-        builder.AppendLine("has its line name each option, and each unit it lists that is told to hold no test the");
+        builder.AppendLine("has its line name each option (not -c or --config-file of a file that names tests as the");
+        builder.AppendLine("configuration above them does), and each unit it lists that is told to hold no test the");
         builder.AppendLine("graph knows, none of which is chosen for it.");
         builder.AppendLine("A unit is chosen by the name its runner lists it by: of .NET a class, each time it is run");
         builder.AppendLine("with types or values of its own - NUnit's Cart<Int32>(\"eu\") - among them. Where which");
@@ -430,8 +431,8 @@ public static partial class HelpTopics
         builder.AppendLine("of its own environment - one its framework's listing is refused for, as a Catch2");
         builder.AppendLine("spec that begins with / on a Windows leg, which Catch2 reads there as an option, and");
         builder.AppendLine("xUnit.net's tests given by their ids (-id, -run) or in its file of arguments (@@), or");
-        builder.AppendLine("one whose listing fails, as where a second Catch2 file of specs or xUnit.net 3.x's");
-        builder.AppendLine("display name filter has the program refuse it, is known to none. It is chosen where its");
+        builder.AppendLine("one whose listing fails, as where a second Catch2 file of specs has the program");
+        builder.AppendLine("refuse it, or of an xUnit.net before 4, is known to none. It is chosen where its");
         builder.AppendLine("program, or the script its command names by its path, runs what changed, as CMake says");
         builder.AppendLine("what the program is made of and links, and otherwise, where nothing tells, is said by");
         builder.AppendLine("name; the other entries are chosen as if it were not there. An entry whose command");

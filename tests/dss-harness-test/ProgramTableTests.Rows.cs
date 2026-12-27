@@ -681,8 +681,8 @@ public sealed partial class ProgramTableTests
     /// <summary>
     /// A package manager or a package runner is known by every name its package installs it under, each read as the program
     /// it starts: npm's package installs npm and npx (npm/cli's package.json bin); pnpm's pnpm, pn, pnpx and pnx (pnpm
-    /// 11.29.0's pnpm11/pnpm/package.json bin, pnpm 12.28.0's pnpm/npm/pnpm/package.json bin); yarn's yarn and yarnpkg (yarn
-    /// 1.22.22's package.json bin, @yarnpkg/cli-dist 4.9.2's); bun's bun, and bunx, its x as a runner of a package of its own
+    /// 11.29.0's pnpm11/pnpm/package.json bin, pnpm 12.28.0's pnpm/npm/pnpm/package.json bin); yarn's yarn and yarnpkg
+    /// (@yarnpkg/cli-dist 4.9.2's package.json bin); bun's bun, and bunx, its x as a runner of a package of its own
     /// (the bun package's bin); uv's uv, uvx and uvw (uv's crates/uv/src/bin); corepack's corepack, and pnpm, pnpx, yarn
     /// and yarnpkg, each its manager's (corepack 0.37.0's package.json bin); Composer's composer.phar, its installer's, and
     /// composer, a global install's (getcomposer.org/doc/00-intro.md); pipx's pipx (pipx 1.8.0's pyproject.toml scripts),

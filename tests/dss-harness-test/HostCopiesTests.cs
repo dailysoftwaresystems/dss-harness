@@ -1961,8 +1961,8 @@ public sealed class HostCopiesTests
     /// a worker's name that nothing says the harness made went with it as the rest of the copy; while a sweep still
     /// running there holds one, the copy stays and is still recorded, with nothing in it removed - they are asked about
     /// before any goes, as in the worktree itself - so deleting the worktree again removes all of it once the sweep has
-    /// ended. A worker an earlier version of this tool kept beside a copy, or beside the worktree, is known to nothing
-    /// here: it is never removed, or said.
+    /// ended. A copy named on from a copy's name, or from the worktree's, is none of the worktree's: it is never
+    /// removed, or said.
     /// </summary>
     [Fact]
     public async Task DeletingAWorktree_RemovesTheWorkersInItsHostCopy_AndKeepsACopyASweepStillHolds()
@@ -1988,9 +1988,9 @@ public sealed class HostCopiesTests
         Directory.CreateDirectory(somebodys);
         File.WriteAllText(Path.Combine(somebodys, "notes.txt"), "somebody's");
 
-        // A copy that is gone itself, with a worker an earlier version of this tool kept beside where it was.
+        // A copy that is gone itself, with one named on from its name beside where it was.
         var onMac = hosts.Combine("mac", "repo.worktree-feature");
-        var oldOnMac = onMac + ".mutation-357e24cw-1";
+        var oldOnMac = onMac + ".other-357e24cw-1";
 
         await Local(harness).CreateRootAsync(oldOnMac, CopyMark.Complete, cancellationToken);
 
@@ -1999,7 +1999,7 @@ public sealed class HostCopiesTests
         record.Claim(layout, Entry(onPi, created.Path));
         record.Claim(layout, Entry(onMac, created.Path, Mac));
 
-        var oldHere = created.Path + ".mutation-357e24cw-1";
+        var oldHere = created.Path + ".other-357e24cw-1";
 
         await Local(harness).CreateRootAsync(oldHere, CopyMark.Complete, cancellationToken);
 
@@ -2039,8 +2039,8 @@ public sealed class HostCopiesTests
             again.Outcome.Details);
         Assert.False(Directory.Exists(onPi));
         Assert.Empty(record.Of(layout, "feature"));
-        Assert.True(Directory.Exists(oldOnMac), "a worker an earlier version kept beside a copy is a person's to delete");
-        Assert.True(Directory.Exists(oldHere), "a worker an earlier version kept beside a worktree is a person's to delete");
+        Assert.True(Directory.Exists(oldOnMac), "a copy named on from the worktree's copy went with it");
+        Assert.True(Directory.Exists(oldHere), "a copy named on from the worktree went with it");
     }
 
     /// <summary>
@@ -3263,8 +3263,8 @@ public sealed class HostCopiesTests
 
     /// <summary>
     /// Mutation workers are kept in the tree they copy, in its slot for them: listed from there, by the names they are
-    /// kept under, and never among the worktree copies - nor a worktree copy among them, nor a worker an earlier version
-    /// of this tool kept beside the tree.
+    /// kept under, and never among the worktree copies - nor a worktree copy among them, nor a copy
+    /// named on from the tree's name.
     /// </summary>
     [Fact]
     public async Task MutationWorkers_AreKeptInTheirTreesSlot_ListedApartFromWorktreeCopies()
@@ -3278,7 +3278,7 @@ public sealed class HostCopiesTests
         await transport.CreateRootAsync(Worker(tree, "357e24cw-1"), CopyMark.Complete, cancellationToken);
         await transport.CreateRootAsync(Worker(tree, "357e24cw-2"), CopyMark.Complete, cancellationToken);
         await transport.CreateRootAsync(HostCopies.ForWorktree(tree, "alpha"), CopyMark.Complete, cancellationToken);
-        await transport.CreateRootAsync(tree + ".mutation-357e24cw-3", CopyMark.Complete, cancellationToken);
+        await transport.CreateRootAsync(tree + ".other-357e24cw-3", CopyMark.Complete, cancellationToken);
 
         var workers = await transport.ListInSlotAsync(tree, HarnessLayout.MutationsDirectoryName, _ => true, cancellationToken);
         var worktrees = await transport.ListCopiesAsync(tree, cancellationToken);
@@ -3291,12 +3291,12 @@ public sealed class HostCopiesTests
     }
 
     /// <summary>
-    /// A mutation worker an earlier version of this tool kept beside a worktree's copy is named on from that copy's
-    /// name, and is no worktree's copy: the listing of the copies beside the main one never holds it - nor weighs it,
+    /// A copy beside a worktree's copy that is named on from that copy's
+    /// name is no worktree's copy: the listing of the copies beside the main one never holds it - nor weighs it,
     /// which a build directory of gigabytes makes slow - nor anything else spelt as no copy's name is.
     /// </summary>
     [Fact]
-    public async Task AWorkerBesideAWorktreesCopy_IsNeverListedAsAWorktreesCopy_NorWeighed()
+    public async Task ACopyNamedOnFromAWorktreesCopy_IsNeverListedAsAWorktreesCopy_NorWeighed()
     {
         using var hosts = new TempDirectory();
         var harness = new HarnessFactory();
@@ -3304,9 +3304,9 @@ public sealed class HostCopiesTests
         var main = hosts.Combine("src", "repo");
 
         await Local(harness).CreateRootAsync(main + ".worktree-alpha", CopyMark.Complete, cancellationToken);
-        await Local(harness).CreateRootAsync(main + ".worktree-alpha.mutation-357e24cw-1", CopyMark.Complete, cancellationToken);
+        await Local(harness).CreateRootAsync(main + ".worktree-alpha.other-357e24cw-1", CopyMark.Complete, cancellationToken);
         await Local(harness).CreateRootAsync(main + ".worktree-lead--a1", CopyMark.Complete, cancellationToken);
-        await Local(harness).CreateRootAsync(main + ".worktree-lead--a1.mutation-357e24cs-2", CopyMark.Complete, cancellationToken);
+        await Local(harness).CreateRootAsync(main + ".worktree-lead--a1.other-357e24cs-2", CopyMark.Complete, cancellationToken);
         Directory.CreateDirectory(main + ".worktree-Mine");
         Directory.CreateDirectory(main + ".worktree-a_b");
 
@@ -3362,7 +3362,7 @@ public sealed class HostCopiesTests
     [InlineData("a b", false)]
     [InlineData("-alpha", false)]
     [InlineData("alpha-", false)]
-    [InlineData("alpha.mutation-357e24cw-1", false)]
+    [InlineData("alpha.other-357e24cw-1", false)]
     [InlineData("alpha.beta", false)]
     [InlineData("alpha\n", false)]
     public void ACopysName_IsSpeltAsAWorktreesIs(string name, bool expected)
@@ -3374,8 +3374,8 @@ public sealed class HostCopiesTests
     /// running holds is left, as held; a directory under a worker's name that nothing says the harness made is left, as
     /// somebody's - as is one the harness took over, which was somebody's first; one whose marker cannot be read is left
     /// as not removed, since what it is cannot be told; and what in the slot is named as no worker, another tree's
-    /// workers, what is named as the aside of no worker, and a worker an earlier version of this tool kept beside the
-    /// tree are never touched, nor said. Asked only to measure, it says the same and removes nothing.
+    /// workers, what is named as the aside of no worker, and a copy named on from the
+    /// tree's name are never touched, nor said. Asked only to measure, it says the same and removes nothing.
     /// </summary>
     [Fact]
     public async Task TheWorkersInATree_AreRemoved_ButForOneInUse_AndOneNobodyMade()
@@ -3397,7 +3397,7 @@ public sealed class HostCopiesTests
         var anothersAside = RemovalAside.Of(Worker(other, "357e24cw-2"));
         var nobodys = Path.Combine(tree, HarnessLayout.MutationsDirectoryName, "." + RemovalAside.Suffix);
         var strangers = RemovalAside.Of(Worker(tree, "notes"));
-        var beside = tree + ".mutation-357e24cw-6";
+        var beside = tree + ".other-357e24cw-6";
 
         foreach (var made in new[] { swept, selfTest, held, anothers, beside })
         {
@@ -7154,48 +7154,6 @@ public sealed class HostCopiesTests
 
     private static async Task<HarnessLayout> LayoutAsync(HarnessFactory harness, TempDirectory temp)
         => (await harness.ContextLoader.LoadAsync(temp.Path, TestContext.Current.CancellationToken)).Layout;
-
-    /// <summary>
-    /// The workers an earlier version of this tool kept beside a tree are removed as the workers kept in it are: a free
-    /// one, and what a removal of one left aside, go; one a sweep of that version still claims, by the claim file beside
-    /// it, is left and keeps the removal from passing; one no sync made is somebody's; another tree's are not looked at.
-    /// </summary>
-    [Fact]
-    public async Task TheWorkersAnEarlierVersionKeptBesideATree_AreRemovedAsItsOwnAre()
-    {
-        using var hosts = new TempDirectory();
-        var cancellationToken = TestContext.Current.CancellationToken;
-        var harness = new HarnessFactory();
-        var tree = hosts.Combine("repo");
-        string Former(string root, string name) => root + MutationWorkers.FormerFamily + name;
-        var free = Former(tree, "357e24cw-1");
-        var held = Former(tree, "357e24cw-2");
-        var somebodys = Former(tree, "357e24cs-1");
-        var aside = RemovalAside.Of(Former(tree, "357e24cw-3"));
-        var anothers = Former(hosts.Combine("repo2"), "357e24cw-1");
-
-        Directory.CreateDirectory(tree);
-
-        foreach (var made in new[] { free, held, anothers })
-        {
-            await Local(harness).CreateRootAsync(made, CopyMark.Complete, cancellationToken);
-            File.WriteAllText(Path.Combine(made, "main.c"), "int main;");
-        }
-
-        File.WriteAllText(Path.Combine(Directory.CreateDirectory(somebodys).FullName, "notes.txt"), "somebody's");
-        File.WriteAllText(Path.Combine(Directory.CreateDirectory(aside).FullName, "part.o"), "what a removal left");
-
-        var claims = new Claims { Held = { [held] = "run 20261007-101500-abcd, process 4242 on this machine" } };
-        var removed = await Local(harness, claims: claims).RemoveFormerWorkersAsync([tree], cancellationToken: cancellationToken);
-
-        Assert.Equal([free, aside], removed.Removed.Select(worker => worker.Path));
-        Assert.Equal(
-            [(somebodys, WorkerLeftAs.Somebodys), (held, WorkerLeftAs.Held)],
-            removed.Left.Select(worker => (worker.Path, worker.As)));
-        Assert.Equal(LegVerdict.RefusedLocked, removed.Verdict);
-        Assert.All(new[] { free, aside }, path => Assert.False(Directory.Exists(path), path));
-        Assert.All(new[] { held, somebodys, anothers }, path => Assert.True(Directory.Exists(path), path));
-    }
 
     /// <summary>
     /// A sweep another machine sent here works in a copy of its own kept in the tree's .legs, its workers in that copy: a

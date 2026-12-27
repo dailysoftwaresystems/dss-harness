@@ -113,9 +113,9 @@ public sealed class AdvisorRunner(
         var files = WorkflowNamedFiles.OfRun(fileSystem, platform.PathComparison, layout);
 
         // The advisor's own definition, read as the definition's check reads it - the file the orchestrator names, which
-        // the check holds to be there; a remote workflow's from the run's own copy, as an earlier release may have kept
-        // it. Its prompt was read where the question was raised, and is handed in the call (FlowAdvisorCall.Prompt).
-        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent, DefinitionReading.OfRun(call.Workflow));
+        // the check holds to be there; a remote workflow's from the run's own copy. Its
+        // prompt was read where the question was raised, and is handed in the call (FlowAdvisorCall.Prompt).
+        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent);
 
         if (problems.Count > 0 || definition is null)
         {
@@ -224,9 +224,9 @@ public sealed class AdvisorRunner(
             OutputOf(call),
             Conversation: null,
 
-            // The advice is held to its own definition's bounds alone, never to what is left of the run's budget: a
-            // question raised once the run is past its reserve is recommended as any other is, and what the advice spends
-            // is counted in the run's spend all the same.
+            // The advice is held to its own definition's bounds alone, never to what is left of the run's budget:
+            // whether one is begun past its reserve is the coordinator's to say, and what the advice spends is counted in
+            // the run's spend all the same.
             new AgentLimits(
                 definition.MaxTurns,
                 definition.MaxBudgetUsd,

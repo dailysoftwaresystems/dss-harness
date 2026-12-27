@@ -337,8 +337,7 @@ public sealed class WorkerCopiesTests
 
     /// <summary>
     /// Every worker kept in a tree is listed by its family and then its number, of whichever variant and a self-test's
-    /// among them - or those of the families asked for alone, no other weighed; a name spelt as no worker's is none, and
-    /// a worker an earlier version of this tool kept beside the tree is not looked at.
+    /// among them - or those of the families asked for alone, no other weighed; and a name spelt as no worker's is none.
     /// </summary>
     [Fact]
     public async Task TheWorkersInATree_AreListedByFamilyThenNumber_OfTheFamiliesAskedFor()
@@ -358,7 +357,6 @@ public sealed class WorkerCopiesTests
         await copies.SyncAsync(reading, selfTest.PathOf(1), cancellationToken);
         Directory.CreateDirectory(MutationWorkers.Of(tree, Variant).Root + "-spare");
         Directory.CreateDirectory(MutationWorkers.Of(tree, Variant).Root + "-01");
-        Directory.CreateDirectory(tree + ".mutation-" + MutationWorkers.Of(tree, Variant).Name + "-3");
         weighed.Weighed.Clear();
 
         var every = await copies.ListInTreeAsync(tree, _ => true, cancellationToken);

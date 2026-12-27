@@ -61,7 +61,7 @@ public sealed class WorkflowStepTypesTests
             [
                 ("orient", "read main"),
                 ("graphify-codebase", "read main, read the agent's tree where in names one"),
-                ("reason", "read main where it names no commit, write the tree of the agent it works in"),
+                ("reason", "read main where it only reads and names no commit, write the tree of the agent it works in"),
                 ("build", "run(tree)"),
                 ("test", "run(tree)"),
                 ("run", "run(tree), write(tree) where its runner says writesTree"),

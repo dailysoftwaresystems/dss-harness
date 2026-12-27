@@ -1873,17 +1873,16 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
-    /// A leg whose ground writes a linked worktree an earlier version of this tool made says so on its line, as a launch
-    /// over one says it at its start: inside the isolation git add and git fetch fail there, and the remedy names the verbs
-    /// that give the agent a repository of its own.
+    /// A leg whose ground writes one of git's linked worktrees says so on its line, as a launch over one says it at its
+    /// start: inside the isolation git add and git fetch fail there.
     /// </summary>
     [Fact]
     public async Task ALegOverALinkedWorktree_SaysOnItsLine_ThatGitAddAndFetchFailInside()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
-        const string Legacy = "'C:/repo/.worktrees/a1' is a linked worktree an earlier version made: git add and fetch fail there; delete-agent and a new agent give it a repository of its own";
-        var legacy = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Required, new PassThroughMechanism(), IsolationProfile.Nothing, null, null) { LegacyWorktrees = [Legacy] });
+        const string Legacy = "'C:/repo/.worktrees/a1' is one of git's linked worktrees: git add and git fetch fail there inside the isolation";
+        var legacy = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Required, new PassThroughMechanism(), IsolationProfile.Nothing, null, null) { LinkedWorktrees = [Legacy] });
         var sink = new RecordingSink();
 
         using (var output = new EventHarnessOutput(sink, OperationId.New()))
@@ -9186,6 +9185,8 @@ public sealed partial class LegRunServiceTests
 
         SetUpScripts.Write(temp.Path);
 
+        // Its up line goes on far longer than any machine takes to interrupt it, and is ended by the interrupt.
+        //
         // Interrupted once the up line has started - its log begun - whatever the machine's pace: a timer from the test's
         // start, run late on a busy machine, once landed after the up line had finished. Watched from a thread of its
         // own, as an interrupt comes, so no busy pool holds it back. It ends with the run, joined before the interrupt it
@@ -9213,7 +9214,7 @@ public sealed partial class LegRunServiceTests
             outcome = await OutcomeAsync(
                 temp,
                 harness,
-                SetUpConfig(harness, ("a", SetUpScripts.SetUp("a", upSeconds: 4))),
+                SetUpConfig(harness, ("a", SetUpScripts.SetUp("a", upSeconds: 120))),
                 SshAndLocal(harness),
                 new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("a") with { SetUp = true } },
                 work: _ => throw new InvalidOperationException("the leg's work started while its set-up came up"),

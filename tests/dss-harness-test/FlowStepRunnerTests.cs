@@ -247,7 +247,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         var other = OrchestratorLayout.Of(context.Layout, "r9");
         harness.FileSystem.CreateDirectory(other.Directory);
         harness.OrchestrationStore.WriteOrchestrator(other, new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = "r9", Model = "flow-engine", Parallel = 2, CreatedAt = DateTimeOffset.UnixEpoch });
-        harness.OrchestrationStore.WriteAgent(other, new AgentRecord { Kind = AgentRecord.KindName, Name = "a4", Orchestrator = "r9", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Worktree = WorktreeAddress.Nested("r9", "a4").Name, WorktreesRoot = context.Config.Worktrees.Root, State = AgentStates.Live });
+        harness.OrchestrationStore.WriteAgent(other, new AgentRecord { Kind = AgentRecord.KindName, Name = "a4", Orchestrator = "r9", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Worktree = WorktreeAddress.Nested("r9", "a4").Name, Tree = AgentRecord.TreeRepository, WorktreesRoot = context.Config.Worktrees.Root, State = AgentStates.Live });
         harness.OrchestrationStore.WriteAgent(other, new AgentRecord { Kind = AgentRecord.KindName, Name = "a5", Orchestrator = "r9", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Access = AgentRecord.AccessRead, Worktree = WorktreeAddress.Nested("r9", "a5").Name, Tree = AgentRecord.TreeRepository, WorktreesRoot = context.Config.Worktrees.Root, State = AgentStates.Live });
 
         var held = await harness.RunLock.TryAcquireAsync(
@@ -514,6 +514,54 @@ public sealed class FlowStepRunnerTests : IDisposable
 
         Assert.Equal(HarnessExit.InternalError, refused.ExitCode);
         Assert.Equal("'orient' is a orient step of a run held in memory alone, which has no repository for it to work in", refused.Message);
+    }
+
+    /// <summary>
+    /// A step of a type that only reads, stopped at any of its questions by a git that did not answer or a program the system
+    /// had no room to start, ends unmeasured, to be run again: it changed nothing, and says nothing of the work. One of a type
+    /// that writes is ended by what its own runner raised, for that alone knows how far it came - and so is any step by a
+    /// program that is not there.
+    /// </summary>
+    [Fact]
+    public async Task AStepThatOnlyReads_StoppedByAMachineThatDidNotAnswer_EndsUnmeasured()
+    {
+        string[] reading = ["orient", "validate-plan", "anchor-balance", "anchor-citations", "class-closure", ReviewDeltaStepRunner.StepType, "ci-read", "ci-wait"];
+        var harness = new HarnessFactory();
+
+        Assert.Equal(reading.Order(StringComparer.Ordinal), WorkflowStepTypes.All.Where(type => type.OnlyReads).Select(type => type.Type).Order(StringComparer.Ordinal));
+
+        foreach (var type in FlowStepRunners.Served.Where(type => !FlowStepRunners.ReadsViewAtStart(new WorkflowStep { Name = "s", Type = type })))
+        {
+            foreach (var stop in new Exception[] { NoRoom.For("git"), DssHarness.Core.Git.GitFailure.Of("git gave no answer") })
+            {
+                var raised = await RaisedAsync(type, stop);
+
+                if (reading.Contains(type))
+                {
+                    var unmeasured = Assert.IsType<HarnessException>(raised);
+                    Assert.Equal((DssHarness.Core.Execution.LegExit.InputsMoved, true, stop), (unmeasured.ExitCode, unmeasured.NotAnswered, unmeasured.InnerException));
+                }
+                else
+                {
+                    Assert.Same(stop, raised);
+                }
+            }
+
+            var missing = new DssHarness.Core.Processes.ProgramStartException("git", "git is not there");
+            Assert.Same(missing, await RaisedAsync(type, missing));
+        }
+
+        Task<Exception> RaisedAsync(string type, Exception stop)
+            => Assert.ThrowsAnyAsync<Exception>(() => new FlowStepRunners([new Stopped(type, stop)], harness.GraphSyncs)
+                .RunAsync(Run(new WorkflowStep { Name = "s", Type = type }, "/repo") with { Place = null }, Token));
+    }
+
+    /// <summary>Runs a step of a type by raising what stopped it.</summary>
+    private sealed class Stopped(string type, Exception stop) : IFlowStepTypeRunner
+    {
+        public string Type => type;
+
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken) => Task.FromException<FlowStepResult>(stop);
     }
 
     /// <summary>
@@ -2401,7 +2449,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         var layout = await RunAsync(harness, repository);
         var root = (await harness.ContextLoader.LoadAsync(repository.Path, Token)).Config.Worktrees.Root;
         harness.FileSystem.CreateDirectory(layout.AgentDirectory("a1"));
-        harness.OrchestrationStore.WriteAgent(layout, new AgentRecord { Kind = AgentRecord.KindName, Name = "a1", Orchestrator = "r1", Model = "model-one", CreatedAt = DateTimeOffset.UnixEpoch, Worktree = WorktreeAddress.Nested("r1", "a1").Name, WorktreesRoot = root, State = AgentStates.Live });
+        harness.OrchestrationStore.WriteAgent(layout, new AgentRecord { Kind = AgentRecord.KindName, Name = "a1", Orchestrator = "r1", Model = "model-one", CreatedAt = DateTimeOffset.UnixEpoch, Worktree = WorktreeAddress.Nested("r1", "a1").Name, Tree = AgentRecord.TreeRepository, WorktreesRoot = root, State = AgentStates.Live });
 
         var dropped = await Create(harness).RunAsync(Run(CreateStep, repository.Path, made: new FlowMadeAgent("a1", "model-one")), Token);
 

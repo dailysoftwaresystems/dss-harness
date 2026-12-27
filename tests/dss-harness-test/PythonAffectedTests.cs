@@ -1115,6 +1115,153 @@ public sealed class PythonAffectedTests
             => CodebaseGraphChanges.Compared("pkg/app.py", Read("pkg/app.py", before), before.Split('\n'), Read("pkg/app.py", after), after.Split('\n')).Select(node => node.Id);
     }
 
+    /// <summary>
+    /// Each member a <c>Protocol</c> declares is marked, by its name and its node, whichever way the class names the protocol - by an
+    /// import of either module, under another name, generic - and none of what makes an object, of a class that only names one, or of a class of that name of the file's own.
+    /// </summary>
+    [Fact]
+    public void EachMemberOfAProtocol_IsMarked()
+    {
+        var extract = Read("shop/pay.py", """
+            import typing as t
+            from typing import Generic, Protocol, TypeVar
+            from typing_extensions import Protocol as Shape
+
+            T = TypeVar("T")
+
+
+            class Pays(Protocol):
+                cost: int
+
+                def __init__(self) -> None: ...
+
+                def pay(self) -> int: ...
+
+
+            class Holds(t.Protocol[T]):
+                def get(self) -> T: ...
+
+
+            class Closes(Shape):
+                def close(self) -> None: ...
+
+
+            class Card(Pays):
+                def pay(self) -> int:
+                    return 1
+            """);
+
+        Assert.Equal(
+            [("cost", "python:shop.pay.Pays.cost"), ("pay", "python:shop.pay.Pays.pay"), ("get", "python:shop.pay.Holds.get"), ("close", "python:shop.pay.Closes.close")],
+            extract.Dynamic.Where(mark => mark.Kind == CodeGraphLimit.MetByShape).Select(mark => (mark.Unbound!, mark.Node!.Whole())));
+        Assert.Empty(Read("shop/own.py", "class Protocol:\n    pass\n\n\nclass Pays(Protocol):\n    def pay(self): ...\n").Dynamic);
+    }
+
+    /// <summary>
+    /// A change of a member a <c>Protocol</c> has too says that protocol, where the class does not name it - a member of its own that is
+    /// linked, the protocol's own and a function of no class say nothing -, and so does each answer of what reaches it.
+    /// </summary>
+    [Fact]
+    public void AMemberAProtocolHasToo_IsSaidToBeReachableThroughIt()
+    {
+        var tree = Shapes();
+
+        Assert.Equal(
+            ["shop/card.py: 'shop.card.Card.pay' changed in it, and may be reached through 'shop.pay.Pays.pay' (1 more of that name), for a class stands in for a type that has its members without naming it, so a test that reaches the change through that alone is not chosen"],
+            Said(tree, "shop/card.py", "python:shop.card.Card.pay"));
+        Assert.Empty(Said(tree, "shop/card.py", "python:shop.card.Card.name"));
+
+        Assert.Empty(Said(tree, "shop/card.py", "python:shop.card.pay"));
+        Assert.Empty(Said(tree, "shop/pay.py", "python:shop.pay.Pays.pay"));
+
+        var of = tree.Queries.NotBound.Of(new("python") { Names = ["pay"], Reached = ["python:shop.card.Card.pay"], MayRead = _ => true });
+        Assert.Equal("'shop.card.Card.pay' may be reached through 'shop.pay.Pays.pay' (1 more of that name) in shop/pay.py: a class stands in for a type that has its members without naming it, and no compiler says which do", of[^1]);
+        Assert.Contains("a type your reads do not reach", tree.Queries.NotBound.Of(new("python") { Reached = ["python:shop.card.Card.pay"], MayRead = _ => false })[^1], StringComparison.Ordinal);
+        Assert.DoesNotContain(tree.Queries.NotBound.Of(new("python") { Names = ["name"], Reached = ["python:shop.card.Card.name"], MayRead = _ => true }), line => line.Contains("may be reached", StringComparison.Ordinal));
+    }
+
+    /// <summary>A change of what such a member uses comes to it and ends there, which is said of the file that declares it. Red where the changed member alone is asked for.</summary>
+    [Fact]
+    public void AChangeThatComesToAMemberAProtocolHasToo_SaysItMayBeReachedThroughIt()
+    {
+        var tree = Shapes();
+
+        Assert.Equal(
+            ["shop/card.py: 'shop.card.Slip.pay' in it comes to what changed, and may be reached through 'shop.pay.Pays.pay' (1 more of that name), for a class stands in for a type that has its members without naming it, so a test that reaches the change through that alone is not chosen"],
+            Said(tree, "shop/card.py", "python:shop.card.total"));
+        Assert.Contains("'shop.card.Card.pay' changed in it, 'shop.card.Slip.pay' in it comes to what changed, and may", Assert.Single(tree.Affected(new GraphAffecting("shop/card.py") { Id = "python:shop.card.Card.pay" }, new GraphAffecting("shop/card.py") { Id = "python:shop.card.total" }).Doubts).Why, StringComparison.Ordinal);
+    }
+
+    /// <summary>A member of a language that shares no name with a Protocol's is said to be reachable through none. Red where the name alone is held to.</summary>
+    [Fact]
+    public void AMemberOfAnotherLanguage_IsReachableThroughNoProtocol()
+    {
+        var tree = Shapes();
+
+        Assert.NotEmpty(tree.Queries.PartsOf("javascript:web/cache.js.Cache.pay"));
+        Assert.Null(tree.Queries.Affecting.ShapesOf("javascript:web/cache.js.Cache.pay"));
+        Assert.Empty(Said(tree, "web/cache.js", "javascript:web/cache.js.Cache.pay"));
+    }
+
+    /// <summary>
+    /// A changed file whose member's name is written in a place nothing binds, and which a Protocol has too, says both: each is a way a
+    /// test may reach it that is not told. Red where the second is taken for the first.
+    /// </summary>
+    [Fact]
+    public void AMemberNamedInAPlaceNothingBinds_AndAProtocolsToo_IsSaidOfBoth()
+    {
+        var tree = Shapes().Rebound("shop/pay.py", extract => extract with { Dynamic = [.. extract.Dynamic, new ExtractDynamic(13, "mypy types it as any", MypyBinder.Untyped) { Unbound = "pay" }] });
+
+        Assert.Collection(
+            Said(tree, "shop/card.py", "python:shop.card.Card.pay"),
+            said => Assert.StartsWith("shop/card.py: 'pay' changed in it, and 1 place(s) in 1 file(s) that nothing binds may mean it by that name", said, StringComparison.Ordinal),
+            said => Assert.StartsWith("shop/card.py: 'shop.card.Card.pay' changed in it, and may be reached through 'shop.pay.Pays.pay'", said, StringComparison.Ordinal));
+    }
+
+    /// <summary>Two Protocols of a member's name, a class that meets them without naming either, one that does through what it calls, and a class of another language.</summary>
+    private static AffectedTree Shapes()
+        => AffectedTree.Of(
+            ("shop/pay.py", """
+                from typing import Protocol
+
+
+                class Pays(Protocol):
+                    def pay(self) -> int: ...
+
+
+                class Gives(Protocol):
+                    def pay(self) -> int: ...
+
+
+                def run(p: Pays) -> int:
+                    return p.pay()
+                """),
+            ("shop/card.py", """
+                class Card:
+                    def pay(self) -> int:
+                        return 1
+
+                    def name(self) -> str:
+                        return "card"
+
+
+                def pay() -> int:
+                    return 2
+
+
+                def total() -> int:
+                    return 3
+
+
+                class Slip:
+                    def pay(self) -> int:
+                        return total()
+                """),
+            ("web/cache.js", "export class Cache { pay() { return 1; } }\n"));
+
+    private static IReadOnlyList<string> Said(AffectedTree tree, string path, string id)
+        => [.. tree.Affected(path, id).Doubts.Where(doubt => doubt.Kind == GraphAffectedDoubts.UnboundName).Select(doubt => $"{doubt.Path}: {doubt.Why}")];
+
     /// <summary>The implementation's limits, each by its name, and the signs of each: every kind of mark the reading makes is one of a limit's.</summary>
     [Fact]
     public void EachMark_IsASignOfOneLimit()
@@ -1135,7 +1282,7 @@ public sealed class PythonAffectedTests
                 ("unseen-roots", CodeGraphLimit.OutsideImport), ("bound-tests", PythonReading.BoundTest), ("exec-eval", PythonReading.ComputedCode),
                 ("untyped-values", MypyBinder.Untyped), ("untyped-values", PythonReading.FunctionValue), ("unchecked-projects", CodeGraphResolverMarks.Unbound), ("unplaced-names", CodeGraphResolverMarks.Unplaced), ("computed-all", PythonReading.ComputedExports),
                 ("unclosed", PythonReading.Unclosed), ("refused-escapes", PythonReading.RefusedEscape), ("unreadable-heads", PythonReading.UnreadHead),
-                ("unnamed-fixtures", PythonFixtures.Unbound),
+                ("unnamed-fixtures", PythonFixtures.Unbound), ("protocols", CodeGraphLimit.MetByShape),
             ],
             limits.SelectMany(limit => limit.Signs.Select(sign => (limit.Name, sign))));
     }

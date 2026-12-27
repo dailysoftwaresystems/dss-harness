@@ -26,8 +26,7 @@ name after it:
    ended each attempt of a step that ran more than once is in `attempts`: an attempt that ended `Stopped` for the
    engine's process ended was cut off with the tool's own process, and nothing in the step failed.
 2. Where a cause is open, read the run's records, which you may read under `{analysis.records}` and nowhere else: a
-   step's `step.json` and its stored stream say what it did and what it met; `questions.jsonl`, or `questions.json`
-   where no `.jsonl` is there - says what was asked and answered: each line after its first is one change, its `put`
+   step's `step.json` and its stored stream say what it did and what it met; `questions.jsonl` - says what was asked and answered: each line after its first is one change, its `put`
    the questions it made or changed, and the newest line that holds a question is the one that stands. These records
    keep each step in a directory of its own, and the `step.json` in it names the step by its link - the key of what it
    stands in (`parent`) and its own mark (`mark`) - or, in a run an earlier release began, by its name: the steps'

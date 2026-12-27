@@ -187,6 +187,22 @@ public sealed class ProcessTableTests
     }
 
     /// <summary>
+    /// What a process holds that no other shares, on Linux, is what of it is of no file, resident or written out to swap; none of one that ended, or whose kernel says none. Red where only what is resident is weighed: a machine short of
+    /// memory writes the rest out.
+    /// </summary>
+    [Fact]
+    public void WhatAProcessHoldsOnLinux_IsWhatItWroteOutToSwapToo()
+    {
+        using var proc = new TempDirectory();
+        proc.WriteFile("7/status", "Name:\tdotnet\nVmRSS:\t   90000 kB\nRssAnon:\t   50000 kB\nRssFile:\t   40000 kB\nVmSwap:\t  600000 kB\nThreads:\t12\n");
+        proc.WriteFile("8/status", "Name:\tkthreadd\nThreads:\t1\n");
+
+        var kernel = new ProcessKernel(HostDoubles.Platform(PlatformId.Linux), proc.Path);
+
+        Assert.Equal([650_000L * 1024, null, null], [kernel.OwnMemory(7), kernel.OwnMemory(8), kernel.OwnMemory(9)]);
+    }
+
+    /// <summary>
     /// This machine's kernel names no program for a process that is not there - ENOENT on Linux, ESRCH from libproc on
     /// macOS -, as it names none for one that ended: the answer the table carries as none, never a crash or a guess.
     /// </summary>

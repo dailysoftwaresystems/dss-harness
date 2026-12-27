@@ -29,15 +29,6 @@ internal static class CreateAgentCommand
             + "rebased or folded.",
     };
 
-    /// <summary>
-    /// The option that once made an agent with no worktree, retired: hidden, and refused naming the option that took its
-    /// place, so a line that still gives it is told what to give instead, never that the option is unknown.
-    /// </summary>
-    private static readonly Option<bool> RetiredNoWorktreeOption = new(AgentService.RetiredNoWorktreeOption)
-    {
-        Hidden = true,
-    };
-
     private static readonly Option<string?> SessionOption = OrchestrationArguments.Session(
         "The agent's Claude session id, or its subagent's id, whose transcripts delete-agent keeps. Run again, it records only this. "
         + $"Not with {AgentService.ReadsOnlyOption}: that agent records none.");
@@ -53,13 +44,10 @@ internal static class CreateAgentCommand
         command.Options.Add(ModelOption);
         command.Options.Add(EmptyOption);
         command.Options.Add(ReadsOnlyOption);
-        command.Options.Add(RetiredNoWorktreeOption);
         command.Options.Add(SessionOption);
         GlobalOptions.AddTo(command);
 
-        CommandRunner.Wire(command, async (context, cancellationToken) => context.ParseResult.GetValue(RetiredNoWorktreeOption)
-            ? CommandOutcome.Usage(AgentService.RetiredNoWorktree)
-            : (await context.Get<IAgentService>()
+        CommandRunner.Wire(command, async (context, cancellationToken) => (await context.Get<IAgentService>()
                 .CreateAsync(
                     new AgentCreateRequest(
                         context.Directory,

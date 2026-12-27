@@ -1554,22 +1554,6 @@ public sealed record FlowInboxFile(int Schema, IReadOnlyList<FlowInboxAnswer> An
             : Answers.GroupBy(answer => answer.Id, StringComparer.Ordinal).Any(group => group.Count() > 1) ? "one id holds two answers"
             : (Amendments ?? []).GroupBy(amendment => amendment.Id, StringComparer.Ordinal).Any(group => group.Count() > 1) ? "one id holds two amendments"
             : null);
-
-    /// <summary>
-    /// This inbox with each answer a release up to 0.7.2 handed over and no session took said as this release says it: a word
-    /// its question's kind takes otherwise now (<see cref="FlowQuestions.NowSaid"/>), and the text for an agent, which is the
-    /// person's own idea. This release hands over no such word: the command refuses it first.
-    /// </summary>
-    /// <param name="kindOf">The kind of a question, by its id: asked only where an answer may be said otherwise now.</param>
-    internal FlowInboxFile InTheWordsOfNow(Func<string?, string?> kindOf)
-        => Answers.Any(Renamed)
-            ? this with { Answers = [.. Answers.Select(answer => Renamed(answer) && kindOf(answer.Question) is { } kind ? answer with { Answer = Now(kind, answer.Answer) } : answer)] }
-            : this;
-
-    private static bool Renamed(FlowInboxAnswer answer) => answer.Answer == FlowQuestions.Answer || FlowQuestions.MayBeRenamed(answer.Answer);
-
-    private static string Now(string kind, string answer)
-        => (kind, answer) is ("ask", FlowQuestions.Answer) ? FlowQuestions.Idea : FlowQuestions.NowSaid(kind, answer);
 }
 
 /// <summary>What became of an answer handed over to the run (<see cref="FlowCoordinator.AnswerHandedOver"/>).</summary>

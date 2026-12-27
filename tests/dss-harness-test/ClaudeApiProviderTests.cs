@@ -260,7 +260,12 @@ public sealed class ClaudeApiProviderTests : IDisposable
             await foreach (var part in Provider().SendAsync(Request(), leave.Token))
             {
                 parts.Add(part);
-                leave.CancelAfter(TimeSpan.FromMilliseconds(100));
+
+                // Left once the last of what it says has come, however long the machine took over it.
+                if (part is ChatPart.Began)
+                {
+                    leave.CancelAfter(TimeSpan.FromMilliseconds(100));
+                }
             }
         });
 

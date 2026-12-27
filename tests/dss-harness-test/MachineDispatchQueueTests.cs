@@ -14,8 +14,7 @@ namespace DssHarness.Tests;
 /// credited its weight times its priority, aged, each round, and a unit started once its tenant owes nothing, charged its
 /// cost as it starts, its debt paid back by its share each round - with each unit's own room rule kept whole and the first
 /// unit of the order that does not fit holding back every unit behind it. A unit's cost is the median of the newest runs
-/// of its name the queue measured; an older build's entries are counted where that build holds them, and the slots' record
-/// keeps the shape that build reads.
+/// of its name the queue measured.
 /// </summary>
 public sealed class MachineDispatchQueueTests
 {
@@ -346,8 +345,8 @@ public sealed class MachineDispatchQueueTests
 
     /// <summary>
     /// Where a unit waits names who stands ahead of it, as a wait on the queue is told: each unit ahead's tenant, once
-    /// each, in the order they stand - an entry an older build asked named by the local tenant, whose repository was not
-    /// said - and nothing where the unit holds, for nothing waits on its place.
+    /// each, in the order they stand - one whose row is gone named by the local tenant, whose repository is not
+    /// known - and nothing where the unit holds, for nothing waits on its place.
     /// </summary>
     [Fact]
     public void WhereAUnitWaits_NamesTheTenantsAheadOfIt_AsAWaitOnTheQueueIsTold()
@@ -582,54 +581,33 @@ public sealed class MachineDispatchQueueTests
     }
 
     /// <summary>
-    /// The slots' record this build writes holds only the members a build before the queue's own record reads - its reader
-    /// refuses a member it does not know - with a unit asked, granted and waiting; what the queue keeps of each unit is in
-    /// the record beside it.
+    /// Units whose rows are gone - the record of them removed by hand - are counted holding, for what they were granted is not
+    /// known: no unit is granted a slot beside them past the machine's count, and a unit that waited puts its row back as it
+    /// looks, and is granted a slot once they have gone. Red where they are counted waiting, or left out.
     /// </summary>
     [Fact]
-    public void TheSlotsRecordThisBuildWrites_ReadsUnderTheMembersAnOlderBuildKnows()
+    public void UnitsWhoseRowsAreGone_AreCountedHolding_UntilTheyGo()
     {
-        using var machine = new Machine(slots: 1);
-        var holding = machine.Ask("a-1", "/src/a", priority: 3);
-        var waiting = machine.Ask("b-1", "/src/b");
+        using var machine = new Machine(slots: 2);
+        var first = machine.Ask("first", "/src/a");
+        var second = machine.Ask("second", "/src/b");
 
-        Assert.True(machine.Queue.Look(holding).Holding);
-        Assert.False(machine.Queue.Look(waiting).Holding);
-
-        var older = JsonSerializer.Deserialize<List<OlderSlotEntry>>(File.ReadAllText(machine.Record), JsonStateFile.Options)!;
-        var kept = JsonSerializer.Deserialize<DispatchRecord>(File.ReadAllText(MachineDispatchQueue.QueuePathFor(machine.Record)), JsonStateFile.Options)!;
-
-        Assert.Equal([holding.Entry.Leg, waiting.Entry.Leg], older.Select(entry => entry.Leg));
-        Assert.Equal(
-            [holding.Unit with { HeldSinceUtc = machine.Clock.GetUtcNow() }, waiting.Unit],
-            kept.Units);
-        Assert.Equal(("local/src/a", 3), (kept.Units[0].Tenant, kept.Units[0].Priority));
-    }
-
-    /// <summary>
-    /// An entry an older build wrote - no row beside it - holds exactly where that build holds it, the front of the line,
-    /// and while one waits no unit behind it is granted a slot, though the fair order would pass it: that build counts every
-    /// unit ahead of its own, so a unit granted behind it would run beside it once the units ahead left.
-    /// </summary>
-    [Fact]
-    public void AnOlderBuildsEntries_HoldWhereThatBuildHoldsThem_AndNoUnitPassesOneWaiting()
-    {
-        using var machine = new Machine(slots: 1);
-
-        AdmissionKit.Write(machine.Record, AdmissionKit.Holder(machine.Harness, "older-1"), AdmissionKit.Holder(machine.Harness, "older-2"));
+        Assert.True(machine.Queue.Look(first).Holding);
+        Assert.True(machine.Queue.Look(second).Holding);
 
         var mine = machine.Ask("mine", "/src/mine");
-        var behind = machine.Queue.Look(mine);
 
-        Assert.Equal((false, 2), (behind.Holding, behind.Ahead));
-        Assert.Equal(["older-1"], behind.Holders.Select(holder => holder.Leg));
-        Assert.Equal([("older-1", true), ("older-2", false), ("mine", false)], machine.Queue.Line().Select(unit => (unit.Entry.Leg, unit.HoldsSlot)));
+        Assert.False(machine.Queue.Look(mine).Holding);
+        File.Delete(MachineDispatchQueue.QueuePathFor(machine.Record));
 
-        AdmissionKit.Write(machine.Record, [.. AdmissionKit.Read(machine.Record).Where(entry => entry.Leg != "older-1")]);
+        Assert.Equal([("first", true), ("second", true), ("mine", true)], machine.Queue.Line().Select(unit => (unit.Entry.Leg, unit.HoldsSlot)));
 
-        Assert.Equal(["older-2"], machine.Queue.Look(mine).Holders.Select(holder => holder.Leg));
+        var waits = machine.Queue.Look(mine);
 
-        AdmissionKit.Write(machine.Record, [.. AdmissionKit.Read(machine.Record).Where(entry => entry.Leg != "older-2")]);
+        Assert.False(waits.Holding);
+        Assert.Equal(["first", "second"], waits.Holders.Select(holder => holder.Leg));
+
+        first.Dispose();
 
         Assert.True(machine.Queue.Look(mine).Holding);
     }
@@ -697,7 +675,7 @@ public sealed class MachineDispatchQueueTests
     /// <summary>
     /// The queue as the command reads it: each class with its capacity - the heavy class's the machine's own count - its
     /// holders in the order they asked and its waiting units in the order served, each with its tenant, cost, share and its
-    /// tenant's deficit, an older build's entry said as that build's; the process class its own, asked by none
+    /// tenant's deficit, one whose row is gone counted holding; the process class its own, asked by none
     /// here, and the agent class the rule's, asked by no unit yet.
     /// </summary>
     [Fact]
@@ -768,36 +746,38 @@ public sealed class MachineDispatchQueueTests
         var asked = new DateTimeOffset(2026, 11, 23, 12, 0, 0, TimeSpan.Zero);
         var holder = new SlotEntry("m", 7, "r1", asked, "build", "linux", "local", "/src/a", 2);
         var waiter = new SlotEntry("m", 8, "r2", asked, "test", "linux", "local", "/src/b", 2, Variant: "release");
-        var older = new SlotEntry("m", 9, "r3", asked, "test", "mac", "local", "/src/c", 2);
+        var rowless = new SlotEntry("m", 9, "r3", asked, "test", "mac", "local", "/src/c", 2);
         IReadOnlyList<DispatchClass> classes =
         [
             new(
                 DispatchClassName.Heavy,
                 2,
-                [new DispatchUnit(holder, new QueuedUnit(holder, "local/src/a", 1, 4, 10) { HeldSinceUtc = asked }, null, null, null)],
+                [
+                    new DispatchUnit(holder, new QueuedUnit(holder, "local/src/a", 1, 4, 10) { HeldSinceUtc = asked }, null, null, null),
+                    new DispatchUnit(rowless, null, null, null, null),
+                ],
                 [
                     new DispatchUnit(waiter, new QueuedUnit(waiter, "local/src/b", 3, 1.5, 10) { Weight = 2 }, TimeSpan.FromSeconds(185), 6, 0.25),
-                    new DispatchUnit(older, null, TimeSpan.FromSeconds(60), null, null),
                 ],
                 Asked: true),
             new(DispatchClassName.Agent, null, [], [], Asked: false),
         ];
-        const string Summary = "1 unit(s) holding and 2 unit(s) waiting, in 2 class(es)";
+        const string Summary = "2 unit(s) holding and 1 unit(s) waiting, in 2 class(es)";
 
         var json = QueueReports.Render(classes, json: true);
         var text = QueueReports.Render(classes, json: false);
 
         Assert.Equal((HarnessExit.Success, Summary, true), (json.ExitCode, json.Message, json.Quiet));
         Assert.Equal(
-            """{"exitCode":0,"summary":"1 unit(s) holding and 2 unit(s) waiting, in 2 class(es)","queue":[{"class":"heavy","capacity":2,"asked":true,"holding":[{"tenant":"local/src/a","olderBuild":false,"weight":1,"priority":1,"cost":4,"share":null,"deficit":null,"heldSinceUtc":"2026-11-23T12:00:00+00:00","waitedSeconds":null,"askedUtc":"2026-11-23T12:00:00+00:00","command":"build","leg":"linux","host":"local","tree":"/src/a","variant":null,"processId":7,"runId":"r1","unit":"'/src/a' on local (leg 'linux', build, pid 7, run r1, since 2026-11-23 12:00:00Z)"}],"waiting":[{"tenant":"local/src/b","olderBuild":false,"weight":2,"priority":3,"cost":1.5,"share":6,"deficit":0.25,"heldSinceUtc":null,"waitedSeconds":185,"askedUtc":"2026-11-23T12:00:00+00:00","command":"test","leg":"linux","host":"local","tree":"/src/b","variant":"release","processId":8,"runId":"r2","unit":"'/src/b' variant 'release' on local (leg 'linux', test, pid 8, run r2, since 2026-11-23 12:00:00Z)"},{"tenant":null,"olderBuild":true,"weight":null,"priority":null,"cost":null,"share":null,"deficit":null,"heldSinceUtc":null,"waitedSeconds":60,"askedUtc":"2026-11-23T12:00:00+00:00","command":"test","leg":"mac","host":"local","tree":"/src/c","variant":null,"processId":9,"runId":"r3","unit":"'/src/c' on local (leg 'mac', test, pid 9, run r3, since 2026-11-23 12:00:00Z)"}]},{"class":"agent","capacity":null,"asked":false,"holding":[],"waiting":[]}]}""",
+            """{"exitCode":0,"summary":"2 unit(s) holding and 1 unit(s) waiting, in 2 class(es)","queue":[{"class":"heavy","capacity":2,"asked":true,"holding":[{"tenant":"local/src/a","weight":1,"priority":1,"cost":4,"share":null,"deficit":null,"heldSinceUtc":"2026-11-23T12:00:00+00:00","waitedSeconds":null,"askedUtc":"2026-11-23T12:00:00+00:00","command":"build","leg":"linux","host":"local","tree":"/src/a","variant":null,"processId":7,"runId":"r1","unit":"'/src/a' on local (leg 'linux', build, pid 7, run r1, since 2026-11-23 12:00:00Z)"},{"tenant":null,"weight":null,"priority":null,"cost":null,"share":null,"deficit":null,"heldSinceUtc":null,"waitedSeconds":null,"askedUtc":"2026-11-23T12:00:00+00:00","command":"test","leg":"mac","host":"local","tree":"/src/c","variant":null,"processId":9,"runId":"r3","unit":"'/src/c' on local (leg 'mac', test, pid 9, run r3, since 2026-11-23 12:00:00Z)"}],"waiting":[{"tenant":"local/src/b","weight":2,"priority":3,"cost":1.5,"share":6,"deficit":0.25,"heldSinceUtc":null,"waitedSeconds":185,"askedUtc":"2026-11-23T12:00:00+00:00","command":"test","leg":"linux","host":"local","tree":"/src/b","variant":"release","processId":8,"runId":"r2","unit":"'/src/b' variant 'release' on local (leg 'linux', test, pid 8, run r2, since 2026-11-23 12:00:00Z)"}]},{"class":"agent","capacity":null,"asked":false,"holding":[],"waiting":[]}]}""",
             Compact(Assert.Single(json.Data)));
         Assert.Equal((HarnessExit.Success, Summary, false), (text.ExitCode, text.Message, text.Quiet));
         Assert.Equal(
             [
                 "heavy: 2 unit(s) at once",
                 "  holding (tenant 'local/src/a', cost 4, weight 1, priority 1): '/src/a' on local (leg 'linux', build, pid 7, run r1, since 2026-11-23 12:00:00Z)",
+                "  holding (what the queue kept of it is gone, so it is counted holding): '/src/c' on local (leg 'mac', test, pid 9, run r3, since 2026-11-23 12:00:00Z)",
                 "  waiting 1 (tenant 'local/src/b', cost 1.5, share 6, deficit 0.25, weight 2, priority 3, waited 3m05s): '/src/b' variant 'release' on local (leg 'linux', test, pid 8, run r2, since 2026-11-23 12:00:00Z)",
-                "  waiting 2 (asked by an older build, which admits it in the order the line was asked in, waited 1m00s): '/src/c' on local (leg 'mac', test, pid 9, run r3, since 2026-11-23 12:00:00Z)",
                 "agent: no section declares admission, so every unit at once, asked by no unit yet",
             ],
             text.Data);
@@ -809,20 +789,6 @@ public sealed class MachineDispatchQueueTests
     /// <summary>A JSON document on one line, its text as written: what an exact comparison of a document holds it to.</summary>
     private static string Compact(string document)
         => JsonNode.Parse(document)!.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-
-    /// <summary>The members of a heavy leg's entry a build before the queue's own record reads, every one of them and no more.</summary>
-    private sealed record OlderSlotEntry(
-        string Machine,
-        int ProcessId,
-        string RunId,
-        DateTimeOffset AskedUtc,
-        string Command,
-        string Leg,
-        string Host,
-        string Tree,
-        int Slots,
-        string? ProcessStamp = null,
-        string? Variant = null);
 
     /// <summary>
     /// A machine of a test's own: its dispatch queue over a record in a directory the test removes, the machine's own count

@@ -1,3 +1,4 @@
+using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
@@ -98,7 +99,7 @@ public sealed class CheckoutAffected(
         var (sides, untold) = await SidesAsync(root, began.Commit, names, copies, scratch.Path, cancellationToken).ConfigureAwait(false);
 
         using var checkout = new CheckoutGraph(graphs, git, fileSystem, platform, context, $"{TestService.CommandName} {AffectedSince.Option}");
-        var ask = await SidesAffected.AskAsync(graphs, checkout.Asked(), Item, name, sides, untold, programs, cancellationToken).ConfigureAwait(false);
+        var ask = await SidesAffected.AskAsync(graphs, checkout.Asked(), Item, name, sides, untold, programs, token => BeforeAsync(root, sides, untold, token), cancellationToken).ConfigureAwait(false);
 
         return new CheckoutAsk(ask, reference, began.Commit, names.Count);
     }
@@ -170,6 +171,20 @@ public sealed class CheckoutAffected(
         }
 
         return (sides, untold);
+    }
+
+    /// <summary>What each file of <paramref name="sides"/> was, as the commit holds it, and why that is not known of each of <paramref name="untold"/>.</summary>
+    private async Task<IReadOnlyList<FileBefore>> BeforeAsync(string root, IReadOnlyList<CodeFileSides> sides, IReadOnlyList<FlowOwnDoubt> untold, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<(string Path, string Id)> blobs = [.. sides.Select(file => (file.Path, Id: (file.Before as CodeFileSide.Blob)?.Id)).Where(file => file.Id is not null).Select(file => (file.Path, file.Id!))];
+        var held = await git.ReadBlobsAsync(root, [.. blobs.Select(blob => blob.Id)], cancellationToken).ConfigureAwait(false);
+
+        return
+        [
+            .. blobs.Zip(held, (blob, bytes) => bytes is null ? new FileBefore(blob.Path, true, null, "git holds none of it here") : FileBefore.Of(blob.Path, bytes)),
+            .. sides.Where(file => file.Before is not CodeFileSide.Blob).Select(file => new FileBefore(file.Path, false, null)),
+            .. untold.Where(doubt => doubt.Path is not null).DistinctBy(doubt => doubt.Path, StringComparer.Ordinal).Select(doubt => new FileBefore(doubt.Path!, true, null, doubt.Why)),
+        ];
     }
 
     /// <summary>The file at <paramref name="file"/> as it stands, by what it holds now; or why it cannot be read.</summary>

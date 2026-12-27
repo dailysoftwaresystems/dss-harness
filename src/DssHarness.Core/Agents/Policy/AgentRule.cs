@@ -4,8 +4,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Agents.Policy;
 
 /// <summary>
-/// The kind of action a rule refuses. A <c>Run</c> rule, of commands, is none: no agent runs a command line, so one declared
-/// is refused where its file is read (<see cref="AgentRule.IsRetired"/>).
+/// The kind of action a rule refuses. None is of commands: no agent runs a command line.
 /// </summary>
 public enum AgentRuleVerb
 {
@@ -26,11 +25,6 @@ public enum AgentRuleVerb
 /// <c>Web(pastebin.com)</c>.
 /// </summary>
 /// <remarks>
-/// <para>
-/// A <c>Run</c> rule, of commands, is read no more: no agent runs a command line, so one a configuration, a
-/// definition or a workflow declares is refused where its file is read, saying to delete it
-/// (<see cref="IsRetired"/>), and one an earlier release kept is dropped, said.
-/// </para>
 /// <para>
 /// A <c>Write</c> and <c>Read</c> pattern is a path pattern as <see cref="GlobPattern"/> reads it -
 /// the grammar of a rule the engine hands to a client as one of its own deny rules, which is
@@ -67,15 +61,8 @@ public sealed class AgentRule
     public string Text => $"{Verb}({Pattern})";
 
     /// <summary>
-    /// Why a <c>Run</c> rule no longer applies (<see cref="IsRetired"/>): the reason a declared one is refused with, and
-    /// the reason one an earlier release kept is said with as it is dropped (<see cref="Orchestration.Flow.FrozenDefinition.Dropped"/>).
-    /// </summary>
-    public const string RetiredWhy = "no agent runs a command line, and no rule narrows which program its run capability runs";
-
-    /// <summary>
     /// Why <paramref name="rule"/> is no rule a configuration, a definition or a workflow may declare, or
-    /// <see langword="null"/> where it is one: the sentence the file is refused with, whole - a <c>Run</c> rule among them,
-    /// which no agent's command is left to meet (<see cref="IsRetired"/>).
+    /// <see langword="null"/> where it is one: the sentence the file is refused with, whole.
     /// </summary>
     public static string? Problem(string? rule)
     {
@@ -94,12 +81,6 @@ public sealed class AgentRule
 
         var verb = text[..open].Trim();
         var pattern = text[(open + 1)..^1].Trim();
-
-        // Said before its pattern is read: a retired rule is deleted, whatever its pattern says.
-        if (IsRetired(text))
-        {
-            return $"'{text}' is no longer read: {RetiredWhy}; delete the rule";
-        }
 
         if (pattern.Length == 0)
         {
@@ -133,23 +114,6 @@ public sealed class AgentRule
 
         return null;
     }
-
-    /// <summary>
-    /// Whether <paramref name="rule"/> is a <c>Run</c> rule: one an earlier release read, which this one refuses where it is
-    /// declared - no agent runs a command line - and drops, saying so, from what an earlier release kept: a run's frozen definition
-    /// (<see cref="Orchestration.Flow.FrozenDefinition"/>) and a file it kept (<see cref="Orchestration.Flow.DefinitionReading.Kept"/>),
-    /// never applied.
-    /// </summary>
-    public static bool IsRetired(string? rule)
-    {
-        var text = rule?.Trim() ?? string.Empty;
-        var open = text.IndexOf('(');
-
-        return open > 0 && string.Equals(text[..open].Trim(), RetiredVerb, StringComparison.Ordinal);
-    }
-
-    /// <summary>The verb of a retired rule (<see cref="IsRetired"/>).</summary>
-    private const string RetiredVerb = "Run";
 
     /// <summary>
     /// Reads <paramref name="rule"/> into a matcher: every rule a step's ground holds, each declared one held to

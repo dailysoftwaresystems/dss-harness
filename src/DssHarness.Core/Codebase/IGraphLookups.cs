@@ -192,7 +192,7 @@ internal sealed record GraphNamed(string Id, string Kind, string Name, string Qu
 
 /// <summary>What a file's extract says of how much of it is bound (<see cref="FileExtract"/>).</summary>
 /// <param name="Bound">Whether a compiler bound it.</param>
-/// <param name="Dynamic">Whether it holds a place its implementation could not bind itself.</param>
+/// <param name="Dynamic">Whether it holds a place its implementation could not bind itself (<see cref="FileExtract.HoldsUnbound"/>).</param>
 /// <param name="Marks">Every such place, its project's own code's among them (<see cref="FileExtract.Marks"/>).</param>
 /// <param name="Lacks">What its resolver lacked to bind it (<see cref="FileExtract.Lack"/>), and the project it declares (<see cref="ExtractBuilt.Lack"/>), each once.</param>
 internal sealed record GraphFileSaid(bool Bound, bool Dynamic, IReadOnlyList<ExtractDynamic> Marks, IReadOnlyList<ExtractLack> Lacks)

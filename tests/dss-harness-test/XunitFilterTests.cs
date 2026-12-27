@@ -1,5 +1,6 @@
 using System.Text;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
 
@@ -59,19 +60,19 @@ public sealed class XunitFilterTests : IDisposable
     }
 
     /// <summary>
-    /// The program is listed once, as JSON, its filters taken off, and asked which xUnit it runs on, which says which filters
-    /// it takes: the listing's units are its classes, and what it says beside them is that version and the JSON.
+    /// The program is asked which xUnit it runs on and is listed once, as JSON, its filters taken off: the listing's units
+    /// are its classes, and what it says beside them is the JSON.
     /// </summary>
     [Fact]
-    public async Task A_program_is_listed_once_with_its_version()
+    public async Task A_program_is_listed_once()
     {
         IReadsItsFilter reads = new XunitShards();
         var answers = Answer(Listed, "4.0.2");
         var listing = await reads.ProgramAsync(Tests("suite|-noLogo", answers), TestContext.Current.CancellationToken);
 
-        Assert.Equal([["-noLogo", "-list", "full/json"], ["-assemblyInfo"]], answers.Asked.Select(command => command.Arguments));
+        Assert.Equal([["-assemblyInfo"], ["-noLogo", "-list", "full/json"]], answers.Asked.Select(command => command.Arguments));
         Assert.Equal(Every.Split(' '), listing.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
-        Assert.Equal(["4", Listed], listing.About);
+        Assert.Equal([Listed], listing.About);
     }
 
     /// <summary>
@@ -170,18 +171,14 @@ public sealed class XunitFilterTests : IDisposable
     public async Task A_filter_its_runner_refuses_or_not_read_here_is_not_read(string args)
         => Assert.Null((await ChooserAsync())(Entry(args)));
 
-    /// <summary>
-    /// xUnit.net 3.x takes no display name filter - it refuses the option as unknown - so an entry that gives it one on a
-    /// program of 3.x is not read here; its other filters are read as 4.x reads them.
-    /// </summary>
-    [Fact]
-    public async Task A_display_name_filter_is_read_only_of_a_program_that_takes_one()
-    {
-        var choose = await ChooserAsync(version: "3.2.2");
-
-        Assert.Null(choose(Entry("-displayName~prints*")));
-        Assert.Equal(["Global"], choose(Entry("-class~Global"))!);
-    }
+    /// <summary>A program on an xUnit older than the least is asked no listing: it is refused, naming the least, so its entry is known to none.</summary>
+    [Theory]
+    [InlineData("3.2.2", "3.2.2")]
+    [InlineData("3.0.0-pre.1+abc", "3.0.0")]
+    public async Task A_program_of_an_older_xunit_is_refused(string version, string said)
+        => Assert.Equal(
+            $"'suite' runs on xUnit v3 {said}, and 4.0 is the least whose own runner is asked: give its project xunit.v3 4.0 or a later one. No test was run.",
+            (await Assert.ThrowsAsync<HarnessException>(() => ChooserAsync(version: version))).Message);
 
     /// <summary>
     /// A query's assembly is the file its runner names it by, without <c>.dll</c>: after the last separator of the paths of
@@ -222,7 +219,7 @@ public sealed class XunitFilterTests : IDisposable
                 var classes = Enumerable.Range(0, size).Select(at => $"Cart.C{at}").ToList();
                 var json = "[" + string.Join(',', classes.Select(name => $$"""{"Assembly":"/w/T.dll","DisplayName":"{{name}}.Test","ID":"{{name}}","Class":"{{name}}","Method":"Test"}""")) + "]";
                 var program = Tests("suite");
-                var listing = new TestListing([.. classes.Select(name => new TestUnit(name, []))], "4", json);
+                var listing = new TestListing([.. classes.Select(name => new TestUnit(name, []))], json);
                 var entries = classes.Select(name => Entry($"-method~{name}.Test")).ToList();
 
                 return () =>
@@ -268,7 +265,7 @@ public sealed class XunitFilterTests : IDisposable
 
                 return () =>
                 {
-                    var filter = XunitFilter.Read(own, 4);
+                    var filter = XunitFilter.Read(own);
 
                     Assert.NotNull(filter);
                     Assert.Equal([false, true], tests.Select(filter.Chooses));

@@ -13,16 +13,10 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// </summary>
 internal static class FlowStepLedgers
 {
-    /// <summary>
-    /// Whether the ledger is <paramref name="attempt"/>'s: the attempt it names, where it names one; and one that names none,
-    /// as a release up to 0.7.2 wrote it, unless it was written before the attempt's run began.
-    /// </summary>
-    /// <param name="named">The attempt the ledger names (<see cref="LedgerDocument.Attempt"/>); null where it names none.</param>
-    /// <param name="written">When it, or what it is the account of, was last written; null where that is not known.</param>
+    /// <summary>Whether the ledger is <paramref name="attempt"/>'s: the attempt it names.</summary>
+    /// <param name="named">The attempt the ledger names (<see cref="LedgerDocument.Attempt"/>); null where it names none, which is no attempt's.</param>
     /// <param name="attempt">The attempt asked about.</param>
-    /// <param name="began">When the last run of that attempt began, as the step's record says; null where it says none, or the asker has none to hold it to.</param>
-    public static bool IsOf(int? named, DateTimeOffset? written, int attempt, DateTimeOffset? began)
-        => named is { } its ? its == attempt : written is not { } at || began is not { } from || at >= from;
+    public static bool IsOf(int? named, int attempt) => named == attempt;
 
     /// <summary>
     /// The ledger kept in <paramref name="records"/>, for a reader of the step's record; <see langword="null"/> where none is
@@ -62,16 +56,8 @@ internal static class FlowStepLedgers
             return document;
         }
 
-        var began = BeganOf(step.Measure?.EntryOf(step.Attempt));
-
-        // One that names no attempt is an attempt's before, where there was one and the record holds no run of this one yet.
-        return (document.Attempt is not null || began is not null || step.Attempt == 1)
-            && IsOf(document.Attempt, new DateTimeOffset(fileSystem.LastWriteTimeUtc(ledger), TimeSpan.Zero), step.Attempt, began)
+        return IsOf(document.Attempt, step.Attempt)
             ? document
             : throw new HarnessException(HarnessExit.Refused, $"no legs' run of attempt {step.Attempt.ToString(CultureInfo.InvariantCulture)} has begun: the ledger kept is an earlier attempt's");
-    }
-
-    /// <summary>When the last run of the attempt <paramref name="entry"/> is of began, which a ledger that names none is held to.</summary>
-    /// <param name="entry">The attempt's entry in the step's measure; null where the record holds none.</param>
-    public static DateTimeOffset? BeganOf(FlowStepAttempt? entry) => entry?.Runs?.LastOrDefault()?.StartedAt;
+}
 }

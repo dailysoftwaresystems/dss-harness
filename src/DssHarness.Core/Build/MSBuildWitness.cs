@@ -28,7 +28,7 @@ namespace DssHarness.Core.Build;
 /// <remarks>
 /// Said by a targets file each project imports after its own <c>Directory.Build.targets</c>, as it is built for a
 /// framework, which the variable <see cref="Imports"/> names; a project of several is built for each, and says nothing of
-/// itself. MSBuild reads the variable since 17.8, the first whose builds take an artifacts path, and a repository that sets
+/// itself. A repository that sets
 /// it for itself keeps its own, which is told from a build that says nothing. That file does nothing but where a property
 /// of the command line asks it to: no build that a project or a test starts as a process of its own is given one, as it
 /// would be a variable, and one that a project starts with the <c>MSBuild</c> task is. As the leg is built, it also has
@@ -65,9 +65,9 @@ namespace DssHarness.Core.Build;
 /// which the targets never see, counts; and one no longer as it was when the process began proves nothing, naming the
 /// file. Measured with the .NET SDKs 10.0.115 and 11.0.100, on VSTest and on
 /// Microsoft.Testing.Platform; which properties reach the tests is read from those SDKs' own targets, and from those of
-/// Microsoft.Testing.Platform 1.9.1 and 2.5.1. Which targets start the tests, which run settings file, console program and
+/// Microsoft.Testing.Platform 2.5.1. Which targets start the tests, which run settings file, console program and
 /// task VSTest is given, and what a file, an argument or a variable can do, is read, not measured: from the targets and
-/// code of those SDKs, of the platform 2.3.3 and 2.5.1 and of xUnit v3 3.2.2 and 4.0.2, and from the pages of the
+/// code of those SDKs, of the platform 2.3.3 and 2.5.1 and of xUnit v3 4.0.2, and from the pages of the
 /// frameworks that are not installed here.
 /// </remarks>
 internal sealed partial class MSBuildWitness
@@ -117,19 +117,6 @@ internal sealed partial class MSBuildWitness
     /// is, beside the digest the value is said by (<see cref="Said.Shown"/>), and read by it as the tests began.
     /// </summary>
     internal const string TreeRootIn = "DssHarnessTreeRoot";
-
-    /// <summary>
-    /// The oldest MSBuild whose <c>StableStringHash</c> takes the algorithm the digests are made by, as its documentation
-    /// says: an older one is never asked to, as that would fail its build, and says such a value as <c>_</c>, as every
-    /// other, which is then not known, and a leg that needs it proves nothing. What one as new or newer makes is never
-    /// taken on its word: each record says its digest of the calibration text (<see cref="ReportDigest.Calibration"/>), and
-    /// one whose digest is not the harness's own of it says no path by any of its digests (<see cref="Calibrated"/>).
-    /// </summary>
-    /// <remarks>
-    /// Measured on 18.0.37 (the .NET SDK 10.0.115) and 18.12.2 (11.0.100), whose digests are the harness's; no MSBuild from
-    /// 17.10 to 18.0 was on the machine the rule was made on, so what each of those makes is what its calibration says.
-    /// </remarks>
-    internal const string DigestsSince = "17.10";
 
     /// <summary>
     /// The calibration text (<see cref="ReportDigest.Calibration"/>) as the targets file spells it: each character beyond
@@ -206,8 +193,8 @@ internal sealed partial class MSBuildWitness
           -->
 
           <PropertyGroup>
-            <_DssHarnessKept>(?i)^(?:--?(?!-)(?:config-file|settings|{KeptValues})[=:]|@)</_DssHarnessKept>
-            <_DssHarnessFileOption>(?i)^(?:--?(?:config-file|settings)[=:]|@)$</_DssHarnessFileOption>
+            <_DssHarnessKept>(?i)^(?:--?(?!-)(?:{Testing.Shards.DotnetOptions.FileNamesPattern}|{KeptValues})[=:]|@)</_DssHarnessKept>
+            <_DssHarnessFileOption>(?i)^(?:--?(?:{Testing.Shards.DotnetOptions.FileNamesPattern})[=:]|@)$</_DssHarnessFileOption>
             <_DssHarnessResultsOption>(?i)^--?{Testing.Shards.DotnetOptions.ResultsDirectoryName}[=:]$</_DssHarnessResultsOption>
           </PropertyGroup>
 
@@ -562,10 +549,10 @@ internal sealed partial class MSBuildWitness
           <Target Name="_DssHarnessWords">
             <PropertyGroup>
               <_DssHarnessPlain>{PlainArguments}</_DssHarnessPlain>
-              <_DssHarnessFileValues>(?i)(^|\s)(--?(?!-)(?:config-file|settings|{KeptValues}))\s+((?!@|--?[^-\s])\S+)</_DssHarnessFileValues>
-              <_DssHarnessJoinedValues>(?i)(^|\s)(--?(?!-)(?!(?:config-file|settings|{KeptValues})[=:])[^\s=:]*)[=:]\S*</_DssHarnessJoinedValues>
+              <_DssHarnessFileValues>(?i)(^|\s)(--?(?!-)(?:{Testing.Shards.DotnetOptions.FileNamesPattern}|{KeptValues}))\s+((?!@|--?[^-\s])\S+)</_DssHarnessFileValues>
+              <_DssHarnessJoinedValues>(?i)(^|\s)(--?(?!-)(?!(?:{Testing.Shards.DotnetOptions.FileNamesPattern}|{KeptValues})[=:])[^\s=:]*)[=:]\S*</_DssHarnessJoinedValues>
               <_DssHarnessValues>(^|\s)(?!@|--?[^-\s])\S+</_DssHarnessValues>
-              <_DssHarnessFiles>(?i)(?&lt;=(?:^|\s)(?:--?(?!-)(?:config-file|settings)[=:]|@))\S+</_DssHarnessFiles>
+              <_DssHarnessFiles>(?i)(?&lt;=(?:^|\s)(?:--?(?!-)(?:{Testing.Shards.DotnetOptions.FileNamesPattern})[=:]|@))\S+</_DssHarnessFiles>
             </PropertyGroup>
           </Target>
 
@@ -609,7 +596,7 @@ internal sealed partial class MSBuildWitness
               <_DssHarnessReports Condition="'$(_DssHarnessStarted)' == 'true' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(_DssHarnessArguments)', '$(_DssHarnessXunitAsked)'))">$(_DssHarnessReports) RunArguments</_DssHarnessReports>
               <_DssHarnessReports>$(_DssHarnessReports.Trim())</_DssHarnessReports>
               <_DssHarnessDigests>false</_DssHarnessDigests>
-              <_DssHarnessDigests Condition="'$({DigestKey})' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '{DigestsSince}'))">true</_DssHarnessDigests>
+              <_DssHarnessDigests Condition="'$({DigestKey})' != ''">true</_DssHarnessDigests>
               <_DssHarnessCalibration Condition="'$(_DssHarnessDigests)' == 'true'">{ReportDigest.Mark}{ReportDigest.WholeKind}$([MSBuild]::StableStringHash('$({DigestKey}){CalibrationSpelt}', 'Sha256')){ReportDigest.Apart}$([MSBuild]::StableStringHash('$({DigestKey})$([System.String]::Copy('{CalibrationSpelt}').ToUpperInvariant())', 'Sha256'))</_DssHarnessCalibration>
             </PropertyGroup>
             <ItemGroup>
@@ -1404,7 +1391,7 @@ internal sealed partial class MSBuildWitness
                 }
 
                 var given = new[] { held.Options, said.Options, said.Starting, said.Runs }.SelectMany(text => text.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToList();
-                IReadOnlyList<string>? options = given.Any(word => word == Untellable || word.StartsWith('@') || DotnetTest.IsOption(word, TestingPlatformConfiguration.Option.TrimStart('-')))
+                IReadOnlyList<string>? options = given.Any(word => word == Untellable || word.StartsWith('@') || DotnetTest.IsOption(word, Testing.Shards.DotnetOptions.ConfigFileName))
                     ? null
                     : [.. given.Where(word => DotnetTest.OptionName(word) is not null)];
 
@@ -1788,6 +1775,9 @@ internal sealed partial class MSBuildWitness
         {
             [Untold] => throw new IOException(MadeUntold.Stopped),
             [Untold, .. var why] => throw new IOException(string.Join('\n', why)),
+
+            // A place without its project: what was cut as it was written tells of nothing that every place it was to hold is there.
+            _ when lines.Length % 2 != 0 => throw new IOException(MadeUntold.Stopped),
             _ => [.. lines.Chunk(2).Select(pair => (pair[0], pair[1]))],
         };
     }
@@ -2133,10 +2123,10 @@ internal sealed partial class MSBuildWitness
     /// A word of what a test application is started with that is a value of where a report goes, or of a file it reads, as
     /// the targets file says one it does not say (<see cref="KeptValues"/>): the option, and <see cref="Unsaid"/>.
     /// </summary>
-    private static readonly Regex UnsaidValue = LinearRegex.Compile($@"(?i)(?:^|\s)(?:--?(?:config-file|settings|{KeptValues})[=:]|@){Unsaid}(?:\s|$)");
+    private static readonly Regex UnsaidValue = LinearRegex.Compile($@"(?i)(?:^|\s)(?:--?(?:{Testing.Shards.DotnetOptions.FileNamesPattern}|{KeptValues})[=:]|@){Unsaid}(?:\s|$)");
 
-    /// <summary>Such a word of a file the application reads: one that names a configuration, run settings or response file.</summary>
-    private static readonly Regex UnsaidFile = LinearRegex.Compile($@"(?i)(?:^|\s)(?:--?(?:config-file|settings)[=:]|@){Unsaid}(?:\s|$)");
+    /// <summary>Such a word of a file the application reads: one of an option that names a file (<see cref="Testing.Shards.DotnetOptions.FileNames"/>), or of a response file.</summary>
+    private static readonly Regex UnsaidFile = LinearRegex.Compile($@"(?i)(?:^|\s)(?:--?(?:{Testing.Shards.DotnetOptions.FileNamesPattern})[=:]|@){Unsaid}(?:\s|$)");
 
     /// <summary>
     /// <paramref name="said"/>, its digests believed only where MSBuild makes them as the harness does: where its digest of
@@ -2184,18 +2174,8 @@ internal sealed partial class MSBuildWitness
 
             return words.Length > 1
                 ? $"MSBuild {version} made its digest of the harness's calibration text otherwise than the harness does, and none of its digests is believed"
-                : Older(version)
-                    ? $"MSBuild {version} is older than {DigestsSince}, whose StableStringHash is the first to take an algorithm, and made no digest"
-                    : $"MSBuild {version} made no digest of the harness's calibration text, and none of its digests is believed";
+                : $"MSBuild {version} made no digest of the harness's calibration text, and none of its digests is believed";
         }
-    }
-
-    /// <summary>Whether <paramref name="version"/>, MSBuild's as it says it, is older than <see cref="DigestsSince"/>; not where it cannot be read.</summary>
-    private static bool Older(string version)
-    {
-        var numbers = version[..version.TakeWhile(character => char.IsAsciiDigit(character) || character == '.').Count()].TrimEnd('.');
-
-        return Version.TryParse(numbers, out var read) && read < Version.Parse(DigestsSince);
     }
 
     /// <summary>Each project and framework whose test target <c>dotnet test</c> entered, as <paramref name="directory"/> says.</summary>

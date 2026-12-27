@@ -729,15 +729,15 @@ public sealed class FlowSolutionsTests
         Assert.Equal(("fix", "workaround", "why it is slow"), (asked.Given.Single().Answer, asked.Given.Single().Chosen, asked.Given.Single().Leaves));
     }
 
-    /// <summary>No configuration answers <c>fix</c>, whose solution is a person's; and the word it was before is refused, naming it.</summary>
+    /// <summary>No configuration answers <c>fix</c>, whose solution is a person's; and a word no question offers is refused, naming those it does.</summary>
     [Fact]
-    public void AConfigurationAnswersNoFix_NorTheWordItWasBefore()
+    public void AConfigurationAnswersNoFix_NorAWordNoQuestionOffers()
     {
         string[] Problems(string answer) => [.. WorkflowValidator.Validate(TestAdvice.Named(Parse(Recovered("recover") + $"\nanswers:\n  recoveryBound: {answer}\n")), hasCommitTemplate: true).Where(problem => problem.Contains("recoveryBound", StringComparison.Ordinal))];
 
         const string Persons = ": the solution it carries out is a person's to give or to take, and no line of a workflow says it. Its answers: 'more', 'skip', 'abort'.";
 
         Assert.Equal(["the workflow answers 'recoveryBound' with 'fix'" + Persons], Problems("fix"));
-        Assert.Equal(["the workflow answers 'recoveryBound' with 'direct', which is 'fix' now" + Persons], Problems("direct"));
+        Assert.Equal(["the workflow answers 'recoveryBound' with 'direct', which it does not offer. Its answers: 'more', 'skip', 'abort'."], Problems("direct"));
     }
 }

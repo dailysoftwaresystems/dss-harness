@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
@@ -6319,10 +6320,11 @@ public sealed class SideTaskServiceTests
     public async Task ASideTaskWhoseSetUpCannotReadWhatItsKeysSpent_EndsFailedInTheFailuresWords_NoRecordsWritten()
     {
         const string Held = "The process cannot access the file because it is being used by another process.";
-        var files = new RecordsUnread { Named = AgentKeySpend.EarlierFileName };
+        var week = Path.GetFileName(AgentKeySpend.FileOf(new(Path.GetTempPath(), Path.GetTempPath()), DateTimeOffset.UtcNow));
+        var files = new RecordsUnread { Named = week };
         var (_, temp, service, stored, _) = await RepoAsync(serviceFiles: files, balanceKeyUsage: true);
         using var tree = temp;
-        OrchestrationKit.Write(temp.Path, Path.Combine(DssHarness.Core.Repository.HarnessLayout.OrchestratorsDirectoryName, AgentKeySpend.EarlierFileName), "");
+        OrchestrationKit.Write(temp.Path, Path.Combine(DssHarness.Core.Repository.HarnessLayout.OrchestratorsDirectoryName, AgentKeySpend.DirectoryName, week), "");
         files.Failure = new IOException(Held);
 
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "glm-5.4", Name: "unspent"), Token);
@@ -7377,6 +7379,72 @@ public sealed class SideTaskServiceTests
         Assert.Equal("newer", (string)tasks[0]!["name"]!);
         Assert.True((bool)tasks[0]!["open"]!);
         Assert.False((bool)tasks[1]!["open"]!);
+    }
+
+    /// <summary>
+    /// The listing says what a side-task has cost so far while its agent works: what its record holds, and what the run under
+    /// way was said to use, at the configured prices. A run that ended is in the record alone, one of a side-task no process
+    /// holds is not counted, and a stream that does not read leaves the record's cost. The document says it in a member of its
+    /// own, beside the record's cost. Red where the record alone is read (SideTaskService.UnderWay), and where the document
+    /// leaves it out (SideTaskReports.List).
+    /// </summary>
+    [Fact]
+    public async Task TheListing_SaysTheCostSoFar_WhileATurnRuns()
+    {
+        var (harness, temp, service, _, _) = await RepoAsync();
+        using var tree = temp;
+        await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "one", Model: "glm-5.4", Name: "task"), Token);
+        async Task<string> Cost()
+        {
+            var line = Assert.Single((await service.ListAsync(temp.Path, json: false, Token)).Details!, line => line.StartsWith("task  ", StringComparison.Ordinal));
+            return line[(line.IndexOf("turn(s), ", StringComparison.Ordinal) + 9)..];
+        }
+
+        async Task<(string? Usd, string? SoFar)> Told()
+        {
+            var one = JsonNode.Parse((await service.ListAsync(temp.Path, json: true, Token)).Data!.Single())!["sideTasks"]!.AsArray().Single()!;
+            Assert.True(one.AsObject().ContainsKey("costSoFar"));
+            return (one["costUsd"]?.ToJsonString(), one["costSoFar"]?.ToJsonString());
+        }
+
+        var before = await Cost();
+        Assert.DoesNotContain("so far", before, StringComparison.Ordinal);
+        Assert.Equal((null, null), await Told());
+
+        void Said(params AgentEvent[] events)
+        {
+            using var stream = StoredStream.Open(harness.FileSystem, new SideTaskLayout(Path.Combine(temp.Path, ".side-tasks"), "task").Directory, new Masking());
+
+            foreach (var said in events)
+            {
+                Assert.True(stream.EmitAsync(said).IsCompletedSuccessfully);
+            }
+        }
+
+        var used = new AgentUsage(1_000_000, 100_000, 0, 0, 0, 0);
+        Said(new RunStarted(1), new UsageReported(used, used));
+        Assert.Equal(before, await Cost());
+
+        HeldElsewhere(temp, "task");
+        Assert.Equal("at least 0 USD (the rest is not known: what its ended turns cost was not said) so far, open now", await Cost());
+
+        Said(new RunStarted(1), new SessionStarted("zai-api", "glm-5.4", "0", [], [], HandedConversation: false), new UsageReported(used, used));
+        Assert.Equal("at least 1.84 USD (the rest is not known: what its ended turns cost was not said) so far, open now", await Cost());
+        Assert.Equal((null, """{"usd":1.84,"atLeast":true,"uncounted":"what its ended turns cost was not said"}"""), await Told());
+
+        Said(new RunFinished(AgentRunStatus.Completed));
+        Assert.Equal(before + ", open now", await Cost());
+
+        File.AppendAllText(Path.Combine(new SideTaskLayout(Path.Combine(temp.Path, ".side-tasks"), "task").Directory, StoredStream.FileName), "no event\n");
+        Assert.Equal(before + ", open now", await Cost());
+
+        // The first turn of one that has none yet, whose record holds no cost: the run's alone.
+        var began = new SideTaskRecord("task", DateTimeOffset.UnixEpoch);
+        var root = Path.Combine(temp.Path, ".side-tasks");
+        var first = SideTaskReports.List(root, [(new SideTaskLayout(root, "task"), began, true)], json: false, underWay: new Dictionary<string, FlowDollars> { ["task"] = new(1.84) });
+        Assert.EndsWith("  no model yet  0 turn(s), 1.84 USD so far, open now", first.Details![0], StringComparison.Ordinal);
+        var document = SideTaskReports.List(root, [(new SideTaskLayout(root, "task"), began, true)], json: true, underWay: new Dictionary<string, FlowDollars> { ["task"] = new(1.84) }).Data!.Single();
+        Assert.Equal("""{"usd":1.84,"atLeast":false,"uncounted":null}""", JsonNode.Parse(document)!["sideTasks"]![0]!["costSoFar"]!.ToJsonString());
     }
 
     /// <summary>

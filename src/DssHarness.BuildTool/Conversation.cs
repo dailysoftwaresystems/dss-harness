@@ -8,12 +8,13 @@ using DssHarness.Core.Results;
 namespace DssHarness.BuildTool;
 
 /// <summary>Reads each question, has it answered, and writes the answer, or why there is none.</summary>
-internal sealed class Conversation(string sdk, Stream input, Stream output)
+/// <param name="answered">Writes what a question asks, as members of the object begun; or says why it is not answered.</param>
+/// <param name="input">Where the questions come from.</param>
+/// <param name="output">Where the answers go.</param>
+internal sealed class Conversation(Func<Question, Utf8JsonWriter, string?> answered, Stream input, Stream output)
 {
     /// <summary>JSON-RPC's code of an error of the one asked.</summary>
     private const int NotAnswered = -32603;
-
-    private readonly MSBuildCalls _calls = new(sdk);
 
     /// <summary>The variables it was started with, which each question is answered in.</summary>
     private readonly Dictionary<string, string> _environment = Environment.GetEnvironmentVariables().Cast<DictionaryEntry>().ToDictionary(set => (string)set.Key, set => (string)set.Value!);
@@ -60,12 +61,12 @@ internal sealed class Conversation(string sdk, Stream input, Stream output)
 
             using var to = new Utf8JsonWriter(result, JsonDepth.Writer);
             to.WriteStartObject();
-            why = _calls.Answer(question, to);
+            why = answered(question, to);
             to.WriteEndObject();
         }
         catch (Exception ex) when (!KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
         {
-            // Whatever MSBuild, a project's logic or a member an SDK lacks raised: this question's why, the next answered on.
+            // Whatever MSBuild, the compiler, a project's logic or a member an SDK lacks raised: this question's why, the next answered on.
             why = $"{ex.GetType().Name}: {ex.Message}";
         }
 
@@ -109,7 +110,7 @@ internal sealed class Conversation(string sdk, Stream input, Stream output)
 }
 
 /// <summary>What is asked of a project.</summary>
-/// <param name="Method">What: <c>evaluate</c>, <c>preprocess</c>, <c>build</c>, or <c>renew</c>, which lets go of all it holds.</param>
+/// <param name="Method">What: of MSBuild, <c>evaluate</c>, <c>preprocess</c>, <c>build</c>, or <c>renew</c>, which lets go of all it holds; of a compiler, <c>ready</c>, which it answers once it is loaded, or <c>compile</c>.</param>
 /// <param name="Project">The project file's full path.</param>
 /// <param name="From">The folder a run of its own would be started from.</param>
 /// <param name="Given">The global properties, each value as a command line gives it.</param>
@@ -118,12 +119,13 @@ internal sealed class Conversation(string sdk, Stream input, Stream output)
 /// <param name="Items">The item types whose items are asked, of a build.</param>
 /// <param name="Target">The target built, of a build.</param>
 /// <param name="Into">The file a preprocessed project is written to.</param>
-internal sealed record Question(string Method, string Project, string From, Dictionary<string, string> Given, Dictionary<string, string> Environment, List<string> Properties, List<string> Items, string? Target, string? Into)
+/// <param name="Arguments">The compiler's command line.</param>
+internal sealed record Question(string Method, string Project, string From, Dictionary<string, string> Given, Dictionary<string, string> Environment, List<string> Properties, List<string> Items, string? Target, string? Into, List<string> Arguments)
 {
     /// <summary>The question <paramref name="method"/> of <paramref name="asked"/>.</summary>
     public static Question Of(string method, JsonPart asked)
     {
-        return new Question(method, Text("project")!, Text("from")!, Values("given", StringComparer.OrdinalIgnoreCase), Values("environment", StringComparer.Ordinal), Names("properties"), Names("items"), Text("target"), Text("into"));
+        return new Question(method, Text("project")!, Text("from")!, Values("given", StringComparer.OrdinalIgnoreCase), Values("environment", StringComparer.Ordinal), Names("properties"), Names("items"), Text("target"), Text("into"), Names("arguments"));
 
         string? Text(string name) => asked.TryGetProperty(name, out var value) ? value.GetString() : null;
 

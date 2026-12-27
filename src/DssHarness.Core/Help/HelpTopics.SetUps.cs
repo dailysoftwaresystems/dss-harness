@@ -51,7 +51,7 @@ public static partial class HelpTopics
         builder.AppendLine("to the program as written - no shell between, so no pipes, no redirection, no");
         builder.AppendLine("variables, no wildcards, and a word holding a space or a quote is that one word. What");
         builder.AppendLine("needs a shell is a script the command names. Its program is a tool declared under tools,");
-        builder.AppendLine("or a path inside the repository ('help tools'), and a relative path is read against");
+        builder.AppendLine("or a path inside the repository ('help host-tools'), and a relative path is read against");
         builder.AppendLine("where the command runs. A list of commands runs each in turn, each once the one before");
         builder.AppendLine("it exited 0:");
         builder.AppendLine();

@@ -9,6 +9,9 @@ public sealed record ProgramsReached(IReadOnlyList<UnitReached> Units, IReadOnly
 {
     /// <summary>Nothing reached, and nothing to say.</summary>
     public static ProgramsReached None { get; } = new([], []);
+
+    /// <summary>Why every unit of the leg runs, as a clause; <see langword="null"/> where those reached do.</summary>
+    public string? Whole { get; init; }
 }
 
 /// <summary>A unit that runs a program made of a file the changes come to.</summary>
@@ -95,6 +98,38 @@ public sealed record StartedPrograms(
     /// <summary>Every library of the build, whether a program links it or none does.</summary>
     public IReadOnlyList<StartedLibrary> Libraries { get; init; } = [];
 
+    /// <summary>What a change of how the build is made changes of the units; <see langword="null"/> where no change is one that may.</summary>
+    public StartedOtherwise? Otherwise { get; init; }
+
     /// <summary>Why it is not told what the build's compiles include, as a clause; <see langword="null"/> where it is, or was not asked.</summary>
     public string? Unread { get; init; }
+}
+
+/// <summary>What a change of how a leg's build is made changes of what its units start, as the build says it before and after (<see cref="Build.BuildChanges"/>).</summary>
+/// <param name="Whole">Why that is not told, as a clause, so every unit runs; <see langword="null"/> where it is.</param>
+public sealed record StartedOtherwise(string? Whole)
+{
+    /// <summary>By its name, each unit that is registered otherwise or runs what is made otherwise: the changes that come to it, and the way of the first of them, the unit's own step last.</summary>
+    public IReadOnlyDictionary<string, (IReadOnlyList<AffectedChange> Changes, IReadOnlyList<AffectedStep> Path)> Units { get; init; } = new Dictionary<string, (IReadOnlyList<AffectedChange>, IReadOnlyList<AffectedStep>)>();
+
+    /// <summary>What the build makes otherwise that no unit is said to read, by its path from the build directory.</summary>
+    public IReadOnlyList<string> Unread { get; init; } = [];
+
+    /// <summary>Each changed file a step of the project's own takes in (<see cref="Build.BuildChanges.Taken"/>).</summary>
+    public IReadOnlyList<string> Taken { get; init; } = [];
+
+    /// <summary>Each program of the build, whole, that runs what changed and that such a step takes in (<see cref="Build.BuildChanges.Programs"/>).</summary>
+    public IReadOnlySet<string> Programs { get; init; } = new HashSet<string>();
+
+    /// <summary>Each such file, or such a program, with the step whose use of it is not told (<see cref="Build.BuildChanges.Hidden"/>).</summary>
+    public IReadOnlyList<(string File, string Step, string? Directory)> Hidden { get; init; } = [];
+
+    /// <summary>Each changed file the build was asked of, from the tree's root (<see cref="Build.BuildChanges.Files"/>).</summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
+
+    /// <summary>Those of <see cref="Files"/> no configure read and no step takes in.</summary>
+    public IReadOnlyList<string> Unasked { get; init; } = [];
+
+    /// <summary>Whether anything of the build is otherwise.</summary>
+    public bool IsOtherwise { get; init; }
 }

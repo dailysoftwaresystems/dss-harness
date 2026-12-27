@@ -1,19 +1,36 @@
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace DssHarness.BuildTool;
 
 /// <summary>
 /// Answers what MSBuild makes of a project, question after question until its input ends: each a JSON-RPC message under a
 /// length header, as a language server takes one, answered in the order asked. Its one argument is the folder of the SDK
-/// whose MSBuild answers.
+/// whose MSBuild answers; or it is given <see cref="Compiler"/> and a compiler's assembly, which it then runs over each command
+/// line asked, as a start of that compiler would (<see cref="CompilerCalls"/>).
 /// </summary>
 public static class Program
 {
+    /// <summary>What it is told by, before the compiler's assembly, that it runs that.</summary>
+    private const string Compiler = "compiler";
+
     /// <summary>Runs until the input ends.</summary>
-    /// <param name="args">The SDK's folder.</param>
+    /// <param name="args">The SDK's folder; or <see cref="Compiler"/> and the compiler's assembly.</param>
     public static int Main(string[] args)
     {
+        if (args is [Compiler, var compiler])
+        {
+            // The runtime was told of no assembly beside this one: what this program needs of its own folder is found for its own
+            // assemblies alone, so a generator is never handed one.
+            var own = Path.GetDirectoryName(typeof(Program).Assembly.Location)!;
+            AppDomain.CurrentDomain.AssemblyResolve += (_, asked)
+                => asked.RequestingAssembly is { IsDynamic: false, Location: { Length: > 0 } by } && Path.GetDirectoryName(by) == own
+                    && Path.Combine(own, new AssemblyName(asked.Name).Name + ".dll") is var file && File.Exists(file) ? Assembly.LoadFrom(file) : null;
+            Compile(compiler);
+            return 0;
+        }
+
         if (args is not [var sdk])
         {
             Console.Error.WriteLine("error: it takes one argument: the folder of the SDK whose MSBuild answers");
@@ -25,10 +42,24 @@ public static class Program
             => Path.Combine(sdk, new AssemblyName(asked.Name).Name + ".dll") is var file && File.Exists(file) ? Assembly.LoadFrom(file) : null;
 
         Speak();
-
-        var (input, output) = OwnStreams.Take();
-        new Conversation(sdk, input, output).Run();
+        Build(sdk);
         return 0;
+    }
+
+    /// <summary>Answers what MSBuild makes of projects. Apart, so nothing it names is looked for before <see cref="Main"/> said where.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Build(string sdk)
+    {
+        var (input, output) = OwnStreams.Take();
+        new Conversation(new MSBuildCalls(sdk).Answer, input, output).Run();
+    }
+
+    /// <summary>Runs the compiler over each command line asked. Apart as <see cref="Build"/> is.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Compile(string compiler)
+    {
+        var (input, output) = OwnStreams.Take();
+        new Conversation(new CompilerCalls(compiler).Answer, input, output).Run();
     }
 
     /// <summary>

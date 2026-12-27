@@ -486,6 +486,12 @@ public static class FlowQuestions
     public static readonly IReadOnlyList<string> PersonsKinds = ["foldLostRows", "foldOverCells", BuildOutputs, CompilerId, Disagreement];
 
     /// <summary>
+    /// The question the run's budget asks at its reserve: whether to spend more. What asks for more money spends none of it,
+    /// so no advisor is asked about it (<see cref="FlowAnswerRules.OwesRecommendation"/>).
+    /// </summary>
+    public const string RunBudget = "runBudget";
+
+    /// <summary>
     /// The question a step that builds raises where the run could not tell from the repository which file witnesses a
     /// project's build (<see cref="BuildOutputsFill"/>): a person names one.
     /// </summary>
@@ -544,56 +550,6 @@ public static class FlowQuestions
 
         return kind == "pause" ? step?.QuestionType ?? How
             : options.Contains(Yes, StringComparer.Ordinal) && options.Contains(No, StringComparer.Ordinal) ? YesNo : How;
-    }
-
-    /// <summary>Each answer a release up to 0.7.2 said in another word than this one does, with the word it is now.</summary>
-    private static readonly IReadOnlyDictionary<(string Kind, string Answer), string> Renamed = new Dictionary<(string Kind, string Answer), string>
-    {
-        [("runBudget", "more")] = Yes,
-        [("openAgents", "retry")] = Yes,
-        [("openAgents", "stay")] = No,
-        [("recoveryBound", "direct")] = Fix,
-    };
-
-    /// <summary>The word this release says <paramref name="answer"/> to a question of <paramref name="kind"/> as, where an earlier one said another.</summary>
-    /// <param name="kind">The question's kind; null where it is not known, whose answers stand as they are.</param>
-    /// <param name="answer">The answer, as a record of an earlier release holds it.</param>
-    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(answer))]
-    internal static string? NowSaid(string? kind, string? answer)
-        => kind is not null && answer is not null ? Renamed.GetValueOrDefault((kind, answer), answer) : answer;
-
-    /// <summary>Whether an earlier release said some kind's answer as <paramref name="answer"/> and this one says it otherwise, so its kind is to be asked for (<see cref="NowSaid"/>).</summary>
-    /// <param name="answer">The answer, as a record holds it.</param>
-    internal static bool MayBeRenamed(string? answer) => Renamed.Keys.Any(renamed => renamed.Answer == answer);
-
-    /// <summary>
-    /// A question a release up to 0.7.2 recorded, as this one says it: its answers, the one recommended and each it was given
-    /// in this release's words, a budget's <c>no</c> in the place of its <c>abort</c>, the person's own idea last - in the place
-    /// of the text that release handed an agent - and its type. The one turning of such a question, made where its record is read.
-    /// </summary>
-    /// <param name="entry">The question, as that release's document holds it.</param>
-    internal static FlowQuestionEntry OfAnEarlierRelease(FlowQuestionEntry entry)
-    {
-        ArgumentNullException.ThrowIfNull(entry);
-
-        // The budget's own no is the abort it was: both stop the run there, and one of the two is offered.
-        string Offered(string answer) => (entry.Kind, answer) is ("runBudget", "abort") ? No : NowSaid(entry.Kind, answer);
-
-        IReadOnlyList<FlowQuestionOption> options =
-        [
-            .. entry.Options
-                .Where(option => option.Answer != Idea && (entry.Kind, option.Answer) is not ("ask", Answer))
-                .Select(option => Offered(option.Answer) is var now && now == option.Answer ? option : option with { Answer = now, Does = FlowAnswerDoes.Of(entry.Kind, now) }),
-            IdeaOption,
-        ];
-
-        return entry with
-        {
-            Options = options,
-            Type = TypeOf(entry.Kind, null, [.. options.Select(option => option.Answer)]),
-            Recommendation = entry.Recommendation is { Answer: { } recommended } given ? given with { Answer = Offered(recommended) } : entry.Recommendation,
-            Answers = [.. entry.Answers.Select(answer => answer with { Answer = NowSaid(entry.Kind, answer.Answer) })],
-        };
     }
 
     /// <summary>The person's own idea, as every question the advisor weighs one of offers it, last.</summary>

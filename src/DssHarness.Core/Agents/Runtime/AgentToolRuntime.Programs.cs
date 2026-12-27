@@ -223,8 +223,8 @@ public sealed partial class AgentToolRuntime
 
             for (var at = 0; judged.File is not null && outside is null && at < call.Arguments.Count; at++)
             {
-                outside = AgentProgramPaths.Refusal(call.Arguments[at], directory, _host.FileSystem, windows, _reach) is { } denied
-                    ? denied with { Reason = $"the argument '{ReportText.Printable(call.Arguments[at])}' names a path your call may not reach: {denied.Reason}; keep scripts and outputs under {AgentScratch.DirectoryName}/" }
+                outside = judged.Texts?.Contains(at) != true && AgentProgramPaths.Refusal(call.Arguments[at], directory, _host.FileSystem, windows, _reach) is { } denied
+                    ? denied with { Reason = $"the argument '{ReportText.Printable(call.Arguments[at])}' names a path your call may not reach: {denied.Reason}; {WayOfCode(judged)}keep scripts and outputs under {AgentScratch.DirectoryName}/" }
                     : null;
             }
 
@@ -234,7 +234,10 @@ public sealed partial class AgentToolRuntime
         }
         catch (Exception untold) when (KnownCauses.FileFailureOrUntoldPlace(untold))
         {
-            return ProgramRan.Refused(line, Program($"'{call.Program}' is refused: where it, or a word it is given, leads could not be told: {untold.Message.TrimEnd('.')}"));
+            await SystemSaidAsync(call.Program, untold).ConfigureAwait(false);
+            return ProgramRan.Refused(line, Program(
+                $"'{call.Program}' is refused: {(untold is UntoldPathException { Place: var place } ? $"what stands at '{ReportText.Printable(place)}', which it or a word it is given leads through," : "where it, or a word it is given, leads")} could not be looked at; "
+                + $"give each file by its path in your tree, and put code in a script under {AgentScratch.DirectoryName}/, named by its path"));
         }
 
         if (judged.File is not { } file)
@@ -350,15 +353,15 @@ public sealed partial class AgentToolRuntime
             }
             catch (ProgramStartException ex)
             {
-                return ProgramRan.Not($"'{call.Program}' could not be started: {ex.Message.TrimEnd('.')}");
+                return ProgramRan.Not($"'{call.Program}' could not be started: {await ToldAsync(call.Program, ex, ex.NoRoom ? "this machine has no room for one more process now: call it again later" : "the system refused to, as one that is no program of this machine's form, or may not be run here").ConfigureAwait(false)}");
             }
             catch (ProcessSlotRefusedException ex)
             {
-                return ProgramRan.Not($"'{call.Program}' was not started: {ex.Message.TrimEnd('.')}");
+                return ProgramRan.Not($"'{call.Program}' was not started: {await ToldAsync(call.Program, ex, Unstarted).ConfigureAwait(false)}");
             }
             catch (HarnessException ex) when (!began && KnownCauses.Answerable(ex))
             {
-                return ProgramRan.Not($"'{call.Program}' was not started: {ex.Message.TrimEnd('.')}");
+                return ProgramRan.Not($"'{call.Program}' was not started: {await ToldAsync(call.Program, ex, Unstarted).ConfigureAwait(false)}");
             }
             catch (Exception ex)
             {
@@ -463,11 +466,11 @@ public sealed partial class AgentToolRuntime
         }
         catch (PhaseOutputUnreadException unread)
         {
-            return (false, $"; its output could not be read back: {unread.Message.TrimEnd('.')}");
+            return (false, $"; its output could not be read back: {await ToldAsync("its log", unread, $"the system would not read its log; {Again}").ConfigureAwait(false)}");
         }
         catch (Exception unkept) when (output is not null && KnownCauses.FileFailure(unkept))
         {
-            return (false, $"; its output was not written to '{Said(output.Value.Full)}': {unkept.Message.TrimEnd('.')}");
+            return (false, $"; its output was not written to '{Said(output.Value.Full)}': {await ToldAsync(output.Value.Asked, unkept, $"the system would not write it; {Again}").ConfigureAwait(false)}");
         }
     }
 
@@ -519,9 +522,44 @@ public sealed partial class AgentToolRuntime
         }
         catch (HarnessException untold) when (KnownCauses.Answerable(untold))
         {
-            return $"is there already, and git could not say whether it tracks it ({untold.Message.TrimEnd('.')})";
+            return $"is there already, and git could not say whether it tracks it ({await ToldAsync(full, untold, "the system would not let it be looked at").ConfigureAwait(false)})";
         }
     }
+
+    private const string Unstarted = "the system refused something this tool asks of it first: call it again";
+
+    private const string Again = "call it again with out naming another file under " + AgentScratch.DirectoryName + "/";
+
+    /// <summary>How the program <paramref name="judged"/> allows is given its code by a file, for the refusal of a word that may have been that code; empty where it takes none in its words.</summary>
+    private static string WayOfCode(ProgramJudged judged)
+        => judged.Texts is not null ? $"code goes into a script under {AgentScratch.DirectoryName}/, named by its path; "
+            : judged.CodeFile is var (option, ending) ? $"its program goes into a file under {AgentScratch.DirectoryName}/, as {option} {AgentScratch.DirectoryName}/x.{ending}; "
+            : string.Empty;
+
+    /// <summary>
+    /// What the agent is told of <paramref name="met"/>: its own words, where this tool wrote them all; else <paramref name="otherwise"/>, for they hold the system's, in the language of the machine, which are the person's
+    /// (<see cref="SystemSaidAsync"/>).
+    /// </summary>
+    /// <param name="of">What it was met at.</param>
+    /// <param name="met">What was met.</param>
+    /// <param name="otherwise">The same in this tool's words, as a clause.</param>
+    private async Task<string> ToldAsync(string of, Exception met, string otherwise)
+    {
+        for (var at = met; at is not null; at = at.InnerException)
+        {
+            if (at is System.ComponentModel.Win32Exception || KnownCauses.FileFailureOrUntoldPlace(at))
+            {
+                await SystemSaidAsync(of, met).ConfigureAwait(false);
+                return otherwise;
+            }
+        }
+
+        return met.Message.TrimEnd('.');
+    }
+
+    /// <summary>Says to the person what the system said, which the agent's answer leaves out.</summary>
+    private async Task SystemSaidAsync(string of, Exception met)
+        => await _events.EmitAsync(new Notice(_run.Mask.Redact($"'{of}', of an agent's program: {met.Message.TrimEnd('.')}")) { SaysLeft = true }).ConfigureAwait(false);
 
     /// <summary>A refusal of a program by what it is.</summary>
     private static AgentPolicyAnswer.Denied Program(string why) => new(AgentProgramRule.Rule, AgentPolicySource.Builtin, why);
@@ -535,7 +573,7 @@ public sealed partial class AgentToolRuntime
     /// </summary>
     private async Task IsolationSaidAsync(ExecutionIsolation held)
     {
-        foreach (var said in new[] { held.Notice }.OfType<string>().Concat(held.LegacyWorktrees).Concat(held.HiddenOnADrive).Concat(held.UnreadiedSdks))
+        foreach (var said in new[] { held.Notice }.OfType<string>().Concat(held.LinkedWorktrees).Concat(held.HiddenOnADrive).Concat(held.UnreadiedSdks))
         {
             if (_isolationSaid.Add(said))
             {

@@ -1186,31 +1186,8 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// A ledger a release up to 0.7.2 left as a crash cut its legs' run - the lines so far in it, incomplete, and no record of
-    /// the run's own - is the account of the cut attempt by the lines it holds.
-    /// </summary>
-    [Fact]
-    public async Task ALedgerOf072_LeftAsItsLegsRan_IsTheCutAttemptsAccountStill()
-    {
-        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
-        var layout = await LayoutAsync(harness, repository);
-        var directory = layout.InstanceDirectory("checks", agent: null);
-        var records = Directory.CreateDirectory(repository.Combine("legs-run")).FullName;
-
-        Directory.CreateDirectory(directory);
-        File.WriteAllText(
-            Path.Combine(directory, OrchestratorLayout.StepLedgerFileName),
-            LedgerReport.From([new LegEntry { Leg = "linux", Verdict = LegVerdict.Passed, Duration = TimeSpan.FromSeconds(30) }], durationWarningFactor: 0)
-                .ToJson(HarnessExit.Incomplete, "its legs were still running: 1 leg had ended", records, run: RunId.New()) + "\n");
-
-        var cut = LegStepRunner.CutAccountOf(harness.FileSystem, layout, Run(new WorkflowStep { Name = "checks", Type = "build" }, repository.Path));
-
-        Assert.Equal([new FlowStepLeg("linux", "passed", 30.0)], cut!.Account.Legs);
-    }
-
-    /// <summary>
     /// A ledger that names an attempt before is no account of the cut one, whenever it was written, and the record of the run
-    /// it names is not looked at; one that names the cut attempt is its account, and says it named it.
+    /// it names is not looked at; one that names the cut attempt is its account.
     /// </summary>
     [Fact]
     public async Task ALedgerThatNamesAnotherAttempt_IsNoAccountOfTheCutOne()
@@ -1227,7 +1204,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
 
         Named(1);
         var own = LegStepRunner.CutAccountOf(harness.FileSystem, layout, run)!;
-        Assert.Equal((true, 1), (own.NamesItsAttempt, own.Account.N));
+        Assert.Equal(1, own.Account.N);
 
         void Named(int attempt)
             => File.WriteAllText(ledger, LedgerReport.From([], durationWarningFactor: 0).ToJson(HarnessExit.Incomplete, "its legs were still running", records, run: RunId.New(), attempt: attempt) + "\n");
@@ -1259,7 +1236,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         Directory.CreateDirectory(directory);
         File.WriteAllText(
             Path.Combine(directory, OrchestratorLayout.StepLedgerFileName),
-            LedgerReport.From([], durationWarningFactor: 0).ToJson(HarnessExit.Incomplete, "its legs were still running", records, run: RunId.New()) + "\n");
+            LedgerReport.From([], durationWarningFactor: 0).ToJson(HarnessExit.Incomplete, "its legs were still running", records, run: RunId.New(), attempt: 1) + "\n");
 
         using (var log = new RunLog(harness.FileSystem, harness.Output, new ManualClock(DateTimeOffset.UnixEpoch), "build", watch: null))
         {
@@ -1289,9 +1266,9 @@ public sealed partial class LegStepRunnerTests : IDisposable
         var report = LedgerReport.From(
             [new LegEntry { Leg = "linux", Verdict = LegVerdict.Failed, Digest = ResultDigest.Of([new Diagnostic("gcc", "error", null, "x undeclared")], [], []) }],
             durationWarningFactor: 0);
-        var document = JsonNode.Parse(report.ToJson(cancelled: false, unfinished: []))!;
+        var document = JsonNode.Parse(report.ToJson(cancelled: false, unfinished: [], attempt: 1))!;
 
-        // Said to have left out five diagnostics it neither holds nor counts: what no digest is.
+        // Said to have left out five diagnostics: what only a release up to 0.7.2 wrote.
         document["legs"]![0]!["digest"]!["leftOut"] = new JsonObject { ["diagnostics"] = 5 };
         Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory, OrchestratorLayout.StepLedgerFileName), document.ToJsonString() + "\n");
@@ -1315,7 +1292,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
             durationWarningFactor: 0);
 
         Directory.CreateDirectory(directory);
-        File.WriteAllText(Path.Combine(directory, OrchestratorLayout.StepLedgerFileName), report.ToJson(cancelled: false, unfinished: []) + "\n");
+        File.WriteAllText(Path.Combine(directory, OrchestratorLayout.StepLedgerFileName), report.ToJson(cancelled: false, unfinished: [], attempt: 1) + "\n");
 
         var cut = LegStepRunner.CutAccountOf(harness.FileSystem, layout, Run(new WorkflowStep { Name = "checks", Type = "test" }, repository.Path));
 
@@ -1897,7 +1874,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         harness.OrchestrationStore.WriteFlow(
             layout,
             new FlowFile(
-                1,
+                2,
                 "r1",
                 "flow",
                 "digest",
@@ -2998,15 +2975,14 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// A work item's test step whose filter read run.affectedTests while the record held units of no known giver - a run
-    /// a release from 0.6.21 to 0.7.2 began - runs each leg whole for them, saying why, and is the item's own run all the same: it asks each
+    /// A work item's test step whose filter read that which tests it reads is not known runs each leg whole for it, saying why, and is the item's own run all the same: it asks each
     /// leg to keep how each test came out, and keeps one result of each leg run whole under the key it filled, which the
     /// gate reads as the item's own result - never nothing, as a step that runs the run's work items together keeps - and
     /// each leg as that leg's whole choice, for what the run's work items kept, so the gate reads it as having selected every
     /// test of the leg.
     /// </summary>
     [Fact]
-    public async Task AWorkItemsTestStepRunWholeForUnitsOfNoKnownGiver_KeepsItsResultUnderItsKey_AsTheItemsOwnRun()
+    public async Task AWorkItemsTestStepRunWholeForWhatItsFilterReadAsNotKnown_KeepsItsResultUnderItsKey_AsTheItemsOwnRun()
     {
         var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
         const string Item = "rounds#1.items[0]";
@@ -3015,7 +2991,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
             Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed }], HarnessExit.Success, "passed"),
         };
         var step = new WorkflowStep { Name = "verify", Type = "test", FilterFrom = WorkflowStep.FilterFromNamed, Affected = "a" };
-        var whole = FlowAffectedTestsFile.Unsourced([new FlowAffectedTests("b", [], "items[1].verify", default) { Unsourced = ["Parser.*"] }], []);
+        var whole = FlowAffectedTestsFile.WholeFor(["it may hold what no one knows"]);
 
         var result = await TestRunner(harness, legs, new GivenAsk(null)).RunAsync(Run(step, repository.Path, instance: $"{Item}.verify") with { Together = whole, KeptUnder = "a" }, Token);
 
@@ -3024,7 +3000,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
 
         Assert.Equal(
-            "a release from 0.6.21 to 0.7.2 kept 'b''s units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded, so none is given its runner, and what it needs there is not known",
+            "its filter read that it may hold what no one knows",
             request.Together!("native").WholeBecause);
         Assert.Empty(request.Filters);
         Assert.True(request.EachTest);

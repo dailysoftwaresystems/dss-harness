@@ -227,22 +227,11 @@ public sealed class AgentService(
     public const string ReadsOnlyOption = "--reads-only";
 
     /// <summary>
-    /// The option of <see cref="CreateCommand"/> that once made an agent with no worktree, retired since every agent has a
-    /// tree of its own: refused, naming <see cref="ReadsOnlyOption"/>, which took its place.
-    /// </summary>
-    public const string RetiredNoWorktreeOption = "--no-worktree";
-
-    /// <summary>
     /// What a read-only agent's log names the bringing of its tree to the main checkout's HEAD, or to the commit its step
     /// names, by: the type of the one kind
     /// of step that works as such an agent, whose start asks it.
     /// </summary>
     public const string ReadyLine = "reason";
-
-    /// <summary>The refusal of <see cref="RetiredNoWorktreeOption"/>, naming what took its place: a constant, as the option's own name is.</summary>
-    public const string RetiredNoWorktree
-        = $"{RetiredNoWorktreeOption} is retired: every agent has a tree of its own now, and an agent that only reads is made with "
-            + $"{ReadsOnlyOption}, its tree brought to the main checkout's HEAD, or to the commit its step names, as each of its steps starts. Nothing was changed.";
 
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
     private readonly IGitClient _gitClient = gitClient;
@@ -282,8 +271,8 @@ public sealed class AgentService(
     /// <summary>
     /// Creates an agent, of either kind: with a worktree of its own whose work is folded, or - where
     /// <paramref name="readsOnly"/> is set - one that only reads, which the engine makes for a read-only reason step and
-    /// nothing else does: a tree of its own as well, made by the same making, at the main checkout's HEAD, for the step
-    /// attempt <paramref name="readiedFor"/> names where it names one. Held to the orchestrator's limit of open agents, save
+    /// nothing else does: a tree of its own as well, made by the same making, at the main checkout's HEAD or at
+    /// <paramref name="commit"/>, for the step attempt <paramref name="readiedFor"/> names where it names one. Held to the orchestrator's limit of open agents, save
     /// where a run asks it (<paramref name="byRun"/>, <see cref="AgentCreateRequest.ByRun"/>).
     /// </summary>
     private async Task<CommandOutcome> CreateAsync(
@@ -296,7 +285,8 @@ public sealed class AgentService(
         bool readsOnly,
         CancellationToken cancellationToken,
         AgentReadiedFor? readiedFor = null,
-        bool byRun = false)
+        bool byRun = false,
+        string? commit = null)
     {
         if (readsOnly && empty)
         {
@@ -391,14 +381,28 @@ public sealed class AgentService(
         if (readsOnly)
         {
             // Its record and its two directories are written, and its tree is made as the start of each of its steps makes
-            // one that is not there: by the one making of every agent's tree, at the main checkout's HEAD. The log line is
-            // the last of it.
+            // one that is not there: by the one making of every agent's tree, at the commit asked, else at the main checkout's
+            // HEAD. The log line is the last of it.
             CommandOutcome toRead;
 
             try
             {
-                toRead = await ReadyTreeAsync(context, layout, _store.ReadAgent(layout, agent)!, CreateCommand, sweeps: false, commit: null, asked: null, readiedFor, CreatedToRead, cancellationToken)
+                // A whole id is taken as it is, and the making says where the repository does not hold it; any other name is
+                // read now. One that names no commit is no attempt's: the step's start says so, in the words it has for it.
+                var at = commit?.Trim() is { Length: > 0 } named
+                    ? GitObjectId.IsWhole(named) ? named : await _gitClient.ResolveCommitAsync(context.Layout.MainCheckoutRoot, named, cancellationToken).ConfigureAwait(false)
+                    : null;
+                var made = commit is null || at is not null ? readiedFor : null;
+
+                toRead = await ReadyTreeAsync(context, layout, _store.ReadAgent(layout, agent)!, CreateCommand, sweeps: false, at, at is null ? null : commit, made, CreatedToRead, cancellationToken)
                     .ConfigureAwait(false);
+
+                if (!toRead.Succeeded && at is not null && await _gitClient.ResolveCommitAsync(context.Layout.MainCheckoutRoot, at, cancellationToken).ConfigureAwait(false) is null)
+                {
+                    toRead = CommandOutcome.Refused(
+                        $"'{ReportText.Printable(commit!)}', the commit asked for the tree of agent '{agent}' of '{orchestrator}', names no commit of the repository; "
+                        + "name one the main checkout's repository holds. The agent was created to only read, and its tree was not made.");
+                }
             }
             catch (Exception ex) when (Unfinished(ex))
             {
@@ -414,7 +418,7 @@ public sealed class AgentService(
             // its tree, and the start of its next step makes a tree that is not there.
             CommandOutcome CreatedToRead(CommandOutcome made) => made.Facts is AgentReady ready
                 ? CommandOutcome.Ok(
-                    $"Agent '{agent}' of '{orchestrator}' was created to only read: its tree is the main checkout's HEAD, brought there again - or to the commit its step names - as each of its "
+                    $"Agent '{agent}' of '{orchestrator}' was created to only read: its tree is {(ready.Asked is null ? "the main checkout's HEAD, brought there again" : $"the commit {ReportText.Commit(ready.Commit)}, brought to the main checkout's HEAD again")} - or to the commit its step names - as each of its "
                     + $"steps starts, and nothing it writes there or in '{taken.WorkDirectory}' is ever folded",
                     [$"record {taken.RecordFile}", ready.Tree, $"base {OrchestrationReports.Base(ready.Commit)}", taken.WorkDirectory, taken.PlansDirectory])
                 : KnownCauses.PartWay(made, HarnessExit.Incomplete).Outcome(
@@ -675,6 +679,7 @@ public sealed class AgentService(
                 [
                     created.Path,
                     $"base {OrchestrationReports.Base(baseCommit)}",
+                    .. created.Submodules,
                     seed.Empty ? "handed nothing, as asked" : $"handed {ReportText.Counted(handed, "path")} of the main tree's uncommitted state",
                     .. NotHanded(handable),
                     .. notes,
@@ -1628,13 +1633,17 @@ public sealed class AgentService(
             return stop;
         }
 
+        var modules = new AgentSubmodules(_gitClient, _fileSystem);
+
         if (!apply)
         {
+            var goes = await modules.DiscardedAsync(main, path, from, to, cancellationToken).ConfigureAwait(false);
+
             return Dry(
                 json,
                 context.Layout,
                 RebaseCommand,
-                CommandOutcome.Ok($"dry run: the base of {Lower(Agent(record))} would move {moving}; pass --apply to move it", [.. RebaseLines(plan!, applied: false)]),
+                CommandOutcome.Ok($"dry run: the base of {Lower(Agent(record))} would move {moving}; pass --apply to move it", [.. RebaseLines(plan!, applied: false), .. goes]),
                 RequestStanding.Sound,
                 new Typed([], [], planned),
                 path);
@@ -1688,6 +1697,9 @@ public sealed class AgentService(
             // then HEAD and the index move, then the record names the new base: stopped anywhere, its record says where it
             // was going and its worktree stands on one of the two commits, so running it again finishes it there - and every
             // other command refuses it until then, since what was written would read as the agent's work.
+            IReadOnlyList<string> submodules = [];
+            IReadOnlyList<string> lost = [];
+
             try
             {
                 if (!finishing || !told.SequenceEqual(record.MovingWith ?? [], StringComparer.Ordinal))
@@ -1704,6 +1716,12 @@ public sealed class AgentService(
                 // such a name for its own removal only where so recorded, git leaving the index and the disk alike after it
                 // and after a git rm of the agent's session.
                 ExceptionDispatchInfo? stoppedAt = null;
+
+                // The submodules the new base has no more go first, as git writes no file where one stands; the rest come last,
+                // before the record names the new base, so a move stopped between them is finished by the next.
+                // What goes with them is asked first, and said however the move ends: run again, it finds them gone.
+                lost = await modules.DiscardedAsync(main, path, from, to, CancellationToken.None).ConfigureAwait(false);
+                var listed = await modules.TakeOutAsync(main, path, from, to, CancellationToken.None).ConfigureAwait(false);
 
                 try
                 {
@@ -1740,6 +1758,13 @@ public sealed class AgentService(
                 }
 
                 await _gitClient.ResetToAsync(path, to, CancellationToken.None).ConfigureAwait(false);
+                (submodules, var unplaced) = await modules.PlaceMovedAsync(record.Worktree!, main, path, to, listed, discards: false, CancellationToken.None).ConfigureAwait(false);
+
+                if (unplaced is not null)
+                {
+                    throw GitFailure.Of(unplaced);
+                }
+
                 _store.UpdateAgent(layout, record.Name, current => current with { Base = to, Moving = null, MovingWith = null, MovingRemoved = null });
             }
             catch (Exception ex) when (Unfinished(ex))
@@ -1749,10 +1774,10 @@ public sealed class AgentService(
                 return partWay.Outcome(
                     $"Moving the base of {Lower(Agent(record))} {moving} stopped part way: {ReportText.Sentence(partWay.Why)} Its worktree may hold part of what the new "
                     + $"base brings; run {again} again once that is dealt with, and it finishes it.",
-                    [recordLine]);
+                    [recordLine, .. lost]);
             }
 
-            var details = new List<string>(RebaseLines(plan, applied: true));
+            var details = new List<string>([.. RebaseLines(plan, applied: true), .. submodules, .. lost]);
 
             // Once its record names the new base, the main checkout keeps that commit as the base and the move's keepalive goes.
             if (await WorktreeKeepalive.SettleAsync(_gitClient, main, record.Worktree!, to, CancellationToken.None).ConfigureAwait(false) is { } unsettled)
@@ -2077,6 +2102,7 @@ public sealed class AgentService(
                 return Dry(json, context.Layout, FoldCommand, refused, standing, typed, heldTrees);
             }
 
+            var apart = await new AgentSubmodules(_gitClient, _fileSystem).NotFoldedAsync(context.Layout.MainCheckoutRoot, path, record.Base!, cancellationToken).ConfigureAwait(false);
             var (tail, line) = Ending(FoldCommand, record, allowances, measured.Rows.Batch, "write them");
 
             // What a manual lane cannot prove is said where its records were judged: no stored stream holds its calls, so
@@ -2092,7 +2118,7 @@ public sealed class AgentService(
                 CommandOutcome.Ok(
                     $"dry run: folding {Lower(Agent(record))} writes {ReportText.Counted(measured.Plan!.Written.Count, "path")} into the main tree, "
                     + $"{Merging(measured.Plan, "merges")}{Handing(measured.Plan, "hands")}removes {measured.Plan.Deleted.Count} and applies {ReportText.Counted(measured.Rows.Planned, "row")}; {tail}",
-                    [.. OrchestrationReports.FoldAndRowLines(measured.Plan, measured.Rows, place.RowsDirectory, applied: false), .. judged, .. line]),
+                    [.. OrchestrationReports.FoldAndRowLines(measured.Plan, measured.Rows, place.RowsDirectory, applied: false), .. apart, .. judged, .. line]),
                 standing,
                 typed,
                 heldTrees);
@@ -2130,6 +2156,9 @@ public sealed class AgentService(
                 return unexpected;
             }
 
+            // What the agent changed in a submodule stays behind, and is named before anything is written.
+            var apart = await new AgentSubmodules(_gitClient, _fileSystem).NotFoldedAsync(context.Layout.MainCheckoutRoot, path, record.Base!, cancellationToken).ConfigureAwait(false);
+
             // Every refusal of the fold has passed: swept right before its first write (Swept).
             Swept(layout, FoldCommand);
 
@@ -2143,7 +2172,7 @@ public sealed class AgentService(
                 $"folded {Lower(Agent(record))}: wrote {ReportText.Counted(measured.Plan!.Written.Count, "path")} into the main tree, "
                 + $"{Merging(measured.Plan, "merged")}{Handing(measured.Plan, "handed")}removed {measured.Plan.Deleted.Count} and applied {ReportText.Counted(written.Rows.Planned, "row")}; its worktree is kept, and what the fold wrote is "
                 + "recorded as shared, so a fold after a review weighs the agent's change of it",
-                [.. OrchestrationReports.FoldAndRowLines(measured.Plan, written.Rows, place.RowsDirectory, applied: true), .. written.Notes, .. Records(place)]);
+                [.. OrchestrationReports.FoldAndRowLines(measured.Plan, written.Rows, place.RowsDirectory, applied: true), .. apart, .. written.Notes, .. Records(place)]);
         }).ConfigureAwait(false);
     }
 
@@ -3119,7 +3148,7 @@ public sealed class AgentService(
 
                 try
                 {
-                    stamp = WorktreeStamp.Of(_fileSystem, target.Standing.AdministrativeDirectory!, record.OwnRepository);
+                    stamp = WorktreeStamp.Of(_fileSystem, target.Standing.AdministrativeDirectory!);
                 }
                 catch (Exception ex) when (KnownCauses.FileFailure(ex))
                 {
@@ -3132,7 +3161,7 @@ public sealed class AgentService(
                 if (stamp is null)
                 {
                     return await EndedAsync(CommandOutcome.Refused(
-                        $"{was}. git names no '{WorktreeStamp.FileOf(record.OwnRepository)}' in the git directory of '{path}', so whether it is the worktree closed then "
+                        $"{was}. git names no '{WorktreeStamp.FileName}' in the git directory of '{path}', so whether it is the worktree closed then "
                         + $"or one made there since cannot be told. Nothing of it was read or removed: once what it holds is copied out, {removal} "
                         + $"removes it, and {again} then finishes this agent.")).ConfigureAwait(false);
                 }
@@ -3401,7 +3430,7 @@ public sealed class AgentService(
         // nothing: forgotten here, as delete-worktree forgets it with the worktree. One that cannot be is what is left, whichever
         // was to forget it (StoppedBy).
         var unforgotten = removal is null
-            ? await WorktreeKeepalive.ForgetAsync(_gitClient, target.Context.Layout.MainCheckoutRoot, target.Address.Name, CancellationToken.None).ConfigureAwait(false)
+            ? await WorktreeKeepalive.ForgetAsync(_gitClient, _fileSystem, target.Context.Layout.MainCheckoutRoot, target.Address.Name, CancellationToken.None).ConfigureAwait(false)
             : removal.Unforgotten;
 
         // The exit code alone is not proof - and a removal a place the walk could not see past stopped part way ends the
@@ -4465,8 +4494,8 @@ public sealed class AgentService(
     {
         try
         {
-            return (WorktreeStamp.Of(_fileSystem, target.Standing.AdministrativeDirectory!, target.Record.OwnRepository)
-                ?? throw new IOException($"git names no '{WorktreeStamp.FileOf(target.Record.OwnRepository)}' in its git directory"), null);
+            return (WorktreeStamp.Of(_fileSystem, target.Standing.AdministrativeDirectory!)
+                ?? throw new IOException($"git names no '{WorktreeStamp.FileName}' in its git directory"), null);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -5009,7 +5038,7 @@ public sealed class AgentService(
             return new AgentAt(CommandOutcome.Refused($"{Agent(record)} is not whole - making it stopped part way: {MakingUnfinished(record, seed: null)}."));
         }
 
-        if (record.OwnRepository && await UnkeptAsync(context, record, cancellationToken).ConfigureAwait(false) is { } unkept)
+        if (await UnkeptAsync(context, record, cancellationToken).ConfigureAwait(false) is { } unkept)
         {
             return new AgentAt(unkept);
         }
@@ -5098,7 +5127,6 @@ public sealed class AgentService(
             + "Nothing was read, written or removed. What a removal that stopped part way leaves is finished by "
             + $"{OrchestrationReports.Line(WorktreeService.DeleteCommand, WorktreeAddress.Nested(record.Orchestrator, record.Name).Name, "--force")} once what it holds is kept.",
         Standing.Foreign => $"{Agent(record)}: '{path}' is not a worktree of this repository - {standing.Why}. Nothing was read, written or removed.",
-        Standing.Moved => $"{Agent(record)}: {standing.Why}. Nothing was read, written or removed.",
         _ => $"Whether '{path}', the worktree of {Lower(Agent(record))}, is a worktree of this repository cannot be told: {ReportText.Sentence(standing.Why ?? string.Empty)} Nothing was read, written or removed.",
     };
 
@@ -5934,7 +5962,8 @@ public sealed class AgentService(
                 request.ReadsOnly,
                 cancellationToken,
                 request.ReadiedFor,
-                request.ByRun).ConfigureAwait(false));
+                request.ByRun,
+                request.Commit).ConfigureAwait(false));
     }
 
     /// <inheritdoc cref="IAgentService.ReadyAsync(AgentReadyRequest, CancellationToken)"/>
@@ -5999,8 +6028,8 @@ public sealed class AgentService(
     /// <summary>
     /// Brings the tree of an agent that only reads to the main checkout's HEAD - or to <paramref name="commit"/>, where one
     /// was asked - held while it is written as every agent's worktree is: made where nothing is at its path - by the one
-    /// making of every agent's tree (<see cref="IWorktreeService.CreateAtAsync"/>), at the main checkout's HEAD, and brought
-    /// on to the commit asked where that is another - else, where its repository stands there, brought to that commit with
+    /// making of every agent's tree (<see cref="IWorktreeService.CreateAtAsync"/>), at that commit in the first
+    /// place - else, where its repository stands there, brought to that commit with
     /// whatever the agent wrote there before discarded (<see cref="BringToAsync"/>); anything else there is refused, nothing
     /// read, written or removed. Before the making or the bringing touches the tree its record names no step attempt as
     /// the one it stands for (<see cref="AgentRecord.ReadiedFor"/>), so one stopped part way is never read as a tree any
@@ -6074,6 +6103,7 @@ public sealed class AgentService(
                 var target = commit is null ? "the main checkout's HEAD" : ReportText.Commit(commit);
                 string stands;
                 bool made;
+                IReadOnlyList<string> submodules = [];
 
                 // The record names nobody the tree stands for before anything of the tree is touched: a making or a bringing
                 // stopped part way leaves none that names an attempt, neither the one before it nor the one it is for, whose next
@@ -6096,7 +6126,7 @@ public sealed class AgentService(
                         BroughtForNone();
 
                         // Never interrupted from here: git killed part way through making a tree leaves one half made.
-                        var created = await _worktrees.CreateAtAsync(main, address, CancellationToken.None).ConfigureAwait(false);
+                        var created = await _worktrees.CreateAtAsync(main, address, CancellationToken.None, commit).ConfigureAwait(false);
 
                         if (!created.Succeeded || created.BaseCommit is not { } at)
                         {
@@ -6105,35 +6135,20 @@ public sealed class AgentService(
                                 : created.Outcome;
                         }
 
-                        (stands, made) = (at, true);
-
-                        // Made at the main checkout's HEAD, by the one making: a commit asked that is another is where it is
-                        // brought on, as a tree that was there is brought.
-                        if (commit is not null && commit != at)
-                        {
-                            var (on, unbrought) = await BringToAsync(main, address, path, commit).ConfigureAwait(false);
-
-                            if (unbrought is not null)
-                            {
-                                return GitFailure.Answer($"The tree of {Lower(Agent(record))} was made at '{path}', at the main checkout's HEAD, and not brought to {target}: {ReportText.Sentence(unbrought)}");
-                            }
-
-                            stands = on!;
-                        }
-
+                        (stands, made, submodules) = (at, true, created.Submodules);
                         break;
 
                     case Standing.Registered:
                         BroughtForNone();
 
-                        var (brought, failure) = await BringToAsync(main, address, path, commit).ConfigureAwait(false);
+                        var (brought, failure, placed) = await BringToAsync(main, address, path, commit, record.Base).ConfigureAwait(false);
 
                         if (failure is not null)
                         {
                             return GitFailure.Answer($"The tree of {Lower(Agent(record))}, '{path}', was not brought to {target}: {ReportText.Sentence(failure)}");
                         }
 
-                        (stands, made) = (brought!, false);
+                        (stands, made, submodules) = (brought!, false, placed);
                         break;
 
                     default:
@@ -6158,7 +6173,7 @@ public sealed class AgentService(
                     made
                         ? $"made the tree of {Lower(Agent(record))} at {where}"
                         : $"brought the tree of {Lower(Agent(record))} to {where}, whatever was written in it discarded",
-                    [path, $"base {OrchestrationReports.Base(stands)}", recordLine])
+                    [path, $"base {OrchestrationReports.Base(stands)}", .. submodules, recordLine])
                     with
                 {
                     Facts = new AgentReady(record.Orchestrator, record.Name, path, stands, made, asked),
@@ -6179,24 +6194,30 @@ public sealed class AgentService(
     /// <param name="address">The agent's address, which names the keepalive.</param>
     /// <param name="path">The agent's repository.</param>
     /// <param name="commit">The commit it is brought to, one the main checkout's repository holds; null for the main checkout's HEAD.</param>
-    private async Task<(string? Commit, string? Failure)> BringToAsync(string mainCheckoutRoot, WorktreeAddress address, string path, string? commit)
+    /// <param name="from">The commit it stands at, as its record names it; null where it names none.</param>
+    private async Task<(string? Commit, string? Failure, IReadOnlyList<string> Submodules)> BringToAsync(string mainCheckoutRoot, WorktreeAddress address, string path, string? commit, string? from)
     {
         if ((commit ?? await _gitClient.ResolveCommitAsync(mainCheckoutRoot, "HEAD", CancellationToken.None).ConfigureAwait(false)) is not { } head)
         {
-            return (null, $"'{ReportText.Printable(mainCheckoutRoot)}' has no commit yet; commit something there first. Nothing was changed");
+            return (null, $"'{ReportText.Printable(mainCheckoutRoot)}' has no commit yet; commit something there first. Nothing was changed", []);
         }
 
         if (await WorktreeKeepalive.WriteBaseAsync(_gitClient, mainCheckoutRoot, address.Name, head, CancellationToken.None).ConfigureAwait(false) is { } unkept)
         {
             return (null, $"the commit it is brought to, {ReportText.Commit(head)}, could not be kept alive in the main checkout as '{WorktreeKeepalive.BaseRef(address.Name)}': "
-                + $"{ReportText.Sentence(unkept)} Nothing of the tree was changed");
+                + $"{ReportText.Sentence(unkept)} Nothing of the tree was changed", []);
         }
+
+        // Its submodules move with it: those the commit has no more go before git moves the tree, and the rest are brought after,
+        // whatever was written in one discarded as in the tree.
+        var modules = new AgentSubmodules(_gitClient, _fileSystem);
+        var listed = await modules.TakeOutAsync(mainCheckoutRoot, path, from, head, CancellationToken.None).ConfigureAwait(false);
 
         var checkedOut = await _gitClient.RunAsync(path, ["checkout", "--quiet", "--force", "--detach", head], cancellationToken: CancellationToken.None).ConfigureAwait(false);
 
         if (!checkedOut.Succeeded)
         {
-            return (null, $"git could not check out {ReportText.Commit(head)} in it: {checkedOut.FailureMessage}");
+            return (null, $"git could not check out {ReportText.Commit(head)} in it: {checkedOut.FailureMessage}", []);
         }
 
         // Forced twice, so a repository the agent made inside its tree goes too; ignored files as well, so what it built goes
@@ -6205,14 +6226,14 @@ public sealed class AgentService(
 
         if (!cleaned.Succeeded)
         {
-            return (null, $"git could not take out of it what it does not track: {cleaned.FailureMessage}");
+            return (null, $"git could not take out of it what it does not track: {cleaned.FailureMessage}", []);
         }
 
         var at = await _gitClient.ResolveCommitAsync(path, "HEAD", CancellationToken.None).ConfigureAwait(false);
 
         if (at != head)
         {
-            return (null, $"it was checked out at {ReportText.Commit(head)}, and its HEAD reads {(at is null ? "no commit" : ReportText.Commit(at))}");
+            return (null, $"it was checked out at {ReportText.Commit(head)}, and its HEAD reads {(at is null ? "no commit" : ReportText.Commit(at))}", []);
         }
 
         // What was in the tree is discarded on purpose, a commit made in it too: HEAD's log, which says HEAD went away from it,
@@ -6221,21 +6242,28 @@ public sealed class AgentService(
 
         if (!forgotten.Succeeded)
         {
-            return (null, $"git could not take what HEAD was moved off out of its log: {forgotten.FailureMessage}");
+            return (null, $"git could not take what HEAD was moved off out of its log: {forgotten.FailureMessage}", []);
+        }
+
+        var (submodules, unplaced) = await modules.PlaceMovedAsync(address.Name, mainCheckoutRoot, path, head, listed, discards: true, CancellationToken.None).ConfigureAwait(false);
+
+        if (unplaced is not null)
+        {
+            return (null, unplaced, []);
         }
 
         var status = await _gitClient.RunAsync(path, ["status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=all"], cancellationToken: CancellationToken.None).ConfigureAwait(false);
 
         if (!status.Succeeded)
         {
-            return (null, $"what it holds could not be read: {status.FailureMessage}");
+            return (null, $"what it holds could not be read: {status.FailureMessage}", []);
         }
 
         IReadOnlyList<string> left = [.. status.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(entry => entry.Length > 3 ? entry[3..] : entry)];
 
         return left.Count == 0
-            ? (head, null)
-            : (null, $"git still lists {ReportText.Counted(left.Count, "path")} in it that the commit does not hold as it is: {Names.All(left)}");
+            ? (head, null, submodules)
+            : (null, $"git still lists {ReportText.Counted(left.Count, "path")} in it that the commit does not hold as it is: {Names.All(left)}", []);
     }
 
     /// <inheritdoc cref="IAgentService.SeedAsync(AgentSeedRequest, CancellationToken)"/>

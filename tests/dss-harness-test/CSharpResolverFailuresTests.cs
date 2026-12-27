@@ -46,7 +46,7 @@ public sealed class CSharpResolverFailuresTests
             "no JSON" => Answering(build, project, MsbuildStep.CommandLine, "Build succeeded.\n", "the build tool gives no compiler command line of it for net10.0: it answered no JSON"),
             "wrong JSON" => Answering(build, project, MsbuildStep.CommandLine, "{ not json\n", $"the build tool gives no compiler command line of it for net10.0: its answer is no JSON: {Unparsed("{ not json\n")}"),
             "unread" => Answering(build, project, MsbuildStep.CommandLine, Items("/langversion:bogus", "Shop.cs"), $"its compiler command line does not read: {Unread(temp.Combine("App"), "/langversion:bogus", "Shop.cs")}"),
-            "missing source" => Answering(build, project, MsbuildStep.CommandLine, Items("/target:library", "Gone.cs"), $"its source '{temp.Combine("App", "Gone.cs")}' is not there"),
+            "missing source" => Answering(build, project, MsbuildStep.CommandLine, Items("/target:library", "Gone.cs"), "its source 'App/Gone.cs' is not there"),
             _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, "no such failure"),
         };
 

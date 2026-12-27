@@ -82,7 +82,8 @@
           "description",
           "where",
           "evidence",
-          "blocks"
+          "blocks",
+          "reaches"
         ],
         "properties": {
           "title": {
@@ -118,6 +119,15 @@
           "blocks": {
             "type": "boolean",
             "description": "True only where it stops your own work."
+          },
+          "reaches": {
+            "type": "string",
+            "enum": [
+              "nothing",
+              "rare",
+              "more"
+            ],
+            "description": "What it reaches today: nothing, where nothing meets it; rare, where only a rare case does; more for every other, and wherever you do not know."
           }
         }
       }

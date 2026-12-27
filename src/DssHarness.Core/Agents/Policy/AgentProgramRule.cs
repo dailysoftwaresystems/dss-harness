@@ -100,6 +100,12 @@ internal readonly record struct ProgramJudged(string? File, string? Refusal, boo
     /// <summary>Why it is run inside the isolation alone though it is known, as a sentence; null where that is no matter.</summary>
     public string? Unheld { get; init; }
 
+    /// <summary>Where among the call's arguments stand those that are code written out for it, or for a program they have it start (<see cref="ProgramTable.TextsAt"/>): run as a script of the agent's is, and no path. Null where none of these programs is one the table knows to take code so.</summary>
+    public IReadOnlySet<int>? Texts { get; init; }
+
+    /// <summary>The option that names a file of code to the last program whose code written out is judged as any word is, and how such a file's name ends (<see cref="ProgramRow.CodeFile"/>); null where the call starts none.</summary>
+    public (string Option, string Ending)? CodeFile { get; init; }
+
     /// <summary>What keeps it from code of packages no agent wrote where no isolation holds it: words, an environment and what the answer says; null where nothing need.</summary>
     public PackageHooks? Kept { get; init; }
 }
@@ -181,6 +187,8 @@ internal static class AgentProgramRule
         string? unheld = null;
         PackageHooks? kept = null;
         var npmRead = 1;
+        HashSet<int>? texts = null;
+        (string Option, string Ending)? codeFile = null;
 
         // Each program the words have another start is judged as the one the call names is: uv run pytest, npx eslint.
         for (ProgramStarted? started = null; ;)
@@ -222,6 +230,20 @@ internal static class AgentProgramRule
 
             var (name, own) = Read(called, judged.File, ground);
 
+            // A program's own words are the last of the call's: one it was given otherwise is none of them.
+            var row = own ? null : ProgramTable.RowOf(name);
+            var written = row is null ? null : ProgramTable.TextsOf(row, name);
+            texts ??= written is null ? null : [];
+            codeFile = row?.CodeFile ?? codeFile;
+
+            foreach (var text in written is null ? [] : ProgramTable.TextsAt(row!, written, next is null ? words : [.. words.Take(next.At)]))
+            {
+                if (arguments.Count - words.Count + text is var at and >= 0 && arguments[at] == words[text])
+                {
+                    texts!.Add(at);
+                }
+            }
+
             if (AgentProgramStarts.FileOrScript(name, words) is { } script && !IsFile(ground, script))
             {
                 return new(null, $"{said}'{called}' {Starts(AgentProgramStarts.Untold(script))}");
@@ -234,7 +256,7 @@ internal static class AgentProgramRule
                 return new(null, $"{said}'{called}' {given}");
             }
 
-            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files), setting => DenoSettings(ground, words, setting), () => NpmsPlace(ground), () => NpmrcOutside(ground), () => ComposersPlace(ground));
+            var hooks = AgentProgramStarts.HooksOf(name, next is null ? words : [.. words.Take(next.At)], started is null, () => ProgramTable.IsNamed(name, "composer") ? ComposerVersion(judged.File, ground.Files) : NpmVersion(judged.File, ground.Files), setting => DenoSettings(ground, words, setting), () => NpmsPlace(ground), () => NpmrcOutside(ground), () => NpmrcNamed(ground, static name => name is "cache" or "logs-dir") is not null, () => ComposersPlace(ground));
 
             if (hooks is { Everywhere: true, Unheld: { } everywhere })
             {
@@ -247,7 +269,7 @@ internal static class AgentProgramRule
 
             if (next is null)
             {
-                return new(file, null) { By = by, Known = known, Unheld = unheld, Kept = unheld is null ? kept : null };
+                return new(file, null) { By = by, Known = known, Unheld = unheld, Kept = unheld is null ? kept : null, Texts = texts, CodeFile = codeFile };
             }
 
             started = next;
@@ -389,13 +411,20 @@ internal static class AgentProgramRule
     /// the tree, as a clause; null where none does: a <c>workspace</c>, which may be a folder outside, another file of settings, which may name one, and a name not made of the letters npm's own settings and a registry's are named by, which npm may read as another: by a quote, an escape, a <c>${NAME}</c>, or the <c>;</c> or <c>#</c> that ends it.
     /// </summary>
     private static string? NpmrcOutside(ProgramGround ground)
+        => NpmrcNamed(ground, static name => name is "" or "workspace" or "userconfig" or "globalconfig" || !name.All(static letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_' or '.' or ':' or '/' or '@' or '%' or '~'));
+
+    /// <summary>
+    /// The first setting <paramref name="asks"/> takes by its name, a list's without its brackets, of an <c>.npmrc</c> in the directories of the tree at and above where npm starts, as a clause that names the
+    /// file; one that is not read is said so. Null where there is none.
+    /// </summary>
+    private static string? NpmrcNamed(ProgramGround ground, Func<string, bool> asks)
     {
         var asked = Above(Stands(ground)).TakeWhile(directory => Place(ground, directory) is { } place && ground.InTree(place));
         string? met = null;
 
         foreach (var file in asked.Select(folder => Path.Combine(folder, ".npmrc")))
         {
-            if (Holds(ground, file, text => (met = text.Split('\r', '\n').Select(static line => line.Split('=')[0].Trim()).FirstOrDefault(Outside)) is not null) == true)
+            if (Holds(ground, file, text => (met = text.Split('\r', '\n').Select(static line => line.Split('=')[0].Trim()).FirstOrDefault(Asked)) is not null) == true)
             {
                 return $"'{file}' {(met is null ? "is not read" : $"sets '{ReportText.Printable(met)}'")}";
             }
@@ -403,11 +432,11 @@ internal static class AgentProgramRule
 
         return null;
 
-        static bool Outside(string name)
+        bool Asked(string name)
         {
             var plain = name.EndsWith("[]", StringComparison.Ordinal) ? name[..^2] : name;
 
-            return name is not ("" or [';' or '#', ..]) && (plain is "" or "workspace" or "userconfig" or "globalconfig" || !plain.All(static letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_' or '.' or ':' or '/' or '@' or '%' or '~'));
+            return name is not ("" or [';' or '#', ..]) && asks(plain);
         }
 
         static IEnumerable<string> Above(string directory)

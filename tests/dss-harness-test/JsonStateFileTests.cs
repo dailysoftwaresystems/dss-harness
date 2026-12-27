@@ -139,7 +139,6 @@ public sealed class JsonStateFileTests
     [Theory]
     [InlineData("a state file")]
     [InlineData("a log's line")]
-    [InlineData("a frozen definition")]
     [InlineData("the configuration")]
     [InlineData("a host agent's request")]
     [InlineData("a sync's answer")]
@@ -150,7 +149,6 @@ public sealed class JsonStateFileTests
         {
             "a state file" => JsonStateFile.Options,
             "a log's line" => JsonStateFile.LineOptions,
-            "a frozen definition" => FrozenDefinition.ReadOptions,
             "the configuration" => DssHarness.Core.Configuration.JsonConfigOptions.Default,
             "a host agent's request" => DssHarness.Core.Hosts.HostAgentProtocol.JsonOptions,
             "a sync's answer" => DssHarness.Core.Sync.SyncServe.JsonOptions,

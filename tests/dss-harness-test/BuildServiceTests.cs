@@ -9286,6 +9286,81 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// What the configure of the side before puts in the way of what is removed after it - a link to a directory that holds one of the tree's name - is never followed: what it leads to stands, and every test
+    /// is left to run.
+    /// </summary>
+    [Fact]
+    public async Task TheSideBefore_WhoseConfigurePutsALinkInItsWay_IsRemovedByWayOfNone()
+    {
+        using var temp = new TempDirectory();
+        using var others = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var name = Path.GetFileName(temp.Path);
+        others.WriteFile($"{name}/kept.c", "int kept;");
+        await factory.InitializeGitRepositoryAsync(temp.Path, token);
+        temp.WriteFile("CMakeLists.txt", "project(b)\n");
+        await factory.CommitAllAsync(temp.Path, "initial", token);
+        var request = Request(temp, outputs: []) with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = "." } };
+        Directory.CreateDirectory(request.BuildDirectory);
+        LeaveCache(request);
+
+        var trees = Path.Combine(request.BuildDirectory, BuildService.BeforeDirectoryName, "t");
+        var service = Service(factory, exitCode: 0, phases: new Seeing(_ =>
+        {
+            Directory.Move(trees, trees + "-moved");
+            TestLinks.OrSkip(() => Directory.CreateSymbolicLink(trees, others.Path));
+        }));
+
+        var changes = await service.ChangedAsync(Config(), request, [FileBefore.Of("CMakeLists.txt", "project(a)\n"u8.ToArray())], _ => [], token);
+
+        Assert.NotNull(changes.Why);
+        Assert.True(File.Exists(others.Combine(name, "kept.c")));
+
+        // Nor is the link, as the next one begins.
+        _ = await service.ChangedAsync(Config(), request, [FileBefore.Of("CMakeLists.txt", "project(a)\n"u8.ToArray())], _ => [], token);
+        Assert.True(File.Exists(others.Combine(name, "kept.c")));
+    }
+
+    /// <summary>
+    /// The side before a change of how a leg is built is configured within the leg's floor: where its machine has less room it is stopped, every test is left to run, saying why, and its copy of the tree
+    /// is gone.
+    /// </summary>
+    [Fact]
+    public async Task TheSideBefore_IsNotConfigured_WhereItLeavesLessRoomThanTheLegsFloor()
+    {
+        using var temp = new TempDirectory();
+        using var tick = new SemaphoreSlim(0);
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var rooms = new Rooms(factory.FileSystem);
+        var copies = 0;
+        BuildRequest request = null!;
+        var service = await FlooredAsync(
+            temp,
+            factory,
+            rooms,
+            new UntilStopped(() =>
+            {
+                copies = Directory.GetFiles(Path.Combine(request.BuildDirectory, BuildService.BeforeDirectoryName, "t"), "CMakeLists.txt", SearchOption.AllDirectories).Length;
+                rooms.Space = _ => new DiskSpace(1L << 30, 200L << 30, "/data");
+                tick.Release();
+            }),
+            (_, cancel) => tick.WaitAsync(cancel),
+            token,
+            tracked: "CMakeLists.txt");
+        request = Request(temp, outputs: []) with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = "." }, Floor = RoomFloor.Of(Leg, 2L << 30) };
+        Directory.CreateDirectory(request.BuildDirectory);
+        LeaveCache(request);
+
+        var changes = await service.ChangedAsync(Config(), request, [FileBefore.Of("CMakeLists.txt", "project(a)\n"u8.ToArray())], _ => [], token);
+
+        Assert.Equal(1, copies);
+        Assert.StartsWith("the tree as it was before the change was not configured: stopped with 1 GiB free on '/data'", changes.Why, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(request.BuildDirectory, BuildService.BeforeDirectoryName, "t", Path.GetFileName(temp.Path))));
+    }
+
+    /// <summary>
     /// A build its floor stops whose phase's stop left something on its way out is stopped saying why, then what the stop
     /// left - never dropped with the stop the floor asked. Red where the floor's stop answers in its own words alone
     /// (BuildService's floor catch).

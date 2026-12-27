@@ -17,10 +17,6 @@ namespace DssHarness.Core.Agents;
 /// this week and the week before, and a week's file is dropped whole once its week ended seven days before an entry is
 /// recorded, after that entry's line; what the same key spent in another repository, on another machine or in another tool is not seen.
 /// </summary>
-/// <remarks>
-/// An earlier release kept the record whole in <c>key-spend.jsonl</c>, written again at each entry: that file is read with
-/// the week's files while a line of it is within the week, and dropped whole by the first entry recorded once none is.
-/// </remarks>
 /// <param name="fileSystem">The file system the record is kept on.</param>
 /// <param name="store">Runs the record's reads and writes in the repository's section across runs, so two engines never lose one a line.</param>
 /// <param name="clock">Tells the time each line is written and the week it is read for.</param>
@@ -34,9 +30,6 @@ public sealed class AgentKeySpend(IFileSystem fileSystem, OrchestrationStore sto
 
     /// <summary>What a week's file adds to the first day of its week, written <c>yyyy-MM-dd</c>.</summary>
     public const string FileExtension = ".jsonl";
-
-    /// <summary>The record an earlier release kept whole, in the repository's orchestrators directory: read while a line of it is within the week.</summary>
-    public const string EarlierFileName = "key-spend.jsonl";
 
     /// <summary>What the record is, as the refusal of a line of it that does not read names it.</summary>
     public const string RecordKind = "the record of what each key spent";
@@ -62,14 +55,6 @@ public sealed class AgentKeySpend(IFileSystem fileSystem, OrchestrationStore sto
     public static string FileOf(HarnessLayout layout, DateTimeOffset at)
         => Path.Combine(DirectoryOf(layout), WeekOf(at).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + FileExtension);
 
-    /// <summary>The record an earlier release kept whole, in the repository's orchestrators directory.</summary>
-    /// <param name="layout">The repository.</param>
-    public static string EarlierFileOf(HarnessLayout layout)
-    {
-        ArgumentNullException.ThrowIfNull(layout);
-        return Path.Combine(layout.OrchestratorsDirectory, EarlierFileName);
-    }
-
     /// <summary>
     /// The first moment of the week that holds <paramref name="at"/>: weeks of seven days counted from the Unix epoch, in
     /// UTC, so every engine on every machine names a moment's week alike.
@@ -87,7 +72,7 @@ public sealed class AgentKeySpend(IFileSystem fileSystem, OrchestrationStore sto
     /// What each of the keys spent in the last seven days, counted back from now: by provider and the key's name,
     /// whatever tier, model, step, run or side-task spent it. Read in the repository's section across runs, so a line
     /// another engine is writing is never half-read: the files of this week and the week before, the only two that can hold
-    /// a line within the seven days, and the earlier release's file while it stands - each a line at a time, what a killed
+    /// a line within the seven days - each a line at a time, what a killed
     /// append left after the last whole line set aside, and a whole line that does not read refused by its file and number.
     /// </summary>
     /// <param name="layout">The repository whose record is read.</param>
@@ -102,7 +87,7 @@ public sealed class AgentKeySpend(IFileSystem fileSystem, OrchestrationStore sto
         {
             var spent = new Dictionary<(string Provider, string Key), decimal>();
 
-            foreach (var path in new[] { FileOf(layout, now - Week), FileOf(layout, now), EarlierFileOf(layout) })
+            foreach (var path in new[] { FileOf(layout, now - Week), FileOf(layout, now) })
             {
                 foreach (var line in LinesOf(_fileSystem, path))
                 {
@@ -149,13 +134,11 @@ public sealed class AgentKeySpend(IFileSystem fileSystem, OrchestrationStore sto
 
     /// <summary>
     /// Drops what holds no line within the week of <paramref name="now"/>: each week's file of the record's directory whose
-    /// week ended seven days before it or earlier, with its writer's claim - any other file there left as it is - and the
-    /// earlier release's file, read whole, where no line of it is within the week; each removal waits for a program that
+    /// week ended seven days before it or earlier, with its writer's claim - any other file there left as it is; each removal waits for a program that
     /// holds the file whatever stop came, as the line's opening does (<see cref="AppendLog.Remove"/>). An entry leaves the
     /// directory holding the files of its own week and the week before, with whatever a person put there, so a drop at each
     /// entry reads a few names.
     /// </summary>
-    /// <exception cref="HarnessException">A whole line of the earlier release's file does not read as one, and nothing was dropped of it.</exception>
     /// <exception cref="IOException">A file could not be listed, read or removed; what was not removed stands.</exception>
     private void Drop(HarnessLayout layout, DateTimeOffset now)
     {
@@ -170,13 +153,6 @@ public sealed class AgentKeySpend(IFileSystem fileSystem, OrchestrationStore sto
                     AppendLog.Remove(_fileSystem, file, Waits.Told, _clock, CancellationToken.None, GivenNone.Stands);
                 }
             }
-        }
-
-        var earlier = EarlierFileOf(layout);
-
-        if (_fileSystem.IsFileOrUnlooked(earlier) && !LinesOf(_fileSystem, earlier).Any(line => now - line.Time <= Week))
-        {
-            AppendLog.Remove(_fileSystem, earlier, Waits.Told, _clock, CancellationToken.None, GivenNone.Stands);
         }
     }
 

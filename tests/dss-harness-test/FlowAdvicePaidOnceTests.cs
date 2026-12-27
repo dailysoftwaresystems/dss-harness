@@ -147,28 +147,6 @@ public sealed class FlowAdvicePaidOnceTests
         run.IsPaidOnce(1, ideas: [null]);
     }
 
-    /// <summary>
-    /// An advice a release up to 0.7.2 left says not what it was asked for, nor whether the run was charged for it: it is taken
-    /// for no question's and charged to none, and the question is asked again, in a directory of its own.
-    /// </summary>
-    [Fact]
-    public async Task AnAdviceAnEarlierReleaseLeftCutOff_IsNobodys_AndTheQuestionIsAskedAgain()
-    {
-        using var temp = new TempDirectory();
-        var run = await CutRun.MakeAsync(temp);
-        await run.FirstAsync(Cut.CrashedWhileSought, idea: null);
-        var left = run.Client.Asked.Single().RecordDirectory!;
-        File.Delete(Path.Combine(left, AdvisorRunner.AskedFileName));
-
-        await run.ResumeAsync(asksAgain: true);
-
-        Assert.Equal(2, run.Client.Asked.Count);
-        var asking = Assert.Single(run.Question.Askings!);
-        Assert.Equal((Path.Combine(Path.GetDirectoryName(left)!, "2"), AskingUsd), (asking.Advice, asking.Usd));
-        Assert.Equal(AskingUsd, run.Spent);
-        Assert.Equal([new FlowAdvicesCharged(2, 2, Agent)], run.Charged);
-    }
-
     /// <summary>One run cut off and taken up again, from its records alone.</summary>
     private sealed class CutRun(OrchestrationKit kit)
     {

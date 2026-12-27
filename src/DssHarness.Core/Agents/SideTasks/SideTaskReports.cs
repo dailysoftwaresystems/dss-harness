@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -21,7 +22,16 @@ public static class SideTaskReports
     /// <param name="tasks">The side-tasks, newest began first.</param>
     /// <param name="json">Whether the answer is a document.</param>
     /// <param name="unread">Those that could not be read, each named with why and the way on, the listing ending in their code (<see cref="ListedUnread"/>); null for none.</param>
-    public static CommandOutcome List(string root, IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record, bool Open)> tasks, bool json, IReadOnlyList<ListedUnread>? unread = null)
+    /// <param name="underWay">
+    /// What the run under way of each open side-task has spent, by its name: no record holds it before the run ends, so it is
+    /// said with what the record does, as the cost so far. Null for none.
+    /// </param>
+    public static CommandOutcome List(
+        string root,
+        IReadOnlyList<(SideTaskLayout Layout, SideTaskRecord Record, bool Open)> tasks,
+        bool json,
+        IReadOnlyList<ListedUnread>? unread = null,
+        IReadOnlyDictionary<string, FlowDollars>? underWay = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(tasks);
@@ -36,6 +46,8 @@ public static class SideTaskReports
 
             foreach (var (_, record, open) in tasks)
             {
+                var soFar = SoFar(record, underWay);
+
                 listed.Add(new JsonObject
                 {
                     ["name"] = record.Name,
@@ -44,6 +56,7 @@ public static class SideTaskReports
                     ["model"] = record.Turns is [_, ..] turns ? turns[^1].Model : null,
                     ["turns"] = record.Turns.Count,
                     ["costUsd"] = record.InAll?.Cost?.Usd is { } cost ? Math.Round(cost, 4) : null,
+                    ["costSoFar"] = soFar is { } so ? new JsonObject { ["usd"] = Math.Round(so.Counted, 4), ["atLeast"] = so.Uncounted is not null, ["uncounted"] = so.Uncounted } : null,
                     ["open"] = open,
                     ["records"] = new SideTaskLayout(root, record.Name).Directory,
                 });
@@ -66,11 +79,25 @@ public static class SideTaskReports
         foreach (var (_, record, open) in tasks)
         {
             var model = record.Turns is [_, ..] turns ? turns[^1].Model : "no model yet";
-            var cost = record.InAll?.Cost?.Usd is { } usd ? string.Create(CultureInfo.InvariantCulture, $"{usd:0.####} USD") : "no cost said";
+            var cost = SoFar(record, underWay) is { } soFar ? $"{soFar.Said(format: "0.####")} so far"
+                : record.InAll?.Cost?.Usd is { } usd ? string.Create(CultureInfo.InvariantCulture, $"{usd:0.####} USD")
+                : "no cost said";
             lines.Add($"{record.Name}  {record.Began.LocalDateTime:yyyy-MM-dd HH:mm} - {(record.LastSpoke?.LocalDateTime.ToString("yyyy-MM-dd HH:mm") ?? "never spoke")}  {model}  {ReportText.Counted(record.Turns.Count, "turn")}, {cost}{(open ? ", open now" : string.Empty)}");
         }
 
         return new CommandOutcome(code, summary, [.. lines, .. untold.Select(one => one.Line), $"Records: {root}"]) { Quiet = true };
+    }
+
+    /// <summary>What <paramref name="record"/>'s side-task has cost so far: what its record holds, and what the run under way has spent; null where <paramref name="underWay"/> holds none of it.</summary>
+    private static FlowDollars? SoFar(SideTaskRecord record, IReadOnlyDictionary<string, FlowDollars>? underWay)
+    {
+        if (underWay?.TryGetValue(record.Name, out var spent) != true)
+        {
+            return null;
+        }
+
+        var before = record.InAll?.Cost?.Usd;
+        return new FlowDollars((double)(before ?? 0), record.InAll is null || before is not null ? null : "what its ended turns cost was not said").Plus(spent);
     }
 
     /// <summary>

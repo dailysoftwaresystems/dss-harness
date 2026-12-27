@@ -128,7 +128,7 @@ public sealed class RepositoryTreesTests
     /// <summary>
     /// On a host running legs another machine sent it, the trees are its copy of the main checkout, where the configuration
     /// says this host keeps it, and each worktree's copy beside it, spelt as the configuration spells the main copy - and no
-    /// directory beside it named otherwise: a mutation worker an earlier version of this tool kept beside a copy, or a name
+    /// directory beside it named otherwise: one named on from a copy's name, or a name
     /// no worktree's copy is kept under.
     /// </summary>
     [Fact]
@@ -137,7 +137,7 @@ public sealed class RepositoryTreesTests
         using var temp = new TempDirectory();
         var main = temp.Combine("repo");
 
-        foreach (var directory in new[] { main, main + ".worktree-o1--xa", main + ".worktree-plain", main + ".worktree-plain.mutation-ab12cd34s-1", main + ".worktree-Not_A_Copy" })
+        foreach (var directory in new[] { main, main + ".worktree-o1--xa", main + ".worktree-plain", main + ".worktree-plain.other", main + ".worktree-Not_A_Copy" })
         {
             Directory.CreateDirectory(directory);
         }

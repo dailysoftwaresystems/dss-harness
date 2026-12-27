@@ -17,10 +17,6 @@ namespace DssHarness.Core.Agents.Runtime;
 /// <summary>The tools that read: a file viewed or a directory listed, files found by a pattern, files' text searched, a call's whole result read a page at a time.</summary>
 public sealed partial class AgentToolRuntime
 {
-    /// <summary>What a call of <c>search_files</c> naming <c>max_results</c> is refused with: every hit is given, a page at a time.</summary>
-    public const string MaxResultsRetired =
-        "max_results is no longer taken: every matching line is given, a page at a time - the answer's first page says how many pages it holds, and read_result with this call's id and page gives each of the rest";
-
     /// <summary>
     /// <c>view_file</c>: a file's numbered lines a page at a time - the pages laid once by streaming the file through its
     /// decided open, and any page read by seeking to its mark (<see cref="TextPages"/>), so a file of any size, and a line

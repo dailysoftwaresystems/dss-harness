@@ -1076,6 +1076,59 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         => Assert.Equal(collects.Length == 0 ? [] : collects.Split(','), _strategy.CollectsBy(Tests(command)));
 
     /// <summary>
+    /// A configuration file pytest is handed is read: where it names tests as one above each path pytest is given does, or as pytest does by itself where the tree's root holds none, the graph reads them so, and the
+    /// option is not said; else it is, and so is one that cannot be read.
+    /// </summary>
+    /// <param name="handed">What the file handed holds; none where it is not there.</param>
+    /// <param name="root">What the tree's pytest.ini holds; none where there is none.</param>
+    /// <param name="below">What tests/pytest.ini holds; none where there is none.</param>
+    /// <param name="args">What pytest is given besides.</param>
+    /// <param name="said">Whether the option is said.</param>
+    [Theory]
+    [InlineData("addopts = -q", null, null, "tests", false)]
+    [InlineData("addopts = -q", "addopts = -v", null, "tests", false)]
+    [InlineData("python_files = check_*.py", "python_files = check_*.py", null, "tests", false)]
+    [InlineData("python_files = check_*.py", null, "python_files = check_*.py", "tests/test_a.py::test_one", false)]
+    [InlineData("python_files = check_*.py", "python_files = test_*.py", "python_files = check_*.py", "tests", false)]
+    [InlineData("python_files = check_*.py", null, "python_files = check_*.py", "tests|other", true)]
+    [InlineData("python_files = check_*.py", null, "python_files = check_*.py", null, true)]
+    [InlineData("python_files = check_*.py", null, null, "tests", true)]
+    [InlineData("addopts = -q", "python_files = check_*.py", null, "tests", true)]
+    [InlineData("python_classes = Check", "python_functions = check", null, "tests", true)]
+    [InlineData("python_files = 'check_*.py", "python_files = 'check_*.py", null, "tests", true)]
+    [InlineData(null, null, null, "tests", true)]
+    [InlineData("addopts = -q", null, null, "--pyargs|tests", true)]
+    public void TheConfigurationPytestIsHanded_IsSaid_OnlyWhereItNamesTestsOtherwiseThanTheGraph(string? handed, string? root, string? below, string? args, bool said)
+    {
+        foreach (var (path, holds) in new[] { ("ci/run.ini", handed), ("pytest.ini", root), ("tests/pytest.ini", below) })
+        {
+            if (holds is not null)
+            {
+                _temp.WriteFile(path, $"[pytest]\n{holds}\n");
+            }
+        }
+
+        var given = args is null ? string.Empty : "|" + args;
+
+        Assert.Equal(said ? ["-c ci/run.ini"] : [], _strategy.CollectsBy(Tests("pytest|-c|ci/run.ini" + given)));
+
+        // Of two, pytest reads the last.
+        Assert.Equal(said ? ["-c gone.ini", "--config-file=ci/run.ini"] : [], _strategy.CollectsBy(Tests("pytest|-c|gone.ini|--config-file=ci/run.ini" + given)));
+        Assert.Equal(["-c ci/run.ini", "-c gone.ini"], _strategy.CollectsBy(Tests("pytest|-c|ci/run.ini|-c|gone.ini" + given)));
+    }
+
+    /// <summary>A pyproject.toml pytest would find itself is not said, though it is handed; one that holds none of pytest's tables is passed over as pytest does.</summary>
+    [Fact]
+    public void AProjectsOwnFile_HandedToPytest_IsNotSaid()
+    {
+        _temp.WriteFile("pyproject.toml", "[tool.pytest.ini_options]\npython_files = [\"check_*.py\"]\n");
+        _temp.WriteFile("tests/pyproject.toml", "[project]\nname = \"tests\"\n");
+
+        Assert.Empty(_strategy.CollectsBy(Tests("pytest|-c|pyproject.toml|tests")));
+        Assert.Equal(["-c tests/pyproject.toml"], _strategy.CollectsBy(Tests("pytest|-c|tests/pyproject.toml|tests")));
+    }
+
+    /// <summary>
     /// A test was listed by the name pytest's report gives it, which its listing made of its node id as pytest does
     /// (<c>mangle_test_address</c>): the file's path dotted and without <c>.py</c>, each class, and its name with what its
     /// brackets hold, a dot or a <c>::</c> there kept; never by the file a report may name, which is where its function is

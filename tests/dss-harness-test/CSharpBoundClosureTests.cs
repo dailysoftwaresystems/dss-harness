@@ -2903,16 +2903,16 @@ public sealed class CSharpBoundClosureTests
     /// <summary>
     /// xUnit v3's rules - its MemberData's, its SkipUnless's - are a test's where the framework's assembly the build references
     /// is of a release their code was read of, by its name and the release it says it is: a theory a base class declares finds
-    /// its data and its skip condition on the class built on it that runs it, of xunit.v3.core 3.2.2 to 4.0.4, the commit a
+    /// its data and its skip condition on the class built on it that runs it, of xunit.v3.core 4.0.0 to 4.0.4, the commit a
     /// release is stamped with left out. Of an earlier or a later release - a fourth part told apart - of a prerelease whose
     /// assembly version tells none, or of an assembly of another name, each is found by its name on the test's own type and the
     /// types it is built on, as of a framework whose rule is not read.
     /// </summary>
     [Theory]
-    [InlineData("xunit.v3.core", "3.2.2", true)]
+    [InlineData("xunit.v3.core", "4.0.0", true)]
     [InlineData("xunit.v3.core", "4.0.4", true)]
     [InlineData("xunit.v3.core", "4.0.4+0c7aa4991f", true)]
-    [InlineData("xunit.v3.core", "3.2.1", false)]
+    [InlineData("xunit.v3.core", "3.2.2", false)]
     [InlineData("xunit.v3.core", "4.1.0", false)]
     [InlineData("xunit.v3.core", "4.0.4.1", false)]
     [InlineData("xunit.v3.core", "4.0.4-pre.1", false)]
@@ -3039,7 +3039,8 @@ public sealed class CSharpBoundClosureTests
     /// </summary>
     [Theory]
     [InlineData(null, "4.0.4.0", true, false)]
-    [InlineData(null, "3.2.2", true, false)]
+    [InlineData(null, "4.0.0.0", true, false)]
+    [InlineData(null, "3.2.2.0", false, false)]
     [InlineData("a local build", "4.0.4.0", true, false)]
     [InlineData(null, "4.1.0.0", false, false)]
     [InlineData("4.0.4-pre.1", "4.0.4.0", true, false)]

@@ -1,8 +1,9 @@
-using System.Text;
 using System.Text.RegularExpressions;
+using System.Text;
 using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -369,7 +370,7 @@ public sealed class PestShards : ITestShardStrategy
     private static bool IsScript(string path) => string.Equals(Path.GetFileName(PathPatterns.Slashed(path)), Program, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Whether <paramref name="path"/> is Pest's batch file, which Composer writes beside its script on Windows.</summary>
-    private static bool IsBatch(string path) => BatchFiles.Is(path) && IsScript(Path.GetFileNameWithoutExtension(path.TrimEnd('.', ' ')));
+    private static bool IsBatch(string path) => BatchFiles.Is(path) && IsScript(Path.GetFileNameWithoutExtension(PlatformPaths.WindowsEndless(path)));
 
     /// <summary>
     /// The file of each class Pest makes of a file below its test directory, computed forward as Pest names it; a class whose

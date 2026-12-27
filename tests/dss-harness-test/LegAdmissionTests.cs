@@ -12,8 +12,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// A heavy leg waits for its machine to take it: one of the machine's slots, in the dispatch queue's fair order, then the memory
-/// in use below the limit - read again after a settle where another leg holds a slot. An entry a build before the queue's own
-/// record wrote is that build's to admit, in the order the line was asked; a unit this build asks for is served by the fair
+/// in use below the limit - read again after a settle where another leg holds a slot. A unit is served by the fair
 /// order. Four worktrees' builds on one machine drove its committed memory to 81 of 113.7 GiB and the process that started
 /// them died; the limit of 76% is the one the consumer's own scripts kept, and a slot is held by the process that asked
 /// for it, so one that crashed never keeps it.
@@ -843,7 +842,7 @@ public sealed class LegAdmissionTests
     /// <summary>
     /// A settle longer than five minutes is waited whole - the memory is read again only once all of it has passed - the leg
     /// saying every five that it still waits for the start it stands behind, how long it has waited, and how much more. The
-    /// neighbour's start is kept nowhere, as a build before this one leaves it: it is waited for from when it is first seen.
+    /// neighbour's start is kept nowhere, its record removed: it is waited for from when it is first seen.
     /// </summary>
     [Fact]
     public async Task ASettleLongerThanFiveMinutes_IsWaitedWhole_SayingSoEveryFiveMinutes()
@@ -857,7 +856,7 @@ public sealed class LegAdmissionTests
 
         AdmissionKit.Write(record, AdmissionKit.Holder(harness, "neighbour"));
 
-        var neighbour = $"{AdmissionKit.Holder(harness, "neighbour").Describe()}, admitted by a dssharness that does not say when it started";
+        var neighbour = $"{AdmissionKit.Holder(harness, "neighbour").Describe()}, let start when the record no longer says";
         var rule = AdmissionKit.Rule(settleMost: 720, pollSeconds: 3600, maxWaitMinutes: 120);
         var request = AdmissionKit.Request(rule, []) with { Progress = line => said.Add((clock.Moved, line)) };
 
@@ -2069,62 +2068,14 @@ public sealed class LegAdmissionTests
     }
 
     /// <summary>
-    /// An entry a build before the queue's own record wrote is that build's to admit, in the order the line was asked:
-    /// a leg this build admits - which the fair order would serve by its tenant's turn - waits behind an older build's
-    /// waiting entry, never passing it, and each waiting line says how many are ahead and who holds the slots.
-    /// </summary>
-    [Fact]
-    public async Task AnOlderBuildsWaitingEntry_HoldsALegThisBuildAdmits_BehindIt()
-    {
-        using var temp = new TempDirectory();
-        var harness = new HarnessFactory();
-        var record = temp.Combine("admission.json");
-        var identity = new EndingProcesses(harness.Identity, 1001, 1002);
-        var said = new List<string>();
-        var clock = new ManualClock();
-
-        AdmissionKit.Write(
-            record,
-            AdmissionKit.Holder(harness, "holding", processId: 1001, slots: 1),
-            AdmissionKit.Holder(harness, "waiting", processId: 1002, slots: 1));
-
-        var admission = AdmissionKit.Admission(
-            new MachineDispatchQueue(harness.FileSystem, harness.Output, identity, record),
-            new ScriptedGauge(10),
-            clock,
-
-            // A process that ends changes no record: each is seen gone as a poll passes.
-            onWait: () =>
-            {
-                identity.End(1001);
-
-                if (clock.Moved.TotalSeconds >= 2 * AdmissionSettings.DefaultPollSeconds)
-                {
-                    identity.End(1002);
-                }
-            });
-
-        using var admitted = await admission.AdmitAsync(AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 1), said), TestContext.Current.CancellationToken);
-
-        Assert.True(admitted.Fact.Admitted);
-
-        // Two polls, and the second it looks again in once it took the first out of the record itself.
-        Assert.InRange(admitted.Fact.WaitedSeconds, 2 * AdmissionSettings.DefaultPollSeconds, (2 * AdmissionSettings.DefaultPollSeconds) + 1);
-        Assert.StartsWith("waits for one of this machine's 1 heavy-leg slot(s) as tenant 'local/src/mine', 2 leg(s) ahead; held by '/src/holding'", said[0], StringComparison.Ordinal);
-        Assert.StartsWith("waits for one of this machine's 1 heavy-leg slot(s) as tenant 'local/src/mine', 1 leg(s) ahead; held by '/src/waiting'", said[1], StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// An older build admits its own entries while each is fewer legs from the front of the line than every count up to
-    /// it allows, and a leg this build admits is held to the same counts: it starts only where every count ahead of it
-    /// allows, though the fair order - not that build's - would place it. So a leg allowing three waits while entries
+    /// A leg starts only where the count of every leg that holds a slot allows it, and its own. So a leg allowing three waits while entries
     /// allowing one run, and one allowing one waits while two run, never passing an earlier one whose count holds it back.
     /// </summary>
     [Theory]
     [InlineData(new[] { 1 }, 3, 1, 1)]
     [InlineData(new[] { 3, 3 }, 1, 1, 2)]
     [InlineData(new[] { 1, 1 }, 3, 1, 2)]
-    public async Task AnOlderBuildsEntries_HoldALegToEveryCountUpToIt(int[] ahead, int mine, int inForce, int legsAhead)
+    public async Task LegsHolding_HoldALegToTheFewestAnyOfThemAllows(int[] ahead, int mine, int inForce, int legsAhead)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();

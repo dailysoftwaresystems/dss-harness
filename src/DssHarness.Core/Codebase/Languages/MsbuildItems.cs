@@ -423,6 +423,9 @@ internal sealed class MsbuildItems
     /// </summary>
     public bool SaysOfCode { get; private set; }
 
+    /// <summary>Whether the file takes in code no reading of it names (<see cref="FileExtract.TakesUnseenCode"/>).</summary>
+    public bool TakesUnseenCode { get; private set; }
+
     /// <summary>
     /// Whether what the file says may give the projects it is of - itself, a project, or those that import it - code to compile
     /// against that the projects a project's own <c>ProjectReference</c>s name, by their file names, do not tell
@@ -711,7 +714,11 @@ internal sealed class MsbuildItems
             ImportsUnseen();
         }
 
-        _saysOfCode |= string.Equals(element.Type, Compile, NameComparison) && element["Include"] is not null;
+        if (string.Equals(element.Type, Compile, NameComparison) && element["Include"] is { } code)
+        {
+            _saysOfCode = true;
+            TakesUnseenCode |= Untold(code);
+        }
 
         // What a project compiles against beyond the projects its own references name: a reference an imported file holds,
         // which is no project's own here; one by a wildcard; an assembly by its path, which the repository's code may build.
@@ -943,10 +950,12 @@ internal sealed class MsbuildItems
             if (name is { Length: > 0 } && from is not null && !CodeGraphTreeRoot.IsAbsolute(from) && name.IndexOfAny(['/', '\\']) < 0)
             {
                 _files.ImportNearest(from, name, line);
+                TakesUnseenCode |= !XmlExtractor.IsBuild(name);
             }
             else
             {
                 ImportsUnseen();
+                TakesUnseenCode = true;
             }
 
             return;
@@ -955,9 +964,12 @@ internal sealed class MsbuildItems
         if (Untold(written, fromHere: true, wildcards: true))
         {
             ImportsUnseen();
+            TakesUnseenCode = true;
         }
 
-        Import(Paths(Valued(written).Entries(), fromHere: true), line);
+        List<string> files = [.. Paths(Valued(written).Entries(), fromHere: true)];
+        TakesUnseenCode |= files.Exists(file => !XmlExtractor.IsBuild(file));
+        Import(files, line);
     }
 
     /// <summary>

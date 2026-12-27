@@ -651,7 +651,7 @@ public sealed class FlowStatusTests
                 .Select(step => (Step: step, Place: tree.PlaceOf(step)!))
                 .Select(step => step.Step with
                 {
-                    Step = placed ? step.Place.Name : EarlierRelease.PathOf(step.Step.Instance, step.Place, ids),
+                    Step = placed ? step.Place.Name : SpeltRun.PathOf(step.Step.Instance, step.Place, ids),
                     Place = placed ? step.Place.Index : null,
                 }),
             ]);

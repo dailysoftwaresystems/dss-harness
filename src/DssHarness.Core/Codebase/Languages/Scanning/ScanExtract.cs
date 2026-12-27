@@ -180,6 +180,12 @@ internal sealed class ScanExtract
     public void Dynamic(int line, string why, string kind, bool unread = false)
         => _dynamic.Add(new ExtractDynamic(line, why, kind) { Unread = unread });
 
+    /// <summary>Adds <paramref name="mark"/>, whose node is named by its key.</summary>
+    public void Dynamic(ExtractDynamic mark) => _dynamic.Add(mark);
+
+    /// <summary>The nodes added so far, each by its key, in the order they were.</summary>
+    public IReadOnlyList<ExtractNode> Nodes => _nodes;
+
     /// <summary>The extract, every node given its id: those with a body first, in the order they were added, then those without.</summary>
     public FileExtract Build()
     {

@@ -537,8 +537,8 @@ public interface ISyncTransport
 
     /// <summary>
     /// Removes the mutation workers kept in the tree at <paramref name="root"/> - each a copy of it a sweep made, of
-    /// whichever variant, at <c>&lt;root&gt;/.m/&lt;name&gt;-&lt;n&gt;</c>, or at <c>&lt;root&gt;/.mutations/&lt;name&gt;-&lt;n&gt;</c>
-    /// where an earlier version kept it - and those kept so in each copy in its .legs, whatever that copy's own marker says
+    /// whichever variant, at <c>&lt;root&gt;/.m/&lt;name&gt;-&lt;n&gt;</c> -
+    /// and those kept so in each copy in its .legs, whatever that copy's own marker says
     /// or fails to say, with what an unfinished removal of one left aside. A worker a sweep still running holds is left, as is one whose removal stops at something held, and a
     /// directory nothing says the harness made; each is answered for. A tree that is not there holds none.
     /// <para>
@@ -552,23 +552,6 @@ public interface ISyncTransport
     /// <param name="cancellationToken">Stops the removal between workers.</param>
     /// <returns>What went and what was left, with the place that ended the removal where one did once something had gone (<see cref="WorkersRemoval.Untold"/>).</returns>
     Task<WorkersRemoval> RemoveWorkersAsync(string root, bool measureOnly = false, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Removes the mutation workers an earlier version of this tool kept beside the copies of a repository kept together -
-    /// beside the main checkout's copy at <paramref name="repositoryPath"/> and each worktree's copy beside it
-    /// (<c>&lt;repositoryPath&gt;.worktree-&lt;name&gt;</c>), whether that copy is there still or was removed since - or in
-    /// one there still, and in each copy in its .legs, in their <see cref="Repository.HarnessLayout.FormerMutationsDirectoryName"/>,
-    /// with what an unfinished removal of one left aside; a worker that version's sweep still claims is left, and answered
-    /// for. None where the directory the copies are kept in is not there.
-    /// </summary>
-    /// <param name="repositoryPath">Where the main checkout's copy is kept, as the configuration declares it.</param>
-    /// <param name="measureOnly">Whether to say what would be removed, and remove nothing.</param>
-    /// <param name="cancellationToken">Stops the removal between workers.</param>
-    /// <exception cref="HarnessException">
-    /// The directory the copies are kept in, the .legs of one, or a place former workers are kept in could not be looked
-    /// in; nothing was removed.
-    /// </exception>
-    Task<WorkersRemoval> RemoveFormerWorkersBesideCopiesAsync(string repositoryPath, bool measureOnly = false, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Reads one piece of a file out of the copy - of one a sync or a carry sends on, or a

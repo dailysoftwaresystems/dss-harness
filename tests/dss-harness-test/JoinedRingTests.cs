@@ -3,15 +3,13 @@ using DssHarness.Core;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Schemas;
 using DssHarness.Core.Walks;
-using Place = DssHarness.Core.Orchestration.Flow.WorkflowValidator.AffectedPlace;
 using Reading = DssHarness.Core.Schemas.JsonSchemaSubset.Reading;
 
 namespace DssHarness.Tests;
 
 /// <summary>
 /// What keys that all ask for one another may be (<see cref="JoinedRing{TSelf, TAsked}"/>), read through the store the check
-/// reads them by (<see cref="AskedOnce{TKey, TAnswer}"/>): a typing (<see cref="Reading"/>) and a place of the record of affected
-/// tests (<see cref="Place"/>), each what any of the keys takes from outside the ring, whichever is asked first.
+/// reads them by (<see cref="AskedOnce{TKey, TAnswer}"/>): a typing (<see cref="Reading"/>), what any of the keys takes from outside the ring, whichever is asked first.
 /// </summary>
 public sealed class JoinedRingTests
 {
@@ -273,34 +271,6 @@ public sealed class JoinedRingTests
             "the keys a list of the ring is found through");
 
     /// <summary>
-    /// What is asked of a link that comes round comes round as soon as that is known, so nothing more is asked of it by links of its
-    /// own: a ring of lists of its own keys closes in 938 steps. Red, past the most its count allows, where only the link itself is
-    /// known to, which takes 1,089.
-    /// </summary>
-    [Fact]
-    public void WhatIsAskedOfALinkThatComesRound_ComesRoundToo()
-    {
-        var tests = Place.AffectedTests;
-        Dictionary<string, Place?> read = [];
-
-        _ = Work.Counted(
-            () => read = Placed(
-                new(StringComparer.Ordinal)
-                {
-                    ["zero"] = of => Place.Together([Place.Together([of("zero"), Place.ListOf(Place.Of([("a", tests)]))]), of("three")])?.Items,
-                    ["one"] = of => Place.Together([Place.ListOf(Place.ListOf(tests)), Place.Together([of("three"), of("zero")])?.Items]),
-                    ["two"] = of => Place.Of([("a", Place.ListOf(of("three"))), ("b", Place.Of([("a", of("two")), ("b", of("zero"))]))])?.Member("a"),
-                    ["three"] = of => Place.Together([tests, Place.Together([Place.Together([of("two"), of("one")]), Place.Together([of("zero"), of("one")])])]),
-                },
-                "zero"),
-            most: 1_000);
-
-        Assert.True(read["zero"]!.Unit);
-        Assert.True(read["three"]!.Items!.Items!.Unit);
-        Assert.Same(tests, read["zero"]!.Member("a"));
-    }
-
-    /// <summary>
     /// Keys each a member of the one before it, down a schema nested as deep, the first given back the last, close in work linear in
     /// them. Red where what one key alone asks of a link is asked by a link of its own at every depth.
     /// </summary>
@@ -323,41 +293,6 @@ public sealed class JoinedRingTests
             },
             10,
             "keys each a member of the one before");
-
-    /// <summary>
-    /// A place may hold itself below a member: a use given its own output read whole holds the record under its output at any step
-    /// down, and a member nothing holds holds none at any. Where nothing from outside reaches the ring, it holds nothing. Red where
-    /// one is taken for holding nothing because it holds itself, or for holding something because only it does.
-    /// </summary>
-    /// <param name="first">The key asked first.</param>
-    [Theory]
-    [InlineData("whole")]
-    [InlineData("given")]
-    public void AnObjectOfItself_HoldsTheRecordAtEveryStepDown(string first)
-    {
-        var read = Placed(
-            new(StringComparer.Ordinal)
-            {
-                ["whole"] = of => Place.Of([("told", of("given")), ("other", null)]),
-                ["given"] = of => Place.Together([of("whole"), Place.AffectedTests]),
-                ["idle"] = of => Place.Of([("told", of("still"))]),
-                ["still"] = of => Place.Together([of("idle"), Place.ListOf(of("idle"))]),
-            },
-            first, "idle");
-
-        var down = read["whole"]!;
-
-        for (var step = 0; step < 100; step++)
-        {
-            Assert.False(down.Unit);
-            Assert.Null(down.Member("other"));
-            down = down.Member("told")!;
-            Assert.True(down.Items!.Unit);
-        }
-
-        Assert.Null(read["idle"]);
-        Assert.Null(read["still"]);
-    }
 
     /// <summary>
     /// Many keys through which one ring goes back - <c>a</c> any of <c>b1</c> to <c>bk</c>, <c>b1</c> what <c>a</c> is or something from
@@ -383,8 +318,6 @@ public sealed class JoinedRingTests
     [InlineData("nested", true)]
     [InlineData("defaults", false)]
     [InlineData("defaults", true)]
-    [InlineData("place", false)]
-    [InlineData("place", true)]
     [InlineData("holds", false)]
     [InlineData("holds", true)]
     public void AHubManyKeysGoBackThrough_IsClosedInWorkLinearInThem(string what, bool backwards)
@@ -438,18 +371,6 @@ public sealed class JoinedRingTests
 
                         Assert.Equal(["string"], Held(0).Kinds);
                         Assert.Equal([what is "item" ? "array" : "object", "string"], Held(size).Kinds);
-                        break;
-
-                    case "place":
-                        var places = new AskedOnce<int, Place?>(null, Place.Ring);
-                        Place? Sits(int key) => places.Of(key, () =>
-                        {
-                            readings++;
-                            return key == 0 ? Place.Together(terms.Select(Sits)) : key == 1 ? Place.Together([Sits(0), Place.AffectedTests]) : Sits(key - 1);
-                        });
-
-                        Assert.Same(Place.AffectedTests, Sits(0));
-                        Assert.Same(Place.AffectedTests, Sits(size));
                         break;
 
                     default:
@@ -531,16 +452,6 @@ public sealed class JoinedRingTests
         return first.Concat(keys.Keys).Distinct(StringComparer.Ordinal).ToDictionary(key => key, Of, StringComparer.Ordinal);
 
         Reading Of(string key) => store.Of(key, () => keys[key](Of));
-    }
-
-    /// <summary>The place of each of <paramref name="keys"/>, those of <paramref name="first"/> asked first, then every one in its order.</summary>
-    private static Dictionary<string, Place?> Placed(Dictionary<string, Func<Func<string, Place?>, Place?>> keys, params string[] first)
-    {
-        var store = new AskedOnce<string, Place?>(null, Place.Ring, StringComparer.Ordinal);
-
-        return first.Concat(keys.Keys).Distinct(StringComparer.Ordinal).ToDictionary(key => key, Of, StringComparer.Ordinal);
-
-        Place? Of(string key) => store.Of(key, () => keys[key](Of));
     }
 
     /// <summary>A text, as a schema says it.</summary>

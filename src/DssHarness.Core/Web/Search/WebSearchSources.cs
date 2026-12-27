@@ -23,9 +23,6 @@ public sealed class WebSearchSources
     /// <summary>The most <c>maxPerStep</c> may be.</summary>
     public const int MostMaxPerStep = 1000;
 
-    /// <summary>The key a source's count of results was once set by, refused naming what took its place (<see cref="Retired"/>).</summary>
-    public const string ResultsPerSourceKey = "resultsPerSource";
-
     private const string MaxPerStepMeaning = "the most requests of sources one step makes, a later page of a source's results among them";
 
     /// <summary>How a source's keys are written back to be read as one: at any depth.</summary>
@@ -47,23 +44,6 @@ public sealed class WebSearchSources
         Defaults = defaults;
         MaxPerStep = maxPerStep;
         Problems = problems;
-    }
-
-    /// <summary>
-    /// Each key of <c>agentWebSearch</c> the configuration file <paramref name="root"/> still writes that is read no
-    /// longer, said with what took its place: <c>resultsPerSource</c>, for a source gives every result of the page it
-    /// answers and a later page is asked on demand. What the configuration's reader refuses before any key is read.
-    /// </summary>
-    /// <param name="root">The configuration file, read as JSON.</param>
-    public static IEnumerable<string> Retired(JsonPart root)
-    {
-        if (root.ValueKind == JsonValueKind.Object
-            && JsonObjectKeys.Value(root, "agentWebSearch") is { ValueKind: JsonValueKind.Object } search
-            && JsonObjectKeys.Value(search, ResultsPerSourceKey) is not null)
-        {
-            yield return $"agentWebSearch.{ResultsPerSourceKey} is no longer read: a source gives every result of the page it answers, "
-                + "and an agent asks for the next page by web_search's page, each request counted against maxPerStep; delete the key";
-        }
     }
 
     /// <summary>

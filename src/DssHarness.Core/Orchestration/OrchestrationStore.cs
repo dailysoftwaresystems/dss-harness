@@ -889,7 +889,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public AgentIssuesRecord? ReadAgentIssues(OrchestratorLayout orchestrator, string agent)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(IssuesLog(orchestrator, agent), AgentIssuesKind, _ => null);
+        return Read(IssuesLog(orchestrator, agent), AgentIssuesKind);
     }
 
     /// <summary>Keeps what a call of the agent's said of <paramref name="issue"/>, after every one before it: a line of its log.</summary>
@@ -905,7 +905,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         ArgumentException.ThrowIfNullOrWhiteSpace(issue);
         ArgumentNullException.ThrowIfNull(said);
 
-        return Change(orchestrator, IssuesLog(orchestrator, agent), AgentIssuesKind, _ => null, file => new AgentIssuesChange([new(file.Said.Count + 1, issue, said)])).Said.Count;
+        return Change(orchestrator, IssuesLog(orchestrator, agent), AgentIssuesKind, file => new AgentIssuesChange([new(file.Said.Count + 1, issue, said)])).Said.Count;
     }
 
     /// <summary>Keeps that a fold of the agent's took in the first <paramref name="taken"/> of what its calls said of issues; nothing where one did already.</summary>
@@ -916,7 +916,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public void TakeIssues(OrchestratorLayout orchestrator, string agent, int taken)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        _ = Change(orchestrator, IssuesLog(orchestrator, agent), AgentIssuesKind, _ => null, file => taken > file.Taken ? new AgentIssuesChange([]) { Taken = taken } : null);
+        _ = Change(orchestrator, IssuesLog(orchestrator, agent), AgentIssuesKind, file => taken > file.Taken ? new AgentIssuesChange([]) { Taken = taken } : null);
     }
 
     private EntryLog<AgentIssuesRecord, AgentIssuesChange> IssuesLog(OrchestratorLayout orchestrator, string agent)
@@ -1441,7 +1441,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// As <see cref="ReadFlow"/>, with each step's record as it is written - its own words alone, or the queue it waits in -
     /// and what holds the steps as one beside them, as the log's lines come to it, with each step's holds since the log last
     /// put it (<see cref="Flow.FlowStepsHeld.HoldsSincePut"/>), which the step's own record does not hold: what a resume takes
-    /// the run up from. A state an earlier release wrote holds every word in its steps' records, and none beside.
+    /// the run up from.
     /// </summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <exception cref="HarnessException">As <see cref="ReadFlow"/>.</exception>
@@ -1454,11 +1454,6 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         if (ReadFlowState(orchestrator) is not { } state)
         {
             return (null, Flow.FlowWaitsStanding.None, ImmutableDictionary<string, ImmutableList<Flow.FlowStepHold>>.Empty);
-        }
-
-        if (state is Flow.FlowFile earlier)
-        {
-            return (earlier, Flow.FlowWaitsStanding.None, ImmutableDictionary<string, ImmutableList<Flow.FlowStepHold>>.Empty);
         }
 
         return FlowAs(orchestrator, state, ReadFlowSteps(orchestrator, state.Log!.Through), own);
@@ -1548,8 +1543,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>
     /// The run's facts, or null where the run holds no state: what every reader that names no step of the run reads - a
     /// claim, a pause's wait, a stop, what is taken back of one, whether a run is unfinished. Nothing of its step log is read
-    /// for them. Those of a run an earlier release wrote last are its whole state, a <see cref="Flow.FlowFile"/>, so a write of
-    /// them keeps its steps.
+    /// for them. Those of a run a release up to 0.7.2 wrote last are refused by their schema (<see cref="OlderRelease"/>).
     /// </summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <exception cref="HarnessException">The file cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
@@ -1560,17 +1554,17 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         return Answered(FlowStateOrWhy(orchestrator), FlowKind);
     }
 
-    /// <summary>As <see cref="ReadFlowState"/>, with why the facts cannot be read where they cannot: the schema first, alone, and then the facts as that schema writes them.</summary>
+    /// <summary>As <see cref="ReadFlowState"/>, with why the facts cannot be read where they cannot: the schema first, alone, and then the facts.</summary>
     private RecordRead<Flow.FlowState> FlowStateOrWhy(OrchestratorLayout orchestrator)
         => ReadOrWhy(
             orchestrator.FlowFile,
             FlowKind,
             state => state.Problem(),
-            () => JsonStateFile.ReadBySchema<Flow.FlowState>(
+            () => JsonStateFile.ReadOfSchema<Flow.FlowState>(
                 _fileSystem,
                 orchestrator.FlowFile,
-                (Flow.FlowState.WholeSchema, typeof(Flow.FlowFile)),
-                (Flow.FlowState.CurrentSchema, typeof(Flow.FlowState))));
+                Flow.FlowState.CurrentSchema,
+                schema => schema == 1 ? OlderRelease.BeganTheRun("its schema is 1") : null));
 
     /// <summary>The writer of the run's step log, for a session's life (<see cref="WriteFlowChange"/>): it opens the log at the session's first change, and alone writes steps from then on, until it is let go.</summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
@@ -1616,7 +1610,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     private (Flow.FlowFile File, RecordEntries<Flow.FlowStepRecord> Steps) WriteWhole(OrchestratorLayout orchestrator, Flow.FlowFile made, Flow.FlowState? stood, Action<Waiting.WaitTold>? told, bool own)
     {
         // Held to what a whole state is before anything is written: its log's line is written before the facts are.
-        Refuse(orchestrator.FlowFile, (made with { Schema = Flow.FlowState.WholeSchema, Log = null }).Problem());
+        Refuse(orchestrator.FlowFile, made.Problem());
 
         var through = stood?.Log?.Through ?? 0;
         var said = through == 0 ? null : ReadFlowSteps(orchestrator, through);
@@ -1646,8 +1640,8 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// Writes the run's facts, as given: for a writer inside the run's own section that decided them from the state read there
     /// (<see cref="ReadFlowState"/>) - the claim, a take-back, <c>stop-orchestrator --now</c> (<see cref="Exclusively{T}"/>) -
     /// where every write of the state is made. A part of them changed is written by <see cref="Rewrite"/>, and a change a
-    /// session made of its steps by <see cref="WriteFlowChange"/>, each in that section. A state that holds its steps beside
-    /// its facts - the form every release up to 0.7.2 wrote - is written with them, as it was read.
+    /// session made of its steps by <see cref="WriteFlowChange"/>, each in that section. Of a state
+    /// held whole its facts alone are written: its steps are its log's.
     /// </summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <param name="state">The facts, which must be a run's.</param>
@@ -1656,9 +1650,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(state);
 
-        // As what it is, never as what it is handed as: an earlier release's state written by its base would lose the steps it
-        // was read with. One of this build's that a reader made whole again is its facts alone: its steps are its log's.
-        var facts = state is Flow.FlowFile { Schema: not Flow.FlowState.WholeSchema } whole ? whole.Facts() : state;
+        var facts = state is Flow.FlowFile whole ? whole.Facts() : state;
         Write<object>(orchestrator.FlowFile, FlowKind, facts, facts.Problem());
     }
 
@@ -1730,10 +1722,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// another command closed or took back meanwhile - a pause's or a stop's take-back, <c>stop-orchestrator --now</c> - is
     /// never written out of it. What differs of its steps is one line of its step log, and the facts name it; each step's record
     /// says its own words (<see cref="ReadFlowAsWritten"/>), and what the log says holds whole classes of
-    /// them stands. This is where a
-    /// run an earlier release wrote last is turned: its log is made of every step, and then its state names the log, so a
-    /// crash between leaves that release's state, which the next resume turns again. A run that holds no state yet is written
-    /// as made.
+    /// them stands. A run that holds no state yet is written as made.
     /// </summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <param name="made">The state as the resume made it.</param>
@@ -1847,7 +1836,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public WorkflowPlan? ReadWorkflowPlan(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(LogOf<WorkflowPlan, WorkflowPlanChange>(orchestrator.WorkflowPlanFile), WorkflowPlanKind, plan => plan.Problem());
+        return Read(LogOf<WorkflowPlan, WorkflowPlanChange>(orchestrator.WorkflowPlanFile), WorkflowPlanKind);
     }
 
     /// <summary>
@@ -1862,7 +1851,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(plan);
-        WriteWhole(orchestrator, LogOf<WorkflowPlan, WorkflowPlanChange>(orchestrator.WorkflowPlanFile), WorkflowPlanKind, file => file.Problem(), plan, derived: true);
+        WriteWhole(orchestrator, LogOf<WorkflowPlan, WorkflowPlanChange>(orchestrator.WorkflowPlanFile), WorkflowPlanKind, plan, derived: true);
     }
 
     /// <summary>The run's pre-existing issues, or null where the run holds none.</summary>
@@ -1871,7 +1860,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public PreExistingIssuesFile? ReadPreExistingIssues(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(LogOf<PreExistingIssuesFile, PreExistingIssuesChange>(orchestrator.PreExistingIssuesFile), PreExistingIssuesKind, issues => issues.Problem());
+        return Read(LogOf<PreExistingIssuesFile, PreExistingIssuesChange>(orchestrator.PreExistingIssuesFile), PreExistingIssuesKind);
     }
 
     /// <summary>Writes the run's pre-existing issues: what they hold that the run's log of them does not, as one line of it (<see cref="WriteWhole"/>).</summary>
@@ -1881,7 +1870,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(issues);
-        WriteWhole(orchestrator, LogOf<PreExistingIssuesFile, PreExistingIssuesChange>(orchestrator.PreExistingIssuesFile), PreExistingIssuesKind, file => file.Problem(), issues);
+        WriteWhole(orchestrator, LogOf<PreExistingIssuesFile, PreExistingIssuesChange>(orchestrator.PreExistingIssuesFile), PreExistingIssuesKind, issues);
     }
 
     /// <summary>
@@ -1902,7 +1891,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>The run's record of affected tests as <see cref="ReadAffectedTests"/> gives it, or why it cannot be read.</summary>
     private RecordRead<FlowAffectedTestsFile> AffectedTestsOf(OrchestratorLayout orchestrator, FlowItems items)
     {
-        var read = ReadOrWhy(LogOf<FlowAffectedTestsFile, FlowAffectedChange>(orchestrator.AffectedTestsFile), AffectedTestsKind, affected => affected.Problem());
+        var read = ReadOrWhy(LogOf<FlowAffectedTestsFile, FlowAffectedChange>(orchestrator.AffectedTestsFile));
 
         return read.Record is not { } affected ? read
             : FlowAffectedTestsFile.ItemProblem(affected.Entries, items.Ids) is { } problem ? RecordRead<FlowAffectedTestsFile>.NotAsOne(read.Path, problem)
@@ -1920,7 +1909,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public bool HoldsAffectedTests(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(LogOf<FlowAffectedTestsFile, FlowAffectedChange>(orchestrator.AffectedTestsFile), AffectedTestsKind, affected => affected.Problem()) is not null;
+        return Read(LogOf<FlowAffectedTestsFile, FlowAffectedChange>(orchestrator.AffectedTestsFile), AffectedTestsKind) is not null;
     }
 
     /// <summary>
@@ -1981,7 +1970,6 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             orchestrator,
             LogOf<FlowAffectedTestsFile, FlowAffectedChange>(orchestrator.AffectedTestsFile),
             AffectedTestsKind,
-            held => held.Problem(),
             affected,
             line => FlowAffectedTestsFile.ItemProblem(line.Put ?? [], ids));
     }
@@ -1992,7 +1980,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public FlowNextRoundFile? ReadNextRound(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(LogOf<FlowNextRoundFile, FlowNextRoundChange>(orchestrator.NextRoundFile), NextRoundKind, next => next.Problem());
+        return Read(LogOf<FlowNextRoundFile, FlowNextRoundChange>(orchestrator.NextRoundFile), NextRoundKind);
     }
 
     /// <summary>Writes the run's issues owed its next round: what they hold that the run's log of them does not, as one line of it (<see cref="WriteWhole"/>).</summary>
@@ -2002,7 +1990,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(next);
-        WriteWhole(orchestrator, LogOf<FlowNextRoundFile, FlowNextRoundChange>(orchestrator.NextRoundFile), NextRoundKind, file => file.Problem(), next);
+        WriteWhole(orchestrator, LogOf<FlowNextRoundFile, FlowNextRoundChange>(orchestrator.NextRoundFile), NextRoundKind, next);
     }
 
     /// <summary>One agent's item's closure ledger, or null where its directory holds none.</summary>
@@ -2066,8 +2054,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>
     /// The lines of one step's log of its tellings by plan updates up to where its record names (<see cref="FlowStepRecord.ToldKept"/>),
     /// each read as one that may follow those before (<see cref="FlowStepTellings.Fold"/>) - lines past that place are none of
-    /// the record's - or, where the record names no log, its own tellings an earlier build kept inside it, each a line added;
-    /// empty where it holds neither. The one reader of a step's tellings: a resume's, and every reader of a run's records.
+    /// the record's; empty where the record names no log. The one reader of a step's tellings: a resume's, and every reader of a run's records.
     /// </summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <param name="record">The step's record, as the run's records hold it.</param>
@@ -2082,8 +2069,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         if (record.ToldKept is not { } kept)
         {
-            IReadOnlyList<FlowStepToldLine> inline = [.. (record.Told ?? []).Select(told => told.Line())];
-            return (inline, record.Told ?? []);
+            return ([], []);
         }
 
         var file = Path.Combine(orchestrator.InstanceDirectory(_fileSystem, record.Instance, record.Agent), OrchestratorLayout.StepToldFileName);
@@ -2283,17 +2269,14 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>
-    /// The orchestrator entry as it ran, frozen, or null where the run holds none: read as this build reads one whichever
-    /// build froze it (<see cref="FrozenDefinition"/>), what an earlier release froze that this build retired said to
-    /// <paramref name="dropped"/> where one is given.
+    /// The orchestrator entry as it ran, frozen, or null where the run holds none (<see cref="FrozenDefinition"/>).
     /// </summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
-    /// <param name="dropped">Takes each sentence of what the read dropped (<see cref="FrozenDefinition.Dropped"/>); null says nothing.</param>
     /// <exception cref="HarnessException">The entry cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
-    public WorkflowDefinition? ReadDefinition(OrchestratorLayout orchestrator, Action<string>? dropped = null)
+    public WorkflowDefinition? ReadDefinition(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(orchestrator.DefinitionFile, DefinitionKind, _ => null, () => FrozenDefinition.Read(_fileSystem, orchestrator.DefinitionFile, dropped));
+        return Read(orchestrator.DefinitionFile, DefinitionKind, _ => null, () => FrozenDefinition.Read(_fileSystem, orchestrator.DefinitionFile));
     }
 
     /// <summary>
@@ -2325,15 +2308,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public FlowQuestionsFile? ReadFlowQuestions(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(LogOf<FlowQuestionsFile, FlowQuestionsChange>(orchestrator.QuestionsFile), QuestionsKind, file => file.Problem(), file => file.OfAnEarlierRelease());
-    }
-
-    /// <summary>The kind of each question of the run's, by its id, its questions read where one is first asked for; null for one it holds none of.</summary>
-    /// <param name="orchestrator">The run's orchestrator.</param>
-    private Func<string?, string?> KindsOfQuestions(OrchestratorLayout orchestrator)
-    {
-        var questions = new Lazy<FlowQuestionsFile?>(() => ReadFlowQuestions(orchestrator), LazyThreadSafetyMode.None);
-        return id => id is null ? null : questions.Value?.Of(id)?.Kind;
+        return Read(LogOf<FlowQuestionsFile, FlowQuestionsChange>(orchestrator.QuestionsFile), QuestionsKind);
     }
 
     /// <summary>Writes the run's questions and answers: what they hold that the run's log of them does not, as one line of it (<see cref="WriteWhole"/>).</summary>
@@ -2343,7 +2318,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(file);
-        WriteWhole(orchestrator, LogOf<FlowQuestionsFile, FlowQuestionsChange>(orchestrator.QuestionsFile), QuestionsKind, held => held.Problem(), file);
+        WriteWhole(orchestrator, LogOf<FlowQuestionsFile, FlowQuestionsChange>(orchestrator.QuestionsFile), QuestionsKind, file);
     }
 
     /// <summary>
@@ -2382,7 +2357,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public FlowUpdatesFile? ReadFlowUpdates(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(LogOf<FlowUpdatesFile, FlowUpdatesChange>(orchestrator.UpdatesFile), UpdatesKind, file => file.Problem(), file => file.OfAnEarlierRelease(KindsOfQuestions(orchestrator)));
+        return Read(LogOf<FlowUpdatesFile, FlowUpdatesChange>(orchestrator.UpdatesFile), UpdatesKind);
     }
 
     /// <summary>
@@ -2409,7 +2384,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(file);
-        WriteWhole(orchestrator, LogOf<FlowUpdatesFile, FlowUpdatesChange>(orchestrator.UpdatesFile), UpdatesKind, held => held.Problem(), file);
+        WriteWhole(orchestrator, LogOf<FlowUpdatesFile, FlowUpdatesChange>(orchestrator.UpdatesFile), UpdatesKind, file);
     }
 
     /// <summary>
@@ -2436,7 +2411,6 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             orchestrator,
             LogOf<FlowUpdatesFile, FlowUpdatesChange>(orchestrator.UpdatesFile),
             UpdatesKind,
-            held => held.Problem(),
             file =>
             {
                 var entry = make(file.NextId());
@@ -2445,8 +2419,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
                     ? throw new HarnessException(HarnessExit.Refused, $"{UpdatesKind} cannot hold the update: {problem}")
                     : new FlowUpdatesChange(at, [entry]);
             },
-            taking,
-            file => file.OfAnEarlierRelease(KindsOfQuestions(orchestrator))).Updates[^1]);
+            taking).Updates[^1]);
     }
 
     /// <summary>Every note sent in the run, or null where none was.</summary>
@@ -2455,7 +2428,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public FlowNotesFile? ReadNotes(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(LogOf<FlowNotesFile, FlowNotesChange>(orchestrator.NotesFile), NotesKind, _ => null);
+        return Read(LogOf<FlowNotesFile, FlowNotesChange>(orchestrator.NotesFile), NotesKind);
     }
 
     /// <summary>What became of each note sent in the run (<see cref="FlowNoteFate.Of"/>), from its notes and each step's own log of its tellings, each
@@ -2505,7 +2478,6 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             orchestrator,
             LogOf<FlowNotesFile, FlowNotesChange>(orchestrator.NotesFile),
             NotesKind,
-            _ => null,
             held =>
             {
                 note = make(held.NextId());
@@ -2832,7 +2804,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public FlowInboxFile? ReadInbox(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Answered(InboxOf(orchestrator), InboxKind)?.InTheWordsOfNow(KindsOfQuestions(orchestrator));
+        return Answered(InboxOf(orchestrator), InboxKind);
     }
 
     /// <summary>The inbox as <see cref="ReadInbox"/> gives it, or why it cannot be read.</summary>
@@ -2940,7 +2912,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     public Flow.FlowFoldLedgerFile? ReadFolds(OrchestratorLayout orchestrator)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(LogOf<Flow.FlowFoldLedgerFile, Flow.FlowFoldChange>(orchestrator.FoldsFile), FoldsKind, file => file.Problem());
+        return Read(LogOf<Flow.FlowFoldLedgerFile, Flow.FlowFoldChange>(orchestrator.FoldsFile), FoldsKind);
     }
 
     /// <summary>
@@ -2956,7 +2928,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(change);
 
-        return Change(orchestrator, LogOf<Flow.FlowFoldLedgerFile, Flow.FlowFoldChange>(orchestrator.FoldsFile), FoldsKind, file => file.Problem(), change);
+        return Change(orchestrator, LogOf<Flow.FlowFoldLedgerFile, Flow.FlowFoldChange>(orchestrator.FoldsFile), FoldsKind, change);
     }
 
     /// <summary>
@@ -5570,39 +5542,19 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             path,
             at => new EntryLog<TFile, TLine>(_fileSystem, at, Told, Clock));
 
-    /// <summary>
-    /// The file the record the log <paramref name="log"/> keeps stands in, for what names it to a person: the log, or where
-    /// no change of it was written since an earlier release began the run, that release's document
-    /// (<see cref="OrchestratorLayout.EarlierFileOf"/>).
-    /// </summary>
-    /// <param name="log">The record's log, there or not.</param>
-    public string StandsIn(string log)
-        => OrchestratorLayout.EarlierFileOf(log) is { } earlier && !_fileSystem.IsFileOrUnlooked(log) && _fileSystem.IsFileOrUnlooked(earlier) ? earlier : log;
-
     /// <summary>The record <paramref name="log"/> keeps, or null where there is none; refused, naming it, where it does not read as one.</summary>
     /// <param name="log">The record's log.</param>
     /// <param name="what">What the record is.</param>
-    /// <param name="problemOf">What is wrong with the record as an earlier release wrote it, whole, which is read where there is no log.</param>
-    /// <param name="ofAnEarlierRelease">Such a record as this release says it: the one place its words are turned; null where they are the same.</param>
-    private T? Read<T, TLine>(EntryLog<T, TLine> log, string what, Func<T, string?> problemOf, Func<T, T>? ofAnEarlierRelease = null)
+    private T? Read<T, TLine>(EntryLog<T, TLine> log, string what)
         where T : class, ILoggedRecord<T, TLine>
         where TLine : class, ILoggedLine<T>
-        => Answered(ReadOrWhy(log, what, problemOf, ofAnEarlierRelease), what);
+        => Answered(ReadOrWhy(log), what);
 
-    /// <summary>
-    /// As <see cref="Read{T, TLine}"/>, with why the record cannot be read where it cannot, for its caller to say. One door
-    /// for the read (<see cref="Seen{T}"/>), whichever file it finds: an earlier release's document, where there is no log,
-    /// is looked at once inside it, so a wait for a program that holds either is made outside the log's own gate.
-    /// </summary>
-    private RecordRead<T> ReadOrWhy<T, TLine>(EntryLog<T, TLine> log, string what, Func<T, string?> problemOf, Func<T, T>? ofAnEarlierRelease = null)
+    /// <summary>As <see cref="Read{T, TLine}"/>, with why the record cannot be read where it cannot, for its caller to say: through the one door of a read (<see cref="Seen{T}"/>).</summary>
+    private RecordRead<T> ReadOrWhy<T, TLine>(EntryLog<T, TLine> log)
         where T : class, ILoggedRecord<T, TLine>
         where TLine : class, ILoggedLine<T>
-    {
-        var read = Seen(log.Path, () => log.Read(earlier => Looked(earlier, what, problemOf, () => JsonStateFile.Read<T>(_fileSystem, earlier))));
-
-        // Read of that release's own document, which stands beside the log's place, and turned outside the log's gate.
-        return ofAnEarlierRelease is not null && read.Record is { } whole && read.Path != log.Path ? RecordRead<T>.Of(read.Path, ofAnEarlierRelease(whole)) : read;
-    }
+        => Seen(log.Path, log.Read);
 
     /// <summary>
     /// The one door of every read of a record of the store: inside a section of the store's (<see cref="WhileHeld{T}"/>) -
@@ -5650,20 +5602,18 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <param name="log">The record's log.</param>
     /// <param name="what">What the record is.</param>
-    /// <param name="problemOf">What is wrong with the record as an earlier release wrote it, whole.</param>
     /// <param name="change">The change, from the record as it stands - one before any change where the run holds none; null to write nothing.</param>
     /// <param name="taking">
     /// What the command decides once the record's read and the change's own refusal have passed and before the change is
     /// written (a run verb's sweep, <see cref="AskStopFile"/>); null where nothing is. A change that writes nothing runs none.
     /// </param>
-    /// <param name="ofAnEarlierRelease">As <see cref="Read{T, TLine}"/>'s.</param>
     /// <returns>The record as it stands after.</returns>
-    private T Change<T, TLine>(OrchestratorLayout orchestrator, EntryLog<T, TLine> log, string what, Func<T, string?> problemOf, Func<T, TLine?> change, Action? taking = null, Func<T, T>? ofAnEarlierRelease = null)
+    private T Change<T, TLine>(OrchestratorLayout orchestrator, EntryLog<T, TLine> log, string what, Func<T, TLine?> change, Action? taking = null)
         where T : class, ILoggedRecord<T, TLine>
         where TLine : class, ILoggedLine<T>
         => IntoTheRun(orchestrator, () =>
         {
-            var file = Answered(ReadOrWhy(log, what, problemOf, ofAnEarlierRelease), what) ?? T.Begun(orchestrator.Name);
+            var file = Answered(ReadOrWhy(log), what) ?? T.Begun(orchestrator.Name);
 
             if (change(file) is not { } line)
             {
@@ -5687,7 +5637,6 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <param name="log">The record's log.</param>
     /// <param name="what">What the record is.</param>
-    /// <param name="problemOf">What is wrong with the record as an earlier release wrote it, whole.</param>
     /// <param name="whole">The record as it is to stand.</param>
     /// <param name="also">What is wrong with what is written that its writer alone can tell (<see cref="EntryLog{TFile, TLine}.Append"/>); null where the record tells all.</param>
     /// <param name="derived">
@@ -5696,12 +5645,12 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// never refused, so no session is ended over a view of what the run's state holds; one this process could not read at
     /// all fails the write either way. Every other record so is refused, for its log is the truth of what it holds.
     /// </param>
-    private void WriteWhole<T, TLine>(OrchestratorLayout orchestrator, EntryLog<T, TLine> log, string what, Func<T, string?> problemOf, T whole, Func<TLine, string?>? also = null, bool derived = false)
+    private void WriteWhole<T, TLine>(OrchestratorLayout orchestrator, EntryLog<T, TLine> log, string what, T whole, Func<TLine, string?>? also = null, bool derived = false)
         where T : class, IOwnedRecord<T, TLine>
         where TLine : class, ILoggedLine<T>
         => IntoTheRun(orchestrator, () =>
         {
-            var read = ReadOrWhy(log, what, problemOf);
+            var read = ReadOrWhy(log);
             T? stands;
 
             if (derived && read is { Why: { } why, AsOne: true })

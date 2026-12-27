@@ -18,6 +18,24 @@ internal static class DotnetOptions
     /// <summary>The option that says where results are written.</summary>
     public const string ResultsDirectory = "--" + ResultsDirectoryName;
 
+    /// <summary>The name of the option by which a test application of Microsoft.Testing.Platform reads its configuration file (<see cref="TestingPlatformConfiguration.Option"/>), without its dashes.</summary>
+    public const string ConfigFileName = "config-file";
+
+    /// <summary>The name of the option by which such an application reads its run settings file, without its dashes.</summary>
+    public const string SettingsName = "settings";
+
+    /// <summary>
+    /// The names of the options by which such an application reads a file: the one list of them, so one added here is
+    /// digested, hashed and held to by all that reads what an application is given (<see cref="Build.MSBuildWitness"/>, <see cref="DotnetTest"/>).
+    /// </summary>
+    public static IReadOnlyList<string> FileNames { get; } = [ConfigFileName, SettingsName];
+
+    /// <summary><see cref="FileNames"/> as a pattern matches one of them: no character of theirs is one a pattern reads as its own.</summary>
+    public static string FileNamesPattern { get; } = string.Join('|', FileNames);
+
+    /// <summary>The names of the options whose value is a path such an application reads from where it starts: where it writes its results, and each file it reads.</summary>
+    public static IReadOnlyList<string> ReadFromTheStart { get; } = [ResultsDirectoryName, .. FileNames];
+
     /// <summary>The option that counts every test a run is expected to run.</summary>
     public const string MinimumExpected = "--minimum-expected-tests";
 

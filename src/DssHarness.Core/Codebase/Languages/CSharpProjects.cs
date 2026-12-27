@@ -43,11 +43,14 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// <summary>What a project whose restore has not run is said to be, before the build tool's own words.</summary>
     public const string NotRestored = "not restored";
 
-    /// <summary>The settings every child of C#'s toolchain runs with: no build server kept after it, nothing told of it, and nothing done in the user's account at an SDK's first command (<see cref="DotnetFirstRun"/>).</summary>
+    /// <summary>The settings every child of C#'s toolchain runs with: no build server kept after it, nothing told of it, nothing done in the user's account at an SDK's first command (<see cref="DotnetFirstRun"/>), and what it says in English, whatever language the machine names for .NET's commands: what it says is kept as why, and read by whoever reads the tree.</summary>
     public static IReadOnlyDictionary<string, string> Settings { get; } = new Dictionary<string, string>(DotnetFirstRun.Settings, StringComparer.Ordinal)
     {
         ["MSBUILDDISABLENODEREUSE"] = "1",
         ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
+        [CSharpCompilers.UiLanguage] = "en",
+        ["VSLANG"] = "1033",
+        ["PreferredUILang"] = "en",
     };
 
     /// <summary>The folder under a build's place the compiler writes what the generators make to.</summary>
@@ -147,6 +150,9 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// </summary>
     private const string MetadataAlone = "/refonly";
 
+    /// <summary>The option that names an analyzer's assembly, as the build's targets write it.</summary>
+    private const string Analyzer = "/analyzer:";
+
     /// <summary>The option that has a build write a module, no assembly.</summary>
     private const string Module = "/target:module";
 
@@ -191,6 +197,12 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// tool's own, as under no bind.
     /// </summary>
     internal CSharpBuildTool? BuildTool => _through is { } through ? CodeGraphBind.Current?.Kept(this, () => new CSharpBuildTool(runner, _environment, through.Program, through.SdkOf)) : null;
+
+    /// <summary>The program each project's generators are run through while a tree is bound, the bind's own as <see cref="BuildTool"/> is; null where each run is a start of the compiler.</summary>
+    private CSharpGeneratorRuns? Generators => _through is { } through ? CodeGraphBind.Current?.Kept(_generators, () => new CSharpGeneratorRuns(runner, _environment, through.Program)) : null;
+
+    /// <summary>What a bind keeps <see cref="Generators"/> by.</summary>
+    private readonly object _generators = new();
 
     /// <summary>The program's assembly, and the SDK a build run in a folder runs; null where its projects are asked by starts alone.</summary>
     private (string Program, Func<string, CancellationToken, Task<(string? Folder, string? Why)>> SdkOf)? _through;
@@ -790,7 +802,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
     /// <summary>
     /// The sources the generators of <paramref name="build"/> write, from the build's own compiler run over its command line
-    /// in a child - its analyzers not run, what it writes and the sources its generators make written under
+    /// in a child, one for every project while a tree is bound (<see cref="CSharpGeneratorRuns"/>) - its analyzers not run, what it writes and the sources its generators make written under
     /// <paramref name="place"/>, a folder of the graph's, each reference <paramref name="given"/> names given as it says
     /// (<see cref="Given"/>) - read as the files it wrote there; and what keeps them from being all the build's generators
     /// write, so a reference into what it would have made is said, not guessed. The compiler's own words say which: a
@@ -816,8 +828,9 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// left out; every reference as the command line says where it is null.
     /// </param>
     /// <param name="asGiven">Writes a text's paths of the tree as the tree is given (<see cref="CSharpCompilations.AsGiven"/>), for the sections of the build's analyzer configurations; each as it stands where it is null.</param>
+    /// <param name="tree">The tree's root: an analyzer below it, which a build of the tree may write again while the program holds it, is run from a copy (<see cref="CopiedAsync"/>). None is where it is null.</param>
     /// <param name="cancellationToken">Stops the compiler.</param>
-    public async Task<CSharpGenerated> GenerateAsync(CSharpProjectRead read, CSharpBuild build, string place, ToolFolder running, IReadOnlyDictionary<string, string?>? given = null, Func<string, string>? asGiven = null, CancellationToken cancellationToken = default)
+    public async Task<CSharpGenerated> GenerateAsync(CSharpProjectRead read, CSharpBuild build, string place, ToolFolder running, IReadOnlyDictionary<string, string?>? given = null, Func<string, string>? asGiven = null, string? tree = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(running);
         ArgumentNullException.ThrowIfNull(read);
@@ -867,19 +880,57 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             .Append("/skipanalyzers+")
             .Concat(build.Arguments.Any(argument => argument.StartsWith(Module, StringComparison.OrdinalIgnoreCase)) ? [] : [MetadataAlone])
             .ToList();
-        var response = Path.Combine(place, "generating.rsp");
-        fileSystem.WriteAtomic(response, stream => stream.Write(Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n")), cancellationToken);
+        ProcessResult? result = null;
+        string? failed = null, unlike = null;
 
-        var (result, failed) = await ResolverChildren.RunAsync(
-            runner,
-            new ProcessRequest
+        if (Generators is { } through)
+        {
+            result = await through.RunAsync(read.Project, compiler, Responding("asked.rsp", await CopiedAsync(lines, directory, tree, place, through, cancellationToken).ConfigureAwait(false)), string.Join('\n', build.Arguments.Where(argument => argument.StartsWith(Analyzer, StringComparison.OrdinalIgnoreCase))), directory, cancellationToken).ConfigureAwait(false);
+
+            // A failure that may be of the one process several projects' generators run in is a start's to say.
+            if (result is not null && (unlike = Doubted(result)) is not null)
             {
-                FileName = Dotnet,
-                Arguments = ["exec", compiler, "/noconfig", $"@{response}"],
-                WorkingDirectory = directory,
-                Environment = _environment,
-            },
-            cancellationToken).ConfigureAwait(false);
+                result = null;
+            }
+
+            if (result is null)
+            {
+                running.Fresh();
+                generated.Fresh();
+            }
+            else
+            {
+                failed = result.Succeeded ? null : ResolverChildren.Said(result);
+            }
+        }
+
+        if (result is null)
+        {
+            (result, failed) = await ResolverChildren.RunAsync(
+                runner,
+                new ProcessRequest
+                {
+                    FileName = Dotnet,
+                    Arguments = ["exec", compiler, .. Responding("generating.rsp", lines)],
+                    WorkingDirectory = directory,
+                    Environment = _environment,
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            // One that fails so by its own start too is the project's failure, nothing of the program's.
+            if (unlike is not null && result is not null && Doubted(result) is null)
+            {
+                Generators?.Unlike(read.Project, unlike);
+            }
+        }
+
+        // The compiler's words for the lines, in a response file of the name.
+        IReadOnlyList<string> Responding(string name, IEnumerable<string> lines)
+        {
+            var response = Path.Combine(place, name);
+            fileSystem.WriteAtomic(response, stream => stream.Write(Encoding.UTF8.GetBytes(string.Join('\n', lines) + "\n")), cancellationToken);
+            return ["/noconfig", $"@{response}"];
+        }
 
         var taking = Path.Combine(place, TakingFolder);
 
@@ -927,6 +978,63 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         return files.Count > 0 || !Stops(CSharpCommandLineParser.Default.Parse(lines, directory, sdkDirectory: null))
             ? new CSharpGenerated(files, null)
             : new CSharpGenerated(files, null) { Stopped = $"they did not run: its compiler stopped before them: {ReportText.Apart(errors)}" };
+    }
+
+    /// <summary>
+    /// <paramref name="lines"/> of a command line, each analyzer of the tree at <paramref name="tree"/> it names given by a copy of it in <paramref name="place"/>, which no child writes: the program keeps each it loaded
+    /// open while it runs, where a start of the compiler does for that project's run alone, and on Windows a build of the tree meanwhile could not write its own generator. The copies are kept by what they hold, each folder's
+    /// apart, and removed once the program has ended (<see cref="CSharpGeneratorRuns.Copied"/>). As they stand where none is the tree's, or one cannot be read, which the compiler then says.
+    /// </summary>
+    private async Task<IEnumerable<string>> CopiedAsync(IReadOnlyList<string> lines, string directory, string? tree, string place, CSharpGeneratorRuns through, CancellationToken cancellationToken)
+    {
+        var copies = new Dictionary<string, string>(StringComparer.Ordinal);
+        var held = new StringBuilder();
+
+        if (tree is null)
+        {
+            return lines;
+        }
+
+        foreach (var file in lines.SelectMany(Named).Where(file => PathContainment.IsStrictlyInside(tree, file, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.Ordinal))
+        {
+            Work.Step();
+
+            if (await FileContentHash.OfFileAsync(fileSystem, file, cancellationToken).ConfigureAwait(false) is not { } hash)
+            {
+                return lines;
+            }
+
+            copies[file] = string.Empty;
+            held.Append(file).Append('\0').Append(hash).Append('\n');
+        }
+
+        if (copies.Count == 0)
+        {
+            return lines;
+        }
+
+        var kept = Path.Combine(place, "analyzers");
+        var into = Path.Combine(kept, FolderOf(FileContentHash.OfText(held.ToString())));
+        var folders = copies.Keys.Select(file => Path.GetDirectoryName(file)!).Distinct(StringComparer.Ordinal).Select((folder, at) => (folder, at)).ToDictionary(one => one.folder, one => Path.Combine(into, one.at.ToString(System.Globalization.CultureInfo.InvariantCulture)), StringComparer.Ordinal);
+        through.Copied(() => fileSystem.DeleteDirectory(kept));
+
+        foreach (var file in copies.Keys.ToList())
+        {
+            var folder = folders[Path.GetDirectoryName(file)!];
+            var copy = copies[file] = Path.Combine(folder, Path.GetFileName(file));
+
+            // One already there may be the program's by now, and holds the same.
+            if (!fileSystem.StandsAtNameOrUnlooked(copy))
+            {
+                fileSystem.CreateDirectory(folder);
+                fileSystem.CopyFile(file, copy);
+            }
+        }
+
+        return lines.SelectMany(line => Named(line).ToList() is { Count: > 0 } named && named.Exists(copies.ContainsKey) ? named.Select(file => Analyzer + Quoted(copies.GetValueOrDefault(file, file))) : [line]);
+
+        IEnumerable<string> Named(string line)
+            => line.StartsWith(Analyzer, StringComparison.OrdinalIgnoreCase) ? CSharpCommandLineParser.Default.Parse([line], directory, sdkDirectory: null).AnalyzerReferences.Select(analyzer => Path.GetFullPath(analyzer.FilePath, directory)) : [];
     }
 
     /// <summary>
@@ -1016,6 +1124,17 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// What <paramref name="result"/>, a run of a compiler, says that is no answer of the project's sources: that a generator failed or was not run (<see cref="GeneratorFailures"/>), that a file could not be written
+    /// (<see cref="WriteFailures"/>), or a failure that names no error. Null where it says none.
+    /// </summary>
+    private static string? Doubted(ProcessResult result)
+    {
+        var said = Diagnostics(result);
+        return said.FirstOrDefault(one => GeneratorFailures.Contains(one.Id) || (one.Error && WriteFailures.Contains(one.Id))).Line
+            ?? (result.Succeeded || said.Any(one => one.Error) ? null : ResolverChildren.Said(result));
     }
 
     /// <summary>Each diagnostic line of what <paramref name="result"/> wrote (<see cref="DiagnosticLine"/>): whether it is an error, its id, and the line; none where it did not start.</summary>
@@ -2603,9 +2722,13 @@ public sealed record CSharpLeftOut
     /// <param name="unreferenced">Why no compilation of the project stands for the file, as every tree says it.</param>
     internal static CSharpLeftOut To(string reference, string project, CSharpUnreferenced unreferenced) => new(reference, project, unreferenced.Why);
 
-    /// <summary>A reference to an assembly of no project that is not there.</summary>
+    /// <summary>A reference to an assembly no compilation of the graph's stands for that is not there: of a project no sync compiles, one in another language, with what makes it.</summary>
     /// <param name="reference">The file it names, by its path from the tree's root where it is in the tree, else by its full path.</param>
-    internal static CSharpLeftOut NotThere(string reference) => new(reference, null, "it is not there");
+    /// <param name="project">The project its build says writes it, by its path from the tree's root; null where it says none, or one outside the tree.</param>
+    internal static CSharpLeftOut NotThere(string reference, string? project = null) => new(reference, null, "it is not there" + (project is null ? string.Empty : $", for no sync builds '{project}': '{CSharpProjects.Dotnet} build {ResolverCommand.Typed(project)}' from the tree's root does, and {NextSync}"));
+
+    /// <summary>What takes up what a build of the user's made, as a doubt that asks for one ends.</summary>
+    internal const string NextSync = "the next sync takes it up";
 
     /// <summary>What the run ran without, as a doubt says it: the project and why (<see cref="OfProject"/>), or the assembly and why.</summary>
     public string Said() => Project is { } project ? OfProject(project, Why) : $"the assembly '{Reference}' it references: {Why}";

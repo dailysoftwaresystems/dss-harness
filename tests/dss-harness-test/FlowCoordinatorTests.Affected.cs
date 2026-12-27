@@ -1094,7 +1094,7 @@ public sealed partial class FlowCoordinatorTests
     private static FlowResumeState PlannedByAnEarlierRelease(WorkflowDefinition definition)
         => new(
             new FlowFile(
-                1,
+                2,
                 "r1",
                 "flow",
                 FlowRunContext.DigestOf(definition),
@@ -1459,7 +1459,10 @@ public sealed partial class FlowCoordinatorTests
 
             return Answered();
 
-            static FlowStepResult Answered() => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"legs": 1}""")) with
+            // A runner that hands off answers so: its work is not whole, and an answer that is would end the step itself.
+            FlowStepResult Answered() => (by == "handoff"
+                ? FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off", Output("""{"legs": 1}""")) with { AnswersTheStop = true }
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"legs": 1}"""))) with
             {
                 Affected = ChosenFor("items[0]", "a", [ChoseOn("native", "A.1")]),
                 Named = [new AffectedNamed("Check.1", AffectedNamers.Check)],

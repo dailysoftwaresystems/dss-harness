@@ -581,7 +581,15 @@ public sealed partial class CodebaseGraphTool(
             ? " Ask before reading or searching files: one call of outline, around or impact answers what takes many file reads and searches, and you then read only the lines it names."
             : string.Empty;
 
-        return "Asks the codebase graph of the tree you work in: "
+        // What it answers, of what the step may ask it, before how each is asked.
+        List<string> answers = [
+            .. ops.Contains(GraphOp.Find) || ops.Contains(GraphOp.Node) ? ["where a name is declared"] : Array.Empty<string>(),
+            .. ops.Contains(GraphOp.Node) || ops.Contains(GraphOp.Related) ? ["what uses it"] : Array.Empty<string>(),
+            .. ops.Contains(GraphOp.Impact) ? ["what a change of it reaches"] : Array.Empty<string>(),
+        ];
+
+        return (answers.Count > 0 ? $"Answers {ReportText.Listed(answers, "and")}. " : string.Empty)
+            + "Asks the codebase graph of the tree you work in: "
             + string.Join("; ", Ordered(ops).Select(op => said[op]))
             + $". Every node is named with its handle and path:start-end #hash - read a range of a file by those lines - and every answer of a read is pages of whole entries, a line wider than a page given in pieces marked …: one of more than one page starts with the line 'page k of n' and any page is asked for with page, from 1; an answer with no header holds all of it. Each link of a file its language's own resolver binds - its compiler or type checker - is a reference that resolver bound, never a name, and node's answer says what of a node it could not bind, with why: a doubt, which may reach what no link names. Where nothing is bound for what you ask and the graph is not sure, the answer adds text: lines that hold the name."
             + navigating;
@@ -781,8 +789,9 @@ public sealed partial class CodebaseGraphTool(
     /// <param name="holds">Whether a file is one the answer may give a place of; every file where it is null.</param>
     /// <param name="isNone">Whether the answer gives none.</param>
     /// <param name="walked">Every node the answer went on from, where it is a walk: what names one of them adds to it as what names the node does.</param>
-    private IReadOnlyList<string> NotBoundOf(CodebaseGraphQueries on, GraphCard card, Func<string, bool>? holds, bool isNone, IEnumerable<GraphCard>? walked = null)
-        => on.NotBound.Of(new(on.NotBound.LanguageOf(card.Id, card.Kind, card.SubKind, card.Path)) { Walked = [.. (walked ?? []).Select(one => (one.Name, on.NotBound.LanguageOf(one.Id, one.Kind, one.SubKind, one.Path)))], Names = [card.Name], Holds = holds, MayRead = MayRead, IsNone = isNone });
+    /// <param name="named">Whether the answer is of what names the node, and not of what it names.</param>
+    private IReadOnlyList<string> NotBoundOf(CodebaseGraphQueries on, GraphCard card, Func<string, bool>? holds, bool isNone, IEnumerable<GraphCard>? walked = null, bool named = true)
+        => on.NotBound.Of(new(on.NotBound.LanguageOf(card.Id, card.Kind, card.SubKind, card.Path)) { Reached = named ? [card.Id, .. (walked ?? []).Select(one => one.Id)] : [], Walked = [.. (walked ?? []).Select(one => (one.Name, on.NotBound.LanguageOf(one.Id, one.Kind, one.SubKind, one.Path)))], Names = [card.Name], Holds = holds, MayRead = MayRead, IsNone = isNone });
 
     private async Task<GraphToolAnswer> RelatedAsync(JsonObject input, CancellationToken cancellationToken)
     {
@@ -815,7 +824,8 @@ public sealed partial class CodebaseGraphTool(
             var reached = depth == 1 && GraphRelations.Names(relation) ? [] : on.Related(card.Id, relation, depth);
             var walked = reached.Where(one => one.Distance < depth).Select(one => one.Card).ToList();
             own.UnionWith(walked.SelectMany(one => on.PartsOf(one.Id).Select(part => part.Path).Append(one.Path)));
-            IReadOnlyList<string> Partly(bool isNone) => NotBoundOf(on, card, GraphRelations.Edges(relation).All(edge => edge.Side == GraphSide.Out) ? own.Contains : depth > 1 ? null : within.Holds, isNone, walked);
+            var outward = GraphRelations.Edges(relation).All(edge => edge.Side == GraphSide.Out);
+            IReadOnlyList<string> Partly(bool isNone) => NotBoundOf(on, card, outward ? own.Contains : depth > 1 ? null : within.Holds, isNone, walked, named: !outward);
 
             // What names it, one hop off, is shown at the lines that do; what a relation reaches otherwise, or further, by its cards.
             if (depth == 1 && GraphRelations.Names(relation))
@@ -1503,7 +1513,7 @@ public sealed partial class CodebaseGraphTool(
                 token).ConfigureAwait(false);
 
             var notes = new List<string>(Coverage(read, hits, searched, names));
-            notes.AddRange(Unseen(on, sites.Paths));
+            notes.AddRange(Unseen(on, sites.Paths, isOfText: definers.Any(card => on.PartsOf(card.Id).Any(part => part.Node.Textual))));
             notes.AddRange(search.LeftOut(ReportText.Printable));
 
             // A place left out may be a node or a literal's line where the graph read no node: places, either way.
@@ -1617,7 +1627,8 @@ public sealed partial class CodebaseGraphTool(
     /// </summary>
     /// <param name="view">The view the answer was made on.</param>
     /// <param name="shown">The files the answer shows a place in.</param>
-    private IReadOnlyList<string> Unseen(CodebaseGraphQueries view, IEnumerable<string> shown)
+    /// <param name="isOfText">Whether the data is a text that takes its name's place, a macro: that some use of one is not told (<see cref="CodeGraphResolverMarks.UsesUntold"/>) hides a place of no other.</param>
+    private IReadOnlyList<string> Unseen(CodebaseGraphQueries view, IEnumerable<string> shown, bool isOfText)
     {
         var languages = shown
             .Where(path => MayRead(path) && view.ReadByALanguage(path))
@@ -1633,7 +1644,7 @@ public sealed partial class CodebaseGraphTool(
                 continue;
             }
 
-            var signs = language.Select(view.SignsOf).ToList();
+            var signs = language.Select(path => view.SignsOf(path).Where(sign => isOfText || sign != CodeGraphResolverMarks.UsesUntold).ToList()).ToList();
             List<string> named = [.. extractor.Help.DoesNotSee
                 .Select(limit => (limit.Name, Showing: limit.Signs.Count == 0 ? 0 : signs.Count(file => file.Any(limit.Signs.Contains))))
                 .Where(limit => limit.Showing > 0)

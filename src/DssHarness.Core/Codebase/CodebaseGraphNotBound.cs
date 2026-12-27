@@ -14,6 +14,9 @@ internal sealed record GraphNotBoundAsk(string? Language)
     /// <summary>The name and the language of each node a walk went on from, beside those asked of: what names one adds to the answer alike.</summary>
     public IReadOnlyList<(string Name, string? Language)> Walked { get; init; } = [];
 
+    /// <summary>The nodes what reaches them is asked of, by id: one a type met by its shape may stand for is told (<see cref="CodebaseAffectedIndex.ShapesOf"/>). None where the answer is of what a node names.</summary>
+    public IReadOnlyList<string> Reached { get; init; } = [];
+
     /// <summary>Whether a file is one the answer may give a place of; every file where it is null.</summary>
     public Func<string, bool>? Holds { get; init; }
 
@@ -32,7 +35,7 @@ internal sealed record GraphNotBoundAsk(string? Language)
 /// it could change that answer. Told always, of the languages that may name the node and of the files the answer may give: what hides a use that no file writes the name of - each lack of a
 /// language's resolver (<see cref="CodebaseAffectedIndex.Lacking"/>), and each reason files are bound in part (<see cref="CodeGraphResolverMarks.PartlyBound"/>), as a build without what its
 /// generators write -; each file given to no implementation (<see cref="CodebaseGraphQueries.Untold"/>); and what writes the very name and is bound to nothing
-/// (<see cref="CodeGraphResolverMarks.Unbound"/>) or in error there. Files bound to nothing that write it nowhere are told where the answer is none, in one line. Each reason is said once,
+/// (<see cref="CodeGraphResolverMarks.Unbound"/>) or in error there; and a member of a type a class meets by its shape, through which a node asked of may be reached. Files bound to nothing that write it nowhere are told where the answer is none, in one line. Each reason is said once,
 /// with how many files and the first of them. The one owner of what every answer says of it. The files are read of the view once; an ask reads those not bound, and those that write its names.
 /// </summary>
 internal sealed class CodebaseGraphNotBound
@@ -108,7 +111,7 @@ internal sealed class CodebaseGraphNotBound
             return _lacks.Value.Any(lack => IsOf(family, lack)) || _partly.Value.Any(file => IsOf(family, file.Path)) || _queries.Untold.Any(file => IsOf(family, file));
         });
 
-        return hiding || (_alone.Value.Count > 0 && _written.GetOrAdd($"{language}\n{name}", _ =>
+        return hiding || _queries.Affecting.ShapesOf(id) is not null || _queries.UntoldUses(id).Count > 0 || (_alone.Value.Count > 0 && _written.GetOrAdd($"{language}\n{name}", _ =>
         {
             var family = FamilyOf(language);
             return _queries.FilesNaming(name).Any(file => _alonePaths.Value.Contains(file) && IsOf(family, file));
@@ -141,6 +144,8 @@ internal sealed class CodebaseGraphNotBound
         {
             said.AddRange(Grouped(_partly.Value.Where(file => MayName(file.Path)), CodeGraphResolverMarks.Said(CodeGraphResolverMarks.PartlyBound), ask.MayRead));
             said.AddRange(Writing(ask, MayName));
+            said.AddRange(ByShape(ask));
+            said.AddRange(Untold(ask));
         }
 
         said.AddRange(Grouped(
@@ -148,6 +153,44 @@ internal sealed class CodebaseGraphNotBound
             "not read",
             ask.MayRead));
         return said;
+    }
+
+    /// <summary>The first macro asked of some use of which nothing tells (<see cref="CodebaseGraphQueries.UntoldUses"/>), with why and how many more there are; nothing where there is none.</summary>
+    private IEnumerable<string> Untold(GraphNotBoundAsk ask)
+    {
+        var untold = Work.Each(ask.Reached).Distinct(StringComparer.Ordinal).Select(id => (Id: id, Uses: _queries.UntoldUses(id))).Where(node => node.Uses.Count > 0).ToList();
+
+        if (untold.Count == 0)
+        {
+            yield break;
+        }
+
+        var (node, uses) = untold.Find(one => ask.MayRead(one.Uses[0].Path)) is { Id: not null } read ? read : untold[0];
+        var more = untold.Count > 1 ? $" (and {ReportText.Counted(untold.Count - 1, "macro")} more)" : string.Empty;
+
+        yield return ask.MayRead(uses[0].Path)
+            ? $"'{ReportText.Printable(_queries.PartsOf(node)[0].Node.Name)}' of {ReportText.Printable(uses[0].Path)}{more}: {ReportText.Printable(uses[0].Mark.Why)}"
+            : $"{ReportText.Counted(untold.Count, "macro")} your reads do not reach may be used where nothing says";
+    }
+
+    /// <summary>The first node asked of that a type met by its shape may stand for, with a member of that type and how many more nodes there are; nothing where there is none.</summary>
+    private IEnumerable<string> ByShape(GraphNotBoundAsk ask)
+    {
+        var shaped = ask.Reached.Distinct(StringComparer.Ordinal).Select(id => (Id: id, Shapes: _queries.Affecting.ShapesOf(id))).Where(node => node.Shapes is not null).ToList();
+
+        if (shaped.Count == 0)
+        {
+            yield break;
+        }
+
+        var (node, shapes) = shaped.Find(one => ask.MayRead(Declared(one.Shapes!.Value.First).Path)) is { Id: not null } read ? read : shaped[0];
+        var (path, name) = Declared(shapes!.Value.First);
+
+        yield return $"'{ReportText.Printable(Declared(node).Name)}'{(shaped.Count > 1 ? $", and {ReportText.Counted(shaped.Count - 1, "node")} more," : string.Empty)} may be reached through "
+            + (ask.MayRead(path) ? $"{CodebaseAffectedIndex.ShapeSaid(name, shapes.Value.Count)} in {ReportText.Printable(path)}" : "a type your reads do not reach")
+            + ": a class stands in for a type that has its members without naming it, and no compiler says which do";
+
+        (string Path, string Name) Declared(string id) => _queries.PartsOf(id).Select(part => (part.Path, part.Node.Qualified.Whole())).First();
     }
 
     /// <summary>What writes a name asked of and is bound to nothing, or in error there, each reason once; and, where the answer is none, how many files bound to nothing write none.</summary>

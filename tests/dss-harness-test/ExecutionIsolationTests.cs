@@ -160,9 +160,9 @@ public sealed class ExecutionIsolationTests
     }
 
     /// <summary>
-    /// A leg's ground over a linked worktree an earlier version of this tool made carries what the leg's line says as its
+    /// A leg's ground over one of git's linked worktrees carries what the leg's line says as its
     /// work starts: inside the isolation the work writes the tree's own git directory alone, so git add and git fetch fail
-    /// there, the remedy naming the verbs that give the agent a repository of its own - the same sentence a launch over one
+    /// there - the same sentence a launch over one
     /// says at its start.
     /// </summary>
     [Fact]
@@ -171,15 +171,15 @@ public sealed class ExecutionIsolationTests
         using var temp = new TempDirectory();
         using var home = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var worktree = await kit.CreateLegacyAgentAsync("a1");
+        var worktree = await kit.LinkedWorktreeAsync("a1");
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
         var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLeg(config, kit.Main, worktree, worktree, []), kit.Main, Token);
 
         Assert.Equal(
-            [$"'{worktree}' is a linked worktree an earlier version made: git add and fetch fail there; delete-agent and a new agent give it a repository of its own"],
-            legs.LegacyWorktrees);
+            [$"'{worktree}' is one of git's linked worktrees: git add and git fetch fail there inside the isolation"],
+            legs.LinkedWorktrees);
     }
 
     /// <summary>

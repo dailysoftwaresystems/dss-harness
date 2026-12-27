@@ -341,41 +341,10 @@ public sealed class FlowStepsLogTests
             // The one line added is all the log was written, and the record names every line, which reads back whole.
             Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(told[^1], JsonStateFile.LineOptions)) + 1, files.WrittenTo(OrchestratorLayout.StepToldFileName));
             Assert.Equal(held + 1, kept.Lines);
-            Assert.Null(record.Told);
             Assert.Equal(held + 1, Store().ReadStepTold(run, record, OrchestrationKit.Spelt).Told.Count);
         }
 
         Assert.Single(costs.Distinct());
-    }
-
-    /// <summary>
-    /// A step's record an earlier build wrote, its tellings inside it, is read with them for ever, and the session that
-    /// writes it next makes its log whole of every line it holds: the record then names the log and holds no telling of its
-    /// own. A record that names its log and holds tellings of its own does not read as one.
-    /// </summary>
-    [Fact]
-    public void ARecordAnEarlierBuildKeptItsTellingsIn_IsReadWithThem_AndItsNextWriteMakesItsLogWhole()
-    {
-        using var temp = new TempDirectory();
-        var run = Run(temp);
-        var earlier = new FlowStepTold(FlowUpdateIds.Of(1), ToldAt, FlowStepTold.ByMessage);
-        var later = new FlowStepTold(FlowUpdateIds.Of(2), ToldAt, FlowStepTold.InAPrompt);
-        var written = FlowRunRecords.StepRecordOf(Step(Name(1), FlowInstanceState.Running), OrchestrationKit.Spelt) with { Told = [earlier] };
-
-        var (lines, told) = Store().ReadStepTold(run, written, OrchestrationKit.Spelt);
-        Assert.Equal([earlier.Line()], lines);
-        Assert.Equal([earlier], told);
-        Assert.Equal("it names its log of tellings and holds tellings of its own", (written with { ToldKept = new FlowStepToldKept(1, 1) }).Problem());
-
-        using var records = Session(run);
-        var steps = Steps((Name(1), FlowInstanceState.Running));
-        Write(records, Snapshot(steps));
-        Write(records, Snapshot(steps.Put(Step(Name(1), FlowInstanceState.Running) with { Told = [earlier.Line(), later.Line()] })), Name(1));
-
-        var record = Store().ReadFlow(run)!.Steps.Single(step => step.Instance == Name(1));
-        Assert.Null(record.Told);
-        Assert.Equal(2, record.ToldKept!.Lines);
-        Assert.Equal([earlier, later], Store().ReadStepTold(run, record, OrchestrationKit.Spelt).Told);
     }
 
     /// <summary>
@@ -943,7 +912,7 @@ public sealed class FlowStepsLogTests
         }
 
         Assert.Equal(
-            $"'{run.FlowFile}' was written as the session holds the run's state, for it does not read as one: its schema is 3, and this build reads 1 and 2; a request another command closed or took back there since the session last wrote it is not kept",
+            $"'{run.FlowFile}' was written as the session holds the run's state, for it does not read as one: its schema is 3, and this build reads 2; a request another command closed or took back there since the session last wrote it is not kept",
             Assert.Single(warned));
     }
 
@@ -1267,7 +1236,7 @@ public sealed class FlowStepsLogTests
         var store = Store();
         var keys = new FlowInstanceTree(keyed: true);
         var (one, stray) = (keys.Member(null, "one", 1), keys.Member(null, "stray", 1));
-        var made = new FlowFile(1, "r1", "flow", "digest", Inputs, "Running", new FlowBudgetRecord(0, 0, 0), 0, [Of(one, "one")], [], At);
+        var made = new FlowFile(2, "r1", "flow", "digest", Inputs, "Running", new FlowBudgetRecord(0, 0, 0), 0, [Of(one, "one")], [], At);
         var ids = FlowInstanceTree.Of(made);
         var owed = new List<FlowRedirectRecord> { new(one, "one", [stray]) { N = 1 } };
         var said = $"its redirects: it resets '{stray}', which names no instance its run holds";
@@ -1336,7 +1305,7 @@ public sealed class FlowStepsLogTests
                 [],
                 RaisedBy: new FlowQuestionRaisedBy("step", think, "watcher")),
         };
-        var made = new FlowFile(1, "r1", "flow", "digest", Inputs, "Running", new FlowBudgetRecord(0, 0, 0), 0, [running], [], At);
+        var made = new FlowFile(2, "r1", "flow", "digest", Inputs, "Running", new FlowBudgetRecord(0, 0, 0), 0, [running], [], At);
         var ids = FlowInstanceTree.Of(made);
         var said = $"its steps hold '{think}' saying the question its attempt asks, which only the step's own record says";
 
@@ -1834,53 +1803,6 @@ public sealed class FlowStepsLogTests
     }
 
     /// <summary>
-    /// A run release 0.7.2 wrote as one document is read as it stands, its ids the spellings that release gave them; the next
-    /// session's resume turns it, its log made first of every step and its facts then naming it - and one cut between the two
-    /// leaves that release's document the run's state, which the next turns again, from nothing of what the first left. The
-    /// file said to hold the run's steps is the one its facts name all along: that document until a turn stands, though a log
-    /// is there already, and the log from then on.
-    /// </summary>
-    [Fact]
-    public void ARunAnEarlierReleaseWrote_IsRead_AndTurnedWhole_AgainWhereATurnWasCutOff()
-    {
-        using var temp = new TempDirectory();
-        var run = Run(temp);
-        var made = new FlowFile(
-            1, "r1", "flow", "digest", Inputs, "Running", new FlowBudgetRecord(0, 0, 0), 0,
-            [
-                new FlowStepRecord("round", "round", true, "Running", 1, 1, [], []),
-                new FlowStepRecord("round.plan", "round.plan", false, "Done", 1, 1, [], [], "orient"),
-                new FlowStepRecord("round.build", "round.build", false, "NotStarted", 1, 1, [], [], "orient"),
-            ],
-            ["round.build"],
-            At);
-
-        Store().WriteFlow(run, made);
-        EarlierRelease.Flow(run);
-
-        var earlier = File.ReadAllText(run.FlowFile);
-
-        Assert.Equal((1, StepsLogHeld.TextOf(made)), (Store().ReadFlowState(run)!.Schema, StepsLogHeld.TextOf(Store().ReadFlow(run))));
-        Assert.False(File.Exists(run.StepsFile));
-        Assert.Equal(run.FlowFile, FlowState.StepsIn(run, Store().ReadFlowState(run)));
-
-        var files = new Steered(new HarnessFactory().FileSystem) { Fails = Moment.BeforeTheFacts };
-        _ = Assert.Throws<IOException>(() => Store(files).WriteFlowOver(run, Store().ReadFlow(run)!));
-
-        Assert.True(new FileInfo(run.StepsFile).Length > 0);
-        Assert.Equal(run.FlowFile, FlowState.StepsIn(run, Store().ReadFlowState(run)));
-        Assert.Equal((earlier, StepsLogHeld.TextOf(made)), (File.ReadAllText(run.FlowFile), StepsLogHeld.TextOf(Store().ReadFlow(run))));
-
-        var turned = Store().WriteFlowOver(run, Store().ReadFlow(run)! with { Starting = true }).File;
-
-        Assert.Equal((2, true, Through(run)), (turned.Schema, turned.Starting, turned.Log!.Through));
-        Assert.Equal(["round", "round.plan", "round.build"], Put(Assert.Single(Lines(run))));
-        Assert.Equal(StepsLogHeld.TextOf(made), StepsLogHeld.TextOf(Store().ReadFlow(run)));
-        Assert.Equal((2, true), (Store().ReadFlowState(run)!.Schema, Store().ReadFlowState(run)!.Starting));
-        Assert.Equal((run.StepsFile, run.StepsFile), (FlowState.StepsIn(run, Store().ReadFlowState(run)), FlowState.StepsIn(run, state: null)));
-    }
-
-    /// <summary>
     /// An engine the kit makes over a run's own records is held, at each write that reaches them, to what a reader then reads
     /// of the run - whatever a row stands over the records, one double or one over another: a run whose records read otherwise
     /// than its engine holds it ends the row there.
@@ -1925,32 +1847,6 @@ public sealed class FlowStepsLogTests
 
         Assert.Contains(typeof(PassEnds), passing);
         Assert.Empty(passing.Where(type => !type.IsSubclassOf(typeof(RecordsOver))).Select(type => type.FullName));
-    }
-
-    /// <summary>
-    /// What this build writes of a run's state release 0.7.2 never misreads: the form that release read a state by refuses it,
-    /// for the log it names - as it reads the one document that release wrote itself.
-    /// </summary>
-    [Fact]
-    public void AStateThisBuildWrites_IsRefusedByRelease072()
-    {
-        using var temp = new TempDirectory();
-        var run = Run(temp);
-
-        using (var records = Session(run))
-        {
-            Write(records, ThreeStates().Before);
-        }
-
-        Assert.StartsWith(
-            $"The JSON property 'log' could not be mapped to any .NET member contained in type '{typeof(EarlierRelease.FlowOf072)}'.",
-            Assert.Throws<JsonException>(() => EarlierRelease.ReadBy072(run)).Message,
-            StringComparison.Ordinal);
-
-        EarlierRelease.Flow(run);
-
-        var read = EarlierRelease.ReadBy072(run);
-        Assert.Equal((1, "r1", "do it", 3), (read.Schema, read.Run, read.Inputs["request"], read.Steps.Count));
     }
 
     /// <summary>
@@ -2095,7 +1991,7 @@ public sealed class FlowStepsLogTests
 
     /// <summary>The refusal of facts of a later schema.</summary>
     private static string LaterSchema(OrchestratorLayout run)
-        => $"'{run.FlowFile}' is the run's state in one file, and does not read as one: its schema is 3, and this build reads 1 and 2. Nothing was changed: a record is never guessed at.";
+        => $"'{run.FlowFile}' is the run's state in one file, and does not read as one: its schema is 3, and this build reads 2. Nothing was changed: a record is never guessed at.";
 
     private static (int Exit, string Message) Refusal(Action asked)
     {

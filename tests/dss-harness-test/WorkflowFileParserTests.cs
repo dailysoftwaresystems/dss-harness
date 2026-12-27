@@ -755,8 +755,8 @@ public sealed class WorkflowFileParserTests
     }
 
     /// <summary>
-    /// A step's restrictions are held where the file is read, as agentPolicy's are where config.json is: a Run(...) rule -
-    /// retired, for no agent runs a command line - and a rule that does not read are each refused at their line, and a rule
+    /// A step's restrictions are held where the file is read, as agentPolicy's are where config.json is: a rule of commands,
+    /// which no agent runs, and a rule that does not read are each refused at their line, and a rule
     /// that reads beside them is not.
     /// </summary>
     [Fact]
@@ -778,60 +778,10 @@ public sealed class WorkflowFileParserTests
 
         Assert.Equal(
             [
-                "line 9, column 9: one entry of 'plan.restrictions': 'Run(git push *)' is no longer read: no agent runs a command line, and no rule narrows which program its run capability runs; delete the rule",
+                "line 9, column 9: one entry of 'plan.restrictions': 'Run(git push *)' is no rule this tool reads: the verbs are Write, Read and Web",
                 "line 10, column 9: one entry of 'plan.restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web",
             ],
             problems);
-    }
-
-    /// <summary>
-    /// A file an earlier release kept - a remote workflow at the commit a run began with - reads what this build retired as
-    /// the run's frozen definition does: a step's Run(...) rule, the advisor's kinds and the codebase graph's maxFileBytes
-    /// each dropped and said, in the file's order and never refused, the step's other rules kept in theirs; a rule that
-    /// never read is refused all the same. The same file a person edits is refused for each.
-    /// </summary>
-    [Fact]
-    public void AFileAnEarlierReleaseKept_DropsWhatThisBuildRetired_SayingEach_AndRefusesARuleThatNeverRead()
-    {
-        const string Text = """
-            name: default
-            advisor:
-              agent: advisor
-              prompt: prompts/advise.md
-              kinds: [failure]
-            codebaseGraph:
-              maxFileBytes: 8192
-            steps:
-              - name: plan
-                type: reason
-                prompt: prompts/plan.md
-                outputs: schemas/plan.schema.json
-                restrictions:
-                  - Read(secrets/**)
-                  - Run(git push *)
-                  - Write(gen/**)
-            """;
-        var kept = DefinitionReading.Kept();
-
-        var definition = WorkflowFileParser.Parse(FilePath, Text, kept);
-
-        Assert.True(kept.IsKept);
-        Assert.Equal(["Read(secrets/**)", "Write(gen/**)"], definition.Steps.Single().Restrictions);
-        Assert.Equal(
-            [
-                "'advisor' holds the key 'kinds', which this build no longer reads: every kind of question the engine raises is recommended by the advisor before a person is asked it, so an advisor names no kinds; it is dropped, and the run goes on without it",
-                "'codebaseGraph' holds the key 'maxFileBytes', which this build no longer reads: every file the graph claims is read whole, streamed, whatever its size, so no size is set; it is dropped, and the run goes on without it",
-                "step 'plan' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command line, and no rule narrows which program its run capability runs; it is dropped, and the run goes on without it",
-            ],
-            kept.Dropped);
-        Assert.Equal(3, Problems(Text).Count);
-        Assert.Empty(DefinitionReading.Edited.Dropped);
-
-        var never = Assert.Throws<HarnessException>(() => WorkflowFileParser.Parse(FilePath, Text.Replace("Write(gen/**)", "Fly(away)", StringComparison.Ordinal), DefinitionReading.Kept()));
-
-        Assert.Equal(HarnessExit.ConfigInvalid, never.ExitCode);
-        Assert.Contains("one entry of 'plan.restrictions': 'Fly(away)' is no rule this tool reads", never.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("Run(git push *)", never.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1091,43 +1041,6 @@ public sealed class WorkflowFileParserTests
                 "line 20, column 13: 'research.search' is given empty, which is never read as agentWebSearch.defaults: name sources or tags, or leave the key out for agentWebSearch.defaults.",
             ],
             problems);
-    }
-
-    /// <summary>
-    /// The advisor's retired <c>kinds</c> is refused, given empty or naming kinds, saying what replaced it: every kind of
-    /// question the engine raises is recommended before a person is asked it, so no advisor is asked about some alone.
-    /// </summary>
-    [Fact]
-    public void AnAdvisorsKinds_AreRefusedSayingEveryKindIsRecommendedNow()
-    {
-        const string Why = "'kinds' is not a key of advisor; every kind of question the engine raises is recommended by the advisor before a person is asked it, so an advisor names no kinds.";
-
-        Assert.Equal(
-            [$"line 5, column 3: {Why}"],
-            Problems(
-                """
-                name: default
-                advisor:
-                  agent: advisor
-                  prompt: prompts/recommend.md
-                  kinds: [loopBound, failure]
-                steps:
-                  - name: orient
-                    type: orient
-                """));
-        Assert.Equal(
-            [$"line 5, column 3: {Why}"],
-            Problems(
-                """
-                name: default
-                advisor:
-                  agent: advisor
-                  prompt: prompts/recommend.md
-                  kinds: []
-                steps:
-                  - name: orient
-                    type: orient
-                """));
     }
 
     /// <summary>
@@ -1716,28 +1629,6 @@ public sealed class WorkflowFileParserTests
               - name: map
                 type: graphify-codebase
             """), problem => problem.EndsWith("'codebaseGraph.claims' is not a mapping of an implementation's name to the endings it claims.", StringComparison.Ordinal));
-    }
-
-    /// <summary>
-    /// codebaseGraph.maxFileBytes is retired: every file the graph claims is read whole, streamed, whatever its size, so a
-    /// file that sets one is refused naming why - a key that loads is a key that is read - and the block's other keys read on.
-    /// </summary>
-    [Fact]
-    public void MaxFileBytes_IsRefusedNamingWhy()
-    {
-        Assert.Equal(
-            ["line 3, column 3: 'maxFileBytes' is not a key of codebaseGraph; every file the graph claims is read whole, streamed, whatever its size, so no size is set."],
-            Problems("""
-                name: flow
-                codebaseGraph:
-                  maxFileBytes: 8192
-                  mapTokens: 900
-                steps:
-                  - name: map
-                    type: graphify-codebase
-                """));
-
-        Assert.DoesNotContain(WorkflowKeys.CodebaseGraph, key => key.Name == "maxFileBytes");
     }
 
     /// <summary>A step's failOn takes its own type's values: incomplete is a graph step's, and a build's is refused it.</summary>

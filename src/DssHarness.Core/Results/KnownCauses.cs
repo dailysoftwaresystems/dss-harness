@@ -801,6 +801,13 @@ public static class KnownCauses
         public OutcomeCause Cause { get; internal init; }
 
         /// <summary>
+        /// Whether what stopped the step is that the machine did not answer what the harness asked it for itself
+        /// (<see cref="Unanswered"/>), carried on the outcome <see cref="Outcome"/> builds (<see cref="CommandOutcome.GitFailed"/>),
+        /// so whoever can try the step again does: its code, part way, says only that it is to be finished.
+        /// </summary>
+        public bool GitFailed { get; internal init; }
+
+        /// <summary>
         /// The answer of the step that stopped so: <see cref="ExitCode"/>, the report's <paramref name="message"/> and
         /// <paramref name="details"/>, and - where a place stopped it - this stop carried on, its words, the place and what a
         /// stop beside it left (<see cref="CommandOutcome.StoppedPartWay"/>, <see cref="CommandOutcome.Untold"/>,
@@ -810,7 +817,7 @@ public static class KnownCauses
         /// <param name="message">The report's line: why the step stopped, what is in, and how to finish or undo it.</param>
         /// <param name="details">The lines beneath it.</param>
         public CommandOutcome Outcome(string message, IReadOnlyList<string>? details = null)
-            => CommandOutcome.Failed(ExitCode, message, details) with { StoppedPartWay = Untold is null ? null : this, Cause = Cause };
+            => CommandOutcome.Failed(ExitCode, message, details) with { StoppedPartWay = Untold is null ? null : this, Cause = Cause, GitFailed = GitFailed };
 
         /// <summary>
         /// The stop an answer carries, at the answer's own code (<see cref="CommandOutcome.StoppedPartWay"/>): the words, the
@@ -848,7 +855,7 @@ public static class KnownCauses
 
         return MeaningAmong(stopped) is { Defect: false, Untold: { } untold } meaning
             ? new(meaning.ExitCode, meaning.Message) { Untold = untold, Left = StoppedLeavingException.SaidOf(stopped) }
-            : new(code, stopped.Message);
+            : new(code, stopped.Message) { GitFailed = Unanswered.Ending(stopped) is not null };
     }
 
     /// <summary>
@@ -902,7 +909,8 @@ public static class KnownCauses
     /// - the words of the end that stopped it, as <see cref="PartWay(Exception, int)"/> said them, the place and what a stop
     /// beside it left carried on -
     /// with the answer's own code, the code its one maker gave it with the place (<see cref="PartWayOf.Outcome"/>) or one an
-    /// owner of a place beside an end gave it after; and otherwise <paramref name="code"/> and the answer's own words.
+    /// owner of a place beside an end gave it after; and otherwise <paramref name="code"/> and the answer's own words, with
+    /// whether git did not answer it.
     /// </summary>
     /// <param name="stopped">What the step that stopped the work answered.</param>
     /// <param name="code">The code the work ends with where no untold place stopped the step.</param>
@@ -915,7 +923,7 @@ public static class KnownCauses
     {
         ArgumentNullException.ThrowIfNull(stopped);
 
-        return stopped.StoppedPartWay ?? new(code, stopped.Message);
+        return stopped.StoppedPartWay ?? new(code, stopped.Message) { GitFailed = stopped.GitFailed };
     }
 
     /// <summary>

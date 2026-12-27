@@ -229,13 +229,14 @@ public interface IGitClient
 
     /// <summary>
     /// The commits <paramref name="tips"/> reach that no ref does, neither one of this repository's, its HEAD among them, nor
-    /// one of a repository it borrows objects from, each with its parents. A tip the store holds no more is passed over.
+    /// one of a repository it borrows objects from as git finds that one's, nor one of <paramref name="kept"/>, each with its parents. A tip the store holds no more is passed over.
     /// </summary>
     /// <param name="directory">A directory inside the repository.</param>
     /// <param name="tips">Commit ids, any number of them.</param>
+    /// <param name="kept">What the refs of the repository it borrows objects from name, asked of that one (<see cref="RefCommits"/>); none where git's own finding of them does.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
     /// <exception cref="HarnessException">git could not list them.</exception>
-    Task<IReadOnlyList<GitCommitParents>> ListBeyondEveryRefAsync(string directory, IReadOnlyList<string> tips, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<GitCommitParents>> ListBeyondEveryRefAsync(string directory, IReadOnlyList<string> tips, IReadOnlyList<string> kept, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// What each of <paramref name="changes"/> changed, file by file, in their order: a commit against the one it is told to be
@@ -634,7 +635,8 @@ public interface IGitClient
     Task<int> CountCommitsAsync(
         string directory,
         IReadOnlyList<string> revisions,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? kept = null);
 
     /// <summary>
     /// Each commit between <paramref name="from"/> and <paramref name="to"/> that touched one of
@@ -671,7 +673,8 @@ public interface IGitClient
     Task<int> CountRepositoryCommitsAsync(
         string gitDirectory,
         IReadOnlyList<string> revisions,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? kept = null);
 
     /// <summary>
     /// Whether the repository whose git directory is <paramref name="gitDirectory"/> names a stash, whose commits are never
@@ -1283,6 +1286,15 @@ public interface IGitClient
     /// <param name="arguments">git's arguments, <c>init</c> among them.</param>
     /// <param name="cancellationToken">Stops git.</param>
     Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs git in a git directory alone, named to it, whose work tree need not be there: a submodule's, in the main
+    /// checkout's <c>modules/</c>. It fetches nothing.
+    /// </summary>
+    /// <param name="gitDirectory">The git directory, whole.</param>
+    /// <param name="arguments">git's arguments, none of which reads a work tree.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    Task<GitCommandResult> RunInRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
 
     /// <summary>Runs an arbitrary git subcommand, returning its exit code and output.</summary>
     Task<GitCommandResult> RunAsync(

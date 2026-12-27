@@ -235,8 +235,8 @@ public static partial class HelpTopics
             builder,
             "A leg stopped because git did not answer what the harness asked it for itself, or because the system had no room to "
             + "start a program - no process, memory or open file left - is unmeasured too, never failed: neither says anything of "
-            + "the work. A step of a run stopped so before its legs is run again after 10, 30 and 60 s, saying why, and no agent "
-            + "is asked to mend it; once a leg told what it reached, that stands. A shard with no room to start is unmeasured "
+            + "the work. A step of a run stopped so before its legs, or one that only reads, is run again after 10, 30 and 60 s, "
+            + "saying why, and no agent is asked to mend it; once a leg told what it reached, that stands. A shard with no room to start is unmeasured "
             + "itself, and a red shard beside it is the leg's still.");
         builder.AppendLine();
         builder.AppendLine("A run's closing line names its verdict with the count of legs that reached it, and");

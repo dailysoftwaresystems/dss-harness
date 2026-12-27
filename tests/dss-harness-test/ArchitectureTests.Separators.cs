@@ -2,6 +2,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -55,6 +56,29 @@ public sealed partial class ArchitectureTests
         => Assert.Equal(
             [@"DssHarness.Core\FileSystem\PathContainment.cs: Forward: path"],
             Turns(from => from.IsThisSystemsSeparator, to => to.IsSlash));
+
+    /// <summary>
+    /// The dots and spaces Windows drops from the end of a path's last name are dropped by their one owner
+    /// (<see cref="PlatformPaths.WindowsEndless"/>), which drops what this Windows does: no other source of the tool's core
+    /// takes both off a text's end, but the two that read a sentence and a name of code, no path. Red where another spells
+    /// the rule, which a change of the first would leave behind.
+    /// </summary>
+    [Fact]
+    public void WhatWindowsDropsFromANamesEnd_IsDroppedByItsOneOwner()
+    {
+        var core = Path.Combine(Prose.RepositoryRoot(), "src", "DssHarness.Core");
+        var dropping = Directory.EnumerateFiles(core, "*.cs", SearchOption.AllDirectories)
+            .Where(file => File.ReadLines(file).Any(line => line.Contains("TrimEnd('.', ' ')", StringComparison.Ordinal) || line.Contains("TrimEnd(' ', '.')", StringComparison.Ordinal)))
+            .Select(file => Path.GetRelativePath(core, file).Replace('\\', '/'))
+            .Order(StringComparer.Ordinal);
+
+        Assert.Equal(["Anchors/IssueRows.cs", "Codebase/CodebaseGraphQueries.cs", "Platform/PlatformPaths.cs"], dropping);
+
+        foreach (var name in new[] { "npm.cmd", "npm.cmd.", "npm.cmd ", "npm.cmd. .", "k .. " }.Where(_ => OperatingSystem.IsWindows()))
+        {
+            Assert.Equal(Path.GetFileName(Path.GetFullPath(Path.Combine(core, name))), PlatformPaths.WindowsEndless(name));
+        }
+    }
 
     /// <summary>
     /// The characters this system holds in no name are asked of the runtime in one place (<c>HeldDirectory.NotOneNameHere</c>):

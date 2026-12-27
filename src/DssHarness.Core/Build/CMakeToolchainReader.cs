@@ -54,6 +54,9 @@ public sealed record CompilerReading(IReadOnlyList<CompilerFact> Compilers, stri
     /// </summary>
     public IReadOnlyDictionary<string, string> Unidentified { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The version of CMake that answered, where it is older than the least whose builds are read (<see cref="CMakeToolchainReader.Oldest"/>).</summary>
+    public string? TooOld { get; init; }
+
     /// <summary>A reading that found nothing, and why.</summary>
     /// <param name="why">Why, to end a sentence.</param>
     public static CompilerReading None(string why) => new([], why);
@@ -153,16 +156,17 @@ public static class CompilerFacts
 
     /// <summary>
     /// What a build CMake configured as <paramref name="reading"/> says has to answer for against the
-    /// compilerId its toolchain declares, or <see langword="null"/> where it answers for nothing.
+    /// compilerId its toolchain declares, and for the CMake that configured it, or <see langword="null"/> where it answers for nothing.
     /// </summary>
     /// <param name="config">The whole configuration.</param>
     /// <param name="toolchainName">The leg's toolchain.</param>
     /// <param name="reading">What CMake reported about the configure.</param>
     /// <remarks>
+    /// A CMake older than the least whose builds are read fails the leg, whatever its toolchain declares.
     /// A compiler CMake configured the build with that is not the one declared fails the leg: the
     /// build would compile with it, and every verdict after that describes a compiler nobody chose.
     /// A language CMake identified no compiler for is not a pass: the declaration asked for a fact
-    /// nothing established - an older CMake writes no answer, a misspelled language is never
+    /// nothing established - a misspelled language is never
     /// answered, and one CMake lists with no id this build can tie to its answer is no id to hold it
     /// to - so the leg is unwitnessed, naming why for each. Asked of a build that configures, and of a test run
     /// against a directory it did not configure, which holds the binaries to the same rule.
@@ -172,6 +176,14 @@ public static class CompilerFacts
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(toolchainName);
         ArgumentNullException.ThrowIfNull(reading);
+
+        if (reading.TooOld is { } older)
+        {
+            return ReachedVerdict.Of(
+                LegVerdict.Failed,
+                $"CMake {older} configured this build, and {CMakeToolchainReader.Oldest} is the least whose builds are read: install CMake "
+                + $"{CMakeToolchainReader.Oldest} or a later one, where the leg finds it first");
+        }
 
         if (!config.Toolchains.TryGetValue(toolchainName, out var toolchain) || toolchain.CompilerId.Count == 0)
         {
@@ -259,9 +271,8 @@ public static class CompilerFacts
 /// The compilers CMake resolved, not the ones a toolchain names: resolved by CMake, a name can reach
 /// another compiler than the one it names - how a leg named msvc built with MinGW's gcc on every run.
 /// The query is a file the build directory keeps, so every configure answers it, with the
-/// <c>toolchains-v1</c> object that CMake 3.20 and later write; and, beside it, the ones for the files it
-/// read and for what it has built, with the <c>cmakeFiles-v1</c> and <c>codemodel-v2</c> objects that 3.14
-/// and later do.
+/// <c>toolchains-v1</c> object; and, beside it, the ones for the files it
+/// read and for what it has built, with the <c>cmakeFiles-v1</c> and <c>codemodel-v2</c> objects.
 /// </para>
 /// <para>
 /// That answer holds what the top-level directory holds, so a language only a subdirectory enables -
@@ -302,6 +313,9 @@ public static class CompilerFacts
 /// </remarks>
 public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPlatform platform)
 {
+    /// <summary>The least CMake whose builds are read: Ubuntu 24.04's. A build an older one configured fails, naming it.</summary>
+    internal static readonly Version Oldest = new(3, 28);
+
     /// <summary>What CMake calls the question of which compilers it resolved, and its answer.</summary>
     private const string Toolchains = "toolchains-v1";
 
@@ -408,8 +422,8 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
                 return failed is not null
                     ? CompilerReading.None(Error(Path.Combine(replies, failed)))
                     : CompilerReading.None(asked is null
-                        ? "CMake wrote no file API answer there, which it does from version 3.20"
-                        : "this configure wrote no file API answer, which CMake does from version 3.20");
+                        ? "CMake wrote no file API answer there, as where no build of the leg configured it"
+                        : $"this configure wrote no file API answer, which every CMake from version {Oldest} does");
             }
 
             var indexFile = Path.Combine(replies, index);
@@ -418,6 +432,11 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
 
             // The version that answered, under which CMake keeps its record of each language it identified.
             var version = VersionIn(indexDocument);
+
+            if (version is not null && Version.TryParse(version.Split('-')[0], out var answered) && answered < Oldest)
+            {
+                return CompilerReading.None($"CMake {version} answered, and {Oldest} is the least whose answer is read") with { TooOld = version };
+            }
 
             if (!indexDocument.RootElement.TryGetProperty("reply", out var reply)
                 || !reply.TryGetProperty(Toolchains, out var answer))
@@ -495,18 +514,17 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
     /// package by, what <c>configure_file</c> is given and <c>try_run</c> compiles, and each its files say
     /// it depends on, wherever it is - but CMake's own, and what it made of the others in the build
     /// directory. <see langword="null"/> where it
-    /// did not say, as one that failed does not, nor a CMake before 3.14.
+    /// did not say, as one that failed does not.
     /// </summary>
     /// <param name="buildDirectory">The build directory.</param>
-    /// <param name="asked">What <see cref="Ask"/> noted before the configure: only an answer written since is that configure's.</param>
+    /// <param name="asked">What <see cref="Ask"/> noted before the configure: only an answer written since is that configure's; null for the last configure that answered.</param>
     /// <remarks>
     /// Measured with CMake 4.3.2. A file CMake is told nothing of, as one <c>file(READ)</c> or
     /// <c>file(STRINGS)</c> takes alone, is none of them.
     /// </remarks>
-    public IReadOnlyList<string>? ConfiguredFrom(string buildDirectory, CompilerQuestion asked)
+    public IReadOnlyList<string>? ConfiguredFrom(string buildDirectory, CompilerQuestion? asked = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
-        ArgumentNullException.ThrowIfNull(asked);
 
         try
         {
@@ -563,8 +581,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
     /// <summary>
     /// Why what <paramref name="project"/>'s last build in <paramref name="buildDirectory"/> made is not its leg's alone, as
     /// a sentence that follows another, where it is built with CMake: some of it is outside the build directory, through any
-    /// link, or that cannot be read. <see langword="null"/> where all of it is the leg's, and where nothing says, as of a
-    /// CMake before 3.14.
+    /// link, or that cannot be read. <see langword="null"/> where all of it is the leg's, and where nothing says.
     /// </summary>
     /// <param name="project">The leg's project.</param>
     /// <param name="treeRoot">The tree the leg is built from.</param>
@@ -620,7 +637,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
 
     /// <summary>
     /// The sources <paramref name="project"/>'s last build in <paramref name="buildDirectory"/> generated outside it, whole,
-    /// where it is built with CMake: none where nothing says, as of a CMake before 3.14.
+    /// where it is built with CMake: none where nothing says.
     /// </summary>
     /// <param name="project">The leg's project.</param>
     /// <param name="buildDirectory">Its build directory.</param>
@@ -834,7 +851,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
 
             if (model is null || !model.RootElement.TryGetProperty("configurations", out var configurations))
             {
-                return BuildMakes.Untold("this configure did not say what its targets make, which CMake does from version 3.14");
+                return BuildMakes.Untold("this configure did not say what its targets make");
             }
 
             if (configurations.GetArrayLength() != 1)
@@ -983,7 +1000,7 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
 
             if (model is null || !model.RootElement.TryGetProperty("configurations", out var configurations) || !model.RootElement.TryGetProperty("paths", out var places))
             {
-                return CMakePrograms.Untold($"CMake said nothing of the programs '{buildDirectory}' makes: a build of the leg configures it asking, which CMake answers from version 3.14");
+                return CMakePrograms.Untold($"CMake said nothing of the programs '{buildDirectory}' makes: a build of the leg configures it asking");
             }
 
             var source = Text(places, "source") ?? buildDirectory;
@@ -1297,16 +1314,13 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
                     continue;
                 }
 
-                // Recorded from CMake 3.14 on, for every compiler; MSVC's own takes its options before then.
-                var variant = Setting("_FRONTEND_VARIANT") ?? string.Empty;
-
                 compilers.Add(new IdentifiedCompiler(
                     language,
                     id,
                     identified,
                     program,
                     (Setting("_ARG1") ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries),
-                    variant.Length > 0 ? variant == "MSVC" : id == "MSVC"));
+                    Setting("_FRONTEND_VARIANT") == "MSVC"));
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {

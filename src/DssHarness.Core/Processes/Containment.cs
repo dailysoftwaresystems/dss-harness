@@ -1614,7 +1614,7 @@ internal static class Containment
 
     /// <summary>
     /// What the processes of the trees <paramref name="roots"/> lead hold now, in bytes, each counted once, on Linux and
-    /// macOS: of each its own memory, never what it shares with others (<see cref="ProcessKernel.OwnMemory"/>);
+    /// macOS: of each its own memory, never what it shares with others (<see cref="ProcessKernel.OwnMemory(int)"/>);
     /// <see langword="null"/> where the table could not be read. One pass over the table, and one over the trees.
     /// </summary>
     /// <param name="roots">The leaders, each a process that stands.</param>

@@ -65,8 +65,8 @@ public sealed partial class AgentPolicy
         [".harness-config/config.json", ".harness-config/orchestrators/**", ".harness-config/skills/**", ".harness-config/runner/**", ".claude/settings*.json", ".mcp.json"];
 
     /// <summary>
-    /// The paths Claude Code guards - every directory and file the list of the oldest version this tool takes (2.1.331)
-    /// names, and after them the files 2.1.352 and 2.1.354 were seen to guard besides - each as the rule that refuses what it guards: a name, in any letter case, at any depth, the
+    /// The paths Claude Code guards - every directory and file its own list names, and after them the files 2.1.352,
+    /// the oldest version this tool takes, and 2.1.354 were seen to guard besides - each as the rule that refuses what it guards: a name, in any letter case, at any depth, the
     /// path itself and everything beneath it. The one owner of that list here: refused on every client, so a role is not
     /// stopped on one where it passes on another. The worktrees beneath a <c>.claude</c>, which Claude Code lets through, are
     /// refused here with the rest of it. Printed by <c>help agent-clients</c> and pinned by a test, so a change
@@ -118,6 +118,7 @@ public sealed partial class AgentPolicy
     private readonly AgentPolicyGround _ground;
     private readonly IReadOnlyList<string> _readRoots;
     private readonly IReadOnlyList<string> _writableRoots;
+    private readonly IReadOnlyList<string> _submodules;
     private readonly IReadOnlyList<string> _refusalReadRoots;
     private readonly IReadOnlyList<string> _allRoots;
     /// <summary>The places no action reaches, as they were as the policy was made (<see cref="Reached"/>).</summary>
@@ -165,9 +166,10 @@ public sealed partial class AgentPolicy
         _ground = ground;
         _readRoots = Resolve([ground.WorkingDirectory, .. ground.ReadRoots]);
         _writableRoots = Resolve(ground.WritableRoots);
+        _submodules = Resolve(ground.Submodules);
 
         // The places a refusal names, one of each key, as every path asked is compared (PathCase.Refusing).
-        _refusalReadRoots = [.. _readRoots.DistinctBy(PathCase.Refusing)];
+        _refusalReadRoots = [.. _readRoots.Concat(Resolve(ground.RuleRoots)).DistinctBy(PathCase.Refusing)];
         // Every root by its own spelling: a refusal beneath one compares by the key, and a check that lets something
         // through compares as the root's volume does (Permits).
         _allRoots = Resolve(ground.Roots(StringComparison.Ordinal));
@@ -586,7 +588,7 @@ public sealed partial class AgentPolicy
 
     /// <summary>
     /// A write, decided: a place no action reaches never (<see cref="Unreached"/>), then the worktree rules, protected paths
-    /// and the tool's own state, then the step's <c>writes</c> - which a delete of what the step made itself passes
+    /// and the tool's own state, then the worktree's submodules, then the step's <c>writes</c> - which a delete of what the step made itself passes
     /// (<see cref="Delete"/>) - the writable roots and the <c>Write</c> rules.
     /// </summary>
     /// <param name="asked">The path as asked, spelled whole.</param>
@@ -610,6 +612,14 @@ public sealed partial class AgentPolicy
         if (BuiltinWriteRefusal(asked, resolved) is { } refused)
         {
             return refused;
+        }
+
+        if (_submodules.FirstOrDefault(submodule => RefusingAtOrBelowOf(submodule, resolved) || RefusingAtOrBelowOf(submodule, asked)) is { } within)
+        {
+            return new AgentPolicyAnswer.Denied(
+                "the submodules",
+                AgentPolicySource.Builtin,
+                $"'{resolved}' is in the submodule '{within}' of your worktree, a repository of its own that no fold takes a change of: read it and build with it, and say in your answer what would have to change there");
         }
 
         if (OutsideStepWrites(asked, resolved, untracked) is { } outside)

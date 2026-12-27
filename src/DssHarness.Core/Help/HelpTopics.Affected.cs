@@ -69,6 +69,20 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "What a changed CMakeLists.txt, .cmake file, preset file or .in template changes, or any other file CMake says it configured the leg's build from, is never read of its text. On a leg of ctest's that ninja builds, the tree as it was before "
+            + "the change is configured beside the leg's build, in its own build directory, and not built, and the two are held against each other: a test that is new, or whose command or properties are "
+            + "others, runs; so does each whose program is compiled or linked otherwise, or made of what is. A source that a static library gains, or compiles otherwise, counts for a program that "
+            + "refers to a name it defines, as every program does to its main, and for each that links the library where it is linked whole, where the objects' symbols or a library the link names cannot be read, or where a source went; one of a shared library "
+            + "for all that link it. What the build makes no otherwise chooses no test. Said by name, choosing none: a program or a loaded library made otherwise that no test's command names, and a changed file of CMake's that neither configure read. "
+            + "CMake does not say what a project reads by file(READ), file(STRINGS) or a program it runs, so such a file alone, changed, is not known to be one; nor is an object that gave a name before, gives it no more, and is another's now. Every test runs, saying why, where another generator builds the leg, or the tree as it was cannot be configured or told.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A changed file that a custom command of CMake's takes in, a schema or a grammar, runs on a leg that ninja builds the tests of what the command makes of it, as the leg's build says it: by its DEPENDS, "
+            + "by its name in the command, or by what its DEPFILE said it read. So does a change a program of the project's own runs, where a command runs that program to make files. Said by name, choosing none: one whose command names no file it makes, and one in a directory a command names, where nothing says what it reads there.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "A leg whose changes reach no test ends skipped-not-selected, unbuilt where none of the changes reaches any, and does not fail the command; one of ctest's is built "
             + "whatever changed, for its build alone says what its tests run. "
             + "A leg nothing can choose on runs whole, its line saying why: its runner is one no shard way serves ('help shards'), as cargo's and go's, it "

@@ -775,7 +775,6 @@ public sealed class WorkflowStatusTests
         File.WriteAllText(stray, strayText);
 
         Assert.Null(harness.OrchestrationStore.ReadWorkflowPlan(layout));
-        Assert.Equal(layout.WorkflowPlanFile, harness.OrchestrationStore.StandsIn(layout.WorkflowPlanFile));
 
         new WorkflowStatusWriter(harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition, startedAt: at)).Write(none, at);
 

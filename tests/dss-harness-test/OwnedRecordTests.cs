@@ -45,8 +45,7 @@ public sealed class OwnedRecordTests
             (count, at) => new(1, "r1", at, RecordEntries<FlowQuestionEntry>.Over(Enumerable.Range(1, count).Select(Question))),
             (file, n, said, at) => file with { UpdatedAt = at, Questions = RecordEntries<FlowQuestionEntry>.Over(file.Questions).Put(Question(n) with { Recommendation = new FlowRecommendation("given", "go", Why: said) }) },
             (store, run) => store.ReadFlowQuestions(run),
-            (store, run, file) => store.WriteFlowQuestions(run, file),
-            EarlierRelease.QuestionsOf072),
+            (store, run, file) => store.WriteFlowQuestions(run, file)),
         new Kept<FlowUpdatesFile>(
             OrchestrationStore.UpdatesKind,
             run => run.UpdatesFile,
@@ -270,44 +269,37 @@ public sealed class OwnedRecordTests
     /// <summary>
     /// A write of a record another program holds for a moment, so that it may not be read, waits until it is let go, each wait
     /// said, and is made: never refused over a program that looks at the file, for the change would be lost with it. One that
-    /// only reads the record is answered at once, that it could not be - the log, and an earlier release's document, alike.
+    /// only reads the record is answered at once, that it could not be.
     /// </summary>
     [Theory]
     [MemberData(nameof(Names))]
     public void AWriteOfARecordAnotherProgramHolds_WaitsToReadIt_WhereAReaderIsAnsweredAtOnce(string name)
     {
-        foreach (var earlier in new[] { false, true })
-        {
-            using var temp = new TempDirectory();
-            var run = Begun(temp);
-            var kept = Records[name];
-            var (log, first) = (kept.Log(run), kept.Holding(2, At));
-            var second = kept.Changed(first, 1, "two", At.AddMinutes(1));
+        using var temp = new TempDirectory();
+        var run = Begun(temp);
+        var kept = Records[name];
+        var (log, first) = (kept.Log(run), kept.Holding(2, At));
+        var second = kept.Changed(first, 1, "two", At.AddMinutes(1));
 
-            if (!earlier)
-            {
-                kept.Write(Store(), run, first);
-            }
+        kept.Write(Store(), run, first);
 
-            var file = earlier ? kept.KeepWhole(log, first) : log;
-            var files = new HeldReads(new HarnessFactory().FileSystem, file) { Refusals = 1 };
-            var output = Substitute.For<IHarnessOutput>();
-            var store = new OrchestrationStore(files, output);
+        var files = new HeldReads(new HarnessFactory().FileSystem, log) { Refusals = 1 };
+        var output = Substitute.For<IHarnessOutput>();
+        var store = new OrchestrationStore(files, output);
 
-            var refused = Assert.Throws<HarnessException>(() => kept.Read(store, run));
+        var refused = Assert.Throws<HarnessException>(() => kept.Read(store, run));
 
-            Assert.Equal(
-                (HarnessExit.FileFailed, $"'{file}', {kept.Kind}, could not be read: {HeldReads.Why}. Nothing was changed."),
-                (refused.ExitCode, refused.Message));
-            output.DidNotReceiveWithAnyArgs().Info(default!, default!);
+        Assert.Equal(
+            (HarnessExit.FileFailed, $"'{log}', {kept.Kind}, could not be read: {HeldReads.Why}. Nothing was changed."),
+            (refused.ExitCode, refused.Message));
+        output.DidNotReceiveWithAnyArgs().Info(default!, default!);
 
-            files.Refusals = 2;
-            kept.Write(store, run, second);
+        files.Refusals = 2;
+        kept.Write(store, run, second);
 
-            Assert.Equal(0, files.Refusals);
-            output.Received(2).Info(ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{log}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
-            Assert.Equal(second, kept.Read(Store(), run));
-        }
+        Assert.Equal(0, files.Refusals);
+        output.Received(2).Info(ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{log}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
+        Assert.Equal(second, kept.Read(Store(), run));
     }
 
     /// <summary>
@@ -393,65 +385,32 @@ public sealed class OwnedRecordTests
     }
 
     /// <summary>
-    /// What an earlier release wrote whole, in that release's words, is read as this one says it, and no read of it writes anything; the first write turns it,
-    /// in one file made whole - the record with the change in it - and takes the document away; and the record is named
-    /// where it stands, before and after. One cut off before the log stands leaves the document the record; one cut off
-    /// after it leaves both, and the log the record, the document taken away by the next write.
+    /// A record a release up to 0.7.2 kept whole, one document beside where the log would stand, is refused naming the
+    /// document - by a read and by a write alike, for a write reads what stands first - and nothing is made or changed:
+    /// never read as no record, which the write would then begin anew over what that release kept.
     /// </summary>
     [Theory]
     [MemberData(nameof(Names))]
-    public void WhatAnEarlierReleaseWroteWhole_IsRead_AndTurnedByTheFirstWrite(string name)
+    public void TheDocumentAReleaseUpTo072Kept_IsRefusedNamingIt_NothingWritten(string name)
     {
         using var temp = new TempDirectory();
         var run = Begun(temp);
         var kept = Records[name];
-        var log = kept.Log(run);
-        var first = kept.Holding(3, At);
-        var second = kept.Changed(first, 2, "two", At.AddMinutes(1));
-        var document = kept.KeepWhole(log, first);
-        var written = File.ReadAllText(document);
+        var document = Path.ChangeExtension(kept.Log(run), ".json");
+        const string Kept = """{"schema": 1, "run": "r1"}""";
+        File.WriteAllText(document, Kept);
 
-        Assert.Equal(Path.ChangeExtension(log, ".json"), document);
-        Assert.Equal(first, kept.Read(Store(), run));
-        Assert.Equal(document, Store().StandsIn(log));
-        Assert.Equal([document], FilesOf(log));
+        foreach (var act in new Action[] { () => _ = kept.Found(Store(), run), () => kept.Write(Store(), run, kept.Holding(2, At)) })
+        {
+            var refused = Assert.Throws<HarnessException>(act);
 
-        _ = Assert.Throws<EntryLogTests.CutOffException>(() => kept.Write(Store(new EntryLogTests.CutAt(new HarnessFactory().FileSystem, EntryLogTests.Act.Put)), run, second));
+            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+            Assert.Contains($"'{document}'", refused.Message, StringComparison.Ordinal);
+            Assert.Contains("it is the record whole, in one document, which only a release up to 0.7.2 wrote, and this build reads no record of such a release", refused.Message, StringComparison.Ordinal);
+        }
 
-        Assert.Equal([document], FilesOf(log));
-        Assert.Equal(written, File.ReadAllText(document));
-
-        _ = Assert.Throws<EntryLogTests.CutOffException>(() => kept.Write(Store(new EntryLogTests.CutAt(new HarnessFactory().FileSystem, EntryLogTests.Act.Delete)), run, second));
-
-        Assert.Equal(2, Lines(log).Length);
-        Assert.Equal(3, Put(Lines(log)[1]).Count);
-        Assert.True(File.Exists(document));
-        Assert.Equal(log, Store().StandsIn(log));
-        Assert.Equal(second, kept.Read(Store(), run));
-
-        var third = kept.Changed(second, 1, "three", At.AddMinutes(2));
-        kept.Write(Store(), run, third);
-
-        Assert.False(File.Exists(document));
-        Assert.Equal(3, Lines(log).Length);
-        Assert.Equal(third, kept.Read(Store(), run));
-    }
-
-    /// <summary>The first write over what an earlier release wrote whole leaves no document beside the log it makes.</summary>
-    [Theory]
-    [MemberData(nameof(Names))]
-    public void ATurnedRecord_LeavesNoDocumentBesideItsLog(string name)
-    {
-        using var temp = new TempDirectory();
-        var run = Begun(temp);
-        var kept = Records[name];
-        var first = kept.Holding(3, At);
-
-        _ = kept.KeepWhole(kept.Log(run), first);
-        kept.Write(Store(), run, first);
-
-        Assert.Equal([kept.Log(run)], FilesOf(kept.Log(run)));
-        Assert.Equal(first, kept.Read(Store(), run));
+        Assert.Equal([document], FilesOf(kept.Log(run)));
+        Assert.Equal(Kept, File.ReadAllText(document));
     }
 
     /// <summary>A record that would not read back is the engine's fault, said before any log is made of it.</summary>
@@ -532,8 +491,6 @@ public sealed class OwnedRecordTests
         /// <summary>Writes <paramref name="value"/>.</summary>
         public void Write(OrchestrationStore store, OrchestratorLayout run, Value value) => value.Held.Write(store, run);
 
-        /// <summary><paramref name="value"/> as every release up to 0.7.2 kept it; answers the document.</summary>
-        public abstract string KeepWhole(string log, Value value);
     }
 
     /// <summary>One value of a record, equal to another of the same text.</summary>
@@ -557,8 +514,7 @@ public sealed class OwnedRecordTests
         Func<int, DateTimeOffset, T> holding,
         Func<T, int, string, DateTimeOffset, T> changed,
         Func<OrchestrationStore, OrchestratorLayout, T?> read,
-        Action<OrchestrationStore, OrchestratorLayout, T> write,
-        Func<string, T, string>? keepWhole = null) : Kept(kind, log)
+        Action<OrchestrationStore, OrchestratorLayout, T> write) : Kept(kind, log)
         where T : class
     {
         public override Value Holding(int count, DateTimeOffset at) => Of(holding(count, at));
@@ -568,8 +524,6 @@ public sealed class OwnedRecordTests
         public override Value Changed(Value value, int n, string said, DateTimeOffset at) => Of(changed(((Holds)value.Held).File, n, said, at));
 
         public override Value? Found(OrchestrationStore store, OrchestratorLayout run) => read(store, run) is { } file ? Of(file) : null;
-
-        public override string KeepWhole(string log, Value value) => keepWhole?.Invoke(log, ((Holds)value.Held).File) ?? EarlierRelease.KeepWhole(log, ((Holds)value.Held).File);
 
         private Value Of(T file) => new(new Holds(this, file), JsonSerializer.Serialize(file, JsonStateFile.LineOptions));
 

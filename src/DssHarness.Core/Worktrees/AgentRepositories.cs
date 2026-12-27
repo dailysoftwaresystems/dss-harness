@@ -12,7 +12,8 @@ namespace DssHarness.Core.Worktrees;
 /// <param name="BaseCommit">The commit it was made at, the main checkout's HEAD then; null where it was not made.</param>
 /// <param name="Failure">Why it was not made, with what of it could not be taken back; null where it was made.</param>
 /// <param name="Proved">What its making proved of it, for the session to keep (<see cref="SessionTrees.KeepMade"/>); null where it was not made, or its own files could not be read back.</param>
-internal sealed record AgentRepositoryMade(string? BaseCommit, CommandOutcome? Failure, AgentRepositoryProof? Proved = null);
+/// <param name="Submodules">What is said of each submodule its commit records, placed in it or left empty (<see cref="AgentSubmodules.SaidIn"/>); null where none was looked for.</param>
+internal sealed record AgentRepositoryMade(string? BaseCommit, CommandOutcome? Failure, AgentRepositoryProof? Proved = null, IReadOnlyList<string>? Submodules = null);
 
 /// <summary>What the making of an agent's repository asked git of it, once it was checked out.</summary>
 /// <param name="Mark">Its mark, whose main checkout lends it its objects.</param>
@@ -67,6 +68,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
     private readonly IGitClient _gitClient = gitClient;
     private readonly IFileSystem _fileSystem = fileSystem;
+    private readonly AgentSubmodules _submodules = new(gitClient, fileSystem);
 
     /// <summary>
     /// Whether the directory at <paramref name="path"/>, which sits at <paramref name="address"/> under the worktrees root, is
@@ -239,11 +241,12 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// yet among them - which <see cref="MakeAsync"/> then asks piece by piece, to say what could not be read.
     /// </summary>
     /// <param name="mainCheckoutRoot">The main checkout, as git spells its root.</param>
+    /// <param name="commit">The commit it is made at, by its whole id; the main checkout's HEAD where null.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    public async Task<AgentRepositorySource?> SourceAsync(string mainCheckoutRoot, CancellationToken cancellationToken)
+    public async Task<AgentRepositorySource?> SourceAsync(string mainCheckoutRoot, string? commit, CancellationToken cancellationToken)
     {
         var stamp = SessionTrees.StampOf(mainCheckoutRoot, _fileSystem);
-        var asked = await _gitClient.RunAsync(mainCheckoutRoot, [.. StoreAsked, "HEAD^{commit}"], cancellationToken: cancellationToken).ConfigureAwait(false);
+        var asked = await _gitClient.RunAsync(mainCheckoutRoot, [.. StoreAsked, $"{commit ?? "HEAD"}^{{commit}}"], cancellationToken: cancellationToken).ConfigureAwait(false);
 
         return asked.Succeeded && asked.OutputLines is [var common, var format, var shallow, var head] && GitObjectId.IsWhole(head)
             ? new AgentRepositorySource(head, common, format, shallow == "true", stamp)
@@ -254,8 +257,8 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     private static readonly string[] StoreAsked = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-object-format", "--is-shallow-repository"];
 
     /// <summary>
-    /// Makes the repository the agent at <paramref name="address"/> works in at <paramref name="path"/>, checked out at the main
-    /// checkout's HEAD: the commit is kept alive first, and nothing is made where it cannot be; anything that fails after
+    /// Makes the repository the agent at <paramref name="address"/> works in at <paramref name="path"/>, checked out at
+    /// <paramref name="commit"/>, else at the main checkout's HEAD: the commit is kept alive first, and nothing is made where it cannot be; anything that fails after
     /// takes back what was made, the directory and the keepalive, and says what of either could not be.
     /// </summary>
     /// <param name="mainCheckoutRoot">The main checkout, as git spells its root.</param>
@@ -266,19 +269,21 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// taking it back is never interrupted.
     /// </param>
     /// <param name="from">What it is made from, as the caller asked it a moment before, for the making (<see cref="SourceAsync"/>); null where it asked none, and it is asked here.</param>
+    /// <param name="commit">The commit it is made at, by its whole id; the main checkout's HEAD where null.</param>
     /// <exception cref="UntoldPathException">Where the way to the copy leads cannot be told past a place, which is named: never answered as a copy that could not be made.</exception>
-    public async Task<AgentRepositoryMade> MakeAsync(string mainCheckoutRoot, WorktreeAddress address, string path, CancellationToken cancellationToken, AgentRepositorySource? from = null)
+    public async Task<AgentRepositoryMade> MakeAsync(string mainCheckoutRoot, WorktreeAddress address, string path, CancellationToken cancellationToken, AgentRepositorySource? from = null, string? commit = null)
     {
         ArgumentNullException.ThrowIfNull(address);
 
         // What the repository is made from, asked of the main checkout before anything is written: its HEAD, where its objects
         // are, their format, whether its history is cut short, and the settings its included configuration would carry wrong.
-        if ((from ?? await SourceAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false)) is not { } source)
+        if ((from ?? await SourceAsync(mainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false)) is not { } source)
         {
-            if (await _gitClient.ResolveCommitAsync(mainCheckoutRoot, "HEAD", cancellationToken).ConfigureAwait(false) is not { } alone)
+            if (await _gitClient.ResolveCommitAsync(mainCheckoutRoot, commit ?? "HEAD", cancellationToken).ConfigureAwait(false) is not { } alone)
             {
                 return Refused(
-                    $"'{ReportText.Printable(mainCheckoutRoot)}' has no commit yet, and the repository '{address.Name}' works in is made at the "
+                    commit is not null ? $"'{ReportText.Printable(mainCheckoutRoot)}' holds no commit {ReportText.Commit(commit)}, which the repository '{address.Name}' works in is made at. Nothing was created."
+                    : $"'{ReportText.Printable(mainCheckoutRoot)}' has no commit yet, and the repository '{address.Name}' works in is made at the "
                     + "main checkout's HEAD; commit something there first. Nothing was created.");
             }
 
@@ -375,32 +380,36 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         string? failure;
         AgentRepositoryProof? proved = null;
+        IReadOnlyList<string>? submodules = null;
         var failed = GitFailure.Exit;
         var git = true;
 
         try
         {
-            (failure, proved) = await BuildAsync(mainCheckoutRoot, address, path, head, common, storage, format, shallow, configured, cancellationToken).ConfigureAwait(false);
+            (failure, proved, submodules) = await BuildAsync(mainCheckoutRoot, address, path, head, common, storage, format, shallow, configured, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex) || KnownCauses.Answerable(ex))
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Stop(ex) || KnownCauses.Answerable(ex) || ex is ProgramStartException)
         {
+            // A git that did not start among them: its directory is there and holds no repository yet, which left behind
+            // would be refused as no worktree by every making after this one.
             failure = ex.Message;
             failed = KnownCauses.CodeOfWhatStopped(ex);
             git = Unanswered.Is(ex);
         }
 
         return failure is null
-            ? new AgentRepositoryMade(head, null, proved)
+            ? new AgentRepositoryMade(head, null, proved, submodules)
             : Failed(address, path, $"{ReportText.Sentence(failure)} {await TakeBackAsync(mainCheckoutRoot, address, path).ConfigureAwait(false)}", failed, git);
     }
 
     /// <summary>
-    /// Makes the repository once its commit is kept alive; why it could not be, or null where it was made and checked, with
+    /// Makes the repository once its commit is kept alive, the submodules its commit records placed in it last
+    /// (<see cref="AgentSubmodules"/>); why it could not be, or null where it was made and checked, with
     /// what the check proved of it. A link
     /// made on the way since the look, or any other file failure met, is raised in the code of a file failure
     /// (<see cref="HarnessExit.FileFailed"/>), for the making to end in.
     /// </summary>
-    private async Task<(string? Failure, AgentRepositoryProof? Proved)> BuildAsync(
+    private async Task<(string? Failure, AgentRepositoryProof? Proved, IReadOnlyList<string>? Submodules)> BuildAsync(
         string mainCheckoutRoot,
         WorktreeAddress address,
         string path,
@@ -442,7 +451,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         if (!made.Succeeded)
         {
-            return ($"git could not make it: {made.FailureMessage}", null);
+            return ($"git could not make it: {made.FailureMessage}", null, null);
         }
 
         var gitDirectory = Path.Combine(path, ".git");
@@ -478,29 +487,48 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         if (!checkedOut.Succeeded)
         {
-            return ($"git could not check out {ReportText.Commit(head)} in it: {checkedOut.FailureMessage}", null);
+            return ($"git could not check out {ReportText.Commit(head)} in it: {checkedOut.FailureMessage}", null, null);
         }
 
         // git's exit codes are not taken as proof: a hook, a filter or a scanner can take the tree away between git's
         // success and here, and what is reported made must be there, at its commit, borrowing the main checkout's objects.
         if (!_fileSystem.IsDirectoryOrRaise(path))
         {
-            return ($"git reported it made, but '{ReportText.Printable(path)}' does not exist", null);
+            return ($"git reported it made, but '{ReportText.Printable(path)}' does not exist", null, null);
         }
 
         var (location, at) = await _gitClient.GetLocationAtHeadAsync(path, cancellationToken).ConfigureAwait(false);
 
         if (at != head)
         {
-            return ($"it was checked out at {ReportText.Commit(head)}, and its HEAD reads {(at is null ? "no commit" : ReportText.Commit(at))}", null);
+            return ($"it was checked out at {ReportText.Commit(head)}, and its HEAD reads {(at is null ? "no commit" : ReportText.Commit(at))}", null, null);
         }
 
         if (!await AgentRepositoryMark.BorrowsAsync(_gitClient, path, objects, cancellationToken).ConfigureAwait(false))
         {
-            return ($"git does not read the main checkout's objects, '{ReportText.Printable(objects)}', from it", null);
+            return ($"git does not read the main checkout's objects, '{ReportText.Printable(objects)}', from it", null, null);
         }
 
-        return (null, stamp is not null && stamp.Borrows(objects) && location is { Prefix.Length: 0 } ? new AgentRepositoryProof(new AgentRepositoryMark(mainCheckoutRoot, address.Name), location, stamp) : null);
+        // Its submodules last, and only where its commit names any: the file was checked out a moment ago, and nothing of the
+        // work's has run here. A sparse checkout may leave the file out, so git is asked there.
+        IReadOnlyList<string>? submodules = null;
+
+        if (_fileSystem.IsFileOrUnlooked(Path.Combine(path, AgentSubmodules.FileName)) || SparseSettings.Any(configured.ContainsKey))
+        {
+            var listed = await _submodules.ListAsync(mainCheckoutRoot, common, head, cancellationToken).ConfigureAwait(false);
+
+            if (await _submodules.PlaceAsync(address.Name, path, common, listed, discards: false, cancellationToken).ConfigureAwait(false) is { } unplaced)
+            {
+                return (unplaced, null, null);
+            }
+
+            submodules = [.. _submodules.SaidIn(path, listed)];
+
+            // Naming them in its configuration is the tool's own write, which says nothing else of where git places it.
+            stamp = stamp is null ? null : SessionTrees.StampOf(path, _fileSystem);
+        }
+
+        return (null, stamp is not null && stamp.Borrows(objects) && location is { Prefix.Length: 0 } ? new AgentRepositoryProof(new AgentRepositoryMark(mainCheckoutRoot, address.Name), location, stamp) : null, submodules);
     }
 
     /// <summary>
@@ -589,7 +617,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             left.Add($"'{ReportText.Printable(path)}' could not be removed: {ex.Message.TrimEnd('.')}; delete it by hand");
         }
 
-        foreach (var (reference, why) in await WorktreeKeepalive.ForgetAsync(_gitClient, mainCheckoutRoot, address.Name, CancellationToken.None).ConfigureAwait(false))
+        foreach (var (reference, why) in await WorktreeKeepalive.ForgetAsync(_gitClient, _fileSystem, mainCheckoutRoot, address.Name, CancellationToken.None).ConfigureAwait(false))
         {
             left.Add($"'{reference}' could not be removed: {why.TrimEnd('.')}; remove it with 'git update-ref -d {reference}'");
         }

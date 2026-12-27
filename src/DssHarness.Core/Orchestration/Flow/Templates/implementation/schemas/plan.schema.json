@@ -177,7 +177,8 @@
           "description",
           "where",
           "evidence",
-          "blocks"
+          "blocks",
+          "reaches"
         ],
         "properties": {
           "title": {
@@ -213,6 +214,15 @@
           "blocks": {
             "type": "boolean",
             "description": "True only where it stops your own work."
+          },
+          "reaches": {
+            "type": "string",
+            "enum": [
+              "nothing",
+              "rare",
+              "more"
+            ],
+            "description": "What it reaches today: nothing, where nothing meets it; rare, where only a rare case does; more for every other, and wherever you do not know."
           }
         }
       }
@@ -313,7 +323,7 @@
               "searched": {
                 "type": "array",
                 "minItems": 1,
-                "description": "The number of each search that found nothing to extend, before it was decided that this has to be new, as its answer says it: 7 for the answer that begins 'call 7'. The engine keeps what each asked and found.",
+                "description": "The number of each search that found nothing to extend, before it was decided that this has to be new, as its answer says it: 7 for the answer that begins 'call 7'. The engine keeps what each asked and found. A search of the files or the graph alone is one: a listing of the tests is not, and is said in why.",
                 "items": { "type": "integer", "cites": "search" }
               }
             }

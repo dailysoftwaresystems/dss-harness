@@ -297,7 +297,11 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
             changes,
             commits,
             head,
-            await FindSubmoduleLossesAsync(found.Repositories, cancellationToken).ConfigureAwait(false),
+            await FindSubmoduleLossesAsync(
+                found.Repositories,
+                cancellationToken,
+                administrativeDirectory,
+                ownRepository ? await MainGitDirectoryAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false) : null).ConfigureAwait(false),
             ownRepository ? null : ReadLockReason(administrativeDirectory),
             holdsSubmodules,
             movedFrom)
@@ -348,15 +352,23 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// </summary>
     private async Task<(int Commits, int OffHead)> CountOwnCommitsAsync(string mainCheckoutRoot, string path, string? head, CancellationToken cancellationToken)
     {
+        IReadOnlyList<string>? kept = null;
+        async Task<IReadOnlyList<string>> KeptAsync() => kept ??= await RefCommits.OfAsync(_gitClient, mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
+
         // Those left are looked for first: one made since is reached by HEAD, and is among those counted after. The other way
         // round it could be in neither.
-        var left = (await new LeftCommits(_gitClient, _fileSystem).FindAsync(mainCheckoutRoot, path, head, cancellationToken).ConfigureAwait(false)).Count;
+        var left = (await new LeftCommits(_gitClient, _fileSystem).FindAsync(mainCheckoutRoot, path, head, KeptAsync, cancellationToken).ConfigureAwait(false)).Count;
         var reached = await _gitClient.CountCommitsAsync(path, ["--all", "--not", "--alternate-refs"], cancellationToken).ConfigureAwait(false);
+
+        if (reached > 0)
+        {
+            reached = await _gitClient.CountCommitsAsync(path, ["--all"], cancellationToken, await KeptAsync().ConfigureAwait(false)).ConfigureAwait(false);
+        }
 
         // One made since the status told HEAD is not reached by the commit it told, and is counted as off it.
         var offHead = reached == 0 || head is null
             ? reached
-            : Math.Max(0, reached - await _gitClient.CountCommitsAsync(path, [head, "--not", "--alternate-refs"], cancellationToken).ConfigureAwait(false));
+            : Math.Max(0, reached - await _gitClient.CountCommitsAsync(path, [head], cancellationToken, await KeptAsync().ConfigureAwait(false)).ConfigureAwait(false));
 
         return (reached + left, offHead + left);
     }
@@ -721,7 +733,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
             else if (orchestrators && HoldsOwnGit(_fileSystem, child))
             {
                 // Each git does not record is told apart, whatever its name: nothing here can say what it holds, so it is a
-                // person's to look in and delete - what a removal left, or a copy an earlier version of this tool kept there.
+                // person's to look in and delete - what a removal left, or one somebody made there.
                 // One a deletion took away while it was asked about holds no .git of its own any more, and is none.
                 unrecorded.Add(child);
             }
@@ -752,7 +764,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// as every line that meets one says it: told by what it holds, never by its name.
     /// </summary>
     public const string UnrecordedWhy =
-        "what a removal leaves when git's record goes and something in the directory could not, or a copy an earlier version of this tool kept beside a worktree, which 'clean --former-workers' removes";
+        "what a removal leaves when git's record goes and something in the directory could not, or one somebody made there";
 
     /// <summary>
     /// What is said of <paramref name="directories"/>, each holding a .git entry of its own that git records no worktree
@@ -1364,20 +1376,38 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// The repositories holding commits on their HEAD or branches that no remote-tracking ref or tag
     /// contains, or a stash. Only that much exists anywhere else once the worktree's git directory is
     /// deleted. Tags count as kept, since they usually come from upstream, so commits held only by a
-    /// tag made inside the submodule are deleted with it, without a refusal.
+    /// tag made inside the submodule are deleted with it, without a refusal. Nor does what the main checkout's repository of
+    /// the same submodule reaches, where <paramref name="lenders"/> is given: an agent's borrows that one's objects.
     /// </summary>
+    /// <param name="repositories">The repositories.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="borrowers">The git directory each is in, where it borrows of <paramref name="lenders"/>.</param>
+    /// <param name="lenders">The main checkout's git directory, which holds each lender where the other holds the borrower; null where none borrows.</param>
     private async Task<IReadOnlyList<SubmoduleLoss>> FindSubmoduleLossesAsync(
         IReadOnlyList<SubmoduleRepository> repositories,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? borrowers = null,
+        string? lenders = null)
     {
         var losses = new List<SubmoduleLoss>();
 
         foreach (var repository in repositories)
         {
-            // Asked of the repository alone, since one no longer checked out has no work tree.
+            // Asked of the repository alone, since one no longer checked out has no work tree. What a repository it borrows
+            // its objects from reaches is kept there: an agent's submodule borrows the main checkout's.
+            string[] asked = ["HEAD", "--branches", "--not", "--remotes", "--tags"];
             var commits = await _gitClient
-                .CountRepositoryCommitsAsync(repository.GitDirectory, ["HEAD", "--branches", "--not", "--remotes", "--tags"], cancellationToken)
+                .CountRepositoryCommitsAsync(repository.GitDirectory, lenders is null ? asked : [.. asked, "--alternate-refs"], cancellationToken)
                 .ConfigureAwait(false);
+
+            // As of an agent's own repository: what git finds no ref of is asked of the main checkout's repository of it.
+            if (commits > 0 && lenders is not null
+                && Path.Combine(lenders, Path.GetRelativePath(borrowers!, repository.GitDirectory)) is var lender && _fileSystem.IsDirectoryOrUnlooked(Path.Combine(lender, "objects")))
+            {
+                var kept = await RefCommits.OfRepositoryAsync(_gitClient, lender, cancellationToken).ConfigureAwait(false);
+                commits = await _gitClient.CountRepositoryCommitsAsync(repository.GitDirectory, asked, cancellationToken, kept).ConfigureAwait(false);
+            }
+
             var hasStash = await _gitClient.HasStashAsync(repository.GitDirectory, cancellationToken).ConfigureAwait(false);
 
             if (commits > 0 || hasStash)

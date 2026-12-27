@@ -85,40 +85,24 @@ public sealed class AgentKeySpendTests
     }
 
     /// <summary>
-    /// The record an earlier release kept whole is read with the week's files while a line of it is within the week, its
-    /// older lines not counted, and is dropped whole by the first entry recorded once none is: what it held of the week
-    /// counted till then, and never read again. Red where the earlier file is not read, or never dropped.
+    /// The record a release up to 0.7.2 kept whole in <c>key-spend.jsonl</c> is read by nothing and left as it stands: what
+    /// it held counts for no key. Red where any reader of the record takes it in, or an entry's upkeep touches it.
     /// </summary>
     [Fact]
-    public void AnEarlierReleasesRecord_IsReadWhileALineOfItIsWithinTheWeek_ThenDroppedWhole()
+    public void TheRecordAReleaseUpTo072Kept_IsNeitherCountedNorTouched()
     {
         var (spend, temp, clock) = Record();
         using var owned = temp;
         var layout = new HarnessLayout(temp.Path, temp.Path);
-        var earlier = AgentKeySpend.EarlierFileOf(layout);
+        var older = Path.Combine(layout.OrchestratorsDirectory, "key-spend.jsonl");
+        var line = $"{{\"time\":\"{clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture)}\",\"provider\":\"anthropic\",\"key\":\"ANTHROPIC_KEY\",\"model\":\"m\",\"cost\":1}}\n";
         Directory.CreateDirectory(layout.OrchestratorsDirectory);
+        File.WriteAllText(older, line);
 
-        // The lines as an earlier release wrote them: whole, each ended by the system's line end.
-        File.WriteAllText(
-            earlier,
-            $"{{\"time\":\"{(clock.GetUtcNow() - AgentKeySpend.Week - TimeSpan.FromDays(1)).ToString("O", CultureInfo.InvariantCulture)}\",\"provider\":\"anthropic\",\"key\":\"ANTHROPIC_OLD\",\"model\":\"m\",\"cost\":9}}{Environment.NewLine}"
-            + $"{{\"time\":\"{clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture)}\",\"provider\":\"anthropic\",\"key\":\"ANTHROPIC_KEY\",\"model\":\"m\",\"cost\":1}}{Environment.NewLine}");
+        Assert.Null(spend.RecordingIn(layout).Record("anthropic", "ANTHROPIC_SPARE", "m", 0.01m));
 
-        spend.RecordingIn(layout).Record("anthropic", "ANTHROPIC_SPARE", "m", 0.01m);
-
-        Assert.True(File.Exists(earlier));
-        Assert.Equal(
-            new Dictionary<(string Provider, string Key), decimal> { [("anthropic", "ANTHROPIC_KEY")] = 1m, [("anthropic", "ANTHROPIC_SPARE")] = 0.01m },
-            spend.Spent(layout));
-
-        // Past the week of every line of it: the next entry drops it, and what it held is counted no more.
-        clock.Advance(AgentKeySpend.Week + TimeSpan.FromHours(1));
-        spend.RecordingIn(layout).Record("anthropic", "ANTHROPIC_SPARE", "m", 0.02m);
-
-        Assert.False(File.Exists(earlier));
-        Assert.Equal(
-            new Dictionary<(string Provider, string Key), decimal> { [("anthropic", "ANTHROPIC_SPARE")] = 0.02m },
-            spend.Spent(layout));
+        Assert.Equal(new Dictionary<(string Provider, string Key), decimal> { [("anthropic", "ANTHROPIC_SPARE")] = 0.01m }, spend.Spent(layout));
+        Assert.Equal(line, File.ReadAllText(older));
     }
 
     /// <summary>
@@ -267,27 +251,30 @@ public sealed class AgentKeySpendTests
     }
 
     /// <summary>
-    /// A line of the earlier release's record that does not read never costs an entry its own line: the line is appended,
-    /// and the earlier file left as it is is answered apart from it, as the record's upkeep that failed, in the refusal's
-    /// words, which name the remedy - the line, or the file, removed - as the week's read does. Red where the drop is made
-    /// before the line, its failure takes the line's place, or the refusal names no remedy.
+    /// An old week's file that cannot be removed never costs an entry its own line: the line is appended, and the file left
+    /// as it is is answered apart from it, as the record's upkeep that failed. Red where the drop is made before the line,
+    /// or its failure takes the line's place.
     /// </summary>
     [Fact]
-    public void AnEarlierReleasesLineThatDoesNotRead_IsAnsweredWithItsRemedy_AndTheEntrysLineStillAppended()
+    public void AnOldWeeksFileThatCannotBeRemoved_IsAnsweredApart_AndTheEntrysLineStillAppended()
     {
-        var (spend, temp, clock) = Record();
-        using var owned = temp;
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new JumpingClock();
         var layout = new HarnessLayout(temp.Path, temp.Path);
-        var earlier = AgentKeySpend.EarlierFileOf(layout);
-        Directory.CreateDirectory(layout.OrchestratorsDirectory);
-        File.WriteAllText(earlier, "null\n");
-        var refusal = $"'{earlier}' is {AgentKeySpend.RecordKind}, and does not read as one: line 1: it holds null. Nothing was changed: a record is never guessed at; remove line 1 of it, or the file, and what it held is no longer counted for the balancing of keys.";
+        var old = AgentKeySpend.FileOf(layout, clock.GetUtcNow());
+        var files = new HeldOnce(harness.FileSystem, old);
+        var spend = new AgentKeySpend(files, new OrchestrationStore(harness.FileSystem, harness.Output), clock);
+        var sink = spend.RecordingIn(layout);
+        Assert.Null(sink.Record("anthropic", "ANTHROPIC_KEY", "m", 1m));
+        clock.Advance(AgentKeySpend.Week + AgentKeySpend.Week + AgentKeySpend.Week);
+        files.Failure = new IOException("The disk is gone.");
 
-        Assert.Equal(refusal, spend.RecordingIn(layout).Record("anthropic", "ANTHROPIC_KEY", "m", 1m));
+        Assert.Equal("The disk is gone.", sink.Record("anthropic", "ANTHROPIC_KEY", "m", 2m));
 
-        Assert.Equal("null\n", File.ReadAllText(earlier));
+        Assert.True(File.Exists(old));
         Assert.Single(File.ReadAllLines(AgentKeySpend.FileOf(layout, clock.GetUtcNow())));
-        Assert.Equal(refusal, Assert.Throws<HarnessException>(() => spend.Spent(layout)).Message);
+        Assert.Equal(2m, spend.Spent(layout)[("anthropic", "ANTHROPIC_KEY")]);
     }
 
     /// <summary>The keys of one model run in the order of least spent, a tie in the list's order; the models' order is untouched.</summary>
@@ -334,6 +321,9 @@ file sealed class HeldOnce(IFileSystem inner, string held) : PassThroughFileSyst
     /// <summary>How many removals of the held file are refused yet.</summary>
     public int Refusals { get; set; }
 
+    /// <summary>What every removal of the held file meets; null where none does.</summary>
+    public Exception? Failure { get; set; }
+
     /// <summary>Each opening for appending and each removal, in order: <c>open &lt;path&gt;</c>, <c>remove &lt;path&gt;</c>.</summary>
     public List<string> Acts { get; } = [];
 
@@ -346,6 +336,11 @@ file sealed class HeldOnce(IFileSystem inner, string held) : PassThroughFileSyst
     public override void DeleteFile(string path)
     {
         Acts.Add($"remove {path}");
+
+        if (path == held && Failure is { } failure)
+        {
+            throw failure;
+        }
 
         if (path == held && Refusals-- > 0)
         {

@@ -84,7 +84,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     private readonly Dictionary<string, Seen> _seen = new(StringComparer.Ordinal);
 
     /// <summary>The revision of how a project's record and key are made: one made by another is made again.</summary>
-    public const int Revision = 19;
+    public const int Revision = 20;
 
     /// <summary>What begins the settings a bound extract is named with (<see cref="CodeGraphIds.ExtractName"/>): its projects' key follows.</summary>
     public const string Tag = "bound:";
@@ -2179,7 +2179,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var made = by.Compiling(planned, state.Writers);
             var each = new Dictionary<string, List<CSharpPlanned>>(paths);
             var wrote = new HashSet<string>(paths);
-            var writing = new CSharpRazorVersion(_asker, fileSystem, paths, texts, generating, running, by.AsGiven);
+            var writing = new CSharpRazorVersion(_asker, fileSystem, paths, texts, generating, running, by.AsGiven, by.Root);
 
             foreach (var full in made.Order)
             {
@@ -2361,10 +2361,10 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         private readonly Dictionary<string, HashSet<string>?> _sees;
 
         /// <summary>
-        /// The sets of files the tree's projects say they take in, as their files, and those of the tree their evaluation read, say them: by its id the projects of each. None of what a value no text tells names. Told where a file that
+        /// The sets of files the tree's projects say they take in, as their files, and those of the tree their evaluation read, say them, as what gives the projects that say they take a file in. None of what a value no text tells names. Told where a file that
         /// went is asked, once.
         /// </summary>
-        private Lazy<(CodeFileSets Sets, ILookup<string, (string Project, Named Assemblies, bool Recorded)> Of)> _taking = null!;
+        private Lazy<Func<string, IEnumerable<(string Project, Named Assemblies, bool Recorded)>>> _taking = null!;
 
         /// <summary>The files the change takes out (<see cref="CodeGraphTree.TakenOut"/>).</summary>
         private IReadOnlySet<string> _takenOut = null!;
@@ -2556,38 +2556,57 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             return sees;
         }
 
-        private static (CodeFileSets, ILookup<string, (string Project, Named Assemblies, bool Recorded)>) Taking(
+        private static Func<string, IEnumerable<(string Project, Named Assemblies, bool Recorded)>> Taking(
             Dictionary<string, List<(string Project, Named Assemblies, bool Recorded)>> projectsAt, IReadOnlyDictionary<string, CSharpIndexedProject>? index, CodeGraphTree tree, Func<string, FileExtract?> held)
         {
             var sets = new Dictionary<string, CodeFileSet>(StringComparer.Ordinal);
             var taking = new List<(string Set, (string Project, Named Assemblies, bool Recorded) Holder)>();
+            var unread = new List<(string Project, Named Assemblies, bool Recorded)>();
 
-            var imported = new Lazy<IReadOnlyList<string>>(() => [.. Work.Each(tree.Entries.Keys).Where(XmlExtractor.IsBuild).Order(StringComparer.Ordinal)]);
+            // The sets the file at a path says, read once however many projects import it.
+            var said = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            IReadOnlyList<string> SetsOf(string path) => said.TryGetValue(path, out var known) ? known : said[path] = [.. ReadOf(path)];
 
-            foreach (var (project, assemblies, recorded) in projectsAt.Values.SelectMany(at => at))
+            IEnumerable<string> ReadOf(string path)
             {
-                // One whose record tells no unit was never read, as where its build tool could not be asked: what it compiles is not known,
-                // nor what it imports, which any such file of the tree may be.
-                var holder = (Project: project, Assemblies: assemblies, Recorded: recorded && assemblies.Names.Count > 0);
+                Work.Step();
 
-                foreach (var path in (index?.GetValueOrDefault(holder.Project)?.Paths ?? []).Concat(holder.Recorded ? [] : imported.Value).Prepend(holder.Project).Distinct(StringComparer.Ordinal))
+                if ((tree.Entries.GetValueOrDefault(path)?.Language != MsbuildExtractor.Name && !XmlExtractor.IsBuild(path)) || held(path) is not { } extract)
                 {
-                    Work.Step();
+                    yield break;
+                }
 
-                    if ((tree.Entries.GetValueOrDefault(path)?.Language != MsbuildExtractor.Name && !XmlExtractor.IsBuild(path)) || held(path) is not { } extract)
-                    {
-                        continue;
-                    }
-
-                    foreach (var set in CodeFileSet.Named(path, extract))
-                    {
-                        sets[set.Id] = set;
-                        taking.Add((set.Id, holder));
-                    }
+                foreach (var set in CodeFileSet.Named(path, extract))
+                {
+                    sets[set.Id] = set;
+                    yield return set.Id;
                 }
             }
 
-            return (new CodeFileSets(sets.Values), taking.ToLookup(one => one.Set, one => one.Holder, StringComparer.Ordinal));
+            foreach (var (project, assemblies, recorded) in projectsAt.Values.SelectMany(at => at))
+            {
+                // One whose record tells no unit was never read, as where its build tool could not be asked: what it compiles is not known.
+                var holder = (Project: project, Assemblies: assemblies, Recorded: recorded && assemblies.Names.Count > 0);
+
+                if (!holder.Recorded)
+                {
+                    unread.Add(holder);
+                }
+
+                taking.AddRange((index?.GetValueOrDefault(holder.Project)?.Paths ?? []).Prepend(holder.Project).Distinct(StringComparer.Ordinal).SelectMany(SetsOf).Select(set => (set, holder)));
+            }
+
+            // What one never read imports is not known either: any such file of the tree may be, so each is read once, for all of them.
+            var imported = unread.Count == 0 ? [] : Work.Each(tree.Entries.Keys).Where(XmlExtractor.IsBuild).SelectMany(SetsOf).ToHashSet(StringComparer.Ordinal);
+
+            var of = taking.ToLookup(one => one.Set, one => one.Holder, StringComparer.Ordinal);
+            var files = new CodeFileSets(sets.Values);
+
+            return path =>
+            {
+                var holding = files.Holding(path, null);
+                return holding.SelectMany(set => of[set]).Concat(holding.Any(imported.Contains) ? unread : []);
+            };
         }
 
         /// <summary>The units <paramref name="units"/> a file is compiled into, with the units it sees (<see cref="SeenBy"/>).</summary>
@@ -2718,8 +2737,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             // files say they take in. One an item the change took out named went with that item, whose change runs its project's tests.
             if (_takenOut.Contains(path))
             {
-                var (sets, of) = _taking.Value;
-                holders = [.. holders.Concat(sets.Holding(path, null).SelectMany(set => of[set]).OrderBy(holder => holder.Project, StringComparer.Ordinal)).DistinctBy(holder => holder.Project, StringComparer.Ordinal)];
+                holders = [.. holders.Concat(_taking.Value(path).OrderBy(holder => holder.Project, StringComparer.Ordinal)).DistinctBy(holder => holder.Project, StringComparer.Ordinal)];
             }
 
             return holders;
@@ -4685,10 +4703,10 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             || (folder.Length >= above.Length && paths.Equals(folder[..above.Length], above) && (folder.Length == above.Length || folder[above.Length] == '/'));
 
     /// <summary>
-    /// The path of each analyzer the build whose command line is <paramref name="parsed"/> runs, as its command line names it -
+    /// The full path of each analyzer the build whose command line is <paramref name="parsed"/> runs, one its command line names by a relative path from the folder its compiler runs in -
     /// read of the one parse of it (<see cref="CSharpCompilations.CommandLines"/>).
     /// </summary>
-    private static IEnumerable<string> Analyzers(CSharpCommandLineArguments parsed) => parsed.AnalyzerReferences.Select(analyzer => analyzer.FilePath);
+    private static IEnumerable<string> Analyzers(CSharpCommandLineArguments parsed) => parsed.AnalyzerReferences.Select(analyzer => Path.GetFullPath(analyzer.FilePath, parsed.BaseDirectory!));
 
     /// <summary>
     /// For each build of <paramref name="commandLines"/>, every generator its analyzers declare, and each analyzer it runs that
@@ -4713,7 +4731,9 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
 
                 if (generators is null)
                 {
-                    unread.Add($"its analyzer '{listing.PathOf(analyzer) ?? analyzer}' {why}");
+                    // One of the tree's own is what a build of the repository's writes, which no sync runs.
+                    var own = listing.PathOf(analyzer);
+                    unread.Add($"its analyzer '{own ?? analyzer}' {why}{(own is not null && why == CSharpGenerators.NoFile ? $", for no sync builds a generator of the repository's: a build of its project does, and {CSharpLeftOut.NextSync}" : string.Empty)}");
                     continue;
                 }
 
@@ -4866,8 +4886,8 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
                     compilations.Reads.Give(input);
                 }
 
-                var run = await resolver._asker.GenerateAsync(record.Read, build, GeneratedPlace(place, project, at), resolver.GeneratingPlace(place, project, at), given, compilations.AsGiven, cancellationToken).ConfigureAwait(false);
-                generated.Add(new CSharpGeneratedRecord(from, run with { Without = without, Razor = CSharpRazor.SourcesOf(run.Files, resolver.Text) }));
+                var run = await resolver._asker.GenerateAsync(record.Read, build, GeneratedPlace(place, project, at), resolver.GeneratingPlace(place, project, at), given, compilations.AsGiven, compilations.Root, cancellationToken).ConfigureAwait(false);
+                generated.Add(new CSharpGeneratedRecord(from, run with { Why = run.Why is { } failed ? compilations.Said(failed) : null, Stopped = run.Stopped is { } stopped ? compilations.Said(stopped) : null, Without = without, Razor = CSharpRazor.SourcesOf(run.Files, resolver.Text) }));
             }
 
             return record with { Generated = generated };
@@ -4952,8 +4972,12 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             void LeftOut(string path, CSharpUnreferenced? unreferenced)
             {
                 given[path] = null;
-                without.Add(unreferenced is null ? CSharpLeftOut.NotThere(listing.PathOf(path) ?? path) : CSharpLeftOut.To(listing.PathOf(path) ?? path, _byFull[unreferenced.Project], unreferenced));
+                without.Add(unreferenced is null ? CSharpLeftOut.NotThere(listing.PathOf(path) ?? path, SourceOf(path)) : CSharpLeftOut.To(listing.PathOf(path) ?? path, _byFull[unreferenced.Project], unreferenced));
             }
+
+            // The project of the tree the build tool says writes the file of a reference.
+            string? SourceOf(string path)
+                => build.References.FirstOrDefault(reference => reference.Project is not null && listing.Paths.Equals(Path.GetFullPath(reference.Path, Path.GetDirectoryName(record.Read.Project)!), path)) is { Project: { } source } ? listing.PathOf(source) : null;
 
             (string? Id, string? Unread) Id(string kind, string path)
             {

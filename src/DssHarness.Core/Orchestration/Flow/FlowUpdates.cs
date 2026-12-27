@@ -586,12 +586,11 @@ public static class FlowUpdateStates
 /// <summary>
 /// The one owner of what a plan update is: every update the run has taken, in the order taken, with what raised it, word
 /// for word, and where it stands. Created empty with the run, under the run's own section, outside every directory an agent
-/// may write, and kept as a log of its changes, <c>updates.jsonl</c> (<see cref="FlowUpdatesChange"/>); an earlier release
-/// kept this record whole, in <c>updates.json</c>. The request the run was started with is never rewritten: it stays in
+/// may write, and kept as a log of its changes, <c>updates.jsonl</c> (<see cref="FlowUpdatesChange"/>). The request the run was started with is never rewritten: it stays in
 /// <c>steps.jsonl</c>, and every prompt and expression that reads the input reads the value as given with each
 /// amendment of this record under it (<see cref="FlowAmendedInput"/>).
 /// </summary>
-/// <param name="Schema">The record's schema whole, 1, which a document of an earlier release says; a log of its changes says its own.</param>
+/// <param name="Schema">The record's schema whole, 1; a log of its changes says its own.</param>
 /// <param name="Run">The run's name.</param>
 /// <param name="UpdatedAt">When its last change was written; the least time there is where none was.</param>
 /// <param name="Updates">Every update in the order taken, whatever its state.</param>
@@ -626,23 +625,6 @@ public sealed record FlowUpdatesFile(
         ArgumentNullException.ThrowIfNull(before);
         return RecordEntries<FlowUpdateEntry>.Over(_held).PutSince(RecordEntries<FlowUpdateEntry>.Over(before._held));
     }
-
-    /// <summary>
-    /// This record, read of the document a release up to 0.7.2 kept, as this release says it: each changed answer in the words
-    /// its question's kind takes now (<see cref="FlowQuestions.NowSaid"/>).
-    /// </summary>
-    /// <param name="kindOf">The kind of a question, by its id: asked only where an answer may be said otherwise now.</param>
-    internal FlowUpdatesFile OfAnEarlierRelease(Func<string?, string?> kindOf)
-        => _held.Any(Renamed)
-            ? this with
-            {
-                Updates = [.. _held.Select(update => Renamed(update) && kindOf(update.Question) is { } kind
-                    ? update with { FromAnswer = FlowQuestions.NowSaid(kind, update.FromAnswer), ToAnswer = FlowQuestions.NowSaid(kind, update.ToAnswer) }
-                    : update)],
-            }
-            : this;
-
-    private static bool Renamed(FlowUpdateEntry update) => FlowQuestions.MayBeRenamed(update.FromAnswer) || FlowQuestions.MayBeRenamed(update.ToAnswer);
 
     /// <summary>The updates, each in the place its id says: the next is given the id after the last (<see cref="NextId"/>), so none is ever taken over another.</summary>
     internal static readonly NumberedEntries<FlowUpdateEntry> ById = new(FlowUpdateIds.IdPrefix);

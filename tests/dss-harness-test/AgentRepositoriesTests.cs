@@ -162,6 +162,35 @@ public sealed class AgentRepositoriesTests
     }
 
     /// <summary>
+    /// A git the system had no room to start, once the repository's directory is made, leaves nothing of it: the making says so
+    /// as git's failing, to be tried again, and the next makes it. The directory left behind, holding no repository, would be
+    /// refused as no worktree by every step of its agent after.
+    /// </summary>
+    [Fact]
+    public async Task ARepositoryWhoseGitDidNotStart_IsTakenBack_AndMadeByTheNextTry()
+    {
+        using var temp = new TempDirectory();
+        var making = false;
+        NoRoomOnce full = null!;
+        var harness = new HarnessFactory(processes: inner => full = new NoRoomOnce(inner, request => making && request.Arguments.Contains("init")));
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var (main, path) = await PlaceAsync(harness, temp);
+        making = true;
+
+        var refused = await Repositories(harness).MakeAsync(main, Address, path, Token);
+
+        Assert.True(full.Met);
+        Assert.Equal((HarnessExit.ToolMissing, true), (refused.Failure!.ExitCode, refused.Failure.GitFailed));
+        Assert.EndsWith("What was made of it was taken back: nothing was created.", refused.Failure.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(path));
+
+        var made = await Repositories(harness).MakeAsync(main, Address, path, Token);
+
+        Assert.Null(made.Failure);
+        Assert.Equal("test repository", File.ReadAllText(Path.Combine(path, "README.md")));
+    }
+
+    /// <summary>
     /// The main checkout's common directory is read as git printed it, never trimmed, and made whole by the one reading of a
     /// place git prints: one that is no whole path - a git answering it relative to where it ran - is refused naming it and
     /// the remedy, and nothing is created.
@@ -1006,7 +1035,7 @@ public sealed class AgentRepositoriesTests
         async Task<IReadOnlySet<string>> LeftAsync()
         {
             asked = 0;
-            var left = await new LeftCommits(git, harness.FileSystem).FindAsync(main, path, based, Token);
+            var left = await new LeftCommits(git, harness.FileSystem).FindAsync(main, path, based, () => RefCommits.OfAsync(harness.GitClient, main, Token), Token);
             counts.Add(asked);
             return left;
         }

@@ -57,7 +57,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// not built, so none of this is asked before the leg's build.
 /// </para>
 /// </remarks>
-public sealed class CtestShards : ITestShardStrategy
+public sealed partial class CtestShards : ITestShardStrategy
 {
     /// <summary>What a run's report is called where the leg's command names none of its own.</summary>
     public const string ReportName = "ctest-junit.xml";
@@ -152,7 +152,7 @@ public sealed class CtestShards : ITestShardStrategy
         return new TestListing(UnitsOf(listed), [version.ToString(), .. unknown.Select(name => $"{Unknown}{name}")])
         {
             Programs = programs,
-            Started = tests.ForSelection ? await StartedOfAsync(tests, listed, cancellationToken).ConfigureAwait(false) : StartedPrograms.None,
+            Started = tests.ForSelection ? await StartedOtherwiseAsync(tests, listed, await StartedOfAsync(tests, listed, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false) : StartedPrograms.None,
         };
 
         static HarnessException Unlisted(string why)
@@ -310,6 +310,16 @@ public sealed class CtestShards : ITestShardStrategy
         var said = new List<AffectedDoubt>();
         var edited = answer.Edited.ToHashSet(listing.Started.Files);
 
+        if (listing.Started.Otherwise is { } otherwise)
+        {
+            if (otherwise.Whole is { } whole)
+            {
+                return ProgramsReached.None with { Whole = whole };
+            }
+
+            BuiltOtherwise(listing, answer, otherwise, units, said);
+        }
+
         // Each entry whose command names a changed file.
         var changesOf = new Lazy<ILookup<string, AffectedChange>>(() => Work.Each(answer.Changes).ToLookup(change => change.Path, listing.Started.Files));
 
@@ -387,6 +397,12 @@ public sealed class CtestShards : ITestShardStrategy
 
             if (started.Unlisted.Count + started.Listed.Count == 0)
             {
+                // One a step of the build runs is no test's, and what it makes was followed.
+                if (listing.Started.Otherwise?.Programs.Contains(started.Program.File) is true)
+                {
+                    return;
+                }
+
                 said.Add(new AffectedDoubt(
                     AffectedDoubtKinds.Match,
                     way.File ?? string.Empty,
@@ -1306,9 +1322,19 @@ public sealed class CtestShards : ITestShardStrategy
             .. names.Select(name => new TestUnit(name, [.. named[name].Select(test => new ListedTest(test.Name, test.Name) { Off = Shown(test, "DISABLED") is ["true"] })])
             {
                 Together = groups[ties.Of(name)] is { Count: > 1 } group ? group[0] : null,
+                Fixtures = FixturesOf(name),
                 Alone = alone.Contains(ties.Of(name)),
             }),
         ];
+
+        UnitFixtures? FixturesOf(string name)
+        {
+            var fixtures = new UnitFixtures($"ctest:{name}", $"ctest's '{name}'", All("FIXTURES_SETUP"), All("FIXTURES_REQUIRED"), All("FIXTURES_CLEANUP"));
+
+            return fixtures.SetsUp.Count + fixtures.Needs.Count + fixtures.CleansUp.Count > 0 ? fixtures : null;
+
+            IReadOnlyList<string> All(string property) => [.. named[name].SelectMany(test => Shown(test, property)).Distinct(StringComparer.Ordinal)];
+        }
 
         static IReadOnlyList<string> Shown(CtestTest test, string property) => test.Property(property)?.Value.Shown ?? [];
     }

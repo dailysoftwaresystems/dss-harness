@@ -18,13 +18,12 @@ namespace DssHarness.Core.Testing;
 /// too is read there alone; nothing that <c>commandLineOptionDefaults</c> held changed what an application did (read of
 /// 2.5.1's code: one reader alone consults that section, the terminal's <c>--show-test-results</c>). <see cref="VariablesSection"/>
 /// is another matter. Read of the code of 2.3.3, 2.4.0 and 2.5.1: the platform sets each of its variables on the process that
-/// runs the tests, whichever of them it is - and on 2.3.3 the exit codes passed over are that process's own to say. Platform
-/// 1.9.1 read none of the three.
+/// runs the tests, whichever of them it is - and on 2.3.3 the exit codes passed over are that process's own to say.
 /// </remarks>
 internal static class TestingPlatformConfiguration
 {
     /// <summary>The option that names an application's configuration file in place of the one beside it.</summary>
-    public const string Option = "--config-file";
+    public const string Option = "--" + Shards.DotnetOptions.ConfigFileName;
 
     /// <summary>The section whose options are an application's as its command line's are, each named without its dashes.</summary>
     public const string OptionsSection = "commandLineOptions";
@@ -37,7 +36,7 @@ internal static class TestingPlatformConfiguration
 
     /// <summary>
     /// The configuration file beside <paramref name="application"/>, as the platform itself names it (<c>JsonConfigurationSource</c>,
-    /// read of 1.9.1, 2.3.3, 2.4.0 and 2.5.1 alike): the application's name with its last extension taken off, whatever that
+    /// read of 2.3.3, 2.4.0 and 2.5.1 alike): the application's name with its last extension taken off, whatever that
     /// extension is, and <see cref="Kind"/> after. So <c>T.dll</c> and <c>Suite.Tests.exe</c> have <c>T.testconfig.json</c> and
     /// <c>Suite.Tests.testconfig.json</c>, and <c>Suite.Tests</c> - an executable with no extension, as a Linux apphost - has
     /// <c>Suite.testconfig.json</c>: the last of its dots is taken for an extension.

@@ -173,42 +173,6 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
-    /// A conversation a release that gave run_command began goes on with the tools it began with, byte for byte -
-    /// run_command among them, as every request of it sends them - and a call of it is refused with what the retired table
-    /// says: no agent runs a command line, and those of the step's own tools that do its work now, never one the step is not
-    /// given though the stored tools still declare it.
-    /// </summary>
-    [Fact]
-    public async Task AConversationBegunWithRunCommand_GoesOnWithItsTools_AndACallOfItIsAnsweredRetired()
-    {
-        _chat.Answer(FakeChat.Said("first"));
-
-        var first = await Ran(Run());
-
-        // The tools as that release wrote them as the conversation began: its run_command among them.
-        var given = Path.Combine(_sessions, first.Session!, StoredConversation.ToolsFileName);
-        var earlier = JsonNode.Parse(File.ReadAllText(given))!.AsArray();
-        earlier.Add(new JsonObject { ["name"] = "run_command" });
-        File.WriteAllText(given, earlier.ToJsonString());
-
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", "run_command", ("program", "git"), ("args", new JsonArray("status"))))).Answer(FakeChat.Said("second"));
-
-        var second = await Ran(Run(userPrompt: "the next task", conversation: new AgentSessionRef("claude-api", "anthropic", first.Session!)));
-
-        Assert.Equal((AgentRunStatus.Completed, "second"), (second.Status, second.FinalText));
-        Assert.Equal(3, _chat.Requests.Count);
-        Assert.All(_chat.Requests.Skip(1), request => Assert.Equal(earlier.ToJsonString(), request.Tools));
-        // Answered by the tools the step is given - those the conversation's first request carried - never one it is not.
-        var offered = JsonNode.Parse(_chat.Requests[0].Tools)!.AsArray().Select(tool => tool!["name"]!.GetValue<string>()).ToList();
-
-        Assert.Equal((false, AgentTools.Retired("run_command")!.Refusal(offered)), Answer(_chat.Requests[2].Messages, "c1"));
-        Assert.StartsWith("run_command is retired: no agent runs a command line; ", Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal);
-        Assert.All(
-            AgentTools.Retired("run_command")!.DoneBy.Where(job => !offered.Contains(job.Tool, StringComparer.Ordinal)),
-            job => Assert.DoesNotContain(job.Tool, Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal));
-    }
-
-    /// <summary>
     /// Every request sends the conversation whole - the one asked again after a failure, and a later step's that goes on
     /// in it, among them, each holding the last one's messages first - and carries the context of the model asked, for a
     /// provider that keeps its own count of the conversation to send none past it.
@@ -2716,6 +2680,48 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal([FakeChat.User(mapPart, first[mapPart.Length..])], _chat.Requests[0].Messages);
         Assert.Equal(first, _events.All.OfType<MessageSent>().First().Text);
         Assert.Equal(Asked, AgentPromptParts.TaskOf(_events.All.OfType<MessageSent>().First().Text));
+    }
+
+    /// <summary>
+    /// The requests of two agents that share a task are alike, byte by byte, up to where the one's own part begins: the tools,
+    /// the system prompt that holds the map, the run context and the task, and the message as far as its part - what follows
+    /// the prompt's own-part heading is each one's own.
+    /// </summary>
+    [Fact]
+    public async Task TheRequestsOfAgentsThatShareATask_AreAlikeByteByByte_UpToTheirOwnPart()
+    {
+        var bodies = new List<string>();
+
+        foreach (var (definition, reads) in new[] { ("alpha looks at errors", "the whole"), ("beta looks at tests", "what changed") })
+        {
+            var chat = new FakeChat();
+            chat.Answer(FakeChat.Said("done"));
+            var run = Run() with
+            {
+                SystemPrompt = definition,
+                UserPrompt = $"Review this.\n\n{AgentPromptParts.OwnPart}\n\nYou read {reads}.",
+                RunContext = "the facts",
+                Map = "the map",
+                OwnFrom = "Review this.\n\n".Length,
+            };
+
+            await Ran(run, chat: chat);
+
+            var request = chat.Requests[0];
+            Assert.All(["Review this.", "the facts", "the map"], shared => Assert.Contains(shared, request.System, StringComparison.Ordinal));
+            Assert.DoesNotContain(reads, request.System, StringComparison.Ordinal);
+            Assert.EndsWith($"You read {reads}.", AgentPromptParts.TaskOf(_events.All.OfType<MessageSent>().Last()), StringComparison.Ordinal);
+            Assert.StartsWith("Review this.", AgentPromptParts.TaskOf(_events.All.OfType<MessageSent>().Last()), StringComparison.Ordinal);
+            Assert.Equal(
+                AgentPromptParts.FirstMessage(run with { OwnFrom = null }, newConversation: true).ReplaceLineEndings("\n"),
+                AgentPromptParts.WholeOf(_events.All.OfType<MessageSent>().Last()).ReplaceLineEndings("\n"));
+            bodies.Add(System.Text.Encoding.UTF8.GetString(DssHarness.Core.Agents.ClaudeApi.ClaudeApiRequest.Body(request, DssHarness.Core.Agents.ClaudeApi.ClaudeApiSettings.Of(null))));
+        }
+
+        var alike = bodies[0].Zip(bodies[1]).TakeWhile(pair => pair.First == pair.Second).Count();
+
+        Assert.StartsWith("alpha looks at errors", bodies[0][alike..], StringComparison.Ordinal);
+        Assert.StartsWith("beta looks at tests", bodies[1][alike..], StringComparison.Ordinal);
     }
 
     /// <summary>

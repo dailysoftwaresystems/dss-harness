@@ -132,18 +132,16 @@ public sealed class FlowRecordsTests
         Assert.NotNull(owner.Problem());
 
         var file = new FlowFile(3, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], ["nope"], DateTimeOffset.UnixEpoch);
-        Assert.Equal("its schema is 3, and this build reads 1 and 2", file.Problem());
-        Assert.Contains("next names an instance the file does not hold", (file with { Schema = 1 }).Problem(), StringComparison.Ordinal);
+        Assert.Equal("its schema is 3, and this build reads 2", file.Problem());
+        Assert.Contains("next names an instance the file does not hold", (file with { Schema = 2 }).Problem(), StringComparison.Ordinal);
 
-        // This build's state names the log its steps are kept in, and how much of it is the run's; an earlier release's, which
-        // holds its steps itself, names none.
+        // This build's state names the log its steps are kept in, and how much of it is the run's.
         var log = new FlowStepsAt("steps.jsonl", 1);
         var facts = (file with { Schema = 2, Next = [] }).Facts();
         Assert.Equal("it names no log of the run's steps", facts.Problem());
         Assert.Null((facts with { Log = log }).Problem());
         Assert.Equal("the log of the run's steps it names: it is 'other.jsonl', and this build reads 'steps.jsonl'", (facts with { Log = log with { File = "other.jsonl" } }).Problem());
         Assert.Equal("the log of the run's steps it names: it is said to end at byte 0, and its first line says the run's inputs", (facts with { Log = log with { Through = 0 } }).Problem());
-        Assert.Equal("its schema is 1, whose state holds the run's steps itself, and it names a log of them", (file with { Schema = 1, Next = [], Log = log }).Problem());
     }
 
     /// <summary>The event log's events are numbered from 1, each whole on the disk before the next, and a reopened log goes on from its last whole line's seq.</summary>
@@ -520,7 +518,7 @@ public sealed class FlowRecordsTests
     public void ANameTheEngineDoesNotHaveIsRefused_NeverParsed(string name)
     {
         var step = new FlowStepRecord("one", "one", false, name, 1, 1, [], []);
-        var file = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), name, new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), name, new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
 
         Assert.Equal($"'{name}' is not an instance state", step.Problem());
         Assert.Equal($"'{name}' is not a run status", file.Problem());
@@ -632,7 +630,7 @@ public sealed class FlowRecordsTests
     [Fact]
     public void TheRecordsNestedInARecordAreCheckedWithIt()
     {
-        var file = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var step = new FlowStepRecord("one", "one", false, "Stopped", 1, 1, [], []);
 
         Assert.Equal("its pause: 'someone' is not who asks for a pause", (file with { Pause = new FlowPauseRecord("someone", false, DateTimeOffset.UnixEpoch, []) }).Problem());
@@ -660,7 +658,7 @@ public sealed class FlowRecordsTests
         FlowStepRecord Linked(string id, string step, bool group) => new(id, step, group, "Failed", 1, ids.VisitOf(id), [], []) { Parent = ids.LinkOf(id).Parent, Mark = ids.LinkOf(id).Mark };
         var redirect = new FlowRedirectRecord(build, "build", [build, undrawn], SentBack: build) { Links = [new FlowInstanceLink(undrawn, item, "verify")] };
         var file = new FlowFile(
-            1,
+            2,
             "r1",
             "flow",
             "digest",
@@ -707,7 +705,7 @@ public sealed class FlowRecordsTests
     [Fact]
     public void ARequestTheStateHoldsHandedOrClosed_IsCheckedWithIt()
     {
-        var file = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var stop = new FlowStopFile(1, Stop: new FlowStopStop(DateTimeOffset.UnixEpoch));
         var owner = new RunOwner("here", 7, DateTimeOffset.UnixEpoch);
         var handed = new FlowHanded(stop, owner, Polled: true);
@@ -866,7 +864,7 @@ public sealed class FlowRecordsTests
     [Fact]
     public void WhatTheStateHolds_DecidesByIdentity_WhatStopJsonHolds()
     {
-        var file = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var owner = new RunOwner("here", 7, DateTimeOffset.UnixEpoch);
         var handed = FlowStopFile.Asked(new FlowStopPause(false, DateTimeOffset.UnixEpoch), stop: null);
         var acted = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
@@ -892,7 +890,7 @@ public sealed class FlowRecordsTests
     [Fact]
     public void WhatBecameOfACommandsRequest_IsDecidedByItsIdentity()
     {
-        var file = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var owner = new RunOwner("here", 7, DateTimeOffset.UnixEpoch);
         var mine = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
         var other = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
@@ -933,7 +931,7 @@ public sealed class FlowRecordsTests
     [Fact]
     public void ARequestAskedAnewOfADoneRun_IsClosedByItsEnd_YetACopyOfNoRecord()
     {
-        var done = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Done", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var done = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Done", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var anew = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
 
         Assert.Equal((FlowAskedFate.Closed, false, true), (done.Weigh(anew), done.Requests.Holds(anew), done.Closing(anew).Requests.Holds(anew)));
@@ -949,7 +947,7 @@ public sealed class FlowRecordsTests
     [Fact]
     public void WhatElseStopJsonHolds_BesideACommandsRequest_IsAskedSinceOrAnothersCopy_ByIdentity()
     {
-        var file = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var mine = FlowStopFile.Asked(new FlowStopPause(false, DateTimeOffset.UnixEpoch), stop: null);
         var other = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
         FlowFile[] asksNothing = [file with { Acted = new FlowActed(other) }, file with { Status = "Done", Closed = other }, file with { TakenBack = other }];
@@ -983,7 +981,7 @@ public sealed class FlowRecordsTests
     [Fact]
     public void WhatTheStateHolds_IsDecidedByItsOneOwner_ByIdentity()
     {
-        var file = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch);
         var owner = new RunOwner("here", 7, DateTimeOffset.UnixEpoch);
         var handed = FlowStopFile.Asked(new FlowStopPause(false, DateTimeOffset.UnixEpoch), stop: null);
         var anew = FlowStopFile.Asked(pause: null, new FlowStopStop(DateTimeOffset.UnixEpoch));
@@ -1187,7 +1185,7 @@ public sealed class FlowRecordsTests
         }
 
         // The run's record holds each of its steps where it stands among the run's instances, as it reads them itself.
-        var flow = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [visit with { InPlaceOf = "rounds#1.items" }], [], DateTimeOffset.UnixEpoch);
+        var flow = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [visit with { InPlaceOf = "rounds#1.items" }], [], DateTimeOffset.UnixEpoch);
 
         Assert.Null(flow.Problem());
         Assert.Equal(
@@ -1222,7 +1220,7 @@ public sealed class FlowRecordsTests
             Assert.Equal($"'{mark}' is not an instance's own mark", (keyed with { Mark = mark }).Problem());
         }
 
-        var flow = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [Linked(rounds, "rounds", true), Linked(first, "rounds", true), keyed], [], DateTimeOffset.UnixEpoch);
+        var flow = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [Linked(rounds, "rounds", true), Linked(first, "rounds", true), keyed], [], DateTimeOffset.UnixEpoch);
 
         Assert.Null(flow.Problem());
         Assert.Equal("rounds#1.fix+2", FlowInstanceTree.Of(flow).Spelt(fix));
@@ -1317,7 +1315,7 @@ public sealed class FlowRecordsTests
 
             // A run of its own each time: over one that stands, the log would say what differs alone.
             File.Delete(layout.FlowFile);
-            harness.OrchestrationStore.WriteFlow(layout, new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, steps, [], DateTimeOffset.UnixEpoch));
+            harness.OrchestrationStore.WriteFlow(layout, new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, steps, [], DateTimeOffset.UnixEpoch));
             return new FileInfo(layout.StepsFile).Length;
         }
     });
@@ -1375,7 +1373,7 @@ public sealed class FlowRecordsTests
                     .Select(at => DeepFlow.Name("s", at))
                     .Select(name => new FlowStepRecord(ids.Member(null, name, 1), name, false, nameof(FlowInstanceState.NotStarted), 1, 1, [], []) { Mark = name })
                     .ToList();
-                var flow = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, steps, [.. steps.Select(step => step.Instance)], DateTimeOffset.UnixEpoch);
+                var flow = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), nameof(FlowRunStatus.Running), new FlowBudgetRecord(0, 0, 0), 0, steps, [.. steps.Select(step => step.Instance)], DateTimeOffset.UnixEpoch);
 
                 return () => Assert.Null(flow.Problem());
             },
@@ -2351,7 +2349,7 @@ public sealed class FlowRecordsTests
         var at = new DateTimeOffset(2026, 10, 19, 12, 30, 45, TimeSpan.Zero);
         var step = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(new FlowStepRecord("one", "one", false, "NotStarted", 1, 1, [], []), JsonStateFile.Options))!.AsObject();
         var file = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(
-            new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], at, Pause: new FlowPauseRecord("command", false, at, [])),
+            new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [], [], at, Pause: new FlowPauseRecord("command", false, at, [])),
             JsonStateFile.Options))!.AsObject();
 
         Assert.Contains("startedAt", step.Select(member => member.Key));
@@ -2783,68 +2781,6 @@ public sealed class FlowRecordsTests
     }
 
     /// <summary>
-    /// A run a release up to 0.7.2 began kept each step under its dotted instance id: its resume reads the stopped step's
-    /// handoff there, and the attempt it gives it to goes on there - its record written, its handoff spent - with no
-    /// directory under the step's key begun beside it. Red where the run's layout looks under the key alone: the resume is
-    /// refused, the handoff not there.
-    /// </summary>
-    [Fact]
-    public async Task ARunAnEarlierReleaseBegan_IsReadAndGoesOnWhereItKeptItsSteps()
-    {
-        using var temp = new TempDirectory();
-        var cancel = TestContext.Current.CancellationToken;
-        var bound = TimeSpan.FromSeconds(30);
-        var clock = new TimerClock();
-        var definition = Parse("""
-            name: flow
-            steps:
-              - name: think
-                type: reason
-                prompt: work.md
-                outputs: work.json
-            """);
-        var runner = new Runner().Hold("think");
-        var (harness, layout, _, records) = Records("r1", temp.Path, definition, clock);
-
-        using (records)
-        {
-            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
-            runner.HandsOff("think", "what the agent said it was doing");
-            var session = coordinator.RunAsync(cancel);
-            await runner.StartedAsync("think");
-            var armed = clock.Waiting;
-            coordinator.RequestPause("interrupt");
-            await clock.WaitingAsync(armed + 1).WaitAsync(bound, cancel);
-            clock.Advance(TimeSpan.FromSeconds(180));
-
-            Assert.Equal(FlowRunStatus.Paused, (await session.WaitAsync(bound, cancel)).Status);
-        }
-
-        // As that release kept it: the step under its dotted id, its handoff beside its record - and, under the run, the first
-        // record it was made with, before its agent was named.
-        Assert.Equal(2, EarlierRelease.NamesOf072(layout));
-
-        var dotted = Path.Combine(layout.AgentStepsDirectory("a1"), "think");
-        var left = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
-
-        Assert.Equal("what the agent said it was doing", left.Handoffs["think"]);
-
-        var (_, _, _, resumedRecords) = Records("r1", temp.Path, definition, clock);
-
-        using (resumedRecords)
-        {
-            runner.Complete("think");
-            var again = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: resumedRecords, resume: left).EndsAsync(cancel);
-
-            Assert.Equal(FlowRunStatus.Done, again.Status);
-            Assert.Equal("what the agent said it was doing", runner.Given[2]);
-            Assert.Equal([dotted], Directory.GetDirectories(layout.AgentStepsDirectory("a1")));
-            Assert.Equal(nameof(FlowInstanceState.Done), harness.OrchestrationStore.ReadSpeltStepRecord(layout, Path.Combine(dotted, OrchestratorLayout.StepRecordFileName))!.State);
-            Assert.False(File.Exists(Path.Combine(dotted, OrchestratorLayout.HandoffFileName)), "the handoff the attempt was given is still there");
-        }
-    }
-
-    /// <summary>
     /// The state files are written before the events that tell of them: each event's step record, the line the run's steps
     /// changed by and the run's facts, which name that line, are on the disk by the time the event is; the run's status after
     /// them, as the pass ends.
@@ -2951,7 +2887,7 @@ public sealed class FlowRecordsTests
             [
                 () => writer.Write(FlowChangeKind.Handoff, Snapshot([StepOf("one", FlowInstanceState.Stopped, new FlowHandoff("what it was doing", "agent", null))]), "one"),
                 () => writer.Updates(FlowUpdatesFile.Begun("r1").Put([new FlowUpdateEntry("u1", FlowUpdateCauses.Amendment, FlowUpdateStates.Queued, at, Amendment: "build it too")], OrchestrationKit.Spelt)),
-                () => writer.AffectedTests(OrchestrationKit.Spelt, [new FlowAffectedTests("kept", ["Named.1"], "one", at)], beganSchema1: false, []),
+                () => writer.AffectedTests(OrchestrationKit.Spelt, [new FlowAffectedTests("kept", ["Named.1"], "one", at)], []),
             ];
 
             Assert.Same(full, DssHarness.Core.Results.EachPart.Met(null, writes));
@@ -2966,15 +2902,11 @@ public sealed class FlowRecordsTests
 
     /// <summary>
     /// The facts of a run written by a command that reads no step of it - a claim's mark, a stop asked of its start, a request
-    /// taken back - keep its inputs, its steps and what starts next: over a state that names the log of them, as this build
-    /// writes it, and over one that holds all three beside the facts, as every release up to 0.7.2 wrote it, which stays in
-    /// that release's form. What changes the facts never writes a step out of the run.
+    /// taken back - keep its inputs, its steps and what starts next, which the state names the log of. What changes the facts
+    /// never writes a step out of the run.
     /// </summary>
-    /// <param name="earlier">Whether an earlier release wrote the state last.</param>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void TheFactsWrittenAlone_KeepEveryStep_OverAStateThatNamesItsLog_AndOverOneThatHoldsThem(bool earlier)
+    [Fact]
+    public void TheFactsWrittenAlone_KeepEveryStep()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -2983,15 +2915,10 @@ public sealed class FlowRecordsTests
 
         harness.FileSystem.CreateDirectory(layout.Directory);
         store.WriteFlow(layout, new FlowFile(
-            1, "r1", "flow", "digest", new Dictionary<string, string> { ["request"] = "do it" }, "Running", new FlowBudgetRecord(0, 0, 0), 0,
+            2, "r1", "flow", "digest", new Dictionary<string, string> { ["request"] = "do it" }, "Running", new FlowBudgetRecord(0, 0, 0), 0,
             [new FlowStepRecord("one", "one", false, "Done", 1, 1, [], [], "orient"), new FlowStepRecord("two", "two", false, "NotStarted", 1, 1, [], [], "orient")],
             ["two"],
             DateTimeOffset.UnixEpoch));
-
-        if (earlier)
-        {
-            EarlierRelease.Flow(layout);
-        }
 
         Assert.Null(store.ReadFlowState(layout)!.Starting);
         Assert.Null(store.Rewrite(layout, flow => flow with { Starting = true })!.Starting);
@@ -3013,8 +2940,41 @@ public sealed class FlowRecordsTests
             Assert.Equal("do it", Assert.Single(flow.Inputs, input => input.Key == "request").Value);
             Assert.Equal([("one", "Done"), ("two", "NotStarted")], flow.Steps.Select(step => (step.Instance, step.State)));
             Assert.Equal(["two"], flow.Next);
-            Assert.Equal((earlier ? 1 : 2, !earlier), (flow.Schema, File.Exists(layout.StepsFile)));
+            Assert.Equal((2, true), (flow.Schema, File.Exists(layout.StepsFile)));
         }
+    }
+
+    /// <summary>
+    /// The state of a run a release up to 0.7.2 wrote - its schema 1, with its inputs and steps beside its facts - is refused
+    /// naming the file and what to do with the run, by a reader of the run whole, by one of its facts alone and by a write of
+    /// them, which reads it first; and stays as that release left it.
+    /// </summary>
+    [Fact]
+    public void AStateOnlyAReleaseUpTo072Wrote_IsRefusedNamingIt_NothingWritten()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var store = harness.OrchestrationStore;
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        const string Kept = """{"schema": 1, "run": "r1", "workflow": "flow", "status": "Paused", "steps": []}""";
+
+        harness.FileSystem.CreateDirectory(layout.Directory);
+        File.WriteAllText(layout.FlowFile, Kept);
+
+        foreach (var act in new Action[] { () => _ = store.ReadFlow(layout), () => _ = store.ReadFlowState(layout), () => _ = store.Rewrite(layout, flow => flow with { Starting = true }) })
+        {
+            var refused = Assert.Throws<HarnessException>(act);
+
+            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+            Assert.Contains($"'{layout.FlowFile}'", refused.Message, StringComparison.Ordinal);
+            Assert.Contains(
+                "its schema is 1, which only a release up to 0.7.2 wrote, and this build reads no record of such a release - finish the run with that release, or delete it with 'dssharness delete-orchestrator'",
+                refused.Message,
+                StringComparison.Ordinal);
+        }
+
+        Assert.Equal(Kept, File.ReadAllText(layout.FlowFile));
+        Assert.Equal([layout.FlowFile], Directory.GetFiles(layout.Directory, "*", SearchOption.AllDirectories));
     }
 
     /// <summary>
@@ -3025,7 +2985,7 @@ public sealed class FlowRecordsTests
     public void TheMachineStepsAStateHoldsRunning_AreItsRunningStepsThatAreNoGroupAndNoAgents()
     {
         var flow = new FlowFile(
-            1, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0,
+            2, "r1", "flow", "digest", new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0,
             [
                 new FlowStepRecord("round", "round", true, "Running", 1, 1, [], []),
                 new FlowStepRecord("round.build", "round.build", false, "Running", 1, 1, [], [], "build"),
@@ -3598,7 +3558,7 @@ public sealed class FlowRecordsTests
 
             Assert.Equal([.. mine.Identities, .. other.Identities], store.ReadSpeltFlow(layout)!.Closed!.Identities);
             Assert.Equal(
-                [$"'{layout.FlowFile}' was written as the session holds the run's state, for it does not read as one: its schema is 3, and this build reads 1 and 2; a request another command closed or took back there since the session last wrote it is not kept"],
+                [$"'{layout.FlowFile}' was written as the session holds the run's state, for it does not read as one: its schema is 3, and this build reads 2; a request another command closed or took back there since the session last wrote it is not kept"],
                 warned);
         }
     }
@@ -4395,7 +4355,7 @@ public sealed class FlowRecordsTests
 
         Assert.Equal([.. mine.Identities, .. other.Identities], store.ReadSpeltFlow(layout)!.Closed!.Identities);
         Assert.Equal(
-            [$"'{layout.FlowFile}' was written as the session holds the run's state, for it does not read as one: its schema is 3, and this build reads 1 and 2; a request another command closed or took back there since the session last wrote it is not kept"],
+            [$"'{layout.FlowFile}' was written as the session holds the run's state, for it does not read as one: its schema is 3, and this build reads 2; a request another command closed or took back there since the session last wrote it is not kept"],
             warned);
 
         if (stood)

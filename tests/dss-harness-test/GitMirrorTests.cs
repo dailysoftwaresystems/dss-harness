@@ -8,6 +8,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -2083,7 +2084,7 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
-    /// A place's lock is kept in the directory of locks the pins name (<see cref="GitDirectoryPins.Locks"/>), which every
+    /// A place's lock is kept in the directory of locks the pins name (<see cref="GitDirectoryPins.LocksIn"/>), which every
     /// launch's isolation hides, never in the place - where the work of a launch whose ground does not hold the tree could
     /// open it - and a git of the tool's that finds it held waits for it, said through the running operation's teller as the
     /// tool's other waits on a holder are: here held by an open of the file alone, as any program's would hold it, and let go.
@@ -2122,8 +2123,8 @@ public sealed class GitMirrorTests
         };
         var asker = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins, mirrors: mirrors);
         var locked = GitMirrors.LockOf(HeldDirectory.SystemNative, git);
-        var file = MirrorLock.PathOf(pins.Locks, locked);
-        Directory.CreateDirectory(pins.Locks);
+        var file = MirrorLock.PathOf(pins.LocksIn(harness.FileSystem), locked);
+        Directory.CreateDirectory(pins.LocksIn(harness.FileSystem));
         File.WriteAllBytes(file, []);
         var said = new System.Collections.Concurrent.ConcurrentQueue<string>();
         Task<GitCommandResult> asked;
@@ -3888,7 +3889,7 @@ public sealed class GitMirrorTests
         Assert.Equal(runner.Verbs.Length, betweens);
         var place = Path.Combine(git, GitMirrors.PlaceName);
 
-        using (var held = File.OpenHandle(MirrorLock.PathOf(pins.Locks, GitMirrors.LockOf(HeldDirectory.SystemNative, git)), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+        using (var held = File.OpenHandle(MirrorLock.PathOf(pins.LocksIn(harness.FileSystem), GitMirrors.LockOf(HeldDirectory.SystemNative, git)), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
         {
             Assert.True(HeldDirectory.SystemNative.Lock(held, shared: false, wait: false, place));
         }
@@ -4382,8 +4383,14 @@ public sealed class GitMirrorTests
         Assert.Equal(new GitPinnedAt(new GitDirectoryPin(inner, innerGit, innerGit) { Hidden = [ssh], GitMirrored = true }, null), pins.Above(inner, files));
         Assert.Same(pins.Of(main), pins.Above(inner, files).Pin!.From);
 
-        var below = $"a .git stands at '{lib}' that the tool neither made nor pinned (a .git file below a repository of its own, whose submodules "
-            + "and linked worktrees the tool mirrors none of): it is the work's, and no git of the tool's runs where it leads";
+        // A submodule's of a repository of its own: mirrored as that one's git directory is; a linked worktree's of it, refused.
+        var libGit = Path.Combine(ownGit, "modules", "lib");
+        Assert.Equal(new GitPinnedAt(new GitDirectoryPin(lib, libGit, libGit) { Hidden = [ssh], GitMirrored = true }, null), pins.Above(lib, files));
+        Assert.Same(pins.Of(main), pins.Above(lib, files).Pin!.From);
+
+        File.WriteAllText(Path.Combine(lib, ".git"), "gitdir: ../.git/worktrees/lib\n");
+        var below = $"a .git stands at '{lib}' that the tool neither made nor pinned (a .git file below a repository of its own that names no submodule's git "
+            + "directory of that one's, whose linked worktrees the tool mirrors none of): it is the work's, and no git of the tool's runs where it leads";
         Assert.Equal(new GitPinnedAt(null, below), pins.Above(lib, files));
 
         Assert.Equal(default(GitPinnedAt), pins.Above("/r/wt/ab", files));
@@ -5100,7 +5107,7 @@ public sealed class GitMirrorTests
         Assert.Equal((runner.Asked[0].Directory, runner.Asked[0].GitDirectory), (runner.Asked[1].Directory, runner.Asked[1].GitDirectory));
         Assert.True(File.Exists(kept), "the mirror was made again under the second spelling");
         Assert.Equal(2, mirrors.LetGo(tree));
-        Assert.Equal(MirrorLock.PathOf(pins.Locks, GitMirrors.LockOf(HeldDirectory.SystemNative, Path.Combine(turned, ".git"))), Assert.Single(Directory.GetFiles(pins.Locks)));
+        Assert.Equal(MirrorLock.PathOf(pins.LocksIn(harness.FileSystem), GitMirrors.LockOf(HeldDirectory.SystemNative, Path.Combine(turned, ".git"))), Assert.Single(Directory.GetFiles(pins.LocksIn(harness.FileSystem))));
 
         // Another holder of the place - mirrors of another tool's over the same pins, as another process's are - writes it, and
         // this process's next git, under either spelling, makes its mirror again: what it knew of the place is no more.
@@ -5476,7 +5483,7 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
-    /// Where no open waits, as on Windows, an agent's linked worktree an earlier version made - its git directories sealed, its
+    /// Where no open waits, as on Windows, one of git's linked worktrees the work writes - its git directories sealed, its
     /// work tree the work's to write - meets a git of the tool's that writes its tree over the mirror's work tree, as a
     /// repository of its own does, over the real git: git's work tree the mirror's, and its git directory the mirror of the
     /// worktree's own, so no write of it follows what the work swapped in; what it did carried back to the worktree's own
@@ -5643,6 +5650,120 @@ public sealed class GitMirrorTests
             $"git's answers over the mirror of '{own}' say nothing of what stands at the 2 entry(ies) the mirror leaves out: git answers each as the "
             + "tree's index holds it, never as gone, and one the index does not hold not at all - '.git/config' (a git directory's configuration the "
             + $"tool could not read as git does: '{included}' is a pipe, which is no file to read), {Remote}");
+    }
+
+    /// <summary>
+    /// A submodule of a repository whose git directory the work writes - as an agent's own is - is asked, moved to another
+    /// commit and asked again over a mirror of its own, on every system, and so is one inside it: its answers its own, its
+    /// files brought to the commit, and nothing a program could have written into its configuration run, which git over the
+    /// submodule itself runs. It holds none of the objects: each is read of the main checkout's submodule of the same name,
+    /// as it stands or, where the work may write that too, over a mirror.
+    /// </summary>
+    /// <param name="mainWritten">Whether a live launch's work writes the main checkout, whose submodules lend theirs their objects.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASubmoduleOfARepositoryTheWorkWrites_IsAskedAndMoved_OverAMirrorOfItsOwn_AsOneInsideIt_OverTheRealGit(bool mainWritten)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+
+        // deep in lib in the main checkout, each with two commits, the later one checked out; and a tree of its own of the same.
+        var deep = await TwiceCommittedAsync(harness, temp, "deep", null, token);
+        var lib = await TwiceCommittedAsync(harness, temp, "lib", deep, token);
+        var main = await TwiceCommittedAsync(harness, temp, "main", lib, token);
+        var tree = temp.Combine("tree");
+        await harness.RunGitAsync(temp.Path, ["clone", "-q", main, tree], token);
+
+        foreach (var one in new[] { main, tree })
+        {
+            await harness.RunGitAsync(one, ["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "--recursive"], token);
+        }
+
+        var git = Path.Combine(tree, ".git");
+
+        // Each borrows every object of the main checkout's of the same name, and holds none.
+        foreach (var name in new[] { Path.Combine("modules", "lib"), Path.Combine("modules", "lib", "modules", "deep") })
+        {
+            var objects = Path.Combine(git, name, "objects");
+            harness.FileSystem.DeleteDirectory(objects);
+            Directory.CreateDirectory(Path.Combine(objects, "info"));
+            File.WriteAllText(Path.Combine(objects, "info", "alternates"), Path.Combine(main, ".git", name, "objects") + "\n");
+        }
+
+        var pins = new GitDirectoryPins();
+        pins.Pin(main, Path.Combine(main, ".git"), Path.Combine(main, ".git"), written: mainWritten ? [main] : [tree], writesGitDirectory: mainWritten);
+        pins.Pin(tree, git, git, written: [tree], writesGitDirectory: true);
+        var pinned = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins);
+
+        foreach (var (at, modules) in new[] { (Path.Combine(tree, "lib"), Path.Combine(git, "modules", "lib")), (Path.Combine(tree, "lib", "deep"), Path.Combine(git, "modules", "lib", "modules", "deep")) })
+        {
+            // What a program could write where no launch sealed it: a filter that leaves a mark wherever git runs it, as it
+            // does for a file changed to one of the same size.
+            var marker = temp.Combine("marker").Replace('\\', '/');
+            await harness.RunGitAsync(at, ["config", "filter.x.clean", $"touch '{marker}' && cat"], token);
+            Directory.CreateDirectory(Path.Combine(modules, "info"));
+            File.WriteAllText(Path.Combine(modules, "info", "attributes"), "a.txt filter=x\n");
+            File.WriteAllText(Path.Combine(at, "a.txt"), "3\n");
+
+            var status = await pinned.RunAsync(at, ["status", "--porcelain", "--ignore-submodules=all"], cancellationToken: token);
+            Assert.True(status.Succeeded, status.StandardError);
+            Assert.Equal([" M a.txt"], status.OutputLines);
+
+            var moved = await pinned.RunAsync(at, ["checkout", "--quiet", "--force", "--detach", "HEAD~1"], cancellationToken: token);
+            Assert.True(moved.Succeeded, moved.StandardError);
+            Assert.Equal("1", File.ReadAllText(Path.Combine(at, "a.txt")).Trim());
+            Assert.Equal(["first"], (await pinned.RunAsync(at, ["log", "-1", "--format=%s"], cancellationToken: token)).OutputLines);
+            Assert.NotNull(await pinned.ResolveCommitAsync(at, "HEAD", token));
+
+            // Asked of its git directory alone, as a deletion asks what is nowhere else: over its mirror too, and what the main
+            // checkout's reaches is somewhere.
+            Assert.Equal((false, true), (pins.Seals(modules), pins.Mirrors(modules)));
+            Assert.Equal(2, await pinned.CountRepositoryCommitsAsync(modules, ["HEAD"], token));
+            Assert.Equal(0, await pinned.CountRepositoryCommitsAsync(modules, ["HEAD", "--not", "--tags"], token, await RefCommits.OfRepositoryAsync(pinned, Path.Combine(main, Path.GetRelativePath(tree, modules)), token)));
+            Assert.False(File.Exists(marker), $"a git of the tool's in '{at}' ran the filter its configuration names");
+
+            // The scene's own proof: git over the submodule itself runs it.
+            File.WriteAllText(Path.Combine(at, "a.txt"), "4\n");
+            await harness.RunGitAsync(at, ["status", "--porcelain"], token);
+            Assert.True(File.Exists(marker), "git over the submodule itself ran no filter: the scene proves nothing");
+            File.Delete(marker);
+
+            // No ref of its own says another repository holds its commits: the main checkout's alone does.
+            await harness.RunGitAsync(at, ["remote", "remove", "origin"], token);
+        }
+
+        // The deletion's own look finds nothing in the tree or its submodules that the main checkout does not hold.
+        await harness.RunGitAsync(tree, ["remote", "remove", "origin"], token);
+        harness.FileSystem.DeleteDirectory(Path.Combine(git, "objects"));
+        Directory.CreateDirectory(Path.Combine(git, "objects", "info"));
+        File.WriteAllText(Path.Combine(git, "objects", "info", "alternates"), Path.Combine(main, ".git", "objects") + "\n");
+        var found = await new WorktreeInspector(pinned, harness.FileSystem, harness.Platform, harness.Output)
+            .FindAsync(main, tree, new WorktreeIdentity(WorktreeMembership.AgentRepository, git), [], token);
+        Assert.Equal(0, found.Commits);
+        Assert.Empty(found.Submodules);
+    }
+
+    /// <summary>A repository named <paramref name="name"/> with <c>a.txt</c> committed twice, "1" then "2", and <paramref name="submodule"/> in it from its first commit where one is given.</summary>
+    private static async Task<string> TwiceCommittedAsync(HarnessFactory harness, TempDirectory temp, string name, string? submodule, CancellationToken token)
+    {
+        var at = Directory.CreateDirectory(temp.Combine(name)).FullName;
+        await harness.InitializeGitRepositoryAsync(at, token);
+
+        if (submodule is not null)
+        {
+            await harness.RunGitAsync(at, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", submodule, Path.GetFileName(submodule)], token);
+        }
+
+        foreach (var (text, said) in new[] { ("1\n", "first"), ("2\n", "second") })
+        {
+            File.WriteAllText(Path.Combine(at, "a.txt"), text);
+            await harness.RunGitAsync(at, ["add", "a.txt"], token);
+            await harness.RunGitAsync(at, ["commit", "-q", "-m", said], token);
+        }
+
+        return at;
     }
 
     /// <summary>

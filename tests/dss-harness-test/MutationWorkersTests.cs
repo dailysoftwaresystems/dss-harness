@@ -102,34 +102,6 @@ public sealed class MutationWorkersTests
     }
 
     /// <summary>
-    /// A worker's build directory, reckoned from the layout's names, is shallower than one either earlier layout kept -
-    /// beside the tree, <c>&lt;tree&gt;.mutation-&lt;key&gt;&lt;mark&gt;-1/build/&lt;variant&gt;</c>, or in its former slot,
-    /// <c>&lt;tree&gt;/.mutations/&lt;key&gt;&lt;mark&gt;-1/build/&lt;variant&gt;</c> - whatever the variant is called, the
-    /// shortest name a variant can have among them: a tree that fitted such a worker within the path limit fits one now. A
-    /// consumer's mutant path, in the in-tree layout, came to 277 characters.
-    /// </summary>
-    [Theory]
-    [InlineData("a", "b", "c", null)]
-    [InlineData("x86_64", "gcc", "debug", null)]
-    [InlineData("x86_64", "msvc", "RelWithDebInfo", "address")]
-    public void AWorkersBuildDirectory_IsShallowerThanEitherEarlierLayouts(string processor, string toolchain, string config, string? sanitizer)
-    {
-        const string tree = "/home/pi/repo";
-        var variant = new VariantKey(processor, toolchain, config, sanitizer);
-        var worker = $"{variant.CopyKey}{WorkerFamily.OwnMark}-1";
-        var build = $"{VariantKey.BuildRootName}/{variant.DirectoryName}";
-        var beside = $"{tree}{MutationWorkers.FormerFamily}{worker}/{build}";
-        var inTheFormerSlot = $"{tree}/{HarnessLayout.FormerMutationsDirectoryName}/{worker}/{build}";
-        var now = MutationWorkers.Of(tree, variant).BuildDirectoryOf(1);
-
-        Assert.Equal($"{tree}/{HarnessLayout.MutationsDirectoryName}/{worker}/{VariantKey.BuildRootName}/{variant.CopyKey}", now);
-        Assert.True(now.Length < beside.Length, $"'{now}' is no shallower than '{beside}'");
-        Assert.True(now.Length < inTheFormerSlot.Length, $"'{now}' is no shallower than '{inTheFormerSlot}'");
-        Assert.Equal(inTheFormerSlot.Length - now.Length, HarnessLayout.FormerMutationsDirectoryName.Length - HarnessLayout.MutationsDirectoryName.Length + variant.DirectoryName.Length - VariantKey.CopyKeyLength);
-        Assert.Equal(".m", HarnessLayout.MutationsDirectoryName);
-    }
-
-    /// <summary>
     /// A worker's build directory is read from its own name where only its copy is in hand, as its family spells it:
     /// <c>build/&lt;key&gt;</c> within it, joined as the worker's path is spelt; a path named as no worker is refused.
     /// </summary>

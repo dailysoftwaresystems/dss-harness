@@ -283,7 +283,8 @@ public sealed class RunStopTests
     public async Task AWaitTheCallerInterrupts_EndsCancelled_SaidAsTheStopStands(bool tookTheStop)
     {
         using var temp = new TempDirectory();
-        var (service, _, layout) = Service(temp);
+        var clock = new TimerClock();
+        var (service, _, layout) = Service(temp, clock);
         var directory = layout.RunDirectory(Run);
         using var interrupt = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
 
@@ -295,9 +296,11 @@ public sealed class RunStopTests
             TookTheStop(directory);
         }
 
-        interrupt.CancelAfter(TimeSpan.FromMilliseconds(500));
-
-        var outcome = await service.StopAsync(temp.Path, Run, now: false, json: true, interrupt.Token);
+        // Interrupted once the wait has begun, on a clock nothing moves: never before the stop was asked.
+        var stopping = service.StopAsync(temp.Path, Run, now: false, json: true, interrupt.Token);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
+        await interrupt.CancelAsync();
+        var outcome = await stopping.WaitAsync(ClockDrive.Within, TestContext.Current.CancellationToken);
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
         var record = tookTheStop ? RunStops.TakenFileOf(directory) : RunStops.FileOf(directory);

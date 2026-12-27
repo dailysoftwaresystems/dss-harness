@@ -15,7 +15,11 @@ public sealed class PythonShapesTests
     private const string Cart = "def make() -> int:\n    return 1\n\n\ndef other() -> int:\n    return 2\n";
 
     /// <summary>An edit of one file, and the names of the tests it affects, in ordinal order.</summary>
-    private sealed record Edit(string Path, string Was, string Now, params string[] Tests);
+    private sealed record Edit(string Path, string Was, string Now, params string[] Tests)
+    {
+        /// <summary>The member of a <c>Protocol</c> the answer says the change may be reached through, no link telling; null where it says none.</summary>
+        public string? By { get; init; }
+    }
 
     /// <summary>A project, each file of it after a line of its path, held by each checker it is a shape of.</summary>
     private sealed record Shape(string Name, string[] Checkers, string Files, params Edit[] Edits);
@@ -777,6 +781,56 @@ public sealed class PythonShapesTests
             """,
             new Edit("src/plug.py", "return 1", "return 3", "test_in", "test_out")),
         new(
+            "a protocol a class meets without naming it, beside one that names it",
+            ["mypy", "pyright"],
+            """
+            --- src/shop/__init__.py
+            --- src/shop/pay.py
+            from typing import Protocol
+
+
+            class Pays(Protocol):
+                def pay(self) -> int: ...
+
+
+            class Card(Pays):
+                def pay(self) -> int:
+                    return 1
+
+
+            class Gold(Card):
+                def pay(self) -> int:
+                    return 2
+
+
+            def total() -> int:
+                return 7
+
+
+            class Slip:
+                def pay(self) -> int:
+                    total()
+                    return 3
+
+
+            def run(p: Pays) -> int:
+                return p.pay()
+            --- tests/test_p.py
+            from shop.pay import Card, Gold, Slip, run
+
+
+            def test_named():
+                assert run(Card()) and run(Gold())
+
+
+            def test_shaped():
+                assert run(Slip())
+            """,
+            new Edit("src/shop/pay.py", "return 1", "return 4", "test_named"),
+            new Edit("src/shop/pay.py", "return 2", "return 5", "test_named"),
+            new Edit("src/shop/pay.py", "return 3", "return 6") { By = "src.shop.pay.Pays.pay" },
+            new Edit("src/shop/pay.py", "return 7", "return 8") { By = "src.shop.pay.Pays.pay" }),
+        new(
             "a protocol a class names, an abstract base, overloads",
             ["mypy", "pyright"],
             """
@@ -997,6 +1051,8 @@ public sealed class PythonShapesTests
         Assert.Null(compared.Unheld);
         var affected = CodebaseAffected.Of(await CodebaseGraphToolTests.QueriesAsync(tree), [.. compared.Before!.Changes.Select(change => change.Change)], [compared.Before]);
         var chosen = affected.Tests.DistinctBy(test => test.Listed.Name).OrderBy(test => test.Listed.Name, StringComparer.Ordinal).ToList();
+
+        Assert.Equal(edit.By is null ? [] : [edit.By], affected.Doubts.Where(doubt => doubt.Why.Contains("may be reached through", StringComparison.Ordinal)).Select(doubt => doubt.Why.Split('\'')[3]));
 
         // Where it is another choice, why each was chosen, and what was not told.
         Assert.True(

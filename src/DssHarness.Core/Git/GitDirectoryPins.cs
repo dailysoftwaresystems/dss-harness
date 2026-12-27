@@ -41,12 +41,17 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// The directory every mirror's place's lock is kept in (<see cref="MirrorLock"/>): the isolation's own, beside the records
     /// every process keeps, which every launch hides (<see cref="GitWorkRecords.Locks"/>); where no records are kept - pins
     /// made by hand, as a test makes them, which no launch of any process records - one of this process's own, under the
-    /// system's temporary directory, named by nothing another process could tell.
+    /// temporary directory of <paramref name="files"/>, named by nothing another process could tell.
     /// </summary>
-    public string Locks => Records?.Locks ?? ProcessLocks;
+    /// <param name="files">The file system the mirrors are made through.</param>
+    public string LocksIn(IFileSystem files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        return Records?.Locks ?? Path.Join(files.TemporaryDirectory, ProcessLocks);
+    }
 
-    /// <summary>The directory of the mirrors' locks of a process that keeps no records (<see cref="Locks"/>).</summary>
-    private static readonly string ProcessLocks = Path.Join(Path.GetTempPath(), "dssharness-mirror-locks-" + Guid.NewGuid().ToString("N"));
+    /// <summary>The name of the directory of the mirrors' locks of a process that keeps no records (<see cref="LocksIn"/>).</summary>
+    private static readonly string ProcessLocks = "dssharness-mirror-locks-" + Guid.NewGuid().ToString("N");
 
     /// <summary>
     /// Pins <paramref name="tree"/>'s git directories as git named them, with whether the launch's work writes the one that
@@ -99,8 +104,9 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// against it; a git directory of its own - a repository of its own, as an orchestrator's agent's is, made by the tool
     /// below the main checkout, or one the work made - is the work's to write, so a tree of its own pinned with its git
     /// directory mirrored as one the work writes (<see cref="GitDirectoryPin.GitMirrored"/>): asked over a mirror of its own,
-    /// that git directory's configuration made by the tool, never as it stands; and any other - a link, a file that names a git
-    /// directory elsewhere, one larger than git reads, one that cannot be read, a file below a repository whose git
+    /// that git directory's configuration made by the tool, never as it stands, and a submodule's of such a repository, by
+    /// its <c>.git</c> file, the same; and any other - a link, a file that names a git
+    /// directory elsewhere, one larger than git reads, one that cannot be read, a linked worktree's of a repository whose git
     /// directory is mirrored - is none the tool made or pinned, the work's, where no git of the tool's runs, a question, a
     /// writer or a verb that opens no name of the work tree, which git there would run with what that <c>.git</c> leads to
     /// (<see cref="GitPinnedAt.Refused"/>). Neither where no pinned tree is there.
@@ -124,7 +130,16 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
             return new GitPinnedAt(Recorded(exact), null);
         }
 
-        return Deepest(pinned, key) is { } below ? Between(Recorded(below), key, fileSystem) : default;
+        if (Deepest(pinned, key) is not { } below)
+        {
+            return default;
+        }
+
+        // A submodule's git directory itself, which no .git leads to from there: a repository with no work tree, as a git that
+        // asks of it alone runs in it (GitClient.RunInRepositoryAsync).
+        return InModules(below, key)
+            ? new GitPinnedAt(new GitDirectoryPin(key, key, key) { Hidden = below.Hidden, Written = below.Written, GitMirrored = Recorded(below).GitMirrored, From = below }, null)
+            : Between(Recorded(below), key, fileSystem);
     }
 
     /// <summary>
@@ -285,11 +300,25 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// pinned git directory or of its common one (<see cref="InModules"/>), by what the paths say alone: one the isolation
     /// seals with the pinned ones, which the work never writes, and so one a git of the tool's may name itself
     /// (<c>--git-dir</c>) and ask as it stands - as the deletion of a worktree asks each submodule's repository whether it
-    /// holds work found nowhere else.
+    /// holds work found nowhere else. Not one of a repository whose git directory the work writes, for whether every launch
+    /// over it sealed that one's modules is not known (<see cref="Mirrors"/>).
     /// </summary>
     /// <param name="gitDirectory">A git directory a git's own option names.</param>
-    public bool Seals(string gitDirectory)
-        => !string.IsNullOrWhiteSpace(gitDirectory) && Key(gitDirectory) is var key && Pinned().Values.Any(pin => InModules(pin, key));
+    public bool Seals(string gitDirectory) => ModulesPin(gitDirectory) is { GitMirrored: false };
+
+    /// <summary>
+    /// Whether <paramref name="gitDirectory"/> is a submodule's, as <see cref="Seals"/> tells one, of a repository whose git
+    /// directory the work writes: asked in that directory, over a mirror of it, and never named to a git.
+    /// </summary>
+    /// <param name="gitDirectory">A git directory, whole.</param>
+    public bool Mirrors(string gitDirectory) => ModulesPin(gitDirectory) is { GitMirrored: true };
+
+    /// <summary>The pin, as every process's launches record it, that keeps <paramref name="gitDirectory"/> in its modules directory, the deepest; null where none does.</summary>
+    private GitDirectoryPin? ModulesPin(string gitDirectory)
+        => !string.IsNullOrWhiteSpace(gitDirectory) && Key(gitDirectory) is var key
+            && Pinned().Values.Where(pin => InModules(pin, key)).MaxBy(pin => pin.GitDirectory.Length) is { } pin
+                ? Recorded(pin)
+                : null;
 
     /// <summary>
     /// Whether <paramref name="whole"/> is strictly inside the modules directory of <paramref name="pin"/>'s git directory
@@ -365,8 +394,10 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// directory, its own common one; one that names a git directory in the pin's common directory's record of its
     /// worktrees, one level down, is a linked worktree's of the pinned repository, pinned to it and the pin's common
     /// directory; a git directory of its own is a repository of its own, pinned to it with that git directory mirrored -
-    /// each with the pin's hidden places and the launch's tree it is met below (<see cref="GitDirectoryPin.From"/>); a file
-    /// below a repository whose git directory is mirrored, and anything else, is refused.
+    /// each with the pin's hidden places and the launch's tree it is met below (<see cref="GitDirectoryPin.From"/>); a
+    /// submodule's of a repository whose git directory is mirrored is mirrored with it, asked over a mirror of its own with
+    /// a configuration the tool made, as whether every launch sealed it is not known; such a repository's linked worktree,
+    /// and anything else, is refused.
     /// </summary>
     /// <exception cref="IOException">It could not be read, or is no regular file.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
@@ -382,11 +413,6 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
                 return new GitPinnedAt(new GitDirectoryPin(at, own, own) { Hidden = pin.Hidden, Written = pin.Written, GitMirrored = true, From = from }, null);
             case PathKind.Link:
                 return Refusing(at, "a .git that is a link");
-        }
-
-        if (pin.GitMirrored)
-        {
-            return Refusing(at, "a .git file below a repository of its own, whose submodules and linked worktrees the tool mirrors none of");
         }
 
         using var content = new MemoryStream();
@@ -415,7 +441,12 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
         if (InModules(pin, whole))
         {
-            return new GitPinnedAt(new GitDirectoryPin(at, whole, whole) { Hidden = pin.Hidden, Written = pin.Written, From = from }, null);
+            return new GitPinnedAt(new GitDirectoryPin(at, whole, whole) { Hidden = pin.Hidden, Written = pin.Written, GitMirrored = pin.GitMirrored, From = from }, null);
+        }
+
+        if (pin.GitMirrored)
+        {
+            return Refusing(at, "a .git file below a repository of its own that names no submodule's git directory of that one's, whose linked worktrees the tool mirrors none of");
         }
 
         var worktrees = Path.Join(pin.CommonDirectory, Worktrees);
@@ -454,17 +485,45 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         get
         {
             var pins = Pinned().Values.Select(Recorded).ToList();
-            var mirrored = RefusingPlaces.Of(pins.Where(pin => pin.GitMirrored).SelectMany(pin => new[] { Key(pin.GitDirectory), Key(pin.CommonDirectory) }));
-
-            // Whether the work may write in a directory: a place it writes holding it, or a git directory of its own.
-            bool Writes(string directory) => WorkWrites(directory) || mirrored.Holding(Key(directory)) is not null;
+            var writes = WritesIn(pins);
 
             return [.. pins
                 .GroupBy(pin => Path.Join(pin.CommonDirectory, "objects"), PathCase.Comparer)
                 .Select(one => one.Select(pin => Path.Join(pin.CommonDirectory, "objects")).Min(StringComparer.Ordinal)!)
                 .Order(StringComparer.Ordinal)
-                .Select(objects => new GitObjectStore(objects, AnchorOf(objects, Writes), Writes(objects)))];
+                .Select(objects => new GitObjectStore(objects, AnchorOf(objects, writes), writes(objects)))];
         }
+    }
+
+    /// <summary>Whether the work may write in a directory, whole: a place it writes holding it, or a git directory of its own among those of <paramref name="pins"/>, each as every process's launches record it.</summary>
+    private Func<string, bool> WritesIn(IEnumerable<GitDirectoryPin> pins)
+    {
+        var mirrored = RefusingPlaces.Of(pins.Where(pin => pin.GitMirrored).SelectMany(pin => new[] { Key(pin.GitDirectory), Key(pin.CommonDirectory) }));
+
+        return directory => WorkWrites(directory) || mirrored.Holding(Key(directory)) is not null;
+    }
+
+    /// <summary>
+    /// The object directory <paramref name="objects"/> where it is a submodule's of a pinned repository - the <c>objects</c> of
+    /// a git directory strictly inside a pinned one's modules directory, at any depth (<see cref="InModules"/>), by what the
+    /// paths say alone - judged as every store is (<see cref="ObjectStores"/>); null where it is none: what an agent's
+    /// submodule borrows, the main checkout's of the same name, and nothing else an alternates file may come to name.
+    /// </summary>
+    /// <param name="objects">An object directory, whole.</param>
+    internal GitObjectStore? SubmoduleStoreOf(string objects)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objects);
+
+        var key = Key(objects);
+
+        if (Path.GetFileName(key) != "objects" || Path.GetDirectoryName(key) is not { } gitDirectory || ModulesPin(gitDirectory) is null)
+        {
+            return null;
+        }
+
+        var writes = WritesIn(Pinned().Values.Select(Recorded));
+
+        return new GitObjectStore(key, AnchorOf(key, writes), writes(key));
     }
 
     /// <summary>
@@ -530,7 +589,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
         {
             var named = GitAlternates.Named(bytes, Path.GetDirectoryName(information!)!);
             var walk = new GitAlternatesWalk(
-                whole => stores.TryGetValue(whole, out var store) ? store.Written : WorkWrites(whole),
+                whole => (stores.GetValueOrDefault(whole) ?? SubmoduleStoreOf(whole))?.Written ?? WorkWrites(whole),
                 store => GitDirectoryFiles.Read(() => fileSystem.Hold(store, Path.Join(store, GitAlternates.Information), make: false), GitAlternates.FileName, out var held) is { } read
                     ? (read, Path.GetDirectoryName(held!)!)
                     : null);
@@ -787,8 +846,8 @@ public sealed record GitDirectoryPin(string Tree, string GitDirectory, string Co
     /// Whether its git directory - the one that holds its configuration, its common one - is the work's own to write: a
     /// repository of its own below a pinned tree, and a launch's tree whose work writes it (<see cref="GitDirectoryPins.Pin"/>),
     /// an agent's own repository and a main checkout a side-task works over among them. The mirror of it then holds a
-    /// configuration the tool made of the work's, never the work's as it stands, and the records of its submodules and
-    /// linked worktrees not at all; else the configuration is the person's, sealed, kept whole (<see cref="FileSystem.TreeMirror"/>).
+    /// configuration the tool made of the work's, never the work's as it stands, and the git directories of its submodules
+    /// - each asked over a mirror of its own - and the records of its linked worktrees not at all; else the configuration is the person's, sealed, kept whole (<see cref="FileSystem.TreeMirror"/>).
     /// </summary>
     public bool GitMirrored { get; init; }
 

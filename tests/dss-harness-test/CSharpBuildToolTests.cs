@@ -2,6 +2,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Codebase.MSBuild;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Processes;
 
@@ -144,7 +145,7 @@ public sealed class CSharpBuildToolTests : IDisposable
         Assert.Null(bound.Failed);
         Assert.Empty(bound.Files["App/App.cs"].Extract.Dynamic);
         Assert.Contains("MSBuildStartupDirectory", Assert.Single(bound.Anew, said => said.Contains("starts of the build tool's own", StringComparison.Ordinal)), StringComparison.Ordinal);
-        Assert.Single(_machine.Requests, request => request.Arguments.Contains(CSharpBuildTool.Program));
+        Assert.Single(_machine.Requests, request => OfMSBuild(request));
         Assert.DoesNotContain(_machine.Requests, request => request.Arguments is ["msbuild", var project, ..] && project == _temp.Combine("Lib", "Lib.csproj"));
     }
 
@@ -164,7 +165,7 @@ public sealed class CSharpBuildToolTests : IDisposable
 
         Assert.Null(bound.Failed);
         NothingSaid(bound.Anew);
-        Assert.Equal([older, newer], _machine.Requests.Where(request => request.Arguments.Contains(CSharpBuildTool.Program)).Select(request => Path.GetFileName(request.Arguments[^1])).Order(StringComparer.Ordinal));
+        Assert.Equal([older, newer], _machine.Requests.Where(request => OfMSBuild(request)).Select(request => Path.GetFileName(request.Arguments[^1])).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -208,7 +209,7 @@ public sealed class CSharpBuildToolTests : IDisposable
 
         void AProcessEach()
         {
-            var processes = _machine.Requests.Where(request => request.Arguments.Contains(CSharpBuildTool.Program)).Select(request => request.WorkingDirectory!).ToList();
+            var processes = _machine.Requests.Where(request => OfMSBuild(request)).Select(request => request.WorkingDirectory!).ToList();
             Assert.Equal(2, processes.Count);
             Assert.Single(processes, folder => folder.StartsWith(_temp.Path, StringComparison.Ordinal));
             Assert.Single(processes, folder => folder.StartsWith(_other.Path, StringComparison.Ordinal));
@@ -391,6 +392,118 @@ public sealed class CSharpBuildToolTests : IDisposable
         Assert.Equal([3, 3], [told[2] - told[1], told[3] - told[2]]);
     }
 
+    /// <summary>
+    /// A project referred to that is one in two folders and another in a third is not taken for one everywhere: one where a file of the SDK's makes a relative path whole that goes up, asked last from a deeper folder than the
+    /// two; and one that reads the time of an item's file, asked last from the one folder that holds a file of that name. Red where two folders of one depth are compared alone, and where such a time is not told for a read by the folder.
+    /// </summary>
+    [Theory]
+    [InlineData("<ArtifactsPath Condition=\"'$(MSBuildProjectName)' == 'Lib'\">../artifacts</ArtifactsPath>", "", "SourceRoot", "App", "Two", "deep/Three")]
+    [InlineData("", "<ItemGroup><Near Include=\"near.txt\"><Time>%(ModifiedTime)</Time></Near></ItemGroup>", "Near", "Two", "deep/Three", "App")]
+    public async Task AProjectReferredToThatIsAnotherFurtherOn_LeavesTheOneThatRefersToItFromThereToAStart(string shared, string lib, string type, params string[] order)
+    {
+        Referring($"{lib}<Target Name=\"Reading\" BeforeTargets=\"GetTargetPath\"><Message Text=\"@({type})\" /></Target>");
+        _ = CSharpTrees.Write(
+            _temp,
+            ("Directory.Build.props", $"<Project><PropertyGroup>{shared}</PropertyGroup></Project>\n"),
+            ("deep/Three/Three.csproj", File.ReadAllText(_temp.Combine("Two", "Two.csproj")).Replace("../Lib/", "../../Lib/", StringComparison.Ordinal)));
+        string[] projects = [.. order.Select(folder => _temp.Combine([.. folder.Split('/'), Path.GetFileName(folder) + ".csproj"]))];
+
+        foreach (var project in projects)
+        {
+            await RestoreAsync(project);
+        }
+
+        var (_, anew) = await AskedAsync(Asker(CSharpBuildTool.Program), projects);
+
+        var said = Assert.Single(anew);
+        Assert.StartsWith($"'{projects[^1]}' ", said, StringComparison.Ordinal);
+        Assert.Contains($"its list of '{type}' items is another", said, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Off Windows MSBuild writes a value <c>made\</c> as a path of the system's where a folder <c>made</c> stands in the one it evaluates in: a project referred to whose files write one is left to a start by the one project that has such
+    /// a folder, asked after two that have none, and on Windows by none: where the name is written before the <c>\</c>, and where it is a metadata's value, or a folder of the item's own. Red where what two folders tell is taken for every
+    /// one, whatever stands in it, or where only what is written or a property's value counts as such a name.
+    /// </summary>
+    [Theory]
+    [InlineData("<PropertyGroup><Made>made\\out</Made></PropertyGroup>", "$(Made)", "property 'Made'")]
+    [InlineData("<ItemGroup><Kept Include=\"a.txt\"><Dir>made</Dir><To>%(Dir)\\a.txt</To></Kept></ItemGroup>", "@(Kept)", "list of 'Kept' items")]
+    [InlineData("<ItemGroup><Kept Include=\"made/a.txt\"><To>%(RelativeDir)\\a.txt</To></Kept></ItemGroup>", "@(Kept)", "list of 'Kept' items")]
+    [InlineData("<ItemGroup><Kept Include=\"made\" /><Placed Include=\"a.txt\"><To>@(Kept)\\a.txt</To></Placed></ItemGroup>", "@(Placed)", "list of 'Placed' items")]
+    public async Task AProjectReferredToThatNamesAFolderOneOfThoseThatReferToItHas_IsWhatAStartMakesOfItThere(string lib, string read, string named)
+    {
+        Referring($"{lib}<Target Name=\"Reading\" BeforeTargets=\"GetTargetPath\"><Message Text=\"{read}\" /></Target>");
+        _ = CSharpTrees.Write(
+            _temp,
+            ("App/made/kept.txt", "kept\n"),
+            ("deep/Three/Three.csproj", File.ReadAllText(_temp.Combine("Two", "Two.csproj")).Replace("../Lib/", "../../Lib/", StringComparison.Ordinal)));
+        string[] projects = [_temp.Combine("Two", "Two.csproj"), _temp.Combine("deep", "Three", "Three.csproj"), _temp.Combine("App", "App.csproj")];
+
+        foreach (var project in projects)
+        {
+            await RestoreAsync(project);
+        }
+
+        var (_, anew) = await AskedAsync(Asker(CSharpBuildTool.Program), projects);
+
+        if (OperatingSystem.IsWindows())
+        {
+            NothingSaid(anew);
+            return;
+        }
+
+        var said = Assert.Single(anew);
+        Assert.StartsWith($"'{projects[^1]}' ", said, StringComparison.Ordinal);
+        Assert.Contains($"its {named} is another", said, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a tree costs to compare grows with its projects, not with what each refers to at any depth: a chain of projects each referring to the one before is ten projects with 45 such pairs, and each is evaluated anew twice at most. The SDK's own files
+    /// call functions, and the chain's a comparison of versions, that read nothing by the folder. So it is where each lies a folder deeper than the one before. Red where any function counts, one evaluation for each pair; and
+    /// where what was compared no deeper than it had to be is compared anew for each deeper folder; and, off Windows, where each folder a project's sources lie in counts as one MSBuild may read a value by, of which no two of these projects have the same;
+    /// and where a file an installed workload's pack gives every project counts as the project's own, for the functions it calls.
+    /// </summary>
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("in/", false)]
+    [InlineData("", true)]
+    [InlineData("", false, true)]
+    public async Task ATreesProjects_AreEvaluatedAnewByTheirNumber_NotByWhatEachRefersTo(string deeper, bool folders, bool workload = false)
+    {
+        const int Chain = 10;
+        Write(null, Framework);
+        var given = string.Empty;
+
+        if (workload)
+        {
+            // As Apple's give every project, whatever its platform.
+            _ = CSharpTrees.Write(_temp, ("installed/packs/Phone.Sdk/1.0.0/Sdk/AutoImport.props", "<Project><ItemGroup Condition=\"'$(TargetPlatformIdentifier)' == 'phone'\"><Kept Include=\"**/*.kept\"><Link>$([MSBuild]::MakeRelative ('$(MSBuildProjectDirectory)', '%(FullPath)'))</Link></Kept></ItemGroup></Project>\n"));
+            _machine.Sets = (CSharpSdkReads.PackRoots, _temp.Combine("installed"));
+            given = $"<Import Project=\"{_temp.Combine("installed", "packs", "Phone.Sdk", "1.0.0", "Sdk", "AutoImport.props")}\" />";
+        }
+
+        _ = CSharpTrees.Write(_temp, [.. Enumerable.Range(0, Chain).Select(at => (
+            FileOf(at),
+            $"<Project Sdk=\"Microsoft.NET.Sdk\">{given}<PropertyGroup><TargetFramework>{Framework}</TargetFramework><Newer Condition=\"$([MSBuild]::VersionGreaterThan('2.0', '1.0'))\">true</Newer></PropertyGroup>{CSharpTrees.WithoutItsPack(Framework)}{(at == 0 ? string.Empty : $"<ItemGroup><ProjectReference Include=\"{(deeper.Length == 0 ? "../" : "../../")}P{at - 1}/P{at - 1}.csproj\" /></ItemGroup>")}</Project>\n"))]);
+
+        if (folders)
+        {
+            _ = CSharpTrees.Write(_temp, [.. Enumerable.Range(0, Chain).SelectMany(at => Enumerable.Range(0, Chain).Where(part => part != at).Select(part => ($"P{at}/Part{part}/Unit.cs", $"public class Part{part}Of{at};\n")))]);
+        }
+
+        string[] projects = [.. Enumerable.Range(0, Chain).Select(at => _temp.Combine(FileOf(at).Split('/')))];
+        await RestoreAsync(projects[^1]);
+        var asker = Asker(CSharpBuildTool.Program);
+        CSharpBuildTool? tool = null;
+
+        var (_, said) = await AskedAsync(asker, projects, between: () => tool = asker.BuildTool);
+
+        NothingSaid(said);
+        Assert.InRange(tool!.Compared, 1, 2 * Chain);
+
+        string FileOf(int at) => $"{string.Concat(Enumerable.Repeat(deeper, at))}P{at}/P{at}.csproj";
+    }
+
     /// <summary>App, in whose folder near.txt is, and Two, in whose folder it is not, each referring to Lib, whose file holds <paramref name="lib"/>.</summary>
     private void Referring(string lib, string? frameworks = null, string? start = null)
     {
@@ -443,6 +556,107 @@ public sealed class CSharpBuildToolTests : IDisposable
         NothingSaid(said);
         Assert.Contains("ENDED", Defined(read[0]));
         Assert.Null(read[1].Why);
+    }
+
+    /// <summary>An analyzer a project names by a path from its own folder is read there, as its compiler reads it. Red where it is looked for in the folder the tool stands in, and said to be no file.</summary>
+    [Fact]
+    public async Task AnAnalyzerNamedFromTheProjectsFolder_IsReadThere()
+    {
+        Write(null, Framework, near: false, app: "<ItemGroup><Analyzer Include='../kept/Own.dll' /></ItemGroup>");
+        Directory.CreateDirectory(_temp.Combine("kept"));
+        File.Copy(typeof(CSharpBuildToolTests).Assembly.Location, _temp.Combine("kept", "Own.dll"));
+
+        var bound = await BoundAsync();
+
+        Assert.DoesNotContain(bound.Files["App/App.cs"].Extract.Dynamic, mark => mark.Why.Contains("is no file", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Why a project is not bound whole is said by paths from the tree's root, in English whatever language the machine names: an analyzer that is not there, a file its evaluation needs that is not. Red where a reason is the tool's own words as they came, which name where this one tree stands.
+    /// </summary>
+    [Theory]
+    [InlineData("<ItemGroup><Analyzer Include='$(MSBuildProjectDirectory)/gone/Gen.dll' /></ItemGroup>", "App/gone/Gen.dll", "could not be found")]
+    [InlineData("<ItemGroup><Analyzer Include='gone/Gen.dll' /></ItemGroup>", "App/gone/Gen.dll", "is no file, for no sync builds a generator of the repository's: a build of its project does, and the next sync takes it up")]
+    [InlineData("<Import Project='gone.props' />", "App/gone.props", "was not found")]
+    public async Task WhyAProjectIsNotBoundWhole_NamesNoPlaceOfTheTree_AndIsEnglish(string app, string named, string said)
+    {
+        Write(null, Framework, near: false);
+        var project = _temp.Combine("App", "App.csproj");
+        File.WriteAllText(project, File.ReadAllText(project).Replace("</Project>", app + "</Project>", StringComparison.Ordinal));
+
+        var bound = await BoundAsync();
+
+        var why = string.Join('\n', bound.Files["App/App.cs"].Extract.Dynamic.Select(mark => mark.Why));
+        Assert.True(why.Contains(named, StringComparison.Ordinal), why);
+        Assert.Contains(said, why, StringComparison.Ordinal);
+        Assert.DoesNotContain(_temp.Path, why, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Path.GetFileName(_temp.Path), why, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// A project in another language that a C# one refers to is not built by a sync: the doubt says so and names the command that builds it, and once it is built the next sync takes it up. Red where the doubt says the
+    /// assembly is not there and nothing more.
+    /// </summary>
+    [Fact]
+    public async Task AProjectInAnotherLanguage_IsSaidNotBuilt_WithWhatBuildsIt_AndTakenUpOnceItIs()
+    {
+        Write(null, Framework, near: false, app: "<ItemGroup><ProjectReference Include='../Basic/Basic.vbproj' /></ItemGroup>");
+        _ = CSharpTrees.Write(
+            _temp,
+            ("Basic/Basic.vbproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{Framework}</TargetFramework></PropertyGroup></Project>\n"),
+            ("Basic/Basic.vb", "Public Class Price\n    Public Shared Function Two() As Integer\n        Return 2\n    End Function\nEnd Class\n"),
+            ("App/App.cs", "public class App : Lib { public int Of() => Basic.Price.Two(); }\n"));
+
+        var before = (await BoundAsync()).Files["App/App.cs"].Extract.Dynamic;
+
+        Assert.Contains(before, mark => mark.Why.Contains("it is not there, for no sync builds 'Basic/Basic.vbproj': 'dotnet build Basic/Basic.vbproj' from the tree's root does, and the next sync takes it up", StringComparison.Ordinal));
+
+        var built = await _machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = [.. Pasted(before.Select(mark => mark.Why).First(why => why.Contains("dotnet build", StringComparison.Ordinal)), "dotnet build"), "-nologo", "-nodeReuse:false"], WorkingDirectory = _temp.Path, Environment = CSharpProjects.Settings.ToDictionary(set => set.Key, set => (string?)set.Value) }, Token);
+        Assert.True(built.Succeeded, built.StandardOutput);
+
+        Assert.Empty((await BoundAsync()).Files["App/App.cs"].Extract.Dynamic);
+    }
+
+    /// <summary>
+    /// The command a failed restore is said with is one a person pastes in the folder it names: run there word by word, as a shell parts them, it fails for the same package, asked of the source the repository's own configuration
+    /// names; and the one that has the package is run from the tree's root. A folder whose name holds a space is no other, the tree's own among them, which the command names in none of its words. Red where its paths are written from another folder than the one it names, or a value's is held to the tree as it is written, its blanks escaped.
+    /// </summary>
+    [Fact]
+    public async Task ACommandAFailedRestoreIsSaidWith_RunsWhereItSays_AndFailsForTheSame()
+    {
+        using var work = new TempDirectory(TestHost.TemporaryRoot, "My Work ");
+        _ = CSharpTrees.Write(
+            work,
+            ("My App/App.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{Framework}</TargetFramework></PropertyGroup>{CSharpTrees.WithoutItsPack(Framework)}<ItemGroup><PackageReference Include=\"Gone.Nowhere\" Version=\"1.0.0\" /></ItemGroup></Project>\n"),
+            ("My App/App.cs", "public class App { }\n"),
+            ("feed/kept.txt", "\n"),
+            ("nuget.config", "<configuration><packageSources><clear /><add key=\"ours\" value=\"feed\" /></packageSources></configuration>\n"));
+
+        var why = (await BoundAsync(Resolvers(), work, Token)).Files["My App/App.cs"].Extract.Dynamic[0].Why;
+
+        Assert.Contains(" in 'My App' failed: ", why, StringComparison.Ordinal);
+        Assert.DoesNotContain(work.Path, why, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("My%20Work", why, StringComparison.Ordinal);
+        var ran = await _machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = Pasted(why, "dotnet msbuild"), WorkingDirectory = work.Combine("My App"), Environment = CSharpProjects.Settings.ToDictionary(set => set.Key, set => (string?)set.Value) }, Token);
+        Assert.False(ran.Succeeded);
+        Assert.Contains("NU1101", ran.StandardOutput + ran.StandardError, StringComparison.Ordinal);
+        Assert.Contains("ours", ran.StandardOutput + ran.StandardError, StringComparison.Ordinal);
+        Assert.Equal("dotnet restore \"My App/App.csproj\"", ResolverCommandOf("My App/App.csproj"));
+
+        static string ResolverCommandOf(string project)
+        {
+            var said = CSharpPreparation.ToHaveIt(new ResolverPrepared.Ran("csharp", project, "dotnet msbuild -Property:RestoreSources=none", "/r", "NU1101", []), project);
+            var from = said.IndexOf("'dotnet restore", StringComparison.Ordinal) + 1;
+            return said[from..said.IndexOf("' from the tree's root", from, StringComparison.Ordinal)];
+        }
+    }
+
+    /// <summary>The words after <c>dotnet</c> of the command <paramref name="why"/> quotes that begins as <paramref name="command"/>, parted as a shell parts them.</summary>
+    private static List<string> Pasted(string why, string command)
+    {
+        var from = why.IndexOf($"'{command}", StringComparison.Ordinal) + 1;
+        Assert.True(from > 0, why);
+        return [.. System.Text.RegularExpressions.Regex.Matches(why[from..why.IndexOf('\'', from)], "\"([^\"]*)\"|[^ ]+").Select(word => word.Groups[1].Success ? word.Groups[1].Value : word.Value).Skip(1)];
     }
 
     /// <summary>
@@ -514,6 +728,9 @@ public sealed class CSharpBuildToolTests : IDisposable
         }
     }
 
+    /// <summary>Whether it starts the program for MSBuild's questions, no compiler's (<see cref="CSharpGeneratorRunsTests"/>).</summary>
+    private static bool OfMSBuild(ProcessRequest request) => request.Arguments is ["exec", var program, ..] && program == CSharpBuildTool.Program;
+
     /// <summary>That nothing was said, all of what was told whole where something is: why a question was left to a start is in its end.</summary>
     private static void NothingSaid(IReadOnlyList<string> said) => Assert.True(said.Count == 0, string.Join('\n', said));
 
@@ -555,6 +772,30 @@ public sealed class CSharpBuildToolTests : IDisposable
 
         NothingSaid(said);
         Assert.Contains(alone[0].Builds[0].Arguments, argument => argument.StartsWith("/preferreduilang:fr", StringComparison.OrdinalIgnoreCase));
+        Alike(alone, through);
+    }
+
+    /// <summary>
+    /// An item type a target names by the time or the full path of an item's file is untold by the program as by a start, and an item made of either is the same, in the project's own file and in one it imports - though the
+    /// program answers such times for a project alone one of whose files names one, each being a look at the disk. Red where it answers none, or asks the project's own file alone: the type is then made of the rest of its name.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "ModifiedTime")]
+    [InlineData(false, "ModifiedTime")]
+    [InlineData(true, "FullPath")]
+    [InlineData(false, "FullPath")]
+    public async Task AnItemTypeNamedByAFilesTime_IsUntoldAsByAStart(bool imported, string metadata)
+    {
+        var dated = $"<ItemGroup><Stamp Include=\"near.txt\" /><Stamped Include=\"@(Stamp->'%({metadata})')\" /></ItemGroup><Target Name=\"Dating\"><CreateItem Include=\"x\"><Output TaskParameter=\"Include\" ItemName=\"Dated%(Stamp.{metadata})\" /></CreateItem></Target>";
+        Write(null, Framework, app: imported ? "<Import Project=\"../start.props\" />" : dated, start: imported ? $"<Project>{dated}</Project>" : null);
+        string[] projects = [_temp.Combine("App", "App.csproj")];
+        await RestoreAsync(projects[0]);
+
+        var (alone, _) = await AskedAsync(Asker(through: null), projects);
+        var (through, said) = await AskedAsync(Asker(CSharpBuildTool.Program), projects);
+
+        NothingSaid(said);
+        Assert.Contains(alone[0].Builds[0].Untold, untold => untold.StartsWith($"'Dated%(Stamp.{metadata})': its build makes 'Dated", StringComparison.Ordinal));
         Alike(alone, through);
     }
 
@@ -642,9 +883,12 @@ public sealed class CSharpBuildToolTests : IDisposable
     }
 
     /// <summary>The newest SDK of <paramref name="release"/> this machine lists; the row is skipped, naming it, where it lists none.</summary>
-    private async Task<string> NewestAsync(int release)
+    private Task<string> NewestAsync(int release) => NewestAsync(_unwatched, release);
+
+    /// <summary>The same, as <paramref name="machine"/> lists them.</summary>
+    internal static async Task<string> NewestAsync(IProcessRunner machine, int release)
     {
-        var listed = await _unwatched.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"] }, Token);
+        var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"] }, Token);
         var newest = listed.StandardOutput.Split('\n').Select(line => line.Split(' ')[0]).Where(version => Version.TryParse(version, out var read) && read.Major == release).MaxBy(Version.Parse);
         Assert.SkipWhen(newest is null, $"This machine lists no SDK of .NET {release}.");
         return newest!;
@@ -696,7 +940,7 @@ public sealed class CSharpBuildToolTests : IDisposable
                 await waits.Go.Task.WaitAsync(cancellationToken);
             }
 
-            if (Breaks is not null && request.Arguments.Contains(CSharpBuildTool.Program))
+            if (Breaks is not null && OfMSBuild(request))
             {
                 throw Breaks;
             }
@@ -705,7 +949,7 @@ public sealed class CSharpBuildToolTests : IDisposable
             {
                 return await inner.RunAsync(request, cancellationToken);
             }
-            catch (ProcessStoppedException) when (Unended is not null && request.Arguments.Contains(CSharpBuildTool.Program))
+            catch (ProcessStoppedException) when (Unended is not null && OfMSBuild(request))
             {
                 throw new ProcessStoppedException(Unended, cancellationToken);
             }

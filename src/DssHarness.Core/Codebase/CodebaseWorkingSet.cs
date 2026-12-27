@@ -241,6 +241,41 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
     }
 
     /// <summary>
+    /// The lines <paramref name="text"/> stands on in <paramref name="lines"/>, each line's trailing blanks aside: the one place
+    /// it stands, or each place where <paramref name="every"/>; none where it stands in more than one and one was asked.
+    /// Each place's line is counted from the place before it, so the file is gone through once however many places it holds.
+    /// </summary>
+    /// <param name="lines">The file's lines, without their endings.</param>
+    /// <param name="text">The text, which holds more than blanks.</param>
+    /// <param name="every">Whether each place is asked, and not the one.</param>
+    internal static List<(int First, int Last)> PlacesOf(IReadOnlyList<string> lines, string text, bool every)
+    {
+        var sought = Trimmed(CodeFileText.Lines(text.TrimEnd('\r', '\n')));
+        var whole = Trimmed(lines);
+        var places = new List<(int First, int Last)>();
+
+        // A line feed it opens or closes with - a blank line, or one of blanks - says where it stands, and is no line it wrote.
+        var lead = sought.Length - sought.TrimStart('\n').Length;
+        var spans = sought.AsSpan().Trim('\n').Count('\n');
+        var (line, counted) = (1, 0);
+
+        // A second place answers what asks for the one: no place after it is looked for.
+        for (var at = whole.IndexOf(sought, StringComparison.Ordinal); at >= 0 && (every || places.Count < 2); at = whole.IndexOf(sought, at + sought.Length, StringComparison.Ordinal))
+        {
+            var between = whole.AsSpan(counted, at - counted);
+            Work.Steps(between.Length);
+            line += between.Count('\n');
+            counted = at;
+            places.Add((line + lead, line + lead + spans));
+        }
+
+        return every || places.Count == 1 ? places : [];
+
+        // Joined by line feeds, each without its trailing spaces and tabs.
+        static string Trimmed(IEnumerable<string> lines) => string.Join('\n', lines.Select(line => line.TrimEnd(' ', '\t')));
+    }
+
+    /// <summary>
     /// Where the lines an edit wrote (<paramref name="wrote"/>) stand once in <paramref name="lines"/>, whose lines' hashes are
     /// <paramref name="hashes"/> (<see cref="LineHashesOf"/>): their lines' hashes found in the file's by one match of
     /// Knuth, Morris and Pratt - the file's hashes and the written ones each met a bounded number of times, so the work is
@@ -431,21 +466,7 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
                 return [];
             }
 
-            var sought = Trimmed(CodeFileText.Lines(text.TrimEnd('\r', '\n')));
-            var whole = Trimmed(lines);
-            var places = new List<(int First, int Last)>();
-
-            // A line feed it opens or closes with - a blank line, or one of blanks - says where it stands, and is no line it wrote.
-            var lead = sought.Length - sought.TrimStart('\n').Length;
-            var spans = sought.AsSpan().Trim('\n').Count('\n');
-
-            for (var at = whole.IndexOf(sought, StringComparison.Ordinal); at >= 0; at = whole.IndexOf(sought, at + sought.Length, StringComparison.Ordinal))
-            {
-                var first = whole.AsSpan(0, at).Count('\n') + 1 + lead;
-                places.Add((first, first + spans));
-            }
-
-            return every || places.Count == 1 ? places : [];
+            return PlacesOf(lines, text, every);
         }
 
         /// <summary>
@@ -466,9 +487,6 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
 
             return WrittenAt(lines, hashes, wrote);
         }
-
-        /// <summary>Lines joined by line feeds, each without its trailing spaces and tabs.</summary>
-        private static string Trimmed(IEnumerable<string> lines) => string.Join('\n', lines.Select(line => line.TrimEnd(' ', '\t')));
 
         /// <summary>
         /// Each declaration of the file at <paramref name="path"/> whose own lines one of <paramref name="places"/> meets,

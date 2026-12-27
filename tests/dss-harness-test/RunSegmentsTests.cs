@@ -190,12 +190,11 @@ public sealed class RunSegmentsTests
     }
 
     /// <summary>
-    /// The record a release up to 0.7.2 wrote whole is read as it wrote it - an outcome's lines, which it kept beside the
-    /// message, passed over - and is left as it stands by a read; the next attempt turns it into the log, holding all it
-    /// held, and takes it away.
+    /// The record a release up to 0.7.2 wrote whole is refused naming it, by a read and by the next attempt alike, and left as
+    /// it stands with no log beside it: never read as a run nothing of which was done.
     /// </summary>
     [Fact]
-    public void ARecordOf072_IsStillRead_AndTurnedByTheNextAttempt()
+    public void ARecordOnlyAReleaseUpTo072Wrote_IsRefusedNamingIt_NothingWritten()
     {
         using var temp = new TempDirectory();
         var runs = Runs(temp);
@@ -204,24 +203,17 @@ public sealed class RunSegmentsTests
         Directory.CreateDirectory(runs);
         File.WriteAllText(document, RecordOf072);
 
-        var read = Create().Load(runs, RunId, Leg);
+        foreach (var act in new Action[] { () => _ = Create().Load(runs, RunId, Leg), () => _ = Create().Begin(runs, RunId, Leg, "s3", At(10), Token) })
+        {
+            var refused = Assert.Throws<HarnessException>(act);
 
-        Assert.Equal(RunId, read.Run);
-        Assert.Equal([("s1", At(0), (DateTimeOffset?)At(3)), ("s2", At(4), null)], read.Segments.Select(segment => (segment.SegmentId, segment.StartedAt, segment.EndedAt)));
-        Assert.Equal(["case-3"], read.Remaining(["case-1", "case-2", "case-3"]));
-        Assert.Equal(new RunOutcome(false, false, 20, "failed"), read.Union["case-2"]);
+            Assert.Equal(
+                (HarnessExit.ConfigInvalid, $"'{document}' could not be read (it is the record whole, in one document, which only a release up to 0.7.2 wrote, and this build reads no record of such a release). Delete it to run the whole suite again."),
+                (refused.ExitCode, refused.Message));
+        }
+
         Assert.Equal(RecordOf072, File.ReadAllText(document));
-        Assert.False(File.Exists(RunSegments.RecordPath(runs, Leg)));
-
-        var next = Create().Begin(runs, RunId, Leg, "s3", At(10), Token);
-
-        Assert.Equal(["case-3"], next.Record.Remaining(["case-1", "case-2", "case-3"]));
-        Assert.False(File.Exists(document));
-
-        var turned = Create().Load(runs, RunId, Leg);
-
-        Assert.Equal(["s1", "s2", "s3"], turned.Segments.Select(segment => segment.SegmentId));
-        Assert.Equal(new RunOutcome(false, false, 20, "failed"), turned.Union["case-2"]);
+        Assert.Equal([document], Directory.GetFiles(runs));
     }
 
     /// <summary>A line that could not have followed those before it is no record of the run: refused by its number, never read as far as it goes.</summary>

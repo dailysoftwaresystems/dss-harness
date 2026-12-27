@@ -353,6 +353,14 @@ public static partial class HelpTopics
         builder.AppendLine("while anything of the run is at work or another run or build of the machine holds the room; where none is");
         builder.AppendLine("left that could free it, the step fails saying so, its onFailure deciding.");
         builder.AppendLine();
+        builder.AppendLine("What a step reports of an issue says what it reaches today (reaches: nothing, rare or more). Where it");
+        builder.AppendLine($"is nothing or rare and stops no step, the issue is small, and one visit of its triage checks up to {FlowIssueGroup.Most}");
+        builder.AppendLine("of them: those that could start as it does go with it, and nothing waits for more. Each has a verdict");
+        builder.AppendLine("and a proof of its own and is settled by itself; one found larger than told, and each that waited on");
+        builder.AppendLine("a visit that failed, has a visit of its own. The visit's cost is counted once, and the run's events,");
+        builder.AppendLine("the status while one waits and the report's steps (checkedIn) say which visit checked it. A triage is");
+        builder.AppendLine("asked so where its prompt reads {issue.beside}, which names the others; else each has its own visit.");
+        builder.AppendLine();
         builder.AppendLine("An issue a reasoning step meets that was there before the run, it reports in its answer");
         builder.AppendLine($"(preExisting) and never fixes itself; onPreExisting names the step of the flow's top level");
         builder.AppendLine($"that triages each one. That step says raised: {WorkflowStep.RaisedByPreExisting} - it is raised once per issue: a");
@@ -537,8 +545,7 @@ public static partial class HelpTopics
         builder.AppendLine("(keptNowhere), each attempt's its own, and in the run's report. An entry is of the work item it was kept");
         builder.AppendLine("for as the run's steps read it now:");
         builder.AppendLine("where a later visit's work item could not be told from earlier ones, they are one item, the first the run");
-        builder.AppendLine("made standing for them, and an entry any of them kept is that item's. An entry a release from 0.6.21 to");
-        builder.AppendLine("0.7.2 kept is of the work item of the step that kept it, as the run's steps read it, or of none.");
+        builder.AppendLine("made standing for them, and an entry any of them kept is that item's.");
         builder.AppendLine("The units a check named for a work item never join a filter: its");
         builder.AppendLine("steps under changes or both and the gate find them by name. run.affectedTests reads every unit");
         builder.AppendLine("kept, each once, with who gave it: a name as its text, a filter a person wrote as");
@@ -578,8 +585,7 @@ public static partial class HelpTopics
             + "pattern - and the units its runner lists under every filter a step's list wrote out, given it as written in a "
             + "listing of its own; all of them given as a shard of them is and never as the runner's filter; every test where "
             + "an item ran it whole, kept no choice on it, or "
-            + "owes it one for its newest changes, where a run a release from 0.6.21 to 0.7.2 began kept units without saying who gave each - "
-            + "a filter a person wrote or an agent's names, so none is given a runner or reaches run.affectedTests - or where an "
+            + "owes it one for its newest changes, or where an "
             + "item's step ran every test of its legs - its filter read that which tests it reads is not known, its filterWhen "
             + "read false, whatever its filterFrom, or it gave no filter - its line says which and why - and none "
             + "where nothing was kept for it; a "
@@ -587,19 +593,12 @@ public static partial class HelpTopics
             + "item ran whole, so a filter that reads it - itself, through an input of a used workflow that its use's with "
             + "fills with it, or through an output a used workflow declares from it, or a list a block gathers of such an "
             + "output - is refused in a flow with a step that may choose by changes; and "
-            + "while the record holds units of no known giver - a run a release from 0.6.21 to 0.7.2 began, whose gate read them so - it holds, "
-            + "for each entry that kept them, an object that says under unknown why which tests they select is not known, and a "
+            + "for an entry whose step ran every test of its legs it holds an object that says under unknown why which tests it "
+            + "selects is not known, and a "
             + "step whose filter yields one runs every leg whole, whatever its filterFrom, its line saying which and why, never "
             + "skipped as naming no test - one that keeps its units under affected keeps each such why with them, so items runs "
             + "every leg whole for it too and run.affectedTests says it again, though the entry whose units it read is removed "
-            + "later - and so does one that reads a value that release made from run.affectedTests - an "
-            + "input a use it opened was filled with, an output a use it ended declares, a list a block it ended gathers, or a "
-            + "use's input filled from one of these after the resume, each the list itself or one a member of it holds, as a "
-            + "use's or a block's output read whole holds it - read back as this release reads the record, at the depth the "
-            + "list sits, a text no entry holds as a unit of no known giver - one an entry since replaced or removed held, or a "
-            + "name this release made, which no reading tells apart - read as one whose tests are not known too, for the run's "
-            + "whole life: its record marks a run a release from 0.6.21 to 0.7.2 began (beganSchema1), with this release's first change of it, and a value "
-            + "that says what is not known of an entry since removed is read so, never refused; any other "
+            + "later; any other "
             + "expression that decides what runs - "
             + "a forEach, a when, a filterWhen, a "
             + "repeat's until or blocking, a preAnswer's when - and reads run.affectedTests, itself or through such an input "
@@ -655,8 +654,8 @@ public static partial class HelpTopics
             + "where that run reported the test - skipped in its own run where its reports said it did not run, never passed, and as "
             + "that run came out where it came out neither passed nor red - by no "
             + "work item where its reports name every test it ran and not this one, and "
-            + "only where they may not is whether it did said not to be known, saying why. Who may have selected a red test, though whether they did is not known - units a run a release from 0.6.21 to 0.7.2 began "
-            + "kept without saying who gave each, which may have selected any test and keep none of its results, a choice no listing ties "
+            + "only where they may not is whether it did said not to be known, saying why. Who may have selected a red test, though whether they did is not known - "
+            + "a choice no listing ties "
             + "it to, a filter whose reports may not name every test - is said of it by one rule: in place of who broke it where no item "
             + "selected it, after them where items did, and it is red only in the combined code only where each of them kept runs of its "
             + "leg that each passed, or were red by other tests alone, the test passing in each that ran it - its reports naming it as one "
@@ -879,8 +878,6 @@ public static partial class HelpTopics
             + "with the run's directory and the call's own records (measures/<call id>/ "
             + "of the step's directory: the ledger, and what the call answered, which is what class-closure reads of what it "
             + "measured); the call is a tool call of the step's stored stream, and the number its answer gives as call is what a closure record cites it by. "
-            + "A call that gives variant or filter, which an earlier release's measure took, is refused saying what does their "
-            + "work now, nothing run. "
             + "Beside it, list_tests lists a leg's tests: the leg built as a measure call builds it and its runner asked for what it "
             + "lists of that build through the test service, none of its tests run - on a host's leg, by the host - each unit "
             + "answered with the names its tests are listed by and, as off, those its runner runs none of (skipped or disabled, or "
@@ -955,16 +952,15 @@ public static partial class HelpTopics
             + "input they are said to be of, every run of white space compared as one space - reported words the input does "
             + "not hold answer nothing, the record says so, and the person is asked. A resume gives it to a question that "
             + "stands open with no answer. Every question the engine raises is "
-            + "recommended before a person is asked it, so every workflow a run is started of names an advisor - validate-workflow "
-            + "and a run's start refuse one that names none, naming the block init writes as the fix, and its retired kinds is "
-            + "refused, for every kind of question is recommended. The orchestrator's advisor is one reason step that only reads, run in "
+            + "recommended before a person is asked it, but the budget's own, so every workflow a run is started of names an advisor - validate-workflow "
+            + "and a run's start refuse one that names none, naming the block init writes as the fix. "
+            + "The orchestrator's advisor is one reason step that only reads, run in "
             + "the place the asking step works in with its records and its own conversations under advice/<n>/ of the asking "
             + "step's own directory, numbered after those already there, a red step's entry, or a part of one, that its prompt "
             + "says by the question, an input or {run.leftover} told it as its own policy lets it read the entry's log, as a "
             + "reason step's prompt says one, its answer held to the engine's own schema - one of "
             + "the question's answers, with a text where that answer takes one - bounded by its own definition alone (maxTurns, "
-            + "maxBudgetUsd, maxMinutes), never by the run's budget or its reserve, so a question raised once the run is past "
-            + "its reserve is recommended as any other is, and retried as every agent; the question is open while the advice runs - an answer ends "
+            + "maxBudgetUsd, maxMinutes), never by what is left of the run's budget, and retried as every agent; past the budget's reserve no question is advised until a person allows more - it says so, may be answered as it is, and is advised once more is allowed; the advisor of a pause step's question is asked once the question has stood a minute with no answer - a person is awaited there, and one who is there answers within seconds, before a recommendation is worth paying for - and at once where the run pauses, or a person types an idea or asks for a plan; the question is open while the advice runs - an answer ends "
             + "the asking, the question saying so, and the step that asked starts again only once the engine has read that "
             + "the advice's runner ended, or has let the advice go where that runner outlived the wait a stop's drain gives a "
             + "runner, its end not read yet - what it spent still counted where its end reaches the engine, its session's way out among it; a pause never ends it - it finishes as a machine step the pause leaves running does, the session waiting "
@@ -978,12 +974,9 @@ public static partial class HelpTopics
             + "once, and one taken while the run pauses already asking no second pause; and an advisor that obtains none - it failed past its retries among the "
             + "reasons - leaves the question saying why, and the person is asked all the same. A question raised while the run "
             + "is pausing says its recommendation is deferred, and once the pause is complete - whatever asked for it - every "
-            + "open question still owing its recommendation is advised before the session ends. The budget's own question is "
-            + "recommended too, raised once the budget's pause is complete and advised before the session ends: the advisor is asked of the "
-            + "run as a whole - its records under steps/<step-key>/advice/<n>/ of the instance run, {question.step} reading run, {question.record} the "
-            + "run's facts as ask-orchestrator-status gives them - held, as every advice is, to its own definition's bounds "
-            + "alone, and what it spends is the run's own, kept in flow.json's "
-            + "spent.advice and counted in the run's spend. The advisor is not asked where the recommendation is there "
+            + "open question still owing its recommendation is advised before the session ends. The budget's own question asks "
+            + "whether to spend more, so no advisor is asked about it: it says so, and is put to the person as it is; an idea a person types meanwhile, to it or to another, is weighed, the answer saying first that this costs beyond the budget. "
+            + "The advisor is not asked where the recommendation is there "
             + "already: an agent's own questions carry theirs within them - a step's own agent's, and a pause step's that shows an upstream step's questions - "
             + $"the engine gives its own to {FlowQuestions.BuildOutputs}, {FlowQuestions.CompilerId} and the failure of a step the configuration is to put right, "
             + $"and a {FlowQuestions.Disagreement} has that of the step that judged it; "
@@ -1104,9 +1097,9 @@ public static partial class HelpTopics
             + "held to ran other tests, it carries that instead, in whole: its verdict, why, each test the shards missed (missed) "
             + "and each they added (added), and its log. The "
             + "ledger's --json keeps the digest typed and whole for a reader "
-            + "that asks - every diagnostic, every failure and every line no parser held, none left out (a digest an earlier "
-            + "release wrote, which kept 50 of each, says what it left out), every frame of each stack kept, and each cause chain kept whole as rows, one a cause, each with its "
-            + "level (0 the error itself, 1 its cause, and so on), a digest an earlier release wrote read too - the text "
+            + "that asks - every diagnostic, every failure and every line no parser held, none left out, "
+            + "every frame of each stack kept, and each cause chain kept whole as rows, one a cause, each with its "
+            + "level (0 the error itself, 1 its cause, and so on) - the text "
             + "ledger says each red leg's first "
             + "error in a block below its table and every other item of its digest under it, one line each by its id, none left "
             + "out, and {run.red} says the first on its line. Where the run keeps a codebase graph of the "

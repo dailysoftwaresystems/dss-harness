@@ -1084,6 +1084,14 @@ public sealed record AgentStepRequest(
     ILineMask? Mask)
 {
     /// <summary>
+    /// Where in the prompt its agent's own part begins - its end, where it has none - of an agent beside which others are given
+    /// the same task, each with a definition of its own; null for every other. A launch that begins a conversation then sends the
+    /// task first and what is the agent's own last (<see cref="AgentPromptParts.SystemOf"/>), so a provider's cache gives the task
+    /// to each after the first. Taken of the template the prompt was filled from, never looked for in what it was filled with.
+    /// </summary>
+    public int? OwnFrom { get; init; }
+
+    /// <summary>
     /// What the agent's policy is decided against - its restrictions and its capabilities among it; null where the step
     /// was given none, and nothing then runs.
     /// </summary>
@@ -1379,6 +1387,14 @@ public sealed record AgentRun(
     AgentContinuationText? Continuation = null,
     string? Compaction = null)
 {
+    /// <summary>
+    /// Where in the prompt its agent's own part begins - its end, where it has none - of an agent beside which others are given
+    /// the same task, each with a definition of its own; null for every other. A launch that begins a conversation then sends the
+    /// task first and what is the agent's own last (<see cref="AgentPromptParts.SystemOf"/>), so a provider's cache gives the task
+    /// to each after the first. Taken of the template the prompt was filled from, never looked for in what it was filled with.
+    /// </summary>
+    public int? OwnFrom { get; init; }
+
     /// <summary>
     /// What the agent's policy is decided against - its capabilities among it, which name the tools a launch offers; null
     /// where the step was given none, and a client that asks it runs nothing.
@@ -1685,7 +1701,7 @@ public static class AgentMeasureSupport
 
     /// <summary>How the tool describes itself to the agent that is offered it.</summary>
     public const string Told =
-        "Measures one cell of the universe a class of your item names: runs the tests you name on the leg - each exactly as "
+        "Runs tests on a leg and answers how each came out. It measures one cell of the universe a class of your item names: runs the tests you name on the leg - each exactly as "
         + AgentLegCalls.ListTestsToolName + " gives it, a unit's name or a test's, and the unit that holds each runs whole; every test of the "
         + "leg where you name none - built as the leg's own configuration declares, where this run works, and answers what they showed: "
         + "each test you named judged by how it came out itself, as its reports say: passed where the leg passed and each test you named "
@@ -1729,43 +1745,6 @@ public static class AgentMeasureSupport
                 ["cell"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "string", ["description"] = "The cell of the universe being measured. Where the tests show several, any one of them: this one run shows each." },
             },
         }.ToText(AgentEnvelope.Written);
-    }
-
-    /// <summary>
-    /// The members an earlier release's measure took and this one takes none of, each with why and what does its work now:
-    /// a call that gives one - a conversation that release began may - is refused in the tool's own words before its schema
-    /// reads it (<see cref="RetiredRefusal"/>), and a record such a call left is read as one this release's check cannot
-    /// hold a cell to (<see cref="Orchestration.ClassClosureMeasure.Of"/>).
-    /// </summary>
-    public static IReadOnlyList<(string Member, string Why)> RetiredMembers { get; } =
-    [
-        ("variant", "the leg is built as its own configuration declares, the one build a measurement of it runs"),
-        ("filter", $"name the tests to run in tests, each exactly as {AgentLegCalls.ListTestsToolName} gives it, for a runner's own filter is never given"),
-    ];
-
-    /// <summary>
-    /// Why <paramref name="input"/> is refused in the tool's own words: each member of an earlier release's it gives
-    /// (<see cref="RetiredMembers"/>), with why and what does its work now; null where it gives none.
-    /// </summary>
-    /// <param name="input">The call's input, as the agent gave it.</param>
-    public static string? RetiredRefusal(System.Text.Json.Nodes.JsonObject input)
-    {
-        var given = RetiredIn(input);
-
-        return given.Count == 0 ? null : string.Join("; ", given.Select(member => $"{member.Member} is no longer taken: {member.Why}"));
-    }
-
-    /// <summary>
-    /// Each member of an earlier release's measure <paramref name="input"/> gives (<see cref="RetiredMembers"/>), in their
-    /// order: the one lookup a call's refusal (<see cref="RetiredRefusal"/>) and a record's reading
-    /// (<see cref="Orchestration.ClassClosureMeasure.Of"/>) make.
-    /// </summary>
-    /// <param name="input">A call's input, or the record a call left.</param>
-    public static IReadOnlyList<(string Member, string Why)> RetiredIn(System.Text.Json.Nodes.JsonObject input)
-    {
-        ArgumentNullException.ThrowIfNull(input);
-
-        return [.. RetiredMembers.Where(member => input.ContainsKey(member.Member))];
     }
 
     /// <summary>

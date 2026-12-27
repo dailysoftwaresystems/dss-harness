@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Text;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Processes;
 
@@ -64,7 +65,7 @@ public static class BatchFiles
     {
         ArgumentNullException.ThrowIfNull(program);
 
-        var extension = Path.GetExtension(program.TrimEnd('.', ' '));
+        var extension = Path.GetExtension(PlatformPaths.WindowsEndless(program));
 
         return extension.Equals(".bat", StringComparison.OrdinalIgnoreCase) || extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase);
     }

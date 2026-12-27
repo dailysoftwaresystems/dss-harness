@@ -1,7 +1,8 @@
 # Agent tools
 
 An agent in a flow, and an agent of a side-task, works through the tools on this page. Each is the harness's own: the
-harness decides every call before it runs, runs it itself, and records it. `dssharness help agent-clients` prints the
+harness decides every call before it runs, runs it itself, and records it. `dssharness help agent-tools` says each in
+a sentence, as an agent's model reads it with `harness_read`, and `dssharness help agent-clients` prints the
 same list from the same registry (`AgentTools.Registry` in `src/DssHarness.Core/Agents/Runtime/AgentTools.cs`), and a test
 holds this page to it: every tool, in the registry's order, its names, its capability, whether it is alone in its turn,
 and every member of its input.
@@ -58,7 +59,7 @@ and every member of its input.
   every tool's glob is read by ([below](#how-tools-are-decided)).
 - **Input:** `pattern` (required); `path` (the working directory where it is left out).
 - **Answers:** every matching path, a page at a time; where there is none, that no file's path matches the glob. In a
-  git work tree, what git lists, its ignore rules applied. The harness's own files below the directory - `.harness-config`
+  git work tree, what git lists, its ignore rules applied; a submodule's files only where `path` is its directory or one in it. The harness's own files below the directory - `.harness-config`
   and what it keeps beside it - are left out, and a last line says how many and the `path` that reaches them.
 - **Touches:** reads the names under the directory; writes nothing.
 - **Refuses:** a directory outside the roots; a glob that cannot be read. A credential slot below it is left out and
@@ -76,7 +77,7 @@ and every member of its input.
   though git ignores it.
 - **Touches:** reads every file under the directory, each decided as its own read; writes nothing.
 - **Refuses:** a pattern that needs backtracking (a backreference, a lookaround, an atomic group), naming what it
-  holds, for the match takes time linear in each line; `max_results`, which is retired (every hit is given).
+  holds, for the match takes time linear in each line.
 
 ### `read_result`
 
@@ -492,8 +493,7 @@ and every member of its input.
   test leg or the build a step, a runner, a toolchain's file or a value of a host's `env` of which starts in, starts
   or names a place reached through it, before anything of it starts - the build named by the CMake value it sets, by
   that value's name, or by its host's variable's name, never by a value.
-- **Refuses:** `variant` and `filter`, which an earlier release's `measure` took, each saying what does its work now;
-  a call holding a secret of the run; a call selecting a leg the commit's configuration has act on another worktree
+- **Refuses:** a call holding a secret of the run; a call selecting a leg the commit's configuration has act on another worktree
   (`worktree`), whose tree holds what was written there since, which no check looked at - before any host is measured,
   every such leg it selects named in the one refusal, each with its worktree.
 
@@ -617,7 +617,8 @@ and every member of its input.
   run's: offered to a reason step and a side-task, whatever the repository declares - but one that only reads and
   has no tree of its own, where the machine has no isolation to hold a program to that.
 - **For:** running one program with its arguments - a script the agent wrote, one test, a refactor - and never a shell:
-  no pipe, condition, variable or wildcard, each argument handed to the program as given.
+  no pipe, condition, variable or wildcard, each argument handed to the program as given. Code written out as an argument (`python -c`, `node -e`, `deno eval`) runs as a script's file does: what it names is not read as a path, and it is refused where it names what was fetched. It is known by the option alone, with none but a few plain ones before it
+  (`python -u -c`, `perl -i -pe`); written otherwise, awk's and sed's program among it, it is read as a path where it looks like one, and a script under `.temp/`, named by its path, is the way.
 - **Input:** `program` (required; a name found on the PATH, or a path); `args` (a list, each one word); `out` (a file the
   agent may write, such as `.temp/found.txt`); `directory` (the folder of the agent's own tree the program starts in, such as `tools/web`,
   which relative paths in `program` and `args` are read from, never `out`; the working directory where it is left out).
@@ -663,7 +664,7 @@ and every member of its input.
     an option of theirs that names one (`--prefix`, `-C`, `--working-dir`, `-d`) is refused with isolation too, for `npm` on Windows then installs there the folder it was started in.
     An `npm` started in a folder with no `package.json` works in the nearest above that has one, and is refused, with isolation too, but for a verb that only asks, as `npm view`: make a `package.json` there first. One in a folder that a pattern of the `workspaces` of a
     `package.json` above the tree reaches, and none of the tree's own does, is given `--no-workspaces`, which the answer says; a `composer.json` whose `vendor-dir`, `bin-dir` or other directory lies outside the tree is refused, and
-    `composer` reads that file whatever `COMPOSER` names. `npm` keeps its cache, its logs and what it packs where it does by itself, whatever an `.npmrc` says; `-w`, `--workspaces` and an `.npmrc` that
+    `composer` reads that file whatever `COMPOSER` names. `npm` keeps its cache and its logs where your own settings put them, or, where an `.npmrc` of the tree names either, where it does by itself, and what it packs where it works; `-w`, `--workspaces` and an `.npmrc` that
     names a `workspace` or another file of settings are refused: install in the workspace's own folder, named in `directory`. An older one, one whose version cannot be read there (a
     version manager's), npm's `-g`, an option not known to leave the scripts off, and every other package manager - `pnpm`,
     `yarn`, `bun`, `pip`, `uv`, `poetry`, `pipenv`, `pdm`, `hatch`, `conda`, `pixi`, `gem`, `bundle` - are refused by name, but
@@ -763,7 +764,7 @@ and every member of its input.
   codebase graph could not tell whether the other work item uses the place, that too, which the note says as well.
 - **Touches:** the run's `notes.jsonl`. The engine gives the note between the other agent's turns, or as its next step that writes begins.
 - **Refuses:** as a failed call, nothing sent: a blank `note` or `name`; its own work item, one that is not there, not begun or over; a file that is in neither
-  worktree; a declaration the file does not hold as the other has it; a place the other neither owns nor changed, and does not use.
+  worktree, but one the other work item's paths name, which it has yet to make; a declaration the file does not hold as the other has it; a place the other neither owns nor changed, and does not use.
 
 ### `file_issue`
 
@@ -816,21 +817,6 @@ and every member of its input.
 A Claude Code launch is given none of Claude Code's own file or shell tools: every file goes through the tools above.
 A side-task's launch alone keeps Claude Code's own `WebFetch` and `WebSearch`, each call decided by the same web rules.
 Never offered to any launch: `Agent`, `Task`, `Skill`, `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`.
-
-## Retired tools
-
-An earlier release gave these tools, and this one gives none of them (`AgentTools.RetiredTools`). A conversation that
-release began still declares them in its stored tools, and the model may call one: each call is refused with the
-sentence below, recorded as every refusal is. A stream that release stored still reads, its calls of them told in a
-continuation record's account.
-
-### `run_command`
-
-- **Was:** a program run with its arguments (`program`, `args`, `cwd`, `stdin`, `timeout_seconds`), under `run`.
-- **Refused with:** run_command is retired: no agent runs a command line; then each part of its work whose tool the step is
-  given - build with build_leg, test with measure, list a leg's tests with list_tests, run a runner config.json declares
-  with run_runner, run one program with its arguments with run_program, read history with git_history, read this tool's own state with harness_read - and where the step is given none of them, the tools it is
-  given. A tool it is not given is never named, for a call of it would only be refused again.
 
 ## How tools are decided
 

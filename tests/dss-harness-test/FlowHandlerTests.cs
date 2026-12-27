@@ -2982,11 +2982,11 @@ public sealed class FlowHandlerTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"A step run again as a new attempt has an ending of its own, which raises its handlers anew: each handler's visit records the attempt whose ending raised it (`{JsonNamingPolicy.CamelCase.ConvertName(nameof(FlowStepRecord.RaisedByAttempt))}`), and a raise answers that attempt's ending alone (`FlowCoordinator.RaisedFor`, which `FlowCoordinator.EndingOf` and `FlowInstance.{nameof(FlowInstance.RaisesOwed)}` read), so the new attempt's failure raises the handler's next visit, its `when` read again; a new attempt keeps none of the handler states the attempt before it ended with, nor an ending of it still waiting on them, nor what took its failure (`FlowCoordinator.NewAttempt`, through the one owner of undoing an ending, `FlowCoordinator.UndoTheEnding`, which an ended group put in progress again goes through too), and only a step that stands as an ending - done or failed - owes a raise or has an ending rebuilt (`FlowInstance.{nameof(FlowInstance.StandsAsAnEnding)}`). A `fail` answer at a handler's bound after a failure gives that ending up in the source's record, in one write: a handler it still owed is `passed`, one it raised is `left`, and the ending waits on none of them, in the session and at every resume (`FlowCoordinator.GiveUpTheEnding`). A handler's visit whose record names no attempt, and a handler's group whose record says it never started - from 0.7.0 on its raise makes it running in its first record - are each one only a release older than 0.7.0 wrote: every reader of the run's records beside its definition - the take-up, an amendment's gates, the status facts (`{nameof(FlowStatus)}`), an advisor's, the report where it read the definition - refuses the run, 13, naming it and the visit, before anything is written (`{nameof(FlowPlaced)}.{nameof(FlowPlaced.RefuseWhatOnlyOlderReleasesWrote)}`), and none reads such a record by a path of its own.",
+            $"A step run again as a new attempt has an ending of its own, which raises its handlers anew: each handler's visit records the attempt whose ending raised it (`{JsonNamingPolicy.CamelCase.ConvertName(nameof(FlowStepRecord.RaisedByAttempt))}`), and a raise answers that attempt's ending alone (`FlowCoordinator.RaisedFor`, which `FlowCoordinator.EndingOf` and `FlowInstance.{nameof(FlowInstance.RaisesOwed)}` read), so the new attempt's failure raises the handler's next visit, its `when` read again; a new attempt keeps none of the handler states the attempt before it ended with, nor an ending of it still waiting on them, nor what took its failure (`FlowCoordinator.NewAttempt`, through the one owner of undoing an ending, `FlowCoordinator.UndoTheEnding`, which an ended group put in progress again goes through too), and only a step that stands as an ending - done or failed - owes a raise or has an ending rebuilt (`FlowInstance.{nameof(FlowInstance.StandsAsAnEnding)}`). A `fail` answer at a handler's bound after a failure gives that ending up in the source's record, in one write: a handler it still owed is `passed`, one it raised is `left`, and the ending waits on none of them, in the session and at every resume (`FlowCoordinator.GiveUpTheEnding`).",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"What a visit of the recovery that ended done puts right runs again as decided from the records, once: the visit's done record starts the list of what it sent the run back to (`{JsonNamingPolicy.CamelCase.ConvertName(nameof(FlowStepRecord.Reruns))}`), and each redirect it decides puts the step in that list in the redirect's own write - with the question the redirect asks where it would leave an agent open, so no crash and no answer taken at once loses the question - and the rerun is owed until that record names it; for a handler, until a visit is raised again for the same ending in its place. A crash between the visit's done record and the rerun's leaves it to the resume, which makes it once; whatever becomes of the redirect after - made, given up by a `no`, or dropped, its question withdrawn, with a work item a plan update brings to rest (`FlowCoordinator.DropWhatItOwes`) - no session decides it again, for that one fact is what is read. A done visit whose record keeps no list is one only a release older than 0.7.0 wrote, which every reader of the run's records beside its definition refuses, 13, naming the run and the visit (`{nameof(FlowPlaced)}.{nameof(FlowPlaced.RefuseWhatOnlyOlderReleasesWrote)}`). Nothing is sent back into a work item a plan update is bringing or brought to rest, whatever the visit's record says it decided. Whether a rerun is decided has that one owner, which the rerun of a failed step and of a reporter both ask (`FlowCoordinator.RerunDecided`). A reporter of an issue a visit fixed runs again by the same fact of the visit that fixed it last, once - a `no` that visit was given is never asked again when another triage of the reporter ends - and never into a work item a plan update is bringing or brought to rest, whose work is done again in the item visited in its place (`FlowCoordinator.RerunOwed`, `FlowCoordinator.RunTheReporterAgain`, `FlowCoordinator.GoOnFromTheRecovery`). An answer the records hold and the session never carried out - a `no` or a `retry` written before a crash - finds its redirect's question restored with the redirect, and is carried out on it at the resume, for each redirect whose record names it - never through the one question its handler waits on, for a visit whose two redirects each ask waits on the newer, and an answer ends the wait on its own question alone - unless the handler had asked again for that redirect, which then waits on the question asked again. A redirect and the question it asks are one fact: a redirect dropped - with a work item a plan update brings to rest, or with a visit a redirect leaves, whose redirects still owed go with it, and every handler's inside it, whether the visit was open or had ended, never left asking a question withdrawn (`FlowCoordinator.Leave`) - leaves the run's records in one write before its question is withdrawn (`FlowCoordinator.DropRedirectsOf`, the one owner of dropping a redirect), so a crash between the two leaves a question that asks of no owed redirect, which the resume withdraws. A handler's group put in progress again for a plan update drops the redirect its ending decided the same way, and the ending it was raised for waits on it again: its source's record says so in the first write without the redirect, before the group's own says it in progress, and the question is withdrawn last - so the group's next end decides its `then` anew, whichever session reads it (`FlowCoordinator.PutInProgressAgain`, `FlowCoordinator.WaitAgainOn`) - with every other question that ending asked, its own handler's bound among them (`FlowCoordinator.WithdrawWhatItsEndingAsks`). A session keeps a write that failed and makes the change's later ones, so a file written after the state is no proof that the state landed: what rests on the state waits for it, by one owner (`FlowRunRecords.WaitForTheState`), owed until a write of the state is whole and written right after it - the question of a redirect answered or withdrawn; a plan update's entry that names the visit raised to plan it, names its `then` or says it done; and a step's record that says a redirect decided, made or let go, or is the first of a visit the state does not hold, which may stand in the place of one a redirect left (`FlowRunRecords.SaysMoreOfARedirect`). The record that follows the state is written as soon as the state is whole, whatever else of the change the disk refuses. The state in its turn says a redirect that asks no more asking still, until the answer that took its question is on the disk, and one that asks again asking its own question before, which the disk holds answered, until the new one is (`FlowRunRecords.RedirectsOf`); one that asks its first, its question in no whole write, is written only after its handler's own record holds that question (`FlowRunRecords.HoldWhatTheyAsk`), and a redirect whose question no record holds asks it again as the next session starts, never made unasked (`FlowCoordinator.AskAgainWhatNoRecordHolds`). A plan update's entry is written, under way and naming no visit, before the visit it raises is made, and neither the state nor the visit's own record says that visit before the entry is written, which would be read as the raise of the next update given that id. A session's start writes what the replay put in progress again before anything else. A redirect owed whose record names a question withdrawn is one only a release older than 0.7.0 left, and the take-up refuses the run, 13, naming it and the step; and one whose record names a question answered `retry` while the question its handler asked again for it is in play - the process ended between that question's write and the record that would name it - waits on that question. A redirect's first ask is named in the question's own write: one owed by a step other than a visit of the recovery whose record names no question, beside a question of open agents that step asked which no owed redirect names, still in play, is one only a release older than 0.7.0 left, and the take-up refuses the run, 13, naming it and the step, before anything is written (`{nameof(FlowPlaced)}.{nameof(FlowPlaced.RefuseWhatOnlyOlderReleasesWrote)}`). A handler group made again for a retry is made before its failure stops standing - a crash between the two writes leaves that failure beside the new visit, which is the retry made - while a group the schedule draws says its retry in the very write that settles its failure (`{JsonNamingPolicy.CamelCase.ConvertName(nameof(FlowStepRecord.Retried))}`): the schedule, the one owner of drawing a group - its dependencies, its `when`, what holds it back - draws the new visit from that record, so a crash before the draw leaves the retry owed, which the resume's schedule draws, never a failure gone with no new visit owed for it; and a visit of the recovery answered `retry` is taken again only while it is still the newest taken for what it puts right (`FlowCoordinator.Retry`). A handler's visit a raise made that a failure's `stop` left NotRun before it started - the run ended before it - is put back by the resume that goes on with no failure standing to stop it, not started again under the same id and raised by the same ending, where that ending still waits on it: the schedule never draws a handler, and the visit never ran, held nothing and wrote nothing but its place in that ending (`FlowCoordinator.RedrawWhatTheStopLeft`).",
+            $"What a visit of the recovery that ended done puts right runs again as decided from the records, once: the visit's done record starts the list of what it sent the run back to (`{JsonNamingPolicy.CamelCase.ConvertName(nameof(FlowStepRecord.Reruns))}`), and each redirect it decides puts the step in that list in the redirect's own write - with the question the redirect asks where it would leave an agent open, so no crash and no answer taken at once loses the question - and the rerun is owed until that record names it; for a handler, until a visit is raised again for the same ending in its place. A crash between the visit's done record and the rerun's leaves it to the resume, which makes it once; whatever becomes of the redirect after - made, given up by a `no`, or dropped, its question withdrawn, with a work item a plan update brings to rest (`FlowCoordinator.DropWhatItOwes`) - no session decides it again, for that one fact is what is read. Nothing is sent back into a work item a plan update is bringing or brought to rest, whatever the visit's record says it decided. Whether a rerun is decided has that one owner, which the rerun of a failed step and of a reporter both ask (`FlowCoordinator.RerunDecided`). A reporter of an issue a visit fixed runs again by the same fact of the visit that fixed it last, once - a `no` that visit was given is never asked again when another triage of the reporter ends - and never into a work item a plan update is bringing or brought to rest, whose work is done again in the item visited in its place (`FlowCoordinator.RerunOwed`, `FlowCoordinator.RunTheReporterAgain`, `FlowCoordinator.GoOnFromTheRecovery`). An answer the records hold and the session never carried out - a `no` or a `retry` written before a crash - finds its redirect's question restored with the redirect, and is carried out on it at the resume, for each redirect whose record names it - never through the one question its handler waits on, for a visit whose two redirects each ask waits on the newer, and an answer ends the wait on its own question alone - unless the handler had asked again for that redirect, which then waits on the question asked again. A redirect and the question it asks are one fact: a redirect dropped - with a work item a plan update brings to rest, or with a visit a redirect leaves, whose redirects still owed go with it, and every handler's inside it, whether the visit was open or had ended, never left asking a question withdrawn (`FlowCoordinator.Leave`) - leaves the run's records in one write before its question is withdrawn (`FlowCoordinator.DropRedirectsOf`, the one owner of dropping a redirect), so a crash between the two leaves a question that asks of no owed redirect, which the resume withdraws. A handler's group put in progress again for a plan update drops the redirect its ending decided the same way, and the ending it was raised for waits on it again: its source's record says so in the first write without the redirect, before the group's own says it in progress, and the question is withdrawn last - so the group's next end decides its `then` anew, whichever session reads it (`FlowCoordinator.PutInProgressAgain`, `FlowCoordinator.WaitAgainOn`) - with every other question that ending asked, its own handler's bound among them (`FlowCoordinator.WithdrawWhatItsEndingAsks`). A session keeps a write that failed and makes the change's later ones, so a file written after the state is no proof that the state landed: what rests on the state waits for it, by one owner (`FlowRunRecords.WaitForTheState`), owed until a write of the state is whole and written right after it - the question of a redirect answered or withdrawn; a plan update's entry that names the visit raised to plan it, names its `then` or says it done; and a step's record that says a redirect decided, made or let go, or is the first of a visit the state does not hold, which may stand in the place of one a redirect left (`FlowRunRecords.SaysMoreOfARedirect`). The record that follows the state is written as soon as the state is whole, whatever else of the change the disk refuses. The state in its turn says a redirect that asks no more asking still, until the answer that took its question is on the disk, and one that asks again asking its own question before, which the disk holds answered, until the new one is (`FlowRunRecords.RedirectsOf`); one that asks its first, its question in no whole write, is written only after its handler's own record holds that question (`FlowRunRecords.HoldWhatTheyAsk`), and a redirect whose question no record holds asks it again as the next session starts, never made unasked (`FlowCoordinator.AskAgainWhatNoRecordHolds`). A plan update's entry is written, under way and naming no visit, before the visit it raises is made, and neither the state nor the visit's own record says that visit before the entry is written, which would be read as the raise of the next update given that id. A session's start writes what the replay put in progress again before anything else. A redirect owed whose record names a question answered `retry` while the question its handler asked again for it is in play - the process ended between that question's write and the record that would name it - waits on that question. A redirect's first ask is named in the question's own write. A handler group made again for a retry is made before its failure stops standing - a crash between the two writes leaves that failure beside the new visit, which is the retry made - while a group the schedule draws says its retry in the very write that settles its failure (`{JsonNamingPolicy.CamelCase.ConvertName(nameof(FlowStepRecord.Retried))}`): the schedule, the one owner of drawing a group - its dependencies, its `when`, what holds it back - draws the new visit from that record, so a crash before the draw leaves the retry owed, which the resume's schedule draws, never a failure gone with no new visit owed for it; and a visit of the recovery answered `retry` is taken again only while it is still the newest taken for what it puts right (`FlowCoordinator.Retry`). A handler's visit a raise made that a failure's `stop` left NotRun before it started - the run ended before it - is put back by the resume that goes on with no failure standing to stop it, not started again under the same id and raised by the same ending, where that ending still waits on it: the schedule never draws a handler, and the visit never ran, held nothing and wrote nothing but its place in that ending (`FlowCoordinator.RedrawWhatTheStopLeft`).",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -3337,70 +3337,6 @@ public sealed class FlowHandlerRecordsTests
             Assert.Equal(FlowRunStatus.Done, end.Status);
             Assert.Equal("done; 1 failure was handled: build, by fix", end.Summary);
             Assert.Equal(["fix", "after"], again.Started);
-        }
-
-        Assert.Equal([new FlowHandlerState("fix", "done")], harness.OrchestrationStore.ReadSpeltStepRecord(layout, layout.StepRecordFile("build"))!.Handlers);
-    }
-
-    /// <summary>
-    /// A record holding a raise owed beside the visit it made - the handler's visit written before its source's raise, as a
-    /// visit made failed for its unread when is, and a crash between the two - is read raised whatever the visit's state, by
-    /// the one reading of what an ending raised: the visit is that raise, run once and never raised again beside it, and
-    /// the failure it was raised for is handled.
-    /// </summary>
-    [Fact]
-    public async Task AnOlderRecordHoldingARaiseOwedBesideItsVisit_IsReadRaised_TheVisitRunOnce()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse("""
-            name: flow
-            steps:
-              - name: build
-                type: orient
-              - name: fix
-                type: orient
-                on: {step: build, outcome: failure}
-              - name: after
-                type: orient
-                dependsOn: [build]
-            """);
-        var runner = new Runner().On("build", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"));
-        var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
-        var crashing = new CrashingRecords(records, _ => false, picksStep: (instance, _) => instance == "fix");
-
-        using (records)
-        {
-            _ = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: crashing).EndsAsync(TestContext.Current.CancellationToken);
-            Assert.True(crashing.Ended);
-        }
-
-        // The records with the raise owed, in the source's own record and in the run's state alike, beside the handler's
-        // visit, which names the attempt of its source it was raised for.
-        _ = EarlierRelease.NamesOf072(layout);
-        var flow = harness.OrchestrationStore.ReadFlow(layout)!;
-        harness.OrchestrationStore.WriteFlow(layout, flow with
-        {
-            Steps = [.. flow.Steps.Select(step => step.Instance switch
-            {
-                "build" => step with { Handlers = [new FlowHandlerState("fix", "owed")] },
-                _ => step,
-            })],
-        });
-        harness.OrchestrationStore.WriteStepRecord(layout.StepRecordFile("build"), harness.OrchestrationStore.ReadStepRecord(layout.StepRecordFile("build"))! with { Handlers = [new FlowHandlerState("fix", "owed")] });
-        Assert.Equal(nameof(FlowInstanceState.NotStarted), harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Single(step => step.Instance == "fix").State);
-
-        var taken = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
-        var again = new Runner();
-
-        using (var resumedRecords = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock))
-        {
-            var resumed = TestAdvice.Coordinator(definition, again, new RunnerFacts(), clock, records: resumedRecords, resume: taken);
-            var end = await resumed.EndsAsync(TestContext.Current.CancellationToken);
-
-            Assert.Equal(FlowRunStatus.Done, end.Status);
-            Assert.Equal("done; 1 failure was handled: build, by fix", end.Summary);
-            Assert.Equal(["fix", "after"], again.Started);
-            Assert.DoesNotContain(resumed.Instances.Keys, id => id == "fix+2");
         }
 
         Assert.Equal([new FlowHandlerState("fix", "done")], harness.OrchestrationStore.ReadSpeltStepRecord(layout, layout.StepRecordFile("build"))!.Handlers);
@@ -5290,159 +5226,6 @@ public sealed class FlowHandlerRecordsTests
     }
 
     /// <summary>
-    /// A redirect a handler's then decided that would leave an agent open, recorded as only a release older than 0.7.0 left
-    /// it: the question of the open agents on the disk, open, and the redirect owed naming none - that release wrote its
-    /// first ask alone and named it only in the write after, and its process ended between the two. Every release from 0.7.0
-    /// on names the question in the question's own write, so the take-up refuses the run (13) in the one wording of a record
-    /// only such a release wrote, naming the run and the handler, before anything is written: the run's records stand byte
-    /// for byte, and no owner or inbox is left. Red where the take-up reads the pair by a path of its own, the redirect
-    /// waiting on a question it never named (FlowRedirectRecord.AskedUnnamed, FlowStepRecord.OnlyOlderReleasesWrote).
-    /// </summary>
-    [Fact]
-    public async Task AnOwedRedirectNamingNoQuestionBesideTheOpenQuestionItsHandlerAskedForIt_IsRefused13AtTheTakeUp_NothingWritten()
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse("""
-            name: flow
-            steps:
-              - name: plan
-                type: orient
-              - name: round
-                dependsOn: [plan]
-                steps:
-                  - name: worker
-                    type: create-agent
-                    agent: maker
-                  - name: check
-                    type: orient
-                  - name: fix
-                    type: orient
-                    on: {step: check, outcome: failure, codes: [20]}
-                    then: plan
-            """);
-        var runner = new Runner()
-            .On("check", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"))
-            .On("fix", FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
-
-        using (records)
-        {
-            var paused = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records).EndsAsync(TestContext.Current.CancellationToken);
-            Assert.Equal(FlowRunStatus.Paused, paused.Status);
-        }
-
-        // As only a release older than 0.7.0 left it: the question of the open agents open, and the redirect owed naming none.
-        _ = EarlierRelease.NamesOf072(layout);
-        var store = harness.OrchestrationStore;
-        var asked = Assert.Single(store.ReadSpeltQuestions(layout)!.Questions, question => question.Kind == "openAgents");
-        Assert.Equal(("open", "round.fix"), (asked.State, asked.RaisedBy?.Step));
-        var flow = store.ReadFlow(layout)!;
-        var owed = Assert.Single(flow.Redirects!);
-        Assert.Equal(("round.fix", asked.Id), (owed.Handler, owed.Question));
-        store.WriteFlow(layout, flow with { Redirects = [owed with { Question = null }] });
-        List<(string Path, string Bytes)> Bytes()
-            => [.. Directory.EnumerateFiles(layout.StepsDirectory, "*", SearchOption.AllDirectories).Append(layout.FlowFile).Append(layout.QuestionsFile).Append(layout.EventsFile).Order(StringComparer.Ordinal).Select(path => (path, Convert.ToBase64String(File.ReadAllBytes(path))))];
-        var before = Bytes();
-
-        var refused = Assert.Throws<HarnessException>(() => { _ = new FlowResume(store, layout, harness.FileSystem).Load(definition, store.ReadDefinition(layout)!); });
-
-        Assert.Equal(
-            (HarnessExit.Refused, $"run 'r1' cannot be read: 'round.fix', a step whose owed redirect names not the question '{asked.Id}' it asked of the agents that redirect would leave open, was written by a release older than 0.7.2, and this build reads no record in a shape only such a release wrote; "
-                + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed."),
-            (refused.ExitCode, refused.Message));
-        Assert.Equal(before, Bytes());
-        Assert.Null(store.ReadOwner(layout));
-        Assert.Null(store.ReadInbox(layout));
-    }
-
-    /// <summary>
-    /// A redirect owed naming no question beside one its handler asked for it, answered: a <c>no</c> the handler's record
-    /// still waits on is a shape only a release older than 0.7.0 left, refused 13 - the redirect would be made over the no -
-    /// and it is none of theirs where that record waits on it no more, a no an earlier ending of the handler was given.
-    /// A <c>yes</c> is no such shape either way: the redirect asks no more by it, which this build's state says though the
-    /// handler's record could not be written after it. Each of those goes on, and its redirect is made. Red where either
-    /// guard is lost, or the whole reading of an answered question (FlowRedirectRecord.AskedUnnamed).
-    /// </summary>
-    /// <param name="answer">The answer the question was given.</param>
-    /// <param name="waits">Whether the handler's record still waits on the question.</param>
-    [Theory]
-    [InlineData("no", true)]
-    [InlineData("no", false)]
-    [InlineData("yes", true)]
-    [InlineData("yes", false)]
-    public async Task AnOwedRedirectNamingNoQuestionBesideTheAnswerItsHandlerWasGiven_IsRefusedOnlyWhereAStayIsStillToBeCarriedOut(string answer, bool waits)
-    {
-        using var temp = new TempDirectory();
-        var definition = Parse("""
-            name: flow
-            steps:
-              - name: plan
-                type: orient
-              - name: round
-                dependsOn: [plan]
-                steps:
-                  - name: worker
-                    type: create-agent
-                    agent: maker
-                  - name: check
-                    type: orient
-                  - name: fix
-                    type: orient
-                    on: {step: check, outcome: failure, codes: [20]}
-                    then: plan
-            """);
-        var runner = new Runner().On("check", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)"));
-        var (harness, layout, records, clock) = Records("r1", temp.Path, definition);
-        var cancel = TestContext.Current.CancellationToken;
-
-        using (records)
-        {
-            Assert.Equal(FlowRunStatus.Paused, (await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records).EndsAsync(cancel)).Status);
-        }
-
-        _ = EarlierRelease.NamesOf072(layout);
-        var store = harness.OrchestrationStore;
-        var questions = store.ReadFlowQuestions(layout)!;
-        store.WriteFlowQuestions(layout, questions with
-        {
-            Questions = [.. questions.Questions.Select(question => question.Kind == "openAgents" ? question with { State = "answered", Answers = [new FlowAnswerRecord(answer, clock.GetUtcNow(), null, new FlowAnswerBy("person"))] } : question)],
-        });
-        var flow = store.ReadFlow(layout)!;
-        var asked = Assert.Single(flow.Redirects!).Question;
-        Assert.Equal(asked, flow.Steps.Single(step => step.Instance == "round.fix").Question);
-        store.WriteFlow(layout, flow with
-        {
-            Redirects = [flow.Redirects![0] with { Question = null }],
-            Steps = [.. flow.Steps.Select(step => step.Instance == "round.fix" && !waits ? step with { Question = null } : step)],
-        });
-
-        if (!waits)
-        {
-            var own = Directory.EnumerateFiles(layout.StepsDirectory, OrchestratorLayout.StepRecordFileName, SearchOption.AllDirectories).Single(file => store.ReadStepRecord(file)!.Instance == "round.fix");
-            store.WriteStepRecord(own, store.ReadStepRecord(own)! with { Question = null });
-        }
-
-        if (answer == "no" && waits)
-        {
-            var refused = Assert.Throws<HarnessException>(() => { _ = new FlowResume(store, layout, harness.FileSystem).Load(definition, store.ReadDefinition(layout)!); });
-            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-            Assert.Contains($"'round.fix', a step whose owed redirect names not the question '{asked}' it asked", refused.Message, StringComparison.Ordinal);
-            return;
-        }
-
-        var again = new Runner();
-
-        using (var resumedRecords = new FlowRunRecords(harness.FileSystem, store, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock))
-        {
-            var resumed = TestAdvice.Coordinator(definition, again, new RunnerFacts(), clock, records: resumedRecords, resume: new FlowResume(store, layout, harness.FileSystem).Load(definition, store.ReadDefinition(layout)!));
-            var end = await resumed.EndsAsync(cancel);
-
-            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
-            Assert.Equal("plan+2", again.Started[0]);
-        }
-    }
-
-    /// <summary>
     /// The state's writes failing from the one that drops a redirect with the visit another leaves, and every other write
     /// going through: the question the dropped redirect asked is withdrawn only once a state without it is written
     /// (FlowRunRecords.WaitForTheState), and no record says a visit left before then, so the disk holds both redirects, the
@@ -5528,15 +5311,11 @@ public sealed class FlowHandlerRecordsTests
     /// redirect is then made, and leaving <c>fix</c> drops its redirect and withdraws the question, in that order - never a
     /// redirect left owed asking a question withdrawn, which would hold it and everything it holds back for ever in the
     /// session, and be made from a visit the run left at a resume, resetting <c>make</c> and what depends on it. The new
-    /// visit of <c>work</c> runs and the run ends done, whether in the session or across a resume. Records holding that
-    /// redirect still owed beside its question withdrawn are as only a release older than 0.7.0 left them, which withdrew the
-    /// question first: the take-up refuses the run (13) in the one wording of such a record, naming the run, the handler and
-    /// the question, the run's state as it stood (FlowRedirectRecord.AskedWithdrawn).
+    /// visit of <c>work</c> runs and the run ends done, whether in the session or across a resume.
     /// </summary>
     [Theory]
     [InlineData("in the session")]
     [InlineData("across a resume")]
-    [InlineData("taken up from records holding it beside its question withdrawn")]
     public async Task ARedirectWhoseHandlerAnEarlierRedirectLeaves_IsDroppedWithItsQuestion_AndNeverMade(string where)
     {
         using var temp = new TempDirectory();
@@ -5574,22 +5353,6 @@ public sealed class FlowHandlerRecordsTests
         Assert.True(flow.Redirects is null or []);
         var asked = Assert.Single(harness.OrchestrationStore.ReadSpeltQuestions(layout)!.Questions, question => question.Kind == "openAgents");
         Assert.Equal(("withdrawn", "work.fix"), (asked.State, asked.RaisedBy?.Step));
-
-        if (where == "taken up from records holding it beside its question withdrawn")
-        {
-            // The records holding fix's redirect owed still, as it was decided, naming the question withdrawn.
-            _ = EarlierRelease.NamesOf072(layout);
-            harness.OrchestrationStore.WriteFlow(layout, harness.OrchestrationStore.ReadFlow(layout)! with { Redirects = [new FlowRedirectRecord("work.fix", "make", ["make", "work", "watch"], asked.Id)] });
-            var before = File.ReadAllBytes(layout.FlowFile);
-
-            var refused = Assert.Throws<HarnessException>(() => { _ = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!); });
-
-            Assert.Equal(
-                (HarnessExit.Refused, $"run 'r1' cannot be read: 'work.fix', a step whose owed redirect names the question '{asked.Id}', which was withdrawn, was written by a release older than 0.7.2, and this build reads no record in a shape only such a release wrote; "
-                    + "run-orchestrator flow starts a new run of it. Nothing of run 'r1' was changed."),
-                (refused.ExitCode, refused.Message));
-            Assert.Equal(before, File.ReadAllBytes(layout.FlowFile));
-        }
 
         if (where == "across a resume")
         {

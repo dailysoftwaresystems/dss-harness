@@ -702,6 +702,7 @@ internal sealed class PythonReading
             // reads that the file declares or imports below it is the file's, not a builtin's or a value's.
             Bodies();
             BoundTests();
+            ProtocolMembers();
 
             // What the top does outside its declarations is the module's own code; a name the module assigns is what it declares,
             // so a read of it there is a use of it, as anywhere else.
@@ -2978,6 +2979,11 @@ internal sealed class PythonReading
                             Reference(key, bases++ == 0 ? CodeEdgeKinds.Inherits : CodeEdgeKinds.MixesIn, Simple(named.Written), _scan[from].Line, qualifier: named.Qualifier, at: named.At);
                             cases = (Cases)Math.Max((int)cases, (int)CasesOf(named));
 
+                            if (named.Whole is "typing.Protocol" or "typing_extensions.Protocol")
+                            {
+                                _protocols.Add(key);
+                            }
+
                             // Repository[User]: the base is Repository, the types its subscript names references of the class.
                             if (named.Subscript >= 0)
                             {
@@ -3125,6 +3131,26 @@ internal sealed class PythonReading
         }
 
         return new BaseNamed(written, chain.Count > 1 && _classes.Contains(Text(chain[0])) ? new ExtractQualifier(CodeQualifierKinds.Type, QualifiedName.Of(Text(chain[0]))) : null, subscript, null, at);
+    }
+
+    /// <summary>The classes that name <c>Protocol</c> a base, by key: a class that gives each member of one meets it, whatever it names.</summary>
+    private readonly HashSet<QualifiedName> _protocols = [];
+
+    /// <summary>
+    /// Marks each member the file's protocols declare as one a class meets by its shape (<see cref="CodeGraphLimit.MetByShape"/>), but
+    /// what makes an object of a class, which no checker asks of one that stands in a protocol's place.
+    /// </summary>
+    private void ProtocolMembers()
+    {
+        if (_protocols.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var node in _extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Parent is { } parent && _protocols.Contains(parent) && !PythonOrders.Makers.Contains(node.Name)).ToList())
+        {
+            _extract.Dynamic(new ExtractDynamic(node.Start, $"a member of the Protocol {_extract.Node(node.Parent!).Name}, which a class that gives its members meets without naming it", CodeGraphLimit.MetByShape) { Unbound = node.Name, Node = node.Id });
+        }
     }
 
     /// <summary>

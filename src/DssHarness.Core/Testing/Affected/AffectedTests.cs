@@ -1,3 +1,4 @@
+using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Output;
 using DssHarness.Core.Testing.Shards;
@@ -52,8 +53,8 @@ public static class AffectedTests
 
         return new AffectedAnswer(
             [.. affected.Tests.Select(test => Reach(affected, test))],
-            [.. affected.Doubts.Select(doubt => AffectedDoubt.Of(doubt, unbounded.Contains(doubt)))],
-            [.. affected.Untested.Select(change => new AffectedUntested(AffectedChange.Of(change), [.. affected.ReachedBy(change).Select(AffectedStep.Of)]))],
+            [.. affected.Doubts.Select(doubt => AffectedDoubt.Of(TellsByItsBuild(doubt) ? doubt with { Why = ToldByTheBuild } : doubt, unbounded.Contains(doubt)))],
+            [.. affected.Untested.Where(change => !programs || !FileBefore.MaySay(change.Path)).Select(change => new AffectedUntested(AffectedChange.Of(change), [.. affected.ReachedBy(change).Select(AffectedStep.Of)]))],
             [.. changes.Select(AffectedChange.Of)])
         {
             Known = [.. affected.Known.Select(AffectedTest.Of)],
@@ -74,7 +75,13 @@ public static class AffectedTests
             Edited = programs ? [.. affected.Changes.Where(change => !change.Rebound).Select(change => change.Path).Distinct(StringComparer.Ordinal)] : [],
             ProgramsAsked = programs,
         };
+
+        // Before a leg is built nothing says what such a file changes, and each leg's build does then.
+        bool TellsByItsBuild(GraphAffectedDoubt doubt) => programs && doubt.Kind == GraphAffectedDoubts.UnreadLanguage && FileBefore.MaySay(doubt.Path);
     }
+
+    /// <summary>What is said of a changed file that may say how CMake makes a build, before any leg is built.</summary>
+    internal const string ToldByTheBuild = "it may say how CMake makes a build, which the graph does not read: each leg whose tests ctest runs says by its build, before the change and after it, what that changes, and runs the tests of that; a leg of another runner runs none for it";
 
     /// <summary>
     /// What leaves every test of a leg to run for <paramref name="ask"/> alone, before
@@ -239,12 +246,21 @@ public static class AffectedTests
         // runner does not say of the others.
         var programs = strategy.Reached(listing, ask.Answer);
 
+        if (programs.Whole is { } because)
+        {
+            var (notHeld, found) = Found(given, listing, chooser: null);
+            var whole = new AffectedDoubt(AffectedDoubtKinds.Match, string.Empty, because) { Unbounded = true };
+
+            return new AffectedLeg(leg, listing.Units.Count, [], [.. ask.Answer.Doubts, whole], true) { WholeBecause = whole.Said, Unlisted = notHeld, NamedUnits = found, Runner = strategy.Runner };
+        }
+
         foreach (var one in programs.Units.Where(one => chooser.Holds(one.Unit)))
         {
             Work.Step();
             chooser.Choose(one.Unit, AffectedSources.Changes, one.Path).SelectedBy(one.Changes);
         }
 
+        chooser.Bring();
         doubts.AddRange(programs.Said);
         Lacked(ask.Answer, strategy, listing, chooser);
 
@@ -900,6 +916,40 @@ public static class AffectedTests
             return choosing;
         }
 
+        /// <summary>
+        /// Gives each unit that needs or cleans up a fixture the changes and the way of the unit that sets it up, where that has any and it has none: it runs what that left. On through a set-up that needs another;
+        /// each fixture is followed once, from the first unit that brings it. Such units are one group (<see cref="TestUnit.Together"/>), so this chooses none: it says what brought each.
+        /// </summary>
+        public void Bring()
+        {
+            var needing = Keyed(fixtures => fixtures.Needs);
+            var cleaning = Keyed(fixtures => fixtures.CleansUp);
+            var brought = new HashSet<string>(StringComparer.Ordinal);
+            var left = new Queue<int>(needing.Count + cleaning.Count == 0 ? [] : Enumerable.Range(0, _units.Count).Where(at => _units[at].Fixtures is not null && _chosen[at] is { IsChanged: true }));
+
+            while (left.TryDequeue(out var at))
+            {
+                foreach (var fixture in _units[at].Fixtures!.SetsUp.Where(brought.Add))
+                {
+                    foreach (var (other, how) in needing[fixture].Select(other => (other, "needs")).Concat(cleaning[fixture].Select(other => (other, "cleans up"))))
+                    {
+                        Work.Step();
+
+                        if (_chosen[other] is { IsChanged: false } choosing)
+                        {
+                            var fixtures = _units[other].Fixtures!;
+
+                            choosing.By(_chosen[at]!, new AffectedStep(fixtures.Id, fixtures.Said, $"{how} the fixture that '{_units[at].Name}' sets up"));
+                            left.Enqueue(other);
+                        }
+                    }
+                }
+            }
+
+            ILookup<string, int> Keyed(Func<UnitFixtures, IReadOnlyList<string>> of)
+                => Enumerable.Range(0, _units.Count).Where(at => _units[at].Fixtures is not null).SelectMany(at => of(_units[at].Fixtures!).Select(fixture => (fixture, at))).ToLookup(one => one.fixture, one => one.at, StringComparer.Ordinal);
+        }
+
         /// <summary>Every unit chosen, each name once, in the listing's order.</summary>
         public IReadOnlyList<AffectedUnit> Picked() => [.. _chosen.OfType<Choosing>().Distinct().Select(one => one.Unit()).Select(unit => unit with { Holds = _holds[unit.Name] })];
 
@@ -936,6 +986,16 @@ public static class AffectedTests
             {
                 (_itself, _source, _path) = (true, source, path);
             }
+        }
+
+        /// <summary>Whether a change selected it.</summary>
+        public bool IsChanged => _changes.Count > 0;
+
+        /// <summary>Chooses it by what chose <paramref name="other"/>, with one step more.</summary>
+        public void By(Choosing other, AffectedStep step)
+        {
+            Itself(other._source, [.. other._path, step]);
+            SelectedBy(other._changes);
         }
 
         /// <summary>Holds the test <paramref name="id"/>.</summary>

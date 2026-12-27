@@ -45,8 +45,7 @@ public sealed class JsonConfigStore(IFileSystem fileSystem) : IConfigStore
             throw new ConfigException($"'{path}' could not be read: {spelt}");
         }
 
-        // Before the serializer, which would call a key this tool retired, or a step's key on a
-        // phase, merely unknown: this says where each belongs.
+        // Before the serializer, which would call a step's key on a phase merely unknown: this says where it belongs.
         if (MisplacedKeys.In(json) is [_, ..] misplaced)
         {
             throw new ConfigException($"'{path}' could not be read{HarnessConfigValidator.Said(misplaced)}");

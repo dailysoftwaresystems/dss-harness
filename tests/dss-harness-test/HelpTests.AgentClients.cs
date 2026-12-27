@@ -121,8 +121,8 @@ public sealed partial class HelpTests
                 + "one that was stopped or refused on its way among them - appended to the file of its week, so a run that moved keys while "
                 + "it worked books what each key spent to that key, a key's week read of this week's file and the last's, and a week's file "
                 + "dropped whole, after an entry's line, once its week ended seven days before that entry, a file another program holds "
-                + $"waited for and what cannot be dropped said apart from the line, which stands ({HarnessLayout.OrchestratorsDirectoryName}/key-spend.jsonl, which an "
-                + "earlier release kept, read with them until none of its lines is within the week, then dropped); what the same key spends elsewhere - another repository, another machine, another tool - is not "
+                + $"waited for and what cannot be dropped said apart from the line, which stands; "
+                + "what the same key spends elsewhere - another repository, another machine, another tool - is not "
                 + "seen. Each request an API client sends, and each Claude Code launch, goes through the gate of its provider and key "
                 + "(below), beside the orchestrator's maxReasoningAgents.",
             prose,
@@ -151,7 +151,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
 
         // A step that goes on with another's work is given each thing of it once, one an answer goes on with the continuation
-        // record, nothing of it cut, its pages by read_result - its old keys retired - and the first user message's parts - the record only of a new
+        // record, nothing of it cut, its pages by read_result - and the first user message's parts - the record only of a new
         // conversation - with the message kept as user.md.
         Assert.Contains(
             "A step that goes on with another step's work is given each thing of that work once, in its first message: "
@@ -194,8 +194,7 @@ public sealed partial class HelpTests
                 + "never the stream whole again, and the record's pages are laid "
                 + "on from its last page over the part alone, the marks of its new pages appended to a log beside it, so "
                 + "read_result finds them with that page read alone, never laying the record whole "
-                + "again. The keys of "
-                + "agentContext.continuation that once bounded it are retired and refused, naming what replaces them",
+                + "again.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

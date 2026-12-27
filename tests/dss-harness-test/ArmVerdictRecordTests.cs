@@ -229,29 +229,28 @@ public sealed class ArmVerdictRecordTests : IDisposable
     }
 
     /// <summary>
-    /// The whole document an earlier build kept a leg's verdicts in is carried into the log by the leg's first change, and
-    /// left as it was: the log is on the disk, every byte of it, before it stands, for from then on the document is not read.
+    /// The whole document a release before v0.6.22 kept a leg's verdicts in is not read: the record cannot be read, naming that
+    /// file, no verdict is recorded and nothing is written; once it is gone the leg's record begins.
     /// </summary>
     [Fact]
-    public void TheWholeDocumentAnEarlierBuildKept_IsCarriedIntoTheLog_OnTheDiskBeforeItStands()
+    public void TheWholeDocumentAnEarlierReleaseKept_IsRefusedByName_AndLeftAsItWas()
     {
-        const string held = """{ "format": 1, "leg": "native", "arms": { "charge": [ { "verdict": "passed", "run": "r1", "at": "2026-10-12T14:58:11Z", "sweptIn": "the main checkout" } ] }, "tables": {} }""";
+        const string held = """{ "format": 1, "leg": "native", "arms": {}, "tables": {} }""";
+        const string why = "a release before v0.6.22 wrote it, whose records are not read";
         var document = Record.DocumentOf(Leg);
-        var files = new PutsSeen(_harness.FileSystem);
 
         Directory.CreateDirectory(Path.GetDirectoryName(document)!);
         File.WriteAllText(document, held);
 
-        Assert.Null(new ArmVerdictRecord(files, Layout).Merge(Leg, "floor", Verdict("passed", "k1", Noon), []));
-
-        var lines = File.ReadAllLines(Record.FileOf(Leg));
-        var made = System.Text.Encoding.UTF8.GetByteCount($"{lines[0]}\n{lines[1]}\n");
-        var name = Path.GetFileName(Record.FileOf(Leg));
-
-        Assert.Equal(3, lines.Length);
-        Assert.Equal([$"{name} on the disk, {made} bytes", $"{name} put"], files.Done.Where(done => done.StartsWith(Leg, StringComparison.Ordinal)));
+        Assert.Equal((why, document), (Record.Read(Leg).Unread?.Why, Record.Read(Leg).File));
+        Assert.Equal(why, Record.Merge(Leg, "floor", Verdict("passed", "k1", Noon), [])?.Why);
         Assert.Equal(held, File.ReadAllText(document));
-        Assert.Equal(["charge", "floor"], Record.Read(Leg).Arms.Keys.Order(StringComparer.Ordinal));
+        Assert.False(File.Exists(Record.FileOf(Leg)));
+
+        File.Delete(document);
+
+        Assert.Null(Record.Merge(Leg, "floor", Verdict("passed", "k1", Noon), []));
+        Assert.Equal(["floor"], Record.Read(Leg).Arms.Keys);
     }
 
     /// <summary>
@@ -481,20 +480,17 @@ public sealed class ArmVerdictRecordTests : IDisposable
     }
 
     /// <summary>
-    /// A record that cannot be read - a log line that is not JSON, one holding a member this build does not know, the
-    /// retired whole document so held where no log is there yet - or a log a newer build wrote is never written: a sweep
+    /// A record that cannot be read - a log line that is not JSON, one holding a member this build does not know - or a log a newer build wrote is never written: a sweep
     /// handing it verdicts says so once, as a warning naming the file it read and what to do, and once more on the leg's
     /// line, and records none.
     /// </summary>
     [Theory]
-    [InlineData("{ \"format\": 2, \"leg\": \"native\", \"arms\":\n", false, null)]
-    [InlineData("{ \"format\": 2, \"leg\": \"native\", \"shards\": [] }\n", false, null)]
-    [InlineData("{ \"format\": 3, \"leg\": \"native\", \"shards\": [] }\n", false, 3)]
-    [InlineData("{ \"format\": 1, \"leg\": \"native\", \"arms\":", true, null)]
-    [InlineData("{ \"format\": 1, \"leg\": \"native\", \"arms\": {}, \"tables\": {}, \"shards\": [] }", true, null)]
-    public void ARecordThatCannotBeRead_OrOfANewerFormat_IsNeverWritten_AndSaysSoOnce(string held, bool document, int? newer)
+    [InlineData("{ \"format\": 2, \"leg\": \"native\", \"arms\":\n", null)]
+    [InlineData("{ \"format\": 2, \"leg\": \"native\", \"shards\": [] }\n", null)]
+    [InlineData("{ \"format\": 3, \"leg\": \"native\", \"shards\": [] }\n", 3)]
+    public void ARecordThatCannotBeRead_OrOfANewerFormat_IsNeverWritten_AndSaysSoOnce(string held, int? newer)
     {
-        var file = document ? Record.DocumentOf(Leg) : Record.FileOf(Leg);
+        var file = Record.FileOf(Leg);
         var table = Table("fixture_tests", "src/fixture.cpp");
 
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
@@ -506,7 +502,6 @@ public sealed class ArmVerdictRecordTests : IDisposable
         sink.Judged("floor", Verdict("passed", "k2", Noon, table), [table]);
 
         Assert.Equal(held, File.ReadAllText(file));
-        Assert.Equal(document, !File.Exists(Record.FileOf(Leg)));
         Assert.False(Directory.Exists(Record.TablesOf(Leg)));
 
         var warnings = _harness.StandardError.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -535,16 +530,14 @@ public sealed class ArmVerdictRecordTests : IDisposable
     }
 
     /// <summary>
-    /// A record a hand damaged - an arm's entries or a table's index turned to null, a null inside an arm's entries, an
+    /// A record a hand damaged - an arm's entry or a table's index turned to null, an
     /// entry given a key and nothing it was judged on, a null inside what it was judged on where no null goes - is refused
-    /// as unreadable, naming the file and what to do, never reaching a comparison of it as a crash: the retired whole
-    /// document, read where no log is there yet, as surely as the log.
+    /// as unreadable, naming the file and what to do, never reaching a comparison of it as a crash.
     /// </summary>
     [Theory]
-    [InlineData("""{ "format": 1, "leg": "native", "arms": { "charge": null }, "tables": {} }""", "it holds no list of entries for arm 'charge'")]
-    [InlineData("""{ "format": 1, "leg": "native", "arms": { "charge": [null] }, "tables": {} }""", "it holds what no build of DssHarness writes - another build wrote it, or a hand changed it")]
-    [InlineData("""{ "format": 1, "leg": "native", "arms": {}, "tables": { "77a0": null } }""", "it holds no table index for '77a0'")]
-    [InlineData("""{ "format": 1, "leg": "native", "arms": { "charge": [ { "verdict": "passed", "run": "r1", "at": "2026-10-12T14:58:11Z", "sweptIn": "the main checkout", "key": "k1" } ] }, "tables": {} }""", "it holds an entry of arm 'charge' with the key 'k1' and nothing it was judged on")]
+    [InlineData("""{ "arm": "charge", "entry": null }""", "it holds what no build of DssHarness writes - another build wrote it, or a hand changed it")]
+    [InlineData("""{ "table": "77a0", "index": null }""", "it holds what no build of DssHarness writes - another build wrote it, or a hand changed it")]
+    [InlineData("""{ "arm": "charge", "entry": { "verdict": "passed", "run": "r1", "at": "2026-10-12T14:58:11Z", "sweptIn": "the main checkout", "key": "k1" } }""", "it holds an entry of arm 'charge' with the key 'k1' and nothing it was judged on")]
     [InlineData(DamagedBuilt, "it holds an entry of arm 'charge' whose target 'lib_tests' is named by no digest")]
     [InlineData(DamagedRunRead, "it holds an entry of arm 'charge' whose run-time read 'data/golden.txt' is named by no hash")]
     [InlineData(DamagedCompiler, "it holds what no build of DssHarness writes - another build wrote it, or a hand changed it")]
@@ -553,10 +546,10 @@ public sealed class ArmVerdictRecordTests : IDisposable
     [InlineData(DamagedSettings, "it holds what no build of DssHarness writes - another build wrote it, or a hand changed it")]
     public void ARecordAHandDamaged_IsRefusedAsUnreadable_NamingWhatIsWrong(string held, string why)
     {
-        var file = Record.DocumentOf(Leg);
+        var file = Record.FileOf(Leg);
 
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        File.WriteAllText(file, held);
+        File.WriteAllText(file, "{ \"format\": 2, \"leg\": \"native\" }\n" + held + "\n");
 
         var unread = Record.Read(Leg).Unread;
 
@@ -575,10 +568,10 @@ public sealed class ArmVerdictRecordTests : IDisposable
 
     /// <summary>The entry every damaged judgement is written around: a verdict with a key, judged on a whole <c>judgedOn</c>.</summary>
     private const string EntryHead =
-        """{ "format": 1, "leg": "native", "arms": { "charge": [ { "verdict": "passed", "run": "r1", "at": "2026-10-12T14:58:11Z", "sweptIn": "the main checkout", "key": "k1", "judgedOn": """;
+        """{ "arm": "charge", "entry": { "verdict": "passed", "run": "r1", "at": "2026-10-12T14:58:11Z", "sweptIn": "the main checkout", "key": "k1", "judgedOn": """;
 
-    /// <summary>The record's tail after the judgement: the entry's list, the arm's, the tables and the document's.</summary>
-    private const string EntryTail = """ } ] }, "tables": {} }""";
+    /// <summary>The line's tail after the judgement: the entry's and the line's own.</summary>
+    private const string EntryTail = """ } }""";
 
     /// <summary>An entry whose target's table is named by no digest: <c>"built": {"lib_tests": null}</c>.</summary>
     private const string DamagedBuilt = EntryHead

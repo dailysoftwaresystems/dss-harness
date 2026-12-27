@@ -41,7 +41,7 @@ public sealed class TreeMirrorTests
 
     private const string GitPointer = "a git directory's file that would lead git elsewhere or give it a configuration the tool did not make: config.worktree, commondir and gitdir are no file of a repository of its own";
 
-    private const string OthersOut = "a submodule's or a linked worktree's, of a repository whose git directory the work writes: the tool mirrors none of them, and asks no question in one";
+    private const string OthersOut = "a submodule's or a linked worktree's, of a repository whose git directory the work writes: the mirror holds none of them - a submodule is asked over a mirror of its own, and no question in a linked worktree";
 
     private const string RemotesOut = "a git directory's remote recorded the old way (in remotes or branches), which names a place, and git over the mirror is given none";
 

@@ -13,19 +13,12 @@ namespace DssHarness.Core.Testing.Shards;
 /// What the settings files a package manager reads of its project say of where it runs its command, beside its words and the
 /// variables of its environment (<see cref="DirectoryMoves.Settings"/>): the one reading of them, for the heavy reading of a
 /// command and a set-up's confinement alike (<see cref="Execution.CommandPlace.Configured"/>). The account's own and the
-/// machine's - npm's user and global file, yarn's in the home but where the command starts below it and what its
-/// YARN_CONFIG names, pnpm's global <c>config.yaml</c> - are not read: what they set holds for every project of the machine, and no project says it.
+/// machine's - npm's user and global file, pnpm's global <c>config.yaml</c> - are not read: what they set holds for every project of the machine, and no project says it.
 /// </summary>
 internal static class ManagerSettings
 {
     /// <summary>The file npm reads its project's settings from.</summary>
     private const string Npmrc = ".npmrc";
-
-    /// <summary>The file yarn 1 reads settings from in each directory from where it starts up.</summary>
-    private const string Yarnrc = ".yarnrc";
-
-    /// <summary>The option by which yarn 1 runs its command in another directory.</summary>
-    private const string YarnsMove = "--cwd";
 
     /// <summary>What npm and pnpm fill from a variable, where a key or a value holds it (npm's <c>env-replace.js</c>).</summary>
     private const string Filled = "${";
@@ -36,8 +29,7 @@ internal static class ManagerSettings
     /// none past one that names no option, which nothing stands over (<see cref="Firsts"/>) - so a fixed count, which
     /// <see cref="Execution.CommandPlace.Configured"/> asks a fixed number of things of; none where none does. Read once for a
     /// line, each file once by its path however many directories its manager starts in below it
-    /// (<see cref="ProjectScripts.Says"/>), npm's root found once for a command (<see cref="NpmWorkspaces.RootOf"/>), yarn's
-    /// once from each directory it reads its words in (<see cref="ProjectScripts.Moves"/>), and its way up from
+    /// (<see cref="ProjectScripts.Says"/>), npm's root found once for a command (<see cref="NpmWorkspaces.RootOf"/>), and its way up from
     /// each directory once, kept by that directory (<see cref="ProjectScripts.WayUp"/>) - but which workspace pnpm finds,
     /// which a variable its words change may name, asked at each command, its file read once
     /// (<see cref="ProjectScripts.Settled"/>).
@@ -56,7 +48,6 @@ internal static class ManagerSettings
         return row.Moves?.Settings switch
         {
             SettingsFiles.Npm => OfNpm(row, tree),
-            SettingsFiles.Yarn => tree.Scripts is { } scripts ? scripts.Moves(SettingsFiles.Yarn, tree.Start, () => OfYarn(tree)) : OfYarn(tree),
             SettingsFiles.Pnpm => OfPnpm(row, tree),
             _ => [],
         };
@@ -69,7 +60,7 @@ internal static class ManagerSettings
     /// nearest whose <c>workspaces</c> hold that one, whose file npm reads in the place of that one's, or that one itself).
     /// Where projects above may be the root - each whose packages cannot be told, up to the first told to name the project -
     /// the file of each is read after the project's, from the nearest out, the cautious side (<see cref="NpmRoot.Unsure"/>,
-    /// <see cref="NpmRoot.Namer"/>), their way out kept as yarn's way up is (<see cref="WayUp"/>). None where the way to the project cannot be read, which leaves the manager's scripts unread
+    /// <see cref="NpmRoot.Namer"/>), their way out kept (<see cref="WayUp"/>). None where the way to the project cannot be read, which leaves the manager's scripts unread
     /// (<see cref="ProjectFile.Unread"/>).
     /// </summary>
     private static IReadOnlyList<MovingSetting> OfNpm(ProgramRow row, RunnerTree tree)
@@ -365,108 +356,11 @@ internal static class ManagerSettings
     }
 
     /// <summary>
-    /// yarn 1's: the options a <c>.yarnrc</c> gives it before its words, in each directory from where it starts up to the root
-    /// of the file system, the nearest's standing (yarn 1.22.22's src/rc.js, getRcArgs; util/rc.js, getRcPaths) - its
-    /// <c>--cwd</c>, or one command's (<c>--run.cwd</c>), by which it runs its command in the directory that names, read from
-    /// the file's, standing before the words' own, so a word's stands over it; whichever command it is for, the cautious side. Its <c>.yarnrc.yml</c> gives it no option but which yarn
-    /// runs, and yarn 4, which reads that alone, takes its <c>--cwd</c> from its words. One that cannot be read ends yarn, and
-    /// may name one, saying what its read said. Every word of a line is asked, for a file may give several options one value
-    /// (src/lockfile/parse.js). Each directory, each file and each line looked at once for a check, however many directories
-    /// yarn starts in: what a file says kept by its path (<see cref="ProjectScripts.Says"/>), and what the way up from a
-    /// directory found by that directory (<see cref="WayUp"/>), so a way up that meets one walked before ends there, else at
-    /// the root, the nearest file's <c>--cwd</c> standing (<see cref="Firsts"/>).
-    /// </summary>
-    private static IReadOnlyList<MovingSetting> OfYarn(RunnerTree tree)
-        => WayUp(
-            tree,
-            SettingsFiles.Yarn,
-            tree.Project?.Invoke(ProjectWalk.Yarn).From,
-            end: null,
-            at =>
-            {
-                var path = Path.Combine(at, Yarnrc);
-
-                return Says(tree, path, () => OfYarnrc(tree.Files, path));
-            },
-            PlatformPaths.DirectoryAbove);
-
-    /// <summary>
-    /// What the <c>.yarnrc</c> at <paramref name="path"/> says of where yarn runs its command (<see cref="OfYarn"/>): its
-    /// first word that names its <c>--cwd</c>, or, where it is there and cannot be read, that it may; none where it is not
-    /// there or names none, so yarn's way up goes on. Each line looked at once.
-    /// </summary>
-    private static IReadOnlyList<MovingSetting> OfYarnrc(IFileSystem files, string path)
-    {
-        if (Lines(files, path, out var unread) is not { } lines)
-        {
-            return unread is null ? [] : [unread with { Option = YarnsMove }];
-        }
-
-        foreach (var line in lines)
-        {
-            Work.Step();
-
-            if (Words(line).FirstOrDefault(NamesCwd) is { } option)
-            {
-                return [new MovingSetting(YarnsMove, $"in the directory the '{option}' of '{path}' names", path)];
-            }
-        }
-
-        return [];
-    }
-
-    /// <summary>
     /// What the settings file at <paramref name="path"/> says, as <paramref name="read"/> reads it: once for the check
     /// <paramref name="tree"/> is read for, by its path (<see cref="ProjectScripts.Says"/>), else anew.
     /// </summary>
     private static IReadOnlyList<MovingSetting> Says(RunnerTree tree, string path, Func<IReadOnlyList<MovingSetting>> read)
         => tree.Scripts is { } scripts ? scripts.Says(path, read) : read();
-
-    /// <summary>Whether <paramref name="word"/> of a <c>.yarnrc</c> is yarn's <c>--cwd</c>, for every command or for one (<c>--install.cwd</c>), its value after an <c>=</c> or not.</summary>
-    private static bool NamesCwd(string word)
-    {
-        return word.StartsWith("--", StringComparison.Ordinal)
-            && (Cwd(word.AsSpan(2)) || (word.IndexOf('.', StringComparison.Ordinal) is >= 0 and var dot && Cwd(word.AsSpan(dot + 1))));
-
-        static bool Cwd(ReadOnlySpan<char> name) => name is "cwd" || name.StartsWith("cwd=", StringComparison.Ordinal);
-    }
-
-    /// <summary>The words of a line of a <c>.yarnrc</c>, up to its comment: each between quotes as the JSON text it is, any other up to a blank, a <c>:</c> or a <c>,</c> (yarn 1.22.22's src/lockfile/parse.js, tokenise).</summary>
-    private static IEnumerable<string> Words(string line)
-    {
-        for (var at = 0; at < line.Length; at++)
-        {
-            if (line[at] is ' ' or '\t' or ':' or ',')
-            {
-                continue;
-            }
-
-            if (line[at] == '#')
-            {
-                yield break;
-            }
-
-            var from = at;
-
-            if (line[at] == '"')
-            {
-                for (at++; at < line.Length && line[at] != '"'; at++)
-                {
-                    at += line[at] == '\\' ? 1 : 0;
-                }
-
-                yield return Decoded(line[from..Math.Min(at + 1, line.Length)]);
-                continue;
-            }
-
-            while (at < line.Length && line[at] is not (' ' or '\t' or ':' or ','))
-            {
-                at++;
-            }
-
-            yield return line[from..at];
-        }
-    }
 
     /// <summary>
     /// pnpm's: the <c>global</c> of the <c>pnpm-workspace.yaml</c> it finds, which it applies as any setting of a camelCase

@@ -125,31 +125,4 @@ public sealed class AgentChildEnvironmentTests
         Assert.Empty(AgentChildSettings.Of(new AgentPolicyConfig()).KeepEnvironment);
         Assert.Equal(["A_TOKEN"], AgentChildSettings.Of(new AgentPolicyConfig { KeepEnvironment = ["A_TOKEN"] }).KeepEnvironment);
     }
-
-    /// <summary>
-    /// agentContext.continuation is retired, every key of it: a configuration that names it is refused, the refusal naming
-    /// what replaces its bounds - the record holding everything, its pages by read_result.
-    /// </summary>
-    [Fact]
-    public void TheContinuationKeys_AreRefusedNamingTheirReplacement()
-    {
-        using var temp = new TempDirectory();
-        var path = Path.Combine(temp.Path, ".harness-config", "config.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var store = new JsonConfigStore(new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())));
-
-        foreach (var keys in new[] { """{ "recordChars": 60000 }""", """{ "lastIterations": 3, "iterationChars": 120000 }""", "{}" })
-        {
-            File.WriteAllText(path, $$"""{ "agentContext": { "continuation": {{keys}} } }""");
-
-            var failure = Assert.Throws<ConfigException>(() => store.Load(path));
-
-            Assert.Contains(
-                "agentContext.continuation is no longer read: the continuation record holds every step, every changed path and every iteration of the work "
-                    + "it goes on with, the last iterations first, nothing of it cut - its first page in the step's first message and every page of it by "
-                    + $"read_result with id '{DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId}'",
-                failure.Message,
-                StringComparison.Ordinal);
-        }
-    }
 }

@@ -55,6 +55,33 @@ public sealed class FlowNoteSenderTests
     }
 
     /// <summary>
+    /// A file the other slice's item names is one that slice knows of before it is made: a note of it is sent, of the whole
+    /// file or of a declaration it is to hold, and is no doubt of the graph's, which holds no such file. One its item names
+    /// nowhere is refused still, one a directory of it would hold among them, for nothing says that slice makes it. Red where
+    /// the file is looked for in the trees alone.
+    /// </summary>
+    [Fact]
+    public async Task ANoteAboutAFileTheOtherIsToMake_IsSent_AndOneItsItemDoesNotNameIsRefused()
+    {
+        using var temp = new TempDirectory();
+        var (kit, notes) = await ReadyAsync(temp);
+        var note = new AgentNote("parser", "needs", "src/ast.py", null, "Name the node Token.");
+
+        Assert.Equal(new AgentNoteAnswer(true, "note n1 is sent: the agent of 'parser' is given it between its turns. Go on with your work; no answer comes back."), await notes.SendAsync(note, Token));
+        Assert.True((await notes.SendAsync(note with { Name = "Node" }, Token)).Ok);
+        Assert.All(kit.Harness.OrchestrationStore.ReadNotes(kit.Layout)!.Notes, kept => Assert.Null(kept.Doubts));
+
+        foreach (var unnamed in new[] { "src/asts.py", "gen/ast.py" })
+        {
+            Assert.Equal(
+                new AgentNoteAnswer(false, $"no file '{unnamed}' is in your worktree, nor in the one 'parser' works in: name the place as that slice knows it, before your change; nothing was sent"),
+                await notes.SendAsync(note with { Path = unnamed }, Token));
+        }
+
+        Assert.Equal(2, kit.Harness.OrchestrationStore.ReadNotes(kit.Layout)!.Notes.Count);
+    }
+
+    /// <summary>
     /// A place the other slice does not own is sent where the graph finds a use of it in that slice's files, refused where it
     /// finds none, and refused where no such place is there. Where no graph is, the note is sent, and it and its answer say so.
     /// A file of that slice the graph cannot bind, of a language that never names the place's, is no doubt of it.
@@ -184,7 +211,7 @@ public sealed class FlowNoteSenderTests
         const string Ended = "rounds#1.items[2]";
 
         kit.Harness.OrchestrationStore.WriteFlow(kit.Layout, new FlowFile(
-            1,
+            2,
             OrchestrationKit.Orchestrator,
             "flow",
             "digest",
@@ -197,7 +224,7 @@ public sealed class FlowNoteSenderTests
                 Group(ItemSteps.One, "lexer", "src/tokens.py"),
                 ItemSteps.Making($"{ItemSteps.One}.agent", "a1"),
                 Working(Sender, "a1"),
-                Group(ItemSteps.Two, "parser", "src/parser.py", "web/app.js"),
+                Group(ItemSteps.Two, "parser", "src/parser.py", "web/app.js", "src/ast.py", "gen/"),
                 ItemSteps.Making($"{ItemSteps.Two}.agent", "a2"),
                 Working($"{ItemSteps.Two}.implement", "a2"),
                 Group(Ended, "reader", "src/reader.py") with { State = nameof(FlowInstanceState.Done) },

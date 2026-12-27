@@ -569,7 +569,9 @@ public sealed class OrchestratorService(
             // directory stays - and the report; never what a step's children lead (AgentKept.StepFiles), which the sweep reads - what it
             // would leave of those is asked apart (ChildSessions.Leaving). A deleted agent's are counted above where its directory still names
             // it; the run's own steps and its report are counted here, apart from its agents'.
-            if (_store.ReadFlowState(orchestrator) is not null)
+            // Told by whether the run's state is there, never by what it says: a run whose records this build refuses to read
+            // is deleted all the same.
+            if (_fileSystem.KindOf(orchestrator.FlowFile) != PathKind.None)
             {
                 var report = (_fileSystem.KindOf(orchestrator.ReportFile) == PathKind.File ? 1 : 0)
                     + (_fileSystem.KindOf(orchestrator.ReportJsonFile) == PathKind.File ? 1 : 0);

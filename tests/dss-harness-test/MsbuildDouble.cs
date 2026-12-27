@@ -411,10 +411,10 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        // The program C#'s projects are asked through runs the SDK's own MSBuild, and this one is none: each question is a start's.
-        if (request.Arguments is ["exec", var asked, ..] && asked == CSharpBuildTool.Program)
+        // The program C#'s projects are asked through runs the SDK's own MSBuild, and the one their generators run through its compiler, and this one is neither: each question and each run is a start's.
+        if (request.Arguments.Contains(CSharpBuildTool.Program))
         {
-            return Task.FromResult(Result(1, "error: the build tool double runs no program that asks MSBuild\n"));
+            return Task.FromResult(Result(1, "error: the build tool double runs no program that asks MSBuild or a compiler\n"));
         }
 
         Started.Add(request);

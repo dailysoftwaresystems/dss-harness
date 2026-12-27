@@ -1,3 +1,4 @@
+using DssHarness.Core.Build;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Testing.Affected;
 
@@ -23,6 +24,7 @@ internal static class SidesAffected
     /// <param name="sides">Both sides of each file the change is of, each path once.</param>
     /// <param name="untold">What of the change no side tells, each with why.</param>
     /// <param name="programs">Whether a leg of the repository starts programs (<see cref="AffectedRunners.StartPrograms"/>), so the files one may be made of are asked too.</param>
+    /// <param name="was">Answers what each file was, asked only where a leg's programs may be built (<see cref="AffectedAsk.Before"/>).</param>
     /// <param name="cancellationToken">Stops the sync, the compare and the reads.</param>
     public static async Task<AffectedAsk> AskAsync(
         ICodebaseGraphService graphs,
@@ -32,6 +34,7 @@ internal static class SidesAffected
         IReadOnlyList<CodeFileSides> sides,
         IReadOnlyList<FlowOwnDoubt> untold,
         bool programs,
+        Func<CancellationToken, Task<IReadOnlyList<FileBefore>>> was,
         CancellationToken cancellationToken)
     {
         // The tree's graph made or brought up to date first, as a step's start syncs the tree it works in: a compare
@@ -76,6 +79,7 @@ internal static class SidesAffected
 
         return new AffectedAsk(item, name, [], AffectedTests.Of(CodebaseAffected.Of(view, affecting, before, unseen), programs))
         {
+            Before = programs && sides.Count + untold.Count > 0 ? await was(cancellationToken).ConfigureAwait(false) : [],
             Unheld = compared.Unheld is { } unheld ? [new AffectedUnheld(unheld)] : [],
         };
     }

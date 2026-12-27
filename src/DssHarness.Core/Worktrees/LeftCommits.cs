@@ -41,9 +41,10 @@ internal sealed class LeftCommits(IGitClient gitClient, IFileSystem fileSystem)
     /// <param name="mainCheckoutRoot">The main checkout.</param>
     /// <param name="path">The agent's repository.</param>
     /// <param name="head">The commit its HEAD names; null where it names none yet.</param>
+    /// <param name="kept">Asks what the main checkout's refs name (<see cref="RefCommits"/>), once and only where git finds a commit no ref reaches.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="Results.HarnessException">git could not answer, or HEAD's log could not be read.</exception>
-    public async Task<IReadOnlySet<string>> FindAsync(string mainCheckoutRoot, string path, string? head, CancellationToken cancellationToken)
+    public async Task<IReadOnlySet<string>> FindAsync(string mainCheckoutRoot, string path, string? head, Func<Task<IReadOnlyList<string>>> kept, CancellationToken cancellationToken)
     {
         var tips = LeftBy(Log(path), head);
 
@@ -52,7 +53,13 @@ internal sealed class LeftCommits(IGitClient gitClient, IFileSystem fileSystem)
             return new HashSet<string>(StringComparer.Ordinal);
         }
 
-        var commits = await gitClient.ListBeyondEveryRefAsync(path, tips, cancellationToken).ConfigureAwait(false);
+        var commits = await gitClient.ListBeyondEveryRefAsync(path, tips, [], cancellationToken).ConfigureAwait(false);
+
+        if (commits.Count > 0)
+        {
+            commits = await gitClient.ListBeyondEveryRefAsync(path, tips, await kept().ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+        }
+
         var lost = commits.ToDictionary(commit => commit.Id, commit => commit.Parents, StringComparer.Ordinal);
         var left = lost.Keys.ToHashSet(StringComparer.Ordinal);
 

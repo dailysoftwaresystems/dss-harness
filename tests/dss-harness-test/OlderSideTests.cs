@@ -368,7 +368,7 @@ public sealed class OlderSideTests
     /// the project; one two projects took in from beside them to those two - by its path, or by a pattern none of whose files is left -, whose unchanged
     /// code calls another method without it, and to no other project's tests. So too where the graph is made only after the file is
     /// gone, as a fresh checkout's is, and nothing kept says who compiled it: the projects' own files do, or, naming code by a value
-    /// no text tells, are none, which is said of the file. Nor is one that stood in a project's own folder told to that project alone.
+    /// no text tells, or in other letter case, or importing a file git ignores, are none, which is said of the file; of a loose one, where each project file tells all it takes in, nothing is said. Nor is one that stood in a project's own folder told to that project alone.
     /// </summary>
     [Theory]
     [InlineData("loose")]
@@ -378,19 +378,22 @@ public sealed class OlderSideTests
     [InlineData("shared by pattern, fresh")]
     [InlineData("shared by pattern from a project, fresh")]
     [InlineData("shared by an import, fresh")]
+    [InlineData("shared by an ignored import, fresh")]
     [InlineData("shared by a value, fresh")]
+    [InlineData("shared by another case, fresh")]
     public async Task AFileTakenOutThatNoProjectHolds_ChoosesByTheChange_AndLeavesNoLegWhole(string how)
     {
         using var tree = await CodebaseGraphTree.CreateAsync();
         tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
         MsbuildProject Of(params string[] references) => new() { BuildWrites = false, Packages = ["xunit.v3"], References = references };
         var shared = how == "shared by path" ? "../shared/Clock.cs" : "../shared/*.cs";
+        shared = how == "shared by another case, fresh" ? "../Shared/*.cs" : shared;
         var takes = how.StartsWith("shared", StringComparison.Ordinal);
         string[] apps = ["AppOne", "AppTwo"];
 
         foreach (var app in apps)
         {
-            tree.Project($"{app}/{app}.csproj", how == "shared by an import, fresh" ? Of() with { Imports = ["../common/shared.props"] } : Of() with { Included = takes ? [shared] : [] });
+            tree.Project($"{app}/{app}.csproj", how is "shared by an import, fresh" or "shared by an ignored import, fresh" ? Of() with { Imports = ["../common/shared.props"] } : Of() with { Included = takes ? [shared] : [] });
             tree.Write($"{app}/Tests.cs", $"namespace {app};\npublic class Tests {{ [Xunit.Fact] public void Tells() {{ {(takes ? "_ = 1.Tell();" : string.Empty)} }} }}\n");
             tree.Write($"{app}/Own.cs", "internal static class Own { public static int Tell(this object at) => 2; }\n");
         }
@@ -409,9 +412,14 @@ public sealed class OlderSideTests
             tree.Project("shared/Core.csproj", Of());
         }
 
-        if (how == "shared by an import, fresh")
+        if (how is "shared by an import, fresh" or "shared by an ignored import, fresh")
         {
             tree.Write("common/shared.props", "<Project>\n  <ItemGroup>\n    <Compile Include=\"$(MSBuildThisFileDirectory)../shared/*.cs\" />\n  </ItemGroup>\n</Project>\n");
+        }
+
+        if (how == "shared by an ignored import, fresh")
+        {
+            tree.Write(".gitignore", "common/\n");
         }
 
         if (how == "shared by pattern")
@@ -465,15 +473,38 @@ public sealed class OlderSideTests
         Assert.Empty(answer.Unstated);
         Assert.DoesNotContain(answer.Doubts, doubt => doubt.Kind is GraphAffectedDoubts.Lacking or GraphAffectedDoubts.Untold);
         var said = answer.Doubts.Where(doubt => doubt.Why.Contains("no project file says it took it in", StringComparison.Ordinal)).ToList();
-        Assert.Equal(how is "loose" or "shared by path" or "shared by a value, fresh", said.Count > 0);
+        Assert.Equal(how is "shared by a value, fresh" or "shared by another case, fresh" or "shared by an ignored import, fresh", said.Count > 0);
         Assert.All(said, doubt => Assert.EndsWith(" - `dssharness test` without --affected runs every one", doubt.Why, StringComparison.Ordinal));
-        Assert.Equal(how switch { "loose" or "shared by a value, fresh" => [], "moved" => ["TillTests"], _ => new[] { "Tests", "Tests" } }, answer.Tests.Select(reach => reach.Test.Types[^1]).Order(StringComparer.Ordinal));
+        Assert.Equal(how switch { "loose" or "shared by a value, fresh" or "shared by another case, fresh" or "shared by an ignored import, fresh" => [], "moved" => ["TillTests"], _ => new[] { "Tests", "Tests" } }, answer.Tests.Select(reach => reach.Test.Types[^1]).Order(StringComparer.Ordinal));
 
         void TakeOut(string path)
         {
             File.Delete(Path.Combine(tree.Tree, path));
             changed.Add(path);
         }
+    }
+
+    /// <summary>
+    /// A C# file a change adds where no project holds it, its text kept elsewhere than in the tree, is one added all the same: its units are untold, and the legs that may compile it run whole. Red where the disk is asked
+    /// whether it was taken out.
+    /// </summary>
+    [Fact]
+    public async Task AFileAddedWhoseTextIsKeptOutsideTheTree_IsUntold_NeverTakenForOneTakenOut()
+    {
+        using var kept = new TempDirectory();
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("App/App.csproj", new MsbuildProject { BuildWrites = false, Packages = ["xunit.v3"] });
+        tree.Write("App/Tests.cs", "public class Tests { [Xunit.Fact] public void Tells() { } }\n");
+        await tree.CommitAsync();
+        var file = kept.Combine("Fresh.cs");
+        await File.WriteAllTextAsync(file, "public static class Fresh { }\n", Token);
+        var added = new CodeFileSides("tools/Fresh.cs", CodeFileSide.Nothing, new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))));
+
+        var answer = (await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", [added], [], programs: false, _ => throw new Xunit.Sdk.XunitException("No changed file says how a build is made."), Token)).Answer;
+
+        Assert.Contains(answer.Doubts, doubt => doubt.Path == "tools/Fresh.cs" && doubt.Kind == GraphAffectedDoubts.Untold && doubt.Why.Contains("no project holds it in its folder", StringComparison.Ordinal));
+        Assert.Equal(["tools/Fresh.cs"], Assert.Single(answer.Unstated).Files);
     }
 
     /// <summary>
@@ -579,7 +610,7 @@ public sealed class OlderSideTests
             changed.Add(new CodeFileSides(path, before.Length > 0 ? new CodeFileSide.Blob(before) : CodeFileSide.Nothing, File.Exists(file) ? new CodeFileSide.Bytes(file, Core.FileSystem.FileContentHash.Of(await File.ReadAllBytesAsync(file, Token))) : CodeFileSide.Nothing));
         }
 
-        return await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", changed, [], programs: false, Token);
+        return await Core.Orchestration.Flow.SidesAffected.AskAsync(tree.Service, tree.Request(), "change", "the change", changed, [], programs: false, _ => throw new Xunit.Sdk.XunitException("No changed file says how a build is made."), Token);
     }
 
     /// <summary><paramref name="inner"/>, but its older side bound by none, which the contract's own answer says.</summary>

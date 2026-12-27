@@ -23,7 +23,6 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="Refused">Every answer handed over through the inbox that the run refused, as its file of questions holds them; null where none was.</param>
 /// <param name="AffectedTests">Each key's test units the run kept, as its own record of them holds them; null where the state was read from no record.</param>
 /// <param name="NextRound">Every issue the run owes its next round, as its own file of them holds it; none where the run's directory holds no file of them.</param>
-/// <param name="AffectedBeganSchema1">Whether a release from 0.6.21 to 0.7.2 began the run, as its record of affected tests says (<see cref="FlowAffectedTestsFile.BeganSchema1"/>).</param>
 /// <param name="AffectedUnknownsSaid">Every why the run's record of affected tests has said which tests an entry selects is not known (<see cref="FlowAffectedTestsFile.UnknownsSaid"/>); null where the state was read from no record.</param>
 /// <param name="LastRecordAt">
 /// When the session before last wrote a record - its last whole event's time, every state change writing one - the
@@ -41,7 +40,6 @@ public sealed record FlowResumeState(
     IReadOnlyList<FlowAffectedTests>? AffectedTests = null,
     IReadOnlyList<FlowNextIssue>? NextRound = null,
     DateTimeOffset? LastRecordAt = null,
-    bool AffectedBeganSchema1 = false,
     IReadOnlyList<string>? AffectedUnknownsSaid = null)
 {
     /// <summary>
@@ -49,7 +47,7 @@ public sealed record FlowResumeState(
     /// the word of each class, the hold, each queue's word, each tree's place, the quiet, and each step taken back.
     /// Each step of <see cref="File"/> says its own words - or, where the walk did not decide it, the queue it waits in, and the tree of
     /// its own it claims there (<see cref="FlowStepRecord.Queue"/>, <see cref="FlowStepRecord.OwnTree"/>) - and the engine that takes the run up splits each open wait by its turns and goes
-    /// on from it, so its first write says only what differs. None for a state an earlier release wrote.
+    /// on from it, so its first write says only what differs.
     /// </summary>
     internal FlowWaitsStanding Waits { get; init; } = FlowWaitsStanding.None;
 
@@ -177,8 +175,7 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
     /// </param>
     /// <exception cref="HarnessException">
     /// The run holds no state, its questions, its issues or its affected tests; a record does not read; a record names a handoff its
-    /// directory does not hold; a record is in a shape only a release older than 0.7.0 wrote
-    /// (<see cref="FlowPlaced.RefuseWhatOnlyOlderReleasesWrote"/>);
+    /// directory does not hold;
     /// or the definition differs (<see cref="HarnessExit.Refused"/>); or the run's events could not be
     /// read (<see cref="OrchestrationStore.ReadEvents"/>, <see cref="HarnessExit.FileFailed"/>), nothing of the run written.
     /// </exception>
@@ -305,33 +302,18 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
         reconciled = asked.Reconciled;
         RefuseAQuestionOfNoStep(questions, reconciled);
 
-        // A record in a shape only a release older than 0.7.0 wrote - a triage that names no attempt of what reported its issue, a
-        // group that ended and keeps no place of its ending, a visit of the recovery that keeps no thread, or no list of
-        // what it sent the run back to once it ended done, a handler's visit that names no attempt of what raised it, or a
-        // redirect owed that names no question beside the one its step asked for it, which every release from 0.7.0 on names
-        // in the question's own write - is refused, still before anything is written, its own record read as the index's was
-        // (FlowPlaced.Of), beside the run's questions as the take-up holds them: this build reads no such record by a path of
-        // its own, and never guesses at what such a release left out.
-        FlowPlaced.RefuseWhatOnlyOlderReleasesWrote(reconciled.Steps, tree, _layout.Name, file.Definition, ids.Said, reconciled.Redirects ?? [], questions.Questions, ids);
-
-        if (FlowInputs.OnlyOlderReleasesWrote(frozen, file) is { } older)
-        {
-            throw FlowPlaced.OnlyOlder(_layout.Name, file.Definition, older);
-        }
-
         var handoffs = HandoffsOf(reconciled);
 
         // Each step's tellings, read from its log by its record before anything is written: a log that does not hold what
         // its record names refuses the resume, naming it.
         var told = new Dictionary<string, IReadOnlyList<FlowStepToldLine>>(StringComparer.Ordinal);
 
-        foreach (var step in reconciled.Steps.Where(step => step.ToldKept is not null || step.Told is { Count: > 0 }))
+        foreach (var step in reconciled.Steps.Where(step => step.ToldKept is not null))
         {
             told[step.Instance] = _store.ReadStepTold(_layout, step, ids).Lines;
         }
 
-        // Read by the steps as they now stand, before anything is written: an entry a release from 0.6.21 to 0.7.2 kept is
-        // of the work item of the step that kept it, as the engine reads each step's item (FlowAffectedTestsFile.AsWritten).
+        // Read by the steps as they now stand, before anything is written.
         var affected = _store.ReadAffectedTests(_layout, FlowItems.Of(reconciled))
             ?? throw Missing(_layout.AffectedTestsFile, "its affected tests", "the tests its finished work affects would be lost from every step that reads run.affectedTests");
 
@@ -366,34 +348,14 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
             _store.WriteStepRecord(Path.Combine(_layout.InstanceDirectory(_fileSystem, keeper.Instance, keeper.Agent), OrchestratorLayout.StepRecordFileName), keeper);
         }
 
-        // An earlier build's tellings, kept inside a step's record, made the step's log whole once - here, at the resume's
-        // turn, its own record written naming the log - so the index written next names it too, and no record any write of
-        // this session makes holds neither form, whether or not the step is ever written again.
-        reconciled = reconciled with { Steps = [.. reconciled.Steps.Select(step => step.ToldKept is null && told.TryGetValue(step.Instance, out var lines) && lines.Count > 0 ? ToldWhole(step, lines) : step)] };
-
         // Written in the run's own section over the state as it stands there, so a request another command closed or took
         // back since it was read above is kept (FlowState.Over); a state that no longer reads refuses the resume, as it does
-        // above. A run an earlier release wrote last is turned here: its steps go to the log of them, and its state names it.
+        // above.
         var written = _store.WriteFlowOver(_layout, reconciled);
 
-        return new FlowResumeState(written.File, differing, adopted, handoffs, questions.Questions, issues.Issues, questions.Refused, affected.Entries, next, events.Count > 0 ? events[^1].At : null, affected.BeganSchema1, affected.UnknownsSaid) { Waits = waits, EventsRead = eventsRead, Steps = written.Steps, Told = told };
+        return new FlowResumeState(written.File, differing, adopted, handoffs, questions.Questions, issues.Issues, questions.Refused, affected.Entries, next, events.Count > 0 ? events[^1].At : null, affected.UnknownsSaid) { Waits = waits, EventsRead = eventsRead, Steps = written.Steps, Told = told };
     }
 
-
-    /// <summary>
-    /// The record of <paramref name="step"/>, which an earlier build kept its tellings in, once its log is made whole of
-    /// <paramref name="lines"/> (<see cref="OrchestrationStore.MakeStepTold"/>): written in its own directory naming the log,
-    /// and holding no telling of its own.
-    /// </summary>
-    private FlowStepRecord ToldWhole(FlowStepRecord step, IReadOnlyList<FlowStepToldLine> lines)
-    {
-        var directory = _layout.InstanceDirectory(_fileSystem, step.Instance, step.Agent);
-        _fileSystem.CreateDirectory(directory);
-
-        var whole = step with { Told = null, ToldKept = _store.MakeStepTold(directory, lines) };
-        _store.WriteStepRecord(Path.Combine(directory, OrchestratorLayout.StepRecordFileName), whole);
-        return whole;
-    }
 
     /// <summary>
     /// Every step record the run's directories hold - the run's, then each agent's - by instance id, each with any handoff its

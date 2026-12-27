@@ -124,7 +124,7 @@ public sealed partial class HelpTests
             "what the queue weighs each unit by and each tenant's deficit in admission-<machine id>.queue.json, the times units of each name held their slots in admission-<machine id>.durations, the room the legs claim in "
                 + "admission-<machine id>.room.json, when each was let start in admission-<machine id>.starts.json, and the memory each took in "
                 + "admission-<machine id>.peaks; and the first three of the process class's in admission-<machine id>.process.json, .process.queue.json and "
-                + ".process.durations, which a build from before shards asked for slots never reads",
+                + ".process.durations",
             "one class of a machine's dispatch queue: heavy legs, the shards of legs' tests ('help shards') and reasoning agents, each with its own capacity. "
                 + "Heavy legs and shards ask it, by the one rule below; the agent class is shown with its capacity.",
             "Every shard takes a slot of its class, whether or not the machine declares admission - where it does not, by the built-in values - "

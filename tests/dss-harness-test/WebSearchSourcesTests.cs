@@ -139,7 +139,6 @@ public sealed class WebSearchSourcesTests
     [Theory]
     [InlineData("""{ "sources": { "gov": { "kind": "json-api", "url": "https://gov.test/?q={query}", "title": "{@.t}", "link": "{@.u}" } } }""", "agentWebSearch.sources.gov (json-api): 'items' is missing: a source of kind 'json-api' gives it - a JSONPath query of the answer that finds the array of results, as $.results")]
     [InlineData("""{ "sources": { "gov": { "kind": "sitemap", "site": "https://gov.test", "url": "https://gov.test" } } }""", "agentWebSearch.sources.gov (sitemap): 'url' is no key a source of kind 'sitemap' takes; it takes kind, tags, description, terms, enabled, perMinute, perDay, pageSize, credential, site, sitemap, include, exclude, refreshDays")]
-    [InlineData("""{ "sources": { "mdn": { "maxPages": 6000 } } }""", "agentWebSearch.sources.mdn (sitemap): 'maxPages' is no longer read: an index holds every page its robots.txt allows and include names, read a page at a time and searched as it grows; delete the key")]
     [InlineData("""{ "sources": { "gov": { "kind": "duckduckgo" } } }""", "agentWebSearch.sources.gov (duckduckgo): 'kind' is 'duckduckgo', which is no kind; the kinds are feed, json-api, opensearch, sitemap")]
     [InlineData("""{ "sources": { "gov": { "url": "https://gov.test/?q={query}" } } }""", "agentWebSearch.sources.gov: 'kind' is missing: a source names its kind, one of feed, json-api, opensearch, sitemap")]
     [InlineData("""{ "sources": { "gov": 3 } }""", "agentWebSearch.sources.gov is an object of the source's keys, and is 3")]
@@ -156,20 +155,6 @@ public sealed class WebSearchSourcesTests
     [InlineData("""{ "defaults": ["gov"] }""", "agentWebSearch.defaults names 'gov', which is no source or tag of agentWebSearch; sources: stackoverflow, github-repos, github-issues, nuget, npm, pub-dev, learn, mdn, wikipedia, hackernews, readthedocs; tags: qa, code, packages, dotnet, js, dart, docs, docs-web, reference, blogs, docs-rtd")]
     public void AWebSearchThatCannotBeUsed_IsRefused_NamingWhere(string section, string? problem)
         => Assert.Equal(problem is null ? [] : [problem], Of(section).Problems);
-
-    /// <summary>
-    /// The count of results a step's source once gave is retired - every result of a page is given, and the next page is
-    /// asked for by web_search's page - and a configuration that still writes it is refused naming what took its place,
-    /// before anything else of it is read.
-    /// </summary>
-    [Fact]
-    public void ResultsPerSource_IsRefusedNamingPage()
-    {
-        const string Said = "agentWebSearch.resultsPerSource is no longer read: a source gives every result of the page it answers, and an agent asks for the next page by web_search's page, each request counted against maxPerStep; delete the key";
-
-        Assert.Contains(Said, MisplacedKeys.In("""{ "agentWebSearch": { "maxPerStep": 5, "resultsPerSource": 3 } }"""));
-        Assert.DoesNotContain(MisplacedKeys.In("""{ "agentWebSearch": { "maxPerStep": 5 } }"""), said => said.Contains(WebSearchSources.ResultsPerSourceKey, StringComparison.Ordinal));
-    }
 
     /// <summary>
     /// A source turned off is left out of the defaults, never refused there - turning one off is one key of its own - and a

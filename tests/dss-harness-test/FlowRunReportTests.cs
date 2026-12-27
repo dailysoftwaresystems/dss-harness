@@ -926,6 +926,91 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// Each leg an attempt ran in shards is told with every shard's time, verdict and units, the slowest and the fastest, the first of those alike, and how many of them ran; a leg that was not split is not among them,
+    /// and a run with none says nothing of it. The same bytes twice.
+    /// </summary>
+    [Fact]
+    public void ALegsShards_AreTold_WithTheSlowest_TheFastest_AndWhatDidNotPass()
+    {
+        var source = Source();
+        var legs = new FlowStepLeg[]
+        {
+            new("wsl", "failed", 1900, Shards: [new(1, 3, 120, "passed", 40), new(2, 3, 1860.04, "passed", 41), new(3, 3, 120, "failed", 40)]),
+            new("native", "passed", 60),
+            new("mac", "failed", 9, Shards: [new(2, 2, 7.25, "passed", 1)]),
+        };
+
+        var measured = source with
+        {
+            Flow = source.Flow with
+            {
+                Steps = [.. source.Flow.Steps.Select(step => step.Instance == "a" ? step with { Measure = step.Measure! with { Attempts = [step.Measure.Attempts![0] with { Legs = legs }] } } : step)],
+            },
+        };
+
+        var report = FlowRunReport.Of(measured);
+
+        Assert.Equal(
+            """[{"id":"a@1/wsl","step":"a","attempt":1,"leg":"wsl","count":3,"slowest":2,"fastest":1,"shards":[{"index":1,"seconds":120,"verdict":"passed","units":40},{"index":2,"seconds":1860,"verdict":"passed","units":41},{"index":3,"seconds":120,"verdict":"failed","units":40}]},"""
+                + """{"id":"a@1/mac","step":"a","attempt":1,"leg":"mac","count":2,"slowest":2,"fastest":2,"shards":[{"index":2,"seconds":7.3,"verdict":"passed","units":1}]}]""",
+            report["shards"]!.ToJsonString());
+        Assert.Equal(report.ToJsonString(), FlowRunReport.Of(measured).ToJsonString());
+
+        Assert.Equal(
+            ["  a@1/wsl: 3 shard(s); slowest 2/3 1860.0 s of 41 unit(s), fastest 1/3 120.0 s of 40 unit(s); 3/3 failed", "  a@1/mac: 2 shard(s), 1 of them run, 2/2 7.3 s of 1 unit(s)"],
+            FlowRunReport.Text(report).Split('\n').SkipWhile(line => line != "shards:").Skip(1).TakeWhile(line => line.Length > 0));
+        Assert.Contains("## Shards\n\n- a@1/wsl: 3 shard(s);", FlowRunReport.Markdown(report), StringComparison.Ordinal);
+        Assert.Empty(FlowRunReport.Of(source)["shards"]!.AsArray());
+        Assert.DoesNotContain("## Shards", FlowRunReport.Markdown(FlowRunReport.Of(source)), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What the choice of tests saved is told of each leg and in all: the units listed and run, how long they worked - every shard's time added, else the test phase's - and an estimate of all that was listed, each unit
+    /// left out as long as its leg's that ran; a choice of none is nought of the same, and a leg that no attempt timed is counted and not estimated.
+    /// </summary>
+    [Fact]
+    public void WhatTheChoiceOfTestsSaved_IsTold_InUnitsAndInSecondsEstimated()
+    {
+        static AffectedLeg Leg(string name, int listed, int ran, bool whole = false)
+            => new(name, listed, [.. Enumerable.Range(0, ran).Select(at => new AffectedUnit($"U{at}", AffectedSources.Changes, [], [], []))], [], whole);
+
+        static FlowAffectedTests Entry(string key, string by, params AffectedLeg[] legs) => new(key, [], by, Began) { Legs = legs };
+
+        var source = Source();
+        var measured = new Dictionary<string, FlowStepLeg[]>(StringComparer.Ordinal)
+        {
+            ["a"] = [new("wsl", "passed", 100, Phases: [new("build", 90), new("test", 9)], Shards: [new(1, 2, 3, "passed", 1), new(2, 2, 5, "passed", 3)]), new("mac", "passed", 50, Phases: [new("build", 40), new("test", 10)])],
+            ["b"] = [new("native", "passed", 7, Phases: [new("build", 7)])],
+        };
+        var run = source with
+        {
+            Affected = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", Began,
+            [
+                Entry("one", "a", Leg("wsl", 10, 4), Leg("mac", 5, 0, whole: true)),
+                Entry("two", "b", Leg("wsl", 10, 0), Leg("native", 6, 2)),
+            ]),
+            Flow = source.Flow with
+            {
+                Steps = [.. source.Flow.Steps.Select(step => measured.TryGetValue(step.Instance, out var legs) ? step with { Measure = step.Measure! with { Attempts = [.. step.Measure.Attempts!.SkipLast(1), step.Measure.Attempts![^1] with { Legs = legs }] } } : step)],
+            },
+        };
+
+        var report = FlowRunReport.Of(run);
+        var affected = report["affectedTests"]!;
+
+        // Two seconds a unit of wsl's: six left out of the first choice, all ten of the second.
+        Assert.Equal(
+            ["wsl 10 4 8 20", "mac 5 5 10 10", "wsl 10 0 0 20", "native 6 2  "],
+            affected["entries"]!.AsArray().SelectMany(entry => entry!["legs"]!.AsArray()).Select(leg => $"{leg!["id"]} {leg["listed"]} {leg["ran"]} {leg["ranSeconds"]} {leg["wholeSeconds"]}"));
+        Assert.EndsWith(""","listed":31,"ran":11,"ranSeconds":18,"wholeSeconds":50,"untimed":1}""", affected["totals"]!.ToJsonString(), StringComparison.Ordinal);
+        Assert.Contains(
+            "\n  ran 11 of 31 listed unit(s) (35.5%): 18.0 s of an estimated 50.0 s, each unit left out taken as long as its leg's that ran; 1 choice(s) of a leg not timed, so of no time told\n",
+            FlowRunReport.Text(report),
+            StringComparison.Ordinal);
+        Assert.Equal(report.ToJsonString(), FlowRunReport.Of(run).ToJsonString());
+    }
+
+    /// <summary>
     /// The run's record of affected tests is a section of its own, alike in every form: each entry as it reads, each of
     /// its legs' choice counted by what chose each unit, each unit a check named of which a leg's runner lists a unit no
     /// change chose - what the graph missed, said only where every leg chose, and never of a name its runner
@@ -938,7 +1023,7 @@ public sealed class FlowRunReportTests
     {
         var chose = new AffectedLeg(
             "wsl",
-            3,
+            8,
             [
                 new AffectedUnit("A.1", AffectedSources.Changes, ["t:A"], [new ChangeAsked("src/a.cs")], []),
                 new AffectedUnit("Check.1", AffectedSources.Named, [], [], []),
@@ -973,13 +1058,13 @@ public sealed class FlowRunReportTests
         Assert.Equal(["items[0]", "items[1]", "verify"], affected["entries"]!.AsArray().Select(entry => entry!["id"]!.GetValue<string>()));
         Assert.Equal([a.Told(), b.Told(), step.Told()], affected["entries"]!.AsArray().Select(entry => entry!["said"]!.GetValue<string>()));
         Assert.Equal(
-            """[{"id":"wsl","listed":3,"changes":1,"named":2,"filter":1,"whole":null}]""",
+            """[{"id":"wsl","listed":8,"ran":4,"ranSeconds":null,"wholeSeconds":null,"changes":1,"named":2,"filter":1,"whole":null}]""",
             affected["entries"]![0]!["legs"]!.ToJsonString());
         Assert.Equal(["Check.1"], affected["entries"]![0]!["missed"]!.AsArray().Select(unit => unit!.GetValue<string>()));
         Assert.Equal(["Check.2"], affected["entries"]![0]!["besides"]!.AsArray().Select(unit => unit!.GetValue<string>()));
         Assert.Empty(affected["entries"]![1]!["missed"]!.AsArray());
         Assert.Equal(
-            """{"entries":3,"changes":1,"named":2,"filter":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":1,"besides":1}""",
+            """{"entries":3,"changes":1,"named":2,"filter":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":1,"besides":1,"listed":16,"ran":4,"ranSeconds":null,"wholeSeconds":null,"untimed":2}""",
             affected["totals"]!.ToJsonString());
 
         string[] lines =
@@ -990,6 +1075,7 @@ public sealed class FlowRunReportTests
             b.Told(),
             step.Told(),
             "in all, 3 entr(ies): unit(s) chosen for the changes 1, named 2, listed under a filter as a person wrote it 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 1; unit(s) run besides 1",
+            "ran 4 of 16 listed unit(s) (25.0%); 2 choice(s) of a leg not timed, so of no time told",
         ];
 
         Assert.Contains($"affected tests:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);
@@ -998,10 +1084,10 @@ public sealed class FlowRunReportTests
         Assert.Null(FlowRunReport.Of(Source())["affectedTests"]);
         Assert.DoesNotContain("affected tests", FlowRunReport.Text(FlowRunReport.Of(Source())), StringComparison.Ordinal);
 
-        var unread = FlowRunReport.Of(source with { Affected = null, AffectedUnread = ("/r/affected-tests.json", new StoreUnread("its schema is 3, and this build reads 1 and 2", AsOne: true)) });
+        var unread = FlowRunReport.Of(source with { Affected = null, AffectedUnread = ("/r/affected-tests.json", new StoreUnread("its schema is 3, and this build reads 2", AsOne: true)) });
 
         Assert.Contains(
-            $"'/r/affected-tests.json' does not read: its schema is 3, and this build reads 1 and 2 - so the report says nothing of the tests the run's work items affected",
+            $"'/r/affected-tests.json' does not read: its schema is 3, and this build reads 2 - so the report says nothing of the tests the run's work items affected",
             unread["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
     }
 
@@ -1061,7 +1147,7 @@ public sealed class FlowRunReportTests
             var misplaced = FlowRunReport.Of(source with { Flow = source.Flow with { Steps = [.. source.Flow.Steps.Select(record => record.Instance == "b" ? record with { Step = step, Place = place } : record)] } });
 
             Assert.Equal(
-                [$"'{source.Layout.FlowFile}', the record of 'b', {why} - so the report names no critical path: the steps' dependencies are the definition's"],
+                [$"'{source.Layout.StepsFile}', the record of 'b', {why} - so the report names no critical path: the steps' dependencies are the definition's"],
                 misplaced["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
             Assert.Empty(misplaced["criticalPath"]!.AsArray());
             Assert.Equal(["a", "b", "c"], misplaced["steps"]!.AsArray().Select(row => row!["step"]!.GetValue<string>()));
@@ -1170,8 +1256,7 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
-    /// The verb reads the run's record of affected tests from disk into its report - one a release from 0.6.21 to 0.7.2 wrote as what it says,
-    /// each unit it kept one of no known giver; a record that is there and does not read is a note in the report, naming the
+    /// The verb reads the run's record of affected tests from disk into its report; a record that is there and does not read is a note in the report, naming the
     /// file it stands in, which answers 0 all the same, never a refusal of the whole read.
     /// </summary>
     [Fact]
@@ -1190,32 +1275,6 @@ public sealed class FlowRunReportTests
         Assert.Equal(
             [entry.Told()],
             JsonNode.Parse(read.StandardOutput)!["report"]!["affectedTests"]!["entries"]!.AsArray().Select(each => each!["said"]!.GetValue<string>()));
-
-        _ = EarlierRelease.KeepWhole(layout.AffectedTestsFile, """
-            {
-              "schema": 1,
-              "run": "o1",
-              "updatedAt": "2026-12-01 10:00:00",
-              "entries": [
-                {
-                  "key": "verify",
-                  "units": [
-                    "Plan.*"
-                  ],
-                  "by": "verify",
-                  "at": "2026-12-01 10:00:00"
-                }
-              ]
-            }
-            """);
-
-        var older = await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken);
-
-        Assert.Equal(
-            ["'verify': a release from 0.6.21 to 0.7.2 kept its units without saying who gave each - a filter a person wrote, or a name an agent's expression yielded, so none is given a runner, and every leg runs whole at the gate: Plan.*"],
-            JsonNode.Parse(older.StandardOutput)!["report"]!["affectedTests"]!["entries"]!.AsArray().Select(each => each!["said"]!.GetValue<string>()));
-
-        await IsANoteAsync(EarlierRelease.KeepWhole(layout.AffectedTestsFile, "null"), "it holds null");
 
         File.WriteAllText(layout.AffectedTestsFile, "null\n");
         await IsANoteAsync(layout.AffectedTestsFile, "line 1: it holds null");
@@ -1956,7 +2015,7 @@ public sealed class FlowRunReportTests
                 dependsOn: [b]
             """);
         var flow = new FlowFile(
-            1,
+            2,
             "r1",
             "flow",
             "digest",

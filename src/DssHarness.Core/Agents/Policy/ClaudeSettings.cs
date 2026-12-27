@@ -213,7 +213,7 @@ public static class ClaudeSettings
     {
         // Each place by each spelling it is given: two spellings of one place deny it twice, and two places are never taken
         // for one, whose deny would then be left out. Each root with how names compare beneath it, as its own volume says.
-        var roots = ground.Roots(StringComparison.Ordinal)
+        var roots = ground.Roots(StringComparison.Ordinal).Concat(ground.RuleRoots)
             .Select(root => (Text: SlashedByItsKind(root), Names: names(root)))
             .DistinctBy(root => root.Text, StringComparer.Ordinal)
             .ToList();

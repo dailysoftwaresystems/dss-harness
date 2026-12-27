@@ -184,7 +184,7 @@ public sealed class CommitStepRunner(
             return FlowStepResult.Ended(
                 passed: false,
                 HarnessExit.Refused,
-                $"{Names.Line([.. changed.Select(path => $"'{path.Path}' (folded by '{run.Ids.Said(path.LeftBy)}')")], $"git status, against the run's {Path.GetFileName(store.StandsIn(layout.FoldsFile))}")} {(changed.Count == 1 ? "has" : "have")} changed since; "
+                $"{Names.Line([.. changed.Select(path => $"'{path.Path}' (folded by '{run.Ids.Said(path.LeftBy)}')")], $"git status, against the run's {Path.GetFileName(layout.FoldsFile)}")} {(changed.Count == 1 ? "has" : "have")} changed since; "
                 + $"commit or restore {(changed.Count == 1 ? "it" : "them")}, then resume. Nothing was staged.");
         }
 

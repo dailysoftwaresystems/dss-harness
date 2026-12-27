@@ -531,24 +531,24 @@ public sealed class OrchestratorServiceTests
     }
 
     /// <summary>
-    /// A worker an earlier version of this tool kept beside an agent's worktree is known to nothing here: the listing
+    /// A repository somebody made beside an agent's worktree is known to nothing here: the listing
     /// says it as any directory holding a .git entry git records no worktree at, deleting its agent leaves it, and its
     /// orchestrator is not deleted while it is there - deleting it would delete what nothing here can tell - until a
     /// person who has looked in it deletes it by hand.
     /// </summary>
     [Fact]
-    public async Task AWorkerAnEarlierVersionKeptBesideAnAgent_IsAPersonsToDelete_AndHoldsItsOrchestratorUntilThen()
+    public async Task ARepositoryMadeBesideAnAgent_IsAPersonsToDelete_AndHoldsItsOrchestratorUntilThen()
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var worktree = await kit.CreateAgentAsync("ag");
-        var old = await WorkerAsync(kit, worktree + ".mutation-357e24cw-1");
+        var old = await WorkerAsync(kit, worktree + ".other");
 
         var listed = await kit.Harness.WorktreeService.ListAsync(kit.Main, Token);
 
         Assert.Equal(["o1/ag"], listed.Select(listing => listing.Name));
         Assert.Contains(
-            $"list-worktree: WARN - 'o1/ag.mutation-357e24cw-1' holds a .git entry, and git records no worktree there: {WorktreeInspector.UnrecordedWhy}. "
+            $"list-worktree: WARN - 'o1/ag.other' holds a .git entry, and git records no worktree there: {WorktreeInspector.UnrecordedWhy}. "
             + $"It is not listed, and no worktree can be made at its path until it is gone; look inside for anything wanted, then delete '{old}'.",
             kit.Harness.StandardError.ToString(),
             StringComparison.Ordinal);
@@ -1153,7 +1153,7 @@ public sealed class OrchestratorServiceTests
         }
 
         var older = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o0");
-        kit.Harness.OrchestrationStore.WriteFlow(older, new FlowFile(1, "o0", "flow", "digest", new Dictionary<string, string>(), "Done", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
+        kit.Harness.OrchestrationStore.WriteFlow(older, new FlowFile(2, "o0", "flow", "digest", new Dictionary<string, string>(), "Done", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
         var log = File.ReadAllText(older.StepsFile);
         var shape = $"\"schema\":{FlowStepsLog.Schema}";
         Assert.Contains(shape, log, StringComparison.Ordinal);
@@ -1200,7 +1200,7 @@ public sealed class OrchestratorServiceTests
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var harness = kit.Harness;
         var layout = kit.Layout;
-        harness.OrchestrationStore.WriteFlow(layout, new FlowFile(1, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
+        harness.OrchestrationStore.WriteFlow(layout, new FlowFile(2, "o1", "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [], [], DateTimeOffset.UnixEpoch));
         var hold = how.StartsWith("another", StringComparison.Ordinal);
 
         if (!hold)

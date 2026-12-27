@@ -34,11 +34,16 @@ public interface IWorktreeService : IUseCase
     /// directory named for its orchestrator. Each name is held to worktrees.maxNameLength where the repository sets it,
     /// and the whole path to the path budget, as create-worktree holds a plain one.
     /// </summary>
+    /// <param name="startDirectory">A directory in the repository.</param>
+    /// <param name="address">The worktree's address.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="commit">The commit an orchestrator's agent's is made at; the main checkout's HEAD where null, as every plain one is.</param>
     /// <exception cref="HarnessException">As for <see cref="CreateAsync"/>.</exception>
     Task<WorktreeOutcome> CreateAtAsync(
         string startDirectory,
         WorktreeAddress address,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? commit = null);
 
     /// <summary>
     /// Removes a worktree, everything under it and git's record of it. Unless
@@ -315,6 +320,9 @@ public sealed record WorktreeOutcome(CommandOutcome Outcome, string Name, string
     /// </summary>
     public string? BaseCommit { get; init; }
 
+    /// <summary>What is said of each submodule the commit of an agent's worktree records: that it was placed, or that it is empty there, why, and what brings it. Empty where it records none, and for anything but a creation.</summary>
+    public IReadOnlyList<string> Submodules { get; init; } = [];
+
     /// <summary>
     /// Whether a deletion found nothing of the worktree anywhere - no directory, no record of git's, no copy a host keeps of
     /// it - and so had nothing to remove (<see cref="NothingOf"/>): refused to whoever asked to delete a worktree by that
@@ -521,7 +529,8 @@ public sealed class WorktreeService(
     public async Task<WorktreeOutcome> CreateAtAsync(
         string startDirectory,
         WorktreeAddress address,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? commit = null)
     {
         ArgumentNullException.ThrowIfNull(address);
 
@@ -535,18 +544,19 @@ public sealed class WorktreeService(
             }
         }
 
-        return await CreateAtCoreAsync(context, address, cancellationToken).ConfigureAwait(false);
+        return await CreateAtCoreAsync(context, address, cancellationToken, commit).ConfigureAwait(false);
     }
 
     /// <summary>Creates the worktree at <paramref name="address"/>, whose names were checked already.</summary>
     private async Task<WorktreeOutcome> CreateAtCoreAsync(
         HarnessContext context,
         WorktreeAddress address,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? commit = null)
     {
         var path = address.PathUnder(context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root));
         AgentRepositoryProof? proved = null;
-        var made = await ForgettingAsync(path, () => MakeAtAsync(context, address, proof => proved = proof, cancellationToken)).ConfigureAwait(false);
+        var made = await ForgettingAsync(path, () => MakeAtAsync(context, address, proof => proved = proof, commit, cancellationToken)).ConfigureAwait(false);
 
         // What was known of a tree there before is forgotten; what the making proved of the one that is there now is kept.
         if (proved is not null)
@@ -562,6 +572,7 @@ public sealed class WorktreeService(
         HarnessContext context,
         WorktreeAddress address,
         Action<AgentRepositoryProof?> proves,
+        string? commit,
         CancellationToken cancellationToken)
     {
         var layout = context.Layout;
@@ -614,11 +625,11 @@ public sealed class WorktreeService(
         }
 
         // What the worktree holds below it - the deeper of the files the repository tracks at the main checkout's HEAD,
-        // where every worktree is made, and the build a leg of this machine makes in it - reckoned by the one owner a
+        // where every worktree is made but one asked at a commit, and the build a leg of this machine makes in it - reckoned by the one owner a
         // run's start check asks too, so a run that passed its start never fails here on a worktree it needs. Where no
         // limit holds a path, nothing is listed for one.
         //
-        // The main checkout's HEAD is read once, for the room its files take and for the making of an agent's tree at it, with
+        // That commit is read once, for the room its files take and for the making of an agent's tree at it, with
         // what else that making asks of the checkout: the tree is made at the very commit whose files were counted.
         int files;
         string? head = null;
@@ -629,12 +640,12 @@ public sealed class WorktreeService(
         {
             if (_pathBudget.Bounds(settings.PathLimit))
             {
-                source = address.IsNested ? await repositories.SourceAsync(layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false) : null;
-                head = source?.Head ?? await _gitClient.ResolveCommitAsync(layout.MainCheckoutRoot, "HEAD", cancellationToken).ConfigureAwait(false);
+                source = address.IsNested ? await repositories.SourceAsync(layout.MainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false) : null;
+                head = source?.Head ?? await _gitClient.ResolveCommitAsync(layout.MainCheckoutRoot, commit ?? "HEAD", cancellationToken).ConfigureAwait(false);
             }
 
             files = head is not null
-                ? await WorktreeRoom.ForFilesAsync(_gitClient, layout.MainCheckoutRoot, head, cancellationToken).ConfigureAwait(false)
+                ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, layout.MainCheckoutRoot, head, cancellationToken, agents: address.IsNested).ConfigureAwait(false)
                 : 0;
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
@@ -658,6 +669,7 @@ public sealed class WorktreeService(
         _fileSystem.CreateDirectory(parent);
 
         string? baseCommit;
+        IReadOnlyList<string> submodules = [];
 
         if (address.IsNested)
         {
@@ -665,7 +677,7 @@ public sealed class WorktreeService(
             // worktrees, which share the main checkout's refs and objects with whatever runs in them. Its making keeps the
             // commit it is made at alive first, and takes back whatever it made where it fails.
             var made = await repositories
-                .MakeAsync(layout.MainCheckoutRoot, address, path, cancellationToken, source)
+                .MakeAsync(layout.MainCheckoutRoot, address, path, cancellationToken, source, commit)
                 .ConfigureAwait(false);
 
             if (made.Failure is { } failure)
@@ -674,6 +686,7 @@ public sealed class WorktreeService(
             }
 
             baseCommit = made.BaseCommit;
+            submodules = made.Submodules ?? [];
             proves(made.Proved);
         }
         else
@@ -706,6 +719,7 @@ public sealed class WorktreeService(
         }
 
         var details = baseCommit is null ? new List<string> { path } : [path, $"base {ReportText.Commit(baseCommit)}"];
+        details.AddRange(submodules);
 
         return new WorktreeOutcome(
             CommandOutcome.Ok($"created worktree '{worktreeName}'", details),
@@ -713,6 +727,7 @@ public sealed class WorktreeService(
             path)
         {
             BaseCommit = baseCommit,
+            Submodules = submodules,
         };
     }
 
@@ -767,7 +782,7 @@ public sealed class WorktreeService(
         string worktreeName,
         CancellationToken cancellationToken)
     {
-        var unforgotten = await WorktreeKeepalive.ForgetAsync(_gitClient, layout.MainCheckoutRoot, worktreeName, cancellationToken).ConfigureAwait(false);
+        var unforgotten = await WorktreeKeepalive.ForgetAsync(_gitClient, _fileSystem, layout.MainCheckoutRoot, worktreeName, cancellationToken).ConfigureAwait(false);
 
         foreach (var (reference, why) in unforgotten)
         {
@@ -2838,7 +2853,9 @@ public sealed class WorktreeService(
         // git's exit code is not taken as proof the copy exists: a hook, a filter or a scanner can take it away between
         // git's success and here.
         return _fileSystem.IsDirectory(path, out var unlooked)
-            ? new WorktreeOutcome(CommandOutcome.Ok($"made a copy of commit {ReportText.Commit(commit)}", [path]), name, path) { BaseCommit = commit }
+            ? await new AgentSubmodules(_gitClient, _fileSystem).PlaceMovedAsync(null, mainCheckoutRoot, path, commit, listed: null, discards: false, cancellationToken).ConfigureAwait(false) is { Failure: { } unplaced }
+            ? WorktreeOutcome.Failed(GitFailure.Answer($"git made the copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}', and {ReportText.Sentence(unplaced)}"))
+            : new WorktreeOutcome(CommandOutcome.Ok($"made a copy of commit {ReportText.Commit(commit)}", [path]), name, path) { BaseCommit = commit }
             : LookedFiles.MayBeThere(unlooked)
             ? Failed(
                 KnownCauses.UnplacedCode(unlooked),
@@ -2869,9 +2886,22 @@ public sealed class WorktreeService(
             return Failed($"git was not asked to move the copy at '{ReportText.Printable(path)}' to commit {ReportText.Commit(commit)}: a link stands there, and nothing it leads to is the copy's.");
         }
 
-        var moved = await _gitClient.RunAsync(path, ["checkout", "--detach", "--force", commit], cancellationToken: cancellationToken).ConfigureAwait(false);
+        // Its submodules move with it, as an agent's tree's do; what a build left in one stays, as in the copy.
+        var modules = new AgentSubmodules(_gitClient, _fileSystem);
+        var listed = await modules.TakeOutAsync(mainCheckoutRoot, path, from: null, commit, cancellationToken).ConfigureAwait(false);
 
-        return moved.Succeeded
+        // One that stands at the commit already is asked for its submodules alone, which a stop kept from being placed: nothing
+        // else of it is written.
+        var moved = modules.NamesAny(path) && await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false) == commit
+            ? null
+            : await _gitClient.RunAsync(path, ["checkout", "--detach", "--force", commit], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if (moved is null or { Succeeded: true } && await modules.PlaceMovedAsync(null, mainCheckoutRoot, path, commit, listed, discards: false, cancellationToken).ConfigureAwait(false) is { Failure: { } unplaced })
+        {
+            return WorktreeOutcome.Failed(GitFailure.Answer($"The copy at '{ReportText.Printable(path)}' was moved to commit {ReportText.Commit(commit)}, and {ReportText.Sentence(unplaced)}"));
+        }
+
+        return moved is null or { Succeeded: true }
             ? new WorktreeOutcome(CommandOutcome.Ok($"moved the copy to commit {ReportText.Commit(commit)}", [path]), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path) { BaseCommit = commit }
             : Failed($"git could not move the copy at '{ReportText.Printable(path)}' to commit {ReportText.Commit(commit)}: {moved.FailureMessage.TrimEnd('.')}.");
     }

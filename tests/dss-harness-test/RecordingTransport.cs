@@ -892,7 +892,4 @@ internal sealed class RecordingTransport(
 
         return removal;
     }
-
-    public async Task<WorkersRemoval> RemoveFormerWorkersBesideCopiesAsync(string repositoryPath, bool measureOnly = false, CancellationToken cancellationToken = default)
-        => Said(await Spoken(() => inner.RemoveFormerWorkersBesideCopiesAsync(Here(repositoryPath), measureOnly, cancellationToken)));
 }

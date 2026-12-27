@@ -169,18 +169,6 @@ public static class FlowInputs
     }
 
     /// <summary>
-    /// What of <paramref name="file"/>, a run's state, only a release older than 0.7.2 wrote: that it was given a file and
-    /// keeps no copy of it (<see cref="FlowState.InputCopies"/>), which every release from 0.7.2 on makes as the run starts, so
-    /// what its steps read for that input is not there (<see cref="AsRead"/>). Null for every other.
-    /// </summary>
-    /// <param name="definition">The workflow the run runs, as it was frozen.</param>
-    /// <param name="file">The run's state.</param>
-    internal static string? OnlyOlderReleasesWrote(WorkflowDefinition definition, FlowFile file)
-        => file.InputCopies != true && Files(definition, file.Inputs).FirstOrDefault() is { } given
-            ? $"its state, which says no copy was kept of the file its input '{given.Name}' names,"
-            : null;
-
-    /// <summary>
     /// Opens the files a run of <paramref name="definition"/> keeps of its own inputs of the kind <c>file</c>, before
     /// anything of the run is made: each such input whose value is not empty names a file inside the repository - by its
     /// path from the main checkout's root, or an absolute one inside it - read from the main checkout as it stands,

@@ -207,6 +207,50 @@ public sealed class ReadingAgentTests
     }
 
     /// <summary>
+    /// The tree of a reader is made where its step reads: at the commit the step names, checked out once, cleaned of nothing and
+    /// moved nowhere again, its record naming the attempt it is made for. One that names no commit of the repository is made for
+    /// no attempt: a name git reads as none leaves it at the main checkout's HEAD, for the step's start to refuse, and a whole id
+    /// the repository does not hold makes no tree. Red where it is made at the main checkout's HEAD and brought on.
+    /// </summary>
+    [Fact]
+    public async Task AReadersTree_IsMadeAtTheCommitItsStepNames_CheckedOutOnce()
+    {
+        using var temp = new TempDirectory();
+        CountingProcesses counted = null!;
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => counted = new CountingProcesses(inner));
+        var start = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        OrchestrationKit.Write(kit.Main, "since.txt", "committed since\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "since", Token);
+        var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+
+        async Task<(int Exit, IReadOnlyList<string> Gits)> MadeAsync(string agent, string? commit)
+        {
+            var from = counted.Started.Count;
+            var created = await kit.Harness.AgentService.CreateAsync(
+                new AgentCreateRequest(kit.Main, OrchestrationKit.Orchestrator, agent, "model-b", Empty: false, Session: null, ReadsOnly: true) { Commit = commit, ReadiedFor = new("review", 1) },
+                Token);
+
+            return (created.Outcome.ExitCode, [.. counted.Started.Skip(from).Where(started => started.FileName == "git").Select(CountingProcesses.Named)]);
+        }
+
+        foreach (var (agent, commit, at) in new[] { ("a1", start, start), ("a2", "HEAD~1", start), ("a3", head, head), ("a4", (string?)null, head) })
+        {
+            var (exit, gits) = await MadeAsync(agent, commit);
+
+            Assert.Equal((agent, HarnessExit.Success, 1, 0), (agent, exit, gits.Count(git => git == "git checkout"), gits.Count(git => git == "git clean")));
+            Assert.Equal((agent, at, new AgentReadiedFor("review", 1)), (agent, kit.Record(agent).Base, kit.Record(agent).ReadiedFor));
+            Assert.Equal(at, await kit.Harness.GitClient.ResolveCommitAsync(kit.Worktree(agent), "HEAD", Token));
+            Assert.Equal(at == head, File.Exists(Path.Combine(kit.Worktree(agent), "since.txt")));
+        }
+
+        Assert.Equal(HarnessExit.Success, (await MadeAsync("a5", "no-such-name")).Exit);
+        Assert.Equal((head, null), (kit.Record("a5").Base, kit.Record("a5").ReadiedFor));
+        Assert.Equal(HarnessExit.Refused, (await MadeAsync("a6", new string('1', 40))).Exit);
+        Assert.Null(kit.Record("a6").ReadiedFor);
+        Assert.False(Directory.Exists(kit.Worktree("a6")));
+    }
+
+    /// <summary>
     /// A directory the run itself placed under the agent's name - holding the step records the engine wrote before the
     /// agent was made, and nothing else - is made in: the naming writes the record before the making, and a crash between
     /// the two leaves exactly that. Anything else the directory holds is unknown, and refused as one.
@@ -2903,34 +2947,14 @@ public sealed class ReadingAgentTests
         Assert.Equal(AgentRecord.AccessRead, kit.Record("a7").Access);
         Assert.True(Directory.Exists(kit.Worktree("a7")));
         Assert.True(Directory.Exists(kit.Layout.WorkDirectory("a7")));
-
-        foreach (var retired in new[] { new[] { "--no-worktree" }, ["--no-worktree", "--reads-only"] })
-        {
-            var refused = await CliRunner.RunAsync(
-                ["create-agent", OrchestrationKit.Orchestrator, "a8", "--model", "model-b", .. retired],
-                Token,
-                workingDirectory: kit.Main);
-
-            Assert.Equal(HarnessExit.UsageError, refused.ExitCode);
-            Assert.Contains(
-                "--no-worktree is retired: every agent has a tree of its own now, and an agent that only reads is made with --reads-only, its tree "
-                    + "brought to the main checkout's HEAD, or to the commit its step names, as each of its steps starts. Nothing was changed.",
-                Prose.Words(refused.StandardError + refused.StandardOutput),
-                StringComparison.Ordinal);
-            Assert.False(Directory.Exists(kit.Layout.AgentDirectory("a8")));
-            Assert.False(Directory.Exists(kit.Worktree("a8")));
-        }
-
-        Assert.Equal(AgentService.RetiredNoWorktree, Prose.Words(AgentService.RetiredNoWorktree));
     }
 
     /// <summary>
     /// The option's help is the line the engine's design gives it: whose it is - the engine's, of no use typed by hand -
-    /// what it makes, and what is never done to it. The session's says it is not given beside it, and the retired option
-    /// is not offered.
+    /// what it makes, and what is never done to it. The session's says it is not given beside it.
     /// </summary>
     [Fact]
-    public async Task TheCommandsHelp_SaysTheOptionIsTheEngines_AndOffersNoRetiredOne()
+    public async Task TheCommandsHelp_SaysTheOptionIsTheEngines()
     {
         var help = await CliRunner.RunAsync(["create-agent", "--help"], Token);
         var text = Prose.Words(help.StandardOutput);
@@ -2943,7 +2967,6 @@ public sealed class ReadingAgentTests
             text,
             StringComparison.Ordinal);
         Assert.Contains("Run again, it records only this. Not with --reads-only: that agent records none.", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("--no-worktree", text, StringComparison.Ordinal);
     }
 
     /// <summary>

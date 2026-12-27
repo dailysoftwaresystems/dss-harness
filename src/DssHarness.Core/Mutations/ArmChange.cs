@@ -123,6 +123,6 @@ public static class ArmChange
                 new CodeFileSide.Bytes(made, FileContentHash.Of(file.Edited))));
         }
 
-        return await SidesAffected.AskAsync(graphs, request, arm, arm, told, [], programs, cancellationToken).ConfigureAwait(false);
+        return await SidesAffected.AskAsync(graphs, request, arm, arm, told, [], programs, _ => Task.FromResult<IReadOnlyList<Build.FileBefore>>([.. files.Select(file => Build.FileBefore.Of(PathPatterns.Normalize(file.Site), file.Pristine))]), cancellationToken).ConfigureAwait(false);
     }
 }

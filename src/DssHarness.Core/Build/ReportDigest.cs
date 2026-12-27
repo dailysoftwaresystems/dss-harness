@@ -49,7 +49,7 @@ internal sealed record ReportDigest(string Kind, string Exact, string Upper)
 
     /// <summary>
     /// The text MSBuild makes a digest of, under the witness's key and as it makes every other, beside its version in each
-    /// record, for the harness to make one of too and compare (<see cref="MSBuildWitness.DigestsSince"/>): where the two are
+    /// record, for the harness to make one of too and compare (<see cref="MSBuildWitness.Calibrated"/>): where the two are
     /// one, as it is and in upper case, MSBuild makes its digests as <see cref="Hash"/> does - SHA-256 of the key and the form
     /// as UTF-8, in lower-case hexadecimal - and upper-cases as .NET's invariant culture does, so each of its digests is
     /// believed; where they are not, none is. It holds a character of each length UTF-8 gives one and letters of both cases,

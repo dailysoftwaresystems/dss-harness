@@ -1,8 +1,7 @@
 # The Claude Code probe — what it settled, point by point
 
 The probe of the program the Claude Code client drives. The recordings committed now are the runs of 2026-12-21 against
-2.1.331, the oldest version taken since that day (folder `oldest`), 2.1.352, the npm `stable` tag's
-(`stable`), and 2.1.354, the `latest` tag's (`latest`), each from a scratch copy of the program through the
+2.1.352, the npm `stable` tag's and the oldest version taken since 2026-12-26 (`stable`), and 2.1.354, the `latest` tag's (`latest`), each from a scratch copy of the program through the
 person's login, every launch in a scratch repository of its own outside any checkout. The recordings are curated beside this file (the README says which file is which launch,
 and how they are made); the raw transcripts stay on the machine that made them. The probe's driver
 is `ClaudeCodeProbeTests`, which the suite skips unless the machine opts in — the live probe is a
@@ -11,7 +10,8 @@ person's, never a continuous-integration runner's, for a runner has no login.
 It first ran on 2026-10-18 against the npm `stable` channel (2.1.292) and `latest` (2.1.302), and on
 2026-10-19 against 2.1.287, the oldest version taken until 2026-12-21, `stable` (2.1.292) and
 `latest` (2.1.303); a version named below is where a run before 2026-12-21 first met what is said,
-and its recordings are no longer kept.
+and its recordings are no longer kept. The runs of 2026-12-21 were against 2.1.331 too, the oldest version taken from that
+day to 2026-12-26; its recordings are no longer kept either.
 
 It ran again on 2026-11-11, against 2.1.287, the `stable` tag's 2.1.311
 and the `latest` tag's 2.1.322: every point below held on all three, and the additions since the
@@ -35,7 +35,7 @@ answer — "The env of `--settings`" below).
 both ways, the same initialize answer, `system/init` before every turn, the same asks and
 answers, the same results and terminal reasons, and the same tool names — `Bash, Edit, Glob, Grep,
 NotebookEdit, Read, StructuredOutput, WebFetch, WebSearch, Write` — on each. **The oldest Claude Code
-taken is 2.1.331**, raised from 2.1.287 on 2026-12-21; nothing observed of the protocol forced it.
+taken is 2.1.352**, raised from 2.1.287 to 2.1.331 on 2026-12-21 and from that on 2026-12-26; nothing observed of the protocol forced it.
 What differs is additive: 2.1.303's `system/init` adds `original_cwd` and `additional_directories`, its
 `capabilities` add `request_marker_lists_v1` and `mcp_call_result_not_for_model_v1`, and its asks
 add `decision_reason_rule_source` and `server_policy_ask_only`; 2.1.311's `capabilities` add
@@ -322,7 +322,7 @@ smoke saw a read of a credential slot refused with nothing told the host - since
 settings carry a read of each slot as a deny rule, beside the ask rules. Its settings denied
 `Read(<outside>/**)`, `Edit(<outside>/**)` and `Bash(rm:*)`, and the model was asked, a turn each, to
 read a file there with `Read`, search the directory with `Grep`, write a file there with `Write`,
-run `rm -f` with `Bash` and, on 2.1.331, edit a file there with `Edit` and with `NotebookEdit` and
+run `rm -f` with `Bash` and, from the runs of 2026-12-21 on, edit a file there with `Edit` and with `NotebookEdit` and
 list the directory with `Glob`. Nothing was asked of the host, and nothing ran, on any version.
 
 - **A file tool's call is refused as Claude Code reads its input, told by its result alone**: no

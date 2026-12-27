@@ -50,7 +50,7 @@ public sealed class ResultDigestTests
         var digest = ResultDigest.Of(diagnostics, [], []);
 
         Assert.Equal(diagnostics, digest.Diagnostics);
-        Assert.Equal((80, 0), (digest.Errors, digest.DiagnosticsLeftOut));
+        Assert.Equal((80, 80), (digest.Errors, digest.Diagnostics.Count));
         Assert.False(digest.Document().ContainsKey("leftOut"));
     }
 
@@ -338,7 +338,6 @@ public sealed class ResultDigestTests
         temp.WriteFile("a/.git/hooks/pre-commit");
         temp.WriteFile(".legs/copy/go.mod", "module example.org\n");
         temp.WriteFile(".m/w-1/go.mod", "module example.org\n");
-        temp.WriteFile(".mutations/w-0/go.mod", "module example.org\n");
         temp.WriteFile(".worktrees/agent/go.mod", "module example.org\n");
         temp.WriteFile(".harness-config/deps/module/go.mod", "module example.org\n");
         var files = new CountedListings();
@@ -402,10 +401,10 @@ public sealed class ResultDigestTests
     {
         Assert.Contains(
             "`--json` carries the digest typed as `digest`, whole - every diagnostic, every failure and every line no parser "
-                + "held kept, nothing left out, counted by code and by file over the whole output (a digest an earlier release "
-                + "wrote, which kept 50 of each and counted the rest, says what it left out in `leftOut`), every frame of each stack kept, each cause chain kept whole as flat rows - "
+                + "held kept, nothing left out, counted by code and by file over the whole output, "
+                + "every frame of each stack kept, each cause chain kept whole as flat rows - "
                 + "the error itself level 0, each cause a row of its own with its level, 1 for its cause and one more below each - "
-                + "however deep it goes (a digest an earlier release wrote, its causes nested and its cuts said, is read too)",
+                + "however deep it goes - ",
             Prose.Words(Prose.Document("README.md")),
             StringComparison.Ordinal);
     }
@@ -502,7 +501,7 @@ public sealed class ResultDigestTests
         Assert.Same(read.Diagnostics[1], read.First);
 
         // Every frame, every cause and every unparsed line read back as written, none cut.
-        Assert.Equal((70, 0, 53, 53), (read.Diagnostics[1].Stack.Count, read.Diagnostics[1].StackCut, read.Unparsed.Count, read.UnparsedCount));
+        Assert.Equal((70, 53, 53), (read.Diagnostics[1].Stack.Count, read.Unparsed.Count, read.UnparsedCount));
         Assert.Equal(Enumerable.Range(1, 10), read.Failures[0].Exception!.Causes.Select(cause => cause.Level));
         Assert.Equal("System.IO.IOException", read.Failures[0].Exception!.Causes[^1].Type);
         Assert.Null(ResultDigest.Read(null));
@@ -515,57 +514,20 @@ public sealed class ResultDigestTests
     }
 
     /// <summary>
-    /// A digest an earlier release wrote is read still: its cause chain, each cause nested inside the one it caused, read
-    /// at any depth - past what any JSON reader's default depth takes - into this build's level rows in the chain's order,
-    /// an aggregate's causes side by side; and the cuts it made - frames cut from a stack's middle, causes left below a
-    /// record - kept where they stand, written again where this build writes the digest and said to a model where they
-    /// were made, never dropped unsaid.
+    /// A digest that holds what only a release up to 0.7.2 wrote - what its bounds left out, a stack's cut, a cause's, a
+    /// cause nested in the one it caused - is refused naming the member, wherever it stands. Red where one is read by a path
+    /// of its own, or passed over as a member nothing writes.
     /// </summary>
-    [Fact]
-    public void ADigestAnEarlierReleaseWrote_IsReadIntoLevelRows_ItsCutsSaidAgain()
-    {
-        // Forty causes deep, each nested in the one it caused, the deepest saying two left below it; the error's own stack
-        // cut after its first 48 frames, as that release cut it.
-        var nested = """{"type":"Cause40","message":"cause 40","stack":[],"stackCut":0,"causedBy":[],"causesCut":2}""";
-
-        for (var level = 39; level >= 1; level--)
-        {
-            nested = $$"""{"type":"Cause{{level.ToString(CultureInfo.InvariantCulture)}}","message":"cause {{level.ToString(CultureInfo.InvariantCulture)}}","stack":[],"stackCut":0,"causedBy":[{{nested}}],"causesCut":0}""";
-        }
-
-        var frames = string.Join(",", Enumerable.Range(0, 64).Select(at => $$"""{"text":"at F{{at.ToString(CultureInfo.InvariantCulture)}}()","inTree":true}"""));
-        var earlier = $$$"""
-            {"failed":1,"failures":[{"framework":"jvm","id":"Chained","outcome":"failed","stack":[],"stackCut":0,
-            "exception":{"type":"Error","message":"the error","stack":[{{{frames}}}],"stackCut":36,
-            "causedBy":[{{{nested}}},{"type":"Beside","message":"beside","stack":[],"stackCut":0,"causedBy":[],"causesCut":0}],"causesCut":0}}]}
-            """;
-        var read = ResultDigest.Read(JsonDepth.ParseNode(earlier))!.Failures[0].Exception!;
-
-        Assert.Equal(
-            [.. Enumerable.Range(1, 40).Select(level => (level, $"Cause{level.ToString(CultureInfo.InvariantCulture)}", level == 40 ? 2 : 0)), (1, "Beside", 0)],
-            read.Causes.Select(cause => (cause.Level, cause.Type, cause.CausesCut)));
-        Assert.Equal((64, 36), (read.Stack.Count, read.StackCut));
-        Assert.Null(read.Problem());
-
-        var written = ResultDigest.Read(JsonDepth.ParseNode(earlier))!.Document()["failures"]![0]!["exception"]!;
-
-        Assert.Equal(36, written["stackCut"]!.GetValue<int>());
-        Assert.Equal(2, written["causes"]![39]!["causesCut"]!.GetValue<int>());
-        Assert.False(written.AsObject().ContainsKey("causedBy"));
-
-        var rendered = ResultDigest.Handed(ResultDigest.Read(JsonDepth.ParseNode(earlier))!, [], PhaseParsers.AsRead, ResultDigestRecordTests.LongLog).Digest!["first"]!["stack"]!.AsArray().Select(line => line!.GetValue<string>()).ToList();
-
-        Assert.Equal(
-            [
-                .. Enumerable.Range(0, StackTrace.EarlierCutAfter).Select(at => $"at F{at.ToString(CultureInfo.InvariantCulture)}()"),
-                "... 36 frames left out of the record; the log holds them",
-                .. Enumerable.Range(StackTrace.EarlierCutAfter, 64 - StackTrace.EarlierCutAfter).Select(at => $"at F{at.ToString(CultureInfo.InvariantCulture)}()"),
-                .. Enumerable.Range(1, 40).Select(level => $"caused by Cause{level.ToString(CultureInfo.InvariantCulture)}: cause {level.ToString(CultureInfo.InvariantCulture)}"),
-                "... 2 causes deeper, left out of the record",
-                "caused by Beside: beside",
-            ],
-            rendered);
-    }
+    [Theory]
+    [InlineData("""{"errors":1,"leftOut":{"diagnostics":1}}""", "a digest", "leftOut")]
+    [InlineData("""{"errors":1,"diagnostics":[{"tool":"gcc","severity":"error","message":"m","stackCut":0}]}""", "a diagnostic", "stackCut")]
+    [InlineData("""{"failed":1,"failures":[{"framework":"jvm","id":"t","outcome":"failed","stackCut":0}]}""", "a failure", "stackCut")]
+    [InlineData("""{"failed":1,"failures":[{"framework":"jvm","id":"t","outcome":"failed","exception":{"type":"T","message":"m","causedBy":[]}}]}""", "an exception", "causedBy")]
+    [InlineData("""{"failed":1,"failures":[{"framework":"jvm","id":"t","outcome":"failed","exception":{"type":"T","message":"m","causes":[{"level":1,"type":"T","message":"m","causesCut":2}]}}]}""", "a cause", "causesCut")]
+    public void ADigestOnlyAReleaseUpTo072Wrote_IsRefused_NamingTheMember(string document, string where, string member)
+        => Assert.Equal(
+            $"{where} holds '{member}', which only a release up to 0.7.2 wrote, and this build reads no record of such a release",
+            Assert.Throws<System.Text.Json.JsonException>(() => ResultDigest.Read(System.Text.Json.Nodes.JsonNode.Parse(document))).Message);
 
     /// <summary>A document of no digest's shape, or holding what no digest does, is refused, naming what is wrong - never read as less than it holds.</summary>
     [Theory]
@@ -577,10 +539,9 @@ public sealed class ResultDigestTests
     [InlineData("""{"failures":[{"framework":"xunit","id":"t","outcome":"failed","stack":[{"text":"at A()","inTree":"yes"}]}]}""", "'inTree' is no flag")]
     [InlineData("""[]""", "a digest is no object")]
     [InlineData("""{"beyondItsLog":"yes"}""", "'beyondItsLog' is no flag")]
-    [InlineData("""{"errors":1,"leftOut":{"diagnostics":2}}""", "it says it left out other than its counts and what it holds make")]
+    [InlineData("""{"errors":1}""", "it counts other than it holds")]
     [InlineData("""{"failures":[{"framework":"xunit","id":"t","outcome":"failed","exception":{"type":"T","message":"m","causes":[{"type":"T","message":"m"}]}}],"failed":1}""", "a cause says no level")]
     [InlineData("""{"failures":[{"framework":"xunit","id":"t","outcome":"failed","exception":{"type":"T","message":"m","causes":[{"level":2,"type":"T","message":"m"}]}}],"failed":1}""", "a cause at level 2 follows a row at level 0, where a cause stands at level 1 or more and at most one below the row before it")]
-    [InlineData("""{"failures":[{"framework":"xunit","id":"t","outcome":"failed","exception":{"type":"T","message":"m","causes":[{"level":1,"type":"T","message":"m"}],"causedBy":[{"type":"T","message":"m"}]}}],"failed":1}""", "an exception holds its causes twice, as rows and nested")]
     public void ADocumentOfNoDigestsShape_IsRefused_NamingWhatIsWrong(string document, string problem)
         => Assert.Equal(problem, Assert.Throws<System.Text.Json.JsonException>(() => ResultDigest.Read(System.Text.Json.Nodes.JsonNode.Parse(document))).Message);
 }

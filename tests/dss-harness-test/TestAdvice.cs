@@ -157,6 +157,8 @@ internal static class TestAdvice
     /// and <paramref name="beforeATakenAskIsMade"/> what it does between a poll's take and the engine's ask
     /// (<see cref="FlowCoordinator.BeforeATakenAskIsMade"/>); and <paramref name="fixPartMade"/> what it does with the place of each
     /// issue whose part of the holds of a fix is made (<see cref="FlowCoordinator.FixPartMade"/>).
+    /// A <c>pause</c> step's question is advised at once, and where <paramref name="adviceMoment"/> says a time, once it has
+    /// stood it (<see cref="FlowCoordinator.AdviceMoment"/>).
     /// Whatever it says of a step - to the step's agent, in an error, a question - is held to the step's spelling
     /// (<see cref="SaidKeys"/>).
     /// Every change it makes, with records or none, is held to the steps the changes before it said, and the engine, once the
@@ -202,7 +204,8 @@ internal static class TestAdvice
         Action<int>? fixPartMade = null,
         Func<FlowInstance, Task>? earlyAnswerHeld = null,
         Func<string?>? newestCommit = null,
-        Action<IReadOnlyList<FlowInstance>>? seatsLetGo = null)
+        Action<IReadOnlyList<FlowInstance>>? seatsLetGo = null,
+        TimeSpan? adviceMoment = null)
     {
         var named = Named(definition);
 
@@ -243,6 +246,7 @@ internal static class TestAdvice
                     taken?.Invoke(snapshot);
                 },
                 Scheduled = looks.Scheduled + scheduled,
+                AdviceMoment = adviceMoment ?? looks.AdviceMoment,
             },
             BeforeTheStopStands = beforeTheStopStands,
             LeftWaiting = leftWaiting,
@@ -336,7 +340,8 @@ internal static class TestAdvice
             },
             () => Starts().SessionBegan(made!, made!.LoopWaitsOn),
             () => Starts().LoopTurned(),
-            KeptLooks.HoldTheAgents);
+            KeptLooks.HoldTheAgents,
+            AdviceMoment: TimeSpan.Zero);
 
         // An engine is handed to its looks once its runner was: its one maker hands them the runner first (Held).
         StepStarts Starts() => starts ?? throw new InvalidOperationException("an engine is made with the runner its looks hold (TestAdvice.Held)");

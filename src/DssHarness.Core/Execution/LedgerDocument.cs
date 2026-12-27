@@ -40,8 +40,8 @@ namespace DssHarness.Core.Execution;
 /// leg poisoned there from a defect met beside its line.
 /// </param>
 /// <param name="Attempt">
-/// The attempt of a workflow's step the ledger is of, as the step's own ledger names it; <see langword="null"/> of a command's answer,
-/// of a leg tool's call's, and of one a release up to 0.7.2 kept.
+/// The attempt of a workflow's step the ledger is of, as the step's own ledger names it; <see langword="null"/> of a command's answer
+/// and of a leg tool's call's.
 /// </param>
 public sealed record LedgerDocument(
     [property: JsonPropertyName("legs")] IReadOnlyList<LedgerDocumentLeg>? Legs,

@@ -110,7 +110,7 @@ public sealed class CSharpProjectsTests
             Assert.Equal(CSharpProjects.Dotnet, request.FileName);
             Assert.Equal(temp.Combine("App"), request.WorkingDirectory);
             Assert.Equal(
-                ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_GENERATE_ASPNET_CERTIFICATE=false", "Deploy_Token=", "MSBUILDDISABLENODEREUSE=1", "ONE_API_KEY="],
+                ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "DOTNET_CLI_UI_LANGUAGE=en", "DOTNET_GENERATE_ASPNET_CERTIFICATE=false", "Deploy_Token=", "MSBUILDDISABLENODEREUSE=1", "ONE_API_KEY=", "PreferredUILang=en", "VSLANG=1033"],
                 request.Environment.Select(pair => $"{pair.Key}={pair.Value}").Order(StringComparer.Ordinal));
         });
     }
@@ -3399,7 +3399,7 @@ public sealed class CSharpProjectsTests
         var gone = Assert.Single(compilations.Compile([plan], writers));
 
         Assert.Null(gone.Compilation);
-        Assert.Equal($"its source '{source}' is not there", gone.Why);
+        Assert.Equal("its source 'App/Shop.cs' is not there", gone.Why);
         Assert.Equal(gone.Why, Assert.Single(compilations.Plan([new CSharpProjectSources(read, [new CSharpGenerated([], null)])])).Why);
     }
 

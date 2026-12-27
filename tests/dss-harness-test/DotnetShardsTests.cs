@@ -1200,10 +1200,9 @@ public sealed class DotnetShardsTests : IDisposable
 
     /// <summary>
     /// A configuration file's <c>environmentVariables</c> is refused whatever it names and in any case of its name, and
-    /// though the leg's environment gives the same variable: the platform reads the section from 2.3.3 on, every variable in
+    /// though the leg's environment gives the same variable: the platform reads the section, every variable in
     /// it reaches the process that runs the tests, and no list of names is kept. The invocation's <c>env</c> is the remedy
-    /// the refusal names; and it says that on 1.9.1, which read no such section, the setting did nothing - refused there
-    /// all the same.
+    /// the refusal names.
     /// </summary>
     /// <param name="config">The configuration file.</param>
     [Theory]
@@ -1222,9 +1221,8 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal(
             (HarnessExit.CommandFailed,
                 $"'{Path.GetFullPath(file)}' gives '{Work}\\T\\release\\T.dll' environment variables in its 'environmentVariables', a section the platform "
-                + "reads from 2.3.3 on: every variable in it reaches the process that runs the tests, where it may decide how they run in shards, "
-                + "which is read of the leg's command alone. Give them in the invocation's env instead; on 1.9.1 the section did nothing, and it is "
-                + "refused there all the same, since no version is kept. No test was run."),
+                + "reads: every variable in it reaches the process that runs the tests, where it may decide how they run in shards, "
+                + "which is read of the leg's command alone. Give them in the invocation's env instead. No test was run."),
             (refused.ExitCode, refused.Message));
     }
 
@@ -1378,22 +1376,6 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
-    /// An xUnit v3 application on a platform that cannot list as JSON lists through its own runner, theories' rows as the
-    /// platform runs them - the ids are then the platform's own - and only what the platform's own listing chooses.
-    /// </summary>
-    [Fact]
-    public async Task An_xunit_application_on_an_older_platform_lists_through_its_own_runner()
-    {
-        var all = (await OlderAsync("version-1-list.txt"))!;
-        var chosen = (await OlderAsync("version-1-list-filtered.txt"))!;
-
-        Assert.Equal(18, all.Units.Sum(unit => unit.Tests.Count));
-        Assert.Equal(DeclaredInT, all.Units.SelectMany(unit => unit.Tests).Select(test => test.Name).Distinct().Order(StringComparer.Ordinal));
-        Assert.Equal(["Alpha.Plain", "Alpha.Rows"], chosen.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
-        Assert.Equal([2, 4], chosen.Units.OrderBy(unit => unit.Name, StringComparer.Ordinal).Select(unit => unit.Tests.Count));
-    }
-
-    /// <summary>
     /// The variables the test applications start with are named as the system they start on names its variables: one that
     /// dotnet test's <c>-e</c> spells in another case than the environment's is that variable, its value standing over the
     /// environment's, where the system takes any case for one; where it tells spellings apart it is another, beside it.
@@ -1437,58 +1419,34 @@ public sealed class DotnetShardsTests : IDisposable
 
     /// <summary>
     /// Everything read of what an application says in a person's words is asked for in English: on a machine of another
-    /// language its summary is in that one - measured, in Portuguese - and nothing would be found of it.
+    /// language its words are in that one, and nothing would be found of it.
     /// </summary>
     [Fact]
-    public async Task What_an_older_application_says_is_asked_for_in_english()
+    public async Task What_an_application_says_is_asked_for_in_english()
     {
-        var answers = Older(ShardFixtures.Text("testing-platform", "version-1-list.txt"), ShardFixtures.Text("testing-platform", "version-1-automated-list.json"));
+        var answers = Platform(ShardFixtures.Text("testing-platform", "list-tests-sdk-10.txt"));
 
         await new TestingPlatformShards().ListAsync(PlatformTests(answers, ["--no-build"]), TestContext.Current.CancellationToken);
 
         Assert.All(answers.Asked, command => Assert.Equal("en", command.Environment.GetValueOrDefault("DOTNET_CLI_UI_LANGUAGE")));
-
-        // Each row of a theory, whose id is then the platform's own: without that it lists a theory once, by another.
-        Assert.Equal(["-automated", "-list", "full", "-preEnumerateTheories"], answers.Asked[2].Arguments.Skip(1));
     }
 
-    /// <summary>
-    /// Where that choice cannot be told - one shown name of several tests, only some of them chosen; a name its own runner
-    /// does not know; fewer names than it says it found - nothing is guessed.
-    /// </summary>
-    [Theory]
-    [InlineData("\n  same\n\nTest discovery summary: found 1 test(s) - a.dll\n", "it shows 2 tests as 'same' and chooses 1 of them")]
-    [InlineData("\n  other\n\nTest discovery summary: found 1 test(s) - a.dll\n", "it shows a test as 'other', which its own runner lists none by")]
-    [InlineData("\n  same\n  same\n\nTest discovery summary: found 3 test(s) - a.dll\n", "it says it found 3 tests and shows 2")]
-    [InlineData("\n  same\n", "it does not say how many tests it found")]
-    public async Task An_older_platforms_choice_that_cannot_be_told_is_refused(string listed, string why)
-    {
-        const string own = """
-            [{"DisplayName":"same","ID":"1","Class":"A","Method":"M"},{"DisplayName":"same","ID":"2","Class":"B","Method":"M"}]
-            """;
-        var tests = PlatformTests(Older(listed, own), ["--no-build"]);
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken));
-
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
-        Assert.Equal(
-            $"The tests of '{Work}\\T\\release\\T.dll' could not be told apart by what each runs as: {why}. No test was run. "
-            + "Microsoft.Testing.Platform 2.5.1 lists them as JSON, which says it.",
-            refused.Message);
-    }
-
-    /// <summary>An application that lists neither way is refused with what it said, and one that names no class with that.</summary>
+    /// <summary>An application whose platform lists no JSON, as one of version 1, is refused with what it said and what lists it, and one that names no class with that.</summary>
     [Fact]
     public async Task An_application_that_cannot_say_its_classes_is_refused()
     {
-        var neither = PlatformTests(Older("", "not json"), ["--no-build"]);
+        var neither = PlatformTests(
+            new Answers((command, _) => command.Arguments[0] == "test"
+                ? new ShardAnswer(0, Discovered(1), string.Empty)
+                : new ShardAnswer(5, ShardFixtures.Text("testing-platform", "version-1-refuses-json.txt"), string.Empty)),
+            ["--no-build"]);
         var refused = await Assert.ThrowsAsync<HarnessException>(() => new TestingPlatformShards().ListAsync(neither, TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
             $"'{Work}\\T\\release\\T.dll' cannot list its tests as JSON, which says the class each is of: it exited 5: Option '--list-tests' from "
-            + "provider 'Platform command line provider' (UID: PlatformCommandLineProvider) expects no arguments. Asked of xUnit's own runner, it exited 0: not json, "
-            + "which is no JSON: it begins 'not json', where the reader stopped ('not json' is an invalid JSON literal. Expected the literal 'null'. LineNumber: 0 | "
-            + "BytePositionInLine: 1). No test was run. Microsoft.Testing.Platform 2.5.1 can, and so can an xUnit v3 application's own runner.",
+            + "provider 'Platform command line provider' (UID: PlatformCommandLineProvider) expects no arguments. No test was run. "
+            + "Microsoft.Testing.Platform 2.3.3 can, which xUnit v3 4.0 brings: give its project that or a later one.",
             refused.Message);
 
         var classless = PlatformTests(
@@ -1772,29 +1730,6 @@ public sealed class DotnetShardsTests : IDisposable
         Assert.Equal("3;4;8", Assert.Single(Give(new TestingPlatformShards(), tests, Unit("A", "A.B"))).Command.Environment["TESTINGPLATFORM_EXITCODE_IGNORE"]);
     }
 
-    /// <summary>
-    /// Where an older platform's application has its own runner list its tests, which explicit ones it runs is told by the
-    /// option as the application reads it: in any spelling, and out of a response file.
-    /// </summary>
-    /// <param name="args">What the command gives after --no-build.</param>
-    /// <param name="off">The tests that would not run.</param>
-    [Theory]
-    [InlineData("", "A.X")]
-    [InlineData("-- -Explicit ON", "")]
-    [InlineData("-- @e.rsp", "A.Y")]
-    public async Task An_older_platforms_explicit_tests_are_told_by_the_option_as_the_application_reads_it(string args, string off)
-    {
-        const string own = """
-            [{"DisplayName":"x","ID":"1","Class":"A","Method":"X","Explicit":true},{"DisplayName":"y","ID":"2","Class":"A","Method":"Y","Explicit":false}]
-            """;
-        File.WriteAllText(Path.Combine(_temp.Path, "e.rsp"), "-EXPLICIT:only\n");
-        var listing = (await new TestingPlatformShards().ListAsync(
-            PlatformTests(Older("\n  x\n  y\nTest discovery summary: found 2 test(s) - a.dll\n", own), ["--no-build", .. args.Split(' ', StringSplitOptions.RemoveEmptyEntries)]),
-            TestContext.Current.CancellationToken))!;
-
-        Assert.Equal(off, string.Join(' ', listing.Units.SelectMany(unit => unit.Tests).Where(test => test.Off).Select(test => test.Name)));
-    }
-
     /// <summary>A TRX of one name is refused over several applications, each of which writes it over the one before without a word.</summary>
     [Fact]
     public async Task A_platform_trx_of_one_name_is_refused_over_several_applications()
@@ -1811,14 +1746,12 @@ public sealed class DotnetShardsTests : IDisposable
     // ---- xUnit v3's own executable.
 
     /// <summary>
-    /// xUnit's own runner lists as JSON what its arguments choose, in every version of it measured, and says which of them
-    /// their code skips.
+    /// xUnit's own runner lists as JSON what its arguments choose, and says which of them their code skips.
     /// </summary>
-    [Theory]
-    [InlineData("3.2.2")]
-    [InlineData("4.0.2")]
-    public async Task Xunits_own_runner_lists_its_classes(string version)
+    [Fact]
+    public async Task Xunits_own_runner_lists_its_classes()
     {
+        const string version = "4.0.2";
         var answers = new Answers((command, _) => command.Arguments.Contains("-assemblyInfo")
             ? new ShardAnswer(0, $$"""{"core-framework":"{{version}}"}""", string.Empty)
             : new ShardAnswer(0, ShardFixtures.Text("xunit-v3", $"list-{version}.json"), string.Empty));
@@ -1828,8 +1761,8 @@ public sealed class DotnetShardsTests : IDisposable
 
         Assert.Equal(DeclaredInT, listing.Units.SelectMany(unit => unit.Tests).Select(test => test.Name).Order(StringComparer.Ordinal));
         Assert.Equal(["Alpha.Named.Skipped"], listing.Units.SelectMany(unit => unit.Tests).Where(test => test.Off).Select(test => test.Name));
-        Assert.Equal([version[0] == '3' ? "-trx" : "-result-trx"], listing.About);
-        Assert.Equal([["-class-", "X", "-list", "full/json"], ["-assemblyInfo"]], answers.Asked.Select(command => command.Arguments));
+        Assert.Equal(["-result-trx"], listing.About);
+        Assert.Equal([["-assemblyInfo"], ["-class-", "X", "-list", "full/json"]], answers.Asked.Select(command => command.Arguments));
     }
 
     /// <summary>
@@ -1851,7 +1784,7 @@ public sealed class DotnetShardsTests : IDisposable
             _temp.Path,
             "./suite",
             _ => ["-trx", "{resultsDir}/r.trx", .. args.Split(' ', StringSplitOptions.RemoveEmptyEntries)],
-            new Answers((_, _) => new ShardAnswer(0, Listed, string.Empty)),
+            new Answers((command, _) => new ShardAnswer(0, command.Arguments.Contains("-assemblyInfo") ? """{"core-framework":"4.0.2"}""" : Listed, string.Empty)),
             "-class");
         var listing = (await new XunitShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
 
@@ -2075,20 +2008,6 @@ public sealed class DotnetShardsTests : IDisposable
 
             return new ShardAnswer(0, command.Arguments.Contains("--help") ? help(command) : json ?? ShardFixtures.Text("testing-platform", Path.GetFileNameWithoutExtension(command.Arguments[0].Replace('\\', '/')) + ".json"), string.Empty);
         });
-
-    /// <summary>An application whose platform cannot list as JSON: what it refuses it with, its own listing, and its runner's.</summary>
-    private static Answers Older(string listed, string own)
-        => new((command, _) => command.Arguments[0] == "test"
-            ? new ShardAnswer(0, Discovered(listed.Split("found ") is [_, var found, ..] ? int.Parse(found.Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture) : 0), string.Empty)
-            : command.Arguments.Contains("json") ? new ShardAnswer(5, ShardFixtures.Text("testing-platform", "version-1-refuses-json.txt"), string.Empty)
-            : command.Arguments.Contains("-automated") ? new ShardAnswer(0, own, string.Empty)
-            : command.Arguments.Contains("--help") ? new ShardAnswer(0, "    --report-xunit-trx\n", string.Empty)
-            : new ShardAnswer(0, listed, string.Empty));
-
-    private Task<TestListing> OlderAsync(string listed)
-        => new TestingPlatformShards().ListAsync(
-            PlatformTests(Older(ShardFixtures.Text("testing-platform", listed), ShardFixtures.Text("testing-platform", "version-1-automated-list.json")), ["--no-build"]),
-            TestContext.Current.CancellationToken);
 
     private static IReadOnlyList<ShardRun> Give(ITestShardStrategy strategy, SplitTests tests, params TestUnit[] units)
         => strategy.Give(tests, new TestListing(units, "--filter-uid"), units, Shards.Next(tests));

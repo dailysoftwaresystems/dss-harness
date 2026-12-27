@@ -1325,46 +1325,6 @@ public sealed partial class LocalSyncTransport(
     }
 
     /// <summary>
-    /// The trees - there still or gone - beside which an earlier version of this tool kept the workers in
-    /// <paramref name="directory"/>: the tree each directory there named <c>&lt;tree&gt;.mutation-&lt;worker&gt;</c>, or
-    /// named as what an unfinished removal of one left aside, was kept beside, where <paramref name="treeNamed"/> takes
-    /// that tree's name; each once, in the order of their names. None where the directory is not there; one that could not
-    /// be looked at is listed, and raises what kept it (<see cref="LookedFiles.IsDirectoryOrUnlooked"/>).
-    /// </summary>
-    /// <param name="directory">Where trees of the repository are, or were, kept.</param>
-    /// <param name="treeNamed">Whether a tree there by that name is one of the repository's.</param>
-    /// <remarks>
-    /// So the workers beside a tree deleted since - a worktree, or a host's copy of one - are found as those beside one
-    /// still there are, and removed by <see cref="RemoveFormerWorkersAsync"/> as theirs.
-    /// </remarks>
-    public IReadOnlyList<string> FormerWorkerTrees(string directory, Func<string, bool> treeNamed)
-    {
-        ArgumentNullException.ThrowIfNull(treeNamed);
-
-        var kept = Home(directory);
-
-        if (!_fileSystem.IsDirectoryOrUnlooked(kept))
-        {
-            return [];
-        }
-
-        return
-        [
-            .. _fileSystem.EnumerateDirectories(kept)
-                .Select(found => Path.GetFileName(Path.TrimEndingDirectorySeparator(found)))
-                .Select(name => RemovalAside.Was(name) ?? name)
-                .Select(name => (Name: name, At: name.LastIndexOf(Mutations.MutationWorkers.FormerFamily, StringComparison.Ordinal)))
-                .Where(found => found.At > 0
-                    && _claims.Names(found.Name[(found.At + Mutations.MutationWorkers.FormerFamily.Length)..])
-                    && treeNamed(found.Name[..found.At]))
-                .Select(found => found.Name[..found.At])
-                .Distinct(StringComparer.Ordinal)
-                .Order(StringComparer.Ordinal)
-                .Select(tree => Path.Combine(directory, tree)),
-        ];
-    }
-
-    /// <summary>
     /// Where the copies of <paramref name="family"/> beside <paramref name="root"/> are kept: the directory the root is in,
     /// each named with the root's own name followed by the family's suffix. Or <see langword="null"/> where that directory
     /// is not there, which keeps none; one that could not be looked at is given, so its listing raises what kept it
@@ -1406,8 +1366,8 @@ public sealed partial class LocalSyncTransport(
     /// <para>
     /// Each worker is removed as a copy is, by its marker, so one a removal stopped in is still the harness's to remove
     /// when asked again. What a removal left aside (<see cref="RemovalAside"/>) was a worker a sync made, renamed with
-    /// nothing sweeping in it, and goes whatever it still holds. Only the tree's own slots are looked in - its .m, and the
-    /// .mutations an earlier version kept them in - and those of each copy kept in its .legs, told by its name alone
+    /// nothing sweeping in it, and goes whatever it still holds. Only the tree's own slot is looked in - its .m -
+    /// and that of each copy kept in its .legs, told by its name alone
     /// (<see cref="LegCopiesOf"/>), whatever its own marker says or fails to say: nothing of
     /// the harness's is kept beside a tree, and a sweep another machine sent here works in a copy of its own kept there
     /// (<see cref="Legs.LegWorkload.CopyOnHosts"/>), with its workers in it - so a removal of the tree meets each of them,
@@ -1439,7 +1399,7 @@ public sealed partial class LocalSyncTransport(
 
         // Listed before anything goes, and the workers of the tree and of each copy with them, in one removal: so a listing
         // that fails - a copy's slot among them - has removed nothing, and nothing that went goes unsaid.
-        return await RemoveInAsync([.. new[] { root }.Concat(legs).SelectMany(WorkerPlaces)], _claims, measureOnly, cancellationToken).ConfigureAwait(false);
+        return await RemoveInAsync([.. new[] { root }.Concat(legs).Select(tree => PlaceInSlot(tree, HarnessLayout.MutationsDirectoryName))], _claims, measureOnly, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1519,27 +1479,15 @@ public sealed partial class LocalSyncTransport(
 
     /// <summary>
     /// Removes the mutation workers kept in the tree at <paramref name="root"/> alone, as <see cref="RemoveWorkersAsync"/>
-    /// removes them - those in its own slot, and those an earlier version kept in its
-    /// <see cref="HarnessLayout.FormerMutationsDirectoryName"/>, both listed before any goes - not those in the copies kept
+    /// removes them - listed before any goes - not those in the copies kept
     /// in its .legs: for a removal that removes each of those copies whole, under the lock a sweep in one holds it by,
     /// rather than removing the tree's copy whole.
     /// </summary>
     /// <param name="root">The tree.</param>
     /// <param name="measureOnly">Whether to say what would be removed, and what left, and remove nothing.</param>
     /// <param name="cancellationToken">Stops the removal between workers.</param>
-    /// <remarks>
-    /// A former worker goes with its tree as a worker does, a claim that version's sweep still holds keeping it - and the
-    /// tree with it: removed with the tree, unasked, it would take a sweep's copy from under it.
-    /// </remarks>
     public Task<WorkersRemoval> RemoveWorkersInTreeAsync(string root, bool measureOnly = false, CancellationToken cancellationToken = default)
-        => RemoveInAsync(WorkerPlaces(root), _claims, measureOnly, cancellationToken);
-
-    /// <summary>
-    /// Where the mutation workers kept in the tree at <paramref name="tree"/> are: its own slot, and the one an earlier
-    /// version kept them in - each with the directory a listing that fails names.
-    /// </summary>
-    private IReadOnlyList<(CopyPlace? Place, string LookedIn)> WorkerPlaces(string tree)
-        => [PlaceInSlot(tree, HarnessLayout.MutationsDirectoryName), PlaceInSlot(tree, HarnessLayout.FormerMutationsDirectoryName)];
+        => RemoveInAsync([PlaceInSlot(root, HarnessLayout.MutationsDirectoryName)], _claims, measureOnly, cancellationToken);
 
     /// <summary>
     /// Removes the copies hosts keep that lie in the tree at <paramref name="tree"/> (<see cref="HostCopiesIn"/>) - a host's
@@ -2010,7 +1958,7 @@ public sealed partial class LocalSyncTransport(
     /// each directory looked in once - every directory carrying a copy's marker a copy, and what an unfinished removal of one
     /// left aside its copy's, each looked in no further, so nothing kept in a copy is walked - linear in the directories of the
     /// tree outside its copies. The copies of the families removed apart, kept in the tree's own slots
-    /// (<see cref="HarnessLayout.MutationsDirectoryName"/>, <see cref="HarnessLayout.FormerMutationsDirectoryName"/>,
+    /// (<see cref="HarnessLayout.MutationsDirectoryName"/>,
     /// <see cref="HarnessLayout.LegsDirectoryName"/>), are theirs - each entry of a slot its family claims
     /// (<see cref="SlotFamily"/>, <see cref="CopyPlace.Claims"/>) - and a repository's own records (<c>.git</c>) hold no copy:
     /// neither is walked, while every other entry of a slot is walked as the tree is, so a host's copy kept there is found as
@@ -2250,7 +2198,7 @@ public sealed partial class LocalSyncTransport(
 
     /// <summary>
     /// The names the family kept in the top slot <paramref name="relative"/> of a tree takes as its copies' - the mutation
-    /// workers' in <see cref="HarnessLayout.MutationsDirectoryName"/> and <see cref="HarnessLayout.FormerMutationsDirectoryName"/>,
+    /// workers' in <see cref="HarnessLayout.MutationsDirectoryName"/>,
     /// by this transport's claims (<see cref="RemoveWorkersInTreeAsync"/>), the leg copies' in
     /// <see cref="HarnessLayout.LegsDirectoryName"/> (<see cref="Legs.LegCopies.IsKey"/>, <see cref="LegCopiesOf"/>) - as their
     /// removals list them; <see langword="null"/> for any other directory of the tree, relative to it.
@@ -2258,7 +2206,7 @@ public sealed partial class LocalSyncTransport(
     /// <param name="relative">The directory, relative to the tree.</param>
     private Func<string, bool>? SlotFamily(string relative) => relative switch
     {
-        HarnessLayout.MutationsDirectoryName or HarnessLayout.FormerMutationsDirectoryName => _claims.Names,
+        HarnessLayout.MutationsDirectoryName => _claims.Names,
         HarnessLayout.LegsDirectoryName => Legs.LegCopies.IsKey,
         _ => null,
     };
@@ -2296,88 +2244,6 @@ public sealed partial class LocalSyncTransport(
         return AsidesInSlot(tree, slot, named).Count == 0
             ? Task.FromResult(WorkersRemoval.None)
             : RemoveInAsync([PlaceInSlot(tree, slot)], claims, measureOnly: false, cancellationToken, asidesOf: named);
-    }
-
-    /// <summary>
-    /// Removes the former workers of each tree of <paramref name="trees"/> - those an earlier version of this tool kept
-    /// beside it, each named <c>&lt;tree&gt;.mutation-&lt;key&gt;&lt;mark&gt;-&lt;n&gt;</c>
-    /// (<see cref="Mutations.MutationWorkers.FormerFamily"/>), and those a later one kept in its
-    /// <see cref="HarnessLayout.FormerMutationsDirectoryName"/> and in that of each copy kept in its .legs - as the workers
-    /// kept in a tree are removed (<see cref="RemoveInSlotAsync"/>): each by its marker, one that version's sweep still
-    /// claims, by the claim file beside it that version wrote, left - or, asked only to measure, says what it would remove
-    /// and what it would leave. Every place of every tree (<see cref="FormerWorkerPlaces"/>) is listed before any worker
-    /// goes, in one removal, so a listing that fails has removed nothing, and no worker that went is lost to a failure in
-    /// a tree after its own: the removal answers for every tree at once.
-    /// </summary>
-    /// <param name="trees">The trees they were kept beside, or in, each once; one gone since keeps none in it.</param>
-    /// <param name="measureOnly">Whether to say what would be removed, and what left, and remove nothing.</param>
-    /// <param name="cancellationToken">Stops the removal between workers.</param>
-    /// <exception cref="HarnessException">
-    /// A tree's .legs, or a place its former workers are kept in, could not be looked in, and nothing was removed.
-    /// </exception>
-    public async Task<WorkersRemoval> RemoveFormerWorkersAsync(IReadOnlyList<string> trees, bool measureOnly = false, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(trees);
-
-        return await RemoveInAsync([.. trees.SelectMany(FormerWorkerPlaces)], _claims, measureOnly, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Where the former workers of the tree at <paramref name="tree"/> are kept (<see cref="RemoveFormerWorkersAsync"/>):
-    /// beside it, in its <see cref="HarnessLayout.FormerMutationsDirectoryName"/>, and in that of each copy kept in its
-    /// .legs (<see cref="LegCopiesOf"/>) - each with the directory a listing that fails names. Its .legs is looked in here,
-    /// and nothing is removed.
-    /// </summary>
-    /// <param name="tree">The tree they were kept beside, or in.</param>
-    /// <exception cref="HarnessException">Its .legs could not be looked in.</exception>
-    private IReadOnlyList<(CopyPlace? Place, string LookedIn)> FormerWorkerPlaces(string tree)
-        =>
-        [
-            (Beside(tree, Mutations.MutationWorkers.FormerFamily), Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Home(tree))) ?? Home(tree)),
-            .. new[] { tree }.Concat(LegCopiesOf(tree)).Select(each => PlaceInSlot(each, HarnessLayout.FormerMutationsDirectoryName)),
-        ];
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Every place of every tree whose former workers are there is listed before any of them goes, in one removal
-    /// (<see cref="RemoveFormerWorkersAsync"/>), so a listing that fails has removed nothing - and a host, which answers a
-    /// failure alone, never leaves a worker that went unsaid: the main copy and each worktree copy beside it, and each
-    /// tree the workers kept beside one name (<see cref="FormerWorkerTrees"/>), so a copy removed since - an agent's,
-    /// deleted by a version that removed only the workers kept in it - is among them; each once, by where it is.
-    /// </remarks>
-    public async Task<WorkersRemoval> RemoveFormerWorkersBesideCopiesAsync(string repositoryPath, bool measureOnly = false, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryPath);
-
-        var main = Path.TrimEndingDirectorySeparator(Home(repositoryPath));
-        var name = Path.GetFileName(main);
-        var worktrees = name + HostCopies.WorktreeSuffix;
-        IReadOnlyList<string> trees;
-
-        try
-        {
-            var besides = Path.GetDirectoryName(main) is { Length: > 0 } parent
-                ? FormerWorkerTrees(
-                    parent,
-                    tree => string.Equals(tree, name, _platform.PathComparison)
-                        || (tree.StartsWith(worktrees, _platform.PathComparison) && HostCopies.IsCopyName(tree[worktrees.Length..])))
-                : [];
-
-            trees =
-            [
-                .. new[] { main }
-                    .Concat(CopiesBeside(repositoryPath, HostCopies.WorktreeSuffix, HostCopies.IsCopyName).Select(copy => copy.Directory))
-                    .Concat(besides)
-                    .Select(tree => Path.TrimEndingDirectorySeparator(tree))
-                    .Distinct(_platform.PathComparer()),
-            ];
-        }
-        catch (Exception ex) when (KnownCauses.FileFailure(ex))
-        {
-            throw WorktreeInspector.CouldNotBeLookedIn(Path.GetDirectoryName(main) ?? main, ex);
-        }
-
-        return await RemoveFormerWorkersAsync(trees, measureOnly, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Where the copies kept in the slot <paramref name="slot"/> of <paramref name="tree"/> are, with the directory a listing that fails names.</summary>

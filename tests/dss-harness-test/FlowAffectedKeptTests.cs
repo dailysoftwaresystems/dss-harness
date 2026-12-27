@@ -101,7 +101,7 @@ public sealed class FlowAffectedKeptTests
         var items = SpeltRun.ItemsOf(null, OrchestrationKit.Spelt);
         var entries = new FlowAffectedEntries();
         entries.Put(Entry("one") with { Legs = [Chose(Leg, Unit)] }, items);
-        entries.Put(Entry("two") with { Legs = [Chose("linux", Unit)], Unsourced = ["Rate*"] }, items);
+        entries.Put(Entry("two") with { Legs = [Chose("linux", Unit)] }, items);
         entries.Put(Entry("three") with { Units = ["Rate"] }, items);
         var before = entries.Kept;
 
@@ -109,12 +109,12 @@ public sealed class FlowAffectedKeptTests
         entries.Put(Entry("two") with { Legs = [Chose(Leg, Unit)] }, items);
         Assert.True(entries.Remove("three", items));
 
-        Assert.Equal("one three; of no known giver two", Said(before));
-        Assert.Equal("two; of no known giver ", Said(entries.Kept));
-        Assert.Equal("two; of no known giver ", Said(FlowAffectedKept.Of(entries.All)));
+        Assert.Equal("one two three", Said(before));
+        Assert.Equal("two", Said(entries.Kept));
+        Assert.Equal("two", Said(FlowAffectedKept.Of(entries.All)));
 
         static string Said(FlowAffectedKept kept)
-            => $"{string.Join(' ', kept.On(Leg, null).MaySelect(Unit, Test, itself: false).Select(entry => entry.Key))}; of no known giver {string.Join(' ', kept.Unsourced.Select(entry => entry.Key))}";
+            => string.Join(' ', kept.On(Leg, null).MaySelect(Unit, Test, itself: false).Select(entry => entry.Key));
     }
 
     private static FlowAffectedTests Entry(string name) => new(name, [], $"{name}.verify", At) { Item = name, Name = name };

@@ -317,10 +317,13 @@ public sealed class MachineWideFileTests
         using var temp = new TempDirectory();
         var path = temp.Combine("held.json");
         using var holding = new ManualResetEventSlim();
+        using var asking = new ManualResetEventSlim();
 
+        // Held for twelve seconds from where the update is about to ask, however late that is.
         var holder = TestThread.Start(() => MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () =>
         {
             holding.Set();
+            asking.Wait(TimeSpan.FromMinutes(1));
             Thread.Sleep(TimeSpan.FromSeconds(12));
             return 0;
         }));
@@ -328,6 +331,7 @@ public sealed class MachineWideFileTests
         Assert.True(holding.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken), "the holder never took the file");
 
         var waited = System.Diagnostics.Stopwatch.StartNew();
+        asking.Set();
         var changed = MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () => true);
 
         Assert.True(changed);

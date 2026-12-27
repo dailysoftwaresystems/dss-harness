@@ -210,7 +210,7 @@ public sealed class UnlookedPlacesTests
             "a mark's main checkout" => (
                 await new AgentRepositoryMark(place, "o1/a1").NotLentAsync(harness.GitClient, files, temp.Path, _ => false, Token),
                 $"could not be looked at: {UnlookedAt.Why}"),
-            _ => (Source(), $"its source '{place}' could not be looked at: {UnlookedAt.Why}"),
+            _ => (Source(), $"its source 'App/Shop.cs' could not be looked at: {UnlookedAt.Why}"),
         };
 
         // An item's file says after it what the file is to declare; every other answer is whole.

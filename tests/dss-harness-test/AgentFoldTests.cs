@@ -2584,6 +2584,42 @@ public sealed class AgentFoldTests
     }
 
     /// <summary>
+    /// What a run's weighing of one agent plans is the same while another agent's fold is part way through as before it and after
+    /// it: a fold puts each of its files in place whole, and those are not the paths the agent weighed changed. So a builder's
+    /// answer is judged by it with no claim of the main tree.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnAgentsWeighingPlans_IsTheSame_HoweverFarAnotherAgentsFoldIs()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "a.txt", "the agent's\n");
+        OrchestrationKit.Write(worktree, "own/new.txt", "the agent's new\n");
+
+        async Task<string> PlannedAsync()
+        {
+            var weighed = await kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService).FoldAsync(
+                new FoldAgentRequest(kit.Main, OrchestrationKit.Orchestrator, "ag", new FoldAllowances(), Apply: false) { ByRun = true },
+                TestContext.Current.CancellationToken);
+
+            Assert.True(weighed.Outcome.Succeeded, OrchestrationKit.Describe(weighed.Outcome));
+            return System.Text.Json.JsonSerializer.Serialize(weighed.Facts!.Planned);
+        }
+
+        var before = await PlannedAsync();
+
+        Assert.Contains("own/new.txt", before, StringComparison.Ordinal);
+
+        // The other fold's files as they come to the main tree, one after another: a new one, then one beside the agent's own.
+        foreach (var file in new[] { "other/first.txt", "own/second.txt" })
+        {
+            OrchestrationKit.Write(kit.Main, file, "another item's\n");
+            Assert.Equal((file, before), (file, await PlannedAsync()));
+        }
+    }
+
+    /// <summary>
     /// A link put on the way to a file as it is weighed, once it was looked at, leads the weighing to nothing: the file it
     /// leads to is never read as either tree's, though it holds the very same bytes.
     /// </summary>

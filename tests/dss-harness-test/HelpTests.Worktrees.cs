@@ -153,7 +153,7 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "The copies kept in a worktree go before it, of its three families: the mutation workers its sweeps made "
-            + "('help mutations'), in .m - and in .mutations, where an earlier version kept them - and the copies of it its legs "
+            + "('help mutations'), in .m - and the copies of it its legs "
             + "work in ('help legs'), in .legs - never "
             + "sent to any host, so only this machine holds them - and the copies hosts keep that lie in it, where a host's repositoryPath "
             + "names a directory of the worktree, found by one walk of it that looks into no copy, nothing its slots' families claim - each "
@@ -270,7 +270,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "a host looks in those of each copy in its copy's `.legs` too, told by its name alone: a worker is told by its own "
                 + "marker and its own claim, so a leg copy whose marker cannot be read, or that no sync made, hides none a live "
-                + $"sweep holds (`{nameof(LocalSyncTransport)}.LegCopiesOf`, which `clean --former-workers` looks by too).",
+                + $"sweep holds (`{nameof(LocalSyncTransport)}.LegCopiesOf`).",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -578,14 +578,11 @@ public sealed partial class HelpTests
             + "making fails, through the directories held from this checkout's root, never by their names: a link on the way to it, "
             + "which would lead it into this checkout's git directory or out of it, refuses the making "
             + $"({HarnessExit.Refused}), naming the link, nothing made; one made there after that look fails the making "
-            + $"({HarnessExit.FileFailed}), naming it, followed neither by the making nor by its take-back. An agent an earlier version made keeps its linked worktree, its "
-            + "record naming no tree, and is still read, folded, rebased and deleted as before, its isolated work writing its "
-            + "own git directory alone - so git add and fetch fail inside it there, said at each launch over it - until "
-            + "delete-agent and a new agent give it a repository of its own. "
+            + $"({HarnessExit.FileFailed}), naming it, followed neither by the making nor by its take-back. An agent a release before v0.6.19 made, its worktree one of git's linked worktrees, is refused by name: take "
+            + "its work out of it with git, remove it by 'git worktree remove', then delete the agent's directory. "
             + "The directory named for an orchestrator is never deleted as one while worktrees are below it, or a "
-            + "directory holding a .git of its own that git records no worktree at - what a removal left, a person's to look in and "
-            + "delete, or a worker an earlier version of this tool kept beside an agent's worktree, which clean --former-workers "
-            + "removes - --force "
+            + "directory holding a .git of its own that git records no worktree at - what a removal left, or one somebody made there, a person's to look in and "
+            + "delete - --force "
             + $"or not ({HarnessExit.Refused}), nor any directory with no .git of its own while git cannot list its worktrees "
             + $"({HarnessExit.FileFailed}); a worktree's own submodules are never taken for worktrees. A worktree git records at another "
             + "place that holds none now - as after the checkout, or the worktrees in it, were moved by hand, its .git file and git's record "

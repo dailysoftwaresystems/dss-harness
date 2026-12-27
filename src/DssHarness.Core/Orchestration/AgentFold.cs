@@ -2566,7 +2566,30 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         // link is in the way of what is written.
         var linked = committed.Where(path => UnfollowedFiles.IsBelowLink(_fileSystem, worktree, path)).ToHashSet(StringComparer.Ordinal);
 
-        PathKind KindOf(string path) => renamed.ContainsKey(path) ? PathKind.None
+        // A submodule of its base that the new base has none of is taken out before git writes anything (AgentSubmodules), so
+        // what stands in it is in the way of nothing, and is no file the agent made.
+        var takenOut = committed
+            .Where(path => atFrom[path].Commit is not null && atTo[path].Commit is null && _fileSystem.KindOf(Path.Combine(worktree, path, GitFile.Name)) == PathKind.File)
+            .ToHashSet(StringComparer.Ordinal);
+
+        // A move that stopped before the submodules were brought left the new base's entry of one in the index, by which alone
+        // git compares it: one that stands at its base's commit yet is as its base holds it, whatever git lists.
+        var notMoved = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var path in committed.Where(path => atFrom[path].Commit is not null && atTo[path].Commit is not null && sinceFrom.Contains(path) && sinceTo.Contains(path)))
+        {
+            var submodule = Path.Combine(worktree, path);
+
+            if (_fileSystem.KindOf(Path.Combine(submodule, GitFile.Name)) == PathKind.File
+                && await _gitClient.ResolveCommitAsync(submodule, "HEAD", cancellationToken).ConfigureAwait(false) == atFrom[path].Commit)
+            {
+                notMoved.Add(path);
+            }
+        }
+
+        bool InTakenOut(string path) => takenOut.Count > 0 && Leading(path).Any(takenOut.Contains);
+
+        PathKind KindOf(string path) => renamed.ContainsKey(path) || InTakenOut(path) ? PathKind.None
             : linked.Contains(path) ? atFrom[path].IsNothing ? PathKind.None : PathKind.Link
             : _fileSystem.KindOf(Path.Combine(worktree, path));
 
@@ -2598,12 +2621,12 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             {
                 { IsNothing: true } => KindOf(path) == PathKind.None,
                 { IsDirectory: true } => KindOf(path) is PathKind.Directory or PathKind.None,
-                _ => !sinceFrom.Contains(path) && !linked.Contains(path),
+                _ => (!sinceFrom.Contains(path) || notMoved.Contains(path)) && !linked.Contains(path),
             };
 
         // Written where the agent's worktree may hold a directory, which it would remove or hide: a file, or a submodule's
         // entry its base did not hold.
-        bool OverDirectory(string path) => atTo[path].Blob is not null || (atTo[path].Commit is not null && atFrom[path].Commit is null);
+        bool OverDirectory(string path) => (atTo[path].Blob is not null && !takenOut.Contains(path)) || (atTo[path].Commit is not null && atFrom[path].Commit is null);
 
         var taken = new List<string>();
         var kept = new List<string>();

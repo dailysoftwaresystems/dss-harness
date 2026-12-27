@@ -20,7 +20,7 @@ public sealed class FlowReportsTests
         var layout = OrchestratorLayout.Of(new HarnessLayout("/repo", "/repo"), "r1");
         var opened = new FlowStepRecord("pr", "pr", false, "Done", 1, 1, [], [], Type: "pull-request", Output: JsonNode.Parse("""{"number":42,"url":"https://github.com/acme/widgets/pull/42","created":true}"""));
         var file = new FlowFile(
-            1,
+            2,
             "r1",
             "flow",
             "digest",
@@ -167,7 +167,7 @@ public sealed class FlowReportsTests
     {
         var layout = OrchestratorLayout.Of(new HarnessLayout("/repo", "/repo"), "r1");
         var file = new FlowFile(
-            1,
+            2,
             "r1",
             "flow",
             "digest",
@@ -206,7 +206,7 @@ public sealed class FlowReportsTests
     {
         var layout = OrchestratorLayout.Of(new HarnessLayout("/repo", "/repo"), "r1");
         var file = new FlowFile(
-            1,
+            2,
             "r1",
             "flow",
             "digest",
@@ -255,7 +255,7 @@ public sealed class FlowReportsTests
               "homeAudit":{"consolidated":["the rate"],"invariants":["one place decides"],"structural":["Home holds it"]}}]
             """;
         var file = new FlowFile(
-            1,
+            2,
             "r1",
             "flow",
             "digest",
@@ -348,7 +348,7 @@ public sealed class FlowReportsTests
         var harness = new HarnessFactory();
         var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
         var spent = new FlowBudgetRecord(1.25, 1500, 2.5, Why);
-        var file = new FlowFile(1, "r1", "flow", "digest", new Dictionary<string, string>(), "Done", spent, 0, [], [], DateTimeOffset.UnixEpoch);
+        var file = new FlowFile(2, "r1", "flow", "digest", new Dictionary<string, string>(), "Done", spent, 0, [], [], DateTimeOffset.UnixEpoch);
 
         _ = FlowReports.Write(harness.FileSystem, new FlowRunReportSource(layout, file), "done", 0, DateTimeOffset.UnixEpoch);
 
@@ -383,7 +383,7 @@ public sealed class FlowReportsTests
         var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
         var ended = new DateTimeOffset(2026, 11, 22, 12, 0, 0, TimeSpan.Zero);
         var file = new FlowFile(
-            1,
+            2,
             "r1",
             "flow",
             "digest",

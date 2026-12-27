@@ -25,11 +25,18 @@ public static class StepRunContext
     /// <param name="config">The configuration, as it stands when the step starts.</param>
     /// <param name="output">What the step's answer is held to; null where it is held to no schema.</param>
     /// <param name="definition">The workflow the run runs, whose steps say whether its arms are driven; null for a run of none that drives them.</param>
-    public static string Of(HarnessConfig config, AgentOutput? output, WorkflowDefinition? definition = null)
+    /// <param name="empty">What is said of each submodule that is an empty directory in the step's tree; null or none where every one is there.</param>
+    public static string Of(HarnessConfig config, AgentOutput? output, WorkflowDefinition? definition = null, IReadOnlyList<string>? empty = null)
     {
         ArgumentNullException.ThrowIfNull(config);
 
         var said = new StringBuilder(Asking(output)).Append("\n\n").Append(Legs(config)).Append("\n\n").Append(Anchors(config.Anchors, definition)).Append("\n\n").Append(Arms(config, definition));
+
+        if (empty is [_, ..])
+        {
+            said.Append("\n\nThese submodules are empty in your tree; the command is a person's to run, so say so where your answer rests on what one holds:")
+                .AppendJoin(string.Empty, empty.Select(one => $"\n- {one}"));
+        }
 
         return said.Append("\n\n").Append(
             $"Your instructions and these messages hold whole what binds this step, the schema of its answer among it: the workflow's own files under {HarnessLayout.WorkflowsDirectoryRelative} tell the other steps their work, and add nothing to yours. The number a call's answer begins with is asked for by name where it is wanted; whoever reads anything else you write has none of your calls, so say there what the call showed and never its number.").ToString();

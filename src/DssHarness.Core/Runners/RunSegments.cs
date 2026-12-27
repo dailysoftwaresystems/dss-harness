@@ -216,8 +216,8 @@ public sealed class RunSegmentRecord : ILoggedRecord<RunSegmentRecord, RunSegmen
 /// </para>
 /// <para>
 /// It is a log of its changes (<see cref="EntryLog{TFile, TLine}"/>): a unit that ends appends its one line, whatever
-/// the record holds. Releases to 0.7.2 kept it whole in <c>segments-&lt;leg&gt;.json</c>, written over at each unit: where
-/// there is no log that document is the record, read as they wrote it, and the next attempt's first line turns it.
+/// the record holds. A release up to 0.7.2 kept it whole in <c>segments-&lt;leg&gt;.json</c>: where there is no log and that
+/// document stands, a run is refused naming it, and deleting it runs the whole suite again.
 /// </para>
 /// </remarks>
 /// <param name="fileSystem">The file system the run keeps its records on.</param>
@@ -230,12 +230,6 @@ public sealed class RunSegments(IFileSystem fileSystem, IHarnessOutput output, T
 
     /// <summary>What every leg's record file name ends with.</summary>
     public const string RecordSuffix = ".jsonl";
-
-    /// <summary>
-    /// How the document of an earlier release is read: as every file of state is, but for a member this build keeps no more -
-    /// each outcome's lines, which that release wrote beside its message - which is passed over.
-    /// </summary>
-    private static readonly JsonSerializerOptions EarlierOptions = new(JsonStateFile.Options) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip };
 
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IHarnessOutput _output = output;
@@ -318,56 +312,12 @@ public sealed class RunSegments(IFileSystem fileSystem, IHarnessOutput output, T
     /// <summary>The record <paramref name="log"/> keeps, as it stands now; an empty one where there is none.</summary>
     private RunSegmentRecord Read(EntryLog<RunSegmentRecord, RunSegmentChange> log, string runId)
     {
-        var read = log.Read(Earlier);
+        var read = log.Read();
 
         return read.Why is not { } why ? read.Record ?? RunSegmentRecord.Begun(runId)
             : read.AsOne ? throw new HarnessException(HarnessExit.ConfigInvalid, $"'{read.Path}' could not be read ({why}). Delete it to run the whole suite again.")
             : throw new HarnessException(HarnessExit.FileFailed, $"'{read.Path}' could not be read: {ReportText.Sentence(why)}");
     }
-
-    /// <summary>The document of an earlier release, its segments one change of a record that held none; none where it is not there.</summary>
-    private RecordRead<RunSegmentRecord> Earlier(string path)
-    {
-        try
-        {
-            if (!_fileSystem.IsFileOrUnlooked(path))
-            {
-                return RecordRead<RunSegmentRecord>.None(path);
-            }
-
-            if (JsonStateFile.Read<EarlierRecord>(_fileSystem, path, EarlierOptions) is not { } document)
-            {
-                return RecordRead<RunSegmentRecord>.NotAsOne(path, "it holds no segment record");
-            }
-
-            var record = RunSegmentRecord.Begun(document.RunId);
-
-            if (document.Segments.Count == 0)
-            {
-                return RecordRead<RunSegmentRecord>.Of(path, record);
-            }
-
-            var whole = new RunSegmentChange([.. document.Segments.Select(segment => new RunSegmentPart(segment.SegmentId, segment.StartedAt, segment.Completed, segment.EndedAt))]);
-
-            return whole.Problem(record) is { } problem
-                ? RecordRead<RunSegmentRecord>.NotAsOne(path, problem)
-                : RecordRead<RunSegmentRecord>.Of(path, record.With(whole));
-        }
-        catch (JsonException exception)
-        {
-            return RecordRead<RunSegmentRecord>.NotAsOne(path, exception.Message);
-        }
-        catch (Exception exception) when (KnownCauses.FileFailure(exception))
-        {
-            return RecordRead<RunSegmentRecord>.Failed(path, exception);
-        }
-    }
-
-    /// <summary>A leg's segment record as releases to 0.7.2 wrote it, whole.</summary>
-    /// <param name="RunId">The run.</param>
-    /// <param name="Leg">The leg.</param>
-    /// <param name="Segments">Every attempt, oldest first.</param>
-    private sealed record EarlierRecord(string RunId, string Leg, IReadOnlyList<RunSegment> Segments);
 
     /// <summary>
     /// The segment an attempt opened (<see cref="Begin"/>), and the one way work is recorded in it: no attempt can name

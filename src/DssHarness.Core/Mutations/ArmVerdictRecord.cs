@@ -240,9 +240,8 @@ public sealed record RecordedTable
 /// entry the log holds may still name it.
 /// </para>
 /// <para>
-/// The whole document an earlier build kept a leg's verdicts in (<see cref="DocumentOf"/>) is read once, where no log is
-/// there yet, and carried into the log whole, on the disk before the log stands (<see cref="AppendLog.Make"/>): from then on
-/// the log alone is read. It is never written again.
+/// A whole document a release before v0.6.22 kept a leg's verdicts in (<see cref="DocumentOf"/>) is not read: where no log
+/// is there yet it is a record that cannot be read, said by its name, and left as it is.
 /// </para>
 /// <para>
 /// A record that cannot be read, or that a newer build wrote, is never written: it is said why, and its leg records
@@ -256,9 +255,6 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     /// <summary>The format of the log this build writes and reads.</summary>
     public const int Format = 2;
 
-    /// <summary>The format of the retired whole document, which this build reads where no log is there yet, and never writes.</summary>
-    public const int DocumentFormat = 1;
-
     /// <summary>The directory, in the record's, that holds a directory of tables for each leg.</summary>
     public const string TablesDirectoryName = "built";
 
@@ -267,9 +263,6 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     /// comes from: a note a host wrote in passing, the arms a dispatch carried.
     /// </summary>
     internal static readonly JsonSerializerOptions LineReading = JsonDepth.Serializer(JsonStateFile.LineOptions);
-
-    /// <summary>How the retired whole document is read: at any depth.</summary>
-    private static readonly JsonSerializerOptions DocumentReading = JsonDepth.Serializer(JsonStateFile.Options);
 
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly HarnessLayout _layout = layout;
@@ -284,13 +277,13 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     /// <param name="leg">The leg, as the configuration names it.</param>
     public string FileOf(string leg) => Path.Combine(Directory, leg + ".jsonl");
 
-    /// <summary>Where an earlier build kept <paramref name="leg"/>'s verdicts, as one whole document: read once, never written.</summary>
+    /// <summary>Where a release before v0.6.22 kept <paramref name="leg"/>'s verdicts, as one whole document: named where it is there, never read nor written.</summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
     public string DocumentOf(string leg) => Path.Combine(Directory, leg + ".json");
 
     /// <summary>
-    /// The file <paramref name="leg"/>'s record is read from, as a line about it names it: the retired whole document where
-    /// only that is there, which is what a record that cannot be read then is; otherwise the log.
+    /// The file a line about <paramref name="leg"/>'s record names: an earlier release's whole document where only that is
+    /// there, which is what cannot be read then; otherwise the log.
     /// </summary>
     /// <param name="leg">The leg.</param>
     public string ReadFrom(string leg)
@@ -507,8 +500,8 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     private T Held<T>(string leg, Func<T> work) => MachineWideFile.Update(_fileSystem, Path.GetFullPath(FileOf(leg)), MachineWideFile.Window, work);
 
     /// <summary>
-    /// <paramref name="leg"/>'s log, made ready for a line, while its mutex is held: made where neither form of the record
-    /// is there, made from the retired whole document where only that is, and otherwise read for whatever was appended
+    /// <paramref name="leg"/>'s log, made ready for a line, while its mutex is held: made where neither it nor an
+    /// earlier release's document (<see cref="Older"/>) is there, and otherwise read for whatever was appended
     /// since this record last read it - the whole of it the first time - so each change reads only what is new, and a log
     /// with a line this build cannot read is never written to. Why it cannot be read, or <see langword="null"/> with
     /// <paramref name="log"/> where a line may be appended.
@@ -527,20 +520,13 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
 
         if (!_fileSystem.IsFileOrUnlooked(file))
         {
-            // The retired whole document, where one is there, read once and carried into the log whole: never written again.
-            var document = ReadDocument(leg);
-
-            if (document.Unread is { } unread)
+            if (Older(leg) is { } older)
             {
                 _logs.Remove(leg);
-                return unread;
+                return older;
             }
 
-            var lines = new List<Change> { new() { Format = Format, Leg = leg } };
-
-            lines.AddRange(document.Tables.Select(pair => new Change { Table = pair.Key, Index = pair.Value }));
-            lines.AddRange(document.Arms.SelectMany(pair => pair.Value.Select(entry => new Change { Arm = pair.Key, Entry = entry })));
-            _ = AppendLog.Make(_fileSystem, file, lines.Select(Line), CancellationToken.None);
+            _ = AppendLog.Make(_fileSystem, file, [Line(new Change { Format = Format, Leg = leg })], CancellationToken.None);
             _logs.Remove(leg);
         }
 
@@ -617,7 +603,12 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
 
         if (!_fileSystem.IsFileOrUnlooked(file))
         {
-            return ReadDocument(leg);
+            return Older(leg) is { } older
+                ? LegVerdictRecord.Unreadable(DocumentOf(leg), older)
+                : LegVerdictRecord.Read(
+                    file,
+                    new Dictionary<string, IReadOnlyList<RecordedVerdict>>(StringComparer.OrdinalIgnoreCase),
+                    new Dictionary<string, TableIndex>(StringComparer.Ordinal));
         }
 
         var folded = new Folded();
@@ -723,104 +714,13 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
     }
 
     /// <summary>
-    /// What <paramref name="leg"/>'s record held in the retired whole document (<see cref="DocumentOf"/>), which an earlier
-    /// build wrote and this one reads, once, to begin the log from - or why it cannot be read. Nothing where it is not there.
+    /// Why <paramref name="leg"/>'s record cannot be read where no log of it is there and an earlier release's whole document
+    /// is (<see cref="DocumentOf"/>); null where that is not there either, and the record is none yet.
     /// </summary>
-    private LegVerdictRecord ReadDocument(string leg)
-    {
-        var file = DocumentOf(leg);
-        var none = LegVerdictRecord.Read(
-            file,
-            new Dictionary<string, IReadOnlyList<RecordedVerdict>>(StringComparer.OrdinalIgnoreCase),
-            new Dictionary<string, TableIndex>(StringComparer.Ordinal));
-
-        if (!MachineWideFile.TryRead<JsonNode>(_fileSystem, file, out var node, out var unreadable))
-        {
-            return LegVerdictRecord.Unreadable(
-                file,
-                unreadable is JsonException ? RecordUnread.Because(WrittenOtherwise) : RecordUnread.Because(unreadable.Message));
-        }
-
-        if (node is null)
-        {
-            return none;
-        }
-
-        // Asked before the shape, which another format may have changed: its members are then no reason to call it what no
-        // build writes. No build writes the whole document in any format but its one - a newer build writes the log - so
-        // one of another is never said to be newer.
-        if (node is JsonObject { } written
-            && written["format"] is JsonValue declared
-            && declared.TryGetValue<int>(out var format)
-            && format != DocumentFormat)
-        {
-            return LegVerdictRecord.Unreadable(file, RecordUnread.Because($"it says it is of format {format}, which no build of {ToolPackage.Id} writes"));
-        }
-
-        Document document;
-
-        try
-        {
-            document = node.ReadAs<Document>(DocumentReading) ?? throw new JsonException("it holds null");
-        }
-        catch (JsonException)
-        {
-            return LegVerdictRecord.Unreadable(file, RecordUnread.Because(WrittenOtherwise));
-        }
-
-        if (document.Format != DocumentFormat)
-        {
-            return LegVerdictRecord.Unreadable(file, RecordUnread.Because($"it says it is of format {document.Format}, which no build of {ToolPackage.Id} writes"));
-        }
-
-        if (!string.Equals(document.Leg, leg, StringComparison.OrdinalIgnoreCase))
-        {
-            return LegVerdictRecord.Unreadable(file, RecordUnread.Because($"it is the record of leg '{document.Leg}'"));
-        }
-
-        // What only this build's own hand keeps out: a null where entries or tables go, an entry with a key and nothing
-        // it was judged on, or a null among the values of a map it was judged on where no null goes, would otherwise
-        // reach every comparison of it as a crash. Refused here, once, as unreadable; a null item of a list never loads.
-        foreach (var (arm, entries) in document.Arms)
-        {
-            if (entries is null)
-            {
-                return LegVerdictRecord.Unreadable(file, RecordUnread.Because($"it holds no list of entries for arm '{arm}'"));
-            }
-
-            foreach (var entry in entries.Where(entry => entry.Key is not null && entry.JudgedOn is null))
-            {
-                return LegVerdictRecord.Unreadable(
-                    file,
-                    RecordUnread.Because($"it holds an entry of arm '{arm}' with the key '{entry.Key}' and nothing it was judged on"));
-            }
-
-            foreach (var entry in entries)
-            {
-                if (entry.JudgedOn is { } on && Damaged(arm, on) is { } damaged)
-                {
-                    return LegVerdictRecord.Unreadable(file, RecordUnread.Because(damaged));
-                }
-            }
-        }
-
-        foreach (var (digest, _) in document.Tables.Where(pair => pair.Value is null))
-        {
-            return LegVerdictRecord.Unreadable(file, RecordUnread.Because($"it holds no table index for '{digest}'"));
-        }
-
-        var arms = new Dictionary<string, IReadOnlyList<RecordedVerdict>>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (arm, entries) in document.Arms)
-        {
-            if (!arms.TryAdd(arm, entries))
-            {
-                return LegVerdictRecord.Unreadable(file, RecordUnread.Because($"it records arm '{arm}' twice, under two spellings that differ only in case"));
-            }
-        }
-
-        return LegVerdictRecord.Read(file, arms, new Dictionary<string, TableIndex>(document.Tables, StringComparer.Ordinal));
-    }
+    private RecordUnread? Older(string leg)
+        => _fileSystem.IsFileOrUnlooked(DocumentOf(leg))
+            ? RecordUnread.Because("a release before v0.6.22 wrote it, whose records are not read")
+            : null;
 
     /// <summary>
     /// Why a hand-damaged <paramref name="on"/> cannot be read - a null among the values of one of its maps, which the
@@ -942,21 +842,5 @@ public sealed class ArmVerdictRecord(IFileSystem fileSystem, HarnessLayout layou
         public string? Key { get; init; }
 
         public RecordedRun? Verified { get; init; }
-    }
-
-    /// <summary>A leg's record as the retired whole document held it.</summary>
-    private sealed record Document
-    {
-        /// <summary>The format it is written in.</summary>
-        public required int Format { get; init; }
-
-        /// <summary>The leg, as the configuration names it.</summary>
-        public required string Leg { get; init; }
-
-        /// <summary>Each arm's entries, by its id.</summary>
-        public required IDictionary<string, List<RecordedVerdict>> Arms { get; init; }
-
-        /// <summary>Each table an entry names, by its digest.</summary>
-        public required IDictionary<string, TableIndex> Tables { get; init; }
     }
 }

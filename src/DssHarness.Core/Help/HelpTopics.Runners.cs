@@ -529,8 +529,8 @@ public static partial class HelpTopics
         builder.AppendLine("build directory of the attempt that ran it is gone - so a later step reaching an");
         builder.AppendLine("earlier one's work across a resume has to read it from the artifacts, not from");
         builder.AppendLine("'{actionBuild}'. What a leg's steps completed is a line to a step in its run's directory,");
-        builder.AppendLine($"{RunSegments.RecordPrefix}<leg>{RunSegments.RecordSuffix}, put there as each step ends; the {RunSegments.RecordPrefix}<leg>.json a release up to");
-        builder.AppendLine("0.7.2 kept is read where there is none, and turned into it by the next attempt.");
+        builder.AppendLine($"{RunSegments.RecordPrefix}<leg>{RunSegments.RecordSuffix}, put there as each step ends; where there is none and");
+        builder.AppendLine($"the {RunSegments.RecordPrefix}<leg>.json a release up to 0.7.2 kept stands, the run is refused naming it.");
         builder.AppendLine();
         builder.AppendLine("Carrying an artifact to another machine");
         builder.AppendLine();

@@ -29,8 +29,8 @@ namespace DssHarness.Core.Git;
 /// directories, the configuration the tool made of the work's in place of the work's, the tree itself its work tree and the
 /// index of the mirror of its git directory the one it reads, a question writing none - but a git that writes the tree,
 /// which runs over the mirror's work tree too, so no write of it follows what the work swapped in, as such a git does in a
-/// tree whose git directories the isolation seals and whose work tree the work writes - an agent's linked worktree an earlier
-/// version made - over the mirror of the sealed ones (<see cref="GitDirectoryPins.WorkWrites"/>); at a <c>.git</c> the tool neither made nor
+/// tree whose git directories the isolation seals and whose work tree the work writes - a person's linked
+/// worktree - over the mirror of the sealed ones (<see cref="GitDirectoryPins.WorkWrites"/>); at a <c>.git</c> the tool neither made nor
 /// pinned it is refused; and an init runs in the mirror, made anew for it (<see cref="TreeMirror.Way"/>), and is carried
 /// into the tree by the way back, refused where a repository stands where it would make one.
 /// </summary>
@@ -71,7 +71,7 @@ namespace DssHarness.Core.Git;
 /// <para>
 /// Each tree has one lock (<see cref="MirrorLock"/>), in this process as across processes, named by its git directory whole
 /// whatever pin led there (<see cref="LockOf"/>) and kept in a directory of the tool's own that every launch's isolation hides
-/// (<see cref="GitDirectoryPins.Locks"/>), so no launch's work can hold it: a launch's place's holds every mirror kept in it,
+/// (<see cref="GitDirectoryPins.LocksIn"/>), so no launch's work can hold it: a launch's place's holds every mirror kept in it,
 /// the nested ones of repositories of their own among them - each held under its own tree's lock beside it, the one a pin
 /// of that tree of its own takes - and a submodule's or a linked worktree's place has its own. Held alone by whatever writes
 /// a mirror - its hold, its sync, a writer from its sync to its sync back - and beside each other by the gits that read
@@ -528,7 +528,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         var meetsTree = readsNamed || !opensNoTree && kind is GitVerbKind.Writer or GitVerbKind.Treeless;
 
         // Where no open waits, such a git in a tree whose git directories the isolation seals and whose work tree the work
-        // writes - an agent's linked worktree an earlier version made, a submodule's in it (GitDirectoryPins.WorkWrites, the
+        // writes - a person's linked worktree, a submodule's in it (GitDirectoryPins.WorkWrites, the
         // one answer to whether the work writes a place) - meets it over its mirror as in a repository of its own: its work
         // tree the mirror's, what it did carried back through held directories, so no write of it follows what the work
         // swapped in; and so does a git of a verb the tool has not classed, which is refused there as over every mirror. A
@@ -650,7 +650,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         // it: concurrent questions sync once each.
         for (var round = 0; ; round++)
         {
-            var exclusive = await MirrorLock.TakeAsync(Native, pins.Locks, locked, shared: false, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
+            var exclusive = await MirrorLock.TakeAsync(Native, pins.LocksIn(fileSystem), locked, shared: false, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
             MirrorLock? ownHold = null;
             var handed = false;
             long writes;
@@ -660,7 +660,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
             {
                 if (treeLock is not null)
                 {
-                    ownHold = await MirrorLock.TakeAsync(Native, pins.Locks, treeLock, shared: false, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
+                    ownHold = await MirrorLock.TakeAsync(Native, pins.LocksIn(fileSystem), treeLock, shared: false, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
                 }
 
                 // Where another holder wrote the place since this process last did, what this process's mirrors of it knew is no
@@ -729,7 +729,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
                 await between(pin.Tree).ConfigureAwait(false);
             }
 
-            var reading = await MirrorLock.TakeAsync(Native, pins.Locks, locked, shared: true, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
+            var reading = await MirrorLock.TakeAsync(Native, pins.LocksIn(fileSystem), locked, shared: true, Waits.Told, () => Waiting?.Invoke(pin.Tree), cancellationToken).ConfigureAwait(false);
             var readingHanded = false;
 
             // The hold is let go on every way out but the one that hands it to git's run - a refusal, another's write between,
@@ -1960,7 +1960,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
     /// the git directory.
     /// </summary>
     private Held HeldFor(GitDirectoryPin pin, string place, string locked, GitDirectoryPins pins)
-        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, locked, () => TreeMirror.Hold(Native, new HiddenPlaces(fileSystem, windows, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectStores, pin.CommonDirectory, pins.Writing, (pin.From ?? pin).Tree, () => pins.SealedConfigurations, platform: _platform)));
+        => _mirrors.GetOrAdd(place, _ => new Held(pin.Tree, locked, () => TreeMirror.Hold(Native, new HiddenPlaces(fileSystem, windows, pin.Hidden, []), pin.Tree, pin.GitDirectory, place, pin.GitMirrored, () => pins.ObjectStores, pin.CommonDirectory, pins.Writing, (pin.From ?? pin).Tree, () => pins.SealedConfigurations, platform: _platform, submoduleObjects: pins.SubmoduleStoreOf)));
 
     /// <summary>
     /// The place whose lock holds the mirror of the tree whose git directory is <paramref name="gitDirectory"/>

@@ -484,6 +484,27 @@ public sealed class MsbuildItemsTests
     }
 
     /// <summary>
+    /// A project, or a file projects import, takes in code nothing reads the name of by a <c>Compile</c> of a value not seen, or an import of one or of a file nothing reads as a project's: never by what it names, by a package's own
+    /// build files, or by an item of another type.
+    /// </summary>
+    [Theory]
+    [InlineData("<ItemGroup><Compile Include=\"$(Unknown)/*.cs\" /></ItemGroup>", true)]
+    [InlineData("<ItemGroup><Compile Include=\"@(Made)\" /></ItemGroup>", true)]
+    [InlineData("<Import Project=\"$(Unknown)/more.targets\" />", true)]
+    [InlineData("<Import Project=\"shared/Shared.projitems\" />", true)]
+    [InlineData("<Import Project=\"$([MSBuild]::GetPathOfFileAbove('common.proj'))\" />", true)]
+    [InlineData("<Import Project=\"$([MSBuild]::GetPathOfFileAbove('common.props'))\" />", false)]
+    [InlineData("<Import Project=\"build/more.targets\" />", false)]
+    [InlineData("<ItemGroup><Compile Include=\"$(MSBuildThisFileDirectory)shared/*.cs\" /></ItemGroup>", false)]
+    [InlineData("<ItemGroup><None Include=\"$(Unknown)/*.cs\" /><Compile Remove=\"$(Unknown)/*.cs\" /></ItemGroup>", false)]
+    [InlineData("<ItemGroup><PackageReference Include=\"Tool\" /></ItemGroup>", false)]
+    public void CodeTakenInByWhatIsNotSeen_IsSaid_AndNoOther(string body, bool said)
+    {
+        Assert.Equal(said, Read(body, Sdk, App).TakesUnseenCode);
+        Assert.Equal(said, new XmlExtractor().Extract(new CodeFileInput("Directory.Build.targets", $"<Project>\n{body}\n</Project>\n")).TakesUnseenCode);
+    }
+
+    /// <summary>
     /// A file projects import says of their code where it may make more of it theirs than their own words do: a <c>Compile</c>
     /// that includes, a switch of the SDK's own items not told off, an import of what is not seen - a package's own build files,
     /// an SDK of no one's but Microsoft's. One that only takes code out, or turns the items off, says nothing so; and a project

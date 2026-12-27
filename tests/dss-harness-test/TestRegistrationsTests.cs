@@ -50,7 +50,7 @@ public sealed class TestRegistrationsTests
 
         Assert.Equal(
             (TestHost.AccountHome, GitWorkRecords.LocksIn(account)),
-            (services.GetRequiredService<IHostPlatform>().AccountHome, services.GetRequiredService<GitDirectoryPins>().Locks));
+            (services.GetRequiredService<IHostPlatform>().AccountHome, services.GetRequiredService<GitDirectoryPins>().Records!.Locks));
     }
 
     /// <summary>

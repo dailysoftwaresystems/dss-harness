@@ -21,6 +21,7 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Secrets;
 
+using DssHarness.Core.Worktrees;
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
@@ -147,11 +148,22 @@ public sealed class ReasonStepRunner(
             : async answer =>
             [
                 .. found is null ? [] : await found(answer).ConfigureAwait(false),
-                .. mayFile(answer) is { } issue
-                    ? (await registries.RefusalsAsync(issue.Filed, cancellationToken).ConfigureAwait(false))
-                        .Select(refused => $"the issue could not be filed as you word it, were the person to answer file - its problem is your description, and what remains your solution: {refused}")
-                    : [],
+                .. await RefusedOf(mayFile(answer), registries, cancellationToken).ConfigureAwait(false),
             ];
+
+    /// <summary>Why each of <paramref name="issues"/> could not be filed, naming the member of the answer it stands under where that answers for several.</summary>
+    private static async Task<IReadOnlyList<string>> RefusedOf(IReadOnlyList<(string? Member, FlowIssueToFile Issue)> issues, IAgentIssues registries, CancellationToken cancellationToken)
+    {
+        List<string> found = [];
+
+        foreach (var (member, issue) in issues)
+        {
+            found.AddRange((await registries.RefusalsAsync(issue.Filed, cancellationToken).ConfigureAwait(false))
+                .Select(refused => $"{(member is null ? string.Empty : $"$.output.{member}: ")}the issue could not be filed as you word it, were the person to answer file - its problem is your description, and what remains your solution: {refused}"));
+        }
+
+        return found;
+    }
 
     /// <summary>How the conversation of the step working as <paramref name="agent"/> is handed red entries.</summary>
     private RedHands HandsOf(FlowStepRun run, OrchestratorLayout layout, string agent, AgentPolicyGround ground)
@@ -209,6 +221,9 @@ public sealed class ReasonStepRunner(
         }
     }
 
+    /// <summary>Has the agents that share a task begin after the first of them on a model.</summary>
+    private readonly SharedTasks _sharedTasks = new(clock);
+
     /// <summary>Whether a launch of the attempt began in one run of it.</summary>
     private sealed class Launched
     {
@@ -265,7 +280,7 @@ public sealed class ReasonStepRunner(
         // for - another step working as the agent started while this one waited, for a step that waits on its answer holds
         // no tree - or names none, as a record an older tool wrote does. Then the tree is brought there again, as the start
         // brings it, and the agent is told so in the message it goes on with: what it wrote there is gone. A start whose
-        // record names this very attempt finds its tree made for it a moment ago, at the main checkout's HEAD, by the making
+        // record names this very attempt finds its tree made for it a moment ago, where its step reads, by the making
         // above (CreateAgentRunner.MakeAsync) - an attempt starts once - and brings it nowhere again.
         var goingOn = GoingOnOf(run);
         string? broughtAgain = null;
@@ -352,6 +367,12 @@ public sealed class ReasonStepRunner(
         order = program.Order;
 
         var workspace = launch.Workspace(agentRecord, context.Layout, layout.AgentPlaceAt(fileSystem, agent).WorkDirectory, layout, store.MadeAt(layout));
+
+        // Its tree holds the submodules its commit records, but for one the main checkout has nothing to lend of.
+        var (submodules, empty) = workspace.Worktree is { } itsTree && agentRecord.Base is { } itsCommit
+            ? await new AgentSubmodules(gitClient, fileSystem).InTreeAsync(workspace.MainCheckout, itsTree, itsCommit, cancellationToken).ConfigureAwait(false)
+            : ([], []);
+
         var sources = Web.Search.WebSearchSources.Of(context.Config, Web.Search.WebSearchKinds.OfThisBuild);
 
         // The step's search names what it asks: an edit of the configuration that takes a source it names away refuses
@@ -376,6 +397,13 @@ public sealed class ReasonStepRunner(
             await launch.HiddenAsync(context.Config, context.Layout, cancellationToken).ConfigureAwait(false),
             handed: handed,
             earlierVisits: VisitsFolderOf(run, place.Definition, layout, agent));
+
+        // What an agent whose work is folded wrote in one would be lost, for no fold takes it: refused as it is asked. The tree of
+        // an agent that only reads is its scratch, folded by nobody.
+        if (!workspace.OnlyReads)
+        {
+            ground = ground with { Submodules = submodules };
+        }
 
         // A step's writes are read against the run's start tree, as the plan's check, the holds and the folds read theirs:
         // never the worktree, which the run's own folds rewrite.
@@ -504,6 +532,7 @@ public sealed class ReasonStepRunner(
         // its first session begins as here, before the prompt is written, so a skill's ${CLAUDE_SESSION_ID} is that
         // session's; an answer that goes on with the attempt's own conversation keeps that conversation's.
         string filled;
+        int? ownFrom = null;
         string? session = null;
         IReadOnlyList<AgentSkill> skills = [];
         var prompted = goingOn is { Compact: true } || resume is null ? "prompt" : "resumePrompt";
@@ -523,7 +552,7 @@ public sealed class ReasonStepRunner(
                 return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, refusedSkill);
             }
 
-            (filled, skills) = (given.Prompt!, given.Skills);
+            (filled, skills, ownFrom) = (given.Prompt!, given.Skills, given.OwnFrom);
 
             // The prompt gives an id for each red entry's items, and reads what the step is told of the run: an id that gives
             // none, and a value told as null for what the step is not told (FlowStepRun.PromptUntold), are each said once, after
@@ -533,6 +562,9 @@ public sealed class ReasonStepRunner(
                 [.. unreadReds, .. compaction is null ? run.PromptUntold.GetValueOrDefault(prompted) ?? [] : []],
                 why => harnessOutput.Warn("reason", $"'{run.Spelling}': {why}"));
         }
+
+        // A task is shared with other agents as it was filled alone: not where what this attempt goes on with stands before it.
+        var asFilled = filled;
 
         // An attempt that goes on in a tree brought there again since it waited is told so first, before what it goes on
         // with: whatever it remembers writing there is gone.
@@ -691,9 +723,12 @@ public sealed class ReasonStepRunner(
         {
             RecordDirectory = layout.InstanceDirectory(fileSystem, run.Instance, agent),
             Ground = ground,
+            OwnFrom = goingOn is null && continuation is null && definition is not null && prompted == "prompt" && ReferenceEquals(filled, asFilled) && (ownFrom is not null || SharedTasks.Shares(run.DeclaredIn(place.Definition)))
+                ? ownFrom ?? filled.Length
+                : null,
 
             // What the shipped prompts call the step's run context: whether it may ask, the legs, the anchor registry.
-            RunContext = StepRunContext.Of(context.Config, output, place.Definition),
+            RunContext = StepRunContext.Of(context.Config, output, place.Definition, empty),
             Isolation = isolated,
             Credential = order.FirstOrDefault(entry => entry.Usable)?.Credential,
             Withheld = [.. providers.Appointed().Select(appointed => appointed.Name)],
@@ -779,7 +814,8 @@ public sealed class ReasonStepRunner(
 
         try
         {
-            result = await runner.RunAsync(request, counter, cancellationToken).ConfigureAwait(false);
+            await using var start = await _sharedTasks.StartAsync(place.Run, run.Spelling, request, counter, told => harnessOutput.Info("reason", $"'{run.Spelling}' {told.Line()}"), cancellationToken).ConfigureAwait(false);
+            result = await runner.RunAsync(request, start.Events, cancellationToken).ConfigureAwait(false);
 
             // A limit's question says whether a stored conversation of the attempt can be handed, which is where the
             // answer `more` is offered; no other ending reads it.
@@ -1337,9 +1373,7 @@ public sealed class ReasonStepRunner(
     /// <summary>
     /// The agent definition <paramref name="agent"/> names, read whole; null where none is named. The file that does
     /// read and holds problems, or is not there, is refused - the definition's check said its problems when the run
-    /// began, and this says where they are again. A remote workflow's is read from the run's own copy, as an earlier
-    /// release may have kept it (<see cref="DefinitionReading.OfRun"/>): what this build retired since is dropped, said by
-    /// the session that went on with the run.
+    /// began, and this says where they are again. A remote workflow's is read from the run's own copy.
     /// </summary>
     /// <param name="files">Reads the files the workflow names.</param>
     /// <param name="layout">The repository's layout.</param>
@@ -1352,7 +1386,7 @@ public sealed class ReasonStepRunner(
             return null;
         }
 
-        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(layout, workflow, $"agents/{agent}.md", "an agent definition"), agent, DefinitionReading.OfRun(workflow));
+        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(layout, workflow, $"agents/{agent}.md", "an agent definition"), agent);
 
         if (problems.Count > 0 || definition is null)
         {
@@ -1382,11 +1416,11 @@ public sealed class ReasonStepRunner(
         => step.Outputs is { } named
             ? new AgentOutput(
                 step.Name,
-                SchemaWholeOf(files, layout, workflow, step, named),
+                run.Checks.Count > 0 ? FlowIssueGroup.SchemaOf(SchemaWholeOf(files, layout, workflow, step, named), run.Checks) : SchemaWholeOf(files, layout, workflow, step, named),
                 MaxRepairs: 2,
                 AskRounds: step.Ask == true ? Math.Max(0, (step.AskRounds ?? 2) - run.Answers.Count(given => given.Kind == "ask" && given.Attempt == run.Attempt)) : null)
             {
-                Holds = run.AnswerHolds,
+                Holds = run.Checks.Count > 0 ? answer => FlowIssueGroup.Problems(answer, run.Checks, run.AnswerHolds) : run.AnswerHolds,
                 Corrections = run.AnswerCorrections,
             }
             : null;
@@ -1849,9 +1883,12 @@ public sealed class ReasonStepRunner(
         var may = capabilities.Select(one => one.ToString().ToLowerInvariant()).ToList();
         var filled = new StringBuilder();
         var given = new List<AgentSkill>();
+        int? ownFrom = null;
 
         foreach (var piece in pieces)
         {
+            ownFrom = piece.Own ? filled.Length : ownFrom;
+
             if (piece.Kind != FlowTemplate.PieceKind.Placeholder)
             {
                 filled.Append(piece.Text);
@@ -1884,7 +1921,7 @@ public sealed class ReasonStepRunner(
             given.Add(new AgentSkill(found.Name, found.From, found.File, found.Digest!, found.FolderDigest!, directory));
         }
 
-        return new HandedSkills(filled.ToString(), given, Refused: null);
+        return new HandedSkills(filled.ToString(), given, Refused: null) { OwnFrom = ownFrom };
     }
 
     /// <summary>The prompt with its skills handed over, or why one could not be.</summary>
@@ -1896,6 +1933,9 @@ public sealed class ReasonStepRunner(
         /// <summary>The answer of a prompt one of whose skills could not be handed.</summary>
         /// <param name="why">Why, said whole.</param>
         public static HandedSkills RefusedFor(string why) => new(Prompt: null, [], why);
+
+        /// <summary>Where in the prompt its agent's own part begins, by the template's own words (<see cref="FlowTemplate.Piece.Own"/>); null where it has none.</summary>
+        public int? OwnFrom { get; init; }
     }
 }
 
