@@ -868,9 +868,12 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
                     made[path] = one with { Nodes = await TypedAsync(one, found, cases ??= new(server, owner.FileSystem)).ConfigureAwait(false) };
                 }
             }
-            catch (ToolServerException ex)
+            catch (Exception ex) when (ex is not (CodeGraphLackingException or UntoldPathException) && ToolServer.FailsAlone(ex))
             {
-                throw new CodeGraphLackingException($"pyright failed: {ex.Message}");
+                // It costs this project alone: another's answers, and mypy's, stand.
+                var why = HarnessException.CauseOf(ex);
+                CodeGraphBind.Current?.Say($"pyright failed as it was asked of {(project.Folder.Length == 0 ? "the root's project" : $"'{project.Folder}'")}, and each file of it is bound to nothing until the next sync asks again: {CodeGraphBind.OnOneLine(why)}");
+                throw new CodeGraphLackingException($"pyright failed: {why}");
             }
             finally
             {

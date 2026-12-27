@@ -1161,6 +1161,12 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
             }
 
             failed = FailedWith(ex, resolver, tree);
+
+            // A tool that is not here is said of each file, and by init before anything is spent; a fault is this sync's alone, and said by it.
+            if (ex is not CodeGraphLackingException)
+            {
+                bind.Say($"every {resolver.Language} file is bound to nothing until the next sync asks again: {CodeGraphBind.OnOneLine(failed)}");
+            }
         }
         finally
         {
@@ -1432,7 +1438,8 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// <param name="resolver">The resolver.</param>
     /// <param name="version">The version.</param>
     /// <param name="cancellationToken">Stops the compiler.</param>
-    public static async Task<IReadOnlyDictionary<string, FileExtract>> BindVersionAsync(ICodeGraphResolver resolver, CodeGraphVersion version, CancellationToken cancellationToken)
+    /// <param name="say">Says what is to be said of the programs asked (<see cref="CodeGraphBind.EndAsync"/>), each a whole sentence but its end; null to pass it over.</param>
+    public static async Task<IReadOnlyDictionary<string, FileExtract>> BindVersionAsync(ICodeGraphResolver resolver, CodeGraphVersion version, CancellationToken cancellationToken, Action<string>? say = null)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(version);
@@ -1450,6 +1457,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         }
 
         var linked = version.Side.Linked(resolver.Languages);
+        var bind = CodeGraphBind.Begin();
 
         try
         {
@@ -1471,6 +1479,13 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex, Longest(resolver, version.Side)) && ex is not (UntoldPathException or CodeGraphExtractUnreadException))
         {
             throw new VersionNotBoundException(Named(resolver), FailedWith(ex, resolver, version.Side), ex);
+        }
+        finally
+        {
+            foreach (var said in await bind.EndAsync().ConfigureAwait(false))
+            {
+                say?.Invoke(said);
+            }
         }
 
         return bound;

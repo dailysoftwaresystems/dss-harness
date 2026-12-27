@@ -5,6 +5,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Projects;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -313,10 +314,12 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
                 {
                     await BindAsync(of.Key, [.. of, .. of.SelectMany(OwnedBy)], bound, cancellationToken).ConfigureAwait(false);
                 }
-                catch (ToolServerException ex)
+                catch (Exception ex) when (ex is not UntoldPathException && ToolServer.FailsAlone(ex))
                 {
-                    // One SDK's analyzer that fails leaves another's packages bound: asked again at the next sync.
-                    var lack = new ExtractLack(DartExtractor.Name, $"the analyzer of the Dart {of.Key.Version} in '{of.Key.Folder}' failed: {ex.Message.TrimEnd('.')}");
+                    // One SDK's analyzer that fails leaves another's packages bound: asked again at the next sync. Each file asked of it now, those it had answered too: what one says of a file is
+                    // told with the files a generator wrote beside it and with the types it is built on, which others hold, and one of those not answered is no part of it that it says it lacks.
+                    var lack = new ExtractLack(DartExtractor.Name, $"the analyzer of the Dart {of.Key.Version} in '{of.Key.Folder}' failed: {HarnessException.CauseOf(ex).TrimEnd('.')}");
+                    CodeGraphBind.Current?.Say($"{lack.Why}, and each file asked of it now is bound to nothing until the next sync asks again");
 
                     foreach (var path in of)
                     {

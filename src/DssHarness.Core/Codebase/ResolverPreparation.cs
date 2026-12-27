@@ -743,11 +743,22 @@ public static class ResolverChildren
         try
         {
             var result = await runner.RunAsync(GraphToolchain.Held(request), cancellationToken).ConfigureAwait(false);
+
+            if (result.Uncontained is { } left)
+            {
+                CodeGraphBind.Current?.Say($"'{Path.GetFileName(request.FileName)}' was run, and did not end well: {CodeGraphBind.OnOneLine(left)}");
+            }
+
             return (result, result.Succeeded ? null : Said(result));
         }
         catch (ProgramStartException ex)
         {
             return (null, $"'{ex.FileName}' could not be started: {ex.Message.TrimEnd('.')}");
+        }
+        catch (ChildOutputUnreadException ex)
+        {
+            // It is that run that failed: what a child said before it, or another says, stands.
+            return (null, ex.Message.TrimEnd('.'));
         }
     }
 

@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
@@ -17,7 +19,8 @@ namespace DssHarness.Core.Codebase.ToolServers;
 /// </summary>
 /// <remarks>
 /// It is waited for as long as it runs and works: no time of the client's own ends it, the sync's stop does. Ended once its
-/// asker lets it go (<see cref="DisposeAsync"/>): what it holds is in its memory, so nothing is asked of its end.
+/// asker lets it go (<see cref="EndAsync"/>): what it holds is in its memory, so nothing is asked of its end, and what it
+/// answered stands however it ends.
 /// </remarks>
 public sealed class ToolServer : IAsyncDisposable
 {
@@ -42,6 +45,9 @@ public sealed class ToolServer : IAsyncDisposable
 
     /// <summary>Why it answers nothing more; null while it may.</summary>
     private ToolServerException? _gone;
+
+    /// <summary>Whether a question failed with <see cref="_gone"/>, so that whoever asked was told why.</summary>
+    private bool _heard;
 
     /// <summary>Fails with <see cref="_gone"/> once that is.</summary>
     private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -111,6 +117,7 @@ public sealed class ToolServer : IAsyncDisposable
 
             if (_gone is { } gone)
             {
+                _heard = true;
                 throw gone;
             }
 
@@ -145,14 +152,54 @@ public sealed class ToolServer : IAsyncDisposable
         Say(_protocol.Telling(method, parameters));
     }
 
-    /// <summary>Ends it and all it started, and waits until they have gone: what a stop could not end is raised, never passed over.</summary>
-    public async ValueTask DisposeAsync()
+    /// <summary>
+    /// Ends it and all it started, and waits until they have gone: null, or why it did not end well - what could not be ended among it -,
+    /// for whoever let it go to say. Never raised but for a stop of the sync's: every question was answered or failed before.
+    /// </summary>
+    public async Task<string?> EndAsync()
     {
+        ToolServerException? before;
+
+        lock (_gate)
+        {
+            before = _gone;
+        }
+
         Gone("it was let go", null);
         await _ending.CancelAsync().ConfigureAwait(false);
-        await _running.ConfigureAwait(false);
-        _ending.Dispose();
+
+        try
+        {
+            await _running.ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (FailsAlone(ex))
+        {
+            // One that broke off before it was let go said so to whoever asked it since, or waited then.
+            return _heard && ReferenceEquals(before?.InnerException, ex) ? null : HarnessException.CauseOf(ex);
+        }
+        finally
+        {
+            _ending.Dispose();
+        }
     }
+
+    /// <summary>Ends it (<see cref="EndAsync"/>), what is to be said of its end told the bind it was asked in (<see cref="CodeGraphBind.Say"/>).</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (await EndAsync().ConfigureAwait(false) is { } why)
+        {
+            CodeGraphBind.Current?.Say($"'{_name}' was asked, and did not end well: {CodeGraphBind.OnOneLine(why)}");
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="failure"/>, met as a tool was asked, is of that asking alone, and costs the files asked of the tool in it: of any kind but a stop, memory that ran
+    /// out and a place that could not be seen past, which end the sync, or are the whole resolver's.
+    /// </summary>
+    /// <param name="failure">What was caught.</param>
+    internal static bool FailsAlone(Exception failure)
+        => !KnownCauses.Stop(failure) && !KnownCauses.OutOfMemory(failure) && failure is not (UntoldPathException or CodeGraphExtractUnreadException);
 
     /// <summary>Takes one line of its error stream, on the one thread that reads it.</summary>
     private void Errored(string line)
@@ -192,7 +239,11 @@ public sealed class ToolServer : IAsyncDisposable
         catch (ProcessStoppedException ex) when (!_stop.IsCancellationRequested)
         {
             // Ended by this client and not by a stop of the sync's, so what could not be ended is a failure, never read as a stop.
-            throw new ToolServerException($"{_name}: {ex.Message.TrimEnd('.')}", ex);
+            var failed = new ToolServerException($"{_name}: {ex.Message.TrimEnd('.')}", ex);
+
+            // Where it took no more of what was written to it, nobody was told yet: a question under way waits on this end.
+            Gone(ReportText.Apart(Stopped(), ex.Message.TrimEnd('.')), failed);
+            throw failed;
         }
         catch (Exception ex)
         {
@@ -212,6 +263,7 @@ public sealed class ToolServer : IAsyncDisposable
             gone = _gone ??= new ToolServerException($"{_name} answers no more: {why}", cause);
             waiting = [.. _waiting.Values];
             _waiting.Clear();
+            _heard |= waiting.Count > 0;
         }
 
         _writing.Writer.TryComplete();

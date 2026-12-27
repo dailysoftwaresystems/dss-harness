@@ -192,6 +192,107 @@ public sealed class ToolServerTests
         Assert.EndsWith(" answers no more: what stands where a message's header does is none: 'Starting up'", gone.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A tool let go whose end meets anything - a process it left that could not be ended, its output unread - costs nothing it answered: whoever lets it go is told, and the bind it was asked in says it,
+    /// whichever language's tool it is. Red where its end is raised over the answers.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public async Task AnEndThatIsNotWell_IsToldTheBind_AndNeverRaised(string shape)
+    {
+        var bind = Core.Codebase.CodeGraphBind.Begin();
+
+        foreach (var fails in new Exception[] { new ProcessStoppedException("pid 8 could not be ended", new CancellationToken(canceled: true)), new IOException("the pipe is broken") })
+        {
+            await using (var server = ToolServer.Start(new EndsWith(new HarnessFactory().ProcessRunner, fails), TestHost.ChildRequest(Child, shape), Protocol(shape), cancellationToken: Token))
+            {
+                Assert.Equal(3, (await server.AskAsync("echo", JsonValue.Create(3), Token))!.Value.GetInt32());
+            }
+        }
+
+        Assert.Collection(
+            await bind.EndAsync(),
+            said => Assert.EndsWith("The run was stopped, and pid 8 could not be ended", said, StringComparison.Ordinal),
+            said => Assert.EndsWith(" was asked, and did not end well: the pipe is broken", said, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A question under way fails where the tool takes no more of what is written to it and a process of its tree cannot be ended, with both, and so does each after it; the bind is told of it only where
+    /// no question was. Red where the question waits for ever on a tool that has gone.
+    /// </summary>
+    [Fact]
+    public async Task AToolThatTakesNoMore_AndCannotBeEnded_FailsTheQuestionUnderWay()
+    {
+        var bind = Core.Codebase.CodeGraphBind.Begin();
+        var unended = new ProcessStoppedException("pid 8 could not be ended", new CancellationToken(canceled: true));
+
+        await using (var server = ToolServer.Start(new EndsWith(new HarnessFactory().ProcessRunner, unended, takes: 1), TestHost.ChildRequest(Child, "lsp"), new LanguageServerProtocol(), cancellationToken: Token))
+        {
+            Assert.Equal(3, (await server.AskAsync("echo", JsonValue.Create(3), Token))!.Value.GetInt32());
+
+            foreach (var _ in new[] { "under way", "after it" })
+            {
+                var gone = await Assert.ThrowsAsync<ToolServerException>(() => server.AskAsync("echo", null, Token).WaitAsync(TimeSpan.FromMinutes(1), Token));
+                Assert.Contains("it takes nothing more: the pipe is closed", gone.Message, StringComparison.Ordinal);
+                Assert.Contains("pid 8 could not be ended", gone.Message, StringComparison.Ordinal);
+            }
+        }
+
+        await using (var server = ToolServer.Start(new EndsWith(new HarnessFactory().ProcessRunner, unended, takes: 1), TestHost.ChildRequest(Child, "lsp"), new LanguageServerProtocol(), cancellationToken: Token))
+        {
+            _ = await server.AskAsync("echo", JsonValue.Create(3), Token);
+            server.Tell("release", null);
+            _ = await Assert.ThrowsAsync<ToolServerException>(() => server.Ended.WaitAsync(TimeSpan.FromMinutes(1), Token));
+        }
+
+        Assert.EndsWith("The run was stopped, and pid 8 could not be ended", Assert.Single(await bind.EndAsync()), StringComparison.Ordinal);
+    }
+
+    /// <summary>Runs a child as it is, its stop raised as <paramref name="fails"/>, and nothing written to it taken after <paramref name="takes"/> messages.</summary>
+    private sealed class EndsWith(IProcessRunner inner, Exception fails, int takes = int.MaxValue) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            if (takes < int.MaxValue && request.StandardInput is { } input)
+            {
+                request = request with { StandardInput = ChildInput.WrittenBy((stream, exited) => input.WriteTo(new TakesNoMore(stream, takes), exited)) };
+            }
+
+            try
+            {
+                return await inner.RunAsync(request, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw fails;
+            }
+        }
+
+        public Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
+    /// <summary>What is written to it, passed on; past <paramref name="takes"/> messages, a pipe whose reader closed it.</summary>
+    private sealed class TakesNoMore(Stream to, int takes) : MemoryStream
+    {
+        private int _taken;
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (_taken++ >= takes)
+            {
+                throw new IOException("the pipe is closed");
+            }
+
+            to.Write(buffer);
+        }
+
+        public override void Flush() => to.Flush();
+    }
+
     /// <summary>A stop of the sync is the stop to whoever asks, never a failure of the tool's; and one let go has ended with it.</summary>
     [Fact]
     public async Task AStop_IsTheStopToWhoAsks_AndTheToolHasGone()

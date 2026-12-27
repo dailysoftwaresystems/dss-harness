@@ -341,7 +341,7 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                 await binder.AddAsync(adding, cancellationToken).ConfigureAwait(false);
                 Join(outside, binder.Outside);
             }
-            catch (Exception ex) when (ex is ToolServerException || KnownCauses.FileFailure(ex))
+            catch (Exception ex) when (ex is not UntoldPathException && ToolServer.FailsAlone(ex))
             {
                 // The next sync looks again.
                 beside = beside.ToDictionary(file => file.Key, file => adding.Contains(file.Key) ? Unread : file.Value, StringComparer.Ordinal);
@@ -351,7 +351,15 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         // What was found through a file not asked is as it was; through one asked, as it is found now.
         foreach (var (file, held) in outside.ToList())
         {
-            outside[file] = held with { Stand = await StandOfAsync(file, held, cancellationToken).ConfigureAwait(false) };
+            try
+            {
+                outside[file] = held with { Stand = await StandOfAsync(file, held, cancellationToken).ConfigureAwait(false) };
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // Another program writes it just now, or took it away: who found it is asked again by the next sync, whatever stands there then.
+                outside[file] = held with { Stand = Unread };
+            }
         }
 
         if (led is not null)
@@ -922,9 +930,9 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                 {
                     ignored.UnionWith(await held.Binder.IgnoredAsync(cancellationToken).ConfigureAwait(false));
                 }
-                catch (ToolServerException ex)
+                catch (Exception ex) when (ex is not UntoldPathException && ToolServer.FailsAlone(ex))
                 {
-                    Fail(compiler, ex.Message);
+                    Fail(compiler, HarnessException.CauseOf(ex));
                 }
             }
 
@@ -932,7 +940,13 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         }
 
         /// <summary>Has <paramref name="compiler"/> asked no more, for <paramref name="why"/>.</summary>
-        public void Fail(TypeScriptCompiler compiler, string why) => _failed.TryAdd(compiler, why);
+        public void Fail(TypeScriptCompiler compiler, string why)
+        {
+            if (_failed.TryAdd(compiler, why))
+            {
+                CodeGraphBind.Current?.Say($"TypeScript {compiler.Version} failed as it was asked, and each file it had not answered is bound to nothing until the next sync asks again: {CodeGraphBind.OnOneLine(why)}");
+            }
+        }
 
         /// <inheritdoc/>
         public async ValueTask DisposeAsync()
@@ -962,9 +976,10 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                     : (group.ToDictionary(path => path, _ => group.Key.Missing!, StringComparer.Ordinal), []);
                 loaded.UnionWith(plugins);
             }
-            catch (ToolServerException ex)
+            catch (Exception ex) when (ex is not UntoldPathException && ToolServer.FailsAlone(ex))
             {
-                refused = group.Where(path => files.ComponentAt(path) is null).ToDictionary(path => path, _ => $"Vue's tools {group.Key.Tools!.Version} could not be asked: {ex.Message.TrimEnd('.')}", StringComparer.Ordinal);
+                refused = group.Where(path => files.ComponentAt(path) is null).ToDictionary(path => path, _ => $"Vue's tools {group.Key.Tools!.Version} could not be asked: {HarnessException.CauseOf(ex).TrimEnd('.')}", StringComparer.Ordinal);
+                CodeGraphBind.Current?.Say($"Vue's tools {group.Key.Tools!.Version} failed as they were asked, and each component they had not made is bound to nothing until the next sync asks again: {CodeGraphBind.OnOneLine(HarnessException.CauseOf(ex))}");
             }
 
             foreach (var (path, why) in refused)
@@ -1088,13 +1103,13 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                     }
                 }
             }
-            catch (ToolServerException ex)
+            catch (Exception ex) when (ex is not UntoldPathException && ToolServer.FailsAlone(ex))
             {
-                servers.Fail(compiler, ex.Message);
+                servers.Fail(compiler, HarnessException.CauseOf(ex));
 
                 foreach (var (path, project) in group)
                 {
-                    await LackingAsync(path, project.Lacks($"TypeScript {compiler.Version} could not be asked: {ex.Message.TrimEnd('.')}")).ConfigureAwait(false);
+                    await LackingAsync(path, project.Lacks($"TypeScript {compiler.Version} could not be asked: {HarnessException.CauseOf(ex).TrimEnd('.')}")).ConfigureAwait(false);
                 }
             }
         }

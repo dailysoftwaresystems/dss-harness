@@ -1,3 +1,6 @@
+using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
+
 namespace DssHarness.Core.Codebase;
 
 /// <summary>What a resolver keeps running while one tree is bound, held by that bind alone (<see cref="CodeGraphBind"/>).</summary>
@@ -20,6 +23,7 @@ public sealed class CodeGraphBind
 
     private readonly Lock _gate = new();
     private readonly Dictionary<object, IKeptWhileBound> _kept = new(ReferenceEqualityComparer.Instance);
+    private readonly List<string> _said = [];
 
     private CodeGraphBind()
     {
@@ -51,7 +55,26 @@ public sealed class CodeGraphBind
         }
     }
 
-    /// <summary>Ends everything kept in it, each whatever the end of another met, and answers what is to be said of them; what one of them raised, a stop among it, is raised once all have ended, the first alone.</summary>
+    /// <summary>Tells what is to be said of the bind once it is over, a whole sentence but its end: a program of a tool that failed, or did not end well. Said once, however often it is told.</summary>
+    /// <param name="what">What.</param>
+    public void Say(string what)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(what);
+
+        lock (_gate)
+        {
+            if (!_said.Contains(what, StringComparer.Ordinal))
+            {
+                _said.Add(what);
+            }
+        }
+    }
+
+    /// <summary>The first line of <paramref name="why"/> that says anything, as one line and without its end: what a program or a project's own error wrote is told over as many as that is.</summary>
+    internal static string OnOneLine(string why)
+        => ReportText.Printable(LineSplitter.LinesOf(why).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? "it said nothing").TrimEnd('.');
+
+    /// <summary>Ends everything kept in it, each whatever the end of another met, and answers what is to be said of them, after what the bind was told (<see cref="Say"/>); what one of them raised, a stop among it, is raised once all have ended, the first alone.</summary>
     public async Task<IReadOnlyList<string>> EndAsync()
     {
         List<IKeptWhileBound> kept;
@@ -63,6 +86,11 @@ public sealed class CodeGraphBind
         }
 
         // All of them are waited for, whatever one of them raises.
-        return [.. (await Task.WhenAll(kept.Select(one => one.LetGoAsync())).ConfigureAwait(false)).SelectMany(said => said)];
+        var ended = (await Task.WhenAll(kept.Select(one => one.LetGoAsync())).ConfigureAwait(false)).SelectMany(said => said).ToList();
+
+        lock (_gate)
+        {
+            return [.. _said, .. ended];
+        }
     }
 }

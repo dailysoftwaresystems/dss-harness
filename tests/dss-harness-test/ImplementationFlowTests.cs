@@ -1837,7 +1837,8 @@ public sealed partial class ImplementationFlowTests
             killed,
             atFirst,
             files.Writes,
-            string.Join("; ", said));
+            string.Join("; ", said),
+            string.Join("; ", flow.Steps.Where(step => step.State == nameof(FlowInstanceState.Failed)).OrderBy(step => step.Instance, StringComparer.Ordinal).Select(step => $"{step.Instance} ended {step.Exit}{(step.Cause is null ? string.Empty : $" ({step.Cause})")}: {step.Error}")));
     }
 
     /// <summary>What a run of the arc came to (<see cref="CrashedAsync"/>).</summary>
@@ -1846,7 +1847,8 @@ public sealed partial class ImplementationFlowTests
     /// <param name="Begun">Each write of its first session, in order.</param>
     /// <param name="Writes">Each write of the whole run, in order.</param>
     /// <param name="Said">What each of its commands answered.</param>
-    private sealed record CrashedRun(string Standing, bool Killed, IReadOnlyList<RunWrite> Begun, IReadOnlyList<RunWrite> Writes, string Said);
+    /// <param name="Failed">Each step that failed, with its code and its error: what a run gone on from otherwise is told apart by.</param>
+    private sealed record CrashedRun(string Standing, bool Killed, IReadOnlyList<RunWrite> Begun, IReadOnlyList<RunWrite> Writes, string Said, string Failed);
 
     /// <summary>The run of the arc nothing kills, which each crash is held to: run once a test process, for whichever row asks first.</summary>
     private static readonly Lazy<Task<CrashedRun>> Uncut = new(() => CrashedAsync(null));
@@ -1891,7 +1893,7 @@ public sealed partial class ImplementationFlowTests
         var crashed = await CrashedAsync((cut.Kind, cut.After));
 
         Assert.True(string.Equals(uncut.Standing, crashed.Standing, StringComparison.Ordinal),
-            $"a crash beside {cut.Kind}, after {cut.After} of them, was gone on from otherwise than the run would have gone on ({crashed.Said}; uncut {uncut.Said}):\nexpected {uncut.Standing}\nactual   {crashed.Standing}");
+            $"a crash beside {cut.Kind}, after {cut.After} of them, was gone on from otherwise than the run would have gone on ({crashed.Said}; uncut {uncut.Said}):\nfailed there {crashed.Failed}\nfailed uncut {uncut.Failed}\nexpected {uncut.Standing}\nactual   {crashed.Standing}");
 
         // What one step and one command alone write comes as often in every run of the arc.
         Assert.True(crashed.Killed || !WrittenAlike.Contains(cut.Kind), $"no process died beside {cut.Kind} after {cut.After} of them: {crashed.Said}");

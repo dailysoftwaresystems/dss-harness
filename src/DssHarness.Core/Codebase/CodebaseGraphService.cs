@@ -6050,7 +6050,7 @@ public sealed class CodebaseGraphService(
 
             try
             {
-                bound = await CodeGraphResolvers.BindVersionAsync(resolver, version, cancellationToken).UnwoundAsync().ConfigureAwait(false);
+                bound = await CodeGraphResolvers.BindVersionAsync(resolver, version, cancellationToken, said => _output.Warn("graph", ResolvedAnew(run, tree.Name, said))).UnwoundAsync().ConfigureAwait(false);
 
                 // One it gave bound to nothing on this side is as little known as one it could not give.
                 lacking.AddRange(Work.Each(bound).Select(file => (Path: file.Key, Lack: LackOfASide(resolver.Language, file.Value, file.Key))).Where(file => file.Lack is not null).Select(file => new GraphLacking(file.Lack!, [file.Path])));

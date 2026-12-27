@@ -1228,6 +1228,80 @@ public sealed class DartResolverTests
     }
 
     /// <summary>
+    /// An analyzer that breaks off once it answered the first files it is asked together costs each file of its packages, those answered too: what a generator wrote beside one, and what a class is built on,
+    /// is in files not answered yet. The next bind asks them all, and the tree is as one bound well. Red where a file answered first is kept, with what the others would have told left out and never asked of again.
+    /// </summary>
+    [Fact]
+    public async Task AnAnalyzerThatBreaksOff_CostsTheFilesItHadAnsweredToo_AndTheNextBindIsWhole()
+    {
+        (string Path, string Text)[] files =
+        [
+            ("lib/a.dart", "part 'a.g.dart';\nclass Model {}\nModel read() => _made();\n"),
+            ("lib/b.dart", "import 'z.dart';\nabstract class Store { void save(); }\nclass Kept extends Base implements Store {}\n"),
+            .. Enumerable.Range(0, DartAnalyzer.Together).Select(at => (string.Create(CultureInfo.InvariantCulture, $"lib/m{at:00}.dart"), "int m() => 1;\n")),
+            ("lib/z.dart", "class Root { void save() {} }\nclass Base extends Root {}\n"),
+        ];
+        const string Generated = "part of 'a.dart';\nModel _made() => Model();\n";
+        using var well = new DartTree(null, files);
+        well.Ignored("lib/a.g.dart", Generated);
+        await well.BindAsync();
+        var breaking = new BreaksOff(new HarnessFactory().ProcessRunner);
+        DartTree.Need(breaking);
+        using var tree = new DartTree(breaking, files);
+        tree.Ignored("lib/a.g.dart", Generated);
+        breaking.At = 2;
+
+        await tree.BindAsync();
+
+        Assert.True(breaking.Broke);
+        Assert.All(files, file => Assert.Contains("it takes nothing more: the pipe is closed", tree[file.Path].Lack?.Why, StringComparison.Ordinal));
+        breaking.At = int.MaxValue;
+        Assert.Equal(files.Select(file => file.Path), await tree.BindAsync());
+        Assert.Contains(new ExtractEdge("generated:lib/a.g.dart:_made", "dart:lib/a.dart.Model", CodeEdgeKinds.Instantiates, 1), tree["lib/a.dart"].Edges!);
+        Assert.All(files, file => Assert.Equal(Told(well[file.Path]), Told(tree[file.Path])));
+
+        static string Told(FileExtract extract)
+            => string.Join('\n', extract.References.Select(reference => $"{reference.From} {reference.Name}: {string.Join(' ', reference.Targets ?? [])}").Concat((extract.Edges ?? []).Select(edge => edge.ToString())).Concat(DartTree.Marks(extract)).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>A machine whose analyzer takes nothing more as it is asked of files together for the <see cref="At"/>th time.</summary>
+    private sealed class BreaksOff(IProcessRunner machine) : IProcessRunner
+    {
+        public int At { get; set; } = int.MaxValue;
+
+        public bool Broke { get; private set; }
+
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+            => machine.RunAsync(request.StandardInput is { } input ? request with { StandardInput = ChildInput.WrittenBy((stream, exited) => input.WriteTo(new Until(stream, this), exited)) } : request, cancellationToken);
+
+        public ProgramLocation Locate(string command) => machine.Locate(command);
+
+        public ProgramLocation Locate(string command, string startsIn) => machine.Locate(command, startsIn);
+
+        public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment) => machine.Sees(environment);
+
+        private sealed class Until(Stream to, BreaksOff breaks) : MemoryStream
+        {
+            private int _asked;
+
+            public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+            public override void Write(ReadOnlySpan<byte> buffer)
+            {
+                if (System.Text.Encoding.UTF8.GetString(buffer).Contains("\"analysis.setPriorityFiles\"", StringComparison.Ordinal) && ++_asked == breaks.At)
+                {
+                    breaks.Broke = true;
+                    throw new IOException("the pipe is closed");
+                }
+
+                to.Write(buffer);
+            }
+
+            public override void Flush() => to.Flush();
+        }
+    }
+
+    /// <summary>
     /// The keys of a tree's files are told in work linear in its files and imports: of a chain, each importing the next, and of a ring,
     /// twice the files is about twice the work, and a change of the last is a change of each one's.
     /// </summary>

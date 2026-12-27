@@ -157,8 +157,11 @@ public sealed class TypeScriptShapeSyncTests
             texts[file] = texts[file].Replace(was, now, StringComparison.Ordinal);
             graph.Write(file, texts[file]);
             heard.Opened();
-            await graph.SyncAsync();
+            var synced = await graph.SyncAsync();
             var opened = heard.Opened();
+
+            // A tool that failed leaves files bound to nothing, and says why: no fault of what is asked again, and named here.
+            Assert.True(synced.Notes.Count == 0, $"'{was}' made '{now}': {string.Join("\n", synced.Notes)}");
             var (edges, digest) = (graph.Symbols().Edges, graph.Manifest().Digest);
 
             if (asked is not null)

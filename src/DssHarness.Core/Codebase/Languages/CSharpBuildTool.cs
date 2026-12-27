@@ -109,7 +109,7 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
         catch (ToolServerException ex)
         {
             _gone.Add(sdk);
-            _said.Add($"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}', answers no more, so each question of them is a start of the build tool's own: {OnOneLine(ex.Message)}");
+            _said.Add($"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}', answers no more, so each question of them is a start of the build tool's own: {CodeGraphBind.OnOneLine(ex.Message)}");
             return null;
         }
     }
@@ -122,13 +122,9 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
     {
         if (_left.Remove(project, out var why) && answered && _told.Add(of))
         {
-            _said.Add($"'{of}' is asked by starts of the build tool's own, for the program C#'s projects are asked of MSBuild through did not answer of it: {OnOneLine(why)}");
+            _said.Add($"'{of}' is asked by starts of the build tool's own, for the program C#'s projects are asked of MSBuild through did not answer of it: {CodeGraphBind.OnOneLine(why)}");
         }
     }
-
-    /// <summary>The first line of <paramref name="why"/> that says anything, as one line: a project's own error among it is told as the project wrote it, over as many as that is.</summary>
-    private static string OnOneLine(string why)
-        => ReportText.Printable(LineSplitter.LinesOf(why).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? "it said nothing");
 
     /// <inheritdoc/>
     /// <remarks>Each program ended whatever the end of another met; one that could not be, or that another failure ended, is said, for what it answered stands. What of a question they did not answer is said with it.</remarks>
@@ -152,15 +148,9 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
     /// <summary>Ends the program <paramref name="one"/> of the SDK at <paramref name="sdk"/>: null, or what is to be said of an end that was not well - every question it did not answer was a start's.</summary>
     private static async Task<string?> EndedAsync(string sdk, ToolServer one)
     {
-        try
-        {
-            await one.DisposeAsync().ConfigureAwait(false);
-            return null;
-        }
-        catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex) && ex is not UntoldPathException)
-        {
-            return $"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}', did not end well: {OnOneLine(ex.Message)}";
-        }
+        return await one.EndAsync().ConfigureAwait(false) is { } why
+            ? $"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}', did not end well: {CodeGraphBind.OnOneLine(why)}"
+            : null;
     }
 
     /// <summary>

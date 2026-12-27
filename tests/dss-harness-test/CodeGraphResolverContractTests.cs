@@ -1062,7 +1062,8 @@ public sealed class CodeGraphResolverContractTests
         var byPaths = await tree.SyncPathsAsync("src/kept.toy");
 
         var said = CodebaseGraphService.ResolvedWhole(tree.Run, CodebaseGraphService.BaseView, "toy", CodebaseGraphService.WholeTold, CodebaseGraphService.WholeToldFailed);
-        Assert.Equal([said], byPaths!.Notes);
+        var failed = CodebaseGraphService.ResolvedAnew(tree.Run, CodebaseGraphService.BaseView, "every toy file is bound to nothing until the next sync asks again: its resolver failed: the toy toolchain is gone");
+        Assert.Equal([failed, said], byPaths!.Notes);
         tree.Output.Received(1).Info("graph", said);
     }
 

@@ -19015,7 +19015,14 @@ name; and only a file the graph links holds one, whatever path a tool gives. A t
 text's beginning, is read by `CodePositions`, told what it counts them in (`CodeUnits`: UTF-16 as the graph does, the bytes of
 UTF-8, or whole characters). A tool that ends, cannot be started or writes no message of its protocol
 fails every question under way and each after it with why (`ToolServerException`); one that refuses a question fails that one
-alone.
+alone. What it answered stands however it ends: its end is never raised (`ToolServer.EndAsync`), and one that was not well - a
+process of its tree that could not be ended, its output read no more - is told the bind it was asked in (`CodeGraphBind.Say`),
+which the sync says among its notes, and a comparison as a warning. A fault met as a tool is asked, of any kind but a stop, memory
+that ran out and a place that cannot be seen past (`ToolServer.FailsAlone`), leaves lacking each file asked of that tool then - of a round of
+TypeScript's, of an analyzer's SDK, of pyright's project -, those it had answered too, for what one says may lean on another not
+answered, and no file of the language beside, and is said by the tool's name so too; one that is met past the tools leaves every
+file of the language lacking, and is said. What the affected tests ask of a file left lacking is as of any other: every test of
+its project runs, with why.
 
 Python is bound by the type checker the project itself has (`PythonResolver`): no compiler binds Python, and a checker's
 answer is the nearest to one there is. The nearest folder whose configuration names mypy or pyright is a project

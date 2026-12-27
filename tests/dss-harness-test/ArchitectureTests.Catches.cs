@@ -2369,6 +2369,9 @@ public sealed partial class ArchitectureTests
     /// </summary>
     private static readonly Dictionary<string, string> FilterCalls = new(StringComparer.Ordinal)
     {
+        [@"DssHarness.Core\Codebase\Languages\TypeScriptResolver.cs|ToolServer.FailsAlone"] = "tests what was caught by its type and KnownCauses' own rules alone: no file is looked at (ToolServer.FailsAlone)",
+        [@"DssHarness.Core\Codebase\Languages\PythonResolver.cs|ToolServer.FailsAlone"] = "tests what was caught by its type and KnownCauses' own rules alone: no file is looked at (ToolServer.FailsAlone)",
+        [@"DssHarness.Core\Codebase\Languages\DartResolver.cs|ToolServer.FailsAlone"] = "tests what was caught by its type and KnownCauses' own rules alone: no file is looked at (ToolServer.FailsAlone)",
         [@"DssHarness.Core\Orchestration\Flow\Runners\FlowStepRunners.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
         [@"DssHarness.Core\Orchestration\Flow\Runners\LegStepRunner.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
         [@"DssHarness.Core\Orchestration\Flow\Runners\CommitStepRunner.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
