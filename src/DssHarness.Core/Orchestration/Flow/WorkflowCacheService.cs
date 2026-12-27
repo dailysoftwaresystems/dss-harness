@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -142,7 +143,7 @@ public static class WorkflowCacheReports
 
             return outcome with
             {
-                Data = json ? [Document(report.Directory, report).ToJsonString(ReportJson.Options)] : [],
+                Data = json ? [Document(report.Directory, report).ToText(ReportJson.Options)] : [],
                 Quiet = json,
                 Details = json ? null : outcome.Details,
             };
@@ -158,7 +159,7 @@ public static class WorkflowCacheReports
 
         return listing with
         {
-            Data = json ? [Document(report.Directory, report).ToJsonString(ReportJson.Options)] : [],
+            Data = json ? [Document(report.Directory, report).ToText(ReportJson.Options)] : [],
             Quiet = json,
             Details = json ? null : [.. report.Listed.Select(listed => WorkflowCacheService.EntryLine(listed)), .. unread],
         };

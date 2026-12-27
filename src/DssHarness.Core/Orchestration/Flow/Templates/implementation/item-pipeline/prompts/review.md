@@ -56,10 +56,16 @@ read in full that reaches no test, with what it reached:
 {run.itemAffected}
 
 These are for the `tests` aspect to judge: each change that reaches no test, beside changes that reach one, and the
-item's reason where it gives one. Where such a change reaches code a test reads, or adds a behaviour no test pins, that
-is a `tests` finding naming in its `tests` the tests the item should run, each a unit's or a test's name exactly as a leg's runner lists it - never a pattern: the
-engine finds each in each leg's listing and runs it for the item and at the gate; one no listing holds runs nowhere. Other aspects leave them; any finding may
-name tests all the same, and they run.
+item's reason where it gives one. The choice follows the rule above, and that it could have been wider is no finding:
+a file of a kind the engine does not read - a build file, a configuration - chooses no test and is named so, and that
+a test is listed in such a file, or links the same library, does not bring it to the change. The run's gate tests what
+every item kept, or every test where finalTests says all. A `tests` finding about the choice is of one test that comes
+to the change and was not chosen, and its text says by what: the call, the type, the import or the project that binds
+it, or the program it starts, the file it reads by its path, the name in a text or the reflection by which it gets
+there. That, or a behaviour no test pins, is a `tests` finding naming in its `tests` the tests the item should run,
+each a unit's or a test's name exactly as a leg's runner lists it - never a pattern: the engine finds each in each
+leg's listing and runs it for the item and at the gate; one no listing holds runs nowhere. Other aspects leave them;
+any finding may name tests all the same, and they run.
 
 ## The change
 

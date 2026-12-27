@@ -7,7 +7,7 @@ using DssHarness.Core.Testing.Shards;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// How PHPUnit's tests are listed, given and reported, as the source of 10.5, 11.5, 12.5 and 13.4 says; what its captures
+/// How PHPUnit's tests are listed, given and reported, as the source of 11.5, 12.5 and 13.4 says; what its captures
 /// hold is in <see cref="ShardCapturesTests"/>.
 /// </summary>
 public sealed class PhpUnitShardsTests : IDisposable
@@ -57,11 +57,11 @@ public sealed class PhpUnitShardsTests : IDisposable
         Assert.Equal(["php vendor/bin/phpunit --testsuite unit --filter test --list-tests-xml={list} tests"], answers.Asked.Select(Listed));
     }
 
-    /// <summary>PHPUnit 10's listing, of another form, says no file, and holds what its configuration's groups leave out, which is said of a test that was not reported.</summary>
+    /// <summary>PHPUnit 10, told by its listing's form, is refused, naming the least whose tests are split; no test is run.</summary>
     [Fact]
-    public async Task A_listing_of_PHPUnit_10_is_read_too()
+    public async Task A_listing_of_PHPUnit_10_is_refused()
     {
-        var listing = await _strategy.ListAsync(
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(
             Tests("vendor/bin/phpunit", Listing("""
                 <?xml version="1.0"?>
                 <tests>
@@ -70,11 +70,11 @@ public sealed class PhpUnitShardsTests : IDisposable
                   </testCaseClass>
                 </tests>
                 """)),
-            TestContext.Current.CancellationToken);
-        var unit = Assert.Single(listing.Units);
+            TestContext.Current.CancellationToken));
 
-        Assert.Equal(("App\\CartTest", null, "App.CartTest.testAdds"), (unit.Name, unit.Source, Assert.Single(unit.Tests).Name));
-        Assert.Equal("PHPUnit 10 lists what its configuration's groups leave out, and a data provider may have had other sets when it ran", listing.MayBeGone);
+        Assert.Equal(
+            (HarnessExit.CommandFailed, "PHPUnit lists its tests as one of version 10 does, whatever its command chooses among them, and 11.5 is the least whose tests are split: install it or a later one. No test was run."),
+            (refused.ExitCode, refused.Message));
     }
 
     /// <summary>
@@ -85,12 +85,9 @@ public sealed class PhpUnitShardsTests : IDisposable
     [InlineData(2, null, "PHPUnit 13.4.8 by Sebastian Bergmann and contributors.\n\nCannot open bootstrap script \"x.php\"\n", "could not list its tests as XML: it exited 2: Cannot open bootstrap script \"x.php\"")]
     [InlineData(0, null, "", "could not list its tests as XML: it exited 0 and said nothing")]
     [InlineData(1, "<testSuite><tests/></testSuite>", "", "could not list its tests as XML: it exited 1 and said nothing")]
-    [InlineData(0, "<tests/>", "The --filter and --list-tests-xml options cannot be combined, --filter is ignored", "lists its tests whatever '--filter' chooses, as 11.5 and later do not")]
-    [InlineData(0, "<testsuites/>", "", "wrote a listing that could not be read: its root is 'testsuites', and a listing's is 'testSuite' or 'tests'")]
+    [InlineData(0, "<testsuites/>", "", "wrote a listing that could not be read: its root is 'testsuites', and a listing's is 'testSuite'")]
     [InlineData(0, "<testSuite><tests><phpt file=\"a.phpt\"/></tests></testSuite>", "", "lists the PHPT test 'a.phpt', which no '--filter' chooses alone")]
-    [InlineData(0, "<tests><phptFile path=\"b.phpt\"/></tests>", "", "lists the PHPT test 'b.phpt', which no '--filter' chooses alone")]
-    [InlineData(0, "<tests><testCaseClass name=\"Test@anonymous\"/></tests>", "", "lists the class 'Test@anonymous', which no '--filter' chooses alone")]
-    [InlineData(0, "<tests><testCaseClass/></tests>", "", "lists the class '', which no '--filter' chooses alone")]
+    [InlineData(0, "<testSuite><tests><testClass name=\"Test@anonymous\"/></tests></testSuite>", "", "lists the class 'Test@anonymous', which no '--filter' chooses alone")]
     public async Task A_listing_that_is_not_of_what_can_be_given_is_refused(int exit, string? listing, string output, string why)
     {
         var refused = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("phpunit", Listing(listing, exit, output)), TestContext.Current.CancellationToken));

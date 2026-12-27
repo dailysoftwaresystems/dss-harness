@@ -293,7 +293,7 @@ public sealed class AgentCallLog
                 var page = members[Page] is JsonValue asked && asked.TryGetValue<int>(out var number) ? number : 1;
                 members.Remove(Page);
 
-                return (members.ToJsonString(AgentEnvelope.Written), page);
+                return (members.ToText(AgentEnvelope.Written), page);
             }
         }
         catch (JsonException)
@@ -311,6 +311,12 @@ public sealed class AgentCallLog
     /// </summary>
     internal static string FoundIn(string tool, string answer, bool ok)
     {
+        // How a program came out - each of a list's its own line - is said before what it printed.
+        if (AgentProgramCalls.IsOne(tool))
+        {
+            return ReportText.Printable(string.Join("; ", answer.Split('\n').Take(tool == AgentProgramCalls.ToolName ? 1 : int.MaxValue).TakeWhile(line => line != AgentProgramCalls.WhatEachPrinted)).TrimEnd(':'));
+        }
+
         if (!Searching.Contains(tool) && tool is not (AgentTools.WebSearch or AgentTools.WebFetch))
         {
             return LegsFoundIn(tool, answer) ?? (ok ? "done" : "failed");
@@ -354,7 +360,7 @@ public sealed class AgentCallLog
         }
 
         return said?["verdicts"] is JsonArray { Count: > 0 } verdicts
-            ? string.Join("; ", verdicts.OfType<JsonObject>().GroupBy(one => one["verdict"]?.ToString(), StringComparer.Ordinal).Select(ended => $"{ended.Key}: {string.Join(", ", ended.Select(one => one["leg"]?.ToString()))}"))
+            ? string.Join("; ", verdicts.OfType<JsonObject>().GroupBy(one => one["verdict"]?.ToWords(), StringComparer.Ordinal).Select(ended => $"{ended.Key}: {string.Join(", ", ended.Select(one => one["leg"]?.ToWords()))}"))
             : Text("refused") is { } refused ? $"refused: {refused}" : null;
 
         string? Text(string member) => said?[member] is JsonValue value && value.TryGetValue<string>(out var text) && text.Length > 0 ? ReportText.Printable(text) : null;

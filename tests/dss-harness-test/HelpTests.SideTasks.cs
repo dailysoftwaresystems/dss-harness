@@ -83,11 +83,11 @@ public sealed partial class HelpTests
     {
         var prose = Prose.Words(HelpText.Of("side-tasks").StandardOutput);
 
-        // The agent runs no command of its own, and what the main tree's lock holds it to, on every client.
+        // The agent runs no command line, and what the main tree's lock holds it to, on every client.
         Assert.Contains(
-            "It runs no command of its own: it reads the history through "
+            "It runs no command line: it reads the history through "
                 + $"{DssHarness.Core.Agents.Runtime.AgentTools.GitHistory} and this tool's own state through "
-                + $"{DssHarness.Core.Agents.Runtime.AgentTools.HarnessRead}, as a step's agent does.",
+                + $"{DssHarness.Core.Agents.Runtime.AgentTools.HarnessRead}, as a step's agent does; and it runs one program over the main tree through run_program, holding the main tree's lock while the program runs.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

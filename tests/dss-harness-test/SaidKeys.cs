@@ -596,6 +596,10 @@ internal sealed class HeldFlowService(FlowService service) : IFlowService
         => SaidKeys.Answered(service.AmendAsync(startDirectory, run, text, textFile, json, item, cancellationToken));
 
     /// <inheritdoc/>
+    public Task<CommandOutcome> NoteAsync(string startDirectory, string run, string item, string text, bool json, CancellationToken cancellationToken = default)
+        => SaidKeys.Answered(service.NoteAsync(startDirectory, run, item, text, json, cancellationToken));
+
+    /// <inheritdoc/>
     public Task<CommandOutcome> PauseAsync(string startDirectory, string run, bool all, bool json, CancellationToken cancellationToken = default)
         => SaidKeys.Answered(service.PauseAsync(startDirectory, run, all, json, cancellationToken));
 

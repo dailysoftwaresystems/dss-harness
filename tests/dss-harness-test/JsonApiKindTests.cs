@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Json;
 using DssHarness.Core.Web;
 using DssHarness.Core.Web.Search;
 using DssHarness.Core.Web.Search.Kinds;
@@ -258,7 +259,7 @@ public sealed class JsonApiKindTests
     public void ATwoHundredKilobyteField_IsReadWhole()
     {
         var value = new string('x', 200 * 1024) + "\uD83D\uDE00";
-        using var document = JsonDocument.Parse(JsonSerializer.Serialize(new { @base = value }));
+        var document = JsonDepth.ParseDocument(JsonSerializer.Serialize(new { @base = value }));
 
         Assert.Equal(value + value, WebItemTemplate.Parse("{$.base}{$.base}").Fill(document.RootElement, document.RootElement));
 

@@ -41,9 +41,23 @@ public static partial class HelpTopics
             + "builds and chooses, of the tests its own runner lists, those the changes reach - here, in WSL and on an ssh host "
             + "alike: a host is sent the answer made here and never asks its copy. A test is chosen only by references known to be of one "
             + "declaration, member by member - in C# as the compiler bound them, in any other language as its code's own names and imports lead to it: one that reads a changed file, or finds what it runs by a name, is not - but one of "
-            + "ctest's whose command names the changed file by its path. In C#, a type a library is given is taken as made where the "
+            + "ctest's whose command names the changed file by its path. A program a test starts by a path or a command it writes as a text is followed in no language, "
+            + "for no compiler says which file that is: a change of that program chooses the tests that import its code and no other. In C#, a type a library is given is taken as made where the "
             + "library's signature says it makes one, as a container's registration and a deserializer do, and where the library is known to make one, as a "
-            + "test framework does a fixture; what else a library makes by reflection chooses no test. A test of a runner another leg has is that leg's.");
+            + "test framework does a fixture; what else a library makes by reflection chooses no test. C# is bound by the compiler of the .NET SDK its build "
+            + "runs, from .NET SDK 10 on: that is the SDK that builds it, and a project may still target net8.0 or .NET Framework. Where a global.json names an older SDK, nothing says what the code names, as below, and the "
+            + "leg's line names that SDK. A test of a runner another leg has is that leg's.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "Where what binds a language is not installed here, or fails, nothing says what the code of a project names - or, where it fails on a "
+            + "changed file as it was before, what named what the change took away. Where a file of such a "
+            + "project changed, or one of a project it is built on, at any remove, every test of it runs, and every test of each project built on "
+            + "it, as the project files say; so does a project whose files do not tell the whole of what it is built on, as where a file it imports "
+            + "holds a reference, unless its build told it. So too of a changed file of code that could not be read, as one another program holds, and of what builds a changed file through a link of the tree. The leg says so once, naming what is missing, what to do about it and which projects it "
+            + "took whole. A changed file that no project builds, though one may take it in as data, runs whole each leg whose project builds its language, or whose project's folder holds "
+            + "it where the project's type names no language; any other leg says so and runs nothing for it. A project no change comes to runs none "
+            + "of its tests for it, nor does a project that is bound and not built on one: a file or a reference that is not known there chooses no test.");
         builder.AppendLine();
         AppendWrapped(
             builder,

@@ -743,8 +743,8 @@ public sealed partial class FlowCoordinator
         }
 
         /// <summary>
-        /// The steps <paramref name="scope"/> holds NotRun for a failed dependency (<see cref="FlowNotRunCause.DependencyFailed"/>), as declared: kept as each
-        /// turns, so what an end asks of them (<see cref="DrawsAgainWhatNothingBlocks"/>) costs what is written off there, never every step of the scope.
+        /// The steps <paramref name="scope"/> holds written off (<see cref="IsWrittenOff"/>), as declared: kept as each
+        /// turns, so what an end, or a group put in progress again, asks of them (<see cref="DrawsAgainWhatNothingBlocks"/>) costs what is written off there, never every step of the scope.
         /// </summary>
         /// <param name="scope">A scope of the run.</param>
         public IEnumerable<FlowInstance> WrittenOff(Scope scope)
@@ -752,12 +752,12 @@ public sealed partial class FlowCoordinator
                 ? Core.Work.Each(at.WrittenOff).Select(step => scope.Members[at.Wiring.Steps[step].Name])
                 : [];
 
-        /// <summary>Reads anew whether the scope holds <paramref name="name"/> written off for a failed dependency (<see cref="WrittenOff"/>): no handler's place-holder, which goes with its source.</summary>
+        /// <summary>Reads anew whether the scope holds <paramref name="name"/> written off (<see cref="WrittenOff"/>).</summary>
         private static void KeepWrittenOff(Standing at, string name)
         {
             if (at.Wiring.At.TryGetValue(name, out var step))
             {
-                _ = at.Scope.Members.GetValueOrDefault(name) is { State: FlowInstanceState.NotRun, NotRunCause: FlowNotRunCause.DependencyFailed, Step.On: null }
+                _ = at.Scope.Members.GetValueOrDefault(name) is { } member && IsWrittenOff(member)
                     ? at.WrittenOff.Add(step)
                     : at.WrittenOff.Remove(step);
             }

@@ -455,7 +455,7 @@ public sealed class FlowOutputLogs(
 
             var entry = zip.CreateEntry(ManifestName, CompressionLevel.Optimal);
             entry.LastWriteTime = written;
-            TemporaryBeside.Written(entry.Open(), into => into.Write(Encoding.UTF8.GetBytes(manifest.ToJsonString(ReportJson.Options) + "\n")));
+            TemporaryBeside.Written(entry.Open(), into => into.Write(Encoding.UTF8.GetBytes(manifest.ToText(ReportJson.Options) + "\n")));
         }), cancellationToken);
     }
 

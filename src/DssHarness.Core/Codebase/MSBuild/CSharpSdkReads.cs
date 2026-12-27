@@ -35,7 +35,7 @@ internal static class CSharpSdkReads
     public const string PackRoots = "DOTNETSDK_WORKLOAD_PACK_ROOTS";
 
     /// <summary>The variable naming the folder the user's own <c>.dotnet</c> folder is in, before the user's home.</summary>
-    public const string CliHome = "DOTNET_CLI_HOME";
+    public const string CliHome = Processes.DotnetHome.Variable;
 
     /// <summary>The variable naming the dotnet root the MSBuild SDK resolver resolves the SDK under, in place of the running one's.</summary>
     private const string ResolverRoot = "DOTNET_MSBUILD_SDK_RESOLVER_CLI_DIR";
@@ -246,7 +246,7 @@ internal static class CSharpSdkReads
 
         try
         {
-            using var document = Json.JsonDepth.ParseDocument(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            var document = Json.JsonDepth.ParseDocument(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
             if (document.RootElement is not { ValueKind: JsonValueKind.Object } root || !root.TryGetProperty("sdk", out var sdk) || sdk.ValueKind != JsonValueKind.Object || !sdk.TryGetProperty("paths", out var paths) || paths.ValueKind != JsonValueKind.Array)
             {

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DssHarness.Core.Agents.Http;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Agents.ClaudeApi;
 
@@ -22,7 +23,7 @@ internal sealed class ClaudeApiUsage(string? cacheTtl)
 
     /// <summary>Takes what a usage says, each count it holds standing for the request whole: the last said of each holds.</summary>
     /// <param name="usage">A <c>usage</c> object of the answer; anything else says nothing.</param>
-    public void Take(JsonElement usage)
+    public void Take(JsonPart usage)
     {
         if (usage.ValueKind != JsonValueKind.Object)
         {

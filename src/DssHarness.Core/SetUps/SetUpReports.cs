@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -53,7 +54,7 @@ public static class SetUpReports
 
         return outcome with
         {
-            Data = [report is { Stop: null, Unsaid: null } ? members.ToJsonString(JsonOptions) : ReportJson.Stopped(outcome.ExitCode, outcome.Message, members)],
+            Data = [report is { Stop: null, Unsaid: null } ? members.ToText(JsonOptions) : ReportJson.Stopped(outcome.ExitCode, outcome.Message, members)],
             Quiet = true,
         };
     }
@@ -126,15 +127,15 @@ public static class SetUpReports
     {
         ["direction"] = SetUpService.CommandName(direction),
         ["name"] = report?.Name,
-        ["inputs"] = report is null ? null : JsonSerializer.SerializeToNode(report.Inputs, JsonOptions),
+        ["inputs"] = report is null ? null : JsonDepth.ToNode(report.Inputs, JsonOptions),
         ["platform"] = report?.Platform,
         ["directory"] = report?.Directory,
         ["ran"] = new JsonArray([.. (report?.Ran ?? []).Select(ran => new JsonObject
         {
-            ["command"] = JsonSerializer.SerializeToNode(ran.Command, JsonOptions),
+            ["command"] = JsonDepth.ToNode(ran.Command, JsonOptions),
             ["exitCode"] = ran.ExitCode,
             ["durationSeconds"] = LedgerReport.Seconds(ran.Duration),
         })]),
-        ["notRun"] = JsonSerializer.SerializeToNode(report?.NotRun ?? [], JsonOptions),
+        ["notRun"] = JsonDepth.ToNode(report?.NotRun ?? [], JsonOptions),
     };
 }

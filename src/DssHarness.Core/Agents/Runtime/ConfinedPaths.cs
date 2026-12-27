@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
@@ -213,7 +215,7 @@ public sealed class ConfinedPaths
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        if (Misspelled(path) is { } why)
+        if (Misspelled(path, _platform.Current == PlatformId.Windows) is { } why)
         {
             return ConfinedPath.Refused(SpellingRule, $"'{path}' {why}");
         }
@@ -276,8 +278,10 @@ public sealed class ConfinedPaths
             : LinkPaths.LeadsElsewhere(_fileSystem, start, root.Real, Path.GetRelativePath(start, full), root.Comparison);
     }
 
-    /// <summary>Why <paramref name="path"/>'s spelling is refused on this platform; null where it is not.</summary>
-    private string? Misspelled(string path)
+    /// <summary>Why <paramref name="path"/>'s spelling is refused; null where it is not. The one reading of it, for an agent's path and the program its call names alike.</summary>
+    /// <param name="path">The path as the agent spells it.</param>
+    /// <param name="windows">Whether Windows opens it.</param>
+    internal static string? Misspelled(string path, bool windows)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -294,7 +298,7 @@ public sealed class ConfinedPaths
             return "begins with ~, which no shell expands here: give the path within the agent's roots";
         }
 
-        if (_platform.Current is not PlatformId.Windows)
+        if (!windows)
         {
             return null;
         }
@@ -325,6 +329,18 @@ public sealed class ConfinedPaths
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="value"/>, one an agent gives another program to read, is read by that program as it is given: it holds no control character, and neither end is a blank or a character of the format kind, which
+    /// a program takes off by rules of its own - JavaScript's a byte order mark, which .NET's <c>Trim</c> leaves - and so reads another value than the one judged. Inside, a format character is a name's own.
+    /// </summary>
+    /// <param name="value">The value.</param>
+    internal static bool IsReadAsGiven(string value)
+    {
+        var runes = value.EnumerateRunes().ToList();
+
+        return runes.Count > 0 && !runes.Any(Rune.IsControl) && new[] { runes[0], runes[^1] }.All(end => !Rune.IsWhiteSpace(end) && Rune.GetUnicodeCategory(end) != UnicodeCategory.Format);
     }
 
     /// <summary>

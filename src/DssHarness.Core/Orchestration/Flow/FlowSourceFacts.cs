@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Schemas;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -92,7 +93,7 @@ internal static class FlowSourceFacts
 
         foreach (var (name, held) in output ?? [])
         {
-            facts[name] = held?.DeepClone();
+            facts[name] = held?.Copy();
         }
 
         foreach (var fact in All)

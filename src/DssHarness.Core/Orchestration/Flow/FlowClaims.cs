@@ -217,6 +217,9 @@ public interface IFlowRunnerFacts
     /// <param name="runner">A runner's name, as a <c>run</c> step names it.</param>
     bool WritesTree(string runner);
 
+    /// <summary>The room on the disk for the worktrees of the run's agents; null where nothing asks for any.</summary>
+    Worktrees.IAgentTreeRoom? TreeRoom => null;
+
     /// <summary>Whether the repository keeps issues for later, where an agent of the run files them (<see cref="FlowIssues"/>).</summary>
     bool KeepsIssues => false;
 
@@ -235,8 +238,12 @@ public interface IFlowRunnerFacts
 /// </summary>
 /// <param name="config">The configuration the run runs under.</param>
 /// <param name="earlier">Reads what earlier runs decided of the issues they met; null where nothing of them is read.</param>
-public sealed class ConfiguredRunnerFacts(Configuration.HarnessConfig config, FlowEarlierIssues? earlier = null) : IFlowRunnerFacts
+/// <param name="treeRoom">The room for the run's worktrees; null where nothing asks for any.</param>
+public sealed class ConfiguredRunnerFacts(Configuration.HarnessConfig config, FlowEarlierIssues? earlier = null, Worktrees.IAgentTreeRoom? treeRoom = null) : IFlowRunnerFacts
 {
+    /// <inheritdoc/>
+    public Worktrees.IAgentTreeRoom? TreeRoom => treeRoom;
+
     /// <inheritdoc/>
     public bool WritesTree(string runner) => config.WritingRunners(runner).Count > 0;
 

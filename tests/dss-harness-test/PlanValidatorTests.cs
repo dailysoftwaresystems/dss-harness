@@ -543,6 +543,24 @@ public sealed class PlanValidatorTests : IDisposable
             await CheckAsync(repository, many, notHome, created));
     }
 
+    /// <summary>A class that names no home is told that with all else that is wrong with it, for its sites, its searches and its action are asked for whatever its home is.</summary>
+    [Fact]
+    public async Task AClassWithNoHome_IsToldAllElseThatIsWrongWithIt_AtOnce()
+    {
+        var (_, repository) = await RepositoryAsync();
+        var item = Item(classes: [Class(searches: [], sites: [Site(), Site("src/one/gone.cs", then: "reads-home")])]);
+        item["classes"]![0]!["home"] = null;
+
+        Assert.Equal(
+            [
+                "work item 'one''s C1 names no home: the one place that decides the class, or one to create where none does",
+                "work item 'one''s C1 has its site at 'src/one/gone.cs', which is not in the main tree: the sites are the places that decide today",
+                "work item 'one''s C1 holds 2 sites and its action is 'fix-at-home': more than one site means consolidate - the home decides, every other site reads it",
+                "work item 'one''s C1 names no search: the sites are found by searching the data, and each search is recorded",
+            ],
+            await CheckAsync(repository, item));
+    }
+
     /// <summary>P-C6: a class is searched by data it can name again - a class without a search, or a search without a query, found nothing checkable.</summary>
     [Fact]
     public async Task AClassWithoutASearchOrASearchWithoutAQuery_IsAProblem()

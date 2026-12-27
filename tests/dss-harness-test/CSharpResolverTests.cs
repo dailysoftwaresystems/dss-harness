@@ -212,6 +212,8 @@ public sealed class CSharpResolverTests
 
                 public static bool Tested(NoParts parts) => parts is NoParts(var z);
 
+                public static bool Varied(NoParts parts) => parts is var (z, _);
+
                 private static (int, Item) Pair() => default;
             }
             """);
@@ -221,7 +223,7 @@ public sealed class CSharpResolverTests
             [("csharp:/P/Apart.All(Item[])", 9, CodeEdgeKinds.Calls, "csharp:/P/Item.Deconstruct(out string,out int)")],
             bound.References.Where(reference => reference.Name == "Deconstruct").Select(reference => (reference.From.Whole(), reference.Line, reference.Kind, string.Join(",", reference.Targets ?? []))));
         Assert.Equal(
-            [(15, NoDeconstruct, "csharp:/P/Apart.Bad()"), (17, NoDeconstruct, "csharp:/P/Apart.Tested(NoParts)")],
+            [(15, NoDeconstruct, "csharp:/P/Apart.Bad()"), (17, NoDeconstruct, "csharp:/P/Apart.Tested(NoParts)"), (19, NoDeconstruct, "csharp:/P/Apart.Varied(NoParts)")],
             bound.Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.InError).Select(mark => (mark.Line, mark.Why, mark.Node?.Whole())));
     }
 
@@ -1179,10 +1181,10 @@ public sealed class CSharpResolverTests
 
         var bound = await CSharpTrees.BindAsync(build, temp, entries);
 
-        Assert.Equal(["msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Select(request => request.Arguments[0]));
-        Assert.Equal("-t:GenerateRestoreGraphFile", build.Started[0].Arguments[5]);
-        Assert.StartsWith("-pp:", build.Started[1].Arguments[5], StringComparison.Ordinal);
-        Assert.StartsWith("-Property:RestoreGraphOutputPath=", build.Started[0].Arguments[6], StringComparison.Ordinal);
+        Assert.Equal(["msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Select(request => MsbuildDouble.Verb(request)));
+        Assert.Equal("-t:GenerateRestoreGraphFile", build.Started[0].Arguments[6]);
+        Assert.StartsWith("-pp:", MsbuildDouble.Given(build.Started[1])[6], StringComparison.Ordinal);
+        Assert.StartsWith("-Property:RestoreGraphOutputPath=", build.Started[0].Arguments[7], StringComparison.Ordinal);
         Assert.Equal(["App/Shop.cs"], bound.Keys);
         Assert.StartsWith(CSharpResolver.Tag, bound["App/Shop.cs"].Tag, StringComparison.Ordinal);
         Assert.Equal(["csharp:/App/Shop.Pages.A()"], Targets(bound["App/Shop.cs"].Extract, "csharp:/App/Shop.Use.Read()", "A"));
@@ -1246,7 +1248,7 @@ public sealed class CSharpResolverTests
 
         var bound = await CSharpTrees.BindAsync(build, temp, entries);
 
-        Assert.Equal("restore", build.Started[how == "no graph now" ? 2 : 1].Arguments[0]);
+        Assert.Equal("restore", MsbuildDouble.Verb(build.Started[how == "no graph now" ? 2 : 1]));
         Assert.Equal(["csharp:/App/Shop.Pages.A()"], Targets(bound["App/Shop.cs"].Extract, "csharp:/App/Shop.Use.Read()", "A"));
 
         static void Rewrite(string file, Action<JsonNode> change)
@@ -1269,9 +1271,9 @@ public sealed class CSharpResolverTests
 
         var bound = await CSharpTrees.BindAsync(build, temp, entries);
 
-        Assert.Equal(["restore", project, "--nologo", "-noAutoResponse", $"-Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)}", $"-RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)}"], build.Started[1].Arguments);
+        Assert.Equal(["msbuild", project, "-nologo", "-noAutoResponse", "-t:Restore", $"-Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)}", $"-RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)}", "-Property:RestoreRecursive=false", "-RestoreProperty:RestoreRecursive=false", "-getProperty:MSBuildProjectFullPath"], build.Started[1].Arguments);
         Assert.Equal(CSharpProjects.Dotnet, build.Started[1].FileName);
-        Assert.Equal(["msbuild", "restore", "msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Select(request => request.Arguments[0]));
+        Assert.Equal(["msbuild", "restore", "msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Select(request => MsbuildDouble.Verb(request)));
         Assert.Equal(["csharp:/App/Shop.Pages.A()"], Targets(bound["App/Shop.cs"].Extract, "csharp:/App/Shop.Use.Read()", "A"));
     }
 
@@ -1322,7 +1324,7 @@ public sealed class CSharpResolverTests
 
         Assert.True(File.Exists(temp.Combine("artifacts", "obj", "App", "project.assets.json")));
         Assert.False(File.Exists(temp.Combine("App", "obj", "project.assets.json")));
-        Assert.Equal(["msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Select(request => request.Arguments[0]));
+        Assert.Equal(["msbuild", "msbuild", "msbuild", "msbuild", "exec"], build.Started.Select(request => MsbuildDouble.Verb(request)));
         Assert.Equal(["csharp:/App/Shop.Pages.A()"], Targets(bound["App/Shop.cs"].Extract, "csharp:/App/Shop.Use.Read()", "A"));
 
         using var other = new TempDirectory();
@@ -1332,7 +1334,7 @@ public sealed class CSharpResolverTests
 
         var refused = await CSharpTrees.BindAsync(failing, other, failingEntries);
 
-        Assert.Equal(["msbuild", "restore", "msbuild", "msbuild", "msbuild", "msbuild"], failing.Started.Select(request => request.Arguments[0]));
+        Assert.Equal(["msbuild", "restore", "msbuild", "msbuild", "msbuild", "msbuild"], failing.Started.Select(request => MsbuildDouble.Verb(request)));
         Assert.Equal(
             "its project 'App/App.csproj' is not compiled: the build tool gives no compiler command line of it for net10.0: App.csproj : error MSB4057: The target \"Compile\" does not exist.",
             refused["App/Shop.cs"].Extract.Dynamic[0].Why);
@@ -1372,7 +1374,7 @@ public sealed class CSharpResolverTests
         await preparation.PrepareAsync(new CSharpPreparation(CSharpTrees.Files, new CSharpProjects(build, CSharpTrees.Files, TestHost.System, own)), project, temp.Path, TestContext.Current.CancellationToken);
         await preparation.PrepareAsync(new ToyPreparation(), temp.Combine("App", "shop.toy"), temp.Path, TestContext.Current.CancellationToken);
 
-        var restore = build.Started.Single(request => request.Arguments[0] == "restore");
+        var restore = build.Started.Single(request => MsbuildDouble.Verb(request) == "restore");
         var toy = build.Started.Single(request => request.FileName == "toy");
 
         Assert.Equal("1", restore.Environment["MSBUILDDISABLENODEREUSE"]);
@@ -1436,12 +1438,44 @@ public sealed class CSharpResolverTests
 
         var bound = await CSharpTrees.BindAsync(build, temp, entries);
 
-        Assert.Equal(["msbuild", "restore"], build.Started.Select(request => request.Arguments[0]));
+        Assert.Equal(["msbuild", "restore"], build.Started.Select(request => MsbuildDouble.Verb(request)));
         Assert.Equal(
-            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: not restored: 'dotnet restore {project} --nologo -noAutoResponse -Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)}' in '{Path.GetDirectoryName(project)}' failed: {project} : error NU1101: Unable to find package Gone. No packages exist with this id in source(s): offline", CodeGraphResolverMarks.Unbound),
+            new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: not restored: 'dotnet msbuild {project} -nologo -noAutoResponse -t:Restore -Property:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -RestoreProperty:RestoreConfigFile={MSBuildArguments.Switched(configuration)} -Property:RestoreRecursive=false -RestoreProperty:RestoreRecursive=false -getProperty:MSBuildProjectFullPath' in '{Path.GetDirectoryName(project)}' failed: {project} : error NU1101: Unable to find package Gone. No packages exist with this id in source(s): offline - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it", CodeGraphResolverMarks.Unbound),
             bound["App/Shop.cs"].Extract.Dynamic[0]);
         Assert.All(bound["App/Shop.cs"].Extract.References, reference => Assert.Equal([], reference.Targets!));
     }
+
+    /// <summary>
+    /// A restore that lacks a package where the repository names no source - a targeting pack of an older framework, which a
+    /// newer SDK asks for, among them - names it and what a person runs to have it, as one that did not reach a source, or was not signed in to it, does, and its project is lacking whole, for which
+    /// every test of it runs. One that failed otherwise names nothing to run.
+    /// </summary>
+    [Theory]
+    [InlineData("error NU1101: Unable to find package Microsoft.NETCore.App.Ref. No packages exist with this id in source(s): offline", Lacking)]
+    [InlineData("error NU1102: Unable to find package Microsoft.NETCore.App.Ref with version (= 10.0.15)", Lacking)]
+    [InlineData("error NU1301: Unable to load the service index for source https://feed.example/v3/index.json.", " - a package source the repository's NuGet configuration names was not reached, or asks for a sign-in: run 'dotnet restore App/App.csproj --interactive' once, which signs in where the source asks for it")]
+    [InlineData("error NU1900: Warning As Error: Error occurred while getting package vulnerability data", " - a package source was not reached, or asks for a sign-in, so nothing told whether the packages have known vulnerabilities, a warning this project takes for an error: run 'dotnet restore App/App.csproj --interactive' once, which signs in where the source asks for it, or name NU1900 in the project's WarningsNotAsErrors")]
+    [InlineData("error MSB4019: The imported project was not found", "")]
+    public async Task ARestoreThatLacksAPackage_WithNoSourceNamed_NamesItAndHowToHaveIt_AndItsProjectIsLackingWhole(string error, string toHaveIt)
+    {
+        using var temp = new TempDirectory();
+        using var build = new MsbuildDouble();
+        var (project, entries) = Project(temp, restored: false);
+        build.Fail(project, MsbuildStep.Restore, error);
+
+        var lack = (await CSharpTrees.BindAsync(build, temp, entries))["App/Shop.cs"].Extract.Lack;
+
+        Assert.NotNull(lack);
+        Assert.Equal("App/App.csproj", lack.Project);
+        Assert.StartsWith("its project 'App/App.csproj' is not compiled: not restored: 'dotnet msbuild ", lack.Why, StringComparison.Ordinal);
+        Assert.EndsWith(
+            $" failed: {error}{toHaveIt}",
+            lack.Why,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>What a person does for a package no source was asked for.</summary>
+    private const string Lacking = " - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run 'dotnet restore App/App.csproj' once where its packages can be had, which keeps what it lacks there";
 
     /// <summary>
     /// A tree of one project, <c>App/App.csproj</c> - an SDK project, or <paramref name="spec"/> - of one file, <c>App/Shop.cs</c>;

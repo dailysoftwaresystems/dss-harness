@@ -80,6 +80,21 @@ internal static class WorktreeKeepalive
         return gitClient.ResolveCommitAsync(mainCheckoutRoot, BaseRef(name), cancellationToken);
     }
 
+    /// <summary>
+    /// Reads the commit recorded as the one each worktree of <paramref name="names"/> stands on, or null where none is, in
+    /// their order: git asked once for all of them (<see cref="IGitClient.ResolveCommitsAsync"/>).
+    /// </summary>
+    /// <param name="gitClient">Reads the refs.</param>
+    /// <param name="mainCheckoutRoot">The main checkout, whose repository holds the refs.</param>
+    /// <param name="names">The worktrees' addresses.</param>
+    /// <param name="cancellationToken">Cancels git.</param>
+    /// <exception cref="Results.HarnessException">git could not be asked, as <see cref="ReadBaseAsync"/> says it.</exception>
+    public static Task<IReadOnlyList<string?>> ReadBasesAsync(IGitClient gitClient, string mainCheckoutRoot, IReadOnlyList<string> names, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(gitClient);
+        return gitClient.ResolveCommitsAsync(mainCheckoutRoot, [.. names.Select(BaseRef)], cancellationToken);
+    }
+
     /// <summary>Reads the commit recorded as the one the base of the worktree <paramref name="name"/> is moving to, or null where none is.</summary>
     /// <param name="gitClient">Reads the ref.</param>
     /// <param name="mainCheckoutRoot">The main checkout, whose repository holds the ref.</param>
@@ -102,19 +117,10 @@ internal static class WorktreeKeepalive
     /// <param name="name">The worktree's address.</param>
     /// <param name="cancellationToken">Cancels git.</param>
     /// <returns>Each ref that could not be removed, with why; empty where both are gone.</returns>
-    public static async Task<IReadOnlyList<(string Ref, string Why)>> ForgetAsync(IGitClient gitClient, string mainCheckoutRoot, string name, CancellationToken cancellationToken)
+    public static Task<IReadOnlyList<(string Ref, string Why)>> ForgetAsync(IGitClient gitClient, string mainCheckoutRoot, string name, CancellationToken cancellationToken)
     {
-        var left = new List<(string Ref, string Why)>();
-
-        foreach (var reference in new[] { BaseRef(name), MovingRef(name) })
-        {
-            if (await DeleteAsync(gitClient, mainCheckoutRoot, reference, cancellationToken).ConfigureAwait(false) is { } why)
-            {
-                left.Add((reference, why));
-            }
-        }
-
-        return left;
+        ArgumentNullException.ThrowIfNull(gitClient);
+        return gitClient.DeleteRefsAsync(mainCheckoutRoot, [BaseRef(name), MovingRef(name)], cancellationToken);
     }
 
     private static async Task<string?> WriteAsync(IGitClient gitClient, string mainCheckoutRoot, string reference, string commit, CancellationToken cancellationToken)
@@ -133,10 +139,6 @@ internal static class WorktreeKeepalive
     {
         ArgumentNullException.ThrowIfNull(gitClient);
 
-        var deleted = await gitClient
-            .RunAsync(mainCheckoutRoot, ["update-ref", "-d", reference], cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-
-        return deleted.Succeeded ? null : deleted.FailureMessage;
+        return await gitClient.DeleteRefsAsync(mainCheckoutRoot, [reference], cancellationToken).ConfigureAwait(false) is [var left, ..] ? left.Why : null;
     }
 }

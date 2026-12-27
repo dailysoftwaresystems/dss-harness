@@ -511,12 +511,13 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
             value.Write(extract.Bound);
             value.Write(extract.Dynamic.Count > 0);
             GraphBytes.List(value, extract.Marks, GraphLookupsFile.MarkWritten);
+            GraphBytes.List(value, GraphFileSaid.LacksOf(extract), GraphLookupsFile.LackWritten);
         }));
         Each(GraphLookupTables.Answers, (path, file) =>
         {
             var answers = GraphFileAnswersOf.Extract(file.Extract)
                 | (source.Generates(new CodeGraphFile(path, file.Entry!.Language, file.Extract)) ? GraphFileAnswers.Generators : GraphFileAnswers.None);
-            return answers == GraphFileAnswers.None ? [] : [(byte)answers];
+            return answers == GraphFileAnswers.None ? [] : [(byte)answers, (byte)((int)answers >> 8)];
         });
         var unsaid = new Dictionary<string, GraphFileUnsaid>(StringComparer.Ordinal);
         Each(GraphLookupTables.Unsaid, (path, _) => unsaid[path].Written());

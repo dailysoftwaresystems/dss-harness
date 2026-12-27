@@ -106,16 +106,26 @@ public static partial class HelpTopics
             + "no binding of, one whose binding is refused, and each "
             + "of a resolver that fails bound to nothing with why, asked again at the next sync, never linked by a name: "
             + string.Join("; ", CodeGraphResolvers.LanguagesOfThisBuild)
-            + " (help codebase-graph-languages says how). Every other language links by the names its code writes, as follows, until "
-            + "its resolver is written. "
+            + " (help codebase-graph-languages says how). Where what binds a language is not installed here, or fails, 'init' and the "
+            + "graph's step say so, with what to do about it, and a change that comes to a project it was missing for runs every test of it "
+            + "and of each project built on it (help affected-tests). What it starts of the toolchain of a tree that may hold agents' work - an "
+            + "agent's worktree, a side-task's tree, a checkout below the worktrees root, the main tree once a run folded into it, and while anything a run folded or a side-task's agent left there is not committed - runs inside the isolation "
+            + "their builds do (help agent-clients): it writes that tree, a cache of the isolation's own and folders the graph gives it alone, reads "
+            + "the user's NuGet packages in place, is given NuGet's own default configuration where the user has none - on Windows, where the variable that would, APPDATA, moves every program's folder, the tool runs 'dotnet nuget list source' once outside, which makes theirs (help agent-clients) - and reaches no credential place; and no compiler is loaded from where agents write, a cache of the isolation's among it, or from where that cannot be told. Where "
+            + "agentPolicy.isolation is required and this machine has none, nothing of it is started, and that is what is missing; under preferred it "
+            + "runs without, said once a tree. While a side-task is open, what a person changes in the main tree counts as its agent's too, and a record of any of this that does not read counts as agents' work. What git ignores is told by nothing: a file an agent's build left in an obj directory of the main tree is read once their work is committed, so take those directories away first where you do not trust it. A person's own tree is asked as their build of it is. Every other language links by the names its code writes, as follows, until "
+            + "its resolver is written - but php, which has no compiler that says what a call reaches: its calls are bound by "
+            + "PHP's own rules, the types its code declares and those an instanceof proves, and a member of a value whose class none of them says is bound to nothing, "
+            + "never looked for by its name. "
             + $"An edge says how sure it is: {CodeConfidences.Exact} where the code itself says where to look, "
             + $"{CodeConfidences.Unique} where one declaration has that name and arity, {CodeConfidences.Candidates} where two or "
             + "more do: one edge to the set of them, a node of its own (kind candidates, named by its edges' kind and its members, "
             + "the same set one node however many references name it) with an exact edge to each member, however many, none picked "
             + "and none dropped - every answer reads it as an edge to each, and a walk goes through it once on each side, on by the side it came; "
-            + "a declaration only generated code declares - a C# type or member a generator wrote - that something names, or that runs "
+            + "a declaration only generated code or the compiler declares - a C# type or member a generator wrote, an instance of a C++ template with what it is "
+            + "given, a library's template too - that something names, or that runs "
             + "code of the repository's, is a node of its own too (kind generated, in no file, named by its "
-            + "assembly and its compiler's id of it): each reference to it is one edge to it, wherever each is "
+            + "assembly or clang and its compiler's id of it): each reference to it is one edge to it, wherever each is "
             + "bound, and so is each written override of it (overrides), while a written member that answers it is a dispatches edge "
             + "from it and one only generated code declares a calls edge from it to a node of that kind too; what its own code names "
             + "is an edge from it each, said once, by its own project - to another such declaration by its id, never through it - "
@@ -219,7 +229,7 @@ public static partial class HelpTopics
             + "implementation's version, or what languages decide of it changed, or where its extract is gone; a "
             + "file it could not read is tried again at every sync, and every other file keeps its extract. What a file it "
             + "could not read, or found ambiguous, holds is untold where an implementation the graph uses claims it, never "
-            + "taken for nothing: every ask of what changes affect names it, with why, and chooses no test by it; one only the fallback would list holds "
+            + "taken for nothing: every ask of what changes affect names it, with why, and chooses no test by it unless it changed, when every test of the projects that build it runs; one only the fallback would list holds "
             + "nothing the graph says. One such file that may give settings - pytest's configuration, a pyproject.toml - gives "
             + "what is untold, never none: each file of a kind it may give at its directory or below, which a run may take it "
             + "for, is not read, its settings not known, until it reads, so what that holds is untold too; a file elsewhere is "
@@ -271,7 +281,7 @@ public static partial class HelpTopics
             + "submodule is listed and not entered. "
             + "Generated code is kept, its file's entry naming why it is generated, or - under generated: exclude - listed with its "
             + "declarations left out. What a program cannot bind by reading the code - reflection, a call a macro writes, a call "
-            + "through a pointer, what dependency injection hands in - is no edge; an interface's call reaches each implementation "
+            + "through a pointer, what dependency injection hands in, a program started by a path or a command in a text - is no edge; an interface's call reaches each implementation "
             + "through a dispatches edge. "
             + string.Join(" ", CodeGraphResolvers.HelpOfThisBuild));
         builder.AppendLine();
@@ -394,6 +404,10 @@ public static partial class HelpTopics
             + $"{CodebaseGraphTool.NameOf(GraphOp.Pack)} - a page of the step's context pack, by page - given where the pack has a page its first message does not hold: every page, from page 1, where none was pushed; "
             + $"{CodebaseGraphTool.NameOf(GraphOp.Changes)} - a page of the codebase changes a conversation gone on with is told, by page - given where they go on past its message's; "
             + $"{CodebaseGraphTool.NameOf(GraphOp.Map)} - a page of the repository map, by page, from page 1 - given wherever the run has a map, for none is pushed to a step with the tool. "
+            + $"An answer that asks what names a node, or what it names ({string.Join(", ", new[] { GraphOp.Node, GraphOp.Related, GraphOp.Around, GraphOp.Impact, GraphOp.Sites }.Select(CodebaseGraphTool.NameOf))}), begins with '{CodebaseGraphTool.NotWhole}' where code that is not bound could add to it - "
+            + "a language whose tool is not here or failed, in one project or in all; a build that binds its files in part, as one without what its generators write; a file no build binds, or a place in error, that writes the very name, or that of a node a walk went on from; a file not read -, "
+            + "each reason once, with how many files, the first of them and what to do about it, of the node's language and of those that share its names, and of the files the answer may give, and only then says none, or gives what is bound. Files no build binds that do not write the name are counted "
+            + $"where the answer is none, and not said of one that gives some. A node's line says '0 known caller(s)' where one of these may hold a caller. {CodebaseGraphTool.NameOf(GraphOp.Find)} says so of files not read alone, for a declaration is found whether or not it is bound, and a context pack's first line names each language, or its project, that is bound to nothing. None stands alone only where all that could name the node was bound. --json lists each as notBound. "
             + "body and edit reach a file only inside the tree, each link resolved, never through a link out of it. "
             + "A step whose graph is tools is offered the tool - the API clients among their own, Claude Code through the engine's tool server - with the read operations, wholeFile only where its reads are narrowed and edit only on the API clients (the probe measured Claude Code takes an Edit after a ranged Read, so an agent that means to change a body reads its lines and Edits them), its schema naming those alone, and query-codebase-graph below runs its read operations by hand. "
             + $"The reads such a step makes already answer from the graph too ('help agent-clients'), so the graph costs it no turn of its own: {Agents.Runtime.AgentTools.SearchFiles} gives each hit inside a declaration of a file the graph parsed under that declaration's line, the innermost that holds it - a page of its answer that begins among a declaration's hits beginning with that line again - a range of {Agents.Runtime.AgentTools.ViewFile} is headed by the declarations its lines meet, and where its reads are narrowed a whole {Agents.Runtime.AgentTools.ViewFile} of a file the graph parsed over {CodebaseGraphTool.NarrowLines} lines is answered with the file's outline in its place - each declaration checked against the file as it stands, as a body is. "
@@ -490,7 +504,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "It serves the checkout it is started in, or the one -C names, and is given alone. Standard output holds the protocol and nothing else; what the command says goes to standard error. "
+            "It serves the checkout it is started in, or the one -C names, and is given alone. Standard output holds the protocol and nothing else; what the command says goes to standard error. A call whose client gives a progressToken is told of as it runs, by the files read of how many. "
             + "A line that is no message is answered with JSON-RPC's error, a call that fails with why, and the server goes on. Between calls it holds the graph in memory, and gives back what an edit's compiling took. It ends once its input is closed, which stops a call still running.");
 
         return builder.ToString();

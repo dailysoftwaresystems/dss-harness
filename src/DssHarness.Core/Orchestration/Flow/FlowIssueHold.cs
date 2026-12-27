@@ -215,10 +215,8 @@ public sealed class FlowIssueHold
         => OwnedOf(item, directories).Select(owned => owned.Pattern.Literal);
 
     /// <summary>Each entry <paramref name="item"/>'s <c>ownedPaths</c> names, as written, read from the root as the plan's check reads it; one that does not read is left out.</summary>
-    private static IEnumerable<(string Text, GlobPattern Pattern)> OwnedOf(JsonNode? item, Func<string, bool> directories)
-        => ((item as JsonObject)?["ownedPaths"] as JsonArray ?? [])
-            .Select(Text)
-            .OfType<string>()
+    internal static IEnumerable<(string Text, GlobPattern Pattern)> OwnedOf(JsonNode? item, Func<string, bool> directories)
+        => FlowWorkItems.OwnedOf(item)
             .Where(pattern => GlobPattern.Problem(pattern) is null)
             .Select(pattern => (pattern, GlobPattern.FromRoot(pattern, directories)));
 

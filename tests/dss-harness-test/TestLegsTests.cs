@@ -208,6 +208,57 @@ public sealed class TestLegsTests
     }
 
     /// <summary>
+    /// A leg's tests are given the ask as that leg takes it (<see cref="AffectedRunners.OnLeg"/>): whole, where files of no project the graph
+    /// reads changed whose language its project builds, and not where another leg's does. Red where a leg is given the ask as it was asked.
+    /// </summary>
+    [Theory]
+    [InlineData("csharp", true)]
+    [InlineData("c", false)]
+    public async Task ALegsTests_AreGivenTheAskAsThatLegTakesIt(string language, bool whole)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var leg = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "release", Project = "app" };
+        var config = new HarnessConfig
+        {
+            Projects = [new ProjectConfig { Name = "app", Type = "dotnet", Path = "app/App.slnx" }, new ProjectConfig { Name = "native", Type = "cmake", Path = "native" }],
+            Legs = { ["app"] = leg, ["native"] = new LegConfig { Os = leg.Os, Processor = leg.Processor, Config = "release", Project = "native" } },
+        };
+        var variant = VariantKey.For(config, leg, harness.Platform.PlatformKey);
+        var host = new HostReport { Host = HostId.Local, Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor };
+        var work = new LegWork(
+            new PlacedLeg("app", leg, host, null, variant, temp.Path, temp.Path, variant.DirectoryUnder(temp.Path), new LocalHostConfig(), Emulated: false),
+            new HarnessContext(new HarnessLayout(temp.Path, temp.Path), config),
+            RunId.New(),
+            temp.Combine("runs", "r1"),
+            Time: false);
+        var tests = Substitute.For<ITestService>();
+        TestRequest? judged = null;
+        tests.When(service => service.Check(Arg.Any<HarnessConfig>(), Arg.Any<TestRequest>())).Do(call =>
+        {
+            judged = call.Arg<TestRequest>();
+            throw new HarnessException(HarnessExit.Refused, "judged");
+        });
+        var answer = AffectedAnswer.None with
+        {
+            Changes = [new DssHarness.Core.Testing.Affected.AffectedChange("tools/a")],
+            Doubts = [new AffectedDoubt(DssHarness.Core.Codebase.GraphAffectedDoubts.Lacking, "tools/a", "nothing says what is built on it")],
+            Unstated = [new AffectedUnstated(0, ["tools/a"], [language])],
+        };
+
+        await Assert.ThrowsAsync<HarnessException>(() => LegTestRun.RunAsync(
+            Substitute.For<IBuildService>(),
+            tests,
+            new CMakeToolchainReader(harness.FileSystem, harness.Platform),
+            work,
+            [],
+            new TestLegsRequest { Directory = temp.Path, Affected = new AffectedAsk("item", "item", [], answer), SkipBuild = true },
+            Token));
+
+        Assert.Equal(whole, AffectedTests.WholeBy(judged!.Affected!) is not null);
+    }
+
+    /// <summary>
     /// The line of a leg whose build was witnessed by the files CMake names says so beside what the leg itself says, its
     /// count of tests kept, and its timings no more suspect for it; a leg that did not pass, and a build whose project
     /// declares its own, say nothing of it.

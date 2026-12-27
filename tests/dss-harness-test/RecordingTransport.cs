@@ -355,12 +355,51 @@ internal sealed class RecordingTransport(
         }
     }
 
-    public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default)
+    public Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null)
     {
         Indexed.Add(paths);
         IndexedRunning.Add(executable);
-        return Spoken(() => inner.IndexAsync(Here(root), paths, executable, cancellationToken));
+        return Spoken(() => inner.IndexAsync(Here(root), paths, executable, cancellationToken, submodules));
     }
+
+    /// <summary>Every request about the copy's submodules, in order: what was asked, and of which.</summary>
+    public List<(string Asked, IReadOnlyList<string> Of)> Submodules { get; } = [];
+
+    /// <summary>What a request about the copy's submodules ends with instead of being made, given its name, where it answers one.</summary>
+    public Func<string, Exception?>? EndsSubmodules { get; set; }
+
+    private Task<T> OfSubmodules<T>(string asked, IEnumerable<string> of, Func<Task<T>> made)
+    {
+        Submodules.Add((asked, [.. of]));
+
+        return EndsSubmodules?.Invoke(asked) is { } ended ? Task.FromException<T>(ended) : Spoken(made);
+    }
+
+    public Task<IReadOnlyList<SubmoduleHeld>> InspectSubmodulesAsync(string root, IReadOnlyList<SubmoduleAsked> asked, CancellationToken cancellationToken = default)
+        => OfSubmodules("inspect", asked.Select(each => each.Path), () => inner.InspectSubmodulesAsync(Here(root), asked, cancellationToken));
+
+    public Task SendSubmoduleHistoryAsync(string root, IReadOnlyList<SubmodulePiece> pieces, CancellationToken cancellationToken = default)
+        => OfSubmodules(
+            "history",
+            pieces.Select(piece => piece.Path),
+            async () =>
+            {
+                await inner.SendSubmoduleHistoryAsync(Here(root), pieces, cancellationToken);
+                return true;
+            });
+
+    public Task<IReadOnlyList<GitHeadMoved?>> PlaceSubmodulesAsync(string root, IReadOnlyList<SubmodulePlaced> submodules, CancellationToken cancellationToken = default)
+        => OfSubmodules("place", submodules.Select(each => each.Path), () => inner.PlaceSubmodulesAsync(Here(root), submodules, cancellationToken));
+
+    public Task RemoveSubmodulesAsync(string root, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+        => OfSubmodules(
+            "remove",
+            paths,
+            async () =>
+            {
+                await inner.RemoveSubmodulesAsync(Here(root), paths, cancellationToken);
+                return true;
+            });
 
     /// <summary>Every set of paths a plan was admitted by, in the order asked.</summary>
     public List<IReadOnlyList<string>> Admitted { get; } = [];

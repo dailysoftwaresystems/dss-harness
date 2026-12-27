@@ -47,7 +47,7 @@ public sealed class HostCommandRunnerTests
         processRunner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>())
             .Returns(
                 Task.FromResult(HostResults.Failed(255, "ssh: connect to host 192.0.2.10 port 2222: Connection timed out\n") with { Uncontained = first }),
-                Task.FromResult(HostResults.Ok("10.0.100 [/usr/lib/dotnet/sdk]\n") with { Uncontained = second }));
+                Task.FromResult(HostResults.Ok("11.0.100 [/usr/lib/dotnet/sdk]\n") with { Uncontained = second }));
 
         var result = await new HostCommandRunner(processRunner).RunAsync(Ssh() with { Pin = new SshPin("192.0.2.10", "[host.invalid]:2222") }, ListSdks, TestContext.Current.CancellationToken);
 
@@ -299,7 +299,7 @@ public sealed class HostCommandRunnerTests
         var requests = new List<ProcessRequest>();
         var processRunner = Substitute.For<IProcessRunner>();
         processRunner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(HostResults.Failed(255, said)), Task.FromResult(HostResults.Ok("10.0.100 [/usr/lib/dotnet/sdk]\n")));
+            .Returns(Task.FromResult(HostResults.Failed(255, said)), Task.FromResult(HostResults.Ok("11.0.100 [/usr/lib/dotnet/sdk]\n")));
         var pin = new SshPin("192.0.2.10", "[host.invalid]:2222");
         var connection = Ssh() with { Pin = pin };
 
@@ -342,13 +342,13 @@ public sealed class HostCommandRunnerTests
             request.OnOutputLine!("Adding directories to PATH:");
             request.OnOutputLine!("PATH += /home/harness/emsdk");
             request.OnOutputLine!(mark);
-            request.OnOutputLine!("10.0.100 [/usr/lib/dotnet/sdk]");
+            request.OnOutputLine!("11.0.100 [/usr/lib/dotnet/sdk]");
             request.OnErrorLine!("Setting up EMSDK environment" + mark + " ");
             request.OnErrorLine!("warning: an SDK is deprecated");
 
             return Task.FromResult(new ProcessResult(
                 0,
-                $"Adding directories to PATH:\nPATH += /home/harness/emsdk\n{mark}\n10.0.100 [/usr/lib/dotnet/sdk]\n",
+                $"Adding directories to PATH:\nPATH += /home/harness/emsdk\n{mark}\n11.0.100 [/usr/lib/dotnet/sdk]\n",
                 $"Setting up EMSDK environment{mark} \r\nwarning: an SDK is deprecated\r\n",
                 TimeSpan.Zero,
                 TimedOut: false));
@@ -358,9 +358,9 @@ public sealed class HostCommandRunnerTests
         var result = await new HostCommandRunner(processRunner).RunAsync(Ssh() with { Shell = shell }, listing, TestContext.Current.CancellationToken);
 
         Assert.EndsWith("dotnet --list-sdks", line, StringComparison.Ordinal);
-        Assert.Equal("10.0.100 [/usr/lib/dotnet/sdk]\n", result.StandardOutput);
+        Assert.Equal("11.0.100 [/usr/lib/dotnet/sdk]\n", result.StandardOutput);
         Assert.Equal("warning: an SDK is deprecated\r\n", result.StandardError);
-        Assert.Equal(["10.0.100 [/usr/lib/dotnet/sdk]", "warning: an SDK is deprecated"], relayed);
+        Assert.Equal(["11.0.100 [/usr/lib/dotnet/sdk]", "warning: an SDK is deprecated"], relayed);
     }
 
     /// <summary>

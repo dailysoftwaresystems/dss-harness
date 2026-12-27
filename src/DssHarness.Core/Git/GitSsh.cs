@@ -53,9 +53,14 @@ public static class GitSsh
     {
         ArgumentNullException.ThrowIfNull(git);
 
-        var signs = await git.RunAsync(tree, ["config", "--type=bool", "--get", "commit.gpgsign"], cancellationToken: cancellationToken).ConfigureAwait(false);
+        // How a commit is signed is asked only where commits are signed.
+        if (await git.RunAsync(tree, ["config", "--type=bool", "--get", "commit.gpgsign"], cancellationToken: cancellationToken).ConfigureAwait(false) is not { Succeeded: true, OutputLines: ["true", ..] })
+        {
+            return false;
+        }
+
         var format = await git.RunAsync(tree, ["config", "--get", "gpg.format"], cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        return signs is { Succeeded: true, OutputLines: ["true", ..] } && format is { Succeeded: true, OutputLines: [var named, ..] } && named.Trim() == "ssh";
+        return format is { Succeeded: true, OutputLines: [var named, ..] } && named.Trim() == "ssh";
     }
 }

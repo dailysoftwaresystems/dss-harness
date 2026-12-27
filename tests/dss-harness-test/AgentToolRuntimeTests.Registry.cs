@@ -25,16 +25,19 @@ public sealed partial class AgentToolRuntimeTests
                 Build = (_, _) => Task.FromResult(AgentLegRun.Refused("not built")),
                 RunRunner = (_, _) => Task.FromResult(AgentLegRun.Refused("not run")),
                 Runners = ["bench"],
+                Programs = Programs().Programs,
             },
             issues: (_, _) => Task.FromResult<IReadOnlyList<string>>([]),
+            slices: _ => Task.FromResult<IReadOnlyList<string>>([]),
+            notes: Substitute.For<IAgentNotes>(),
             keptIssues: Substitute.For<IAgentIssues>());
 
         Assert.Equal(
             [
                 AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles,
                 AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile,
-                AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
-                AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentTools.SearchIssues, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue,
+                AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebDownload, AgentTools.WebFetch, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
+                AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentProgramCalls.ToolName, AgentProgramCalls.ListToolName, AgentTools.SearchIssues, AgentTools.ListSlices, AgentTools.NoteSlice, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue,
             ],
             runtime.Tools.Select(tool => tool.Name));
         Assert.All(

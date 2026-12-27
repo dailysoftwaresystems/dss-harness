@@ -294,7 +294,7 @@ public sealed class VitestShards : ITestShardStrategy
     {
         try
         {
-            return JsonDepth.ParseNode(list) is JsonArray listed
+            return JsonDepth.ParseNode(list, JsonDepth.LastStands) is JsonArray listed
                 && listed.Select(file => ResultFiles.TextOf(ResultFiles.Member(file, "file"))).ToList() is var files
                 && files.TrueForAll(file => file is not null)
                     ? [.. files.OfType<string>()]

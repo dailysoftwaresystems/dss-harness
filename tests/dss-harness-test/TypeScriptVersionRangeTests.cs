@@ -2,7 +2,7 @@ using DssHarness.Core.Codebase.Languages;
 
 namespace DssHarness.Tests;
 
-/// <summary>How a range of a package's <c>types@</c> condition is read: as TypeScript 5.9.3's <c>VersionRange</c> reads one, tested against 5.9.3.</summary>
+/// <summary>How a range of a package's <c>types@</c> condition is read: as TypeScript 6.0.3's <c>VersionRange</c> reads one, tested against 5.9.3.</summary>
 public sealed class TypeScriptVersionRangeTests
 {
     /// <summary>
@@ -33,6 +33,17 @@ public sealed class TypeScriptVersionRangeTests
             ("99999999999999999999", false), ("<99999999999999999999", true),
         ];
 
-        Assert.Equal(expected, expected.Select(row => (row.Range, TypeScriptVersionRange.Holds(row.Range))));
+        Assert.Equal(expected, expected.Select(row => (row.Range, TypeScriptVersionRange.Holds(row.Range, new Version(5, 9, 3)))));
     }
+
+    /// <summary>What a package gives a TypeScript of 6 or later is read as the newest served takes it, and what it keeps for an older one is not. Red where a range is read as an older release would.</summary>
+    [Theory]
+    [InlineData(">=6", true)]
+    [InlineData(">=5.0", true)]
+    [InlineData("^7", true)]
+    [InlineData("<6", false)]
+    [InlineData("5", false)]
+    [InlineData("<=5.9", false)]
+    public void ARange_IsReadAsTheNewestTypeScriptServedReadsIt(string range, bool holds)
+        => Assert.Equal(holds, TypeScriptVersionRange.Holds(range, TypeScriptCompilers.Newest));
 }

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -347,7 +348,7 @@ public sealed class WebIndex
     {
         using var buffer = new MemoryStream();
 
-        using (var writer = new Utf8JsonWriter(buffer))
+        using (var writer = new Utf8JsonWriter(buffer, JsonDepth.Writer))
         {
             writer.WriteStartObject();
             write(writer);
@@ -422,7 +423,7 @@ public sealed class WebIndex
 
         try
         {
-            using var line = Json.JsonDepth.ParseDocument(json);
+            var line = Json.JsonDepth.ParseDocument(json);
             var root = line.RootElement;
 
             address = root.GetProperty("address").GetString()!;
@@ -541,7 +542,7 @@ public sealed class WebIndex
 
         try
         {
-            using var document = Json.JsonDepth.ParseDocument(line);
+            var document = Json.JsonDepth.ParseDocument(line);
             return document.RootElement.GetProperty("text").GetString();
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
@@ -565,7 +566,7 @@ public sealed class WebIndex
                 return null;
             }
 
-            using var document = Json.JsonDepth.ParseDocument(line.Text);
+            var document = Json.JsonDepth.ParseDocument(line.Text);
 
             return document.RootElement.TryGetProperty("address", out var address) && address.GetString() == page.Address ? line.Text : null;
         }

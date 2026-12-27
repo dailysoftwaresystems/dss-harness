@@ -69,6 +69,9 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     public IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => DotnetClasses.Holding(listing, test);
 
     /// <inheritdoc/>
+    public IEnumerable<TestUnit> OfProjects(TestListing listing, AffectedLack lack) => DotnetClasses.OfProjects(listing, lack);
+
+    /// <inheritdoc/>
     /// <remarks>A class listed by a name its source gives it (<see cref="DotnetClasses.MayHold"/>).</remarks>
     public IEnumerable<UntoldUnit> MayHold(TestListing listing, UntoldAsk ask) => DotnetClasses.MayHold(listing, ask);
 
@@ -318,7 +321,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     {
         try
         {
-            using var document = JsonDepth.ParseDocument(about);
+            var document = JsonDepth.ParseDocument(about);
 
             return document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("core-framework", out var framework)

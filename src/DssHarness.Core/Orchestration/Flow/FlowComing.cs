@@ -19,7 +19,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// a group that fails leaves a record that it never ran of each step of it not drawn;</item>
 /// <item>each member whose newest visit is owed another (<see cref="Records.OwesAnother"/>): one a redirect left, a group's retry, what
 /// a failure's stop ended or kept from running, a check a plan update ended, and an <c>always</c> step, which the next
-/// session runs again;</item>
+/// session runs again; and each a failure wrote off that its group has gone past (<see cref="Records.IsFailing"/>);</item>
 /// <item>what is sent back already, once: each step a redirect decided and not made resets
 /// (<see cref="FlowFile.Redirects"/>), the step a visit of the recovery puts right, where the visit is under way or ended
 /// with that not decided, and what the <c>then</c> of a handler raised, or owed its raise, sends the run back over;</item>
@@ -980,6 +980,26 @@ internal sealed partial class FlowComing
                 End(member.Name);
             }
 
+            if (!ended && !_records.IsFailing(container))
+            {
+                // Its group went past the failure that left it never run (FlowCoordinator.IsWrittenOff): it is drawn again, a handler as it was raised.
+                if (held.Newest is { State: nameof(FlowInstanceState.NotRun), NotRunCause: nameof(FlowNotRunCause.GroupFailed), RaisedByUpdate: null } never && member.Step is { Raised: null, RaisedBySendBack: false })
+                {
+                    if (member.Step.On is null)
+                    {
+                        Owe(member);
+                    }
+                    else if (never.RaisedBy is not null)
+                    {
+                        End(member.Name);
+                    }
+                }
+                else if (held.Newest is { State: nameof(FlowInstanceState.Failed) } failed && (failed.FailureOf() is FlowFailure.PassedOver || failed is { HandledBy: not null, Failure: null }))
+                {
+                    WrittenOffBehind(member);
+                }
+            }
+
             // A visit raised, or owed its raise: its then is still to come, and all that is in a visit not made yet.
             if (member.Step.On is not null && (held.Raising || held.Left))
             {
@@ -1024,13 +1044,7 @@ internal sealed partial class FlowComing
                 Recover(member);
 
                 // What its failure kept from running is drawn again, once it runs again itself.
-                foreach (var dependent in Work.Each(scope.Resets.Next(member)))
-                {
-                    if (_records.Of(container, dependent.Name) is { Newest.NotRunCause: nameof(FlowNotRunCause.DependencyFailed) })
-                    {
-                        Owe(dependent);
-                    }
-                }
+                WrittenOffBehind(member);
             }
         }
 
@@ -1044,6 +1058,17 @@ internal sealed partial class FlowComing
             if (ending.Add(name))
             {
                 waiting.Enqueue(name);
+            }
+        }
+
+        void WrittenOffBehind(FlowScope.Placed member)
+        {
+            foreach (var dependent in Work.Each(scope.Resets.Next(member)))
+            {
+                if (_records.Of(container, dependent.Name) is { Newest.NotRunCause: nameof(FlowNotRunCause.DependencyFailed) })
+                {
+                    Owe(dependent);
+                }
             }
         }
 
@@ -1264,7 +1289,7 @@ internal sealed partial class FlowComing
             }
 
             var course = record.State == nameof(FlowInstanceState.Done) ? Said(record, "course") : null;
-            var named = _records.FixesOf(record.Instance).Count > 0 ? null
+            var named = _records.FixesOf(record.Instance).Count > 0 || GivenAlone(record) ? null
                 : course == "join" ? Said(record, "joins") ?? string.Empty
                 : course == "duplicate" ? Said(record, "duplicates")
                 : null;
@@ -1283,7 +1308,7 @@ internal sealed partial class FlowComing
             // Whether what it leads to may still be triaged, or fixed.
             var fixes = _records.FixesOf(root?.Instance ?? record.Instance);
             var triaging = root is not null && _records.MayGoOn(root);
-            var open = triaging || (root is { State: nameof(FlowInstanceState.Done) } && fixes.Done is null && (fixes.Count == 0 ? Said(root, "course") == "fix" : fixes.GoOn));
+            var open = triaging || (root is { State: nameof(FlowInstanceState.Done) } && fixes.Done is null && (fixes.Count == 0 ? Said(root, "course") == "fix" || GivenAlone(root) : fixes.GoOn));
 
             if (triaging || (open && course == "join"))
             {
@@ -1374,6 +1399,10 @@ internal sealed partial class FlowComing
                 takenIn.Add(recovery);
             }
         }
+
+        // Whether it joined another's issue and was given a fix of its own since, which its record says before any visit of it is made: from then on it leads to none.
+        static bool GivenAlone(FlowStepRecord triage)
+            => triage.State == nameof(FlowInstanceState.Done) && Said(triage, "course") == "join" && (triage.Output as JsonObject)?[FlowCoordinator.FixedAlone] is not null;
 
         // A text its answer says, as the engine reads one (FlowCoordinator.TextOf).
         static string? Said(FlowStepRecord triage, string name)
@@ -1579,6 +1608,7 @@ internal sealed partial class FlowComing
         private readonly HashSet<(string? Check, string Update)> _checked;
         private readonly Dictionary<string, Fixes> _fixes = new(StringComparer.Ordinal);
         private readonly HashSet<(string Visit, string SentBack)> _sentBack = [];
+        private readonly HashSet<string> _failing = new(StringComparer.Ordinal);
         private readonly HashSet<string> _owedByAFix = new(StringComparer.Ordinal);
         private readonly Dictionary<string, (int ToCome, int Beforehand)> _recoveriesGranted = new(StringComparer.Ordinal);
         private Dictionary<(string? Reporter, string Step, (string Title, string Where) Issue), string>? _lastTriages;
@@ -1635,6 +1665,19 @@ internal sealed partial class FlowComing
                     {
                         _iterations[loop] = _iterations.GetValueOrDefault(loop) + 1;
                     }
+                }
+            }
+
+            foreach (var held in Work.Each(_made.Values).Where(held => held.Failing is not null || held.FailureOf() is FlowFailure.TakenByGroup))
+            {
+                // The group that took it, or failed by itself, and the loop one of whose items or iterations it is, which fails with it.
+                var group = held.Failing is not null ? held.Instance : ids.MemberOf(held.Instance).Scope;
+
+                _ = _failing.Add(group);
+
+                if (ids.LoopOf(group) is { } loop)
+                {
+                    _ = _failing.Add(loop);
                 }
             }
 
@@ -1715,6 +1758,11 @@ internal sealed partial class FlowComing
 
         /// <summary>What a visit of the recovery that ended done, and has not sent back yet the step it put right, makes as it does: the take-ins it raises for that step's agent.</summary>
         public List<Unit> TakenIn { get; } = [];
+
+        /// <summary>Whether the group <paramref name="container"/> is a scope of took a failure, or failed by itself, that nothing has gone past: it starts nothing more.</summary>
+        /// <param name="container">The scope's instance; empty at the top level.</param>
+        public bool IsFailing(string container)
+            => _failing.Contains(container) || (container.Length > 0 && _coming._ids.LoopOf(container) is { } loop && _failing.Contains(loop));
 
         /// <summary>
         /// Whether <paramref name="held"/> stands for its step as the run goes on: its newest visit - or any visit of a step each

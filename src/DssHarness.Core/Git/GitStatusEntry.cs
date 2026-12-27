@@ -1,5 +1,10 @@
 namespace DssHarness.Core.Git;
 
+/// <summary>What a work tree changes, and the commit it stands on, as one <c>git status</c> tells both.</summary>
+/// <param name="Entries">Its changes.</param>
+/// <param name="Head">The full id of the commit its HEAD names; <see langword="null"/> where it names none yet.</param>
+public sealed record GitStatusAtHead(IReadOnlyList<GitStatusEntry> Entries, string? Head);
+
 /// <summary>One change <c>git status</c> names.</summary>
 /// <param name="Index">The staged column: what the index changes against HEAD.</param>
 /// <param name="WorkTree">The work tree column: what the work tree changes against the index; <c>?</c> for an untracked file.</param>

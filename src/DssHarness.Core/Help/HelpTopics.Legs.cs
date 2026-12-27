@@ -423,6 +423,18 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            $"{ToolPackage.Id} runs on .NET {ToolPackage.MinimumSdkMajor}, and is installed and updated by its SDK or a newer one. The first dotnet "
+            + "that has one makes the update - on the PATH, then in each directory an installer puts one - run in the home directory, so "
+            + "no repository's global.json chooses it; with none new enough the update is refused, naming the SDKs there are "
+            + $"({HarnessExit.ToolMissing}). Before the installed tool is replaced, the new release is put in a directory of its own, started "
+            + "there and taken away: its program looks for .NET as the installed one's does - in the directory DOTNET_ROOT names, else where the "
+            + "system registers one, else where the system's installer puts it, never in ~/.dotnet by itself - and where it does not "
+            + $"start, nothing is replaced and .NET's own words are said ({HarnessExit.ToolMissing}). A host is updated the same way, or its legs "
+            + $"are refused ({HarnessExit.HostUnavailable}) with its old {ToolPackage.Id} left as it was. A leg's build is no part of this: it runs the "
+            + "dotnet and the SDK its repository chooses.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             $"Windows replaces no program while it runs, and '{ToolPackage.Command} {ToolUpdateService.CommandName}' is itself a "
             + $"{ToolPackage.Id} running: there it changes nothing and says the command that does, with the options it was typed "
             + "with - the door on every system, which is the newest release run beside the installed one, without installing it, "

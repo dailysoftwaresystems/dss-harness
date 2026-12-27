@@ -9,7 +9,7 @@ public sealed partial class HelpTests
     /// Help, the README and the architecture say which processes hold the process class's slots beside the shards - each
     /// heavy program a leg runs whole, for exactly its run: a leg's build phases and tests, a runner's steps, a set-up's
     /// commands, a sweep's builds and runs, a WSL leg's programs, a typed up's command, which can end not-admitted, and a
-    /// down command, which never waits for one nor is refused one; that an agent runs no program of its own, its leg tools
+    /// down command, which never waits for one nor is refused one; that an agent's heavy program takes one, its leg tools
     /// running legs - what is heavy, what the table cannot tell, that the reading is linear in the words, that this tool is never
     /// held so however it is spelt, and that the agent policy's child settings reach every engine run; that a package manager
     /// heavy by its name for a package.json that does not read says why on its slot's lines and refusal; and that a program
@@ -30,8 +30,8 @@ public sealed partial class HelpTests
                 + "programs legs run whole - the machine runs at once, of every command on it, at least 1"),
             (admission, "Heavy programs. The process class is asked as well by each heavy program a leg runs whole, for exactly its run: "
                 + "each phase of a leg's build, its tests where they are not split, a runner's step and a set-up's command whose program "
-                + "builds or runs tests, a mutation sweep's builds and runs - an arm's taken before its bound starts. An agent runs no "
-                + "program of its own: its leg tools build, test and run legs as these do ('dssharness help workflows'). A leg in a WSL "
+                + "builds or runs tests, a mutation sweep's builds and runs - an arm's taken before its bound starts - and a "
+                + "program an agent runs by run_program that builds or runs tests. An agent's leg tools build, test and run legs as these do ('dssharness help workflows'). A leg in a WSL "
                 + "distribution asks this machine for each, as it asks for its shards."),
             (admission, "So does a set-up's up command a typed up runs ('dssharness help setups'): given none in maxWaitMinutes, the "
                 + $"command is not-admitted, exit {LegExit.NotAdmitted}, and neither it nor the commands after it ran. A set-up's down command - a leg's, or a typed "
@@ -242,7 +242,7 @@ public sealed partial class HelpTests
             (readme, "until the last has ended, and one for each heavy program it runs whole, as each runs."),
             (readme, "A heavy program a leg runs whole takes one of those slots too, for exactly its run - each phase of its build, its tests "
                 + "where they are not split, a runner's step and a set-up's command whose program builds or runs tests, and a mutation sweep's "
-                + "builds and runs; a leg in a WSL distribution asks this machine for each. An agent runs no program of its own: its leg "
+                + "builds and runs; a leg in a WSL distribution asks this machine for each. A program an agent runs by `run_program` that builds or runs tests takes one too, and its leg "
                 + "tools build, test and run legs as these do. A step's or a set-up command's program is read by the one table of the programs that "
                 + "run an argument as code or as a command: past each wrapper whose own options the table reads (`env`, "
                 + "`nice -n10`, `time -f`, `exec -a`, `timeout`, `xargs`, `sudo`, `wsl -e`) to the program it runs, read in the directory "
@@ -610,7 +610,7 @@ public sealed partial class HelpTests
                 + "each heavy program, by name, over the note its shards ask by (`ShardsNote.Unit`, sent `HostAgentRequest.AsksForSlots`), "
                 + "and this machine holds the slot until that process says the program has ended, or the dispatch ends with it "
                 + "(`DispatchedShards.Programs`); its process asks nothing of its own."),
-            (architecture, "An agent runs no program of its own: its leg tools build, test and run legs through the services above, "
+            (architecture, "A program an agent runs by `run_program` takes one where it is heavy, by the same reading, and the agent's leg tools build, test and run legs through the services above, "
                 + "which take these slots as a leg step's do."),
             (architecture, "What is heavy has one owner, `HeavyCommands`, which asks the two recognitions there are: each shard strategy's "
                 + "`Matches`, whose runner names the unit, then each build adapter's `Builds`"),
@@ -640,7 +640,7 @@ public sealed partial class HelpTests
         Assert.DoesNotContain("What that reading cannot tell", readme, StringComparison.Ordinal);
         Assert.DoesNotContain("the heavy check's, a set-up's confinement's", architecture, StringComparison.Ordinal);
 
-        // No agent runs a command, so none holds a slot of its own.
+        // No agent runs a command line, so none holds a slot of its own.
         Assert.DoesNotContain("a command an agent runs", admission, StringComparison.Ordinal);
         Assert.DoesNotContain("a command an agent runs", readme, StringComparison.Ordinal);
         Assert.DoesNotContain("A command an agent runs", architecture, StringComparison.Ordinal);

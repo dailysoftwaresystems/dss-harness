@@ -4003,14 +4003,14 @@ public sealed class TreeMirrorTests
     private static void Replaced(string path, string text)
     {
         File.WriteAllText(path + ".new", text);
-        File.Move(path + ".new", path, overwrite: true);
+        new HarnessFactory().FileSystem.ReplaceFileAsync(path + ".new", path, TestContext.Current.CancellationToken).GetAwaiter().GetResult();
     }
 
     /// <summary><see cref="Replaced(string, string)"/>, with bytes.</summary>
     private static void Replaced(string path, byte[] bytes)
     {
         File.WriteAllBytes(path + ".new", bytes);
-        File.Move(path + ".new", path, overwrite: true);
+        new HarnessFactory().FileSystem.ReplaceFileAsync(path + ".new", path, TestContext.Current.CancellationToken).GetAwaiter().GetResult();
     }
 
     /// <summary>The mirror's files by their paths from its work tree, directories and links left out, in ordinal order.</summary>

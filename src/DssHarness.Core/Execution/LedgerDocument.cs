@@ -105,7 +105,7 @@ public sealed record LedgerDocument(
 
         try
         {
-            return line.Deserialize<LedgerDocumentLeg>(LedgerOptions)!;
+            return line.ReadAs<LedgerDocumentLeg>(LedgerOptions)!;
         }
         catch (JsonException ex) when (FileSystem.JsonStateFile.Placed(ex) is { } placed)
         {

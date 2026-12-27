@@ -784,7 +784,8 @@ public sealed class ShippedCopiesTests
             new ManagedIgnoreCheck(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output),
             harness.Platform,
             harness.PathBudget,
-            Over(harness, disk));
+            Over(harness, disk),
+            new([], harness.ProcessRunner));
 
     private static async Task<HarnessLayout> LayoutAsync(HarnessFactory harness, string directory) => (await harness.ContextLoader.LoadAsync(directory, Token)).Layout;
 

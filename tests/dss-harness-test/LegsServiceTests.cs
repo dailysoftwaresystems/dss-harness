@@ -282,7 +282,7 @@ public sealed class LegsServiceTests
                 new HostReport
                 {
                     Host = HostId.Wsl("Ubuntu"),
-                    Reason = "DssHarness needs the .NET 10 SDK there, and it has 8.0.100",
+                    Reason = "DssHarness needs the .NET 11 SDK there, and it has 8.0.100",
                 },
             ],
             Named: false);
@@ -291,7 +291,7 @@ public sealed class LegsServiceTests
 
         Assert.Equal(HarnessExit.Incomplete, outcome.ExitCode);
         Assert.Contains(
-            "wsl Ubuntu (DssHarness needs the .NET 10 SDK there, and it has 8.0.100)",
+            "wsl Ubuntu (DssHarness needs the .NET 11 SDK there, and it has 8.0.100)",
             outcome.Message,
             StringComparison.Ordinal);
         Assert.DoesNotContain("did not answer", outcome.Message, StringComparison.Ordinal);

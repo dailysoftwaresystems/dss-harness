@@ -61,7 +61,7 @@ internal static class SidesAffected
             [],
             []);
 
-        if (await graphs.ReadOnlyAsync(request.Run, request.Agent, cancellationToken).ConfigureAwait(false) is not { } read)
+        if (await graphs.ReadOnlyAsync(request.Run, request.Agent, request.AgentsWork, cancellationToken).ConfigureAwait(false) is not { } read)
         {
             return AffectedAsk.NoGraph(item, name, [], $"the graph holds no view of '{request.Tree}', so nothing says which tests the change reaches");
         }
@@ -70,6 +70,9 @@ internal static class SidesAffected
         using var holding = read;
         var view = new CodebaseGraphQueries(read);
         var (affecting, before, unseen) = ItemAffected.Affecting(own, view);
+
+        // What a link led to that the change took away, no view holds.
+        unseen = [.. unseen, .. sides.Where(file => file is { WasLink: true, After: CodeFileSide.None }).Select(file => new GraphAffectedDoubt(GraphAffectedDoubts.Untold, file.Path, "it was a link, which the graph does not follow") { Link = true })];
 
         return new AffectedAsk(item, name, [], AffectedTests.Of(CodebaseAffected.Of(view, affecting, before, unseen), programs))
         {

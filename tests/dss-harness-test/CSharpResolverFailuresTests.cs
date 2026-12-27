@@ -54,6 +54,35 @@ public sealed class CSharpResolverFailuresTests
 
         Assert.Equal(new ExtractDynamic(1, $"its project 'App/App.csproj' is not compiled: {why}", CodeGraphResolverMarks.Unbound), bound["App/Shop.cs"].Extract.Dynamic[0]);
         Assert.All(bound["App/Shop.cs"].Extract.References, reference => Assert.Equal([], reference.Targets!));
+
+        // Bound to nothing whole, the project is said lacking.
+        Assert.Equal(new ExtractLack("csharp", $"its project 'App/App.csproj' is not compiled: {why}") { Project = "App/App.csproj" }, bound["App/Shop.cs"].Extract.Lack);
+    }
+
+    /// <summary>
+    /// What a project's build resolved of its references to the tree's projects is on its file's extract, a reference held by a file it imports as one of its own; one
+    /// whose build gives no command line says none. Red where the graph has only what the project files write.
+    /// </summary>
+    [Fact]
+    public async Task AProjectsExtract_SaysTheProjectsItsBuildReferences_AndNoneWhereItsBuildDoesNotRead()
+    {
+        using var temp = new TempDirectory();
+        using var build = new MsbuildDouble();
+        var entries = CSharpTrees.Write(
+            temp,
+            ("Lib/Lib.csproj", new MsbuildProject().Text),
+            ("Lib/Lib.cs", "namespace Lib;\npublic static class Thing { public static int Make() => 1; }\n"),
+            ("App/App.csproj", new MsbuildProject { References = ["../Lib/Lib.csproj"] }.Text),
+            ("App/Shop.cs", "public static class Use { public static int Go() => Lib.Thing.Make(); }\n"),
+            ("Gone/Gone.csproj", new MsbuildProject().Text),
+            ("Gone/Gone.cs", "public static class Gone { }\n"));
+        build.Fail(temp.Combine("Gone", "Gone.csproj"), MsbuildStep.CommandLine, "Gone.csproj : error MSB4057: no such target.");
+
+        var projects = (await CSharpTrees.BindingAsync(build, temp, entries, path => path.EndsWith(".csproj", StringComparison.Ordinal) ? new FileExtract([]) : null)).Projects;
+
+        Assert.Equal(["Lib/Lib.csproj"], projects["App/App.csproj"].Extract.Built!.References!);
+        Assert.Equal([], projects["Lib/Lib.csproj"].Extract.Built!.References!);
+        Assert.Null(projects["Gone/Gone.csproj"].Extract.Built!.References);
     }
 
     /// <summary>
@@ -105,7 +134,7 @@ public sealed class CSharpResolverFailuresTests
     {
         try
         {
-            using var document = JsonDepth.ParseDocument(json.AsSpan());
+            var document = JsonDepth.ParseDocument(json.AsSpan());
             throw new InvalidOperationException($"'{json}' reads as JSON");
         }
         catch (JsonException ex)

@@ -96,7 +96,7 @@ internal readonly record struct ExtendsTarget(string Named, string? Through = nu
 /// as Node's <c>require.resolve</c> finds one (<see cref="OwnGiven"/>).
 /// </para>
 /// <para>
-/// TypeScript's (5.9.3): <c>tsconfig.json</c>, <c>jsconfig.json</c>, and a name of either beginning that ends <c>.json</c>
+/// TypeScript's (6.0.3): <c>tsconfig.json</c>, <c>jsconfig.json</c>, and a name of either beginning that ends <c>.json</c>
 /// (<c>tsconfig.base.json</c>, <c>tsconfig.app.json</c>), the names the frameworks give the configurations they make. A
 /// value, its backslashes read as slashes, is a path where it begins <c>./</c> or <c>../</c> - the file, then with
 /// <c>.json</c> where it does not end so - and so where it is a disk's, from the machine's root (<c>src/compiler/commandLineParser.ts</c>,
@@ -457,8 +457,8 @@ internal static class ConfigExtends
     /// <summary>
     /// The strings TypeScript's lookup of a configuration takes as the targets of a value of <c>exports</c>, in its order
     /// (<c>getLoadModuleFromTargetExportOrImport</c>): a list's items one by one; of an object, the values of
-    /// <see cref="TypeScriptConditions"/> and of a <c>types@</c> key whose range holds TypeScript, in the order it writes
-    /// them, the next tried where one gives no file; <c>null</c> and every other value none.
+    /// <see cref="TypeScriptConditions"/> and of a <c>types@</c> key whose range holds the newest TypeScript served (<see cref="TypeScriptCompilers.Newest"/>), in the order it writes
+    /// them, the next tried where one gives no file; <c>null</c> none, and nothing after it is tried; every other value none.
     /// </summary>
     private static IEnumerable<string> TypeScriptTargets(JsonOutlineValue value)
     {
@@ -469,6 +469,9 @@ internal static class ConfigExtends
         {
             switch (next.Kind)
             {
+                case JsonValueKind.Null:
+                    yield break;
+
                 case JsonValueKind.String:
                     yield return next.Text!;
                     break;
@@ -483,7 +486,7 @@ internal static class ConfigExtends
                     break;
 
                 case JsonValueKind.Object:
-                    var taken = Keys(next).Where(key => TypeScriptConditions.Contains(key.Name) || (key.Name.StartsWith("types@", StringComparison.Ordinal) && TypeScriptVersionRange.Holds(key.Name["types@".Length..]))).ToList();
+                    var taken = Keys(next).Where(key => TypeScriptConditions.Contains(key.Name) || (key.Name.StartsWith("types@", StringComparison.Ordinal) && TypeScriptVersionRange.Holds(key.Name["types@".Length..], TypeScriptCompilers.Newest))).ToList();
 
                     for (var at = taken.Count - 1; at >= 0; at--)
                     {
@@ -622,7 +625,7 @@ internal static class ConfigExtends
     /// What a target <paramref name="given"/> of a package's <c>imports</c> is tried as, where a tool's <paramref name="lookup"/>
     /// takes a name of the package's own (<see cref="CodeImportForms.Own"/>, <see cref="ExtractImport.Through"/>): the one rule of
     /// it, whatever names the name. Of <see cref="CodeDirectoryLookups.Configuration"/>, as TypeScript's lookup of a configuration
-    /// takes one (5.9.3, <c>moduleNameResolver.ts</c>, <c>loadModuleFromImportsOrExports</c>): a file of the package where it ends
+    /// takes one (6.0.3, <c>moduleNameResolver.ts</c>, <c>loadModuleFromImportsOrExports</c>): a file of the package where it ends
     /// <c>.json</c>, with <c>.json</c> in place of a <c>.d.ts</c>, <c>.ts</c> or <c>.js</c> at its end, and none else
     /// (<c>loadFileNameFromPackageJsonField</c>); a package's name as a configuration that extends it by that name finds it
     /// (<see cref="Read"/>) - for TypeScript asks the lookup again from the package's directory, with no <c>paths</c> of a project
@@ -891,7 +894,7 @@ internal static class ConfigExtends
 
     /// <summary>
     /// What the <c>typesVersions</c> of the <c>package.json</c> <paramref name="manifest"/> map a name under it to, each place
-    /// from its directory: the paths of the first of its ranges that holds TypeScript (<c>getPackageJsonTypesVersionsPaths</c>,
+    /// from its directory: the paths of the first of its ranges that holds the newest TypeScript served (<see cref="TypeScriptCompilers.Newest"/>, <c>getPackageJsonTypesVersionsPaths</c>,
     /// <see cref="TypeScriptVersionRange"/>), in the order JavaScript keeps an object's keys - those that are array indexes
     /// first, the least first - read as a project's <c>paths</c> are (<c>tryLoadModuleUsingPaths</c>,
     /// <see cref="Codebase.PathMappings"/>), each file tried as TypeScript tries a path. <see langword="null"/> where none holds it,
@@ -900,7 +903,7 @@ internal static class ConfigExtends
     private static ExtractPathMappings? TypesVersions(JsonOutlineValue manifest)
     {
         var paths = manifest["typesVersions"] is { Kind: JsonValueKind.Object } ranges
-            ? Keys(ranges).OrderBy(range => Index(range.Name)).Where(range => TypeScriptVersionRange.Holds(range.Name)).Select(range => range.Value).FirstOrDefault()
+            ? Keys(ranges).OrderBy(range => Index(range.Name)).Where(range => TypeScriptVersionRange.Holds(range.Name, TypeScriptCompilers.Newest)).Select(range => range.Value).FirstOrDefault()
             : null;
 
         return paths is { Kind: JsonValueKind.Object } && Patterns(paths) is { Length: > 0 } patterns ? new ExtractPathMappings(".", patterns, TypeScriptTried) : null;

@@ -66,13 +66,15 @@ public static class FlowStatus
     /// <param name="engine">What the run's engine is doing, as its owner says it.</param>
     /// <param name="asOf">The moment the records were read: the facts' own stamp.</param>
     /// <param name="running">What each step running is doing, as its own records say it (<see cref="FlowStepStates"/>), said under it; null where only the run's own records are asked.</param>
+    /// <param name="notes">The run's notes to its work items' agents, each with what became of it; null where none was read.</param>
     public static IReadOnlyList<string> Facts(
         FlowPlaced placed,
         FlowQuestionsFile? questions,
         FlowUpdatesFile? updates,
         FlowEngineState engine,
         DateTimeOffset asOf,
-        IReadOnlyList<FlowStepState>? running = null)
+        IReadOnlyList<FlowStepState>? running = null,
+        IReadOnlyList<FlowNoteFate>? notes = null)
     {
         ArgumentNullException.ThrowIfNull(placed);
         ArgumentNullException.ThrowIfNull(engine);
@@ -85,6 +87,7 @@ public static class FlowStatus
             ("critical", [.. FlowBlocker.Critical(flow).Select(critical => critical.Whole())]),
             ("running", Running(flow, engine, asOf, running ?? [])),
             ("waits", Waits(flow, questions, updates, engine)),
+            ("notes", FlowNoteFate.Standing(notes, flow)),
             ("plans", [.. FlowReports.PlansOf(questions, placed.Layout).Select(plan => plan.Said)]),
             ("done", Done(placed)),
             ("left", Left(placed, questions, updates)),
@@ -182,7 +185,7 @@ public static class FlowStatus
         => step is { State: nameof(FlowInstanceState.Running), FinishedAt: null } && (step.Group ? IsCutOff(flow, engine) : !Stands(engine));
 
     /// <summary>Whether an engine of the run stands, whatever it is doing.</summary>
-    private static bool Stands(FlowEngineState engine) => engine.State is not (FlowEngineState.None or FlowEngineState.Gone);
+    internal static bool Stands(FlowEngineState engine) => engine.State is not (FlowEngineState.None or FlowEngineState.Gone);
 
     /// <summary>The time from <paramref name="began"/> to <paramref name="to"/> by the clock, which may have been set back between: none then, never less.</summary>
     internal static TimeSpan Since(DateTimeOffset began, DateTimeOffset to) => to > began ? to - began : TimeSpan.Zero;

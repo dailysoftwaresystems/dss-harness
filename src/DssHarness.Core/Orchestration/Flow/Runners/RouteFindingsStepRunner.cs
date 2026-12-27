@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -66,7 +67,7 @@ public sealed class RouteFindingsStepRunner(IHarnessContextLoader contextLoader,
         {
             if (FindingRoutes.ClassOf(finding) == FindingRoutes.Introduced)
             {
-                rework.Add(finding.DeepClone());
+                rework.Add(finding.Copy());
                 continue;
             }
 
@@ -331,7 +332,7 @@ public static class FindingRoutes
 
                 if (written.TryGetValue(path.Whole, out var place))
                 {
-                    given.Add(taken[index]?.DeepClone());
+                    given.Add(taken[index]?.Copy());
                     places.Add(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{place}[{at}]"));
                 }
             }
@@ -356,7 +357,7 @@ public static class FindingRoutes
             [SendBackMember] = id,
             [RoundsMember] = rounds,
             ["severity"] = WorstOf(findings),
-            ["findings"] = new JsonArray([.. findings.Select(finding => finding.DeepClone())]),
+            ["findings"] = new JsonArray([.. findings.Select(finding => finding.Copy())]),
         };
     }
 

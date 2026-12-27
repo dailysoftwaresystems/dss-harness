@@ -455,34 +455,6 @@ public sealed class LinkPatcherTests
     }
 
     /// <summary>
-    /// A file read in the scope a directory above it names is held by the names it has there: a call come through an alias of its type finds it by that name.
-    /// </summary>
-    [Fact]
-    public void AFileReadInItsDirectorysScope_IsHeldByTheNamesItHasThere()
-    {
-        var names = new CodeGraphFile("web/_names.t", "t", new FileExtract([]) { Imports = [new ExtractImport(CodeImportForms.Directory, "Shop.Web", 1) { Namespace = true }] });
-        var cart = new CodeGraphFile("web/cart.t", "t", new FileExtract([
-            new ExtractNode("t:web.Cart", CodeNodeKinds.Type, "Cart", "web.Cart", 1, 1, "web.Cart") { Scope = QualifiedName.Of("web") },
-            new ExtractNode("t:web.Cart.Show", CodeNodeKinds.Member, "Show", "web.Cart.Show", 1, 1, "Show") { Scope = QualifiedName.Of("web.Cart"), Parent = "t:web.Cart", MinArity = 0, MaxArity = 0 },
-            new ExtractNode("t:web.Other", CodeNodeKinds.Type, "Other", "web.Other", 1, 1, "web.Other") { Scope = QualifiedName.Of("web") }])
-        {
-            FolderScope = "web",
-        });
-
-        static CodeGraphFile Page(bool calls) => new("page.t", "t", new FileExtract([new ExtractNode("t:Go", CodeNodeKinds.Member, "Go", "Go", 1, 1, "Go") { MinArity = 0, MaxArity = 0 }])
-        {
-            Imports = calls ? [new ExtractImport(CodeImportForms.Scope, "Shop.Web.Cart", 1) { Prefix = "C" }] : [],
-            References = calls ? [new ExtractReference("t:Go", CodeEdgeKinds.Calls, "Show", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Named, "C") }] : [],
-        });
-
-        CodeGraphFile[] tree = [names, cart, Page(false)];
-        var kept = new LinkKeptHeld(CodeGraphLinker.Link(tree, TreeRoots.Any));
-
-        Assert.NotNull(Patched(kept, tree, [names, cart, Page(true)], "a call through an alias"));
-        Assert.Contains(kept.Edges, edge => edge is { From: "t:Go", To: "t:web.Cart.Show", Kind: CodeEdgeKinds.Calls });
-    }
-
-    /// <summary>
     /// The numbers entries lying one over another hold are the same read one at a time as read together, whatever each took out and put in; and
     /// the first of them is come to in as many steps however many there are.
     /// </summary>
@@ -509,6 +481,30 @@ public sealed class LinkPatcherTests
         Assert.Equal([5, 5], steps);
 
         IEnumerable<int> Some() => Enumerable.Range(0, 12).Where(_ => random.Next(3) == 0).ToList();
+    }
+
+    /// <summary>
+    /// A file that stands beside a change for what the changed one calls is gone through once for the edges its compiler says, and stands with those asked of it alone,
+    /// however many it says: the one the changed file said first, and says no more, is that file's to give now.
+    /// </summary>
+    [Fact]
+    public void AFileBesideAChange_StandsWithTheSaidEdgesAskedOfItAlone()
+    {
+        long[] steps = [.. new[] { 100, 1100 }.Select(edges =>
+        {
+            var shared = new ExtractEdge("t:Run", "t:Stop", CodeEdgeKinds.Calls, 1);
+            CodeGraphFile Calling(int line, params ExtractEdge[] says) => Holding("a.t", "Go", 1, new ExtractReference("t:Go", CodeEdgeKinds.Calls, "Run", line)) is var file ? file with { Extract = file.Extract! with { Edges = says } } : null!;
+            var called = File("b.t", [new ExtractNode("t:Run", CodeNodeKinds.Member, "Run", "Run", 1, 1, "Run") { MinArity = 0, MaxArity = 0 }, new ExtractNode("t:Stop", CodeNodeKinds.Member, "Stop", "Stop", 1, 1, "Stop") { MinArity = 0, MaxArity = 0 }]);
+            called = called with { Extract = called.Extract! with { Edges = [shared, .. Enumerable.Range(0, edges).Select(at => new ExtractEdge("t:Run", CodeGraphGeneratedMember.Of("b", $"made{at}"), CodeEdgeKinds.Calls, 1))] } };
+            CodeGraphFile[] was = [Calling(2, shared), called];
+            CodeGraphFile[] line = [Calling(3, shared), called];
+
+            Assert.Equal(1, Patched(new LinkKeptHeld(CodeGraphLinker.Link(was, TreeRoots.Any)), was, line, "a line moved")!.Reached.Found);
+            Assert.NotNull(Patched(new LinkKeptHeld(CodeGraphLinker.Link(was, TreeRoots.Any)), was, [Calling(2), called], "an edge said no more"));
+            return Core.Work.Counted(Patching(was, line, patch => Assert.Equal(1, patch.Reached.Found)));
+        })];
+
+        Assert.Equal(1000, steps[1] - steps[0]);
     }
 
     /// <summary>

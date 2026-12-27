@@ -319,7 +319,7 @@ public sealed partial class HelpTests
             Assert.All(extractor.Help.DoesNotSee, limit => Assert.Contains(Prose.Words($"{limit.Name}: does not see {limit.Says}."), prose, StringComparison.Ordinal));
         }
 
-        Assert.Contains("listed (version 2; every file no other claims)", topic, StringComparison.Ordinal);
+        Assert.Contains("listed (version 3; every file no other claims)", topic, StringComparison.Ordinal);
         Assert.Contains("markdown (version 4; .md)", topic, StringComparison.Ordinal);
         Assert.Contains("    fenced-headings: does not see a heading inside a fenced block, which is code.", topic, StringComparison.Ordinal);
         Assert.Contains(HelpTopics.Described, described => described.Name == DssHarness.Core.Output.HelpTopicNames.CodebaseGraphLanguages);
@@ -342,6 +342,20 @@ public sealed partial class HelpTests
 
         Assert.Contains("languages=$(\"$tool\" help graph-languages)", action, StringComparison.Ordinal);
         Assert.Equal([$"  csharp (version {csharp.Version.ToString(CultureInfo.InvariantCulture)}; .cs)"], lines.Where(line => Regex.IsMatch(line, pattern)));
+    }
+
+    /// <summary>
+    /// The same check starts the program the graph asks MSBuild through by the name the tool starts it by: a package without it binds every tree, slowly, and nothing else would show it.
+    /// </summary>
+    [Fact]
+    public void ThePackagesCheck_StartsTheProgramMSBuildIsAskedThrough_ByItsName()
+    {
+        var action = File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), ".github", "actions", "verify-tool-package", "action.yml"));
+        var program = DssHarness.Core.Codebase.Languages.CSharpBuildTool.Program;
+
+        Assert.Contains($"-name {Path.GetFileName(program)} -print -quit)", action, StringComparison.Ordinal);
+        Assert.Contains("dotnet exec \"$program\" . < /dev/null", action, StringComparison.Ordinal);
+        Assert.All(new[] { program, Path.ChangeExtension(program, ".runtimeconfig.json") }, file => Assert.True(File.Exists(file), file));
     }
 
     /// <summary>C#'s help says a handler an event's <c>+=</c> stores is named by the member that writes it, whatever raises the event.</summary>
@@ -400,7 +414,7 @@ public sealed partial class HelpTests
         Assert.Contains(Prose.Words("a file it could not read is tried again at every sync"), prose, StringComparison.Ordinal);
         Assert.Contains(Prose.Words($"{OrchestratorLayout.GraphLookupsDirectoryName}/<digest>.json, the graph's link - every node, every edge, each count and sign, by each name, word and file an ask looks its answer up by"), prose, StringComparison.Ordinal);
         Assert.Contains(Prose.Words("written by the sync that linked the graph, only over the manifest it was linked against, so it never lags the manifest nor lands over a newer one's"), prose, StringComparison.Ordinal);
-        Assert.Contains(Prose.Words("What a file it could not read, or found ambiguous, holds is untold where an implementation the graph uses claims it, never taken for nothing: every ask of what changes affect names it, with why, and chooses no test by it; one only the fallback would list holds nothing the graph says."), prose, StringComparison.Ordinal);
+        Assert.Contains(Prose.Words("What a file it could not read, or found ambiguous, holds is untold where an implementation the graph uses claims it, never taken for nothing: every ask of what changes affect names it, with why, and chooses no test by it unless it changed, when every test of the projects that build it runs; one only the fallback would list holds nothing the graph says."), prose, StringComparison.Ordinal);
         Assert.Contains(Prose.Words("One such file that may give settings - pytest's configuration, a pyproject.toml - gives what is untold, never none: each file of a kind it may give at its directory or below, which a run may take it for, is not read, its settings not known, until it reads, so what that holds is untold too; a file elsewhere is read with the configurations that read."), prose, StringComparison.Ordinal);
         Assert.Contains(HelpTopics.Described, described => described.Name == "codebase-graph");
 

@@ -210,8 +210,8 @@ public sealed class HostAgentLastResort(IProcessTable processes, IHostPlatform p
     /// it got to them first. One started for what the agent started is that process's child, and goes with it.
     /// </para>
     /// <para>
-    /// Nor is the program the table was read through (<see cref="ProcessTableReading.Reader"/>), on any system: PowerShell
-    /// on Windows and <c>ps</c> on macOS list themselves among the processes this one started, so every reading named one,
+    /// Nor is the program the table was read through (<see cref="ProcessTableReading.Reader"/>), where one was: <c>ps</c> on
+    /// macOS lists itself among the processes this one started, so every reading named one,
     /// and whether anything it started still runs was answered yes for as long as the agent ran. A child that has ended
     /// since the table listed it is passed over, not counted.
     /// </para>

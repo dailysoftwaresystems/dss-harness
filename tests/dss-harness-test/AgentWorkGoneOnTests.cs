@@ -640,14 +640,14 @@ public sealed class AgentWorkGoneOnTests : IDisposable
         Assert.True(next < 300, $"{next} steps, the first ask {first}");
     }
 
-    /// <summary>An issue tool writes the agent's own records and no file of its tree. Red where its capability alone tells what writes.</summary>
+    /// <summary>An issue tool writes the agent's own records, a note to another work item's agent the run's, and neither a file of the tree. Red where its capability alone tells what writes.</summary>
     [Fact]
-    public void AnIssueTool_WritesNoTree()
+    public void AToolThatWritesRecords_WritesNoTree()
     {
-        var issues = AgentTools.Registry.Where(tool => tool.OfTheRun && tool.Needs == AgentCapability.Write).Select(tool => tool.Name).ToList();
+        var records = AgentTools.Registry.Where(tool => tool.OfTheRun && tool.Needs == AgentCapability.Write).Select(tool => tool.Name).ToList();
 
-        Assert.Equal(3, issues.Count);
-        Assert.All(issues, tool => Assert.False(AgentTools.Writes(tool, "{}") || AgentTools.MayWrite(tool, input: null), tool));
+        Assert.Equal([AgentTools.NoteSlice, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue], records);
+        Assert.All(records, tool => Assert.False(AgentTools.Writes(tool, "{}") || AgentTools.MayWrite(tool, input: null), tool));
         Assert.True(AgentTools.Writes(AgentTools.CreateFile, "{}"));
     }
 

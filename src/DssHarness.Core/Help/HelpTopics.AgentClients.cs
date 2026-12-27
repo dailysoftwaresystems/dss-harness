@@ -289,8 +289,8 @@ public static partial class HelpTopics
         builder.AppendLine("patterns as gitignore reads them, matched against the path as it stands under each of the");
         builder.AppendLine("agent's roots; Web one domain, the domain and every name under it, or Web(*) the web");
         builder.AppendLine("whole. A Run(...) rule an earlier release read is refused wherever it is written, saying");
-        builder.AppendLine("to delete it: no agent runs a command, and the leg tools run only what config.json");
-        builder.AppendLine("declares. One that release kept - in a run's frozen definition, or in the remote workflow");
+        builder.AppendLine("to delete it: no agent runs a command line, and no rule narrows which program its run");
+        builder.AppendLine("capability runs. One that release kept - in a run's frozen definition, or in the remote workflow");
         builder.AppendLine("a run began with or its agents' files, which nobody edits - is dropped instead, never");
         builder.AppendLine("refused, and the session that goes on with the run says each it dropped.");
         builder.AppendLine("Declared under agentPolicy.restrictions in config.json, and a workflow's");
@@ -372,7 +372,10 @@ public static partial class HelpTopics
         builder.AppendLine("source - while a path git tracks or ignores, or one that was there, stays narrowed, and so");
         builder.AppendLine("does a write over the step's own making, which leaves a path standing outside them; and");
         builder.AppendLine("the reporter's reads are narrowed to the run's directory alone, with no leg tool, no");
-        builder.AppendLine("write and no web at all. A step's writes are read from its worktree's root, as a work item's");
+        builder.AppendLine("write and no web at all. A step with writes writes its scratch besides, .temp/ of its worktree,");
+        builder.AppendLine("made with a .gitignore of its own, so git ignores all it holds and no fold takes any.");
+        builder.AppendLine("What the repository tracks there stays the repository's, narrowed as every other path is.");
+        builder.AppendLine("A step's writes are read from its worktree's root, as a work item's");
         builder.AppendLine("ownedPaths are ('help workflows'): a name with no separator is the root's own, and a path");
         builder.AppendLine("names what is beneath it only where it names a directory, one the run's start tree holds -");
         builder.AppendLine("the tree of the commit the run started from, which no fold changes - or one ending in a");

@@ -154,7 +154,7 @@ internal sealed class GraphLookupsFile : IGraphLookups
         ArgumentNullException.ThrowIfNull(kept);
         (Kept, _tables) = (kept, kept.Read);
         (_extract, _held, _unread, _mayRead) = (extract, held, unread, mayRead ?? (_ => true));
-        _answers = new(() => [.. _tables.Each(GraphLookupTables.Answers).Select(entry => (Encoding.UTF8.GetString(entry.Key), (GraphFileAnswers)entry.Value.Span[0]))], LazyThreadSafetyMode.PublicationOnly);
+        _answers = new(() => [.. _tables.Each(GraphLookupTables.Answers).Select(entry => (Encoding.UTF8.GetString(entry.Key), (GraphFileAnswers)(entry.Value.Span[0] | (entry.Value.Span[1] << 8))))], LazyThreadSafetyMode.PublicationOnly);
     }
 
     /// <summary>The files read.</summary>
@@ -330,7 +330,7 @@ internal sealed class GraphLookupsFile : IGraphLookups
                 }
 
                 using var reader = GraphBytes.Reading(value);
-                return new GraphFileSaid(reader.ReadBoolean(), reader.ReadBoolean(), GraphBytes.Listed(reader, MarkOf));
+                return new GraphFileSaid(reader.ReadBoolean(), reader.ReadBoolean(), GraphBytes.Listed(reader, MarkOf), GraphBytes.Listed(reader, LackOf));
             },
             held => held.Said(at)));
 
@@ -345,6 +345,9 @@ internal sealed class GraphLookupsFile : IGraphLookups
         => Asked<IEnumerable<(string Path, string From, int Line)>>(
             () => [.. FilesBy(GraphLookupTables.Naming, name).SelectMany(path => ReferencesIn(path).Where(named => named.Name == name).SelectMany(named => named.Made).Select(made => (path, made.From, made.Line)))],
             held => held.References(name));
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> FilesNaming(string name) => Asked<IReadOnlyList<string>>(() => InOrder(FilesBy(GraphLookupTables.Naming, name)), held => held.FilesNaming(name));
 
     /// <inheritdoc/>
     public IEnumerable<(string Asked, string Name)> OutsideAsked(string last)
@@ -502,6 +505,18 @@ internal sealed class GraphLookupsFile : IGraphLookups
         GraphBytes.Optional(value, mark.Node?.Whole(), static (one, node) => one.Write(node));
     }
 
+    /// <summary>Writes <paramref name="lack"/>, as <see cref="LackOf"/> reads it.</summary>
+    internal static void LackWritten(BinaryWriter value, ExtractLack lack)
+    {
+        value.Write(lack.Language);
+        value.Write(lack.Why);
+        value.Write(lack.OfASide);
+        GraphBytes.Optional(value, lack.Project, static (one, project) => one.Write(project));
+    }
+
+    private static ExtractLack LackOf(BinaryReader reader)
+        => new(reader.ReadString(), reader.ReadString()) { OfASide = reader.ReadBoolean(), Project = GraphBytes.Optional(reader, one => one.ReadString()) };
+
     private static ExtractDynamic MarkOf(BinaryReader reader)
         => new(reader.Read7BitEncodedInt(), reader.ReadString(), reader.ReadString()) { Unread = reader.ReadBoolean(), Node = GraphBytes.Optional(reader, one => one.ReadString()) is { } node ? QualifiedName.Of(node) : null };
 
@@ -557,8 +572,13 @@ internal sealed class GraphLookupsFile : IGraphLookups
 
     private GraphLookupsNode NodeAtNumber(int number)
     {
+        // Asked of every edge and part an answer goes through, and nearly always known: what reads one not known is made only for that one.
+        return _nodes.TryGetValue(number, out var known) ? known : Read(number);
+
+        GraphLookupsNode Read(int one)
+            => Contained(one, _nodes, at => GraphLookupsNode.ContainerOf(Find(at)!.Value), Find, (_, value, container) => GraphLookupsNode.Read(value, container?.Id))!;
+
         ReadOnlyMemory<byte>? Find(int at) => _tables.Find(GraphLookupTables.Nodes, GraphTablesForm.Key(at)) ?? throw new InvalidDataException("the graph's lookups name a node they do not hold");
-        return Contained(number, _nodes, at => GraphLookupsNode.ContainerOf(Find(at)!.Value), Find, (_, value, container) => GraphLookupsNode.Read(value, container?.Id))!;
     }
 
     private CodeGraphSymbolEntry EntryOf(GraphLookupsNode node) => new(node.Id, HandleOf(node.Id), node.Kind, [.. node.Paths.Select(PathAt)]) { Names = node.Names, Set = node.Set };

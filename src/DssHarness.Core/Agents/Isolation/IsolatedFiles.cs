@@ -152,6 +152,9 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
     public void DeleteDirectory(string path) => whole.DeleteDirectory(path);
 
     /// <inheritdoc/>
+    public void CreateDirectoryLink(string path, string target) => whole.CreateDirectoryLink(path, target);
+
+    /// <inheritdoc/>
     public void EmptyDirectory(string path, IReadOnlyCollection<string> keeping, CancellationToken cancellationToken = default)
         => whole.EmptyDirectory(path, keeping, cancellationToken);
 
@@ -439,6 +442,23 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
         {
             return null;
         }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>None where the entry is hidden, as nothing is there to a process the isolation holds.</remarks>
+    public string? AliasTargetOf(string path)
+    {
+        if (Held(OpenedFiles.Whole(path)) is { } places)
+        {
+            using var reach = places.Reach(path, itself: true);
+
+            if (reach is { Hidden: true } or { Kind: PathKind.None })
+            {
+                return null;
+            }
+        }
+
+        return whole.AliasTargetOf(path);
     }
 
     /// <inheritdoc/>

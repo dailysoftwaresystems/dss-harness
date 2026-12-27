@@ -370,6 +370,45 @@ public sealed class HarnessFetchTests
     }
 
     /// <summary>
+    /// A file is asked for as it is, of any type, and nothing it is sent as is decoded on the way: its bytes, and their hash,
+    /// are the server's. A page is asked for as before.
+    /// </summary>
+    [Fact]
+    public async Task AFileKept_IsAskedForUncompressed_AndDecodedNowhere()
+    {
+        var endpoint = new WebEndpoint(_ => WebEndpoint.Page("x", "application/zip"));
+        using var fetch = Fetch(endpoint);
+        using var into = new MemoryStream();
+
+        var kept = await fetch.FetchAsync("https://example.com/a", new WebFetchAsk { Accept = "*/*", Keep = answer => answer.CopyAsync(into) }, WebFetchGate.Open, TestContext.Current.CancellationToken);
+
+        Assert.Equal((200, "application/zip", (string?)null, (string?)null), (kept.Status, kept.Type, kept.Text, kept.Failure));
+        Assert.Equal("x"u8.ToArray(), into.ToArray());
+        Assert.Equal(("identity", "*/*"), (endpoint.Asked[0].Headers["Accept-Encoding"], endpoint.Asked[0].Headers["Accept"]));
+
+        await FetchAsync(fetch, "https://example.com/a");
+        Assert.False(endpoint.Asked[1].Headers.ContainsKey("Accept-Encoding"));
+
+        using var whole = HarnessFetch.Connecting(WebNamesDouble.AllPublic, decoded: false);
+        using var page = HarnessFetch.Connecting(WebNamesDouble.AllPublic);
+        Assert.Equal((DecompressionMethods.None, DecompressionMethods.All), (whole.AutomaticDecompression, page.AutomaticDecompression));
+    }
+
+    /// <summary>An answer that gives no file - a page saying there is none, a part of one - is handed to no keeper.</summary>
+    [Theory]
+    [InlineData(404)]
+    [InlineData(206)]
+    [InlineData(204)]
+    public async Task AnAnswerThatGivesNoFile_IsKeptByNobody(int status)
+    {
+        using var fetch = Fetch(new WebEndpoint(_ => new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent("none") }));
+
+        var kept = await fetch.FetchAsync("https://example.com/a", new WebFetchAsk { Keep = _ => throw new InvalidOperationException("handed") }, WebFetchGate.Open, TestContext.Current.CancellationToken);
+
+        Assert.Equal($"it answered {status}, which gives no file", kept.Failure);
+    }
+
+    /// <summary>
     /// A host that resolves to a public address when it is checked, and to this machine's when the connection is made, is
     /// refused by the connection's own check: no lookup's second answer reaches past the first.
     /// </summary>

@@ -167,10 +167,12 @@ public sealed partial class CodebaseGraphTool
                 card => left.Add(card.Id),
                 token).ConfigureAwait(false);
 
+            var partly = on.NotBound.Of(new(null) { Names = [names[0].Split('.', ':', '\\')[^1]], Holds = kept.Holds, MayRead = MayRead, IsNone = shown is null });
+
             // One relation gives none of a declaration something names: said, for another way of naming it is no reason to search by text.
             return shown is null
-                ? new GraphAnswer([$"{(relation is null ? "nothing names" : $"no node is {relation} of")} '{ReportText.Printable(names[0])}', outside the repository{kept.Said}{(relation is null ? string.Empty : "; node gives whatever names it")}"], [], Notes(left.Count), [], [])
-                : new GraphAnswer([], [shown], Notes(left.Count), [], []);
+                ? new GraphAnswer([$"{(relation is null ? "nothing names" : $"no node is {relation} of")} '{ReportText.Printable(names[0])}', outside the repository{kept.Said}{(relation is null ? string.Empty : "; node gives whatever names it")}"], [], Notes(left.Count), [], []).Partly(partly, 0)
+                : new GraphAnswer([], [shown], Notes(left.Count), [], []).Partly(partly, 0);
         }, cancellationToken).ConfigureAwait(false);
     }
 }

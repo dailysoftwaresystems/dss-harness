@@ -112,7 +112,8 @@ internal sealed class StepStarts
     /// <summary>
     /// Says the runner was asked for <paramref name="name"/>, completing every wait on it and on each of
     /// <paramref name="alsoAs"/> - the other names a row may wait on the same start by; <paramref name="name"/> alone is
-    /// said among the starts made.
+    /// said among the starts made. A runner says it last, once it holds all its answer is made of - the hold, the script - and
+    /// has kept all it keeps of the run: the row it wakes may give the step another hold at once, which is the next run's.
     /// </summary>
     /// <param name="name">The start, as the runner names it.</param>
     /// <param name="alsoAs">Other names of the same start, such as the instance with its attempt.</param>
@@ -139,7 +140,12 @@ internal sealed class StepStarts
         {
             wait.Ended(Task.FromResult(said));
         }
+
+        AsMade?.Invoke(name);
     }
+
+    /// <summary>Told each start, by its name, on the runner's own thread as it is made: what a row the start wakes does before its runner goes on.</summary>
+    public Action<string>? AsMade { get; set; }
 
     /// <summary>Says a session of <paramref name="engine"/>, an engine the runner was given, began (<see cref="FlowLooks.AsTheDriveBegins"/>).</summary>
     /// <param name="engine">The engine.</param>

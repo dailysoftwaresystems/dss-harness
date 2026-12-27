@@ -412,7 +412,7 @@ public sealed class CodebaseContextPackTests
         // From the seed, its four callees sharing what a call carries: near_go, the one declaration its import makes visible by
         // that name (unique), far_go through near_go (unique, a hop further), each run by a call on a value of no type its
         // reader can tell (doubted), made_go in a generated file (unique, but generated).
-        using var tree = await TreeAsync(
+        using var tree = await CodebaseGraphTree.ByNamesAsync("python", 
             ("src/seed.py", "from src.near import near_go\nfrom src.made import made_go\n\n\ndef start(thing):\n    near_go()\n    made_go()\n    thing.run()\n"),
             ("src/near.py", "from src.far import far_go\n\n\ndef near_go():\n    far_go()\n"),
             ("src/far.py", "def far_go():\n    return 0\n"),

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 
 namespace DssHarness.Core.Web.Search;
@@ -54,7 +55,7 @@ public sealed class WebSearchSources
     /// answers and a later page is asked on demand. What the configuration's reader refuses before any key is read.
     /// </summary>
     /// <param name="root">The configuration file, read as JSON.</param>
-    public static IEnumerable<string> Retired(JsonElement root)
+    public static IEnumerable<string> Retired(JsonPart root)
     {
         if (root.ValueKind == JsonValueKind.Object
             && JsonObjectKeys.Value(root, "agentWebSearch") is { ValueKind: JsonValueKind.Object } search
@@ -129,7 +130,7 @@ public sealed class WebSearchSources
                 continue;
             }
 
-            if (JsonObjectKeys.TwiceProblem(keys, string.Empty) is { } twice)
+            if (JsonObjectKeys.TwiceProblem(JsonText.Of(keys), string.Empty) is { } twice)
             {
                 problems.Add($"{at}: {twice}");
                 continue;
@@ -269,7 +270,7 @@ public sealed class WebSearchSources
 
     private static WebSearchSource Source(string name, JsonObject keys)
     {
-        using var document = Json.JsonDepth.ParseDocument(keys.ToJsonString(Deep));
+        var document = Json.JsonDepth.ParseDocument(keys.ToText(Deep));
         return new WebSearchSource(name, document.RootElement);
     }
 

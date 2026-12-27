@@ -201,24 +201,38 @@ public sealed class RunStops(IFileSystem fileSystem, IProcessIdentity identity, 
     /// </summary>
     /// <param name="runDirectory">The run's directory of records.</param>
     /// <param name="command">The command taking it back, which its lines name.</param>
-    public bool TakenBack(string runDirectory, string command)
+    /// <param name="cancellationToken">Ends a wait for a program that holds the record.</param>
+    /// <returns>As <see cref="IsTaken"/>'s.</returns>
+    public bool? TakenBack(string runDirectory, string command, CancellationToken cancellationToken = default)
     {
         Forget(runDirectory, command);
 
-        return IsTaken(runDirectory, command);
+        return IsTaken(runDirectory, command, cancellationToken);
     }
 
     /// <summary>
     /// Whether the run kept at <paramref name="runDirectory"/> took a stop, as its records say: read only, nothing taken
-    /// back. A record there that cannot be read as the run's record of a stop taken is said, and is no stop taken.
+    /// back. A record there that does not read as the run's record of a stop taken is said, and is no stop taken; one another
+    /// program holds that moment is read once it lets go, the wait told; and one this process could not read at all is said,
+    /// and says nothing of the run: whether it took a stop is not known, never answered as if it had not.
     /// </summary>
     /// <param name="runDirectory">The run's directory of records.</param>
     /// <param name="command">The command reading it, which its lines name.</param>
-    public bool IsTaken(string runDirectory, string command)
+    /// <param name="cancellationToken">Ends a wait for a program that holds the record.</param>
+    /// <returns>Whether it took one; <see langword="null"/> where the record is there and could not be read.</returns>
+    public bool? IsTaken(string runDirectory, string command, CancellationToken cancellationToken = default)
     {
         var file = TakenFileOf(runDirectory);
+        var (taken, unread) = MachineWideFile.ReadOnceFree<RunStopTaken>(_fileSystem, file, _clock, cancellationToken);
 
-        if (!MachineWideFile.TryRead<RunStopTaken>(_fileSystem, file, out var taken, out var unread))
+        if (unread is not null and not JsonException)
+        {
+            _output.Warn(command, $"'{file}', {TakenKind}, could not be read: {ReportText.Sentence(unread.Message)} Whether the run took a stop is not known.");
+
+            return null;
+        }
+
+        if (unread is not null)
         {
             _output.Warn(command, $"'{file}' is {TakenKind}, and could not be read as one: {ReportText.Sentence(unread.Message)} It is no stop taken.");
 

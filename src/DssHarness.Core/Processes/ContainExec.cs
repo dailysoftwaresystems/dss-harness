@@ -85,6 +85,22 @@ public static class ContainExec
     /// </summary>
     public const string StarterOption = "--starter";
 
+    /// <summary>
+    /// The variable that says whether a .NET process listens for a debugger and for tools. On Linux and macOS it listens on
+    /// files in its temporary folder, which its own end takes away; a step that becomes its program has no such end, and
+    /// would leave them. So the process runner starts the step with it off (<see cref="NoDiagnostics"/>), and none is made.
+    /// </summary>
+    internal const string DiagnosticsVariable = "DOTNET_EnableDiagnostics";
+
+    /// <summary>The value of <see cref="DiagnosticsVariable"/> that makes a .NET process listen on nothing.</summary>
+    internal const string NoDiagnostics = "0";
+
+    /// <summary>
+    /// The option that gives the value <see cref="DiagnosticsVariable"/> has for the program, on Linux and macOS, which the step
+    /// puts back before it becomes it; not given where the program has none.
+    /// </summary>
+    public const string DiagnosticsOption = "--diagnostics";
+
     /// <summary>What separates the step's own options from the program and its arguments.</summary>
     public const string Separator = "--";
 
@@ -146,6 +162,7 @@ public static class ContainExec
     /// <param name="group">Whether a process group of one's own is the containment asked for, apart from the terminal alone.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals, on Linux.</param>
     /// <param name="utf8">Whether the program's console is made UTF-8, on Windows.</param>
+    /// <param name="diagnostics">The value <see cref="DiagnosticsVariable"/> has for the program, on Linux and macOS; <see langword="null"/> for none.</param>
     /// <param name="status">The name of the channel the process runner reads the start from.</param>
     /// <param name="starter">The process that started the step, by its id: the process runner, which listens on the channel.</param>
     /// <param name="program">The program, by its resolved path.</param>
@@ -155,7 +172,7 @@ public static class ContainExec
     /// (<see cref="Waits.SaidEvery"/>): before the program starts, the step's streams are its own.
     /// </param>
     /// <returns>The program's own exit code, or <see cref="Failed"/> where the step did not start it.</returns>
-    public static int Run(string? job, string? counted, bool group, bool scope, bool utf8, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
+    public static int Run(string? job, string? counted, bool group, bool scope, bool utf8, string? diagnostics, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
     {
         ArgumentNullException.ThrowIfNull(program);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -220,7 +237,7 @@ public static class ContainExec
             return Failed;
         }
 
-        return PlacedOn(channel, program, said => Containment.Place(job, counted, group, scope, utf8, program, arguments, said, error), error);
+        return PlacedOn(channel, program, said => Containment.Place(job, counted, group, scope, utf8, diagnostics, program, arguments, said, error), error);
     }
 
     /// <summary>

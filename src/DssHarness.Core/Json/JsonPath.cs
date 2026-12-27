@@ -12,7 +12,7 @@ namespace DssHarness.Core.Json;
 /// <remarks>
 /// Our own rather than a package's: the one complete implementation for .NET, JsonPath.Net, put its binary releases under
 /// a maintenance fee of its own from its version 3, and an older version would be a pin on a line nobody mends. A query is
-/// asked of <see cref="JsonElement"/>s, which never change under it, and selects the values a document holds - no copy -
+/// asked of <see cref="JsonPart"/>s, which never change under it, and selects the values a document holds - no copy -
 /// in the standard's order: a segment's selectors in turn for each value it was given, an object's members as the
 /// document holds them.
 /// </remarks>
@@ -71,14 +71,14 @@ public sealed class JsonPath
 
     /// <summary>The values the query selects in <paramref name="root"/>, in the standard's order.</summary>
     /// <param name="root">The document, which <c>$</c> names, and <c>@</c> too for a relative query.</param>
-    public IReadOnlyList<JsonElement> Select(JsonElement root) => Select(root, root);
+    public IReadOnlyList<JsonPart> Select(JsonPart root) => Select(root, root);
 
     /// <summary>The values the query selects from <paramref name="current"/> - <c>@</c> - in <paramref name="root"/>, <c>$</c>.</summary>
     /// <param name="current">The value a relative query begins at.</param>
     /// <param name="root">The document it is in, which a <c>$</c> in a filter names.</param>
-    public IReadOnlyList<JsonElement> Select(JsonElement current, JsonElement root)
+    public IReadOnlyList<JsonPart> Select(JsonPart current, JsonPart root)
     {
-        var selected = new List<JsonElement>();
+        var selected = new List<JsonPart>();
         JsonPathEvaluator.Select(_query, current, root, selected);
         return selected;
     }

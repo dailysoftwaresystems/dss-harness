@@ -80,10 +80,19 @@ public sealed record SyncManifest(string Root, IReadOnlyDictionary<string, SyncE
     /// <summary>
     /// Every directory the walk went into, below the root, that holds a <c>.git</c> of its own - a submodule's work tree, or
     /// another repository's - by relative path: whose index records its files, where git goes by that
-    /// (<see cref="Git.IGitClient.RecordedExecutableAsync"/>). Read of a tree alone, and never written out.
+    /// (<see cref="Git.IGitClient.RecordedExecutableAsync"/>) - or, read of a copy, where a repository stands that was a
+    /// submodule's the tree may have no longer.
     /// </summary>
     [JsonIgnore]
     public IReadOnlyList<string> Repositories { get; init; } = [];
+
+    /// <summary>
+    /// The directories of the tree's submodules, which a copy keeps whether they hold a file the sync carries or none: one
+    /// not checked out is an empty directory, and git reads one not there as a submodule deleted. Set of a tree alone, and
+    /// never written out.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Kept { get; init; } = [];
 
     /// <summary>
     /// Every directory the walk went into that holds nothing at all - no file, no directory, no link - by relative path, in
@@ -166,6 +175,7 @@ public sealed record SyncManifest(string Root, IReadOnlyDictionary<string, SyncE
             Hollow = [.. Hollow.Where(directory => !Of(directory)), .. harness.Hollow.Where(Of)],
             Withholding = [.. Withholding.Where(directory => !Of(directory)), .. harness.Withholding.Where(Of)],
             NamesIgnoreCase = NamesIgnoreCase,
+            Kept = Kept,
             HarnessFrom = harness.Root,
         };
     }
@@ -602,6 +612,7 @@ public sealed class ManifestBuilder(IFileSystem fileSystem, IHostPlatform platfo
         links.Sort(StringComparer.Ordinal);
         hollow.Sort(StringComparer.Ordinal);
         withholding.Sort(StringComparer.Ordinal);
+        repositories.Sort(StringComparer.Ordinal);
 
         // How the copy's names compare, asked of the file system the tree is on where its root is, by the side that holds it -
         // by the names the walk listed the root holding.

@@ -88,7 +88,7 @@ public sealed class ItemAffected(ItemChanges changes, ICodebaseGraphService grap
             return AffectedAsk.NoGraph(own.Item, name, named, "the run graphs no codebase, so nothing says which tests its changes reach");
         }
 
-        if (await graph.ReadOnlyAsync(layout, worksIn, cancellationToken).ConfigureAwait(false) is not { } read)
+        if (await graph.ReadOnlyAsync(layout, worksIn, GraphAgentsWork.OfTheRun(context, worksIn), cancellationToken).ConfigureAwait(false) is not { } read)
         {
             return AffectedAsk.NoGraph(
                 own.Item,

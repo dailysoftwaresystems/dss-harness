@@ -119,7 +119,7 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
             ],
             cancellationToken).ConfigureAwait(false);
 
-        using var document = Parse(output, $"the run list for '{workflow}' on {branch}");
+        var document = Parse(output, $"the run list for '{workflow}' on {branch}");
 
         return [.. document.RootElement
             .EnumerateArray()
@@ -139,7 +139,7 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
             ["api", $"repos/:owner/:repo/actions/runs/{id}"],
             cancellationToken).ConfigureAwait(false);
 
-        using var run = Parse(runOutput, $"run {id}");
+        var run = Parse(runOutput, $"run {id}");
 
         var jobs = await ReadAllAsync(
             repositoryRoot,
@@ -241,7 +241,7 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
         string? member,
         string subject,
         string entry,
-        Func<JsonElement, T> read,
+        Func<JsonPart, T> read,
         CancellationToken cancellationToken,
         int? counted = null)
     {
@@ -257,9 +257,9 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
                 ["api", $"{address}?per_page={PageSize}&page={page}"],
                 cancellationToken).ConfigureAwait(false);
 
-            using var listed = Parse(output, subject);
+            var listed = Parse(output, subject);
 
-            JsonElement array;
+            JsonPart array;
 
             if (member is null)
             {
@@ -308,16 +308,16 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
     }
 
     /// <summary>How many entries a page says the listing has in total.</summary>
-    private static int? Count(JsonElement root)
+    private static int? Count(JsonPart root)
         => root.ValueKind == JsonValueKind.Object && root.TryGetProperty("total_count", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var value) ? value : null;
 
-    private static CiJob ReadJob(JsonElement job)
+    private static CiJob ReadJob(JsonPart job)
         => new(Text(job, "name") ?? string.Empty, Text(job, "conclusion"), ReadSteps(job))
         {
             Id = job.TryGetProperty("id", out var id) && id.TryGetInt64(out var value) ? value : null,
         };
 
-    private static IReadOnlyList<CiStep> ReadSteps(JsonElement job)
+    private static IReadOnlyList<CiStep> ReadSteps(JsonPart job)
     {
         if (!job.TryGetProperty("steps", out var steps) || steps.ValueKind != JsonValueKind.Array)
         {
@@ -335,7 +335,7 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
     /// One check run: a job of a workflow run where the address it points at says which - the forge's own jobs point at
     /// <c>/actions/runs/&lt;run&gt;/job/&lt;job&gt;</c> - and a check of its own otherwise.
     /// </summary>
-    private static CiCheckRun ReadCheckRun(JsonElement check)
+    private static CiCheckRun ReadCheckRun(JsonPart check)
     {
         var url = Text(check, "html_url") ?? Text(check, "details_url") ?? string.Empty;
         var job = JobAddress.Match(Text(check, "details_url") ?? url);
@@ -362,7 +362,7 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
     /// that names none, its line then the line of the step's own log it was said on, no line of any file - its level,
     /// title, message and details.
     /// </summary>
-    private static CiAnnotation ReadAnnotation(JsonElement annotation)
+    private static CiAnnotation ReadAnnotation(JsonPart annotation)
     {
         var path = Text(annotation, "path") is { Length: > 0 } named && named != CiAnnotation.NoFile ? named : null;
 
@@ -378,29 +378,29 @@ public sealed class GhCiJobSource(GhProcess gh, TimeSpan? limit = null) : ICiJob
             Text(annotation, "raw_details") is { Length: > 0 } details ? details : null);
 
         // The forge writes null for a column it does not know: a number below one names no place either.
-        static int? Whole(JsonElement element, string name)
+        static int? Whole(JsonPart element, string name)
             => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) && number > 0 ? number : null;
     }
 
-    private static CiCommitStatus ReadStatus(JsonElement status)
+    private static CiCommitStatus ReadStatus(JsonPart status)
         => new(
             Text(status, "context") ?? string.Empty,
             Text(status, "state") ?? string.Empty,
             Text(status, "target_url") ?? string.Empty,
             Text(status, "description"));
 
-    private static string? Text(JsonElement element, string name)
+    private static string? Text(JsonPart element, string name)
         => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 
-    private static DateTimeOffset? Moment(JsonElement element, string name)
+    private static DateTimeOffset? Moment(JsonPart element, string name)
         => Text(element, name) is { Length: > 0 } text
             && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var moment)
                 ? moment
                 : null;
 
-    private static JsonDocument Parse(string output, string subject)
+    private static JsonText Parse(string output, string subject)
     {
         try
         {

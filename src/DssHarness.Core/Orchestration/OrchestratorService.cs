@@ -86,6 +86,8 @@ public sealed class OrchestratorService(
     Execution.IProcessIdentity identity,
     TimeProvider clock) : IOrchestratorService
 {
+    private readonly AgentsWork _work = new(fileSystem, gitClient, store, identity);
+
     /// <summary>The command that creates one.</summary>
     public const string CreateCommand = "create-orchestrator";
 
@@ -317,6 +319,9 @@ public sealed class OrchestratorService(
         // stopped part way decided, kept with its mark (OrchestratorDeletion.Evidence) - the facts say it.
         var evidenceGoes = deleteEvidence;
 
+        // When the run was made, which names the folder what its agents downloaded is kept in.
+        DateTimeOffset? made = null;
+
         // The copies hosts keep and git's records of its worktrees, read once for every reader whose tree goes, however many, and
         // again only once written since - save that each removal reads the copies' record once it holds those it takes.
         var records = new RemovalRecords();
@@ -337,6 +342,7 @@ public sealed class OrchestratorService(
             // - in a folder left empty, where none stands - the mark of the deletion being finished. One this process could
             // not read at all fails here, as the record's read does above, and nothing has changed.
             var begun = _store.DeletionMark(orchestrator, record);
+            made = record?.CreatedAt ?? begun?.Mark?.RecordCreatedAt;
 
             // What its steps left running once their starter has gone is swept by the one entry order of a command that
             // sweeps (ChildSessions): once every refusal the deletion gives has passed, right before the removal (Swept), so
@@ -596,7 +602,7 @@ public sealed class OrchestratorService(
         // worktrees git records in the main checkout: one a run cut off before taking it away left has gone with the
         // run's directory, and its record is taken away with it, by the one owner of a copy's removal. The orchestrator is
         // gone by then: a place the harness cannot look into met here is said beside its deletion, never in its stead.
-        var done = outcome with { Facts = new OrchestratorDeleted(name, evidenceGoes) };
+        var facts = new OrchestratorDeleted(name, evidenceGoes);
         var tidied = new List<string>(outcome.Details ?? []);
         UntoldPathException? met = null;
 
@@ -609,11 +615,33 @@ public sealed class OrchestratorService(
             tidied.AddRange(copies.Lines);
             met = copies.Untold;
             tidied.AddRange(RemoveEmptyGroup(group));
+
+            // What the run's agents downloaded is left where it is, and named: a person may want it.
+            if (made is { } at)
+            {
+                var downloads = RunDownloads.OfRun(layout.MainCheckoutRoot, name, at);
+
+                try
+                {
+                    if (downloads.KeptAtDeletion(_fileSystem))
+                    {
+                        facts = facts with { DownloadsKept = downloads.Directory };
+                        tidied.Add($"kept {downloads.Directory}, what its agents downloaded");
+                    }
+                }
+                catch (Exception unread) when (KnownCauses.FileFailure(unread))
+                {
+                    facts = facts with { DownloadsKept = downloads.Directory };
+                    tidied.Add($"kept {downloads.Directory}, what its agents downloaded, not looked into whole: {ReportText.Sentence(unread.Message)}");
+                }
+            }
         }
         catch (UntoldPathException untold)
         {
             met ??= untold;
         }
+
+        var done = outcome with { Facts = facts };
 
         return met is null ? done with { Details = tidied } : KnownCauses.AfterWhole(done with { Details = tidied }, met);
     }
@@ -714,7 +742,7 @@ public sealed class OrchestratorService(
 
         var links = new List<string>();
 
-        if (Remove(orchestrator, out var emptied, links) is not { } stopped)
+        if (Remove(new HarnessLayout(mainCheckoutRoot, mainCheckoutRoot), orchestrator, out var emptied, links) is not { } stopped)
         {
             // Each link at its agents' directory, or at an agent's in it, named among what went: as itself, never what it led to.
             // What giving back the holds of a tree's removal met once the tree was gone is said beside the whole deletion, once.
@@ -821,15 +849,19 @@ public sealed class OrchestratorService(
     /// could not see past, for the deletion to end through the one owner of a stop part way
     /// (<see cref="KnownCauses.PartWay(Exception, int)"/>) - or null.
     /// </summary>
+    /// <param name="layout">The repository, whose record of agents' work keeps what the run's folds owe a commit still.</param>
     /// <param name="orchestrator">The orchestrator.</param>
     /// <param name="emptied">Whether its record went, so that only its emptied folder can stand.</param>
     /// <param name="links">Each link that went as itself, for the answer to name.</param>
-    private Exception? Remove(OrchestratorLayout orchestrator, out bool emptied, List<string> links)
+    private Exception? Remove(HarnessLayout layout, OrchestratorLayout orchestrator, out bool emptied, List<string> links)
     {
         emptied = false;
 
         try
         {
+            // Its ledger goes with it: what it folded into the main checkout is agents' work until a commit takes it all the same.
+            _work.Keep(layout, orchestrator, CancellationToken.None);
+
             foreach (var directory in _fileSystem.EnumerateDirectories(orchestrator.Directory).Where(directory => !Same(directory, orchestrator.AgentsDirectory)))
             {
                 _fileSystem.DeleteDirectory(directory);

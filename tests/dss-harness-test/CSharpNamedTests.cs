@@ -1,6 +1,4 @@
-using System.Collections.Concurrent;
 using System.Reflection;
-using System.Runtime.Loader;
 using System.Text.Json;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.FileSystem;
@@ -16,12 +14,15 @@ namespace DssHarness.Tests;
 /// <summary>How the binder asks the compiler what a name is of (<see cref="CSharpBinder.Named"/>), and what the compiler it asks is told to do (<see cref="CSharpCompilations.OptionsOf"/>).</summary>
 public sealed class CSharpNamedTests
 {
+    /// <summary>The kind that asks what came with C# 14, so of the compilers that read it alone (<see cref="Same"/>).</summary>
+    private const string BlockMembers = "an extension block's members";
+
     /// <summary>Each kind of thing a body names or runs: what it is, the code, and whether the compiler finds an error in it.</summary>
     public static TheoryData<string, string, bool> Kinds { get; } = new()
     {
         { "an extension reduced on its receiver", "text.Kept(); text?.Kept()?.Kept(1); items.Where(item => item is not null).Select(item => item.Kept()).ToList();", false },
         { "an extension called on its class", "Extensions.Kept(text); Enumerable.ToList(items); Extensions.Kept<string?>(null);", false },
-        { "an extension block's members", "\"a\".Many(); (\"a\").Many(); _ = \"b\".Held; string.Made();", false },
+        { BlockMembers, "\"a\".Many(); (\"a\").Many(); _ = \"b\".Held; string.Made();", false },
         { "a delegate's value called", "Func<int, string?> local = a => null; local(1)?.Kept(); _held(2); Given()(3); Maybe?.Invoke(4); local.Invoke(5); this._held(6);", false },
         { "a method group made a delegate", "Func<string?, string?> one = Kept; Func<string?, string?> two = Extensions.Kept; Func<string?> three = text.Kept; Take(Kept); one += Kept;", false },
         { "a query's hidden calls", "var all = from item in items where item != null join other in items on item equals other into joined from each in joined.DefaultIfEmpty() let kept = each.Kept() orderby kept descending, item select new { item, kept }; _ = from item in new Queried() where true select item;", false },
@@ -39,17 +40,18 @@ public sealed class CSharpNamedTests
     /// <summary>What each kind of thing a body names is told as, by the compiler of the package the tool ships with (<see cref="Same"/>).</summary>
     [Theory]
     [MemberData(nameof(Kinds))]
-    public void WhatABodyNames_IsToldAsABuildsOwnCompilerTellsIt(string kind, string code, bool fails) => Same(kind, code, fails);
+    public void WhatABodyNames_IsToldAsABuildsOwnCompilerTellsIt(string kind, string code, bool fails)
+        => Same(kind, code, fails);
 
     /// <summary>
     /// And by the compiler of each SDK on the machine, which a bind of a repository runs through and which may be older than the
-    /// package's: this test's own code, and the part that binds, loaded beside that compiler.
+    /// package's: this test's own code, and the part that binds, loaded beside that compiler. Its output says each SDK asked.
     /// </summary>
     [Theory]
     [MemberData(nameof(Kinds))]
     public async Task WhatABodyNames_IsToldAsABuildsOwnCompilerTellsIt_ByEachSdksCompiler(string kind, string code, bool fails)
     {
-        var machine = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
+        var machine = new HarnessFactory().ProcessRunner;
         Assert.SkipUnless(machine.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
 
         var listed = await machine.RunAsync(new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["--list-sdks"] }, TestContext.Current.CancellationToken);
@@ -60,30 +62,28 @@ public sealed class CSharpNamedTests
 
         foreach (var folder in folders)
         {
-            var same = Beside.Of(folder).LoadFromAssemblyName(typeof(CSharpNamedTests).Assembly.GetName()).GetType(typeof(CSharpNamedTests).FullName!, throwOnError: true)!
-                .GetMethod(nameof(Same), BindingFlags.NonPublic | BindingFlags.Static)!;
-            _ = same.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [kind, code, fails], null);
+            // Said before it runs, so a row that fails says by which.
+            TestContext.Current.TestOutputHelper?.WriteLine($"{kind}: {folder}");
+            _ = BesideCompiler.Of(folder, typeof(CSharpNamedTests))
+                .GetMethod(nameof(Same), BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, BindingFlags.DoNotWrapExceptions, null, [kind, code, fails], null);
         }
     }
 
-    /// <summary>One SDK's compiler with this assembly and the part that binds loaded beside it, each once a process; every other assembly the process's own.</summary>
-    private sealed class Beside(string folder) : AssemblyLoadContext($"rows beside {folder}")
+    /// <summary>Where each row writes its tree, one directory each.</summary>
+    private static readonly string Trees = Path.Combine(TestHost.TemporaryRoot, "named-" + Guid.NewGuid().ToString("N")[..12]);
+
+    /// <summary>
+    /// The compilations every row's tree is made by, one for each compiler this code is loaded beside: each reads the
+    /// framework's assemblies once for all rows, where a row of its own read all of them again. A row's sources and its
+    /// build's command line are its own.
+    /// </summary>
+    private static readonly CSharpCompilations Compilations = Made();
+
+    private static CSharpCompilations Made()
     {
-        private static readonly ConcurrentDictionary<string, Beside> Made = new(StringComparer.Ordinal);
-
-        private readonly ConcurrentDictionary<string, Lazy<Assembly>> _loaded = new(StringComparer.Ordinal);
-
-        public static Beside Of(string folder) => Made.GetOrAdd(folder, at => new Beside(at));
-
-        protected override Assembly? Load(AssemblyName assemblyName)
-            => assemblyName.Name switch
-            {
-                "Microsoft.CodeAnalysis" or "Microsoft.CodeAnalysis.CSharp" => At(folder, assemblyName.Name),
-                { } name when name == typeof(CSharpBinder).Assembly.GetName().Name || name == typeof(CSharpNamedTests).Assembly.GetName().Name => At(AppContext.BaseDirectory, name),
-                _ => null,
-            };
-
-        private Assembly At(string from, string name) => _loaded.GetOrAdd(name, one => new Lazy<Assembly>(() => LoadFromAssemblyPath(Path.Combine(from, one + ".dll")))).Value;
+        Directory.CreateDirectory(Trees);
+        return new CSharpCompilations(CSharpTrees.Files, PathCase.In(CSharpTrees.Files, Trees), Trees, CSharpTrees.PlaceOf(Trees));
     }
 
     /// <summary>
@@ -96,14 +96,15 @@ public sealed class CSharpNamedTests
     private static void Same(string kind, string code, bool fails)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        using var temp = new TempDirectory();
-        var root = temp.Combine("tree");
-        Directory.CreateDirectory(root);
+        using var temp = new TempDirectory(Trees, "tree-");
+        var root = temp.Path;
         File.WriteAllText(Path.Combine(root, "Finds.cs"), $"{Usings}class Finds : Based\n{{\n{Members}\n    public async Task<object?> All(string? text, List<string?> items, dynamic late)\n    {{\n        await Task.Yield();\n        {code}\n        return null;\n    }}\n}}\n");
         File.WriteAllText(Path.Combine(root, "Others.cs"), Usings + Others);
-        string[] names = ["Finds.cs", "Others.cs"];
-        var compilations = new CSharpCompilations(CSharpTrees.Files, PathCase.In(CSharpTrees.Files, root), root, CSharpTrees.PlaceOf(root));
-        var (_, compiled, assemblies) = CSharpTrees.Compile(compilations, root, [CSharpTrees.Project(Path.Combine(root, "Tree.csproj"), [CSharpTrees.Library("net10.0", ["/nullable:enable", "/langversion:preview", "/unsafe", "/warnaserror:nullable", .. names])])]);
+        string[] names = ["Finds.cs", "Others.cs", "Blocks.cs"];
+
+        File.WriteAllText(Path.Combine(root, "Blocks.cs"), Blocks);
+
+        var (_, compiled, assemblies) = CSharpTrees.Compile(Compilations, root, [CSharpTrees.Project(Path.Combine(root, "Tree.csproj"), [CSharpTrees.Library("net10.0", ["/nullable:enable", "/langversion:preview", "/unsafe", "/warnaserror:nullable", .. names])])]);
         var now = Assert.Single(compiled);
         var following = now with { Compilation = Following(now.Compilation!, cancellationToken) };
 
@@ -166,6 +167,9 @@ public sealed class CSharpNamedTests
             private static void Pay(Money a) { }
         """;
 
+    /// <summary>What C# 14 alone reads, in a file of its own.</summary>
+    private const string Blocks = "static class Blocks\n{\n    extension(string value) { public int Many() => value.Length; public int Held => 1; public static string Made() => \"\"; }\n}\n";
+
     private const string Others = """
         class Based { public int Of(int a) => a; }
 
@@ -175,7 +179,6 @@ public sealed class CSharpNamedTests
         {
             public static T Kept<T>(this T value) => value;
             public static string? Kept(this string? value, int count) => value;
-            extension(string value) { public int Many() => value.Length; public int Held => 1; public static string Made() => ""; }
         }
 
         class Queried { public Queried Where(Func<string?, bool> a) => this; public Queried Select(Func<string?, string?> a) => this; }

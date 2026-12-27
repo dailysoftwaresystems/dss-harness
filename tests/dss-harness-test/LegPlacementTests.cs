@@ -553,6 +553,23 @@ public sealed class LegPlacementTests
         Assert.Equal((reason, verdict), (missing?.Reason, missing?.Verdict));
     }
 
+    /// <summary>A program not there, whose place an entry that is none stands in, is missing with that entry named; and so says every reader of such a look.</summary>
+    [Fact]
+    public void AnEntryInTheProgramsPlace_IsNamedWhereItIsSaidMissing()
+    {
+        var standIn = DssHarness.Core.Platform.IFilePermissions.StandIn("C:/apps/python.exe");
+        var location = new ProgramLocation("python", ProgramFound.Nowhere, Reason: standIn);
+
+        var missing = LegPlacement.MissingPrograms(["python"], _ => location, "the PATH", _ => null);
+
+        Assert.Equal(LegVerdict.SkippedToolMissing, missing?.Verdict);
+        Assert.Equal(
+            "'python' is not installed there: neither on the PATH nor in any directory searched for programs; install it, or name the directory under toolSearchDirectories; "
+                + "'C:/apps/python.exe' is no Python: it is what Windows keeps in the place of one that is not installed, which only leads to the Microsoft Store",
+            missing?.Reason);
+        Assert.Equal($"no python is found: {standIn}", location.Unstarted("no python is found"));
+    }
+
     [Fact]
     public void Render_SaysWhyAMeasuredHostWasPassedOver()
     {

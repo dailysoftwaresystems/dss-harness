@@ -345,6 +345,14 @@ public static partial class HelpTopics
             + $"{WorkflowStep.DefaultWaitMinutes}); a group and a pause step take none, running nothing of their own; a type whose step "
             + "has a limit of its own where it says none says so beside its name below.");
         builder.AppendLine();
+        builder.AppendLine("Before a run makes a worktree for an agent it reads the free disk: where what git would write of the");
+        builder.AppendLine("main checkout's commit (what a sparse checkout keeps, a Git LFS file by its own size) does not fit, beside");
+        builder.AppendLine("the room other runs and builds of the machine claimed and the minFreeGiB a build leaves free where");
+        builder.AppendLine("admission is declared, the step waits in no seat of maxOpenAgents, its wait saying what is needed,");
+        builder.AppendLine($"what is free, who holds the rest and what frees it. It is asked again as anything of the run ends and every {Execution.RoomFloorWatch.Every.TotalSeconds:0} seconds,");
+        builder.AppendLine("while anything of the run is at work or another run or build of the machine holds the room; where none is");
+        builder.AppendLine("left that could free it, the step fails saying so, its onFailure deciding.");
+        builder.AppendLine();
         builder.AppendLine("An issue a reasoning step meets that was there before the run, it reports in its answer");
         builder.AppendLine($"(preExisting) and never fixes itself; onPreExisting names the step of the flow's top level");
         builder.AppendLine($"that triages each one. That step says raised: {WorkflowStep.RaisedByPreExisting} - it is raised once per issue: a");
@@ -550,7 +558,7 @@ public static partial class HelpTopics
             $"A test step's filterFrom says where its units come from - {ReportText.Listed([.. WorkflowStep.FilterFromWords, "a template that fills to one"], "or")}: named, the default, its filter; changes, what its work item's own changes affect, "
             + "found from the run's codebase graph and chosen by each leg's runner after its own build: each test whose code comes, by references its language binds, to what "
             + "changed - a change being one of the code itself, told declaration by declaration by its own tokens and by what its references bind to, "
-            + "so a comment, layout, a using nothing binds by and code moved as it was change nothing -; what the graph could not read or bind is said and chooses none, and a test that comes to the change another way - it starts the program, reads a file by its path, finds it by reflection - is to be named; both, those and its filter together - a list as written given each leg's runner in a listing of its own, "
+            + "so a comment, layout, a using nothing binds by and code moved as it was change nothing -; what the graph could not read or bind is said and chooses none, but where the file changed or its project is bound to nothing, when every test of its projects runs, and a test that comes to the change another way - it starts the program, reads a file by its path, finds it by reflection - is to be named; both, those and its filter together - a list as written given each leg's runner in a listing of its own, "
             + "whose units run beside what the changes chose, and an expression's names named for the item; items, what the "
             + "run's work items kept, "
             + "leg by leg. changes and both work in an agent some step of the flow writes the tree of, in a flow that graphs "
@@ -733,7 +741,7 @@ public static partial class HelpTopics
             + "the branch tracks, else origin, else the only one), null where there is none - startCommit, the commit the run "
             + "started from; hasRemote; onForge, whether that remote's address names a repository on a forge - where a pull "
             + "request is opened and CI is read - and not a path on this machine, a file:// address or a path on an ssh server; "
-            + "hasLegs and legCount, every declared leg; anchors, a citation root that names something once read, as "
+            + "hasLegs and legCount, every declared leg; legs, each of them with its system, processor, config, sanitizer, project and toolchain; anchors, a citation root that names something once read, as "
             + "check-anchor-citations reads them; issueTools, in words a prompt gives, how the run's agents change the issues kept for "
             + "later: the steps that say filesIssues, and each of their tools with what it takes; "
             + "ciConfigured, ci.legJobPattern, ci.buildStep and ci.testStep each set and a base branch on a forge to read CI on; hasMutations, "
@@ -821,7 +829,7 @@ public static partial class HelpTopics
             + "removal begun - its removal is finished; that, or deleted, the name is spent and the step fails, its next attempt "
             + "named anew. reason works the step's agent: the one its in names or the work it goes on with (resume), or - where it "
             + "names neither - the engine's own read-only agent, made before the step runs and deleted once no step can go on with "
-            + "its work, its tree removed and nothing folded: a tree of its own, made as every agent's is, which the start of every "
+            + "its work, and at the latest as the run ends done, but for one whose tree then holds a commit or an uncommitted file, which is kept and named among what is left for a person, the run's exit code its own - a run that failed, paused or was stopped keeps it - its tree removed and nothing folded: a tree of its own, made as every agent's is, which the start of every "
             + "step that works as it - each attempt of its first, and of each that goes on with its work - brings to the main "
             + "checkout's HEAD then, or to the commit the step's commit names - a template filled as the step starts, whose value "
             + "names a commit of the repository or fails the step with nothing changed, and a step that writes or works in an "
@@ -1389,6 +1397,8 @@ public static partial class HelpTopics
             + "of what could not be told, each change the graph read in full that reaches no test with what it reached, the units named "
             + "for the item by whom, and those that ran nowhere - or says it is read in no work item. {run.itemUntold} says each class "
             + "of that item whose searches its newest class-closure check could not tell had looked for it, 'none' where there is none. "
+            + "{run.earlierItems} says each work item the rounds before this one were given, its name with its definition of done alone, one to a "
+            + "line, 'none' in a first round. "
             + "{run.toReview} says what the step it fills the prompt of reads of the change it reviews, as the review-delta step beside its review told it.");
         builder.AppendLine();
         AppendWrapped(
@@ -1425,7 +1435,7 @@ public static partial class HelpTopics
             + $"can tell and a base that is its own branch each refuse it ({HarnessExit.Refused}), nothing opened; gh not there fails "
             + $"it {HarnessExit.ToolMissing}, and gh saying no {HarnessExit.CommandFailed}. The run never merges a pull request: "
             + "each one it opened or found is left for a person, by its address, in what the run's end says (leftForAPerson), "
-            + "as is each path its folds changed that git ignores, never committed. The commands commit, push and pull-request run are a "
+            + "as is each path its folds changed that git ignores, never committed, and each read-only agent whose tree a done end could not delete, with why. The commands commit, push and pull-request run are a "
             + $"closed list - {string.Join("; ", PublisherCommands.All.Select(command => $"{command.Shown} ({ReportText.Limit(command.Limit)})"))} - "
             + "each given the step's timeoutMinutes where it says one, else its own; one past it is not done "
             + $"({HarnessExit.Incomplete}), and the step runs again, a commit's set left staged settled by its next attempt.");

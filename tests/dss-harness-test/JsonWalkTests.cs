@@ -45,7 +45,7 @@ public sealed class JsonWalkTests
     [Fact]
     public void Descendants_OfAnElement_AreInDocumentOrder_EachAtItsPath()
     {
-        using var document = JsonDepth.ParseDocument(Small);
+        var document = JsonDepth.ParseDocument(Small);
 
         Assert.Equal(
             [
@@ -62,7 +62,7 @@ public sealed class JsonWalkTests
                 ("""$["é"][0]""", 2, "[]"),
                 ("""$["q\"t"]""", 1, "2"),
             ],
-            JsonWalk.Descendants(document.RootElement).Select(each => (each.Place.Path(), each.Place.Depth, each.Element.GetRawText())));
+            JsonWalk.Descendants(document.RootElement).Select(each => (each.Place.Path(), each.Place.Depth, each.Part.GetRawText())));
     }
 
     /// <summary>
@@ -114,9 +114,9 @@ public sealed class JsonWalkTests
     [Fact]
     public void Descendants_OfAScalarOrNull_IsItsRootAlone()
     {
-        using var number = JsonDepth.ParseDocument("5");
+        var number = JsonDepth.ParseDocument("5");
 
-        Assert.Equal([("$", "5")], JsonWalk.Descendants(number.RootElement).Select(each => (each.Place.Path(), each.Element.GetRawText())));
+        Assert.Equal([("$", "5")], JsonWalk.Descendants(number.RootElement).Select(each => (each.Place.Path(), each.Part.GetRawText())));
         Assert.Equal([("$", (JsonNode?)null)], JsonWalk.Descendants((JsonNode?)null).Select(each => (each.Place.Path(), each.Node)));
     }
 
@@ -170,7 +170,7 @@ public sealed class JsonWalkTests
 
     /// <summary>
     /// The child of <see cref="Descendants_OfAHundredThousandDeepDocument"/>: walks the deep document as an element read
-    /// from text and as a node built from the bottom up, on a small stack, and says what each walk met.
+    /// from text and as a node read from it, on a small stack, and says what each walk met.
     /// </summary>
     private static string WalkDeep() => SmallStack.Run(() =>
     {
@@ -190,20 +190,11 @@ public sealed class JsonWalkTests
             text.Append(level % 2 == 0 ? '}' : ']');
         }
 
-        // Built from the bottom up, each node is given its parent while that parent has none, so the building is linear;
-        // a node read from text would time only .NET's making of each child, which checks for a cycle up the parents.
-        JsonNode built = JsonValue.Create(0);
-
-        for (var level = Deep - 1; level >= 0; level--)
-        {
-            built = level % 2 == 0 ? new JsonObject { ["a"] = built } : new JsonArray(built);
-        }
-
-        using var document = JsonDepth.ParseDocument(text.ToString());
+        var document = JsonDepth.ParseDocument(text.ToString());
         var deepestPath = path.ToString();
 
-        var elements = Met(JsonWalk.Descendants(document.RootElement).Select(each => (each.Place, Holding: each.Element.ValueKind == JsonValueKind.Number ? each.Element.GetRawText() : null)), deepestPath);
-        var nodes = Met(JsonWalk.Descendants(built).Select(each => (each.Place, Holding: each.Node is JsonValue value ? value.ToJsonString() : null)), deepestPath);
+        var elements = Met(JsonWalk.Descendants(document.RootElement).Select(each => (each.Place, Holding: each.Part.ValueKind == JsonValueKind.Number ? each.Part.GetRawText() : null)), deepestPath);
+        var nodes = Met(JsonWalk.Descendants(JsonDepth.ParseNode(text.ToString())).Select(each => (each.Place, Holding: each.Node is JsonValue value ? value.ToText() : null)), deepestPath);
 
         return $"element: {elements}\nnode: {nodes}\n";
     });
@@ -276,7 +267,7 @@ public sealed class JsonWalkTests
 
     /// <summary>
     /// A node 100,000 deep is copied, compared and told apart whole: the copy the same JSON, of the same hash, and a node
-    /// whose bottom differs neither; and so is one read from text, 10,000 deep. Done in a child on a small stack, so one
+    /// whose bottom differs neither; and so is one read from text. Done in a child on a small stack, so one
     /// that recursed would end that child, never this run.
     /// </summary>
     [Fact]
@@ -292,9 +283,7 @@ public sealed class JsonWalkTests
     private static string CopyDeep() => SmallStack.Run(() =>
     {
         // Built from the bottom up, each node given its parent while that parent has none, so the building is linear, and each
-        // its options, so none asks up its parents for them. A node read from text is read 10,000 deep, more than the stack
-        // holds a call each for: .NET checks each child it makes for a cycle up its parents as the walk first reaches it, in
-        // time quadratic in the depth (JsonDepth), which at 100,000 deep is all the row would time.
+        // its options, so none asks up its parents for them.
         var options = new JsonNodeOptions();
         return $"built: {Told(Built(0), Built(1))}read: {Told(Read(0), Read(1))}";
 
@@ -310,7 +299,42 @@ public sealed class JsonWalkTests
             return built;
         }
 
-        static JsonNode Read(int bottom) => JsonDepth.ParseNode($"{new string('[', Deep / 10)}{bottom}{new string(']', Deep / 10)}")!;
+        static JsonNode Read(int bottom) => JsonDepth.ParseNode($"{new string('[', Deep)}{bottom}{new string(']', Deep)}")!;
+    });
+
+    /// <summary>
+    /// A document read from its text is walked in a step for each of its places at any depth, up to 100,000, as an element and
+    /// as a node.
+    /// </summary>
+    [Fact]
+    public async Task AWalk_TakesAStepForEachPlace_AtAnyDepth()
+    {
+        var answer = await ChildRun.MethodAsync(typeof(JsonWalkTests), nameof(WalkInLinearWork), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChildRunAnswer(0, "node: 11, 21, 31; element: 11, 21, 31", string.Empty), answer);
+    }
+
+    /// <summary><see cref="AWalk_TakesAStepForEachPlace_AtAnyDepth"/>'s child.</summary>
+    private static string WalkInLinearWork() => SmallStack.Run(() =>
+    {
+        LinearWork.HoldsAtAnySize(Node, json: true);
+        LinearWork.HoldsAtAnySize(Element, json: true);
+
+        return $"node: {string.Join(", ", LinearWork.Holds(Node, 10, json: true))}; element: {string.Join(", ", LinearWork.Holds(Element, 10, json: true))}";
+
+        static string Text(int depth) => $"{new string('[', depth)}0{new string(']', depth)}";
+
+        static Action Node(int depth)
+        {
+            var node = JsonDepth.ParseNode(Text(depth));
+            return () => Assert.Equal(depth + 1, JsonWalk.Descendants(node).Count());
+        }
+
+        static Action Element(int depth)
+        {
+            var document = JsonDepth.ParseDocument(Text(depth));
+            return () => Assert.Equal(depth + 1, JsonWalk.Descendants(document.RootElement).Count());
+        }
     });
 
     /// <summary>What a copy of <paramref name="original"/>, and <paramref name="changed"/>, which differs at its bottom, are beside it.</summary>

@@ -57,6 +57,10 @@ public static class IsolationCaches
         new("NuGet's packages", "NUGET_PACKAGES", "nuget-packages"),
         new("NuGet's HTTP cache", "NUGET_HTTP_CACHE_PATH", "nuget-http"),
         new("NuGet's plugins cache", "NUGET_PLUGINS_CACHE_PATH", "nuget-plugins"),
+
+        // Beside the packages it guards. From the .NET SDK 11.0.200 on, NuGet's locks on Linux are below ~/.nuget, which nothing
+        // inside writes, and no longer below /tmp: a restore would fail as it takes its first.
+        new("NuGet's locks", "NUGET_SCRATCH", "nuget-scratch"),
         new("npm", "npm_config_cache", "npm"),
         new("Yarn", "YARN_CACHE_FOLDER", "yarn"),
         new("pip", "PIP_CACHE_DIR", "pip"),

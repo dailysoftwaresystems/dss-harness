@@ -78,10 +78,10 @@ public sealed class ItemAffectedTests
 
     /// <summary>
     /// A doubt of a file never means nothing changed there: it is a change of the file and of all the view says it declares -
-    /// but a namespace, which holds what other files declare too - and is said, adding no test of its own.
+    /// but a namespace, which holds what other files declare too - and is said, every test of what builds it and of what is built on that chosen.
     /// </summary>
     [Fact]
-    public void ADoubtOfAFile_IsAChangeOfAllItDeclares_AndIsSaid()
+    public void ADoubtOfAFile_IsAChangeOfAllItDeclares_AndRunsEveryTestOfItsProjects()
     {
         var own = Own(doubts: [new ItemDoubt(Cart, "its side could not be kept", "2", "a1")]);
 
@@ -95,8 +95,7 @@ public sealed class ItemAffectedTests
 
         var affected = CodebaseAffected.Of(Tree.Queries, changes, [Tree.Before(Tree, [.. changes])], untold);
 
-        // No test is chosen by the doubt, and nothing is unbounded.
-        Assert.Empty(affected.Tests);
+        Assert.Equal(["csharp:ShopTests.Shops()"], AffectedTree.Named(affected.Tests));
         Assert.Contains(affected.Doubts, doubt => doubt.Path == Cart && doubt.Kind == GraphAffectedDoubts.Untold);
         Assert.Empty(affected.Unbounded);
     }

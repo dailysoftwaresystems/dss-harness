@@ -350,7 +350,7 @@ internal sealed class GraphTables
                 return null;
             }
 
-            at = Beneath(block, place);
+            at = block.Beneath[place];
         }
     }
 
@@ -380,7 +380,7 @@ internal sealed class GraphTables
             {
                 for (var place = block.Entries.Count - 1; place >= first; place--)
                 {
-                    left.Push(Beneath(block, place));
+                    left.Push(block.Beneath[place]);
                 }
 
                 continue;
@@ -439,12 +439,6 @@ internal sealed class GraphTables
         }
 
         return head;
-    }
-
-    private static GraphBlockAt Beneath(Block block, int place)
-    {
-        using var reader = new BinaryReader(new MemoryStream(block.Entries[place].Value.ToArray()));
-        return GraphBlockAt.Read(reader);
     }
 
     private Block BlockAt(GraphBlockAt at) => _blocks.GetOrAdd(at.Offset, _ => new Block(Read(at)));
@@ -520,8 +514,15 @@ internal sealed class GraphTables
                 var shared = reader.Read7BitEncodedInt();
                 last = [.. last.AsSpan(0, shared), .. reader.ReadBytes(reader.Read7BitEncodedInt())];
                 var length = reader.Read7BitEncodedInt();
-                Entries.Add(new(last, bytes.AsMemory((int)reader.BaseStream.Position, length)));
-                reader.BaseStream.Position += length;
+                var value = (int)reader.BaseStream.Position;
+                Entries.Add(new(last, bytes.AsMemory(value, length)));
+
+                if (Level > 0)
+                {
+                    Beneath.Add(GraphBlockAt.Read(reader));
+                }
+
+                reader.BaseStream.Position = value + length;
             }
         }
 
@@ -529,6 +530,9 @@ internal sealed class GraphTables
         public int Level { get; }
 
         public List<KeyValuePair<byte[], ReadOnlyMemory<byte>>> Entries { get; } = [];
+
+        /// <summary>The block each entry of one that has levels beneath it names, read once with them: every key looked for goes by one. None of a block of the last level.</summary>
+        public List<GraphBlockAt> Beneath { get; } = [];
 
         /// <summary>The place of the last entry whose key is <paramref name="key"/> or before it; -1 where every key is after it.</summary>
         public int Of(byte[] key)

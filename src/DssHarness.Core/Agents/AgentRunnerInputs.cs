@@ -54,7 +54,7 @@ public static class AgentRunnerInputs
             foreach (var input in Work.Each(declared))
             {
                 var shape = Shape(input);
-                var key = (input.Name, shape.ToJsonString());
+                var key = (input.Name, shape.ToText());
 
                 if (!known.TryGetValue(key, out var form))
                 {
@@ -138,7 +138,7 @@ public static class AgentRunnerInputs
     {
         JsonValueKind.String => value!.GetValue<string>(),
         JsonValueKind.Number => (bounds.TryGetValue(name, out var held) ? JsonSchemaSubset.WholeDigits(value, held.Least, held.Most) : null)
-            ?? throw new InvalidOperationException($"inputs.{name} holds {value!.ToJsonString()}, which is no whole number within the bounds the schema holds it to, and the schema takes no other number."),
+            ?? throw new InvalidOperationException($"inputs.{name} holds {value!.ToText()}, which is no whole number within the bounds the schema holds it to, and the schema takes no other number."),
         JsonValueKind.True => InputKinds.True,
         JsonValueKind.False => InputKinds.False,
         var kind => throw new InvalidOperationException($"inputs.{name} holds {(kind is { } held ? held.ToString() : "null")}, which the schema takes for no input."),
@@ -171,7 +171,7 @@ public static class AgentRunnerInputs
             foreach (var input in Work.Each(declared).Where(input => input.FormKind == InputKind.Integer))
             {
                 var form = Shape(input, InputKind.Integer);
-                var (least, most) = (form["minimum"]!.ToJsonString(), form["maximum"]!.ToJsonString());
+                var (least, most) = (form["minimum"]!.ToText(), form["maximum"]!.ToText());
 
                 bounds[input.Name] = bounds.TryGetValue(input.Name, out var held)
                     ? (JsonSchemaSubset.CompareNumbers(least, held.Least) < 0 ? least : held.Least, JsonSchemaSubset.CompareNumbers(most, held.Most) > 0 ? most : held.Most)
@@ -310,7 +310,7 @@ public static class AgentRunnerInputs
         /// <summary>The form as its property says it: its shape, its description ending with the runners that take it.</summary>
         public JsonObject Said()
         {
-            var said = (JsonObject)shape.DeepClone();
+            var said = (JsonObject)shape.Copy();
             var takers = $"Taken by {string.Join(", ", _takers)}.";
 
             said["description"] = said["description"] is JsonValue words ? $"{words.GetValue<string>()} {takers}" : takers;

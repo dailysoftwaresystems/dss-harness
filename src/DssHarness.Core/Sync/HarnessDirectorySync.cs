@@ -45,6 +45,8 @@ public static class HarnessDirectorySync
 
     private const string HostCopies = HarnessLayout.HostCopiesDirectoryRelative;
 
+    private const string AgentsWork = HarnessLayout.AgentsWorkDirectoryRelative;
+
     private const string MutationRecord = HarnessLayout.MutationRecordDirectoryRelative;
 
     private const string DependencySources = HarnessLayout.DependencySourcesDirectoryRelative;
@@ -103,6 +105,7 @@ public static class HarnessDirectorySync
 
         return IsAt(relativePath, Runs, comparison)
             || IsAt(relativePath, HostCopies, comparison)
+            || IsAt(relativePath, AgentsWork, comparison)
             || IsAt(relativePath, MutationRecord, comparison)
             || IsAt(relativePath, DependencySources, comparison)
             || IsAt(relativePath, SyncPieces, comparison)

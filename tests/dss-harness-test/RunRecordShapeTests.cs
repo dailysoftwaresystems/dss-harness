@@ -278,7 +278,7 @@ public sealed class RunRecordShapeTests
     }
 
     /// <summary>
-    /// A definition release 0.7.2 froze holding a step's Run(...) rule - retired, for no agent runs a command - reads with
+    /// A definition release 0.7.2 froze holding a step's Run(...) rule - retired, for no agent runs a command line - reads with
     /// the rule dropped and the step's other rules kept in their order: never applied, so the step's policy never reads it.
     /// So it is the definition this build reads of the same file without the rule, digest for digest, and written again it
     /// is what this build writes of it, the rule gone.
@@ -371,8 +371,8 @@ public sealed class RunRecordShapeTests
             new[]
             {
                 $"an advisor of the run's definition holds the key 'kinds'{Tail}every kind of question the engine raises is recommended by the advisor before a person is asked it, so an advisor names no kinds{Dropped}",
-                $"step 'fix' of the run's definition holds the restriction 'Run(git push *)'{Tail}no agent runs a command - the leg tools run only what config.json declares{Dropped}",
-                $"step 'think' of the run's definition holds the restriction 'Run(git push *)'{Tail}no agent runs a command - the leg tools run only what config.json declares{Dropped}",
+                $"step 'fix' of the run's definition holds the restriction 'Run(git push *)'{Tail}no agent runs a command line, and no rule narrows which program its run capability runs{Dropped}",
+                $"step 'think' of the run's definition holds the restriction 'Run(git push *)'{Tail}no agent runs a command line, and no rule narrows which program its run capability runs{Dropped}",
                 $"the codebase graph of the run's definition holds the key 'maxFileBytes'{Tail}every file the graph claims is read whole, streamed, whatever its size, so no size is set{Dropped}",
             },
             said.Order(StringComparer.Ordinal));

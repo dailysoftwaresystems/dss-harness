@@ -3111,7 +3111,7 @@ public sealed partial class LegRunServiceTests
             harness.StandardError.ToString(),
             StringComparison.Ordinal);
         Assert.False(File.Exists(RunStops.FileOf(asked!)), "the request the run took stayed asked");
-        Assert.True(stops.TakenBack(asked!, "test"), "the run's records did not say it took the stop");
+        Assert.True(stops.TakenBack(asked!, "test", TestContext.Current.CancellationToken), "the run's records did not say it took the stop");
         Assert.False(File.Exists(LogOwnership.OwnerFile(asked!)), "the run's claim was left behind it");
     }
 
@@ -3145,7 +3145,7 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.True(File.Exists(RunStops.FileOf(runDirectory!)), "a stop asked as the run gave its directory up was removed after the giving up");
-        Assert.False(stops.TakenBack(runDirectory!, "test"), "a stop asked as the run gave its directory up was taken by the run that ended");
+        Assert.False(stops.TakenBack(runDirectory!, "test", TestContext.Current.CancellationToken), "a stop asked as the run gave its directory up was taken by the run that ended");
         Assert.False(File.Exists(RunStops.FileOf(runDirectory!)), "the process that asked left its untaken stop behind the run");
     }
 
@@ -9914,6 +9914,7 @@ public sealed partial class LegRunServiceTests
     /// with it: a leg in a copy, each file as the run's reading of its tree read it - what the copy holds, whatever was
     /// written into the tree while the leg worked - and a leg in the tree itself, each file as the tree holds it as its work
     /// ends. A file its tree does not hold is one it holds nothing of, as is one there in a place the isolation hides.
+    /// Its line holds where the leg builds too, in the tree it works in, with each file its project declares the build to make.
     /// </summary>
     [Theory]
     [InlineData(true, false)]
@@ -9925,6 +9926,8 @@ public sealed partial class LegRunServiceTests
         var harness = new HarnessFactory();
         var token = TestContext.Current.CancellationToken;
         var config = WatchedConfig(harness, localCopy);
+
+        config.Projects[0].BuildOutputs.Add(BuildOutput.Everywhere("bin/app"));
 
         await harness.InitializeHarnessAsync(temp.Path, token, config);
         temp.WriteFile("src/a.c", "int a;\n");
@@ -9978,6 +9981,11 @@ public sealed partial class LegRunServiceTests
                 ? []
                 : new Dictionary<string, FileContent> { ["src/a.c"] = FileContent.Of(System.Text.Encoding.UTF8.GetBytes(localCopy ? "int a;\n" : "int b;\n")) },
             Assert.Single(said.Lines).Tree!.Built);
+
+        var tree = said.Lines[0].Tree!;
+
+        Assert.StartsWith(Path.Combine(tree.Path, "build"), tree.Build!.Directory, StringComparison.Ordinal);
+        Assert.Equal([Path.Combine(tree.Build.Directory, "bin/app")], tree.Build.Outputs);
     }
 
     /// <summary>One leg this machine runs, in a copy of its own where <paramref name="localCopy"/>, under no limit on its paths.</summary>

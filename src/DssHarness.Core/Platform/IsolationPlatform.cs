@@ -213,7 +213,11 @@ public sealed partial class IsolationPlatform(
             return IsolationAvailability.None(problem, $"install bubblewrap {Bubblewrap.Oldest} or newer (sudo apt-get install bubblewrap)" + OrPreferred);
         }
 
-        var mechanism = new Bubblewrap(program, version.Said!, Masked()) { Scoped = _landlock() >= Landlock.ScopedVersion };
+        var mechanism = new Bubblewrap(program, version.Said!, Masked())
+        {
+            Scoped = _landlock() >= Landlock.ScopedVersion,
+            Runtime = RuntimeDirectory() is { } runtime ? LinkPaths.Resolve(runtime) : null,
+        };
 
         return await ProvedAsync(mechanism, tree, LinkPaths.Resolve, how => Unproved(mechanism, how), cancellationToken).ConfigureAwait(false);
     }
@@ -258,7 +262,7 @@ public sealed partial class IsolationPlatform(
 
         if (support.Unavailable is { } unavailable)
         {
-            return IsolationAvailability.None(unavailable, WindowsRemedy);
+            return IsolationAvailability.None(unavailable, _windows.IsServer() ? WindowsServerRemedy : WindowsRemedy);
         }
 
         var mechanism = new MxcProcessContainer(support.Version!, _self());
@@ -373,6 +377,11 @@ public sealed partial class IsolationPlatform(
         $"MXC's process container needs {WindowsContainerHost.Builds}; or run the agents from WSL 2, where bubblewrap "
         + "isolates them" + OrPreferred;
 
+    /// <summary>What mends a Windows Server with no container of MXC's: no build named, for a later one of its own brings none.</summary>
+    private const string WindowsServerRemedy =
+        "Windows Server has none, whatever its build, for MXC's process container is Windows 11's; run the agents from WSL 2, "
+        + "where bubblewrap isolates them" + OrPreferred;
+
     /// <summary>
     /// The first file that would start as <paramref name="name"/> in an absolute directory of the PATH outside
     /// <paramref name="tree"/>, as the runner that starts it finds it; null where none is.
@@ -462,7 +471,7 @@ public sealed partial class IsolationPlatform(
     /// <summary>The user's runtime directory: <c>XDG_RUNTIME_DIR</c>, else <c>/run/user/&lt;uid&gt;</c>; null where neither is there.</summary>
     private static string? RuntimeDirectory()
     {
-        if (Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } named && Directory.Exists(named))
+        if (Environment.GetEnvironmentVariable(Bubblewrap.RuntimeVariable) is { Length: > 0 } named && Directory.Exists(named))
         {
             return named;
         }

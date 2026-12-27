@@ -82,7 +82,7 @@ public sealed class CodebaseRepositoryMapTests
     public async Task AFileIsTestCode_ByTheTestsTheLinkFinds_NeverByAClassOnlyMarkedAsOneThatMayBe()
     {
         using var tree = await CodebaseGraphTree.CreateAsync();
-        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]).Resolving();
         tree.Write("pkg/base.py", "class BaseClient:\n    def get(self):\n        return 1\n");
         tree.Write("pkg/testclient.py", "from .base import BaseClient\n\n\nclass TestClient(BaseClient):\n    def test_mode(self):\n        return 2\n");
         tree.Write("pkg/cases.py", "import unittest\n\n\nclass ShopCase(unittest.TestCase):\n    pass\n");

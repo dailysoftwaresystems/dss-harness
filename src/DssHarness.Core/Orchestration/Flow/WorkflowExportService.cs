@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
@@ -518,7 +519,7 @@ public static class WorkflowExportReports
 
         return CommandOutcome.Ok($"'{export.Workflow}'{shipped}{vendored} exported to '{export.Destination}': {ReportText.Counted(export.Files.Count, "file")}{cached}") with
         {
-            Data = json ? [Document(export, export.Shipped, export.Cache).ToJsonString(ReportJson.Options)] : [],
+            Data = json ? [Document(export, export.Shipped, export.Cache).ToText(ReportJson.Options)] : [],
             Quiet = json,
             Details = json ? null : export.Files,
             Facts = export,

@@ -189,8 +189,32 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
                 var indexed = SyncServe.Indexed(arguments);
 
                 await _transport
-                    .IndexAsync(root, indexed.Paths, indexed.Executable, cancellationToken)
+                    .IndexAsync(root, indexed.Paths, indexed.Executable, cancellationToken, indexed.Submodules)
                     .ConfigureAwait(false);
+                return SyncServeAnswer.None;
+
+            case SyncServe.InspectSubmodules:
+                return Answer(new SubmodulesAnswer(await _transport
+                    .InspectSubmodulesAsync(root, SubmoduleWords.Asked(arguments), cancellationToken)
+                    .ConfigureAwait(false)));
+
+            case SyncServe.SubmoduleHistory:
+                await _transport
+                    .SendSubmoduleHistoryAsync(root, SubmoduleWords.Carried(arguments), cancellationToken)
+                    .ConfigureAwait(false);
+
+                return SyncServeAnswer.None;
+
+            case SyncServe.PlaceSubmodules:
+                return Answer(new SubmodulesPlacedAnswer(await _transport
+                    .PlaceSubmodulesAsync(root, SubmoduleWords.Placed(arguments), cancellationToken)
+                    .ConfigureAwait(false)));
+
+            case SyncServe.RemoveSubmodules:
+                await _transport
+                    .RemoveSubmodulesAsync(root, SyncServe.CarriedPaths(arguments, "The submodules to remove"), cancellationToken)
+                    .ConfigureAwait(false);
+
                 return SyncServeAnswer.None;
 
             case SyncServe.Admit:
@@ -254,6 +278,7 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
                     Hollow = manifest.Hollow,
                     Withholding = manifest.Withholding,
                     NamesIgnoreCase = manifest.NamesIgnoreCase,
+                    Repositories = manifest.Repositories,
                 });
 
             case SyncServe.Write:

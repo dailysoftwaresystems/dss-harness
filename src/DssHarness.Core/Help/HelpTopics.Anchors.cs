@@ -212,6 +212,9 @@ public static partial class HelpTopics
         builder.AppendLine($"every {ReportText.Limit(Waiting.Waits.SaidEvery)} while it lasts; an interruption ends the wait, nothing read or written.");
         builder.AppendLine($"A lock that belongs to another user writes nothing and exits {HarnessExit.Refused}, and one the");
         builder.AppendLine($"system will not open exits {HarnessExit.FileFailed}, a file failure of the harness's own.");
+        builder.AppendLine("On Linux and macOS a file below the account's home goes with each such lock, so commands");
+        builder.AppendLine("started with another XDG_RUNTIME_DIR or TMPDIR, over ssh and in a desktop session, hold");
+        builder.AppendLine("one; where that file cannot be held the system's own lock is held alone, and said once.");
         builder.AppendLine();
         builder.AppendLine("Exit codes");
         builder.AppendLine($"  {AnchorExit.Findings,3}  an id was not found, --lint found problems, the balance did not hold,");

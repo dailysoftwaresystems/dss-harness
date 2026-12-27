@@ -101,7 +101,7 @@ public sealed partial class AgentToolRuntime
         {
             ["runner"] = call.Runner,
             ["legs"] = new JsonArray([.. call.Legs.Select(leg => (JsonNode)leg)]),
-            ["inputs"] = given?.DeepClone() ?? new JsonObject(),
+            ["inputs"] = given?.Copy() ?? new JsonObject(),
         };
         var ran = await _run.Legs!.RunRunner!(call, cancellationToken).ConfigureAwait(false);
 
@@ -167,7 +167,7 @@ public sealed partial class AgentToolRuntime
     /// </summary>
     private async Task<Answer> LegAnswerAsync(JsonObject said, string records, bool done, JsonSerializerOptions written)
     {
-        var text = said.ToJsonString(written);
+        var text = said.ToText(written);
 
         var lost = await UnrecordedAsync(Path.Combine(records, AgentLegCalls.CallFileName), text, CancellationToken.None).ConfigureAwait(false);
 
@@ -191,7 +191,7 @@ public sealed partial class AgentToolRuntime
         {
             if (each is JsonValue value && _run.Mask.Holds(AgentRunnerInputs.Text(place.Name ?? place.Parent?.Name ?? string.Empty, value, bounds)))
             {
-                return Answer.Refused(_run.Mask.Redact(input.ToJsonString(AgentEnvelope.Written)), new AgentPolicyAnswer.Denied(
+                return Answer.Refused(_run.Mask.Redact(input.ToText(AgentEnvelope.Written)), new AgentPolicyAnswer.Denied(
                     MaskRule,
                     AgentPolicySource.Builtin,
                     "the call holds a secret of this run's, which the command lines its legs run and the run's records never carry"));

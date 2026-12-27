@@ -559,7 +559,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
 
         var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
         await harness.CodebaseGraph.SyncAsync(FlowGraphSyncs.RequestOf(context, new FlowRunPlace(repository.Path, "r1", null, Flow), "test"), Token);
-        using var read = (await harness.CodebaseGraph.ReadOnlyAsync(layout, null, Token))!;
+        using var read = (await harness.CodebaseGraph.ReadOnlyAsync(layout, null, null, Token))!;
         var view = new DssHarness.Core.Codebase.CodebaseGraphQueries(read);
         var load = view.AtLine("src/Store.cs", 8)!;
         var said = $"member App.Store.Load {load.Handle}";
@@ -603,7 +603,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         var layout = await LayoutAsync(harness, repository);
         var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
         await harness.CodebaseGraph.SyncAsync(FlowGraphSyncs.RequestOf(context, new FlowRunPlace(repository.Path, "r1", null, Flow), "test"), Token);
-        var read = (await harness.CodebaseGraph.ReadOnlyAsync(layout, null, Token))!;
+        var read = (await harness.CodebaseGraph.ReadOnlyAsync(layout, null, null, Token))!;
         var run = new DssHarness.Core.Codebase.CodebaseGraphQueries(read).AtLine("src/Other.cs", 7)!;
         read.Dispose();
 

@@ -72,6 +72,7 @@ internal static class TestChild
             "delete-own-orchestrator" => ChildSessionsTests.DeleteFromInside(standardOutput, arguments),
             "engine-from-inside" => FlowServiceTests.EngineFromInside(standardOutput, arguments),
             "record-git-work" => GitMirrorTests.RecordGitWork(standardOutput, arguments),
+            MachineWideLockProcessTests.Child => MachineWideLockProcessTests.HoldFromInside(standardOutput, arguments),
             HostPlatformTests.AccountHomeChild => HostPlatformTests.AccountHomeFromInside(standardOutput),
             HostPlatformTests.SystemFolderChild => HostPlatformTests.SystemFolderFromInside(standardOutput),
             "spawn-zombie-and-sleep" => SpawnZombieAndSleep(standardOutput, arguments),
@@ -82,6 +83,7 @@ internal static class TestChild
             "print-file" => PrintFile(standardOutput, arguments),
             "print-bytes" => PrintBytes(arguments),
             "git-filter" => GitFilter(arguments),
+            ToolServerTests.Child => ToolServerTests.Serve(standardError, arguments),
             "spawn-grandchild" => SpawnGrandchild(arguments),
             "last-resort" => LastResort(standardOutput, arguments),
             "any-started" => AnyStarted(standardOutput),
@@ -449,6 +451,29 @@ internal static class TestChild
 
         return 0;
     }
+
+    /// <summary>
+    /// Starts <paramref name="commandLine"/> on Windows, held before its first instruction for as long as it stands: the
+    /// youngest process there is, which has loaded nothing yet. The test ends it.
+    /// </summary>
+    /// <param name="commandLine">Its command line, the program first.</param>
+    internal static Process StartHeld(string commandLine)
+    {
+        var startup = new StartupInfo { Size = System.Runtime.InteropServices.Marshal.SizeOf<StartupInfo>() };
+
+        if (!CreateProcessW(null, [.. commandLine, '\0'], IntPtr.Zero, IntPtr.Zero, inheritHandles: false, CreateNoWindow | Held, IntPtr.Zero, null, ref startup, out var started))
+        {
+            throw new System.ComponentModel.Win32Exception();
+        }
+
+        using var process = new Microsoft.Win32.SafeHandles.SafeProcessHandle(started.Process, ownsHandle: true);
+        using var thread = new Microsoft.Win32.SafeHandles.SafeWaitHandle(started.Thread, ownsHandle: true);
+
+        return Process.GetProcessById(started.ProcessId);
+    }
+
+    /// <summary>CREATE_SUSPENDED: its first thread runs nothing until it is let go.</summary>
+    private const uint Held = 0x00000004;
 
     /// <summary>A console of its own, with no window.</summary>
     private const uint CreateNoWindow = 0x08000000;

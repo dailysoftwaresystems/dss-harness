@@ -348,6 +348,13 @@ public interface IFileSystem
     /// <exception cref="UnauthorizedAccessException">This process may not ask.</exception>
     string? SymbolicLinkTarget(string path);
 
+    /// <summary>Makes a symbolic link to a directory at <paramref name="path"/>, whose own directory is there and where nothing is, naming <paramref name="target"/> as given, there or not.</summary>
+    /// <param name="path">Where the link is made, fully qualified.</param>
+    /// <param name="target">Where it leads.</param>
+    /// <exception cref="IOException">Something is there, or it could not be made.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not make it.</exception>
+    void CreateDirectoryLink(string path, string target);
+
     /// <summary>
     /// How many bytes the files under <paramref name="path"/> hold: each link counted as itself, and none walked, and a
     /// directory below it this user cannot read counted as nothing, so a leftover another user made never ends the count; nor
@@ -543,6 +550,16 @@ public interface IFileSystem
     /// <exception cref="IOException">It is there and could not be opened, or the system would not name it.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
     string? OpensAt(string path);
+
+    /// <summary>
+    /// The program's file an app execution alias of Windows at <paramref name="path"/> starts, as the alias names it: the entry
+    /// a program of the Store, or of Python's install manager, is started by. It is no link - <see cref="IsLink"/>,
+    /// <see cref="FinalPathAt"/> and <see cref="OpensAt"/> each take it for the entry it is, for the system opens nothing through
+    /// it - so whoever asks what is started there asks this too. Null where no alias is there, and on every other system.
+    /// </summary>
+    /// <param name="path">The entry, whole on this system.</param>
+    /// <exception cref="IOException">One is there and what it starts could not be read: said with what to do of it.</exception>
+    string? AliasTargetOf(string path);
 
     /// <summary>
     /// Holds <paramref name="directory"/> open by its handle, reached from <paramref name="anchor"/> with no link below it

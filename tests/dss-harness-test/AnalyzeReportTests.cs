@@ -230,6 +230,7 @@ public sealed class AnalyzeReportTests
         // The analysis is kept beside the report it read, the bytes it was given, named by their hash - the same
         // document the verb answers, so the same bytes hash to the same name.
         var analysis = JsonNode.Parse(File.ReadAllText(Path.Combine(directory, "analysis.json")))!;
+        Assert.StartsWith("{\n  \"schema\": 1,\n  \"run\": ", File.ReadAllText(Path.Combine(directory, "analysis.json")), StringComparison.Ordinal);
         var report = (await ReportOf(harness, temp, run)).ToJsonString(ReportJson.Options);
         var kept = File.ReadAllText(Path.Combine(directory, OrchestratorLayout.AnalysisReportFileName));
 

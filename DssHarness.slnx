@@ -14,6 +14,8 @@
     <File Path="THIRD-PARTY-NOTICES" />
   </Folder>
   <Folder Name="/Solution Items/Files/">
+    <File Path=".github/actions/take-artifact/action.yml" />
+    <File Path=".github/actions/take-test-build/action.yml" />
     <File Path=".github/actions/verify-tool-package/action.yml" />
     <File Path=".github/scripts/unicode-names.cs" />
     <File Path=".github/scripts/version.cs" />
@@ -26,6 +28,7 @@
     <File Path=".github/workflows/test.yml" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/DssHarness.BuildTool/DssHarness.BuildTool.csproj" />
     <Project Path="src/DssHarness.Cli/DssHarness.Cli.csproj" />
     <Project Path="src/DssHarness.Core/DssHarness.Core.csproj" />
     <Project Path="src/DssHarness.CSharp/DssHarness.CSharp.csproj" />

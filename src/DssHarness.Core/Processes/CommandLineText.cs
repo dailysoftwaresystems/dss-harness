@@ -115,25 +115,6 @@ public static class CommandLineText
             + $"turn - {sequence}.";
     }
 
-    /// <summary>The characters a shell gives a meaning, quotes included: text holding any is no plain line (<see cref="Plain"/>).</summary>
-    public const string ShellCharacters = "|&;$<>`()\\*?'\"";
-
-    /// <summary>
-    /// The words of an action step's <c>run</c> written as one plain line - deprecated, read until the list form replaces
-    /// it: one command, its blank and comment lines aside (<see cref="Lines"/>), holding no quote and no character a shell
-    /// gives a meaning (<see cref="ShellCharacters"/>), split by white space alone with no shell between; or none where
-    /// the text is anything else, which is refused (<see cref="Retired"/>).
-    /// </summary>
-    /// <param name="text">The text, as the file holds it.</param>
-    public static IReadOnlyList<string>? Plain(string text)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-
-        return Lines(text) is [var line] && line.IndexOfAny(ShellCharacters.ToCharArray()) < 0
-            ? line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-            : null;
-    }
-
     /// <summary>The general form of a list of commands, each a list of words, told where no text shows the list to write.</summary>
     public const string Placeholder = "[[\"<program>\", \"<argument>\", ...], ...]";
 

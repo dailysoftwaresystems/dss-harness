@@ -75,8 +75,8 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
         + "long it took, an error's category, the process's id, an opaque identity of the container - this tool gives it no name "
         + "- random session ids, MXC's version and release channel and whether it is a debug build, and never a command line, an "
         + "environment value, a whole path, what the program wrote or an error's free text. None is written where no container is "
-        + "started: on Linux, macOS and WSL 2, on a Windows that has none, and by a command that neither runs the agents' work "
-        + "nor starts claude-code. MXC says it at https://github.com/microsoft/mxc/blob/v1.3.0/docs/telemetry.md, and Microsoft's "
+        + "started: on Linux, macOS and WSL 2, on a Windows that has none, and by a command that neither runs the agents' work, "
+        + "the toolchain the codebase graph asks of it among that, nor starts claude-code. MXC says it at https://github.com/microsoft/mxc/blob/v1.3.0/docs/telemetry.md, and Microsoft's "
         + "privacy statement is at https://privacy.microsoft.com/privacystatement.";
 
     /// <inheritdoc/>

@@ -110,9 +110,11 @@ public sealed partial class FlowCoordinatorTests
                 Tokens[spelling] = cancellationToken;
             }
 
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
             _starts.Made(spelling, DssHarness.Core.Work.Uncounted(() => $"{spelling}@{run.Attempt}"));
 
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run).NamedIn(run);
+            return script(run).NamedIn(run);
         }
 
         /// <inheritdoc/>
@@ -5235,8 +5237,9 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal([FlowWaits.Claim], waiting.WaitsOn);
         Assert.Equal(["audit", "other"], runner.Started);
 
-        outlived.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        // Watched for before the old runner answers: the retry's end may be written before this goes on.
         var done = records.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance == "audit" && step.State == FlowInstanceState.Done));
+        outlived.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
         _ = await done;
         other.Done();
         var end = await coordinator.Ends(session);

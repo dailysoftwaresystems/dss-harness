@@ -25,7 +25,7 @@ public sealed partial class AgentToolRuntime
     {
         if (JsonWalk.Descendants(input).Any(each => each.Node is JsonValue value && value.TryGetValue<string>(out var text) && _run.Mask.Holds(text)))
         {
-            return Answer.Refused(_run.Mask.Redact(input.ToJsonString(AgentEnvelope.Written)), new AgentPolicyAnswer.Denied(
+            return Answer.Refused(_run.Mask.Redact(input.ToText(AgentEnvelope.Written)), new AgentPolicyAnswer.Denied(
                 MaskRule,
                 AgentPolicySource.Builtin,
                 "the call holds a secret of this run's, which no issue the repository keeps carries"));

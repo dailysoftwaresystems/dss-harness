@@ -1951,7 +1951,7 @@ internal sealed partial class MSBuildWitness
         try
         {
             using var stream = _fileSystem.OpenRead(built);
-            using var document = JsonDepth.ParseDocument(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            var document = JsonDepth.ParseDocument(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
             var solution = document.RootElement.GetProperty("solution");
             var directory = Path.GetDirectoryName(Named(solution.GetProperty("path"), Path.GetDirectoryName(built)!))!;
 
@@ -1963,7 +1963,7 @@ internal sealed partial class MSBuildWitness
         }
 
         // Written as MSBuild writes a path, a backslash a separator on every system.
-        static string Named(JsonElement path, string directory) => SpeltPath.WholeOrThrow(path.GetString() is { } said ? MSBuildPaths.Forward(said) : null, directory);
+        static string Named(JsonPart path, string directory) => SpeltPath.WholeOrThrow(path.GetString() is { } said ? MSBuildPaths.Forward(said) : null, directory);
     }
 
     /// <summary>The one framework <paramref name="arguments"/> have <c>dotnet test</c> test, or <see langword="null"/> where they name none.</summary>

@@ -1866,7 +1866,7 @@ public sealed class HostHeldRunsTests
             .Cause;
         var outage = new HostOutage(HostOutageStage.Run, 1, null, cause, HostOutageCame.Lost);
         var spent = HostOutages.Spent([outage]);
-        using var json = JsonDepth.ParseDocument(
+        var json = JsonDepth.ParseDocument(
             LedgerReport.From([new LegEntry { Leg = "linux-a", Verdict = LegVerdict.SkippedUnavailable, Detail = spent, Outages = [outage] }], durationWarningFactor: 0)
                 .ToJson(cancelled: false, unfinished: []));
         var leg = json.RootElement.GetProperty("legs")[0];

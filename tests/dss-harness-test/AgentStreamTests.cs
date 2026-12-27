@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
@@ -58,6 +59,7 @@ public sealed class AgentStreamTests
         await stream.EmitAsync(new TextDelta("wer is 42"));
         await stream.EmitAsync(new ThinkingDelta("thinking aloud"));
         await stream.EmitAsync(new ToolCallInputDelta("c1", "{\"path\":"));
+        await stream.EmitAsync(new ToolCallProgressed("c1", "view_file", [new WorkUnderWay("searching", Unit: "file", Done: 1)]));
         await stream.EmitAsync(new AssistantMessage("the answer is 42", [new AgentToolCall("c1", "Read")], "thinking aloud"));
         await stream.EmitAsync(new ToolCallFinished("c1", Ok: true, TimeSpan.FromSeconds(2), "{\"path\": \"a.txt\"}", "the file's text", ResultFile: null));
         await stream.EmitAsync(new RunFinished(AgentRunStatus.Completed));
@@ -271,8 +273,8 @@ public sealed class AgentStreamTests
             kinds.Select(kind => kind.DerivedType).OrderBy(type => type.Name, StringComparer.Ordinal),
             typeof(AgentEvent).Assembly.GetTypes().Where(type => type.IsSubclassOf(typeof(AgentEvent)) && !type.IsAbstract).OrderBy(type => type.Name, StringComparer.Ordinal));
         Assert.Equal(
-            ["sessionStarted", "messageSent", "messagesDropped", "turnStarted", "turnFinished", "textDelta", "thinkingDelta", "assistantMessage",
-                "toolCallStarted", "toolCallInputDelta", "toolCallFinished", "permissionDenied", "webRequested", "usageReported",
+            ["sessionStarted", "messageSent", "messageTaken", "messagesDropped", "turnStarted", "turnFinished", "textDelta", "thinkingDelta", "assistantMessage",
+                "toolCallStarted", "toolCallInputDelta", "toolCallProgressed", "toolCallFinished", "permissionDenied", "webRequested", "usageReported",
                 "waitingToRetry", "turnRestarted", "fallbackStarted", "fallbackPassedOver", "launchLeft", "outputRepair", "outputCorrection", "compacted",
                 "handoffAsked", "handoffAnswered", "personAsked", "personAnswered", "notice", "runStarted", "runFinished"],
             kinds.Select(kind => (string)kind.TypeDiscriminator!));
@@ -288,8 +290,8 @@ public sealed class AgentStreamTests
             {
                 var @event = (AgentEvent)Sample(kind.DerivedType, fill)!;
 
-                // A delta is never stored, and is read in the same form by whoever is shown it.
-                if (@event is TextDelta or ThinkingDelta or ToolCallInputDelta)
+                // A delta and a call's progress are never stored, and are read in the same form by whoever is shown it.
+                if (@event is TextDelta or ThinkingDelta or ToolCallInputDelta or ToolCallProgressed)
                 {
                     shown.Add((@event, fill, JsonSerializer.Serialize(@event, JsonStateFile.LineOptions)));
                 }
@@ -306,7 +308,7 @@ public sealed class AgentStreamTests
         var lines = File.ReadAllLines(StreamFile(temp));
 
         Assert.Equal(stored.Count, lines.Length);
-        Assert.Equal(29 * 3, stored.Count + shown.Count);
+        Assert.Equal(31 * 3, stored.Count + shown.Count);
 
         foreach (var (@event, fill, line) in stored.Zip(lines, (one, line) => (one.Event, one.Fill, line)).Concat(shown))
         {
@@ -376,7 +378,7 @@ public sealed class AgentStreamTests
         // Every list there is was found: a walk that found none would pass having held nothing.
         Assert.Equal(
             [
-                "sessionStarted.tools", "sessionStarted.skills", "assistantMessage.calls", "outputRepair.problems", "outputCorrection.problems",
+                "sessionStarted.tools", "sessionStarted.skills", "assistantMessage.calls", "toolCallProgressed.work", "outputRepair.problems", "outputCorrection.problems",
                 "personAsked.questions", "personAsked.questions[0].options", "result.json.usage.perModel", "result.json.assumptions",
                 "result.json.questions", "result.json.questions[0].options", "result.json.served", "result.json.files",
                 "result.json.written", "result.json.keysRefused", "result.json.sessionFilesRemoved", "result.json.uncontained",

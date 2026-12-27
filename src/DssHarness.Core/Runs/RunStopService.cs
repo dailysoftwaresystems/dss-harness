@@ -165,7 +165,15 @@ public sealed class RunStopService(
 
         // Said as it stands: taken, the run is stopping, and the run's record says so; not yet, the stop stays asked for the
         // dispatcher's next look.
-        return _stops.IsTaken(runDirectory, CommandName)
+        return _stops.IsTaken(runDirectory, CommandName, cancellationToken) is not { } taken
+            ? RunStopReports.Render(
+                CommandOutcome.Failed(
+                    HarnessExit.Cancelled,
+                    $"waiting for run {report.Run} to stop was cancelled; whether its dispatcher took the stop could not be read, as said above",
+                    [$"stop: {RunStops.TakenFileOf(runDirectory)}"]),
+                report with { Record = RunStops.TakenFileOf(runDirectory) },
+                json)
+            : taken
             ? RunStopReports.Render(
                 CommandOutcome.Failed(
                     HarnessExit.Cancelled,
@@ -202,12 +210,17 @@ public sealed class RunStopService(
                 // Ended without giving its records up - killed, or stopped with its machine - while it was waited for: its
                 // claim is released here, as the next run in its tree would release it, and it stopped only where it took
                 // the stop first.
-                if (!_stops.TakenBack(runDirectory, CommandName))
+                var record = RunStops.TakenFileOf(runDirectory);
+
+                if (_stops.TakenBack(runDirectory, CommandName, cancellationToken) is not { } tookIt)
+                {
+                    return Unknown(report, record, json);
+                }
+
+                if (!tookIt)
                 {
                     return Abandoned(report, json);
                 }
-
-                var record = RunStops.TakenFileOf(runDirectory);
 
                 return RunStopReports.Render(
                     CommandOutcome.Ok(
@@ -223,7 +236,12 @@ public sealed class RunStopService(
                 // say. A request it never took is taken back, for nothing will take it now.
                 var taken = RunStops.TakenFileOf(runDirectory);
 
-                if (_stops.TakenBack(runDirectory, CommandName))
+                if (_stops.TakenBack(runDirectory, CommandName, cancellationToken) is not { } itTook)
+                {
+                    return Unknown(report, taken, json);
+                }
+
+                if (itTook)
                 {
                     return RunStopReports.Render(
                         CommandOutcome.Ok(
@@ -247,6 +265,19 @@ public sealed class RunStopService(
             await Task.Delay(StopCadence.WatchEvery, _clock, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// The dispatcher has gone, and the run's record of the stop it took is there and could not be read: whether the run was
+    /// stopped or ended on its own is not known, and is said so in the code of a file failure, never as either.
+    /// </summary>
+    private static CommandOutcome Unknown(RunStopReport report, string record, bool json)
+        => RunStopReports.Render(
+            CommandOutcome.Failed(
+                HarnessExit.FileFailed,
+                $"run {report.Run}'s dispatcher ({report.Dispatcher}) has gone, and whether it took the stop could not be read, as said above: '{record}' says so once it can be read",
+                [$"logs: {report.RunDirectory}", $"stop: {record}"]),
+            report with { Record = record },
+            json);
 
     /// <summary>
     /// <c>--now</c>: the dispatcher's process ended where it stands, with all it started (<see cref="ProcessHolders.EndWhereItStandsAsync(IProcessIdentity, IRecordedProcess, TimeSpan, CancellationToken)"/>),

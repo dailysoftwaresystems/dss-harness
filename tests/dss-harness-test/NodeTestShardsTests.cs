@@ -63,8 +63,8 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
 
         Assert.Equal(
             [
-                "pkg/test/unit/x.mjs", "src/my_test.cjs", "src/test-util.mjs", "src/test.js", "src/x.test.js", "test/a.test.mjs", "test/c-test.js",
-                "test/d_spec.js", "test/helper.js", "test/sub/b_test.js", "test/sub/plain.js",
+                "pkg/test/unit/x.mjs", "src/my_test.cjs", "src/test-util.mjs", "src/test.js", "src/x.test.js", "src/x.test.ts", "test.ts",
+                "test/a.test.mjs", "test/c-test.js", "test/d_spec.js", "test/helper.js", "test/sub/b_test.js", "test/sub/plain.js",
             ],
             listing.Units.Select(unit => unit.Name));
         Assert.All(listing.Units, unit => Assert.Equal((unit.Name, unit.Name), (unit.Source, unit.Given)));
@@ -93,13 +93,12 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
 
     /// <summary>
     /// Each shard prints with the reporter the whole run of the Node that runs prints with where its output is no terminal,
-    /// which that Node's version says: <c>tap</c> below 23.0.0, <c>spec</c> from it - the version asked once, as the files are found.
+    /// which that Node's version says: <c>tap</c> of 22, <c>spec</c> from 24 on - the version asked once, as the files are found.
     /// </summary>
     [Theory]
-    [InlineData("v22.12.0", "tap")]
     [InlineData("v22.18.0", "tap")]
-    [InlineData("v23.0.0", "spec")]
-    [InlineData("v24.1.0", "spec")]
+    [InlineData("v24.0.0", "spec")]
+    [InlineData("v26.3.0", "spec")]
     public async Task A_shard_prints_with_the_reporter_its_whole_run_prints_with(string version, string reporter)
     {
         _temp.WriteFile("test/a.test.mjs", string.Empty);
@@ -109,7 +108,7 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
         var run = Assert.Single(_strategy.Give(tests, listing, listing.Units, Shards.Next(tests)));
 
-        Assert.Equal([reporter, version[1..]], listing.About);
+        Assert.Equal([reporter], listing.About);
         Assert.Equal(["node --version"], answers.Asked.Select(Line));
         Assert.Equal(
             ["--test", $"--test-reporter={reporter}", "--test-reporter-destination=stdout"],
@@ -119,32 +118,26 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     /// <summary>
     /// Where Node strips TypeScript's types its runner takes a <c>.ts</c>, <c>.mts</c> and <c>.cts</c> file of a test's name
     /// too. The last flag that says so says, those of <c>NODE_OPTIONS</c> - its words as Node reads them, apart at a blank
-    /// outside quotes - before the command's; where none does, the version of the Node that runs, asked of it: from 22.18.0
-    /// of 22, and from 23.6.0 on, it strips them of itself.
+    /// outside quotes - before the command's; where none does, it strips them of itself, as every Node
+    /// whose tests are split does.
     /// </summary>
     [Theory]
-    [InlineData("node|--test", null, "v22.12.0", false)]
-    [InlineData("node|--test", null, "v22.17.1", false)]
-    [InlineData("node|--test", null, "v22.18.0", true)]
-    [InlineData("node|--test", null, "v23.5.0", false)]
-    [InlineData("node|--test", null, "v23.6.0", true)]
-    [InlineData("node|--test", null, "v24.1.0", true)]
-    [InlineData("node|--experimental-strip-types|--test", null, "v22.12.0", true)]
-    [InlineData("node|--experimental-transform-types|--test", null, "v22.12.0", true)]
-    [InlineData("node|--no-experimental-strip-types|--test", null, "v24.1.0", false)]
-    [InlineData("node|--experimental-strip-types|--no-experimental-strip-types|--test", null, "v24.1.0", false)]
-    [InlineData("node|--test", "--max-old-space-size=4096 --experimental-strip-types", "v22.12.0", true)]
-    [InlineData("node|--test", "\"--no-experimental-strip-types\"", "v24.1.0", false)]
-    [InlineData("node|--experimental-strip-types|--test", "--no-experimental-strip-types", "v22.12.0", true)]
-    [InlineData("node|--test", "--title=\"--experimental-strip-types x\"", "v22.12.0", false)]
-    public async Task TypeScripts_files_are_tests_where_the_node_that_runs_strips_types(string command, string? options, string version, bool typed)
+    [InlineData("node|--test", null, true)]
+    [InlineData("node|--no-experimental-strip-types|--test", null, false)]
+    [InlineData("node|--experimental-strip-types|--no-experimental-strip-types|--test", null, false)]
+    [InlineData("node|--no-experimental-strip-types|--experimental-transform-types|--test", null, true)]
+    [InlineData("node|--test", "--max-old-space-size=4096 --no-experimental-strip-types", false)]
+    [InlineData("node|--test", "\"--no-experimental-strip-types\"", false)]
+    [InlineData("node|--experimental-strip-types|--test", "--no-experimental-strip-types", true)]
+    [InlineData("node|--test", "--title=\"--no-experimental-strip-types x\"", true)]
+    public async Task TypeScripts_files_are_tests_where_the_node_that_runs_strips_types(string command, string? options, bool typed)
     {
         foreach (var file in (string[])["test/a.test.mjs", "src/x.test.ts", "src/y.test.mts", "src/z.test.cts", "src/types.ts", "test/helper.ts"])
         {
             _temp.WriteFile(file, string.Empty);
         }
 
-        var answers = new Answers((_, _) => new ShardAnswer(0, $"{version}\n", string.Empty));
+        var answers = new Answers((_, _) => new ShardAnswer(0, "v24.1.0\n", string.Empty));
         var tests = Tests(command, answers) with { Variable = name => name == "NODE_OPTIONS" ? options : null };
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
 
@@ -163,67 +156,76 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
 
         Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
         Assert.Equal(
-            "node did not say which version it is - it exited 9: node: bad option: --version - which says the reporter its whole run prints with, "
-                + "whether it reads each file it is given as a pattern, and whether it takes TypeScript's files as tests. No test was run.",
+            "node did not say which version it is - it exited 9: node: bad option: --version - which says whether its tests can be split "
+                + "and the reporter its whole run prints with. No test was run.",
             refused.Message);
     }
 
-    /// <summary>
-    /// From Node 21.0.0, which reads each file it is given as a pattern of its glob, a shard's file is given with each
-    /// character that pattern reads as more than itself - a wildcard, a class's start, an extglob's '(' - as the class of it
-    /// alone, so Node takes that file and no other; below 21.0.0 it is given as it is. The version is the one the Node that
-    /// listed the files said, on the leg's own machine, kept with the listing.
-    /// </summary>
+    /// <summary>A Node below the least whose tests are split, and one of 23, is refused as the files are listed, naming it and what to install; no test is run.</summary>
     [Theory]
-    [InlineData("v22.12.0", "test/a[[]1].test.js")]
-    [InlineData("v21.0.0", "test/a[[]1].test.js")]
-    [InlineData("v20.18.0", "test/a[1].test.js")]
-    public async Task A_shards_file_is_given_as_a_pattern_that_names_it_alone_where_node_reads_one(string version, string given)
+    [InlineData("20.19.0")]
+    [InlineData("22.17.1")]
+    [InlineData("23.11.0")]
+    public async Task A_node_whose_tests_are_not_split_is_refused(string version)
+    {
+        _temp.WriteFile("test/a.test.js", string.Empty);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(
+            () => _strategy.ListAsync(Tests("node|--test", new Answers((_, _) => new ShardAnswer(0, $"v{version}\n", string.Empty))), TestContext.Current.CancellationToken));
+
+        Assert.Equal(
+            (HarnessExit.CommandFailed, $"node says it is {version}, and node --test is split with Node 22.18.0 or a later one of 22, or with 24 or later: install one of them. No test was run."),
+            (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// Node reads each file it is given as a pattern of its glob, so a shard's file is given with each
+    /// character that pattern reads as more than itself - a wildcard, a class's start, an extglob's '(' - as the class of it
+    /// alone, so Node takes that file and no other.
+    /// </summary>
+    [Fact]
+    public async Task A_shards_file_is_given_as_a_pattern_that_names_it_alone()
     {
         _temp.WriteFile("test/a[1].test.js", string.Empty);
 
-        var tests = Tests("node|--test", new Answers((_, _) => new ShardAnswer(0, $"{version}\n", string.Empty)));
+        var tests = Tests("node|--test");
         var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
         var run = Assert.Single(_strategy.Give(tests, listing, listing.Units, Shards.Next(tests)));
 
         Assert.Equal(["test/a[1].test.js"], listing.Units.Select(unit => unit.Name));
-        Assert.Equal(version[1..], listing.About[1]);
-        Assert.Equal(given, run.Command.Arguments[^1]);
+        Assert.Equal("test/a[[]1].test.js", run.Command.Arguments[^1]);
     }
 
     /// <summary>
-    /// Each of '*', '?', '[' and '(' is given as the class of it alone, from Node 21.0.0 and never below it; a ']' outside a
+    /// Each of '*', '?', '[' and '(' is given as the class of it alone; a ']' outside a
     /// class and a '!' that begins a path are themselves to Node's glob, which says nonegate.
     /// </summary>
     [Theory]
-    [InlineData("test/a*b?.test.js", "21.0.0", "test/a[*]b[?].test.js")]
-    [InlineData("test/@(x).test.js", "22.12.0", "test/@[(]x).test.js")]
-    [InlineData("!a].test.js", "22.12.0", "!a].test.js")]
-    [InlineData("test/a*b?.test.js", "20.18.0", "test/a*b?.test.js")]
-    public void Each_character_a_glob_reads_as_more_than_itself_is_its_own_class(string path, string version, string given)
-        => Assert.Equal(given, NodeTestShards.GivenAs(path, Version.Parse(version)));
+    [InlineData("test/a*b?.test.js", "test/a[*]b[?].test.js")]
+    [InlineData("test/@(x).test.js", "test/@[(]x).test.js")]
+    [InlineData("!a].test.js", "!a].test.js")]
+    public void Each_character_a_glob_reads_as_more_than_itself_is_its_own_class(string path, string given)
+        => Assert.Equal(given, NodeTestShards.GivenAs(path));
 
     /// <summary>
-    /// From Node 21.0.0 a file no pattern of its glob names alone - one whose braces it would expand before anything else is
+    /// A file no pattern of its glob names alone - one whose braces it would expand before anything else is
     /// read, or that holds a '\', which it reads as '/' - is refused as the files are listed, naming it and why, and no test
-    /// is run; below 21.0.0, and a '}' before any '{', are no reason.
+    /// is run; a '}' before any '{' is no reason.
     /// </summary>
     [Fact]
-    public async Task A_file_no_pattern_names_alone_is_refused_where_node_reads_one()
+    public async Task A_file_no_pattern_names_alone_is_refused()
     {
         _temp.WriteFile("test/{a,b}.test.js", string.Empty);
 
         var refused = await Assert.ThrowsAsync<HarnessException>(
-            () => _strategy.ListAsync(Tests("node|--test", new Answers((_, _) => new ShardAnswer(0, "v22.12.0\n", string.Empty))), TestContext.Current.CancellationToken));
-        var older = await _strategy.ListAsync(Tests("node|--test", new Answers((_, _) => new ShardAnswer(0, "v20.18.0\n", string.Empty))), TestContext.Current.CancellationToken);
+            () => _strategy.ListAsync(Tests("node|--test"), TestContext.Current.CancellationToken));
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, "node --test would be given 'test/{a,b}.test.js', and Node 22.12.0 reads each file it is given as a pattern, whose braces it "
+            (HarnessExit.CommandFailed, "node --test would be given 'test/{a,b}.test.js', and Node reads each file it is given as a pattern, whose braces it "
                 + "expands before it reads anything else, which no class or escape keeps them from: no argument names that file alone. No test was run."),
             (refused.ExitCode, refused.Message));
-        Assert.Equal(["test/{a,b}.test.js"], older.Units.Select(unit => unit.Name));
-        Assert.Equal("which reads each '\\' in it as '/' between names", NodeTestShards.UnnamedBecause("test/a\\b.test.js", new Version(21, 0, 0)));
-        Assert.Null(NodeTestShards.UnnamedBecause("test/}a{.test.js", new Version(22, 12, 0)));
+        Assert.Equal("which reads each '\\' in it as '/' between names", NodeTestShards.UnnamedBecause("test/a\\b.test.js"));
+        Assert.Null(NodeTestShards.UnnamedBecause("test/}a{.test.js"));
     }
 
     /// <summary>The files the command names are the units, as they are given; one that is no file is refused, and a pattern is refused before anything is built.</summary>
@@ -253,7 +255,7 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     public void A_shards_files_run_once_with_a_reporter_of_the_harness()
     {
         var tests = Tests("node|--no-warnings|--test|test");
-        var run = Assert.Single(_strategy.Give(tests, new TestListing([], "tap", "22.12.0"), [Unit("test/a.test.mjs"), Unit("test/sub/b_test.js")], Shards.Next(tests)));
+        var run = Assert.Single(_strategy.Give(tests, new TestListing([], "tap"), [Unit("test/a.test.mjs"), Unit("test/sub/b_test.js")], Shards.Next(tests)));
 
         var reporter = $"{run.Results}.reporter.mjs";
 
@@ -275,7 +277,7 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     {
         var tests = Tests("node|--test");
         IReadOnlyList<TestUnit> units = [.. Enumerable.Range(0, 200).Select(at => Unit($"test/{new string('a', 140)}{at}.test.js"))];
-        var runs = _strategy.Give(tests, new TestListing([], "tap", "22.12.0"), units, Shards.Next(tests));
+        var runs = _strategy.Give(tests, new TestListing([], "tap"), units, Shards.Next(tests));
 
         Assert.Equal(2, runs.Count);
         Assert.Equal(units.Select(unit => unit.Given), runs.SelectMany(run => run.Command.Arguments.Where(argument => argument.StartsWith("test/", StringComparison.Ordinal))));
@@ -338,11 +340,11 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
 
-    /// <summary>The leg's tests of <paramref name="command"/>, its words apart at <c>|</c>; a Node that says it is 22.12.0, where it is asked, unless <paramref name="answers"/> say otherwise.</summary>
+    /// <summary>The leg's tests of <paramref name="command"/>, its words apart at <c>|</c>; a Node that says it is 24.1.0, where it is asked, unless <paramref name="answers"/> say otherwise.</summary>
     private SplitTests Tests(string command, Answers? answers = null)
     {
         var words = command.Split('|');
 
-        return Shards.Tests(_temp.Path, words[0], _ => words[1..], answers ?? new Answers((_, _) => new ShardAnswer(0, "v22.12.0\n", string.Empty)));
+        return Shards.Tests(_temp.Path, words[0], _ => words[1..], answers ?? new Answers((_, _) => new ShardAnswer(0, "v24.1.0\n", string.Empty)));
     }
 }

@@ -7,7 +7,7 @@ namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
 /// A JSON file as a project file's implementation reads it: its values, each with the line it begins on as the core
-/// counts lines (<see cref="CodeFileText.Lines"/>) - what <see cref="JsonDocument"/> does not keep - read once, however
+/// counts lines (<see cref="CodeFileText.Lines"/>) - what <see cref="JsonText"/> does not keep - read once, however
 /// deep it nests, on a stack of the reader's own, and the line it stops at where it is no JSON. The text is read as its
 /// UTF-8 bytes a block at a time (<see cref="CodeText.Utf8"/>), never all at once: what the read holds is the values it
 /// keeps.

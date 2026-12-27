@@ -3446,8 +3446,8 @@ public sealed class BuildService(
     /// What the files of <paramref name="request"/>'s tree say of its build - those git tracks; those it would add, as a
     /// test is added before its files are; those it is told to ignore one by one, as a person's own settings are; and the
     /// same of each repository in it, as a submodule is (<see cref="NestedRepository"/>), but for another worktree of the
-    /// tree's own, whose files are that one's - or <see langword="null"/> where nothing is asked of them, or they
-    /// could not all be listed and read. One that is not there says nothing, though git tracks it, nor does a link to
+    /// tree's own or an agent's repository made from it, whose files are that one's - or <see langword="null"/> where nothing
+    /// is asked of them, or they could not all be listed and read. One that is not there says nothing, though git tracks it, nor does a link to
     /// nothing; and what is in a leg's build, or the harness's own directory, comes and goes with each build and run, as
     /// does what a build makes beside a project (<see cref="IBuildAdapter.MakesWhileItBuilds"/>), and is none of the
     /// tree's, whatever git is told to ignore. No more is a link that leads there, or one git is told to ignore that
@@ -3470,6 +3470,7 @@ public sealed class BuildService(
         var ways = new Dictionary<string, bool>(StringComparer.Ordinal);
         var repositories = new NestedRepositoryFiles(_gitClient, _fileSystem, request.TreeRoot, why => _output.Warn(CommandName, why));
         string? shared = null;
+        (string Checkout, string Objects)? lends = null;
         StringComparison comparison;
 
         try
@@ -3610,12 +3611,23 @@ public sealed class BuildService(
             }
         }
 
-        // Whether it is another worktree of the repository this tree is one of, whose git directory they share.
+        // Whether it is another tree of the repository this one is of: a worktree, whose git directory they share, or an
+        // agent's repository, which is told by its mark.
         async Task<bool> IsTheTreesAsync(NestedRepository nested)
         {
             if (NestedRepository.SharedBy(nested.GitDirectory) is var of && of == nested.GitDirectory)
             {
-                return false;
+                // Git is asked of this tree's repository, once however many agents' there are, and only where one is marked.
+                if (AgentRepositoryMark.OfMet(_fileSystem, nested.WorkTree) is not { } mark)
+                {
+                    return false;
+                }
+
+                lends ??= await _gitClient.GetMainWorktreeAsync(request.TreeRoot, cancellationToken).ConfigureAwait(false) is { IsBare: false } main
+                    ? (main.Path, await AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, main.Path, cancellationToken).ConfigureAwait(false))
+                    : (string.Empty, string.Empty);
+
+                return lends is var (checkout, objects) && checkout.Length > 0 && mark.IsMadeFrom(_fileSystem, nested.WorkTree, checkout, objects);
             }
 
             shared ??= await _gitClient.GetLocationAsync(request.TreeRoot, cancellationToken).ConfigureAwait(false) is { } own
@@ -3743,12 +3755,9 @@ public sealed class BuildService(
 
         try
         {
-            var index = await _gitClient.ListIndexAsync(request.TreeRoot, cancellationToken).ConfigureAwait(false);
-
-            tracked = [.. index
-                .Where(entry => entry.IsRegularFile)
-                .Select(entry => entry.Path)
-                .Distinct(StringComparer.Ordinal)];
+            tracked = await _gitClient
+                .ListTrackedFilesAsync(_fileSystem, request.TreeRoot, why => _output.Warn(CommandName, $"{request.Leg}: {ReportText.Sentence(why)}"), cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {

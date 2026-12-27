@@ -48,7 +48,8 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task APythonNameAnImportBindsToNoFileOfTheTree_IsOutsideIt()
         {
-            using var tree = await TreeAsync(
+            using var tree = await ByNamesAsync(
+                "python",
                 ("shop/__init__.py", string.Empty),
                 ("shop/keys.py", "import msvcrt\nfrom typing_extensions import TypeIs\nfrom shop.types import Kind\n\n\ndef read():\n    return msvcrt.getwch()\n\n\ndef named(value) -> TypeIs[int]:\n    return Kind(value)\n"),
                 ("shop/types.py", "from types import SimpleNamespace\n\n\nclass Kind:\n    def __init__(self, value):\n        self.held = SimpleNamespace(value=value)\n"));
@@ -76,13 +77,12 @@ public sealed partial class CodebaseGraphToolTests
         [InlineData("Demo.Kinds.Shade", 0, "Uses.All", "KindsTests.AShade")]
         [InlineData("shop.order.Order", 2, "make", "test_order")]
         [InlineData("shop.order.Sized", 2, "sized", "test_sized")]
-        [InlineData("Cart", 1, "makeCart", null)]
-        [InlineData("SizedCart", 1, "makeSized", null)]
         [InlineData("Shop.Bill", 1, "bill", null)]
         [InlineData("Shop.Paid", 1, "paid", null)]
         public async Task AType_IsReachedByWhatMakesItAndByWhatReachesItsMembers_InEveryAnswerAlike(string type, int callers, string by, string? test)
         {
-            using var tree = await TreeAsync(
+            using var tree = await ByNamesAsync(
+                "python",
                 ("src/Kinds.cs", """
                     namespace Demo.Kinds;
 
@@ -129,8 +129,39 @@ public sealed partial class CodebaseGraphToolTests
                 ("shop/__init__.py", string.Empty),
                 ("shop/order.py", "class Order:\n    def total(self):\n        return 1\n\n\nclass Sized:\n    def __init__(self, size):\n        self.size = size\n\n\ndef make():\n    return Order().total()\n\n\ndef sized():\n    return Sized(1)\n"),
                 ("tests/test_order.py", "from shop.order import Order, Sized\n\n\ndef test_order():\n    assert Order()\n\n\ndef test_sized():\n    assert Sized(2)\n"),
-                ("web/cart.js", "export class Cart {\n  total() {\n    return 1;\n  }\n}\n\nexport class SizedCart {\n  constructor(size) {\n    this.size = size;\n  }\n}\n\nexport function makeCart() {\n  return new Cart().total();\n}\n\nexport function makeSized() {\n  return new SizedCart(1);\n}\n"),
                 ("php/Bill.php", "<?php\n\nnamespace Shop;\n\nclass Bill\n{\n    public function total(): int\n    {\n        return 1;\n    }\n}\n\nclass Paid\n{\n    public function __construct(private int $size)\n    {\n    }\n}\n\nfunction bill(): int\n{\n    return (new Bill())->total();\n}\n\nfunction paid(): Paid\n{\n    return new Paid(1);\n}\n"));
+            await AssertReachedAsync(tree, type, callers, by, test);
+        }
+
+        /// <summary>
+        /// The same of a class in JavaScript, which a TypeScript the project has installed binds: reached by what makes it, its constructor written or not. A machine that names no such TypeScript
+        /// skips the row, and says so.
+        /// </summary>
+        [Theory]
+        [InlineData("6", "Cart", "makeCart", "'makes a cart'")]
+        [InlineData("6", "SizedCart", "makeSized", "'makes a sized one'")]
+        [InlineData("7", "Cart", "makeCart", "'makes a cart'")]
+        [InlineData("7", "SizedCart", "makeSized", "'makes a sized one'")]
+        public async Task AClassInJavaScript_IsReachedByWhatMakesIt_InEveryAnswerAlike(string major, string type, string by, string test)
+        {
+            using var tree = await CodebaseGraphTree.CreateAsync();
+            tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+            TypeScriptTrees.InstallIn(tree.Tree, major);
+            tree.Exclude("node_modules/");
+            tree.Write("package.json", """{ "name": "shop", "type": "module" }""");
+            tree.Write("jsconfig.json", """{ "compilerOptions": { "module": "nodenext", "types": [] }, "include": ["web", "test"] }""");
+            tree.Write("web/cart.js", "export class Cart {\n  total() {\n    return 1;\n  }\n}\n\nexport class SizedCart {\n  constructor(size) {\n    this.size = size;\n  }\n}\n\nexport function makeCart() {\n  return new Cart().total();\n}\n\nexport function makeSized() {\n  return new SizedCart(1);\n}\n");
+            tree.Write("test/runner.d.ts", "declare function it(name: string, run: () => void): void;\n");
+            tree.Write("test/cart.test.js", "import { Cart, SizedCart } from '../web/cart.js';\n\nit('makes a cart', () => { new Cart(); });\nit('makes a sized one', () => { new SizedCart(2); });\n");
+            await tree.CommitAsync();
+            await tree.SyncAsync();
+
+            await AssertReachedAsync(tree, type, 2, by, test);
+        }
+
+        /// <summary>Holds that the type named <paramref name="type"/> has <paramref name="callers"/>, <paramref name="by"/> among them, and the test <paramref name="test"/>, in its card, among what is related to it and in its impact.</summary>
+        private static async Task AssertReachedAsync(CodebaseGraphTree tree, string type, int callers, string by, string? test)
+        {
             var queries = await QueriesAsync(tree);
             var tool = Tool(tree, queries);
             var card = CardOf(queries, type);
@@ -158,7 +189,9 @@ public sealed partial class CodebaseGraphToolTests
             if (test is not null)
             {
                 Assert.Contains($" {test}", called, StringComparison.Ordinal);
-                Assert.Contains($" {test[(test.IndexOf('.', StringComparison.Ordinal) + 1)..]}(", impact[impact.IndexOf("\ntests (", StringComparison.Ordinal)..], StringComparison.Ordinal);
+
+                // Impact gives the line that declares the test: a method's name, or the call that is given a title.
+                Assert.Contains(test[0] == '\'' ? $"({test})" : $" {test[(test.IndexOf('.', StringComparison.Ordinal) + 1)..]}(", impact[impact.IndexOf("\ntests (", StringComparison.Ordinal)..], StringComparison.Ordinal);
 
                 // A value read is no call: an enum has no test of its own, and what its change reaches tells it.
                 Assert.True(callers == 0 || (await Asked("related", "tests")).Contains($" {test}", StringComparison.Ordinal), await Asked("related", "tests"));
@@ -250,7 +283,8 @@ public sealed partial class CodebaseGraphToolTests
         [Fact]
         public async Task APythonBuiltIn_IsGivenEachCallAtItsLine()
         {
-            using var tree = await TreeAsync(
+            using var tree = await ByNamesAsync(
+                "python",
                 ("shop/keys.py", "print(\"begin\")\n\n\ndef held(value):\n    if hasattr(value, \"name\") or hasattr(value, \"key\"):\n        return repr(value)\n\n    return None\n"),
                 ("shop/own.py", "def hasattr(value, name):\n    return False\n\n\ndef asks(value):\n    return hasattr(value, \"name\")\n"));
             var queries = await QueriesAsync(tree);

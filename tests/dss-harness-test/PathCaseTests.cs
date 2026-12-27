@@ -136,6 +136,30 @@ public sealed class PathCaseTests
     }
 
     /// <summary>
+    /// A name found in its other case and gone while its directory was listed anew says nothing either: the next is asked by. Red
+    /// where the look after that listing read a name gone as one told apart: in a temporary directory other work makes and deletes
+    /// entries in, a launch's settings then held a deny rule over a root it writes, now and then.
+    /// </summary>
+    [Theory]
+    [InlineData(true, StringComparison.OrdinalIgnoreCase)]
+    [InlineData(false, StringComparison.Ordinal)]
+    public void ANameGoneWhileItsDirectoryIsListedAnew_IsNotAskedBy(bool folds, StringComparison compared)
+    {
+        var top = Path.GetPathRoot(Path.GetFullPath(Path.GetTempPath()))!;
+        var files = Volume((top, "w", folds));
+        var listings = 0;
+        files.EnumerateDirectories(top).Returns(_ =>
+        {
+            listings++;
+            return new[] { "going", "w" }.Skip(listings == 1 ? 0 : 1).Select(name => Path.Combine(top, name));
+        });
+        files.KindOf(Path.Combine(top, "going")).Returns(_ => listings < 2 ? PathKind.Directory : PathKind.None);
+        files.KindOf(Path.Combine(top, "GOING")).Returns(_ => listings < 2 ? PathKind.Directory : PathKind.None);
+
+        Assert.Equal(compared, PathCase.Permitting(files, top));
+    }
+
+    /// <summary>
     /// A directory that lists a name in both its spellings tells names apart by their case, whichever it lists first, a file
     /// or a directory, and though each spelling is found - as it is where both are there, two hard links of one file among
     /// them, which no number of a file tells from one name found in any case. A check that permits then compares exactly, so

@@ -227,6 +227,10 @@ internal sealed class FlowHolds<TStep>
         }
     }
 
+    /// <summary>Whether any step is filed under <paramref name="cause"/>, asked again since or not.</summary>
+    /// <param name="cause">What holds them.</param>
+    public bool IsWaitedFor(object cause) => _waiting.TryGetValue(cause, out var waiting) && waiting.Count > 0;
+
     /// <summary>Has every step filed under <paramref name="cause"/> asked again before the next walk: the cause turned.</summary>
     /// <param name="cause">What held them.</param>
     public void Release(object cause)

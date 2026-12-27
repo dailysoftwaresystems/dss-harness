@@ -244,7 +244,7 @@ public sealed class AgentAttemptTests
     /// <summary>
     /// A conversation an earlier release began holds its agent's commands - each a call of run_command, as the API clients
     /// stored it and as Claude Code called it through the engine's tool server - and the account still tells each, by its
-    /// program and its arguments, as that release told them: no agent runs a command now, and what one ran is still the
+    /// program and its arguments, as that release told them: no agent runs a command line now, and what one ran is still the
     /// truth of where its work stood.
     /// </summary>
     [Fact]

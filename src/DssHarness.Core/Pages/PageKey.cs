@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Pages;
 
@@ -29,7 +30,7 @@ public static class PageKey
         }
 
         var members = asked.Where(member => member.Value is not null).OrderBy(member => member.Key, StringComparer.Ordinal);
-        var said = operation + "\n" + string.Join("\n", members.Select(member => $"{member.Key}={member.Value!.ToJsonString()}"));
+        var said = operation + "\n" + string.Join("\n", members.Select(member => $"{member.Key}={member.Value!.ToText()}"));
         return FileContentHash.OfText(said);
     }
 

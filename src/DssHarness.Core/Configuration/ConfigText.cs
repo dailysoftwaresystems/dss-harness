@@ -173,7 +173,7 @@ public static class ConfigText
     /// <summary><paramref name="value"/> in each member <paramref name="path"/> names from <paramref name="from"/> on.</summary>
     private static JsonNode Within(IReadOnlyList<ConfigStep> path, int from, JsonNode value)
     {
-        var within = value.DeepClone();
+        var within = value.Copy();
 
         for (var at = path.Count - 1; at >= from; at--)
         {

@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.ClaudeApi;
 using DssHarness.Core.Agents.ClaudeCode;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Tests;
 
@@ -956,9 +957,9 @@ public sealed class ClaudeCodeProtocolTests
         Assert.NotEmpty(version);
         var lines = File.ReadLines(Fixtures(channel, "budget.jsonl")).Where(line => line.Length > 0).Select(ClaudeLine.Read).ToList();
         var used = new ClaudeApiUsage(cacheTtl: null);
-        used.Take(JsonSerializer.SerializeToElement(Assert.Single(lines.OfType<ClaudeLine.Piece>(), piece => piece.Kind == "start").Usage, ClaudeLine.Written));
+        used.Take(JsonText.Of(JsonSerializer.SerializeToElement(Assert.Single(lines.OfType<ClaudeLine.Piece>(), piece => piece.Kind == "start").Usage, ClaudeLine.Written)));
         var begun = used.Used();
-        used.Take(JsonSerializer.SerializeToElement(Assert.Single(lines.OfType<ClaudeLine.Piece>(), piece => piece.Kind == "stop").Usage, ClaudeLine.Written));
+        used.Take(JsonText.Of(JsonSerializer.SerializeToElement(Assert.Single(lines.OfType<ClaudeLine.Piece>(), piece => piece.Kind == "stop").Usage, ClaudeLine.Written)));
         var whole = used.Used();
         var line = lines.OfType<ClaudeLine.Assistant>().First(answer => answer.Usage is not null).Usage!;
 

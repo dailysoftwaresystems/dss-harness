@@ -63,7 +63,8 @@ internal static class CSharpQuestionsAsked
     /// </summary>
     public static bool IsOfItsFile(SyntaxNode? declared)
         => declared is LocalFunctionStatementSyntax
-            || (declared is MethodDeclarationSyntax { ExplicitInterfaceSpecifier: null, Parent: TypeDeclarationSyntax and not (InterfaceDeclarationSyntax or ExtensionBlockDeclarationSyntax) and var within } method
+            || (declared is MethodDeclarationSyntax { ExplicitInterfaceSpecifier: null, Parent: TypeDeclarationSyntax and not InterfaceDeclarationSyntax and var within } method
+                && within is not ExtensionBlockDeclarationSyntax
                 && !method.Modifiers.Any(SyntaxKind.PublicKeyword) && !method.Modifiers.Any(SyntaxKind.InternalKeyword) && !method.Modifiers.Any(SyntaxKind.ProtectedKeyword)
                 && !within.Modifiers.Any(SyntaxKind.PartialKeyword));
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -523,7 +524,7 @@ public static class FlowReports
 
         foreach (var step in flow.Steps.Where(step => step.Leftover is not null))
         {
-            left.Add($"loop {ids.Spelt(step.Instance)} left: {FlowValue.Of(step.Leftover!.DeepClone()).AsTemplateText()}");
+            left.Add($"loop {ids.Spelt(step.Instance)} left: {FlowValue.Of(step.Leftover!.Copy()).AsTemplateText()}");
         }
 
         return left;
@@ -541,7 +542,7 @@ public static class FlowReports
         {
             JsonValue value when value.TryGetValue<string>(out var text) && text.Length > 0 => text,
             null => "none",
-            _ => node.ToString(),
+            _ => node.ToWords(),
         };
 
     /// <summary>What a run spent, as the documents hold it: its dollars as far as they were counted, and why the rest is not known where a part's cost could not be.</summary>

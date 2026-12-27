@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Waiting;
@@ -72,6 +73,19 @@ public sealed record WaitTold(string Subject, TimeSpan Waited, string? Holder, s
     /// <param name="subject">What was left, as the line names it after <c>leaves</c>.</param>
     /// <param name="why">Why it was left, as the line says it after a colon.</param>
     public static WaitTold Left(string subject, string why) => new(subject, TimeSpan.Zero, null, why) { Did = "leaves" };
+
+    /// <summary>
+    /// That this machine's locks are held without the file that goes with each on Linux and macOS
+    /// (<see cref="Platform.MachineWideMutex"/>), told once, with why and what it leaves open.
+    /// </summary>
+    /// <param name="why">What keeps the files from being held.</param>
+    public static WaitTold Alone(string why)
+        => new(
+            "each machine-wide lock by the system's named mutex alone, with no file of it below the account's home",
+            TimeSpan.Zero,
+            null,
+            $"{why.TrimEnd('.')}; a process of this account started with another {(OperatingSystem.IsMacOS() ? "TMPDIR" : "XDG_RUNTIME_DIR")} may hold the same lock beside it")
+        { Did = "holds" };
 }
 
 /// <summary>Where a work a wait watches for silence stands (<see cref="Waits.WhileMovingAsync"/>): when it last moved, and what it has to add.</summary>
@@ -86,7 +100,25 @@ public readonly record struct WaitMoved(long At, string? Progress);
 /// <see langword="null"/> where the record has none.
 /// </param>
 /// <param name="Name">The holder as a line names it: <c>pid 4242 (dssharness run)</c>.</param>
-public sealed record WaitHolder(int ProcessId, string? Stamp, string Name);
+public sealed record WaitHolder(int ProcessId, string? Stamp, string Name)
+{
+    /// <summary>
+    /// Whether the look that found the holder is all that tells of it, so nothing is asked whether it lives: it holds for as
+    /// long as each look finds it. False for a process, which may end holding what it held.
+    /// </summary>
+    public bool AsLooked { get; private init; }
+
+    /// <summary>
+    /// The program that holds a file a look had to read (<see cref="FileHeld"/>), whose process Windows does not say: told
+    /// from any other holder by the file.
+    /// </summary>
+    /// <param name="held">The file.</param>
+    public static WaitHolder OfAFile(FileHeld held)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        return new(0, held.Path, held.Holder) { AsLooked = true };
+    }
+}
 
 /// <summary>How a wait ended, what it gave, and how long it lasted.</summary>
 /// <typeparam name="T">What the wait gives.</typeparam>

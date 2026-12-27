@@ -41,17 +41,14 @@ public sealed class SessionTreesTests
     /// <summary>What locating a linked worktree from its root asks of git: whether the first of its repository's worktrees is a git directory is asked only of one that is not the tree itself.</summary>
     private static readonly string[] LocatedLinked = [.. Located, "git rev-parse"];
 
-    /// <summary>What locating an agent's tree from its root asks of git, with its main checkout located and its objects known.</summary>
-    private static readonly string[] LocatedAgent = ["git rev-parse", "git worktree", "git count-objects"];
-
     /// <summary>
-    /// What the making of an agent's tree asks of git: the main checkout's HEAD; the files of its commit - where
-    /// <paramref name="listed"/>, for the room they take is measured where this machine holds a path to a limit, once for
-    /// each commit; where the main checkout keeps its objects, with their format; the settings it would carry wrong; the
-    /// keepalive; the repository made and checked out; and its HEAD and its borrowing checked.
+    /// What the making of an agent's tree asks of git: the main checkout's HEAD, with where it keeps its objects and in what
+    /// format; the files of its commit - where <paramref name="listed"/>, for the room they take is measured where this
+    /// machine holds a path to a limit, once for each commit; the settings it would carry wrong; the keepalive; the
+    /// repository made and checked out; and its HEAD, with where it is, and its borrowing checked.
     /// </summary>
     internal static IReadOnlyList<string> Made(bool listed)
-        => ["git rev-parse", .. listed ? ["git ls-tree"] : Array.Empty<string>(), "git rev-parse", "git config", "git update-ref", "git init", "git checkout", "git rev-parse", "git count-objects"];
+        => ["git rev-parse", .. listed ? ["git ls-tree"] : Array.Empty<string>(), "git config", "git update-ref", "git init", "git checkout", "git rev-parse", "git count-objects"];
 
     /// <summary>
     /// Inside an engine's session, a tree loaded from its root is located once - every later load of it answered from the
@@ -244,7 +241,8 @@ public sealed class SessionTreesTests
         var main = (await kit.Harness.GitClient.GetMainWorktreeAsync(kit.Main, Token))!.Path;
         var told = false;
 
-        Assert.Equal(LocatedAgent, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
+        // What its making proved of it is not asked again.
+        Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
         Assert.Empty(await GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token)));
         Assert.True(told);
 
@@ -266,8 +264,8 @@ public sealed class SessionTreesTests
     /// In an engine's session that located its main checkout, an agent's tree made, deleted, made and told, and deleted
     /// again starts only the git its work needs: the main checkout's HEAD read once for the making and the room its files
     /// take, those files listed once for every tree made at the commit, where the main checkout keeps its objects kept
-    /// from the making's own asking, the main checkout's git directory asked once, and an agent's repository's mark and
-    /// borrowing asked once of each tree, whichever of its telling and its locating asks first. Every git runs untranslated.
+    /// from the making's own asking, the main checkout's git directory asked once, and an agent's repository's mark, its
+    /// borrowing and where it is never asked again of a tree whose making proved them. Every git runs untranslated.
     /// </summary>
     [Fact]
     public async Task InASession_AnAgentsTreeMadeToldAndDeleted_StartsOnlyTheGitItsWorkNeeds_EachUntranslated()
@@ -282,31 +280,30 @@ public sealed class SessionTreesTests
             Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
             Assert.Equal(Made(listed: bounded), await GitsOfAsync(counted, () => kit.CreateReadingAgentAsync("ag")));
 
-            // Deleted unlocated: the main checkout's git directory and the tree's, the tree told as the agent's by its mark
-            // and its borrowing, its findings, the look again before its files go, and its keepalives - its own configuration's
-            // tree located by what the telling asked of it, git asked nothing more.
+            // Deleted: the main checkout's git directory; its findings, its HEAD told with its status; the look again before
+            // its files go, told so too; and its keepalives, both at once - the tree told as the agent's, and located, by what
+            // its making proved of it, git asked nothing more.
             Assert.Equal(
                 [
-                    "git rev-parse", "git rev-parse", "git count-objects",
-                    "git status", "git ls-files", "git rev-parse", "git rev-list",
-                    "git status", "git rev-parse", "git rev-list",
-                    "git update-ref", "git update-ref",
+                    "git rev-parse",
+                    "git status", "git ls-files", "git rev-list",
+                    "git status", "git rev-list",
+                    "git update-ref",
                 ],
                 await GitsOfAsync(counted, () => DeletedAsync(kit, "ag")));
 
             // Made again at the same commit: its files are not listed again.
             Assert.Equal(Made(listed: false), await GitsOfAsync(counted, () => kit.CreateReadingAgentAsync("ag2")));
 
-            // Located, its main checkout's objects known from the making.
-            Assert.Equal(LocatedAgent, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Worktree("ag2"), Token)));
+            // Located by what its making proved of it.
+            Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Worktree("ag2"), Token)));
 
-            // Deleted once located: neither its mark nor its borrowing is asked again, nor the main checkout's git directory.
+            // Deleted: the main checkout's git directory is not asked again.
             Assert.Equal(
                 [
-                    "git rev-parse",
-                    "git status", "git ls-files", "git rev-parse", "git rev-list",
-                    "git status", "git rev-parse", "git rev-list",
-                    "git update-ref", "git update-ref",
+                    "git status", "git ls-files", "git rev-list",
+                    "git status", "git rev-list",
+                    "git update-ref",
                 ],
                 await GitsOfAsync(counted, () => DeletedAsync(kit, "ag2")));
         }
@@ -316,6 +313,219 @@ public sealed class SessionTreesTests
         // Untranslated, but the checkout an agent's tree is made with, which git runs hooks for: it keeps the person's locale.
         Assert.Contains(gits, git => CountingProcesses.Named(git) == "git checkout");
         Assert.All(gits, git => Assert.Equal(CountingProcesses.Named(git) == "git checkout" ? null : GitOwnSettings.Locale, git.Environment.GetValueOrDefault(GitOwnSettings.LocaleVariable)));
+    }
+
+    /// <summary>
+    /// What a session kept of an agent's repository is served only while the two files it was found in hold what they held:
+    /// its configuration changed by its agent's work, a hook or another command - in a key that says nothing of it, in its
+    /// mark - or the file naming the objects it borrows, git is asked anew, and what the files say now is answered; what is
+    /// found then is kept as they stand then.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsTreeWhoseOwnFilesChangeInASession_IsAskedOfAnew_AndToldAsTheySayNow()
+    {
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem);
+        var address = WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag");
+
+        using var session = EngineSession.Begin();
+        _ = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var main = (await kit.Harness.GitClient.GetMainWorktreeAsync(kit.Main, Token))!.Path;
+        var configuration = Path.Combine(tree, ".git", "config");
+        var alternates = Path.Combine(tree, ".git", "objects", "info", "alternates");
+        var told = false;
+        Task<IReadOnlyList<string>> AskedAsync() => GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token));
+
+        Assert.Empty(await AskedAsync());
+        Assert.True(told);
+
+        // A key that says nothing of what is kept: asked anew, answered the same, and kept again.
+        var held = File.ReadAllText(configuration);
+        File.WriteAllText(configuration, held + "[user]\n\tname = another\n");
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+        Assert.Empty(await AskedAsync());
+
+        // Where it is was dropped with it: located anew, by the mark kept as the file stands now.
+        Assert.Equal(["git rev-parse", "git worktree"], await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
+        Assert.Empty(await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
+
+        // Its mark another agent's: none of this one's.
+        File.WriteAllText(configuration, held.Replace($"{OrchestrationKit.Orchestrator}/ag", $"{OrchestrationKit.Orchestrator}/other", StringComparison.Ordinal));
+        Assert.Empty(await AskedAsync());
+        Assert.False(told);
+
+        File.WriteAllText(configuration, held);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+
+        // It borrows the main checkout's objects no more.
+        var borrowed = File.ReadAllText(alternates);
+        File.WriteAllText(alternates, string.Empty);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.False(told);
+
+        File.WriteAllText(alternates, borrowed);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+        Assert.Empty(await AskedAsync());
+    }
+
+    /// <summary>
+    /// Every file git finds an agent's repository by is one of those a kept answer is held to: a <c>commondir</c>, read first,
+    /// that leads to another repository, a <c>config.worktree</c>, a <c>HEAD</c> that makes it none - each asks git anew, and
+    /// a commondir naming the directory itself, as an isolated launch leaves one, keeps what is found as none does.
+    /// </summary>
+    [Fact]
+    public async Task EveryFileGitFindsAnAgentsRepositoryBy_ChangedInASession_HasItAskedOfAnew()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
+        var repositories = new AgentRepositories(kit.Harness.GitClient, kit.Harness.FileSystem);
+        var address = WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag");
+
+        using var session = EngineSession.Begin();
+        _ = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var main = (await kit.Harness.GitClient.GetMainWorktreeAsync(kit.Main, Token))!.Path;
+        var told = false;
+        string Own(params string[] file) => Path.Combine([tree, ".git", .. file]);
+        Task<IReadOnlyList<string>> AskedAsync() => GitsOfAsync(counted, async () => told = await repositories.IsAtAsync(main, address, tree, Token));
+
+        // Another repository's refs and objects: it borrows nothing there, and nothing is kept of it while it leads there.
+        File.WriteAllText(Own("commondir"), Path.Combine(elsewhere.Path, ".git") + "\n");
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.False(told);
+
+        File.Delete(Own("commondir"));
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+
+        // The directory itself: git reads the same files as with none.
+        File.WriteAllText(Own("commondir"), ".\n");
+        Assert.Empty(await AskedAsync());
+        Assert.True(told);
+
+        File.WriteAllText(Own("config.worktree"), "[core]\n\tbare = false\n");
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+        Assert.Empty(await AskedAsync());
+
+        // Its objects borrowed through another repository's file, which may change with nothing of the tree's: never kept.
+        var alternates = Own("objects", "info", "alternates");
+        var borrowed = File.ReadAllText(alternates);
+        File.WriteAllText(Path.Combine(elsewhere.Path, ".git", "objects", "info", "alternates"), borrowed);
+        File.WriteAllText(alternates, Path.Combine(elsewhere.Path, ".git", "objects") + "\n");
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        File.WriteAllText(alternates, borrowed);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+
+        // A HEAD that names nothing: the directory is no repository, and what was kept of it answers for it no more.
+        var head = File.ReadAllText(Own("HEAD"));
+        File.WriteAllText(Own("HEAD"), "nothing\n");
+        _ = await Assert.ThrowsAsync<HarnessException>(AskedAsync);
+        File.WriteAllText(Own("HEAD"), head);
+        Assert.Equal(["git count-objects"], await AskedAsync());
+        Assert.True(told);
+    }
+
+    /// <summary>
+    /// Where a tree is, asked before it was told as an agent's, is held to its files as they stood before that asking: a work
+    /// tree named between the two is never answered by what was found before it.
+    /// </summary>
+    [Fact]
+    public async Task WhereATreeIs_KeptBeforeItWasToldAsAnAgents_IsHeldToItsFilesAsTheyStoodThen()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await PrepareAsync(temp);
+        var git = kit.Harness.GitClient;
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var main = (await git.GetMainWorktreeAsync(kit.Main, Token))!.Path;
+        var asked = 0;
+        Task<GitLocation?> WhereAsync() => SessionTrees.LocationAsync(tree, kit.Harness.FileSystem, () => { asked++; return git.GetLocationAsync(tree, Token); });
+
+        using var session = EngineSession.Begin();
+        Assert.Equal(string.Empty, (await WhereAsync())!.Prefix);
+        _ = await WhereAsync();
+        Assert.Equal(1, asked);
+
+        Directory.CreateDirectory(Path.Combine(tree, "elsewhere"));
+        await kit.GitAsync(tree, "config", "core.worktree", Path.Combine(tree, "elsewhere"));
+        Assert.True(await new AgentRepositories(git, kit.Harness.FileSystem).IsAtAsync(main, WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag"), tree, Token));
+
+        Assert.Equal(await git.GetLocationAsync(tree, Token), await WhereAsync());
+        Assert.Equal(2, asked);
+    }
+
+    /// <summary>
+    /// A file the configuration includes says nothing of where a repository is: a work tree it names moves nothing git
+    /// answers, so what is kept is held to none of them.
+    /// </summary>
+    [Fact]
+    public async Task AWorkTreeNamedByAnIncludedFile_MovesNothingGitAnswersOfWhereATreeIs()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await PrepareAsync(temp);
+        var git = kit.Harness.GitClient;
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var included = Path.Combine(tree, ".git", "included");
+        File.WriteAllText(included, string.Empty);
+        File.AppendAllText(Path.Combine(tree, ".git", "config"), "[include]\n\tpath = included\n");
+        var before = await git.GetLocationAsync(tree, Token);
+        var root = await git.GetRepositoryRootAsync(tree, Token);
+
+        Directory.CreateDirectory(Path.Combine(tree, "elsewhere"));
+        File.WriteAllText(included, "[core]\n\tworktree = ../elsewhere\n");
+
+        Assert.Equal("../elsewhere", (await kit.Harness.RunGitAsync(tree, ["config", "core.worktree"], Token)).StandardOutput.Trim());
+        Assert.Equal(before, await git.GetLocationAsync(tree, Token));
+        Assert.Equal(root, await git.GetRepositoryRootAsync(tree, Token));
+    }
+
+    /// <summary>
+    /// Nothing a session keeps answers for what an agent's tree holds: a commit made in it once it was made, by a git that is
+    /// not the tool's, is counted by the next look, and keeps the tree from a deletion that discards nothing it was not asked to.
+    /// </summary>
+    [Fact]
+    public async Task ACommitMadeInAnAgentsTreeInASession_IsSeenByTheNextLook()
+    {
+        using var temp = new TempDirectory();
+        var (kit, _) = await PrepareAsync(temp);
+        var inspector = new WorktreeInspector(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.Output);
+
+        using var session = EngineSession.Begin();
+        _ = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var main = (await kit.Harness.GitClient.GetMainWorktreeAsync(kit.Main, Token))!.Path;
+        var identity = await inspector.IdentifyAsync(main, WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag"), tree, Token);
+        var based = await kit.Harness.GitClient.ResolveCommitAsync(main, "HEAD", Token);
+        var found = await inspector.FindAsync(main, tree, identity, [], Token);
+
+        Assert.Equal(WorktreeMembership.AgentRepository, identity.Membership);
+        Assert.Equal((based, 0, 0), (found.Head, found.Commits, found.Changes.Count));
+
+        await kit.GitAsync(tree, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--allow-empty", "-m", "made inside");
+        File.WriteAllText(Path.Combine(tree, "new.txt"), "new\n");
+        var at = await kit.Harness.GitClient.ResolveCommitAsync(tree, "HEAD", Token);
+        var again = await inspector.LookAgainAsync(main, tree, identity, [], Token);
+        var whole = await inspector.FindAsync(main, tree, identity, [], Token);
+
+        Assert.NotEqual(based, at);
+        Assert.Equal((at, 1), (again.Head, again.Commits));
+        Assert.Equal("new.txt", Assert.Single(again.Changes).Path);
+        Assert.Equal((at, 1), (whole.Head, whole.Commits));
+        Assert.Equal("new.txt", Assert.Single(whole.Changes).Path);
     }
 
     private static async Task DeletedAsync(OrchestrationKit kit, string agent)

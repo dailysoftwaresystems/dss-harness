@@ -112,6 +112,7 @@ public sealed record FlowOwnChanges(
             : before.Changes.Select(was => OrchestrationRules.RelativePathProblem(was.Change.Path, "a path of what its changes changed was before")).FirstOrDefault(problem => problem is not null) is { } path ? path
             : before.Changes.GroupBy(was => was.Change).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"it says what '{twice.Key.Id ?? twice.Key.Path}' changed was before it twice"
             : before.Steps.Keys.Any(string.IsNullOrWhiteSpace) ? "what its changes changed was before them names a place by nothing"
+            : before.Lacking?.Select(lacked => lacked is not { Lack: { } lack, Files.Count: > 0 } ? "it says something was lacking on a side of its changes, and not what, or of which files" : lack.Problem()).FirstOrDefault(problem => problem is not null) is { } lacking ? lacking
             : null;
 }
 

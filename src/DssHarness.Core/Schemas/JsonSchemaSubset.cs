@@ -181,6 +181,10 @@ public static class JsonSchemaSubset
         {
             parsed = JsonDepth.ParseNode(text);
         }
+        catch (JsonNameTwiceException ex)
+        {
+            return new WholeSchema(null, TookIn: false, [$"$: {ex.Message}"]);
+        }
         catch (JsonException ex)
         {
             return new WholeSchema(null, TookIn: false, [$"$: is not JSON ({ex.Message})"]);
@@ -1695,16 +1699,16 @@ public static class JsonSchemaSubset
         // A number's bounds held exactly, as each is written, however many digits or however large an exponent.
         if (document is JsonValue number && number.GetValueKind() == JsonValueKind.Number)
         {
-            var value = number.ToJsonString();
+            var value = number.ToText();
 
-            if (said["minimum"] is JsonValue least && CompareNumbers(value, least.ToJsonString()) < 0)
+            if (said["minimum"] is JsonValue least && CompareNumbers(value, least.ToText()) < 0)
             {
-                problems.Add(new Worded(at, $"{value} is less than {least.ToJsonString()}, the least it may be"));
+                problems.Add(new Worded(at, $"{value} is less than {least.ToText()}, the least it may be"));
             }
 
-            if (said["maximum"] is JsonValue most && CompareNumbers(value, most.ToJsonString()) > 0)
+            if (said["maximum"] is JsonValue most && CompareNumbers(value, most.ToText()) > 0)
             {
-                problems.Add(new Worded(at, $"{value} is more than {most.ToJsonString()}, the most it may be"));
+                problems.Add(new Worded(at, $"{value} is more than {most.ToText()}, the most it may be"));
             }
         }
 
@@ -1853,7 +1857,7 @@ public static class JsonSchemaSubset
     /// <param name="value">The value, as the document holds it.</param>
     /// <returns>The number's sign, digits and point (<see cref="Scientific"/>); <see langword="null"/> for no number, or one that is not whole.</returns>
     private static (int Sign, string Digits, (int Sign, string Digits) Point)? WholeRead(JsonNode? value)
-        => value is JsonValue number && number.GetValueKind() == JsonValueKind.Number && Scientific(number.ToJsonString()) is var read && IsWhole(read)
+        => value is JsonValue number && number.GetValueKind() == JsonValueKind.Number && Scientific(number.ToText()) is var read && IsWhole(read)
             ? read
             : null;
 
@@ -2110,7 +2114,7 @@ public static class JsonSchemaSubset
         ArgumentNullException.ThrowIfNull(least);
         ArgumentNullException.ThrowIfNull(most);
 
-        if (WholeRead(value) is not { } read || value!.ToJsonString() is var written && (CompareNumbers(written, least) < 0 || CompareNumbers(written, most) > 0))
+        if (WholeRead(value) is not { } read || value!.ToText() is var written && (CompareNumbers(written, least) < 0 || CompareNumbers(written, most) > 0))
         {
             return null;
         }
@@ -2320,7 +2324,7 @@ public static class JsonSchemaSubset
             null => "null",
             JsonObject => "an object",
             JsonArray => "an array",
-            _ => document.ToJsonString(Written),
+            _ => document.ToText(Written),
         };
 }
 

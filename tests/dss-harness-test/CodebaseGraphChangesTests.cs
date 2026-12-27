@@ -996,7 +996,10 @@ public sealed class CodebaseGraphChangesTests
 
         Assert.Contains(changes, change => change.Id == "python:check_cart.check_more");
         Assert.True(before.PartsOf("python:check_cart.check_more") is [{ Node.Test: true }]);
-        Assert.Equal(Json(CodebaseAffected.Before(before, after, changes)), Json(compared.Before));
+
+        // No checker binds the tree here, which is said of the side too.
+        Assert.Equal("python", Assert.Single(compared.Before!.Lacking!).Lack.Language);
+        Assert.Equal(Json(CodebaseAffected.Before(before, after, changes) with { Lacking = null }), Json(compared.Before with { Lacking = null }));
         Assert.Equal(Json(compared.Before), Json(again.Before));
 
         static string Json(GraphBefore? made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);

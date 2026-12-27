@@ -268,6 +268,21 @@ public sealed class PublishStepRunnerTests
         Assert.Equal(theirs, (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
     }
 
+    /// <summary>A push git refuses, whose hooks a <c>dotnet</c> could not run in, fails the step with that beside git's words: the hook's own do not say it.</summary>
+    [Fact]
+    public async Task ARefusedPush_SaysWhatKeptItsHooksDotnetFromRunning()
+    {
+        using var temp = new TempDirectory();
+        using var remote = new TempDirectory();
+        var kit = await PushingToAsync(temp, remote);
+        var publisher = Substitute.For<IGitPublisher>();
+        publisher.PushAsync(default!, default!, default!, default!, default, default, Token).ReturnsForAnyArgs(Task.FromException<bool>(new HarnessException(HarnessExit.CommandFailed, "git did not push: the hook says no")));
+
+        var refused = await Push(kit, publisher, TestIsolation.Under(new PassThroughMechanism(), unreadied: ".NET SDK 1 has run nothing")).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
+
+        Assert.Equal((false, HarnessExit.CommandFailed, "git did not push: the hook says no. .NET SDK 1 has run nothing."), (refused.Passed, refused.Exit, refused.Error));
+    }
+
     /// <summary>
     /// The step's own remote is the one pushed to; one the repository does not have, none that is the one the run's
     /// branch goes to, no remote at all, a branch with no commit yet and a detached HEAD are each refused (13), and

@@ -39,6 +39,28 @@ public sealed class FileHoldsTests
     }
 
     /// <summary>
+    /// A failure is another program's hold where that is all it says: a read a hold refused, said in other words too, and two
+    /// such reads together, the first told; one beside anything else, and anything else, is none. Red where one hold among
+    /// other failures is taken for a wait's to look past, or where other words lose it.
+    /// </summary>
+    [Fact]
+    public void AFailureIsAHold_WhereNothingElseIsAmongIt()
+    {
+        var owner = new FileHeld("owner.json", "it is in use");
+        var held = new HarnessException(HarnessExit.FileFailed, "'owner.json' could not be read.") { Held = owner };
+        var other = new HarnessException(HarnessExit.FileFailed, "'flow.json' could not be read.") { Held = new FileHeld("flow.json", "it is in use") };
+        var denied = new HarnessException(HarnessExit.FileFailed, "'stop.json' could not be read: access is denied.");
+
+        Assert.Same(owner, FileHeld.Among(held));
+        Assert.Same(owner, FileHeld.Among(KnownCauses.InOtherWords(held, why => $"nothing was asked: {why}")));
+        Assert.Same(owner, FileHeld.Among(KnownCauses.UnplacedInOtherWords(held, why => $"nothing was asked: {why}")));
+        Assert.Same(owner, FileHeld.Among(KnownCauses.BesideFailure(held, other)!));
+        Assert.Null(FileHeld.Among(KnownCauses.BesideFailure(held, denied)!));
+        Assert.Null(FileHeld.Among(denied));
+        Assert.Null(FileHeld.Among(new IOException("it is in use")));
+    }
+
+    /// <summary>
     /// Every record that says how work stands is removed once a scanner that looks at it lets go, nothing failing and nothing
     /// said to be left: a child's session at its end, a claim given up, a request to stop forgotten or taken from the store,
     /// each with the file that tells its system. Red where one is removed by a single try.

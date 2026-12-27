@@ -56,11 +56,12 @@ public sealed class FlowRecoverTests
         /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            Started.Add(run.Spelling);
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
             Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
 
-            Started.Add(run.Spelling);
-
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run);
+            return script(run);
         }
 
         /// <inheritdoc/>

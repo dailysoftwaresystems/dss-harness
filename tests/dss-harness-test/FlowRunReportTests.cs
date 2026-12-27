@@ -942,12 +942,13 @@ public sealed class FlowRunReportTests
             [
                 new AffectedUnit("A.1", AffectedSources.Changes, ["t:A"], [new ChangeAsked("src/a.cs")], []),
                 new AffectedUnit("Check.1", AffectedSources.Named, [], [], []),
+                new AffectedUnit("Check.2", AffectedSources.Named, [], [], []),
                 new AffectedUnit("Smoke.1", AffectedSources.Filter, [], [], []),
             ],
             [],
             false)
         {
-            NamedUnits = [new AffectedNamedUnits("Check.1", ["Check.1"]), new AffectedNamedUnits("Gone", [])],
+            NamedUnits = [new AffectedNamedUnits("Check.1", ["Check.1"]), new AffectedNamedUnits("Check.2", ["Check.2"]), new AffectedNamedUnits("Gone", [])],
             Filters = ["Smoke*"],
         };
         var whole = new AffectedLeg("native", 0, [], [], true) { WholeBecause = "noGraph: the run graphs no codebase" };
@@ -956,8 +957,9 @@ public sealed class FlowRunReportTests
         {
             Item = "items[0]",
             Name = "a",
-            Named = [new AffectedNamed("Check.1", AffectedNamers.Check), new AffectedNamed("Gone", AffectedNamers.Check), new AffectedNamed("Plan.1", AffectedNamers.Plan)],
+            Named = [new AffectedNamed("Check.1", AffectedNamers.Check), new AffectedNamed("Check.2", AffectedNamers.Check), new AffectedNamed("Gone", AffectedNamers.Check), new AffectedNamed("Plan.1", AffectedNamers.Plan)],
             Legs = [chose],
+            Ran = [new FlowAffectedRan("wsl", "Check.1", AgainOutcomes.Red, [], "items[0].verify", Began)],
             Untested = [untested],
             Nowhere = ["Gone"],
         };
@@ -971,21 +973,23 @@ public sealed class FlowRunReportTests
         Assert.Equal(["items[0]", "items[1]", "verify"], affected["entries"]!.AsArray().Select(entry => entry!["id"]!.GetValue<string>()));
         Assert.Equal([a.Told(), b.Told(), step.Told()], affected["entries"]!.AsArray().Select(entry => entry!["said"]!.GetValue<string>()));
         Assert.Equal(
-            """[{"id":"wsl","listed":3,"changes":1,"named":1,"filter":1,"whole":null}]""",
+            """[{"id":"wsl","listed":3,"changes":1,"named":2,"filter":1,"whole":null}]""",
             affected["entries"]![0]!["legs"]!.ToJsonString());
         Assert.Equal(["Check.1"], affected["entries"]![0]!["missed"]!.AsArray().Select(unit => unit!.GetValue<string>()));
+        Assert.Equal(["Check.2"], affected["entries"]![0]!["besides"]!.AsArray().Select(unit => unit!.GetValue<string>()));
         Assert.Empty(affected["entries"]![1]!["missed"]!.AsArray());
         Assert.Equal(
-            """{"entries":3,"changes":1,"named":1,"filter":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":1}""",
+            """{"entries":3,"changes":1,"named":2,"filter":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":1,"besides":1}""",
             affected["totals"]!.ToJsonString());
 
         string[] lines =
         [
             a.Told(),
-            "the graph missed 'Check.1' of 'items[0]': a check named it, and a unit a leg's runner lists for it was chosen for no change",
+            "the graph missed 'Check.1' of 'items[0]': a check named it, no change chose it, and it failed",
+            "run besides 'Check.2' of 'items[0]': a check named it, no change chose it, and no run of the item named it red",
             b.Told(),
             step.Told(),
-            "in all, 3 entr(ies): unit(s) chosen for the changes 1, named 1, listed under a filter as a person wrote it 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 1",
+            "in all, 3 entr(ies): unit(s) chosen for the changes 1, named 2, listed under a filter as a person wrote it 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 1; unit(s) run besides 1",
         ];
 
         Assert.Contains($"affected tests:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);

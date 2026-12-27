@@ -52,14 +52,13 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     /// names none it ran with - its line of them absent or empty, a line a test printed after the header none; one that names
     /// any leaves it untold, naming them, and one whose output shows no header - <c>-q</c> and <c>--no-header</c> leave it
     /// out, the latter its platform's line with it - or cannot be read leaves it unread, as one whose header names no root
-    /// directory does - and its output whose summary is not its last line, as <c>-q</c> prints it, beside. A pytest before 8
-    /// names its configuration file in the line of its root directory, where it is read as a later one's own line is. Every
+    /// directory does - and its output whose summary is not its last line, as <c>-q</c> prints it, beside. Every
     /// other ending says why its run may have failed beyond them, by what pytest ends with it for, whatever it printed.
     /// </summary>
     /// <param name="exitCode">What pytest ended with; none where it ended otherwise.</param>
     /// <param name="output">
     /// What it printed: <c>plugins</c>, <c>none</c>, <c>empty</c>, <c>later</c>, <c>quiet</c>, <c>no-header</c>,
-    /// <c>no-platform</c>, <c>no-root</c>, <c>before-8</c> - whose configuration file loads a plugin - or <c>unread</c> where
+    /// <c>no-platform</c>, <c>no-root</c> or <c>unread</c> where
     /// it cannot be read.
     /// </param>
     /// <param name="beyond">Why its run may have failed beyond its red tests; empty where its failure is theirs alone.</param>
@@ -72,7 +71,6 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData(1, "no-header", Ends1 + NoHeader)]
     [InlineData(1, "no-platform", Ends1 + NoHeader)]
     [InlineData(1, "no-root", Ends1 + "its header names no root directory, so neither its configuration file nor which conftest.py files pytest loads for its tests is read")]
-    [InlineData(1, "before-8", Ends1 + "the addopts of 'pytest.ini', its configuration file, loads the plugin tests.plug with -p")]
     [InlineData(1, "unread", Ends1 + "its output could not be read, so which plugins it ran with is not read: " + PhaseOutputTests.Unread.Said)]
     [InlineData(0, "none", "pytest ended 0, which it ends with where no test it ran failed, so what failed its run is none of its tests")]
     [InlineData(2, "none", "pytest ended 2, which it ends with where its run was interrupted")]
@@ -96,17 +94,16 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
             "no-header" => Starts + Ran + Summary,
             "no-platform" => Starts + "rootdir: {root}\nplugins: \n" + Ran + Summary,
             "no-root" => Starts + Versions + Ran + Summary,
-            "before-8" => Starts + Versions + "rootdir: {root}, configfile: pytest.ini, testpaths: tests\n" + Ran + Summary,
             _ => Starts + Platform + Ran + Summary,
         };
-        _temp.WriteFile("pytest.ini", output == "before-8" ? "[pytest]\naddopts = -p tests.plug\n" : "[pytest]\n");
+        _temp.WriteFile("pytest.ini", "[pytest]\n");
         var ended = Ended(exitCode, Shards.RootedIn(printed, _temp.Path), Tests(Given));
 
         Assert.Equal(beyond.Length == 0 ? null : beyond, await _strategy.BeyondAsync(output == "unread" ? ended with { Output = new PhaseOutputTests.Unread() } : ended, TestContext.Current.CancellationToken));
         Assert.Equal(
             "its exit code 1, which pytest ends with where tests it collected and ran failed - and with none of its other codes: 2 where its run "
                 + "was interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - where its header names a final "
-                + "release from 7.0.0 through 9.2, each rule that differs between them read as that version holds it; it was started as pytest "
+                + "release from 9.0.0 through 9.2; it was started as pytest "
                 + "found on its search path, as the script an installer writes for pytest's command, or as Python given -m pytest where it "
                 + "starts holds no module or package of pytest's name; its reports hold an outcome of each test it was to run - each a shard "
                 + "was dealt, or as many as it says it collected, with no error collecting - its output says nothing between rows of ! and "
@@ -116,14 +113,14 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
                 + "report goes there too and leaves the run untold - and no -x, --maxfail or --stepwise "
                 + "stops it early; and it loads no plugin beyond pytest's own: its "
                 + "header names none, -p names none but one it unloads (no:) on its command line, in PYTEST_ADDOPTS, in an addopts -o gives "
-                + "or in its configuration file's addopts, each file of arguments (@) read in place as its version reads them, PYTEST_PLUGINS "
+                + "or in its configuration file's addopts, each file of arguments (@) read in place, PYTEST_PLUGINS "
                 + "is not set, no test module or package's __init__.py it may import binds pytest_plugins at its top, and no conftest.py pytest "
                 + "may load for its tests binds pytest_plugins or any other name that begins pytest_, a hook's, at its top - none of them "
                 + "binding a name there by code no statement of it says, globals(), exec or its own module through sys.modules - one in each "
                 + "directory from each path it is given - its testpaths, or where it starts, where it is given none - up to its root "
-                + "directory, or past it up to where --confcutdir or its configuration file's directory stops it, a pytest before 8.0 that "
-                + "reads neither not read, and each below a directory it is given, ignored or not, as its tree's listing lists them, but in a "
-                + "directory pytest passes by - its norecursedirs, a virtual environment as its version knows one, __pycache__",
+                + "directory, or past it up to where --confcutdir or its configuration file's directory stops it, "
+                + "and each below a directory it is given, ignored or not, as its tree's listing lists them, but in a "
+                + "directory pytest passes by - its norecursedirs, a virtual environment, __pycache__",
             _strategy.Tells);
         Assert.Null(((ITestShardStrategy)_strategy).Untold);
     }
@@ -428,17 +425,12 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     }
 
     /// <summary>
-    /// A failed run is read by the rules of the pytest its header names, each that differs between its versions as that
-    /// version holds it: known are its final releases from 7.0.0 through 9.2, and any other - a pre-release, a development
-    /// build, an older or a newer one - leaves it untold, naming it. A pytest before 8.0 that reads no configuration file and
-    /// is given no <c>--confcutdir</c> loads each conftest.py up to its file system's root, which is not read; a virtual
-    /// environment it passes by is one by an activate script before 8.3 - in <c>Scripts</c> on Windows - by its
-    /// <c>pyvenv.cfg</c> from 8.3 and by a conda environment's history from 8.3.2 too; and a word that begins with <c>@</c>
-    /// names a file of arguments from 8.2, before which it is a path - and of a version whose rules are not read, it is read
-    /// as neither.
+    /// A failed run is read where the pytest its header names is one whose rules are read, its final releases from 9.0.0
+    /// through 9.2: any other - a pre-release, a development build, an older or a newer one - leaves it untold, naming it. A
+    /// virtual environment it passes by is one by its <c>pyvenv.cfg</c> or by a conda environment's history, never by an
+    /// activate script; and a file of arguments its command names is not read of any other version.
     /// </summary>
     /// <param name="version">The version of pytest its header names.</param>
-    /// <param name="platform">The operating system it ran on.</param>
     /// <param name="line">The run's command, its words parted by <c>|</c>.</param>
     /// <param name="files">
     /// Each file there, from where its tests start, parted by <c>|</c>: a conftest.py that declares a hook, a pytest.ini that
@@ -446,30 +438,21 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     /// </param>
     /// <param name="beyond">Why its run may have failed beyond its red tests, after what pytest ends 1 for; empty where it may not.</param>
     [Theory]
-    [InlineData("9.2.0", PlatformNames.Linux, Given, "", "")]
-    [InlineData("9.2.7", PlatformNames.Linux, Given, "", "")]
-    [InlineData("7.0.0", PlatformNames.Linux, Given, "pytest.ini", "")]
-    [InlineData("9.3.0", PlatformNames.Linux, Given, "", "its header names pytest 9.3.0, a version whose rules are not read here: those of its final releases from 7.0.0 through 9.2 are")]
-    [InlineData("10.0.0", PlatformNames.Linux, Given, "", "its header names pytest 10.0.0, a version whose rules are not read here: those of its final releases from 7.0.0 through 9.2 are")]
-    [InlineData("6.2.5", PlatformNames.Linux, Given, "", "its header names pytest 6.2.5, a version whose rules are not read here: those of its final releases from 7.0.0 through 9.2 are")]
-    [InlineData("9.1", PlatformNames.Linux, Given, "", "its header names pytest 9.1, a version whose rules are not read here: those of its final releases from 7.0.0 through 9.2 are")]
-    [InlineData("9.1.0rc1", PlatformNames.Linux, Given, "","its header names pytest 9.1.0rc1, a version whose rules are not read here: those of its final releases from 7.0.0 through 9.2 are")]
-    [InlineData("9.2.1.dev3+g0123abc", PlatformNames.Linux, Given, "", "its header names pytest 9.2.1.dev3+g0123abc, a version whose rules are not read here: those of its final releases from 7.0.0 through 9.2 are")]
-    [InlineData("7.4.4", PlatformNames.Linux, Given, "", "pytest 7.4.4, before 8.0, loads each conftest.py up to its file system's root where it reads no configuration file and is given no --confcutdir, and those above its tree are not read")]
-    [InlineData("7.4.4", PlatformNames.Linux, "pytest|--confcutdir=.|tests/test_cart.py::test_adds", "", "")]
-    [InlineData("8.0.0", PlatformNames.Linux, Given, "", "")]
-    [InlineData("8.2.2", PlatformNames.Linux, "pytest|tests", "tests/env/bin/activate|tests/env/lib/conftest.py", "")]
-    [InlineData("8.3.0", PlatformNames.Linux, "pytest|tests", "tests/env/bin/activate|tests/env/lib/conftest.py", UnknownEnvironment)]
-    [InlineData("8.2.2", PlatformNames.Windows, "pytest|tests", "tests/env/Scripts/Activate.ps1|tests/env/lib/conftest.py", "")]
-    [InlineData("8.2.2", PlatformNames.Windows, "pytest|tests", "tests/env/bin/activate|tests/env/lib/conftest.py", UnknownEnvironment)]
-    [InlineData("8.2.2", PlatformNames.Linux, "pytest|tests", "tests/env/pyvenv.cfg|tests/env/lib/conftest.py", UnknownEnvironment)]
-    [InlineData("8.3.0", PlatformNames.Linux, "pytest|tests", "tests/env/pyvenv.cfg|tests/env/lib/conftest.py", "")]
-    [InlineData("8.3.1", PlatformNames.Linux, "pytest|tests", "tests/env/conda-meta/history|tests/env/lib/conftest.py", UnknownEnvironment)]
-    [InlineData("8.3.2", PlatformNames.Linux, "pytest|tests", "tests/env/conda-meta/history|tests/env/lib/conftest.py", "")]
-    [InlineData("8.2.0", PlatformNames.Linux, "pytest|@args.txt", "args.txt", "its command line loads the plugin tests.plug with -p")]
-    [InlineData("8.1.2", PlatformNames.Linux, "pytest|@args.txt", "args.txt", "")]
-    [InlineData("9.3.0", PlatformNames.Linux, "pytest|@args.txt", "args.txt", "its header names pytest 9.3.0, a version whose rules are not read here: those of its final releases from 7.0.0 through 9.2 are; its command line gives '@args.txt', which a pytest from 8.2 reads as the file of arguments 'args.txt' and an earlier one as a path, and which version ran is not read, so which plugins it loads is not read")]
-    public async Task AFailedRun_IsReadByTheRulesOfThePytestItsHeaderNames_AndUntoldOfAnyOther(string version, string platform, string line, string files, string beyond)
+    [InlineData("9.2.0", Given, "", "")]
+    [InlineData("9.2.7", Given, "", "")]
+    [InlineData("9.0.0", Given, "", "")]
+    [InlineData("9.3.0", Given, "", "its header names pytest 9.3.0, a version whose rules are not read here: those of its final releases from 9.0.0 through 9.2 are")]
+    [InlineData("10.0.0", Given, "", "its header names pytest 10.0.0, a version whose rules are not read here: those of its final releases from 9.0.0 through 9.2 are")]
+    [InlineData("8.4.2", Given, "", "its header names pytest 8.4.2, a version whose rules are not read here: those of its final releases from 9.0.0 through 9.2 are")]
+    [InlineData("9.1", Given, "", "its header names pytest 9.1, a version whose rules are not read here: those of its final releases from 9.0.0 through 9.2 are")]
+    [InlineData("9.1.0rc1", Given, "", "its header names pytest 9.1.0rc1, a version whose rules are not read here: those of its final releases from 9.0.0 through 9.2 are")]
+    [InlineData("9.2.1.dev3+g0123abc", Given, "", "its header names pytest 9.2.1.dev3+g0123abc, a version whose rules are not read here: those of its final releases from 9.0.0 through 9.2 are")]
+    [InlineData("9.0.0", "pytest|tests", "tests/env/bin/activate|tests/env/lib/conftest.py", UnknownEnvironment)]
+    [InlineData("9.0.0", "pytest|tests", "tests/env/pyvenv.cfg|tests/env/lib/conftest.py", "")]
+    [InlineData("9.0.0", "pytest|tests", "tests/env/conda-meta/history|tests/env/lib/conftest.py", "")]
+    [InlineData("9.0.0", "pytest|@args.txt", "args.txt", "its command line loads the plugin tests.plug with -p")]
+    [InlineData("8.4.2", "pytest|@args.txt", "args.txt", "its header names pytest 8.4.2, a version whose rules are not read here: those of its final releases from 9.0.0 through 9.2 are; its command line gives '@args.txt', which names the file of arguments 'args.txt', and which version ran is not read, so which plugins it loads is not read")]
+    public async Task AFailedRun_IsReadByTheRulesOfThePytestItsHeaderNames_AndUntoldOfAnyOther(string version, string line, string files, string beyond)
     {
         foreach (var file in files.Split('|', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -482,7 +465,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
             });
         }
 
-        var tests = Tests(line) with { Platform = platform };
+        var tests = Tests(line);
         var config = files.Split('|').Contains("pytest.ini", StringComparer.Ordinal) ? "pytest.ini" : string.Empty;
 
         Assert.Equal(beyond.Length == 0 ? null : Ends1 + beyond, await _strategy.BeyondAsync(Ended(1, Printed(config, version: version), tests), TestContext.Current.CancellationToken));
@@ -741,10 +724,10 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         """;
 
     /// <summary>
-    /// A file of arguments is read in its place where the pytest that runs reads one - from 8.2, as it says asked with
+    /// A file of arguments is read in its place, by the version pytest says it is asked with
     /// <c>--version</c> once as its tests are listed, and never before - for what refuses a split, for the listing and for each
     /// shard's command alike. Before it is asked such a word is read as nothing yet: no split is refused for it, and it is what
-    /// pytest collects by. A pytest before 8.2 is given the word itself, a path, and its listing's failure is said; a file that
+    /// pytest collects by. A file that
     /// cannot be read refuses the split, naming it, as a version whose rules are not read does, naming both, and one that says
     /// no version, or says one in an answer that did not end well; pytest is not asked where no word names such a file; and each shard's command is read by the version its
     /// listing says, none refusing it.
@@ -767,32 +750,24 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         Assert.Equal(["@gone.txt"], _strategy.CollectsBy(Tests("pytest|-q|@gone.txt")));
         Assert.Equal(["-c other.ini"], _strategy.CollectsBy(Tests("pytest|-c|other.ini|tests")));
 
-        // As its tests are listed, by the version it says: from 8.2 the file's words in its place, and the listing says it.
+        // As its tests are listed, by the version it says: the file's words in its place, and the listing says it.
         var asked = new List<string>();
-        var listing = await _strategy.ListAsync(Tests("pytest|@args.txt", Versioned(asked, "8.2.0", 0, Collected)), token);
+        var listing = await _strategy.ListAsync(Tests("pytest|@args.txt", Versioned(asked, "9.0.0", 0, Collected)), token);
 
         Assert.Equal(["pytest --version", "pytest -k adds -c other.ini --collect-only --verbosity=-1 tests"], asked);
-        Assert.Equal(["8.2.0"], listing.About);
+        Assert.Equal(["9.0.0"], listing.About);
 
         var tests = Tests("pytest|@args.txt");
         var run = Assert.Single(_strategy.Give(tests, listing, [Unit("tests/test_cart.py::test_adds")], Shards.Next(tests)));
 
         Assert.Equal($"pytest -k adds -c other.ini --junitxml={run.Report} --basetemp={run.Results}.basetemp -- tests/test_cart.py::test_adds", Line(run.Command));
 
-        // Before 8.2, the word itself, which pytest reads as a path: the listing's failure is what is said.
-        asked.Clear();
-
-        var path = await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("pytest|@tests.txt", Versioned(asked, "8.1.2", 4, "ERROR: file or directory not found: @tests.txt\n")), token));
-
-        Assert.Equal(["pytest --version", "pytest --collect-only --verbosity=-1 @tests.txt"], asked);
-        Assert.Equal("pytest did not list the tests it collected: it exited 4: ERROR: file or directory not found: @tests.txt. No test was run.", path.Message);
-
         // What refuses the split, as the version that runs reads the words; and a version whose rules are not read.
         const string Refused = "pytest cannot be given a choice of its tests as its command gives them: its args give ";
 
         Assert.Equal(
             Refused + "'-x', with which it stops before its last test, and a shard would report fewer than it was dealt. No test was run.",
-            (await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("pytest|@stop.txt", Versioned([], "8.2.0", 0, Collected)), token))).Message);
+            (await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("pytest|@stop.txt", Versioned([], "9.0.0", 0, Collected)), token))).Message);
         Assert.Equal(
             Refused + $"'@gone.txt', a file of arguments that could not be read: {missing}. No test was run.",
             (await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("pytest|@gone.txt", Versioned([], "9.2.0", 0, Collected)), token))).Message);
@@ -800,30 +775,30 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         asked.Clear();
 
         Assert.Equal(
-            Refused + "'@args.txt', which a pytest from 8.2 reads as the file of arguments 'args.txt' and an earlier one as a path, and the pytest "
-                + "that runs says it is pytest 9.3.0, a version whose rules are not read here: those of its final releases from 7.0.0 through 9.2 are. "
-                + "No test was run.",
+            Refused + "'@args.txt', which names the file of arguments 'args.txt', and the pytest "
+                + "that runs says it is pytest 9.3.0, a version whose rules are not read here: those of its final releases from 9.0.0 through 9.2 are: "
+                + "install one of those, or give the words that file holds in its place. No test was run.",
             (await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("pytest|@args.txt", Versioned(asked, "9.3.0", 0, Collected)), token))).Message);
         Assert.Equal(["pytest --version"], asked);
         Assert.Equal(
-            "pytest did not say which version it is - it exited 0 and said nothing - so whether it reads the file of arguments its command names is not known. No test was run.",
+            "pytest did not say which version it is - it exited 0 and said nothing - so the file of arguments its command names is not read. No test was run.",
             (await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("pytest|@args.txt", new Answers((_, _) => new ShardAnswer(0, string.Empty, string.Empty))), token))).Message);
         Assert.Equal(
-            "pytest did not say which version it is - it exited 3: INTERNALERROR> KeyError: 'rate' - so whether it reads the file of arguments its command names is not known. No test was run.",
-            (await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("pytest|@args.txt", new Answers((_, _) => new ShardAnswer(3, "pytest 8.2.0\n", "INTERNALERROR> KeyError: 'rate'\n"))), token))).Message);
+            "pytest did not say which version it is - it exited 3: INTERNALERROR> KeyError: 'rate' - so the file of arguments its command names is not read. No test was run.",
+            (await Assert.ThrowsAsync<HarnessException>(() => _strategy.ListAsync(Tests("pytest|@args.txt", new Answers((_, _) => new ShardAnswer(3, "pytest 9.0.0\n", "INTERNALERROR> KeyError: 'rate'\n"))), token))).Message);
 
         // Where no word names a file of arguments, pytest is not asked which it is.
         asked.Clear();
 
-        var plain = await _strategy.ListAsync(Tests("pytest|tests", Versioned(asked, "8.2.0", 0, Collected)), token);
+        var plain = await _strategy.ListAsync(Tests("pytest|tests", Versioned(asked, "9.0.0", 0, Collected)), token);
 
         Assert.Equal(["pytest --collect-only --verbosity=-1 tests"], asked);
         Assert.Empty(plain.About);
 
         // A listing that says no version gives no shard a word pytest may read either way.
         Assert.Equal(
-            "pytest cannot be given a shard's tests as its command gives them: its args give '@args.txt', which a pytest from 8.2 reads as the file of "
-                + "arguments 'args.txt' and an earlier one as a path, and which pytest runs is not known before it is asked. No test was run.",
+            "pytest cannot be given a shard's tests as its command gives them: its args give '@args.txt', which names the file of "
+                + "arguments 'args.txt', and which pytest runs is not known before it is asked. No test was run.",
             Assert.Throws<HarnessException>(() => _strategy.Give(tests, new TestListing([]), [Unit("tests/test_cart.py::test_adds")], Shards.Next(tests))).Message);
     }
 

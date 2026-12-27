@@ -216,6 +216,8 @@ public sealed class FoldLedgerTests : AsTheEngineRuns
     [InlineData("beforePath", "a path of what its changes changed was before, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
     [InlineData("beforeTwice", "it says what 'csharp:A.Go()' changed was before it twice")]
     [InlineData("beforePlace", "what its changes changed was before them names a place by nothing")]
+    [InlineData("beforeLackingNone", "it says something was lacking on a side of its changes, and not what, or of which files")]
+    [InlineData("beforeLackingWhy", "it says its resolver lacked something, and not what")]
     [InlineData("doubtPath", "a path in doubt, '/a.cs', is not a path relative to the tree, spelt with forward slashes")]
     [InlineData("doubtWhy", "a doubt it names does not say why")]
     public void WhatAnAgentChangedItself_IsStrict(string wrong, string problem)
@@ -273,6 +275,8 @@ public sealed class FoldLedgerTests : AsTheEngineRuns
             "beforePath" => sound with { Before = before with { Changes = [was with { Change = was.Change with { Path = "/a.cs" } }] } },
             "beforeTwice" => sound with { Before = before with { Changes = [was, was with { Held = false }] } },
             "beforePlace" => sound with { Before = before with { Steps = new Dictionary<string, IReadOnlyList<GraphStep>>(before.Steps) { [" "] = [] } } },
+            "beforeLackingNone" => sound with { Before = before with { Lacking = [before.Lacking![0] with { Files = [] }] } },
+            "beforeLackingWhy" => sound with { Before = before with { Lacking = [before.Lacking![0] with { Lack = new ExtractLack("csharp", " ") }] } },
             "doubtPath" => sound with { Doubts = [new FlowOwnDoubt("/a.cs", "gone")] },
             "doubtWhy" => sound with { Doubts = [new FlowOwnDoubt(null, " ")] },
             _ => throw new ArgumentOutOfRangeException(nameof(wrong), wrong, "no such case"),
@@ -1560,6 +1564,7 @@ public sealed class FoldLedgerTests : AsTheEngineRuns
                 new Dictionary<string, IReadOnlyList<GraphStep>> { ["type csharp:A"] = [new GraphStep("declaration csharp:A.Go()", GraphSide.Out, CodeEdgeKinds.Contains, CodeConfidences.Exact)] })
             {
                 Revision = 13,
+                Lacking = [new GraphLacking(new ExtractLack("csharp", "its tool is not installed here") { Project = "a.csproj", OfASide = true }, ["a.cs"])],
                 Extractors = ["csharp 5", "msbuild 6"],
             },
         };

@@ -157,10 +157,13 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal(
             """[{"name":"native","program":"ctest","filterArg":"-R","exclude":["gpu","net"],"remoteExcludes":["needs-display"]}]""",
             output["tests"]!.ToJsonString());
+        Assert.Equal(
+            string.Join(',', new[] { "native", "silent" }.Select(name => $$"""{"name":"{{name}}","os":"{{platform.PlatformKey}}","processor":"{{platform.Processor}}","config":"debug","sanitizer":null,"project":null,"toolchain":"none"}""")),
+            output["legs"]!.ToJsonString()[1..^1]);
         Assert.Equal("""["loose.txt"]""", output["dirtyPaths"]!.ToJsonString());
         Assert.Equal("[]", output["openAgents"]!.ToJsonString());
         Assert.Equal("[]", output["inFlight"]!.ToJsonString());
-        Assert.Equal(output.Select(member => member.Key).Order(StringComparer.Ordinal), new[] { "anchors", "baseBranch", "branch", "ciConfigured", "dirtyPaths", "hasLegs", "hasMutations", "hasRemote", "inFlight", "issueTools", "legCount", "onForge", "openAgents", "startCommit", "tests", "unsharded" });
+        Assert.Equal(output.Select(member => member.Key).Order(StringComparer.Ordinal), new[] { "anchors", "baseBranch", "branch", "ciConfigured", "dirtyPaths", "hasLegs", "hasMutations", "hasRemote", "inFlight", "issueTools", "legCount", "legs", "onForge", "openAgents", "startCommit", "tests", "unsharded" });
         Assert.Equal("[]", output["unsharded"]!.ToJsonString());
     }
 

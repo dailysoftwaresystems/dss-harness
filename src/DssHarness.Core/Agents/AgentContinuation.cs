@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
@@ -146,7 +147,7 @@ public sealed class AgentContinuedStep
                 continue;
             }
 
-            var text = value?.ToJsonString(AgentEnvelope.Written) ?? "null";
+            var text = value?.ToText(AgentEnvelope.Written) ?? "null";
 
             if (value is JsonArray or JsonObject && task.Contains(text))
             {
@@ -154,7 +155,7 @@ public sealed class AgentContinuedStep
                 continue;
             }
 
-            said.Add($"{JsonValue.Create(name).ToJsonString(AgentEnvelope.Written)}:{text}");
+            said.Add($"{JsonValue.Create(name).ToText(AgentEnvelope.Written)}:{text}");
         }
 
         return ($"{{{string.Join(',', said)}}}", standing, empty);
@@ -506,7 +507,7 @@ public sealed class AgentChangedPaths
 
     /// <summary>One change as the log holds it: a JSON line without its line feed, written as every JSON an agent reads is (<see cref="AgentEnvelope.Written"/>).</summary>
     private static string LineOf(AgentPathChange change)
-        => new System.Text.Json.Nodes.JsonObject { ["path"] = change.Path, ["changed"] = change.Changed }.ToJsonString(AgentEnvelope.Written);
+        => new System.Text.Json.Nodes.JsonObject { ["path"] = change.Path, ["changed"] = change.Changed }.ToText(AgentEnvelope.Written);
 
     /// <summary>
     /// The paths the log says changed, how many of its lines say them, and where the last of those ends: the log read once,
@@ -2069,6 +2070,9 @@ public static class AgentPromptParts
     /// <summary>The plan updates' tag, between the run context and the continuation record.</summary>
     public const string PlanUpdatesTag = "plan-updates";
 
+    /// <summary>The part that holds the notes the agent's work was given before (<see cref="AgentRun.NotesBefore"/>).</summary>
+    public const string NotesTag = "notes";
+
     /// <summary>The continuation record's tag.</summary>
     public const string ContinuationTag = "continuation";
 
@@ -2078,7 +2082,7 @@ public static class AgentPromptParts
     private static string NL => Environment.NewLine;
 
     /// <summary>The tags of the parts a first message may hold before its task, in their order.</summary>
-    private static readonly string[] PartTags = [MapTag, CodebaseTag, CodebaseChangesTag, RunContextTag, PlanUpdatesTag, ContinuationTag];
+    private static readonly string[] PartTags = [MapTag, CodebaseTag, CodebaseChangesTag, RunContextTag, PlanUpdatesTag, NotesTag, ContinuationTag];
 
     /// <summary>
     /// What of the codebase graph the first message a launch of <paramref name="run"/> sends holds: none where it begins
@@ -2128,7 +2132,7 @@ public static class AgentPromptParts
     /// The first user message of <paramref name="run"/>: its parts in their order - the repository map and the codebase
     /// section where <paramref name="newConversation"/> says the conversation is a new one, the changes of the codebase in
     /// their place where it goes on with a stored one (<see cref="CodebaseOf(string?, string?, string?, bool)"/>), then the
-    /// run context, the plan updates and the continuation record, the last only where the conversation is a new one - and
+    /// run context, the plan updates, the notes its work was given before and the continuation record, the last two only where the conversation is a new one - and
     /// the run's prompt as the task - the prompt alone, shaped by nothing, where the run was given no part.
     /// </summary>
     /// <remarks>
@@ -2213,6 +2217,11 @@ public static class AgentPromptParts
             parts.Add((PlanUpdatesTag, updates));
         }
 
+        if (newConversation && run.NotesBefore is { Length: > 0 } notes)
+        {
+            parts.Add((NotesTag, notes));
+        }
+
         if (continuation is { Length: > 0 } carried)
         {
             parts.Add((ContinuationTag, carried));
@@ -2261,7 +2270,7 @@ public static class AgentPromptParts
     /// <summary>
     /// The task a first message holds, the inverse of <see cref="FirstMessage"/>: the text of its task part where it was
     /// given parts - every part before it left out (the map, the codebase section or its changes, the run context, the
-    /// plan updates and the continuation record), for each is the engine's own record of what the conversation already
+    /// plan updates, the notes given before and the continuation record), for each is the engine's own record of what the conversation already
     /// holds - and the whole text where it was given none. The parts are read in their order, each ending where the next
     /// part or the task opens, so a task whose own text holds the tags is read whole.
     /// </summary>

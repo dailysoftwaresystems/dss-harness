@@ -64,11 +64,11 @@ internal sealed class OrchestrationKit
     /// A repository holding <c>a.txt</c>, <c>b.txt</c> and <c>docs/x.md</c>, run through init with
     /// <paramref name="settings"/> and the hosts <paramref name="hosts"/> declares - each ssh host with its entry in
     /// sshItems - ignoring the evidence root, all of it committed, and orchestrator <c>o1</c> created - every program its
-    /// services start passing through <paramref name="processes"/> where one is given.
+    /// services start passing through <paramref name="processes"/> where one is given, and every file they read through <paramref name="files"/>.
     /// </summary>
-    public static async Task<OrchestrationKit> PrepareAsync(TempDirectory temp, int? parallel = null, WorktreeSettings? settings = null, HostsConfig? hosts = null, Func<IProcessRunner, IProcessRunner>? processes = null)
+    public static async Task<OrchestrationKit> PrepareAsync(TempDirectory temp, int? parallel = null, WorktreeSettings? settings = null, HostsConfig? hosts = null, Func<IProcessRunner, IProcessRunner>? processes = null, Func<DssHarness.Core.FileSystem.IFileSystem, DssHarness.Core.FileSystem.IFileSystem>? files = null)
     {
-        var harness = new HarnessFactory(processes: processes);
+        var harness = new HarnessFactory(processes: processes, files: files);
         var declared = hosts ?? new HostsConfig();
 
         await harness.InitializeHarnessAsync(

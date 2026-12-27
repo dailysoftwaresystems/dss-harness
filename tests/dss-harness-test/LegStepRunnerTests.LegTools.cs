@@ -50,24 +50,59 @@ public sealed partial class LegStepRunnerTests
         var tools = Tools(harness, legs, new TestIsolation());
 
         Assert.Null(await tools.OfAsync(at with { Ground = Ground(repository.Path, [AgentCapability.Read, AgentCapability.Write]) }, Token));
-        Assert.Null(await tools.OfAsync(at with { Context = context with { Config = new HarnessConfig() } }, Token));
+
+        // Where the repository declares no leg there is nothing to build on, and a program to run all the same.
+        var legless = (await tools.OfAsync(at with { Context = context with { Config = new HarnessConfig() } }, Token))!;
+        Assert.Equal((null, null, null, null), (legless.Measure, legless.ListTests, legless.Build, legless.RunRunner));
+        Assert.NotNull(legless.Programs);
 
         // Each leg tool is built exactly where the runtime offers it, on every ground - every set of capabilities, and the
         // run's reporter's: one rule, its row of the registry.
-        var offer = new AgentToolOffer { Measure = true, ListTests = true, BuildLeg = true, Runners = ["probe", "writer"] };
+        var offer = new AgentToolOffer { Measure = true, ListTests = true, BuildLeg = true, Runners = ["probe", "writer"], Programs = true };
         var grounds = Enumerable.Range(0, 1 << AgentPolicyGround.EveryCapability.Count)
             .Select(set => Ground(repository.Path, [.. AgentPolicyGround.EveryCapability.Where((_, index) => (set & (1 << index)) != 0)]))
             .Append(Ground(repository.Path) with { ReporterRoot = repository.Path });
 
+        // On a machine with an isolation, which holds the program of an agent that writes nothing.
+        var isolating = Tools(harness, legs, TestIsolation.Under(new PassThroughMechanism()));
+
         foreach (var ground in grounds)
         {
-            var built = await tools.OfAsync(at with { Ground = ground }, Token);
+            var built = await isolating.OfAsync(at with { Ground = ground }, Token);
             var offered = AgentTools.Offered(ground, offer).Select(tool => tool.Name).ToList();
 
             Assert.Equal(
-                (offered.Contains(AgentMeasureSupport.ToolName), offered.Contains(AgentLegCalls.ListTestsToolName), offered.Contains(AgentLegCalls.BuildToolName), offered.Contains(AgentLegCalls.RunRunnerToolName)),
-                (built?.Measure is not null, built?.ListTests is not null, built?.Build is not null, built?.RunRunner is not null));
+                (offered.Contains(AgentMeasureSupport.ToolName), offered.Contains(AgentLegCalls.ListTestsToolName), offered.Contains(AgentLegCalls.BuildToolName), offered.Contains(AgentLegCalls.RunRunnerToolName), offered.Contains(AgentProgramCalls.ToolName)),
+                (built?.Measure is not null, built?.ListTests is not null, built?.Build is not null, built?.RunRunner is not null, built?.Programs is not null));
         }
+
+        // A program: with no isolation on this machine, one that writes named paths of its own worktree is given the tool, told by
+        // the record of its start, and one that writes nothing of its tree is not, whose every call would be refused.
+        var bare = Tools(harness, legs, TestIsolation.UnavailableToExecutions("this machine has none", "install one"));
+        var narrowed = Ground(repository.Path) with { Writes = ["a.txt"] };
+
+        foreach (var (standing, inCopy, gives) in new (AgentPolicyGround, bool, (bool, bool)?)[]
+        {
+            (Ground(repository.Path), false, (true, false)),
+            (narrowed with { StepStart = new AgentStepStart(repository.Path, []) }, false, (false, true)),
+            (narrowed, false, null),
+            (Ground(repository.Path, [AgentCapability.Read, AgentCapability.Run]), true, null),
+        })
+        {
+            var programs = (await bare.OfAsync(at with { Ground = standing, LocalCopy = inCopy }, Token))!.Programs;
+            Assert.Equal(gives, programs is null ? null : (programs.WritesTree, programs.WritesNamed));
+        }
+
+        // With an isolation such a step's program writes its scratch alone of that tree.
+        var held = TestIsolation.Under(new PassThroughMechanism());
+        using (await (await Tools(harness, legs, held).OfAsync(at with { Ground = narrowed with { StepStart = new AgentStepStart(repository.Path, []) } }, Token))!.Programs!.Isolate(Token))
+        {
+            Assert.Equal([AgentScratch.Of(repository.Path)], Assert.Single(held.Executions).WritableRoots);
+        }
+
+        // One that only reads works in a tree of its own that nothing is folded of: its programs write there as ever.
+        var reader = Ground(repository.Path, [AgentCapability.Read, AgentCapability.Run]);
+        Assert.True((await bare.OfAsync(at with { Ground = reader, Scratch = true }, Token))!.Programs!.WritesTree);
 
         var given = (await tools.OfAsync(at, Token))!;
 
@@ -221,6 +256,95 @@ public sealed partial class LegStepRunnerTests
                 ("run_runner", (await given.RunRunner!(new AgentRunnerCall("r", "probe", [], ActionKit.ByAnAgent(new Dictionary<string, string>()), Records("r")), Token)).Output!),
             ];
         }
+    }
+
+    /// <summary>
+    /// A measure's and a build_leg's answer name where the leg builds and what its project declares the build to make: from the
+    /// agent's tree's root where that is in it - a leg's copy too - else as the leg's machine spells it; nothing of a leg that
+    /// builds nothing. Red where an agent is left to look for what it built.
+    /// </summary>
+    [Fact]
+    public async Task AMeasuresAndABuildsAnswer_NameWhereTheLegBuilds_AndWhatItMakes()
+    {
+        var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var directory = repository.Combine(".legs", "native", "build", "x");
+        WorkedBuild? build = null;
+        var legs = new FakeLegs
+        {
+            Answering = _ => Result(
+                [new LegEntry { Leg = "native", Verdict = LegVerdict.Passed, Tree = new WorkedTree(repository.Path) { Build = build } }],
+                HarnessExit.Success,
+                "passed"),
+        };
+        var step = repository.Combine("step");
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: false, Ground(repository.Path), step, repository.Combine(CommittedHarness.DirectoryName), "'implement'", "reason", RedLogs: false);
+        var given = (await Tools(harness, legs, new TestIsolation()).OfAsync(at, Token))!;
+
+        foreach (var (at2, said) in new (WorkedBuild?, string?)[]
+        {
+            (new WorkedBuild(directory, [Path.Combine(directory, "bin/app")]), """[{"leg":"native","directory":".legs/native/build/x","outputs":[".legs/native/build/x/bin/app"]}]"""),
+            (new WorkedBuild("~/copy/build/x", []), """[{"leg":"native","directory":"~/copy/build/x"}]"""),
+            (null, null),
+        })
+        {
+            build = at2;
+            var call = new AgentMeasureCall("m", "native", [], "the cell", Path.Combine(step, "m"));
+            var built = await given.Build!(new AgentBuildCall("b", ["native"], KeepGoing: false, Path.Combine(step, "b")), Token);
+
+            Assert.Equal(
+                (said, said),
+                (AgentMeasureSupport.Said(call, await given.Measure!(call, Token))["built"]?.ToJsonString(), built.Output!["built"]?.ToJsonString()));
+        }
+    }
+
+    /// <summary>Every leg tool's call tells where its legs stand as its progress, where someone is shown it. Red where a call's legs are run with no watch of it.</summary>
+    [Fact]
+    public async Task EveryLegToolsCall_TellsWhereItsLegsStand_AsItsProgress()
+    {
+        using var seen = new SemaphoreSlim(0);
+        var (harness, repository) = await RepositoryAsync(Writing(Config(localCopy: false)));
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var legs = new FakeLegs
+        {
+            WhileItRuns = watch =>
+            {
+                watch.Placed([new LegPlace("native", InACopy: false)]);
+                Assert.True(seen.Wait(TimeSpan.FromSeconds(30), Token));
+            },
+        };
+        var step = repository.Combine("step");
+        var at = new FlowLegToolsGround(context, repository.Path, LocalCopy: false, Ground(repository.Path), step, repository.Combine(CommittedHarness.DirectoryName), "'implement'", "reason", RedLogs: false);
+        var given = (await Tools(harness, legs, new TestIsolation()).OfAsync(at, Token))!;
+        string Records(string tool) => Path.Combine(step, tool);
+
+        foreach (var call in new Func<Task>[]
+        {
+            () => given.Measure!(new AgentMeasureCall("m", "native", [], "the cell", Records("m")), Token),
+            () => given.ListTests!(new AgentListTestsCall("l", "native", Records("l")), Token),
+            () => given.Build!(new AgentBuildCall("b", ["native"], KeepGoing: false, Records("b")), Token),
+            () => given.RunRunner!(new AgentRunnerCall("r", "probe", [], ActionKit.ByAnAgent(new Dictionary<string, string>()), Records("r")), Token),
+        })
+        {
+            var progress = new CallProgress("c", "measure", mask: null, TimeProvider.System, (state, _) =>
+            {
+                if (state.Said() == "ended: 0 of 1 leg; native begins")
+                {
+                    seen.Release();
+                }
+
+                return Task.CompletedTask;
+            });
+
+            using (progress.Enter())
+            {
+                await call();
+            }
+
+            await progress.EndAsync();
+        }
+
+        Assert.Equal((4, 0), (legs.Asked.Count, seen.CurrentCount));
     }
 
     /// <summary>

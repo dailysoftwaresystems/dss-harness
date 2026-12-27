@@ -2625,55 +2625,6 @@ public sealed class CodeGraphLinkerTests
     }
 
     /// <summary>
-    /// A link made again joins again a Blazor component and its code-behind where the code-behind changed, or a part of the
-    /// code-behind's name came in a third file: the component's part is a part of the code-behind's while the two share
-    /// their name, whatever namespaces they are in, and of none once the code-behind's type is named otherwise; and a part
-    /// whose id comes first, in another file, is the one both others are parts of - the passes' memory holding at each
-    /// change what the whole link of the tree holds.
-    /// </summary>
-    [Fact]
-    public void ALinkMadeAgain_JoinsAComponentAndItsCodeBehindAgain_WhereTheCodeBehindChanged()
-    {
-        static CodeGraphFile Behind(string name) => File("Cart.razor.cs", [Type($"App.{name}") with { Part = true }]);
-        var component = File("Cart.razor", [Type("Shop.Cart") with { Part = true }]);
-        var extra = File("Extra.cs", [Type("App.Cart") with { Part = true, Id = "t:A.Cart" }]);
-        var linked = CodeGraphLinker.Link([component, Behind("Cart")], TreeRoots.Any);
-        List<string[]> joined = [];
-
-        foreach (var (name, third) in ((string, bool)[])[("Basket", false), ("Cart", false), ("Basket", false), ("Cart", false), ("Cart", true)])
-        {
-            CodeGraphFile[] tree = [component, Behind(name), .. third ? (CodeGraphFile[])[extra] : []];
-            var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
-            linked = MadeAgain(linked, tree);
-
-            joined.Add([.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.PartOf).Select(edge => $"{edge.From} {edge.To} {edge.Confidence}")]);
-            Assert.Equal((whole.Memory!.Passes.Reads.Pairs.Count(), whole.Memory.Passes.Readers.Parts), (linked.Memory!.Passes.Reads.Pairs.Count(), linked.Memory.Passes.Readers.Parts));
-        }
-
-        string[] paired = [$"t:Shop.Cart t:App.Cart {CodeConfidences.Unique}"];
-        string[][] expected = [[], paired, [], paired, [$"t:App.Cart t:A.Cart {CodeConfidences.Exact}", $"t:Shop.Cart t:A.Cart {CodeConfidences.Unique}"]];
-        Assert.Equal(expected, joined);
-    }
-
-    /// <summary>
-    /// The parts of a group of many names - a component's and each part its code-behind declares of the component's name, in
-    /// a namespace of its own - are walked once a link, however many names the group holds: the link of a hundred, two
-    /// hundred and three hundred such parts takes steps in proportion, each name's edges made from the one walk.
-    /// </summary>
-    [Fact]
-    public void ThePartsOfAGroupOfManyNames_AreWalkedOnceALink()
-    {
-        LinearWork.Holds(
-            names =>
-            {
-                CodeGraphFile[] tree = [File("Cart.razor", [Type("Shop.Cart") with { Part = true }]), File("Cart.razor.cs", [.. Enumerable.Range(0, names).Select(at => Type($"N{at}.Cart") with { Part = true })])];
-                return () => Assert.Equal(names, CodeGraphLinker.Link(tree, TreeRoots.Any).Edges.Count(edge => edge.Kind == CodeEdgeKinds.PartOf));
-            },
-            100,
-            "the parts of a group of many names");
-    }
-
-    /// <summary>
     /// A link made again dispatches again a type derived from one whose bases moved in another file, and a type given its
     /// first base: where C comes to implement an interface and D, in a file of its own, inherits C, the members of both
     /// answer the interface's once C implements it and neither once it no longer does - the passes' memory holding at each
@@ -2973,39 +2924,32 @@ public sealed class CodeGraphLinkerTests
 
     /// <summary>
     /// A link made again by its change alone - the files come or changed, the paths gone - reads into its tree the files the
-    /// change gave and no other, however many the tree holds: in trees of ten, twenty and thirty files beside three a
-    /// directory's scope is given to, one file changed is one read and one gone none; and a change of the scope that directory
-    /// names reads the file that names it and each file of its language under it whose scope its directory gives, three more,
-    /// whatever else the tree holds; the three gone are none read, and their directory is gone from the tree the memory keeps.
+    /// change gave and no other, however many the tree holds: in trees of ten, twenty and thirty files beside three of one
+    /// directory, one file changed is one read and one gone none; the three gone are none read, and their directory is gone
+    /// from the tree the memory keeps.
     /// Each is the whole link of the tree as it then stands, as a link made again from every file of the tree is; a whole link
     /// reads every file.
     /// </summary>
     [Fact]
     public void ALinkMadeAgainByItsChange_ReadsTheFilesTheChangeReaches_HoweverManyTheTreeHolds()
     {
-        static CodeGraphFile Names(string scope) => File("Shop/_Imports.t", [], imports: [Import(CodeImportForms.Directory, scope) with { Namespace = true }]);
-
         static CodeGraphFile Page(int at)
-        {
-            var page = File($"Shop/Pages/P{at}.t", [Type($"Shop.Pages.P{at}"), Member($"Shop.Pages.P{at}.Show", 0)], [Call($"Shop.Pages.P{at}.Show", "Go", 0)]);
-            return page with { Extract = page.Extract! with { FolderScope = "Shop.Pages" } };
-        }
+            => File($"Shop/Pages/P{at}.t", [Type($"Shop.Pages.P{at}"), Member($"Shop.Pages.P{at}.Show", 0)], [Call($"Shop.Pages.P{at}.Show", "Go", 0)]);
 
         foreach (var size in (int[])[10, 20, 30])
         {
-            CodeGraphFile[] tree = [Names("Shop"), .. Enumerable.Range(0, 3).Select(Page), .. Enumerable.Range(0, size).Select(at => File($"Other/O{at}.t", [Member($"Go{at}", 0)], [Call($"Go{at}", "Go", 0)]))];
+            CodeGraphFile[] tree = [.. Enumerable.Range(0, 3).Select(Page), .. Enumerable.Range(0, size).Select(at => File($"Other/O{at}.t", [Member($"Go{at}", 0)], [Call($"Go{at}", "Go", 0)]))];
             var whole = CodeGraphLinker.Link(tree, TreeRoots.Any);
 
             var changed = ChangeMade(whole, [File("Other/O0.t", [Member("Go", 0)])], [], [.. tree[..^size], File("Other/O0.t", [Member("Go", 0)]), .. tree[^(size - 1)..]]);
             var gone = ChangeMade(whole, [], ["Other/O1.t"], [.. tree.Where(file => file.Path != "Other/O1.t")]);
-            var moved = ChangeMade(whole, [Names("Store")], [], [Names("Store"), .. tree[1..]]);
-            var emptied = ChangeMade(whole, [], ["Shop/Pages/P0.t", "Shop/Pages/P1.t", "Shop/Pages/P2.t"], [tree[0], .. tree[4..]]);
+            var emptied = ChangeMade(whole, [], ["Shop/Pages/P0.t", "Shop/Pages/P1.t", "Shop/Pages/P2.t"], tree[3..]);
 
-            Assert.Equal((size + 4, 1, 0, 4, 0), (whole.Placed, changed.Placed, gone.Placed, moved.Placed, emptied.Placed));
+            Assert.Equal((size + 3, 1, 0, 0), (whole.Placed, changed.Placed, gone.Placed, emptied.Placed));
 
             // A directory whose every file went is gone from the tree the memory keeps, which holds the tree as it stands.
-            Assert.NotNull(whole.Memory!.Tree.Folder.Under("Shop/Pages/"));
-            Assert.Null(emptied.Memory!.Tree.Folder.Under("Shop/Pages/"));
+            Assert.NotNull(whole.Memory!.Tree.Folder.Folders["Shop"].Folders.GetValueOrDefault("Pages"));
+            Assert.Null(emptied.Memory!.Tree.Folder.Folders.GetValueOrDefault("Shop"));
         }
     }
 
@@ -4222,49 +4166,6 @@ public sealed class CodeGraphLinkerTests
         EdgeAssert.NoneAt(reached, renamed);
         EdgeAssert.NoneAt(reached, gone);
         EdgeAssert.Held(reached, back);
-    }
-
-    /// <summary>
-    /// A link made again pairs again the Blazor code-behinds its change touched alone - a code-behind come, gone or changed,
-    /// and each code-behind of a component come, gone or changed - and keeps every other pair as the link it is made from
-    /// left it: a code-behind's part and its component's are one type while both files stand and their names meet, the
-    /// code-behind's member reaching what the component declares, and none once either goes or its name moves; a code-behind
-    /// is kept as its component's while it stands, whether the component's file does or not. Each link is the whole link of
-    /// its tree, the files the change touched alone tabled.
-    /// </summary>
-    [Fact]
-    public void ALinkMadeAgain_PairsAgainTheCodeBehindsItsChangeTouched_AndKeepsEveryOther()
-    {
-        static CodeGraphFile Part(string path, string qualified, params ExtractNode[] members)
-            => File(path, [Type(qualified) with { Part = true }, .. members]);
-
-        static string[] Paired(CodeGraphLinked linked)
-            => [.. linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.PartOf).Select(edge => string.Join(' ', ((string[])[edge.From, edge.To]).Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal)];
-
-        var component = Part("P/Cart.razor", "P.Cart", Member("P.Cart.Built", 0));
-        var codeBehind = File("P/Cart.razor.cs", [Type("Q.Cart") with { Part = true }, Member("Q.Cart.Go", 0)], [Call("Q.Cart.Go", "Built", 0)]);
-        var (menu, menuBehind) = (Part("P/Menu.razor", "P.Menu"), Part("P/Menu.razor.cs", "Q.Menu"));
-        var renamed = Part("P/Cart.razor", "P.Basket", Member("P.Basket.Built", 0));
-        var whole = CodeGraphLinker.Link([component, codeBehind, menu, menuBehind], TreeRoots.Any);
-
-        var gone = ChangeMade(whole, [], ["P/Cart.razor.cs"], [component, menu, menuBehind]);
-        var back = ChangeMade(gone, [codeBehind], [], [component, codeBehind, menu, menuBehind]);
-        var moved = ChangeMade(back, [renamed], [], [renamed, codeBehind, menu, menuBehind]);
-        var again = ChangeMade(moved, [component], [], [component, codeBehind, menu, menuBehind]);
-        var alone = ChangeMade(again, [], ["P/Cart.razor"], [codeBehind, menu, menuBehind]);
-        var both = ChangeMade(alone, [component], [], [component, codeBehind, menu, menuBehind]);
-
-        Assert.Equal(["t:P.Cart t:Q.Cart", "t:P.Menu t:Q.Menu"], Paired(whole));
-        Assert.Contains(whole.Edges, edge => edge is { From: "t:Q.Cart.Go", To: "t:P.Cart.Built", Kind: CodeEdgeKinds.Calls });
-        Assert.Equal(["t:P.Menu t:Q.Menu"], Paired(gone));
-        Assert.Equal(["t:P.Menu t:Q.Menu"], Paired(moved));
-        Assert.Equal(["t:P.Menu t:Q.Menu"], Paired(alone));
-        Assert.All((CodeGraphLinked[])[back, again, both], linked => Assert.Equal(Paired(whole), Paired(linked)));
-        Assert.Equal((0, 1, 1, 1, 0, 1), (gone.Tabled, back.Tabled, moved.Tabled, again.Tabled, alone.Tabled, both.Tabled));
-
-        // A code-behind is its component's while it stands, whether the component's file does or not, and no longer once gone.
-        Assert.Empty(gone.Memory!.Tables.CodeBehindsOf["P/Cart.razor"]);
-        Assert.Equal(["P/Cart.razor.cs"], alone.Memory!.Tables.CodeBehindsOf["P/Cart.razor"]);
     }
 
     /// <summary>
@@ -5682,11 +5583,11 @@ public sealed class CodeGraphLinkerTests
         }
 
         // Now and then a file of a language that binds its names within it, one that keeps its names' kinds apart, one that writes its type names
-        // whole, one that binds a value's members as C# does, one that says its directory is a unit of its layout or declares a root of it, and
+        // whole, one that binds by its declarations alone, one that binds a value's members as C# does, one that says its directory is a unit of its layout or declares a root of it, and
         // one that publishes names - and what its own imports that take published names take.
         IReadOnlyList<string>? published = Chance(random, 3) ? [.. RandomNames.Where(_ => Chance(random, 4))] : null;
 
-        return Marked(random, new CodeGraphFile(path, Chance(random, 12) ? "u" : "t", new FileExtract(nodes)
+        return Conditioned(random, Marked(random, new CodeGraphFile(path, Chance(random, 12) ? "u" : "t", new FileExtract(nodes)
         {
             References = references,
             Scopes = declared,
@@ -5698,6 +5599,7 @@ public sealed class CodeGraphLinkerTests
             BoundWithin = Chance(random, 4),
             KindsApart = Chance(random, 4),
             WrittenWhole = Chance(random, 4),
+            ByDeclaration = Chance(random, 4),
             InstancesByValue = Chance(random, 4),
             FolderUnit = Chance(random, 4),
             LayoutRoots = Chance(random, 6) ? [Pick(random, RandomLayoutRoots)] : null,
@@ -5706,13 +5608,69 @@ public sealed class CodeGraphLinkerTests
             LoadRoots = Chance(random, 4) ? RandomLoadRoots(random) : null,
             DirectoryFiles = Chance(random, 2) ? RandomDirectoryFiles(random) : null,
             OwnNames = Chance(random, 4) ? RandomOwnNames(random) : null,
-        }));
+        })));
+    }
+
+    /// <summary>
+    /// <paramref name="file"/>, where it is bound by its declarations, with what may change its variables made at random: arguments its members take
+    /// by reference, globals its functions name, calls its variables are given to, conditions made of those, and types said on one, or beside another.
+    /// </summary>
+    private static CodeGraphFile Conditioned(Random random, CodeGraphFile file)
+    {
+        if (file.Extract is not { ByDeclaration: true } extract)
+        {
+            return file;
+        }
+
+        string[] globals = ["$a", "$b", "*"];
+        var changes = Enumerable.Range(0, random.Next(1, 6)).Select(_ => Pick(random, CodeChangeKinds.All) is var kind && kind == CodeChangeKinds.Global
+            ? new ExtractChange(kind, Pick(random, globals[..2]))
+            : new ExtractChange(kind, kind == CodeChangeKinds.Method ? Pick(random, RandomNames) : Dotted(random)) { Argument = Chance(random, 3) ? null : random.Next(0, 2), Closure = Chance(random, 4) }).ToList();
+
+        for (var at = 0; at < changes.Count - 1; at++)
+        {
+            changes[at] = changes[at] with { Next = Chance(random, 2) ? random.Next(at + 1, changes.Count) : null };
+        }
+
+        var unless = Enumerable.Range(0, random.Next(1, 5)).Select(at => random.Next(0, changes.Count) is var from
+            ? new ExtractUnless(from, random.Next(from, changes.Count + 1)) { Before = at > 0 && Chance(random, 3) ? random.Next(0, at) : null, Also = at > 0 && Chance(random, 4) ? random.Next(0, at) : null }
+            : null!).ToList();
+
+        ExtractQualifier On(ExtractQualifier qualifier) => qualifier with { Unless = Chance(random, 2) ? random.Next(0, unless.Count) : null };
+
+        ExtractQualifier Beside(int at) => On(Chance(random, 2) && at > 0
+            ? new ExtractQualifier(CodeQualifierKinds.Value) { Link = random.Next(0, at) }
+            : new ExtractQualifier(CodeQualifierKinds.Type, Dotted(random)) { OfValue = true });
+
+        return file with
+        {
+            Extract = extract with
+            {
+                Nodes = [.. extract.Nodes.Select(node => node.Kind == CodeNodeKinds.Member && node.MinArity is not null && Chance(random, 2)
+                    ? node with
+                    {
+                        SubKind = Pick(random, ["method", "function"]),
+                        Returns = Chance(random, 2) ? Chance(random, 3) ? ExtractNode.ReturnsItsOwn : Dotted(random) : null,
+                        ByReference = Chance(random, 2) ? [random.Next(0, 2)] : null,
+                        ByReferenceFrom = Chance(random, 4) ? random.Next(0, 2) : null,
+                        Rebinds = Chance(random, 4) ? [random.Next(0, 2)] : null,
+                        Prototype = node.Prototype || Chance(random, 5),
+                    }
+                    : node)],
+                References = [.. extract.References.Select((reference, at) => !extract.Bound && reference.Qualifier is { Kind: CodeQualifierKinds.Type } type && Chance(random, 2)
+                    ? reference with { Qualifier = On(type with { OfValue = true, Or = Chance(random, 2) ? Beside(at) : null }) }
+                    : reference)],
+                Changes = changes,
+                Unless = unless,
+                Globals = Chance(random, 3) ? [Pick(random, globals)] : null,
+            },
+        };
     }
 
     /// <summary>
     /// <paramref name="file"/> with what tests, compilers, projects and directories say of it made at random: macros, some that write a framework's test,
     /// and members written by one; types tests are built on, and types and members a test by theirs; now and then every reference bound by a
-    /// compiler, with edges it says; items that name other files; and the scope its directory gives it, or the one it names for those beneath its own.
+    /// compiler, with edges it says; and items that name other files.
     /// </summary>
     private static CodeGraphFile Marked(Random random, CodeGraphFile file)
     {
@@ -5721,14 +5679,7 @@ public sealed class CodeGraphLinkerTests
             return file;
         }
 
-        var directory = CodeGraphIds.DirectoryOf(file.Path).Replace('/', '.');
-        var naming = extract.Imports.Where(import => !import.Namespace).ToList();
         var bound = Chance(random, 4);
-
-        if (Chance(random, 5))
-        {
-            naming.Insert(0, Import(CodeImportForms.Directory, Pick(random, RandomScopes)) with { Namespace = true });
-        }
 
         return file with
         {
@@ -5737,13 +5688,11 @@ public sealed class CodeGraphLinkerTests
                 Nodes = [.. extract.Nodes.Select(node => node.Kind == CodeNodeKinds.Type ? node with { TestByType = Chance(random, 4), TestBase = Chance(random, 4) }
                     : node.Kind == CodeNodeKinds.Member && node.MinArity is not null ? node with { SubKind = Chance(random, 3) ? "macro" : null, Test = Chance(random, 5), TestByMacro = Chance(random, 4), TestByType = Chance(random, 5) }
                     : node)],
-                Imports = naming,
                 Bound = bound,
                 Edges = bound && extract.Nodes.Count > 0 && Chance(random, 2)
                     ? [.. Enumerable.Range(0, random.Next(1, 4)).Select(at => new ExtractEdge(Pick(random, extract.Nodes).Id.Whole(), RandomId(random), Pick(random, ExtractEdge.Kinds), at + 1))]
                     : null,
                 Items = Chance(random, 5) ? [new ExtractItem([Pick(random, ["x.t", "in/*", "../lib/*.t", "../top.t"])], 1) { Copies = Chance(random, 2), Embedded = Chance(random, 2) ? "App.{name}{ext}" : null }] : null,
-                FolderScope = Chance(random, 3) ? directory : null,
             }),
         };
     }
@@ -5862,6 +5811,7 @@ public sealed class CodeGraphLinkerTests
             MinArity = value ? null : arity,
             MaxArity = value ? null : arity,
             ValueType = value && !Chance(random, 3) ? Dotted(random) : null,
+            Returns = value ? null : RandomReturned(random),
             Extends = !value && Chance(random, 3) ? Dotted(random) : null,
             Modifiers = Chance(random, 3) ? [Pick(random, RandomModifiers)] : [],
             Prototype = !value && Chance(random, 8),
@@ -5870,6 +5820,10 @@ public sealed class CodeGraphLinkerTests
             Exports = Chance(random, 8) ? [Pick(random, RandomNames)] : null,
         });
     }
+
+    /// <summary>What a member called is declared to return: a type, its own, or nothing said.</summary>
+    private static string? RandomReturned(Random random)
+        => random.Next(4) switch { 0 => null, 1 => ExtractNode.ReturnsItsOwn, _ => Dotted(random) };
 
     private static ExtractReference RandomBase(Random random, string type)
         => new(type, Pick(random, [CodeEdgeKinds.Inherits, CodeEdgeKinds.Implements, CodeEdgeKinds.MixesIn]), Pick(random, RandomNames), 1)
@@ -5897,7 +5851,7 @@ public sealed class CodeGraphLinkerTests
                 16 => new ExtractQualifier(CodeQualifierKinds.Fixture),
                 0 or 1 => null,
                 2 => new ExtractQualifier(CodeQualifierKinds.Named, Dotted(random)),
-                3 => new ExtractQualifier(CodeQualifierKinds.Type, Dotted(random)),
+                3 => new ExtractQualifier(CodeQualifierKinds.Type, Dotted(random)) { OfValue = Chance(random, 2) },
                 4 => new ExtractQualifier(CodeQualifierKinds.Value, Dotted(random)),
                 5 => new ExtractQualifier(CodeQualifierKinds.Value),
                 6 => new ExtractQualifier(CodeQualifierKinds.This, null),
@@ -6052,6 +6006,7 @@ public sealed class CodeGraphLinkerTests
         {
             case 0:
                 Each(node => node.Kind == CodeNodeKinds.Member && node.MinArity is null && Chance(random, 2), node => node with { ValueType = Chance(random, 4) ? null : Dotted(random) });
+                Each(node => node.Kind == CodeNodeKinds.Member && node.MinArity is not null && Chance(random, 2), node => node with { Returns = RandomReturned(random) });
                 Each(node => Chance(random, 3), node => node with { SeenIn = node.SeenIn is null ? QualifiedName.Of(Pick(random, RandomScopes)) : null });
                 Each(node => Chance(random, 4), node => node with { Exports = node.Exports is null ? [Pick(random, RandomNames)] : null });
                 break;
@@ -6206,13 +6161,14 @@ public sealed class CodeGraphLinkerTests
 
             case 20:
                 // What a file says of itself that another file's finding reads: whether its names are bound within it, whether it keeps its
-                // names' kinds apart, whether it writes its type names whole, whether it binds a value's members as C# does, whether its
+                // names' kinds apart, whether it writes its type names whole, whether it binds by its declarations alone, whether it binds a value's members as C# does, whether its
                 // directory is a unit of its layout, the roots it
                 // declares, the names it publishes and whether what its imports take is among them, the roots it gives as a runner's
                 // configuration another merges in, its path mappings, what it says its directory is loaded as, and what it gives the
                 // names of its package's own.
-                extract = random.Next(12) switch
+                extract = random.Next(13) switch
                 {
+                    12 => extract with { ByDeclaration = !extract.ByDeclaration },
                     11 => extract with { OwnNames = extract.OwnNames is null || Chance(random, 2) ? RandomOwnNames(random) : null },
                     10 => extract with { DirectoryFiles = extract.DirectoryFiles is null || Chance(random, 2) ? RandomDirectoryFiles(random) : null },
                     9 => extract with { PathMappings = extract.PathMappings is null || Chance(random, 2) ? RandomMappings(random) : null },

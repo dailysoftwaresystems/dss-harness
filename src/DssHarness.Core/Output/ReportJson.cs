@@ -68,9 +68,9 @@ public static class ReportJson
 
         foreach (var (member, value) in empty)
         {
-            document[member] = value?.DeepClone();
+            document[member] = value?.Copy();
         }
 
-        return document.ToJsonString(Options);
+        return document.ToText(Options);
     }
 }

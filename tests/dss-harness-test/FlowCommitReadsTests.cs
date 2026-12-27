@@ -557,19 +557,22 @@ public sealed class FlowCommitReadsTests
 
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
-
             lock (Runs)
             {
                 Runs.Add(run);
             }
 
-            if (_holds.TryGetValue(run.Step.Name, out var hold))
+            var hold = _holds.GetValueOrDefault(run.Step.Name);
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
+            if (hold is not null)
             {
                 await hold.Hand(cancellationToken);
             }
 
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => FlowStepResult.Ended(passed: true, HarnessExit.Success))(run);
+            return script(run);
         }
 
         public Task<string?> HandoffAsync(FlowStepRun run, CancellationToken cancellationToken) => Task.FromResult<string?>(null);

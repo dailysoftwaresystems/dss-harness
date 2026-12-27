@@ -1,0 +1,28 @@
+name: Take the test build
+description: >
+  Puts the suite and the CLI that test.yml's build job built on one runner, and what its restore
+  wrote, under build/ of this checkout, and the packages it restored where NuGet keeps them, as a
+  restore and a build here would have left them.
+
+inputs:
+  os:
+    description: The runner, by its label, whose build is taken.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Download the build
+      uses: ./.github/actions/take-artifact
+      with:
+        name: test-build-${{ inputs.os }}
+        path: ${{ runner.temp }}/test-build
+
+    - name: Unpack the build
+      # Each archive is read from standard input: named, D:\a\_temp would be a machine called D to the tar of Windows' bash.
+      shell: bash
+      run: |
+        set -eo pipefail
+        mkdir -p build "$HOME/.nuget/packages"
+        tar -xzf - -C build < "$RUNNER_TEMP/test-build/build.tar.gz"
+        tar -xzf - -C "$HOME/.nuget/packages" < "$RUNNER_TEMP/test-build/packages.tar.gz"

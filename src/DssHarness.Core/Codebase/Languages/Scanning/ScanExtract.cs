@@ -23,6 +23,12 @@ internal sealed class ScanExtract
     private readonly List<ExtractPath> _paths = [];
     private readonly HashSet<ExtractBuiltInCall> _builtIn = [];
 
+    /// <summary>Where each node a reader placed stands (<see cref="Place"/>), in the order they were placed.</summary>
+    private readonly List<ScanPlace> _places = [];
+
+    /// <summary>The id each node was given by its key, once the extract is built.</summary>
+    private Dictionary<QualifiedName, QualifiedName> _given = [];
+
     /// <summary>The key of the node of what the file's top does outside its declarations, where the reader made one.</summary>
     private QualifiedName? _top;
 
@@ -92,6 +98,19 @@ internal sealed class ScanExtract
         return key;
     }
 
+    /// <summary>
+    /// Says where the node of <paramref name="key"/> stands in the text: where a compiler says it is declared
+    /// (<see cref="ExtractNode.At"/>), and the code it holds, from <paramref name="start"/> to <paramref name="end"/>, none where
+    /// they are one. A node of several parts is placed once for each.
+    /// </summary>
+    public void Place(QualifiedName key, long at, long start, long end) => _places.Add(new ScanPlace(key, at, start, end));
+
+    /// <summary>Where each node placed stands, by its key, in the order they were placed.</summary>
+    public IReadOnlyList<ScanPlace> Places => _places;
+
+    /// <summary>The id the node of <paramref name="key"/> was given, once the extract is built (<see cref="Build"/>).</summary>
+    public QualifiedName IdOf(QualifiedName key) => _given[key];
+
     /// <summary>Whether the node of the key <paramref name="parent"/> holds a node named <paramref name="name"/>, as the nodes were added.</summary>
     public bool Holds(QualifiedName parent, string name) => _held.Contains((parent, name));
 
@@ -136,16 +155,17 @@ internal sealed class ScanExtract
     /// (<see cref="ExtractQualifier.Link"/>) - or -1 where it names nothing, as a blank text does, and is not added. A
     /// <paramref name="probe"/> asks whether a declaration is there (<see cref="ExtractReference.Probe"/>): where none is, no
     /// doubt is counted. One added while <see cref="Around"/> is set is made around its node
-    /// (<see cref="ExtractReference.Around"/>).
+    /// (<see cref="ExtractReference.Around"/>). Where the name it names begins in the file's text is <paramref name="at"/>
+    /// (<see cref="ExtractReference.At"/>), null where its reader says none.
     /// </summary>
-    public int Reference(QualifiedName from, string kind, string name, int line, int? arity = null, ExtractQualifier? qualifier = null, bool probe = false)
+    public int Reference(QualifiedName from, string kind, string name, int line, int? arity = null, ExtractQualifier? qualifier = null, bool probe = false, long? at = null)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             return -1;
         }
 
-        _references.Add(new ExtractReference(from, kind, name, line) { Arity = arity, Qualifier = qualifier, Probe = probe, Around = Around });
+        _references.Add(new ExtractReference(from, kind, name, line) { Arity = arity, Qualifier = qualifier, Probe = probe, Around = Around, At = (int?)at });
         return _references.Count - 1;
     }
 
@@ -164,7 +184,7 @@ internal sealed class ScanExtract
     public FileExtract Build()
     {
         var ids = new ExtractIds();
-        var given = new Dictionary<QualifiedName, QualifiedName>();
+        var given = _given = [];
 
         foreach (var prototypes in (bool[])[false, true])
         {
@@ -197,3 +217,10 @@ internal sealed class ScanExtract
 
     private static int IndexOf(QualifiedName key) => int.Parse(key.Whole().AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture);
 }
+
+/// <summary>Where a node stands in its file's text (<see cref="ScanExtract.Place"/>).</summary>
+/// <param name="Node">The node, by its key while the file is read.</param>
+/// <param name="At">Where a compiler says it is declared: its name, or the declaration where it has none.</param>
+/// <param name="Start">Where the code it holds begins.</param>
+/// <param name="End">Where that ends; where it begins, of a node that holds none.</param>
+internal sealed record ScanPlace(QualifiedName Node, long At, long Start, long End);

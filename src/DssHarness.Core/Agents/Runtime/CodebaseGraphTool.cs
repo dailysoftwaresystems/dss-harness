@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
 using DssHarness.Core.Text;
@@ -84,6 +85,9 @@ public sealed record GraphToolAnswer(string Text, GraphToolOutcome Outcome, stri
     /// no answered ask of the graph.
     /// </summary>
     public GraphPageAnswer? Paging { get; init; }
+
+    /// <summary>What the answer may miss, a line each, as its text says it: code that may name what was asked of and is not bound, with why and what to do. None where it is whole, and on a page read of what an earlier one kept, whose text says it.</summary>
+    public IReadOnlyList<string> NotBound { get; init; } = [];
 
     /// <summary>
     /// The page past the first of an answer this answer gave, by the key of the ask the tool keeps the answer under, made by
@@ -542,7 +546,7 @@ public sealed partial class CodebaseGraphTool(
             ["properties"] = properties,
             ["required"] = new JsonArray("op"),
             ["additionalProperties"] = false,
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>
@@ -680,14 +684,16 @@ public sealed partial class CodebaseGraphTool(
             var matched = on.Find(query, kind, within.Files, int.MaxValue, 0, near?.Invoke()).Cards;
             var (kept, left) = Readable(matched);
 
+            var unread = on.NotBound.Of(new(null) { Declarations = true, Holds = within.Holds, MayRead = MayRead });
+
             if (kept.Count > 0)
             {
-                return new GraphAnswer([], [Section(null, [.. kept.Select(card => new GraphEntry(GraphLines.Of(card)))], FindLines)], Notes(left), [], []);
+                return new GraphAnswer([], [Section(null, [.. kept.Select(card => new GraphEntry(GraphLines.Of(card)))], FindLines)], Notes(left), [], []).Partly(unread, 0);
             }
 
             // A query no node matches is answered by the text search alone: its hits are the answer's entries.
             var searched = await SearchAsync(query, token, within).ConfigureAwait(false);
-            return new GraphAnswer([$"no node matched{within.Said}"], [.. searched.SectionsOf(query)], [.. Notes(left), .. searched.NoHitsOf(query), .. searched.Notes], [], []);
+            return new GraphAnswer([$"no node matched{within.Said}"], [.. searched.SectionsOf(query)], [.. Notes(left), .. searched.NoHitsOf(query), .. searched.Notes], [], []).Partly(unread, 0);
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -765,9 +771,18 @@ public sealed partial class CodebaseGraphTool(
                 notes.AddRange(searched.Notes);
             }
 
-            return new GraphAnswer(leading, sections, notes, [card.Id], []);
+            return new GraphAnswer(leading, sections, notes, [card.Id], []).Partly(NotBoundOf(on, card, kept.Holds, isNone: references.Count == 0), 1);
         }, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>What an answer of what names <paramref name="card"/>, or what it names, may miss: of the files <paramref name="holds"/> says it may give a place of; <paramref name="isNone"/> where it gives none.</summary>
+    /// <param name="on">The view.</param>
+    /// <param name="card">The node asked of.</param>
+    /// <param name="holds">Whether a file is one the answer may give a place of; every file where it is null.</param>
+    /// <param name="isNone">Whether the answer gives none.</param>
+    /// <param name="walked">Every node the answer went on from, where it is a walk: what names one of them adds to it as what names the node does.</param>
+    private IReadOnlyList<string> NotBoundOf(CodebaseGraphQueries on, GraphCard card, Func<string, bool>? holds, bool isNone, IEnumerable<GraphCard>? walked = null)
+        => on.NotBound.Of(new(on.NotBound.LanguageOf(card.Id, card.Kind, card.SubKind, card.Path)) { Walked = [.. (walked ?? []).Select(one => (one.Name, on.NotBound.LanguageOf(one.Id, one.Kind, one.SubKind, one.Path)))], Names = [card.Name], Holds = holds, MayRead = MayRead, IsNone = isNone });
 
     private async Task<GraphToolAnswer> RelatedAsync(JsonObject input, CancellationToken cancellationToken)
     {
@@ -795,6 +810,13 @@ public sealed partial class CodebaseGraphTool(
             var notes = new List<string>();
             var none = $"no node is {relation} of '{ReportText.Printable(card.Qualified)}'{within.Said}";
 
+            // One hop off, what the node itself names is told by its own files, and what names it by those the answer is narrowed to; further, by any.
+            var own = on.PartsOf(card.Id).Select(part => part.Path).Append(card.Path).ToHashSet(StringComparer.Ordinal);
+            var reached = depth == 1 && GraphRelations.Names(relation) ? [] : on.Related(card.Id, relation, depth);
+            var walked = reached.Where(one => one.Distance < depth).Select(one => one.Card).ToList();
+            own.UnionWith(walked.SelectMany(one => on.PartsOf(one.Id).Select(part => part.Path).Append(one.Path)));
+            IReadOnlyList<string> Partly(bool isNone) => NotBoundOf(on, card, GraphRelations.Edges(relation).All(edge => edge.Side == GraphSide.Out) ? own.Contains : depth > 1 ? null : within.Holds, isNone, walked);
+
             // What names it, one hop off, is shown at the lines that do; what a relation reaches otherwise, or further, by its cards.
             if (depth == 1 && GraphRelations.Names(relation))
             {
@@ -804,7 +826,7 @@ public sealed partial class CodebaseGraphTool(
 
                 if (named is not null)
                 {
-                    return new GraphAnswer([], [named], notes, [card.Id], []);
+                    return new GraphAnswer([], [named], notes, [card.Id], []).Partly(Partly(isNone: false), 0);
                 }
 
                 if (left.Count == 0 && path is null)
@@ -813,11 +835,11 @@ public sealed partial class CodebaseGraphTool(
                 }
             }
 
-            var reached = depth == 1 && GraphRelations.Names(relation) ? [] : on.Related(card.Id, relation, depth).Select(one => PartIn(on, one.Card, within) is { } part ? one with { Card = part } : null).OfType<GraphReached>().ToList();
-            var kept = reached.Where(one => Reads(one.Card)).ToList();
+            var held = reached.Select(one => PartIn(on, one.Card, within) is { } part ? one with { Card = part } : null).OfType<GraphReached>().ToList();
+            var kept = held.Where(one => Reads(one.Card)).ToList();
             var lines = kept.Select(one => $"{one.Distance}: {GraphLines.Of(one.Card)}{(one.Candidates ? $" | {CodeConfidences.Candidates}" : string.Empty)}{GraphLines.Through(one.Through)}").ToList();
             var leading = lines.Count == 0 ? [none] : Array.Empty<string>();
-            notes.AddRange(Notes(reached.Count - kept.Count));
+            notes.AddRange(Notes(held.Count - kept.Count));
 
             if (lines.Count == 0 && on.Unsure(card.Id))
             {
@@ -827,7 +849,7 @@ public sealed partial class CodebaseGraphTool(
                 notes.AddRange(searched.Notes);
             }
 
-            return new GraphAnswer(leading, lines.Count == 0 ? sections : [.. sections.Prepend(Section(null, [.. lines.Select(line => new GraphEntry(line))], RelatedLines))], notes, [card.Id], []);
+            return new GraphAnswer(leading, lines.Count == 0 ? sections : [.. sections.Prepend(Section(null, [.. lines.Select(line => new GraphEntry(line))], RelatedLines))], notes, [card.Id], []).Partly(Partly(lines.Count == 0), 0);
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1095,7 +1117,7 @@ public sealed partial class CodebaseGraphTool(
                 notes.AddRange(searched.Notes);
             }
 
-            return new GraphAnswer([GraphLines.Of(card)], sections, notes, [card.Id], []);
+            return new GraphAnswer([GraphLines.Of(card)], sections, notes, [card.Id], []).Partly(NotBoundOf(on, card, holds: null, isNone: edges.Callers.Count == 0), 1);
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1132,10 +1154,13 @@ public sealed partial class CodebaseGraphTool(
 
             var left = new HashSet<string>(StringComparer.Ordinal);
 
+            var walked = new Dictionary<string, GraphCard>(StringComparer.Ordinal);
+
             bool Through(GraphCard reached)
             {
                 if (Reads(reached))
                 {
+                    walked.TryAdd(reached.Id, reached);
                     return true;
                 }
 
@@ -1209,7 +1234,7 @@ public sealed partial class CodebaseGraphTool(
                 notes.AddRange(searched.Notes);
             }
 
-            return new GraphAnswer(leading, sections, notes, [card.Id], []);
+            return new GraphAnswer(leading, sections, notes, [card.Id], []).Partly(NotBoundOf(on, card, holds: null, isNone: reached.Count == 0, walked.Values), 1);
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1498,8 +1523,13 @@ public sealed partial class CodebaseGraphTool(
                     : "the graph holds no literal that holds it, and no line of the files searched by text holds it");
             }
 
+            // What may name it: code of each definer's language; of any, where it has none or one is no code. A file that writes the name is searched by text,
+            // which gives its lines, so what is left to say is what hides a use without the name; a value is asked of the text alone.
+            var languages = definers.Select(card => on.NotBound.LanguageOf(card.Id, card.Kind, card.SubKind, card.Path)).DefaultIfEmpty(null).Distinct(StringComparer.Ordinal);
+            var partly = languages.SelectMany(language => on.NotBound.Of(new(language) { MayRead = MayRead, Declarations = quoted is not null })).Distinct(StringComparer.Ordinal).ToList();
+
             // What the ask named, as the facts hold it: its definers the step may read.
-            return new GraphAnswer(leading, sections, notes, [.. definers.Where(Reads).Select(card => card.Id)], []);
+            return new GraphAnswer(leading, sections, notes, [.. definers.Where(Reads).Select(card => card.Id)], []).Partly(partly, 1);
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -2083,7 +2113,7 @@ public sealed partial class CodebaseGraphTool(
                         await searched.AddAsync(name, token).ConfigureAwait(false);
                     }
 
-                    return new GraphAnswer([none], searched.Sections, searched.Notes, [], []);
+                    return new GraphAnswer([none], searched.Sections, searched.Notes, [], []).Partly(on.NotBound.Of(new(null) { Declarations = true, MayRead = MayRead }), 0);
                 }
 
                 return op == GraphOp.Edit
@@ -2371,7 +2401,25 @@ public sealed partial class CodebaseGraphTool(
         /// where it ended on the view it began on, and for one read from what an earlier page kept.
         /// </summary>
         public CodebaseGraphQueries? On { get; init; }
+
+        /// <summary>What the answer may miss, a line each (<see cref="CodebaseGraphNotBound"/>); none where all that could be of it was bound and read.</summary>
+        public IReadOnlyList<string> NotBound { get; init; } = [];
+
+        /// <summary>
+        /// This answer, saying before anything it gives, or says there is none of, that it may miss what <paramref name="notBound"/> tells: after its first
+        /// <paramref name="after"/> lines, which say what is asked of. One line is said there, on every page; several are counted there, and are its first section.
+        /// </summary>
+        public GraphAnswer Partly(IReadOnlyList<string> notBound, int after)
+            => notBound.Count == 0 ? this : this with
+            {
+                NotBound = notBound,
+                Leading = [.. Leading.Take(after), notBound.Count == 1 ? $"{NotWhole}: {notBound[0]}" : $"{NotWhole}, for {notBound.Count.ToString(CultureInfo.InvariantCulture)} reasons:", .. Leading.Skip(after)],
+                Sections = notBound.Count == 1 ? Sections : [new GraphSection($"{NotWhole}:", [.. notBound.Select(line => new GraphEntry("  " + line, Lines: 0))], RelatedLines), .. Sections],
+            };
     }
+
+    /// <summary>How an answer begins that what is not bound, or was not read, may add to.</summary>
+    internal const string NotWhole = "this answer may be partial";
 
     /// <summary>
     /// The answer of a read's page, from what <paramref name="compute"/> answers with or what an earlier page kept - all of
@@ -2455,6 +2503,7 @@ public sealed partial class CodebaseGraphTool(
                 Hits: paged.Entries.Count(entry => entry.Hit)),
             Viewed = [.. served.Select(entry => entry.File!).Distinct(StringComparer.Ordinal).Where(read.ContainsKey).Select(path => new GraphFileRead(path, read[path]))],
             Paging = paged,
+            NotBound = answer.NotBound,
         };
 
         return PageOfAsk(given, op, key, page);
@@ -2475,6 +2524,7 @@ public sealed partial class CodebaseGraphTool(
                 Entries = [.. section.Entries.Select(entry => entry with { Text = mask.Redact(entry.Text), GoesOn = entry.GoesOn is null ? null : mask.Redact(entry.GoesOn) })],
             })],
             Trailing = [.. answer.Trailing.Select(mask.Redact)],
+            NotBound = [.. answer.NotBound.Select(mask.Redact)],
         };
 
     /// <summary>

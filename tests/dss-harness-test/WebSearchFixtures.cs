@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Json;
 using DssHarness.Core.Web.Search;
 
 namespace DssHarness.Tests;
@@ -19,7 +20,7 @@ internal static class WebSearchFixtures
     /// <summary>A source named <paramref name="name"/> whose keys are the JSON object <paramref name="keys"/>.</summary>
     public static WebSearchSource Source(string name, string keys)
     {
-        using var document = JsonDocument.Parse(keys);
+        var document = JsonDepth.ParseDocument(keys);
         return new WebSearchSource(name, document.RootElement);
     }
 

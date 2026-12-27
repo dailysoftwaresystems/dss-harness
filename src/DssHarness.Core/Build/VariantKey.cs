@@ -109,7 +109,19 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
 
         return host.Kind == HostKind.Local
             ? DirectoryUnder(treeRoot)
-            : $"{treeRoot.TrimEnd('/', '\\')}/{BuildRootName}/{DirectoryName}";
+            : Below(host, treeRoot, $"{BuildRootName}/{DirectoryName}");
+    }
+
+    /// <summary><paramref name="path"/> below <paramref name="directory"/>, a directory on <paramref name="host"/>, spelt as that host spells a path (<see cref="DirectoryOn"/>).</summary>
+    /// <param name="host">The host the directory is on.</param>
+    /// <param name="directory">The directory there.</param>
+    /// <param name="path">What is below it, its names parted by '/'.</param>
+    public static string Below(HostId host, string directory, string path)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        return host.Kind == HostKind.Local ? Path.Combine(directory, path) : $"{directory.TrimEnd('/', '\\')}/{path}";
     }
 
     /// <summary>The directory every variant's build directory sits under.</summary>

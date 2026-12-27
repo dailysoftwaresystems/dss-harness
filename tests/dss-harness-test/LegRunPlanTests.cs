@@ -196,7 +196,13 @@ public sealed class LegRunPlanTests
         LegPlacement Placed(string name)
             => new(new SelectedLeg(name, new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug" }), report, null);
 
-        var directory = Assert.Single(LegRunPlan.From(context, new LegsReport([Placed("first")], [report], Named: false), platform, out _)).BuildDirectory;
+        var alone = Assert.Single(LegRunPlan.From(context, new LegsReport([Placed("first")], [report], Named: false), platform, out _));
+        var directory = alone.BuildDirectory;
+
+        // What a leg makes is spelt as its host spells a path, as the directory is: never with this machine's separator.
+        var making = alone with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = ".", BuildOutputs = [BuildOutput.Everywhere("bin/app")] }, Variant = alone.Variant with { Toolchain = "gcc" } };
+
+        Assert.Equal((directory, $"{directory}/bin/app"), (making.WorkedBuild!.Directory, Assert.Single(making.WorkedBuild.Outputs)));
         var refusal = Assert.Throws<HarnessException>(() => LegRunPlan.From(
             context,
             new LegsReport([Placed("first"), Placed("second")], [report], Named: false),

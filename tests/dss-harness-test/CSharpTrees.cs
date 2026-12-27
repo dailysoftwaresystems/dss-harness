@@ -38,7 +38,7 @@ internal static class CSharpTrees
 
     /// <summary>
     /// Writes each of <paramref name="files"/> under <paramref name="temp"/>, by its path from it, and gives the entries a
-    /// tree's listing gives them: each <c>.cs</c> file read as C#, one a generator wrote (<see cref="CSharpExtractor.Generated"/>)
+    /// tree's listing gives them: each <c>.cs</c> file read as C# and each Razor file as Razor, one a generator wrote (<see cref="CSharpExtractor.Generated"/>)
     /// kept out of the graph as a sync keeps it, every other file listed, each by its text's blob.
     /// </summary>
     public static Dictionary<string, CodeGraphFileEntry> Write(TempDirectory temp, params IReadOnlyList<(string Path, string Text)> files)
@@ -54,6 +54,7 @@ internal static class CSharpTrees
 
             entries[path] = path.EndsWith(".cs", StringComparison.Ordinal)
                 ? new CodeGraphFileEntry(blob, CSharpExtractor.Generated(path, CSharpSyntaxTree.ParseText(text).GetCompilationUnitRoot()) is null ? CodeFileStates.Parsed : CodeFileStates.Generated, text.Length) { Language = CSharpExtractor.Name, Extract = "x", Lines = CodeText.Of(text).Lines.Count }
+                : CSharpRazor.Is(path) ? new CodeGraphFileEntry(blob, CodeFileStates.Parsed, text.Length) { Language = RazorExtractor.Name, Extract = "x", Lines = CodeText.Of(text).Lines.Count }
                 : new CodeGraphFileEntry(blob, CodeFileStates.Listed, text.Length);
         }
 
@@ -90,6 +91,14 @@ internal static class CSharpTrees
         var resolvers = new CodeGraphResolvers([resolver], build);
         return resolvers.BindAsync(resolvers.All[0], new CodeGraphTree(temp.Path, temp.Combine(".resolved"), entries), held, new ResolverPreparation(build, RowEnvironment()), TestContext.Current.CancellationToken);
     }
+
+    /// <summary>
+    /// What a project that builds for <paramref name="framework"/> and <c>netstandard2.1</c> says of the second, so it is compiled against the assemblies of the first: an SDK carries the pack of
+    /// its own release, and not every machine's the older one, which a restore would download.
+    /// </summary>
+    public static string WithoutItsPack(string framework)
+        => "<PropertyGroup Condition=\"'$(TargetFramework)' == 'netstandard2.1'\"><DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences></PropertyGroup>"
+            + $"<ItemGroup Condition=\"'$(TargetFramework)' == 'netstandard2.1'\"><Reference Include=\"$(NetCoreTargetingPackRoot)/Microsoft.NETCore.App.Ref/*/ref/{framework}/*.dll\" /></ItemGroup>";
 
     /// <summary>A strong name's key file as the SDK's <c>sn -k</c> writes one: a new pair of keys, the private one with it.</summary>
     public static byte[] StrongNameKey()

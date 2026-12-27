@@ -86,7 +86,8 @@ public sealed record LogRecord<T>
 /// parameter with no default, a required member - so what is written always reads back (<see cref="ReadAsWritten"/>); and
 /// with paths and names written as they are rather than escaped - a person reads these files as often as the tool does. An enumeration is written by its name. A record is read and written at any
 /// depth (<see cref="Json.JsonDepth"/>): what one holds as JSON of its own - an answer, a schema - nests as deep as it does,
-/// and a record refuses only what its own shape cannot hold.
+/// and a record refuses only what its own shape cannot hold. Such JSON is written on one line within the record's own indented
+/// ones, so a file grows as what it holds, never as the square of its depth; JSON that is the whole file is indented.
 /// </remarks>
 public static class JsonStateFile
 {
@@ -104,7 +105,7 @@ public static class JsonStateFile
         RespectRequiredConstructorParameters = true,
         TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { Configuration.IgnoredMembers.Remove, Configuration.NonNullLists.Refuse, ReadAsWritten } },
         NewLine = "\n",
-    });
+    }, nodesOnOneLine: true);
 
     /// <summary>
     /// Makes each member of <paramref name="record"/> that may be null one its read does without where it is left out - a
@@ -258,18 +259,28 @@ public static class JsonStateFile
     /// <param name="fileSystem">The file system it is read through.</param>
     /// <param name="path">The file.</param>
     /// <param name="options">Its options; <see cref="Options"/> where none are given.</param>
+    /// <param name="hash">What every byte of the file, deflated as it is, is taken into; null where nobody asks what it holds.</param>
     /// <returns>The record, or null where the file holds null.</returns>
     /// <exception cref="JsonException">It does not inflate - cut short, or its bytes not those written -, or does not read as the record.</exception>
-    public static T? ReadDeflated<T>(IFileSystem fileSystem, string path, JsonSerializerOptions? options = null)
+    public static T? ReadDeflated<T>(IFileSystem fileSystem, string path, JsonSerializerOptions? options = null, RunningHash? hash = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
         using var stream = fileSystem.OpenRead(path);
+        using var taken = hash is null ? stream : FileContentHash.Through(stream, hash);
 
         try
         {
-            using var inflated = new GZipStream(stream, CompressionMode.Decompress);
-            return Parsed<T>(inflated, options);
+            using var inflated = new GZipStream(taken, CompressionMode.Decompress, leaveOpen: true);
+            var record = Parsed<T>(inflated, options);
+
+            if (hash is not null)
+            {
+                // What stands after what it inflates to is of the file's bytes too.
+                taken.CopyTo(Stream.Null);
+            }
+
+            return record;
         }
         catch (InvalidDataException ex)
         {
@@ -396,18 +407,114 @@ public static class JsonStateFile
     /// <param name="record">The record.</param>
     /// <param name="cancellationToken">The stop of the work the record is written for, as <see cref="IFileSystem.WriteAtomic"/> takes it.</param>
     /// <param name="options">Its options; <see cref="Options"/> where none are given.</param>
-    public static void WriteDeflated<T>(IFileSystem fileSystem, string path, T record, CancellationToken cancellationToken, JsonSerializerOptions? options = null)
+    /// <returns>The content hash of the file written (<see cref="FileContentHash"/>), as <see cref="ReadDeflated"/> takes it of the same bytes.</returns>
+    public static string WriteDeflated<T>(IFileSystem fileSystem, string path, T record, CancellationToken cancellationToken, JsonSerializerOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var content = string.Empty;
 
         fileSystem.WriteAtomic(
             path,
             stream =>
             {
-                using var deflated = new GZipStream(stream, CompressionLevel.Optimal, leaveOpen: true);
-                Encode(deflated, record, options);
+                using var hash = FileContentHash.Running();
+                using var taken = FileContentHash.Through(stream, hash);
+
+                using (var deflated = new GZipStream(taken, CompressionLevel.Optimal, leaveOpen: true))
+                {
+                    Encode(deflated, record, options);
+                }
+
+                content = hash.Content();
             },
             cancellationToken);
+
+        return content;
+    }
+
+    /// <summary>
+    /// Whether the file at <paramref name="path"/> holds, deflated, what <see cref="WriteDeflated"/> would write of <paramref name="record"/>: the record is written once, each piece of it held against
+    /// what the file inflates to, and nothing of the file is read as a record. False where the file does not inflate.
+    /// </summary>
+    /// <typeparam name="T">The record.</typeparam>
+    /// <param name="fileSystem">The file system it is read through.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="record">The record.</param>
+    /// <param name="options">Its options; <see cref="Options"/> where none are given.</param>
+    public static bool HoldsDeflated<T>(IFileSystem fileSystem, string path, T record, JsonSerializerOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        using var stream = fileSystem.OpenRead(path);
+        using var inflated = new GZipStream(stream, CompressionMode.Decompress, leaveOpen: true);
+        using var held = new HeldAgainst(inflated);
+
+        try
+        {
+            Encode(held, record, options);
+            return held.Same && inflated.ReadByte() < 0;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Takes what is written to it, held piece by piece against what <paramref name="other"/> gives; nothing more of that is read once a piece is otherwise.</summary>
+    private sealed class HeldAgainst(Stream other) : Stream
+    {
+        private readonly byte[] _read = new byte[16 * 1024];
+
+        /// <summary>Whether all written so far is what the other gave.</summary>
+        public bool Same { get; private set; } = true;
+
+        /// <inheritdoc/>
+        public override bool CanRead => false;
+
+        /// <inheritdoc/>
+        public override bool CanSeek => false;
+
+        /// <inheritdoc/>
+        public override bool CanWrite => true;
+
+        /// <inheritdoc/>
+        public override long Length => throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        /// <inheritdoc/>
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            while (Same && !buffer.IsEmpty)
+            {
+                var read = _read.AsSpan(0, Math.Min(buffer.Length, _read.Length));
+                Same = other.ReadAtLeast(read, read.Length, throwOnEndOfStream: false) == read.Length && buffer.StartsWith(read);
+                buffer = buffer[read.Length..];
+            }
+        }
+
+        /// <inheritdoc/>
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        /// <inheritdoc/>
+        public override void Flush()
+        {
+        }
+
+        /// <inheritdoc/>
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        /// <inheritdoc/>
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     /// <summary>

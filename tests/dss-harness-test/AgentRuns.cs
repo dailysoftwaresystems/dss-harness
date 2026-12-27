@@ -55,6 +55,24 @@ internal sealed class Masking(string? secret = null, string masked = "***") : IL
     public int Cut(string text) => text.Length;
 }
 
+/// <summary>Whether a record holds a text, however JSON wrote it there.</summary>
+internal static class WrittenInJson
+{
+    /// <summary>Whether <paramref name="record"/> holds <paramref name="text"/> as it stands, or once the escapes JSON writes it in are undone, however many texts within texts wrote it.</summary>
+    /// <param name="record">The record.</param>
+    /// <param name="text">The text.</param>
+    public static bool Holds(string record, string text)
+    {
+        for (string? before = null; before != record && !record.Contains(text, StringComparison.Ordinal);)
+        {
+            before = record;
+            record = System.Text.RegularExpressions.Regex.Replace(record, @"\\(?:u([0-9A-Fa-f]{4})|([""\\/]))", one => one.Groups[1].Success ? ((char)Convert.ToInt32(one.Groups[1].Value, 16)).ToString() : one.Groups[2].Value);
+        }
+
+        return record.Contains(text, StringComparison.Ordinal);
+    }
+}
+
 /// <summary>Every event a run emitted, in the order each was taken, from any number of writers.</summary>
 internal sealed class RecordedEvents : IAgentEventSink
 {

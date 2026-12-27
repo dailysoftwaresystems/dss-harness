@@ -282,6 +282,9 @@ internal sealed class VueAffectedFixture : AffectedCodeFixture
     /// <inheritdoc/>
     protected override bool Binds => true;
 
+    /// <summary>None by what its files say: Vue's compiler alone tells what a component's code and template name (<see cref="VueSyncTests.AFileOfDataTheTemplateAloneNames_ChoosesTheTestThatMountsTheComponent"/>).</summary>
+    protected override bool Embeds => false;
+
     /// <inheritdoc/>
     public override string Language => "vue";
 

@@ -38,7 +38,7 @@ internal sealed class LinkPatcher
     private readonly LinkPatchTree _now;
     private readonly IReadOnlyList<string> _keyNaming;
 
-    /// <summary>The files the change touched, or whose extract is read otherwise for one it touched (<see cref="CodeGraphLinker.ScopeNamedBy"/>).</summary>
+    /// <summary>The files the change touched.</summary>
     private readonly HashSet<string> _changed = new(StringComparer.Ordinal);
 
     /// <summary>The files whose references and passes are found.</summary>
@@ -153,7 +153,6 @@ internal sealed class LinkPatcher
     private LinkPatch? Make(IEnumerable<string> changed, long? whole, CancellationToken cancellationToken)
     {
         _changed.UnionWith(changed);
-        Rescoped();
         Find(_changed);
         _always.UnionWith(_kept.Holding(LinkKeyHash.Always));
 
@@ -250,9 +249,7 @@ internal sealed class LinkPatcher
         public Chain(LinkPatchTree tree, CodeGraphLinker.LinkKeys keys)
         {
             (Tree, Hashes) = (tree, LinkKeyHashes.Following(keys));
-
-            // What names a directory's scope stands from the first link on, and a file is held by what a link read.
-            Reader = new(tree.Root, () => Link?.Memory!.Tree);
+            Reader = new(tree.Root);
         }
 
         /// <summary>The tree.</summary>
@@ -297,18 +294,22 @@ internal sealed class LinkPatcher
     }
 
     /// <summary>
-    /// A file that stands with what is read of it: the nodes that hold a key asked, taken as each is first asked. The first asking goes
-    /// through its nodes for those keys alone, and the next for every key, kept from then on. What taking them
-    /// costs is counted, and once it comes to what the whole file does, the file stands whole: so it is a step each node
+    /// A file that stands with what is read of it: the nodes that hold a key asked, and the edges its compiler says that do, taken as each is first asked. The first asking goes
+    /// through its nodes and its edges for those keys alone, and the next for every key, kept from then on. What taking them
+    /// costs is counted, and once it comes to what the whole file does, the file stands whole: so it is a step each node and each edge
     /// of the file, however many links ask a key of it more.
     /// </summary>
     private sealed class HeldFile(CodeGraphFile file, CodeGraphLinker.PartsReader reader)
     {
         private readonly HashSet<uint> _asked = [];
         private readonly HashSet<int> _nodes = [];
+        private readonly SortedSet<int> _edges = [];
 
         /// <summary>What it holds of every key; none before it is asked twice.</summary>
         private CodeGraphLinker.FileParts? _parts;
+
+        /// <summary>Its edges by each key they hold; none before it is asked twice.</summary>
+        private ILookup<uint, int>? _edgesBy;
         private bool _scanned;
         private bool _whole;
         private long _cost;
@@ -324,7 +325,11 @@ internal sealed class LinkPatcher
             var come = Work.Each(keys).ToHashSet();
             var held = _scanned ? _parts ??= reader.Of(file) : reader.Of(file, come);
             var extract = file.Extract!;
-            Work.Steps(_scanned ? 0 : extract.Nodes.Count);
+            var edges = extract.Edges ?? [];
+            Work.Steps(_scanned ? 0 : extract.Nodes.Count + edges.Count);
+            _edges.UnionWith(_scanned
+                ? come.SelectMany(key => (_edgesBy ??= EdgesOf(edges).ToLookup(edge => edge.Key, edge => edge.At))[key])
+                : EdgesOf(edges).Where(edge => come.Contains(edge.Key)).Select(edge => edge.At));
             _scanned = true;
 
             foreach (var key in come.Where(held.Parts.ContainsKey))
@@ -334,19 +339,23 @@ internal sealed class LinkPatcher
             }
 
             // What every cut holds beside its nodes.
-            var beside = (extract.Edges?.Count ?? 0) + extract.Scopes.Count + extract.Imports.Count + held.Bases.Count;
-            var cost = _asked.Count + _nodes.Count + beside;
+            var beside = extract.Scopes.Count + extract.Imports.Count + held.Bases.Count;
+            var cost = _asked.Count + _nodes.Count + _edges.Count + beside;
             Work.Steps(cost);
 
-            var cut = (_cost += cost) > held.Parts.Count + extract.Nodes.Count + (2L * beside) ? file : CodeGraphLinker.Cut(held, _asked, _nodes, reader);
+            var cut = (_cost += cost) > held.Parts.Count + extract.Nodes.Count + edges.Count + (2L * beside) ? file : CodeGraphLinker.Cut(held, _asked, _nodes, _edges, reader);
 
             if (ReferenceEquals(cut, file))
             {
-                (_whole, _parts) = (true, null);
+                (_whole, _parts, _edgesBy) = (true, null, null);
             }
 
             return cut;
         }
+
+        /// <summary>Each of <paramref name="edges"/> by the key the file is held by for it (<see cref="LinkKeeping.HoldsOf"/>), which asks who says it.</summary>
+        private static IEnumerable<(uint Key, int At)> EdgesOf(IReadOnlyList<ExtractEdge> edges)
+            => edges.Index().Select(edge => (LinkKeyHash.Said(edge.Item.From, edge.Item.To, edge.Item.Kind), edge.Index));
     }
 
     /// <summary>What a change altered.</summary>
@@ -358,30 +367,6 @@ internal sealed class LinkPatcher
     {
         /// <summary>Whether what the change made otherwise of the bases and the macros of tests is still to be told.</summary>
         public bool Tests { get; set; } = true;
-    }
-
-    /// <summary>Takes each file of a language beneath a directory whose scope for it a changed file names otherwise as changed: it is read otherwise, though its own bytes stand.</summary>
-    private void Rescoped()
-    {
-        var moved = new HashSet<(string Directory, string Language)>();
-
-        foreach (var path in _changed)
-        {
-            var before = CodeGraphLinker.ScopeNamedBy(_was.File(path));
-            var after = CodeGraphLinker.ScopeNamedBy(_now.File(path));
-
-            if (before != after)
-            {
-                moved.UnionWith(new[] { before, after }.OfType<(string Directory, string Language, string Scope)>().Select(scope => (scope.Directory, scope.Language)));
-            }
-        }
-
-        foreach (var (directory, language) in moved)
-        {
-            _changed.UnionWith(Work.Each(_was.Paths.Concat(_now.Paths))
-                .Where(file => file.Value == language && (directory.Length == 0 || file.Key.StartsWith(directory + "/", StringComparison.Ordinal)))
-                .Select(file => file.Key));
-        }
     }
 
     /// <summary>Whether two files' items name the same files.</summary>

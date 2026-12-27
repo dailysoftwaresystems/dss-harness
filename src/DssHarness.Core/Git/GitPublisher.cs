@@ -312,7 +312,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
     {
         try
         {
-            using var document = JsonDepth.ParseDocument(listed);
+            var document = JsonDepth.ParseDocument(listed);
 
             if (document.RootElement.ValueKind != JsonValueKind.Array)
             {
@@ -328,7 +328,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
             throw new HarnessException(HarnessExit.CommandFailed, $"{GhProcess.Executable} answered something that is no list of pull requests open from '{target.Head}': {ReportText.Sentence(exception.Message)}");
         }
 
-        static GitPullRequest Read(JsonElement entry) => new(entry.GetProperty("number").GetInt64(), entry.GetProperty("url").GetString() ?? throw new FormatException("a pull request without its address"));
+        static GitPullRequest Read(JsonPart entry) => new(entry.GetProperty("number").GetInt64(), entry.GetProperty("url").GetString() ?? throw new FormatException("a pull request without its address"));
     }
 
     /// <summary>

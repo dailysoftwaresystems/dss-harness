@@ -756,7 +756,7 @@ public sealed class WorkflowFileParserTests
 
     /// <summary>
     /// A step's restrictions are held where the file is read, as agentPolicy's are where config.json is: a Run(...) rule -
-    /// retired, for no agent runs a command - and a rule that does not read are each refused at their line, and a rule
+    /// retired, for no agent runs a command line - and a rule that does not read are each refused at their line, and a rule
     /// that reads beside them is not.
     /// </summary>
     [Fact]
@@ -778,7 +778,7 @@ public sealed class WorkflowFileParserTests
 
         Assert.Equal(
             [
-                "line 9, column 9: one entry of 'plan.restrictions': 'Run(git push *)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule",
+                "line 9, column 9: one entry of 'plan.restrictions': 'Run(git push *)' is no longer read: no agent runs a command line, and no rule narrows which program its run capability runs; delete the rule",
                 "line 10, column 9: one entry of 'plan.restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web",
             ],
             problems);
@@ -821,7 +821,7 @@ public sealed class WorkflowFileParserTests
             [
                 "'advisor' holds the key 'kinds', which this build no longer reads: every kind of question the engine raises is recommended by the advisor before a person is asked it, so an advisor names no kinds; it is dropped, and the run goes on without it",
                 "'codebaseGraph' holds the key 'maxFileBytes', which this build no longer reads: every file the graph claims is read whole, streamed, whatever its size, so no size is set; it is dropped, and the run goes on without it",
-                "step 'plan' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command - the leg tools run only what config.json declares; it is dropped, and the run goes on without it",
+                "step 'plan' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command line, and no rule narrows which program its run capability runs; it is dropped, and the run goes on without it",
             ],
             kept.Dropped);
         Assert.Equal(3, Problems(Text).Count);

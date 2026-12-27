@@ -49,8 +49,8 @@ public sealed class HostAgentLastResortTests
 
     /// <summary>
     /// Asked of this machine's own table whether anything it started still runs, a process that has started nothing
-    /// answers no, and one that has started a child answers yes: the program the table is read through - PowerShell on
-    /// Windows, <c>ps</c> on macOS, each listed as its child - is never counted. Asked from a child of the test, whose only
+    /// answers no, and one that has started a child answers yes: the program the table is read through - <c>ps</c> on
+    /// macOS, listed as its child - is never counted. Asked from a child of the test, whose only
     /// children are what it starts.
     /// </summary>
     [Fact]
@@ -189,7 +189,7 @@ public sealed class HostAgentLastResortTests
 
     /// <summary>
     /// A process the table lists as started by this one that has ended since is passed over, and not counted among what
-    /// was ended: the program a table is read through is one, on Windows, in every reading.
+    /// was ended: the program a table is read through is one, on macOS, in every reading.
     /// </summary>
     [Fact]
     public async Task AProcessThatHadAlreadyEnded_IsNotCountedAmongWhatWasEnded()

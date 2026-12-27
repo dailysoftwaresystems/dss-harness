@@ -7,7 +7,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <summary>
 /// One C or C++ file's reading over the structural scanner: what stands at its file, namespace and class scope - each
 /// namespace, type, <c>typedef</c>, function, prototype, variable, field and macro with its lines, signature and summary -
-/// its <c>#include</c>s, each call a body makes by its name and arity, with what its receiver is where the file says, the
+/// its <c>#include</c>s, its strings, the
 /// paths its code makes (<see cref="CFamilyPaths"/>), and the tests its C++ declares by a framework's macros
 /// (<see cref="CFamilyTests"/>).
 /// </summary>
@@ -23,30 +23,28 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <para>
 /// Every branch of a conditional is read, so a declaration under each of two conditions is two nodes of one name; every
 /// declaration under a conditional - but the file's include guard - is marked <c>conditional</c>. What it cannot bind
-/// is marked dynamic: a call of a function-like macro the file defines, a macro standing at a scope in the place of a
-/// declaration, a call through a function pointer the file shows as one - <c>(*f)(</c>, or a name declared
-/// <c>(*f)(...)</c> or a <c>std::function</c> - and, in C, every call through a member, which C makes through a
-/// function pointer alone. A mark says text is no part of the extract where a macro stands in the place of a
+/// is marked dynamic: a macro standing at a scope in the place of a declaration. What code calls and names is clang's to
+/// say (<see cref="ClangResolver"/>). A mark says text is no part of the extract where a macro stands in the place of a
 /// declaration, or of the head of a body, and where a bracket is left open.
 /// </para>
 /// <para>
 /// A test's macro declares a class with one method, its body: a member here, over the macro and its body, the body read
-/// as a function's is. Where the class is built on a fixture, the test is put in the fixture's scope, as a method defined
-/// outside its class is put in its class's - so a name its body writes is the fixture's, or its bases', or one of the
-/// scopes it is in, and <c>this</c> is the fixture - and it makes the fixture, so what changes the fixture, what it
-/// is built on, and what runs with either reaches the test. Two files' tests of one name are two tests: its id holds its
-/// file's path; and no code names one: it is kept to a scope nothing is in.
+/// as a function's is. Where the class is built on a fixture, the test makes the fixture, so what changes the fixture, what
+/// it is built on, and what runs with either reaches the test. Two files' tests of one name are two tests: its id holds its
+/// file's path.
 /// </para>
 /// </remarks>
 internal sealed class CFamilyReading
 {
+    /// <summary>The operators code runs where even its compiler's library names none: a value's own memory, a wait.</summary>
+    private static readonly HashSet<string> Unsaid = new(StringComparer.Ordinal) { "operatornew", "operatornew[]", "operatordelete", "operatordelete[]", "operatorco_await" };
+
     /// <summary>
     /// The kinds of the marks the reading makes, each the sign of a limit of C's help and of C++'s (<see cref="CodeGraphLimit.Signs"/>):
-    /// a macro the reader does not expand, a call through a function pointer, and a bracket one branch of a conditional leaves open.
+    /// a macro the reader does not expand, and a bracket one branch of a conditional leaves open.
     /// </summary>
     internal const string
         UnexpandedMacro = "macro",
-        PointerCall = "pointer-call",
         OpenBranch = "open-branch";
 
     /// <summary>The names of C no call is made by: its statements, its types, its qualifiers and what it asks of the compiler.</summary>
@@ -136,9 +134,6 @@ internal sealed class CFamilyReading
         "SetUp", "TearDown", "SetUpTestSuite", "TearDownTestSuite", "SetUpTestCase", "TearDownTestCase",
     };
 
-    /// <summary>The scope each test is kept to, which no code is in: nothing calls a test by its name.</summary>
-    private static readonly QualifiedName Uncalled = QualifiedName.Of("(tests)");
-
     /// <summary>The frameworks a test a macro of another file writes may be of: each whose tests C++ is read for, as nothing here says which.</summary>
     private static readonly IReadOnlyList<string> MacroFrameworks = [CodeTestFrameworks.GoogleTest, CodeTestFrameworks.Catch2, CodeTestFrameworks.Doctest, CodeTestFrameworks.Boost];
 
@@ -160,13 +155,25 @@ internal sealed class CFamilyReading
     /// </summary>
     private static readonly HashSet<string> Filling = new(StringComparer.Ordinal)
     {
-        "any", "deque", "expected", "flat_map", "flat_multimap", "flat_multiset", "flat_set", "forward_list", "inplace_vector", "jthread", "list",
+        "any", "deque", "expected", "flnamedmap", "flnamedmultimap", "flnamedmultiset", "flnamedset", "forward_list", "inplace_vector", "jthread", "list",
         "lock_guard", "map", "multimap", "multiset", "optional", "priority_queue", "queue", "scoped_lock", "set", "shared_lock", "stack", "thread",
         "unique_lock", "unordered_map", "unordered_multimap", "unordered_multiset", "unordered_set", "variant", "vector",
     };
 
-    /// <summary>The extensions of a header, whose macros and names of internal linkage are each includer's.</summary>
-    private static readonly string[] Headers = [".h", ".hpp", ".hh", ".hxx", ".inl", ".ipp"];
+    /// <summary>The extension of a list of macro uses, and of a linker's module definition (<see cref="IsModuleDefinition"/>).</summary>
+    internal const string ListEnding = ".def";
+
+    /// <summary>The extensions of C++'s sources, which a build compiles by themselves.</summary>
+    internal static readonly IReadOnlyList<string> CppSources = [".cc", ".cpp", ".cxx", ".c++"];
+
+    /// <summary>The extensions of what C++ alone includes: headers, the bodies of templates, and lists of macro uses.</summary>
+    internal static readonly IReadOnlyList<string> CppHeaders = [".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl", ".tpp", ".tcc", ".txx", ListEnding];
+
+    /// <summary>The words a statement of a linker's module definition begins with.</summary>
+    private static readonly HashSet<string> ModuleWords = new(StringComparer.Ordinal)
+    {
+        "DESCRIPTION", "EXPORTS", "HEAPSIZE", "IMPORTS", "LIBRARY", "NAME", "SECTIONS", "SEGMENTS", "STACKSIZE", "STUB", "VERSION",
+    };
 
     /// <summary>How C writes its calls: no type arguments.</summary>
     private static readonly ScanCallRules CCalls = new(CKeywords, null);
@@ -221,18 +228,6 @@ internal sealed class CFamilyReading
     /// <summary>The walks of the file's declarations, a block's each a frame of its own: no nesting reaches past the reader's stack.</summary>
     private readonly ScanStack _walks = new();
 
-    /// <summary>
-    /// The reference each member a body reads by its name was made as, by the text and the index of the member's name: what
-    /// the next name of its chain links its qualifier to (<see cref="ExtractQualifier.Link"/>).
-    /// </summary>
-    private readonly Dictionary<(ScannedText Scan, int At), int> _members = [];
-
-    /// <summary>
-    /// The reference each scope a body reads after a <c>::</c> was made as, by the text and the index of the scope's name:
-    /// what the name after its own <c>::</c> links its qualifier to (<see cref="Scoped"/>).
-    /// </summary>
-    private readonly Dictionary<(ScannedText Scan, int At), int> _scopes = [];
-
     /// <summary>The file's closed scope: what its names with internal linkage are put in, named by the file's own id.</summary>
     private readonly QualifiedName _closed;
 
@@ -245,23 +240,11 @@ internal sealed class CFamilyReading
     /// <summary>The macros the file defines, by name.</summary>
     private readonly HashSet<string> _macros = new(StringComparer.Ordinal);
 
-    /// <summary>The function-like ones among them.</summary>
-    private readonly HashSet<string> _functionMacros = new(StringComparer.Ordinal);
-
     /// <summary>
     /// Those among them whose text writes a framework's test - itself, or through another of them - by name, each with the
     /// framework's macro it writes: a use of one is a test (<see cref="MacroUse"/>).
     /// </summary>
     private readonly Dictionary<string, CFamilyTestMacro> _testMacros = new(StringComparer.Ordinal);
-
-    /// <summary>The variables of the file's and its namespaces' scope that are function pointers, by name: a call of one is through the pointer.</summary>
-    private readonly HashSet<string> _pointers = new(StringComparer.Ordinal);
-
-    /// <summary>The fields each type the file defines holds as function pointers, by the type's simple name: a call of one on the type's value is through the pointer.</summary>
-    private readonly Dictionary<string, HashSet<string>> _fieldPointers = new(StringComparer.Ordinal);
-
-    /// <summary>The bodies of the functions a type's body defines, read once the type's body is: a member's body sees every member, those after it among them.</summary>
-    private List<Action>? _bodies;
 
     /// <summary>The names of the type parameters of the templates being read: no type the repository declares.</summary>
     private readonly HashSet<string> _typeParameters = new(StringComparer.Ordinal);
@@ -283,6 +266,12 @@ internal sealed class CFamilyReading
 
     /// <summary>The scopes of the types it defines that are enumerations.</summary>
     private readonly HashSet<QualifiedName> _enums = [];
+
+    /// <summary>The lines of the braces of each enumeration with no name, which is no node.</summary>
+    private readonly List<(int First, int Last)> _unnamed = [];
+
+    /// <summary>The first of them that ends no earlier than the include asked of last.</summary>
+    private int _nextUnnamed;
 
     /// <summary>The names the file takes from the standard library with a <c>using</c> of each.</summary>
     private readonly HashSet<string> _standard = new(StringComparer.Ordinal);
@@ -311,9 +300,6 @@ internal sealed class CFamilyReading
     /// <summary>The suite the next test is in; none where it is in none but what its own macro says.</summary>
     private TestSuite? _suite;
 
-    /// <summary>The fixture of the test whose body is being read, as GoogleTest's <c>TestFixture</c> stands for it; <see langword="null"/> outside one.</summary>
-    private string? _fixture;
-
     /// <summary>Whether the file takes every name of the standard library: <c>using namespace std;</c>.</summary>
     private bool _allStandard;
 
@@ -337,13 +323,47 @@ internal sealed class CFamilyReading
         _ownPrefix = $"{_prefix}{path}:";
         _paths = new CFamilyPaths(_extract, path, cpp);
         _cpp = cpp;
-        _header = Headers.Any(ending => path.EndsWith(ending, StringComparison.OrdinalIgnoreCase));
+        _header = CppHeaders.Prepend(".h").Any(ending => path.EndsWith(ending, StringComparison.OrdinalIgnoreCase));
         _keywords = cpp ? CppKeywords : CKeywords;
         _calls = cpp ? CppCalls : CCalls;
         _types = cpp ? CppTypes : null;
         _closed = QualifiedName.Of(CodeGraphIds.FileId(path));
         _guard = Guard();
         _conditional = Conditional();
+    }
+
+    /// <summary>
+    /// Whether the <c>.def</c> file of <paramref name="text"/> is a linker's module definition and no code: the first word past its
+    /// comments, a line from a semicolon on, begins a statement of one, and no parenthesis follows it, as one does a macro's use.
+    /// </summary>
+    /// <param name="text">The file's text.</param>
+    public static bool IsModuleDefinition(CodeText text)
+    {
+        var at = 0L;
+
+        while (at < text.Length && (char.IsWhiteSpace(text[at]) || text[at] == ';'))
+        {
+            at = text[at] != ';' ? at + 1 : text.FindAny("\r\n", at, text.Length) is >= 0 and var end ? end : text.Length;
+        }
+
+        var start = at;
+
+        while (at < text.Length && char.IsAsciiLetterUpper(text[at]))
+        {
+            at++;
+        }
+
+        if (!ModuleWords.Contains(text.Slice(start, Math.Min(at, start + 16))))
+        {
+            return false;
+        }
+
+        while (at < text.Length && char.IsWhiteSpace(text[at]))
+        {
+            at++;
+        }
+
+        return at >= text.Length || text[at] != '(';
     }
 
     /// <summary>
@@ -419,7 +439,24 @@ internal sealed class CFamilyReading
         _walks.Walk(0, _scan.Count, at => Declaration(at, _scan.Count, ScanFrame.Top, local: false));
         MadeAtStart();
         _extract.Generated = ScanComments.Generated(_scan);
-        return _extract.Build();
+        // Told by the reader, whatever a resolver binds of the file or fails to: its resolver knows them by this from what it bound itself.
+        var read = _extract.Build();
+        return read with
+        {
+            References = [.. read.References.Select(reference => reference with { Probe = true })],
+            Imports = _unnamed.Count == 0 ? read.Imports : [.. read.Imports.Select(import => IsUnheld(import.Line) ? import with { Unheld = true } : import)],
+        };
+
+        // The includes come first among the imports, in the file's order, as the bodies were read, none of them within another.
+        bool IsUnheld(int line)
+        {
+            while (_nextUnnamed < _unnamed.Count && _unnamed[_nextUnnamed].Last < line)
+            {
+                _nextUnnamed++;
+            }
+
+            return _nextUnnamed < _unnamed.Count && _unnamed[_nextUnnamed].First < line;
+        }
     }
 
     // ---- Directives: includes, macros, and what lies under a conditional ----
@@ -511,8 +548,8 @@ internal sealed class CFamilyReading
     }
 
     /// <summary>
-    /// A <c>#define</c>: a macro, function-like where a parenthesis follows its name at once, each call its text makes a
-    /// reference of it. A macro of a file that is no header is that file's alone, as what it declares <c>static</c> is.
+    /// A <c>#define</c>: a macro, function-like where a parenthesis follows its name at once, each name its text writes that
+    /// may be another's a reference of it. A macro of a file that is no header is that file's alone, as what it declares <c>static</c> is.
     /// </summary>
     private void Define(int at, long rest)
     {
@@ -536,7 +573,6 @@ internal sealed class CFamilyReading
 
         if (functionLike)
         {
-            _functionMacros.Add(name);
             var close = body.Match(1) < 0 ? body.Count : body.Match(1);
             var parameters = ScanCalls.Arity(body, 1, close, null);
             var variadic = Enumerable.Range(2, Math.Max(0, close - 2)).Any(index => body.Is(index, "..."));
@@ -558,7 +594,13 @@ internal sealed class CFamilyReading
             MaxArity = most,
         });
 
-        Calls(body, past, body.Count, key, new Dictionary<string, QualifiedName?>(), [], owner: null, taken);
+        Code(body, past, body.Count, key);
+
+        // A name its text writes may be another macro's, which each unit that reads both says (ClangBinding).
+        foreach (var named in body.Code(past, body.Count).Where(index => body.IsName(index) && !taken.Contains(body.Text(index)) && !_keywords.Contains(body.Text(index))).DistinctBy(index => body.Text(index), StringComparer.Ordinal))
+        {
+            _extract.Reference(key, body.Is(body.Next(named), "(") ? CodeEdgeKinds.Calls : CodeEdgeKinds.Uses, body.Text(named), body[named].Line);
+        }
 
         // A macro whose text makes a framework's test is a test wherever it is used, in a suite and by a name what it is
         // given makes, which no text here says: a test of names code makes.
@@ -597,6 +639,11 @@ internal sealed class CFamilyReading
 
         return null;
     }
+
+    private const string ConditionalMark = "conditional";
+
+    /// <summary>Whether <paramref name="node"/> stands under a conditional but the file's include guard.</summary>
+    internal static bool IsConditional(ExtractNode node) => node.Modifiers.Contains(ConditionalMark, StringComparer.Ordinal);
 
     /// <summary>For each token, whether it lies under a conditional: under any but the file's include guard (<see cref="Guard"/>).</summary>
     private bool[] Conditional()
@@ -952,8 +999,7 @@ internal sealed class CFamilyReading
         {
             var stop = _scan.StatementEnd(next, end);
             var name = _scan.Text(next);
-            var key = Declare(start, stop - 1, frame, local, name, CodeNodeKinds.Type, "alias", frame.Qualify(name), signatureEnd: stop - 1, templated: false);
-            TypeReferences(_scan, key, _scan.Next(equals), stop - 1);
+            _ = Declare(start, stop - 1, frame, local, name, CodeNodeKinds.Type, "alias", frame.Qualify(name), signatureEnd: stop - 1, templated: false);
             Aliased(frame, name, _scan.Next(equals), stop - 1);
             return stop;
         }
@@ -1041,12 +1087,8 @@ internal sealed class CFamilyReading
                 {
                     foreach (var declared in names.Where(found => found.Name is not null && found.Name != tagged))
                     {
-                        var key = Declare(start, stop - 1, frame, local, declared.Name!, CodeNodeKinds.Type, "typedef", frame.Qualify(declared.Name!), signatureEnd: stop - 1, templated: false, HeaderAfter(type, declared));
+                        _ = Declare(start, stop - 1, frame, local, declared.Name!, CodeNodeKinds.Type, "typedef", frame.Qualify(declared.Name!), signatureEnd: stop - 1, templated: false, HeaderAfter(type, declared));
 
-                        if (tagged is not null)
-                        {
-                            _extract.Reference(key, CodeEdgeKinds.References, tagged, _scan[declared.At].Line);
-                        }
                     }
                 });
 
@@ -1062,8 +1104,7 @@ internal sealed class CFamilyReading
             var header = typed is null ? HeaderText.Whole(_scan.Signature(start, declared.End)) : HeaderAfter(typed, declared);
             typed ??= _scan.Signature(start, declared.Own);
 
-            var key = Declare(start, end2 - 1, frame, local, declared.Name!, CodeNodeKinds.Type, "typedef", frame.Qualify(declared.Name!), signatureEnd: end2 - 1, templated: false, header);
-            TypeReferences(_scan, key, after, declared.TypeEnd);
+            _ = Declare(start, end2 - 1, frame, local, declared.Name!, CodeNodeKinds.Type, "typedef", frame.Qualify(declared.Name!), signatureEnd: end2 - 1, templated: false, header);
 
             if (!declared.Pointer)
             {
@@ -1245,7 +1286,7 @@ internal sealed class CFamilyReading
         }
 
         // The variables after its body, once what its body declares is read.
-        Then(() => Variables(start, stop - 1, head.Open, declarators, frame, internals, externs, head.Written is { } written ? frame.Qualify(written) : null, head.Written is null || head.IsEnum ? TypeMaking.Nothing : TypeMaking.Value));
+        Then(() => Variables(start, stop - 1, head.Open, declarators, frame, internals, externs, head.Written is null || head.IsEnum ? TypeMaking.Nothing : TypeMaking.Value));
 
         return stop;
     }
@@ -1270,23 +1311,7 @@ internal sealed class CFamilyReading
             Bases(key, name, head.Bases, head.Open);
         }
 
-        // The bodies its members define are read once its body is, so each sees every member of it: its members are read in
-        // walks holding its own list of bodies, and the bodies once those walks are.
-        var bodies = new List<Action>();
-        List<Action>? outer = null;
-
-        using (_walks.Holding(() => (outer, _bodies) = (_bodies, bodies), () => _bodies = outer))
-        {
-            Members(head, inner, frame.Inside(qualified, qualified, key, name), local, key, outer: frame);
-        }
-
-        Then(() =>
-        {
-            foreach (var body in bodies)
-            {
-                body();
-            }
-        });
+        Members(head, inner, frame.Inside(qualified, qualified, key, name), local, key, outer: frame);
     }
 
     /// <summary>
@@ -1297,6 +1322,11 @@ internal sealed class CFamilyReading
     {
         if (head.IsEnum)
         {
+            if (typeKey is null)
+            {
+                _unnamed.Add((_scan[head.Open].Line, _scan[Math.Min(inner, _scan.Count - 1)].Line));
+            }
+
             // An unscoped enumeration's names are its holder's, as C and C++ read them; its node still holds them.
             foreach (var (from, to) in _scan.Inside(head.Open, inner))
             {
@@ -1360,7 +1390,7 @@ internal sealed class CFamilyReading
 
                 if (value >= 0)
                 {
-                    Calls(_scan, value, stop, key, new Dictionary<string, QualifiedName?>(), [], holder.Owner);
+                    Code(_scan, value, stop, key);
                 }
             }
 
@@ -1382,8 +1412,6 @@ internal sealed class CFamilyReading
 
             if (chain is not null)
             {
-                Mention(key, CodeEdgeKinds.Inherits, QualifiedName.Of(chain), _scan[at].Line);
-
                 if (_environments.Contains(chain))
                 {
                     _environments.Add(name);
@@ -1463,15 +1491,15 @@ internal sealed class CFamilyReading
             at = rest;
         }
 
-        // A name alone on its line before what begins a declaration is a macro too: Qt's Q_OBJECT, glib's G_BEGIN_DECLS - one
-        // written as a macro is before a declaration that names its own type, as G_BEGIN_DECLS before GType f(void) does.
-        if (_scan.IsName(at) && !_keywords.Contains(_scan.Text(at)) && !Specifiers.Contains(_scan.Text(at)) && _scan.Next(at) is var after && after < end
-            && _scan[after].Line > _scan[at].Line
-            && (Beginners.Contains(_scan.Text(after)) || _scan.Is(after, "}")
-                || (IsMacroName(_scan.Text(at)) && _scan.IsName(after) && _scan.IsName(_scan.Next(after)))))
+        if (AloneAt(at, end, isDeclared: frame.Owner is null && !local && !templated) is var alone && alone != Alone.None)
         {
+            if (alone == Alone.List)
+            {
+                return MacroUse(at, end, at + 1, frame);
+            }
+
             _extract.Dynamic(_scan[at].Line, $"the macro {_scan.Text(at)} stands here in the place of a declaration, which is not seen", UnexpandedMacro, unread: true);
-            return after;
+            return _scan.Next(at);
         }
 
         var (stop, body) = StatementOf(at, end);
@@ -1513,7 +1541,7 @@ internal sealed class CFamilyReading
         {
             var specifiers = specified.Concat(_scan.Code(at, first.At).Select(index => _scan.Text(index))).ToHashSet(StringComparer.Ordinal);
 
-            Variables(start, stop - 1, body: -1, variables, frame, local || (frame.Owner is null && specifiers.Contains("static") && !_header), specifiers.Contains("extern"), TypeKey(_scan, at, first.TypeEnd, CppTypes), MakingOf(at, first.TypeEnd));
+            Variables(start, stop - 1, body: -1, variables, frame, local || (frame.Owner is null && specifiers.Contains("static") && !_header), specifiers.Contains("extern"), MakingOf(at, first.TypeEnd));
         }
 
         return stop;
@@ -1544,14 +1572,15 @@ internal sealed class CFamilyReading
     /// <summary>
     /// A macro standing where a declaration begins: marked, its arguments passed over - and its body, where one follows. In
     /// C++, a macro the file does not define, or defines writing a framework's test, given arguments - and a body, where one
-    /// follows: <c>MY_TEST(Cart, adds) { ... }</c>, <c>STACK_TESTS(VectorTest)</c> - is a node of its own over them, its body
-    /// its code, that calls the macro: a test of names code makes where the link finds the macro's text writes a framework's
+    /// follows: <c>MY_TEST(Cart, adds) { ... }</c>, <c>STACK_TESTS(VectorTest)</c> - or any that is given a macro by name,
+    /// as a list is what it calls for each thing it holds, is a node of its own over them, its body
+    /// its code, that calls the macro, and the one it is given: a test of names code makes where the link finds the macro's text writes a framework's
     /// test (<see cref="ExtractNode.TestByMacro"/>), whichever file defines it (<see cref="MacroUse"/>).
     /// </summary>
     private int Macro(int at, int end, int past, ScanFrame frame)
     {
         // A framework's own macro in a form the reader does not read (TEST(a) {}, TEST(a, b);) is no project's macro: unread.
-        if (_cpp && ((!_macros.Contains(_scan.Text(at)) && CFamilyTests.Find(_scan.Text(at)) is null) || _testMacros.ContainsKey(_scan.Text(at)))
+        if (_cpp && ((!_macros.Contains(_scan.Text(at)) && CFamilyTests.Find(_scan.Text(at)) is null) || _testMacros.ContainsKey(_scan.Text(at)) || Given(at).Any())
             && _scan.Is(_scan.Next(at), "(") && !_conditional[at])
         {
             return MacroUse(at, end, past, frame);
@@ -1584,7 +1613,6 @@ internal sealed class CFamilyReading
     private int MacroUse(int at, int end, int past, ScanFrame frame)
     {
         var name = _scan.Text(at);
-        var open = _scan.Next(at);
         var body = _scan.Is(past, "{") ? past : -1;
         var stop = body >= 0 ? _scan.Bounds(body, end).Past : past;
         var last = body >= 0 ? Math.Max(body, stop - 1) : Math.Max(at, past - 1);
@@ -1598,29 +1626,173 @@ internal sealed class CFamilyReading
             Summary = ScanComments.Summary(_scan, at),
             Modifiers = Marks(at, []),
             BodyStart = body >= 0 ? _scan[body].Line : null,
-            SeenIn = Uncalled,
             TestByMacro = true,
             Listed = TitledGroup.Test(MacroFrameworks, TitledGroup.InCaller(null), null, false, []),
         });
 
         _extract.Dynamic(line, $"the macro {name} stands here in the place of a declaration, which is not expanded: a test where its text writes one", UnexpandedMacro);
-        _extract.Reference(key, CodeEdgeKinds.Calls, name, line, ScanCalls.Arity(_scan, open, _scan.CloseOf(open), null));
+        _extract.Reference(key, CodeEdgeKinds.Calls, name, line);
+
+        foreach (var given in Given(at))
+        {
+            _extract.Reference(key, CodeEdgeKinds.Calls, given, line);
+        }
 
         if (body >= 0)
         {
-            Body(inType: frame.Owner is not null, [], () =>
-            {
-                var pointers = new HashSet<string>(StringComparer.Ordinal);
-
-                foreach (var (from, to) in _scan.Inside(body, last))
-                {
-                    Calls(_scan, from, to, key, new Dictionary<string, QualifiedName?>(), pointers, frame.Owner);
-                }
-            });
+            Inside(body, last, key);
         }
 
         return _scan.Is(stop, ";") ? stop + 1 : stop;
     }
+
+    /// <summary>What a name with no arguments is where a declaration begins (<see cref="AloneAt"/>).</summary>
+    private enum Alone
+    {
+        /// <summary>A part of the declaration, its type's name most of all.</summary>
+        None,
+
+        /// <summary>A macro, which declares nothing this reader sees.</summary>
+        Macro,
+
+        /// <summary>A macro that may be a list of tests, as <c>ALL_CASES</c>, which the link says of its text.</summary>
+        List,
+    }
+
+    /// <summary>
+    /// What the name at <paramref name="at"/> is, where it stands with no arguments and a declaration begins: the one owner of that. It is told by what follows it, as only clang knows
+    /// what another file defines: a type's name is followed by what it is the type of. So a macro stands before a word that begins a declaration - Qt's <c>Q_OBJECT</c>, glib's
+    /// <c>G_BEGIN_DECLS</c> -, before a test of a framework, whatever its own name is, and, written as a macro is, before a type and a name - <c>G_BEGIN_DECLS</c> before <c>GType f(void)</c>.
+    /// Where a file or a namespace declares (<paramref name="isDeclared"/>), one written as a macro is that the file does not define may be a list, as is the file's own whose text writes a
+    /// test; but before a name in capitals and its parentheses it is the type of a function, <c>UINT32</c> before <c>CRC32(...)</c>, unless what follows those can end no declaration.
+    /// </summary>
+    private Alone AloneAt(int at, int end, bool isDeclared)
+    {
+        if (!_scan.IsName(at) || _keywords.Contains(_scan.Text(at)) || Specifiers.Contains(_scan.Text(at)) || _scan.Next(at) is var after && after < end && _scan.Is(after, "("))
+        {
+            return Alone.None;
+        }
+
+        var isTestNext = _cpp && isDeclared && AfterNames(at, end) is var next && next > at && IsTestAt(next, end);
+        var isWritten = IsMacroName(_scan.Text(at));
+        var isBelow = after < end && _scan[after].Line > _scan[at].Line;
+        var isBeforeNames = isBelow && _scan.IsName(after) && _scan.IsName(_scan.Next(after));
+
+        if (_cpp && isDeclared && !_conditional[at]
+            && (_testMacros.ContainsKey(_scan.Text(at))
+                || (isWritten && !_macros.Contains(_scan.Text(at)) && CFamilyTests.Find(_scan.Text(at)) is null
+                    && (isTestNext || after >= end || _scan.Is(after, ";") || (isBelow && (Beginners.Contains(_scan.Text(after)) || IsUseAlone(AfterNames(at, end), end)))
+                        // A calling convention stands between a function's type and its name: WINAPI, __stdcall.
+                        || (isBeforeNames && !IsMacroName(_scan.Text(after)) && !_scan.Text(after).StartsWith('_'))))))
+        {
+            return Alone.List;
+        }
+
+        return isTestNext || (isBelow && (Beginners.Contains(_scan.Text(after)) || _scan.Is(after, "}") || (isWritten && isBeforeNames))) ? Alone.Macro : Alone.None;
+    }
+
+    /// <summary>The index past the names with no arguments that stand one after another from <paramref name="at"/> on, none of them a word of the language: told once of each run of them, so that reading on from the next is linear.</summary>
+    private int AfterNames(int at, int end)
+    {
+        if (at >= _names.From && at < _names.To && end == _names.End)
+        {
+            return _names.To;
+        }
+
+        var past = at;
+
+        while (past < end && _scan.IsName(past) && !_keywords.Contains(_scan.Text(past)) && !Specifiers.Contains(_scan.Text(past)) && !Builtins.Contains(_scan.Text(past))
+            && !(_scan.Next(past) is var open && open < end && _scan.Is(open, "(")))
+        {
+            Work.Step();
+            past = _scan.Next(past);
+        }
+
+        _names = (at, past, end);
+        return past;
+    }
+
+    /// <summary>The last run of names <see cref="AfterNames"/> told: where it begins, the index past it, and the end it was read to.</summary>
+    private (int From, int To, int End) _names;
+
+    /// <summary>Whether a test's macro stands at <paramref name="at"/>, written as its framework has it, or one of the file's own whose text writes one.</summary>
+    private bool IsTestAt(int at, int end)
+    {
+        if (_asked.At != at || _asked.End != end)
+        {
+            _asked = (at, end, at < end && _scan.IsName(at)
+                && ((_testMacros.ContainsKey(_scan.Text(at)) && _scan.Is(_scan.Next(at), "("))
+                    || (TestMacroAt(at, at, end) is { } written
+                        && (written.Macro.Form is not (CFamilyTestForm.Test or CFamilyTestForm.Defines) || (TestBody(written.Close, end) >= 0 && (written.Macro.Suite < 0 || IsGoogleTest(written)))))));
+        }
+
+        return _asked.Is;
+    }
+
+    /// <summary>What <see cref="IsTestAt"/> answered last: a run of names before one test asks of it at each.</summary>
+    private (int At, int End, bool Is) _asked = (-1, -1, false);
+
+    /// <summary>
+    /// Whether what stands at <paramref name="at"/> is a macro's use and no function: a name in capitals and its parentheses, with neither a body nor a semicolon before the next declaration,
+    /// which every function has, or with a body and names alone in the parentheses (<see cref="IsGivenNames"/>).
+    /// </summary>
+    private bool IsUseAlone(int at, int end)
+    {
+        if (_used.At != at || _used.End != end)
+        {
+            _used = (at, end, TellUseAlone(at, end));
+        }
+
+        return _used.Is;
+    }
+
+    /// <summary>What <see cref="IsUseAlone"/> answered last: a run of names before one use asks of it at each.</summary>
+    private (int At, int End, bool Is) _used = (-1, -1, false);
+
+    /// <summary>What <see cref="IsUseAlone"/> answers, told from the code.</summary>
+    private bool TellUseAlone(int at, int end)
+    {
+        if (!_scan.IsName(at) || !IsMacroName(_scan.Text(at)) || !_scan.Is(_scan.Next(at), "("))
+        {
+            return false;
+        }
+
+        var past = _scan.Past(_scan.Next(at));
+
+        if (past < end && _scan.Is(past, "{"))
+        {
+            return IsGivenNames(_scan.Next(at));
+        }
+
+        var next = AfterNames(past, end);
+        return next >= end || _scan.Is(next, "}") || IsTestAt(next, end) || (next == past && Beginners.Contains(_scan.Text(next)));
+    }
+
+    /// <summary>
+    /// Whether the parentheses that open at <paramref name="open"/> hold single names alone, none a type of the language's and one at least not in capitals: <c>(Cart, adds)</c>, which as a function's
+    /// parameters would each be a type and have no name. All in capitals they may be that: <c>CRC32(VOID)</c> and <c>CRC32(DATA)</c>, as Windows' code writes them.
+    /// </summary>
+    private bool IsGivenNames(int open)
+    {
+        if (_scan.Match(open) is not (var close and > 0))
+        {
+            return false;
+        }
+
+        var given = Arguments(open, close).ToList();
+        return given.Count > 0
+            && given.All(argument => _scan.IsName(argument.Start) && argument.End == _scan.Next(argument.Start) && !_keywords.Contains(_scan.Text(argument.Start)) && !Builtins.Contains(_scan.Text(argument.Start)))
+            && given.Any(argument => !IsMacroName(_scan.Text(argument.Start)));
+    }
+
+    /// <summary>
+    /// The macros the use of a macro at <paramref name="at"/> is given by name, once each: what a list of a project's own calls for each thing it holds, as <c>KINDS(KIND_TEST)</c>.
+    /// One the file defines, and one written as a macro is, which is one where a unit that reads both says so (<see cref="ClangShares"/>).
+    /// </summary>
+    private IEnumerable<string> Given(int at)
+        => _scan.Next(at) is var open && _scan.Is(open, "(") && _scan.Match(open) is var close and > 0
+            ? Arguments(open, close).Where(argument => argument.End == _scan.Next(argument.Start) && _scan.IsName(argument.Start)).Select(argument => _scan.Text(argument.Start)).Where(name => _macros.Contains(name) || (IsMacroName(name) && !_values.Contains(name))).Distinct(StringComparer.Ordinal)
+            : [];
 
     /// <summary>
     /// The index past the statement that begins at <paramref name="at"/>, and the index of its body's brace: -1 where it
@@ -2060,7 +2232,7 @@ internal sealed class CFamilyReading
         => text.Length > 1 && text.All(character => char.IsAsciiLetterUpper(character) || char.IsAsciiDigit(character) || character == '_') && text.Any(char.IsAsciiLetterUpper);
 
     /// <summary>
-    /// A function, or a prototype, with what its signature names and what its body calls; <paramref name="specified"/> the
+    /// A function, or a prototype, with what its code holds; <paramref name="specified"/> the
     /// specifiers written before a macro it is read on past.
     /// </summary>
     private void Function(int start, int at, FunctionName head, int body, int last, ScanFrame frame, bool local, bool templated, IReadOnlyList<string> specified)
@@ -2141,27 +2313,15 @@ internal sealed class CFamilyReading
             MaxArity = parameters.Most,
             Prototype = !defined,
             WithHolder = subKind is "constructor" or "destructor" || (runsAround && !ofEnvironment) || unnamed,
+            Unwritten = unnamed && !(runsAround && !ofEnvironment) && !(subKind == "operator" && Unsaid.Contains(head.Name.Replace(" ", string.Empty, StringComparison.Ordinal))),
             WithProject = ofEnvironment || loaded || runsTests,
             Entry = entry,
         });
 
-        // What its signature names: its return type, and its parameters' types.
-        TypeReferences(_scan, key, at, head.First);
-
-        foreach (var (typeStart, typeEnd) in parameters.TypeSpans)
-        {
-            TypeReferences(_scan, key, typeStart, typeEnd);
-        }
-
-        if (tail.Any(index => _scan.Is(index, "override")))
-        {
-            _extract.Reference(key, CodeEdgeKinds.Overrides, head.Name, _scan[head.Open].Line, parameters.Types.Count, new ExtractQualifier(CodeQualifierKinds.Base));
-        }
-
-        // What its parameters' defaults read and hold.
+        // What its parameters' defaults hold.
         foreach (var (defaultStart, defaultEnd) in parameters.Defaults)
         {
-            Calls(_scan, defaultStart, defaultEnd, key, new Dictionary<string, QualifiedName?>(), [], owner);
+            Code(_scan, defaultStart, defaultEnd, key);
         }
 
         if (body < 0)
@@ -2169,63 +2329,21 @@ internal sealed class CFamilyReading
             return;
         }
 
-        Body(inType: frame.Owner is not null && head.Written is null, [], () =>
+        // A constructor's initializers: what each passes its member or base is its code.
+        if (tail.FirstOrDefault(index => _scan.Is(index, ":"), -1) is var colon and >= 0)
         {
-            var locals = new Dictionary<string, QualifiedName?>(parameters.Locals);
-            var pointers = new HashSet<string>(parameters.Pointers, StringComparer.Ordinal);
-
-            // A constructor's initializers: what each passes its member or base is what it calls.
-            if (tail.FirstOrDefault(index => _scan.Is(index, ":"), -1) is var colon and >= 0)
+            for (var item = _scan.Next(colon); item < body; item = _scan.Next(item))
             {
-                for (var item = _scan.Next(colon); item < body; item = _scan.Next(item))
+                if (_scan.Opens(item))
                 {
-                    if (_scan.Opens(item))
-                    {
-                        var (inner, past) = _scan.Bounds(item, body);
-                        Calls(_scan, item + 1, inner, key, locals, pointers, owner);
-                        item = past - 1;
-                    }
+                    var (inner, past) = _scan.Bounds(item, body);
+                    Code(_scan, item + 1, inner, key);
+                    item = past - 1;
                 }
             }
-
-            foreach (var (from, to) in _scan.Inside(body, last))
-            {
-                Calls(_scan, from, to, key, locals, pointers, owner);
-            }
-        });
-    }
-
-    /// <summary>
-    /// Does <paramref name="read"/>, the reading of a body, with the template parameters in force where the body is
-    /// written and <paramref name="more"/> in force: at once, but a body its type's body defines (<paramref name="inType"/>)
-    /// once the type's is read, every member of the type known.
-    /// </summary>
-    private void Body(bool inType, IReadOnlyList<string> more, Action read)
-    {
-        List<string> parameters = [.. _typeParameters, .. more];
-
-        void Now()
-        {
-            var added = parameters.Where(_typeParameters.Add).ToList();
-
-            try
-            {
-                read();
-            }
-            finally
-            {
-                _typeParameters.ExceptWith(added);
-            }
         }
 
-        if (inType && _bodies is not null)
-        {
-            _bodies.Add(Now);
-        }
-        else
-        {
-            Now();
-        }
+        Inside(body, last, key);
     }
 
     /// <summary>
@@ -2266,8 +2384,8 @@ internal sealed class CFamilyReading
             && ((TestsRunBy.Contains(_scan.Text(at)) && _scan.Is(_scan.Next(at), "("))
                 || (_scan.Is(_scan.Previous(at), "::") && TestRunners.Contains((_scan.Text(_scan.Previous(_scan.Previous(at))), _scan.Text(at))))));
 
-    /// <summary>A function's parameters: their types as its id names them, the spans of those types, its arity, and the names each binds with its type.</summary>
-    private sealed record Parameters(IReadOnlyList<string> Types, IReadOnlyList<(int Start, int End)> TypeSpans, int? Least, int? Most, IReadOnlyDictionary<string, QualifiedName?> Locals, IReadOnlySet<string> Pointers)
+    /// <summary>A function's parameters: their types as its id names them, and its arity.</summary>
+    private sealed record Parameters(IReadOnlyList<string> Types, int? Least, int? Most)
     {
         /// <summary>Each parameter's default, from past its <c>=</c> to its end: code of the function's.</summary>
         public IReadOnlyList<(int Start, int End)> Defaults { get; init; } = [];
@@ -2282,9 +2400,6 @@ internal sealed class CFamilyReading
 
         var (open, close) = (head.Open, head.Close);
         var types = new List<string>();
-        var spans = new List<(int, int)>();
-        var locals = new Dictionary<string, QualifiedName?>();
-        var pointers = new HashSet<string>(StringComparer.Ordinal);
         var defaults = new List<(int Start, int End)>();
         var packs = 0;
         var variadic = false;
@@ -2292,13 +2407,13 @@ internal sealed class CFamilyReading
 
         if (pieces.Count == 1 && pieces[0].End - pieces[0].Start == 1 && _scan.Is(pieces[0].Start, "void"))
         {
-            return new Parameters([], [], 0, 0, locals, pointers);
+            return new Parameters([], 0, 0);
         }
 
         if (pieces.Count == 0)
         {
             // In C an empty list says nothing of what the function takes.
-            return new Parameters([], [], 0, _cpp ? 0 : null, locals, pointers);
+            return new Parameters([], 0, _cpp ? 0 : null);
         }
 
         foreach (var (start, end) in pieces)
@@ -2324,37 +2439,21 @@ internal sealed class CFamilyReading
             }
 
             var declared = Declarator(start, stop);
-            var typeEnd = declared.Name is null ? stop : declared.TypeEnd;
             types.Add(TypeText(start, stop, declared.Name is null ? -1 : declared.At));
-            spans.Add((start, typeEnd));
-
-            if (declared.Name is { } name)
-            {
-                locals[name] = TypeKey(_scan, start, typeEnd, CppTypes);
-
-                if ((declared.Pointer && declared.Function) || IsFunctionObject(_scan, start, typeEnd))
-                {
-                    pointers.Add(name);
-                }
-            }
         }
 
-        return new Parameters(types, spans, types.Count - defaults.Count - packs, variadic ? null : types.Count, locals, pointers) { Defaults = defaults };
+        return new Parameters(types, types.Count - defaults.Count - packs, variadic ? null : types.Count) { Defaults = defaults };
     }
 
     /// <summary>
     /// An old-style definition's parameters: as many as the names its parentheses list, each of the type its own
-    /// declaration after them writes - <c>int</c>, as C reads one none declares - the spans of those types, and the names
-    /// each binds with its type.
+    /// declaration after them writes - <c>int</c>, as C reads one none declares.
     /// </summary>
     private Parameters OldStyleParameters(FunctionName head)
     {
         var names = OldStyleNames(head.Open, head.Close) ?? [];
         var listed = names.ToHashSet(StringComparer.Ordinal);
         var types = new Dictionary<string, string>(StringComparer.Ordinal);
-        var spans = new List<(int, int)>();
-        var locals = new Dictionary<string, QualifiedName?>();
-        var pointers = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var name in names)
         {
@@ -2363,26 +2462,13 @@ internal sealed class CFamilyReading
 
         for (var at = head.Declarations; ParameterDeclarationEnd(at, _scan.Count, listed) is var stop and >= 0; at = _scan.Next(stop))
         {
-            var declarators = Declarators(at, stop + 1);
-
-            if (declarators.Count > 0)
-            {
-                spans.Add((at, declarators[0].TypeEnd));
-            }
-
-            foreach (var declared in declarators.Where(found => found.Name is not null && types.ContainsKey(found.Name)))
+            foreach (var declared in Declarators(at, stop + 1).Where(found => found.Name is not null && types.ContainsKey(found.Name)))
             {
                 types[declared.Name!] = TypeText(at, declared.TypeEnd, -1);
-                locals[declared.Name!] = TypeKey(_scan, at, declared.TypeEnd, CppTypes);
-
-                if (declared.Pointer && declared.Function)
-                {
-                    pointers.Add(declared.Name!);
-                }
             }
         }
 
-        return new Parameters([.. names.Select(name => types[name])], spans, names.Count, names.Count, locals, pointers);
+        return new Parameters([.. names.Select(name => types[name])], names.Count, names.Count);
     }
 
     /// <summary>Whether the parameter from <paramref name="start"/> to <paramref name="end"/> takes any number of arguments: a <c>...</c> at its top, outside a type's arguments.</summary>
@@ -2434,12 +2520,10 @@ internal sealed class CFamilyReading
     /// <param name="Frame">Where it stands.</param>
     /// <param name="Local">Whether what it declares is its file's alone.</param>
     /// <param name="Prototype">Whether it says it declares without defining, as an <c>extern</c> does.</param>
-    /// <param name="ValueType">The type it names; <see langword="null"/> where that is one C and C++ build in.</param>
     /// <param name="Making">What making a value of its type makes, where a declarator is no pointer and no reference.</param>
     /// <param name="Modifiers">Its specifiers that are modifiers.</param>
     /// <param name="Summary">What the comments above it say.</param>
-    /// <param name="Callable">Whether its type is <c>std::function</c>.</param>
-    private sealed record VariablesSaid(int Start, int Last, ScanFrame Frame, bool Local, bool Prototype, QualifiedName? ValueType, TypeMaking Making, IReadOnlyList<string> Modifiers, string? Summary, bool Callable);
+    private sealed record VariablesSaid(int Start, int Last, ScanFrame Frame, bool Local, bool Prototype, TypeMaking Making, IReadOnlyList<string> Modifiers, string? Summary);
 
     /// <summary>
     /// The variables or the fields <paramref name="declarators"/> name, in the declaration from <paramref name="start"/> to
@@ -2449,7 +2533,7 @@ internal sealed class CFamilyReading
     /// one text every one of them holds, each own part its own, joined only when a header is read (<see cref="HeaderText"/>),
     /// so many names of a long type cost the type once.
     /// </summary>
-    private void Variables(int start, int last, int body, IReadOnlyList<DeclaratorName> declarators, ScanFrame frame, bool local, bool prototype, QualifiedName? valueType, TypeMaking making)
+    private void Variables(int start, int last, int body, IReadOnlyList<DeclaratorName> declarators, ScanFrame frame, bool local, bool prototype, TypeMaking making)
     {
         if (declarators is not [var first, ..])
         {
@@ -2458,7 +2542,7 @@ internal sealed class CFamilyReading
 
         var (head, after) = body < 0 ? (first.At, first.At) : (body, _scan.Past(body));
         List<string> modifiers = [.. _scan.Code(start, head).Concat(_scan.Code(after, first.At)).Select(index => _scan.Text(index)).Where(Modifying.Contains).Distinct(StringComparer.Ordinal)];
-        var said = new VariablesSaid(start, last, frame, local, prototype, valueType, making, modifiers, SummaryAt(start), body < 0 && IsFunctionObject(_scan, start, first.TypeEnd));
+        var said = new VariablesSaid(start, last, frame, local, prototype, making, modifiers, SummaryAt(start));
         var type = _scan.Signature(start, body < 0 ? first.Own : body);
 
         foreach (var declared in declarators)
@@ -2521,7 +2605,6 @@ internal sealed class CFamilyReading
             Summary = said.Summary,
             Modifiers = Marks(said.Start, modifiers),
             Prototype = prototype,
-            ValueType = said.ValueType?.Whole(),
             WithHolder = made && frame.Owner is not null && !modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal),
         });
 
@@ -2535,27 +2618,12 @@ internal sealed class CFamilyReading
             }
         }
 
-        // A function pointer of a file's or a namespace's scope is called by its name; a field, on its type's value.
-        if (declared.Function || said.Callable)
-        {
-            if (owner is { } type)
-            {
-                (_fieldPointers.TryGetValue(type, out var fields) ? fields : _fieldPointers[type] = new(StringComparer.Ordinal)).Add(name);
-            }
-            else
-            {
-                _pointers.Add(name);
-            }
-        }
-
-        TypeReferences(_scan, key, said.Start, declared.TypeEnd);
-
         if (declared.Close >= 0)
         {
-            Calls(_scan, declared.At + 1, Math.Min(PastBounds(_scan.Next(declared.At)), to), key, new Dictionary<string, QualifiedName?>(), [], owner);
+            Code(_scan, declared.At + 1, Math.Min(PastBounds(_scan.Next(declared.At)), to), key);
         }
 
-        Calls(_scan, from, to, key, new Dictionary<string, QualifiedName?>(), [], owner);
+        Code(_scan, from, to, key);
     }
 
     /// <summary>The index past the bounds of an array, and the attributes, written from <paramref name="at"/> on.</summary>
@@ -2666,7 +2734,6 @@ internal sealed class CFamilyReading
     /// </summary>
     private bool Runs(int start, int end)
     {
-        var nothing = new Dictionary<string, QualifiedName?>();
         var code = new Stack<(int Start, int End)>();
         code.Push((start, end));
 
@@ -2686,7 +2753,7 @@ internal sealed class CFamilyReading
                 }
                 else if (_scan.Is(at, "("))
                 {
-                    if (TypeInParentheses(_scan, at, nothing, [], null) is var type and >= 0)
+                    if (TypeInParentheses(at) is var type and >= 0)
                     {
                         (cast, at) = (type, type);
                     }
@@ -2832,8 +2899,7 @@ internal sealed class CFamilyReading
 
     /// <summary>The type a test's body is a member of a type built on.</summary>
     /// <param name="Names">Its name as the macro writes it, its scopes before it joined by dots - and, after that, the name of the type it is an alias of, where the file declares it as one.</param>
-    /// <param name="Scope">Its scope.</param>
-    private sealed record Fixture(IReadOnlyList<string> Names, QualifiedName Scope);
+    private sealed record Fixture(IReadOnlyList<string> Names);
 
     /// <summary>A suite of tests: its own part and the suite around it, so suites nested any depth cost what each adds.</summary>
     /// <param name="around">The suite it is in, where a test's runner prints that one's name too; none where it prints none.</param>
@@ -2907,7 +2973,7 @@ internal sealed class CFamilyReading
             case CFamilyTestForm.Gives when Word(written, written.Macro.Shared) is { } shared:
                 var cases = Cases(shared);
                 var gives = _extract.Add(NodeOf(written, cases, frame.Qualify(Word(written, written.Macro.Name) is { } prefix ? $"{prefix}/{cases}" : cases), CodeSubKinds.Fixture, Spelled(written), past - 1, frame));
-                CodeOf(written, gives, frame.Owner);
+                CodeOf(written, gives);
                 return past;
 
             case CFamilyTestForm.Holds when _scan.Next(written.Close) is var open && open < end && _scan.Is(open, "{"):
@@ -2932,9 +2998,9 @@ internal sealed class CFamilyReading
 
             case CFamilyTestForm.Global:
                 var spelled = Spelled(written);
-                var global = _extract.Add(NodeOf(written, spelled, frame.Qualify(spelled), "globalFixture", spelled, past - 1, frame) with { WithProject = true });
+                var global = _extract.Add(NodeOf(written, spelled, frame.Qualify(spelled), GlobalFixtureKind, spelled, past - 1, frame) with { WithProject = true });
                 Makes(written, global, FixtureOf(written, frame));
-                CodeOf(written, global, frame.Owner);
+                CodeOf(written, global);
                 return past;
 
             case CFamilyTestForm.Nothing:
@@ -3080,13 +3146,10 @@ internal sealed class CFamilyReading
         var suite = Word(written, macro.Suite);
         var name = suite is null ? NameOf(written) : $"{suite}.{Word(written, macro.Name)}";
         var fixture = FixtureOf(written, frame) ?? _suite?.Fixture;
-        var owner = fixture is null ? frame.Owner : Simple(fixture.Names[^1]);
 
         var key = _extract.Add(NodeOf(written, name, _suite is null ? frame.Qualify(name) : _suite.Qualified.Under(name, "/"), "test", _scan.Signature(written.Start, body), last, frame) with
         {
-            Scope = fixture?.Scope ?? frame.Scope,
             BodyStart = _scan[body].Line,
-            SeenIn = Uncalled,
             Test = true,
             Listed = new ExtractTest(written.Frameworks)
             {
@@ -3109,8 +3172,8 @@ internal sealed class CFamilyReading
             _extract.Reference(key, CodeEdgeKinds.Uses, Cases(shared), line, qualifier: new ExtractQualifier(CodeQualifierKinds.Fixture, _language), probe: true);
         }
 
-        CodeOf(written, key, owner);
-        BodyOf(written, key, body, last, frame, fixture);
+        CodeOf(written, key);
+        Inside(body, last, key);
         return past;
     }
 
@@ -3125,37 +3188,8 @@ internal sealed class CFamilyReading
         var last = Math.Max(written.Close, past - 1);
         var key = _extract.Add(NodeOf(written, name, frame.Qualify(name), "function", _scan.Signature(written.Start, body), last, frame) with { BodyStart = _scan[body].Line });
 
-        BodyOf(written, key, body, last, frame, fixture: null);
+        Inside(body, last, key);
         return past;
-    }
-
-    /// <summary>
-    /// Reads the body whose brace is at <paramref name="body"/>, to <paramref name="last"/>, as the code of the node of
-    /// <paramref name="key"/> that <paramref name="written"/> declares: a method of <paramref name="fixture"/>, where
-    /// there is one, with the names its macro gives it - of its values, and of the types it is compiled with.
-    /// </summary>
-    private void BodyOf(TestMacro written, QualifiedName key, int body, int last, ScanFrame frame, Fixture? fixture)
-    {
-        var macro = written.Macro;
-        var owner = fixture is null ? frame.Owner : Simple(fixture.Names[^1]);
-        List<string> types = [.. macro.TypeName is { } given ? new[] { given } : [], .. macro.Types >= 0 && macro.Types < written.Arguments.Count ? NamesIn(written.Arguments[macro.Types]) : []];
-
-        // A dataset's values are named by the arguments after it; by none, its one value is sample.
-        IEnumerable<string> values = macro.Values < 0 ? [] : macro.Values < written.Arguments.Count ? written.Arguments.Skip(macro.Values).SelectMany(NamesIn) : ["sample"];
-        var locals = values.Distinct(StringComparer.Ordinal).ToDictionary(value => value, _ => (QualifiedName?)null);
-
-        Body(inType: frame.Owner is not null, types, () =>
-        {
-            var pointers = new HashSet<string>(StringComparer.Ordinal);
-            _fixture = fixture?.Names[^1];
-
-            foreach (var (from, to) in _scan.Inside(body, last))
-            {
-                Calls(_scan, from, to, key, locals, pointers, owner);
-            }
-
-            _fixture = null;
-        });
     }
 
     /// <summary>
@@ -3184,7 +3218,6 @@ internal sealed class CFamilyReading
         var name = listed is null ? _scan.Text(written.At) : macro.Titled ? NameOf(written) : listed;
         var node = NodeOf(written, name, holder is null ? frame.Qualify(name) : _extract.Node(holder).Qualified.Under(name, "/"), "test", $"{_scan.Text(written.At)}({function})", last, frame) with
         {
-            SeenIn = Uncalled,
             Test = true,
             Listed = new ExtractTest(written.Frameworks)
             {
@@ -3204,7 +3237,7 @@ internal sealed class CFamilyReading
 
             if (type is not null)
             {
-                Mention(key, CodeEdgeKinds.Instantiates, QualifiedName.Of(type), line, probe: true);
+                Makes(key, type, line, probe: true);
             }
         }
 
@@ -3215,7 +3248,7 @@ internal sealed class CFamilyReading
 
         if (holder is null)
         {
-            CodeOf(function is null ? written with { Code = [(start, end), .. written.Code] } : written, key, frame.Owner);
+            CodeOf(function is null ? written with { Code = [(start, end), .. written.Code] } : written, key);
         }
 
         return true;
@@ -3241,7 +3274,7 @@ internal sealed class CFamilyReading
         var around = written.Macro.Titled ? null : _suite;
         var name = NameOf(written);
         var qualified = around is null ? frame.Qualify(name) : around.Qualified.Under(name, "/");
-        var key = _extract.Add(NodeOf(written, $"{_scan.Text(written.At)}({name})", qualified, "testSuite", Spelled(written), last, frame));
+        var key = _extract.Add(NodeOf(written, $"{_scan.Text(written.At)}({name})", qualified, SuiteKind, Spelled(written), last, frame));
         var fixture = FixtureOf(written, frame);
 
         Makes(written, key, fixture);
@@ -3251,7 +3284,7 @@ internal sealed class CFamilyReading
             UsesSuite(key, around, _scan[written.At].Line);
         }
 
-        CodeOf(written, key, frame.Owner);
+        CodeOf(written, key);
 
         return new TestSuite(around, written.Macro.Titled ? TextAt(written, written.Macro.Name) : Shown(written, written.Macro.Name), qualified, key, fixture ?? around?.Fixture);
     }
@@ -3276,14 +3309,14 @@ internal sealed class CFamilyReading
 
         foreach (var name in fixture.Names)
         {
-            Mention(key, CodeEdgeKinds.Instantiates, QualifiedName.Of(name), line);
+            Makes(key, name, line, probe: false);
         }
 
         if (written.Frameworks.Contains(CodeTestFrameworks.Boost, StringComparer.Ordinal))
         {
             foreach (var run in new[] { "setup", "teardown" })
             {
-                _extract.Reference(key, CodeEdgeKinds.Calls, run, line, 0, new ExtractQualifier(CodeQualifierKinds.Type, fixture.Names[^1]), probe: true);
+                _extract.Reference(key, CodeEdgeKinds.Calls, run, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Type, fixture.Names[^1]), probe: true);
             }
         }
     }
@@ -3307,38 +3340,8 @@ internal sealed class CFamilyReading
         }
 
         return !_typeScopes.Contains(frame.Qualify(name)) && _aliases.TryGetValue(name, out var target)
-            ? new Fixture([name, target], ScopeOf(target, frame))
-            : new Fixture([name], ScopeOf(name, frame));
-    }
-
-    /// <summary>
-    /// The scope of the type <paramref name="type"/> names where <paramref name="frame"/> is: the one the file defines there;
-    /// else the one it defines by that whole name, or, where that is one name, the last of it the file defined, which a
-    /// namespace around the frame's holds or the frame's takes the name from; else the one another file defines there -
-    /// declared, where it is one name, so that what it does not hold is looked for around it, whoever defines it.
-    /// </summary>
-    private QualifiedName ScopeOf(string type, ScanFrame frame)
-    {
-        var there = frame.Qualify(type);
-
-        if (_typeScopes.Contains(there))
-        {
-            return there;
-        }
-
-        if (type.Contains('.'))
-        {
-            var whole = QualifiedName.Of(type);
-            return _typeScopes.Contains(whole) ? whole : there;
-        }
-
-        if (_typeNamed.TryGetValue(type, out var named))
-        {
-            return named;
-        }
-
-        _extract.Scope(there, open: true, frame.Scope);
-        return there;
+            ? new Fixture([name, target])
+            : new Fixture([name]);
     }
 
     /// <summary>A macro as the code spells it with its arguments, on one line.</summary>
@@ -3355,36 +3358,32 @@ internal sealed class CFamilyReading
             Modifiers = Marks(written.Start, []),
         };
 
-    /// <summary>
-    /// Reads what a macro is given as code - its decorators, values, types and texts - as the code of the node of
-    /// <paramref name="key"/>: what only a type is written as, and no element of a value, names types, and a name alone is
-    /// a use of whatever it names.
-    /// </summary>
-    private void CodeOf(TestMacro written, QualifiedName key, string? owner)
+    /// <summary>Reads what a macro is given as code - its decorators, values, types and texts - as the code of the node of <paramref name="key"/>.</summary>
+    private void CodeOf(TestMacro written, QualifiedName key)
     {
         foreach (var (start, end) in written.Code)
         {
-            var first = _scan.Is(start, "::") ? _scan.Next(start) : start;
-
-            if (TypeShapeOf(_scan, first, end, functions: false, out _) == TypeShape.Certain && !_scan.Is(_scan.Previous(end), "]"))
-            {
-                TypeReferences(_scan, key, first, end, owner: owner);
-            }
-            else
-            {
-                Calls(_scan, start, end, key, new Dictionary<string, QualifiedName?>(), [], owner);
-            }
-        }
-
-        // What a fixture that is a template is made with, where its name alone was read.
-        if (written.Macro.Fixture is var place and >= 0 && place < written.Arguments.Count && written.Arguments[place] is var (from, to) && _scan.Code(from, to).Any(index => _scan.Is(index, "<")))
-        {
-            TypeReferences(_scan, key, from, to, owner: owner);
+            Code(_scan, start, end, key);
         }
     }
 
+    /// <summary>Says the node of <paramref name="key"/> makes a value of the type <paramref name="chain"/> names; one that counts no doubt where none is found, where it is a <paramref name="probe"/>.</summary>
+    private void Makes(QualifiedName key, string chain, int line, bool probe)
+        => _extract.Reference(key, CodeEdgeKinds.Instantiates, Simple(chain), line, qualifier: QualifiedName.Of(chain).BeforeLastDot() is { } before ? new ExtractQualifier(CodeQualifierKinds.Type, before) : null, probe: probe);
+
     /// <summary>The name that tells the tests of any file that are made cases, and what any file makes them cases with, by the name their macros share: none code writes.</summary>
-    private static string Cases(string shared) => $"{shared}.*";
+    private static string Cases(string shared) => shared + CasesOf;
+
+    private const string CasesOf = ".*";
+
+    /// <summary>The name the macros share of what <paramref name="cases"/> names (<see cref="Cases"/>).</summary>
+    internal static string SharedBy(string cases) => cases.EndsWith(CasesOf, StringComparison.Ordinal) ? cases[..^CasesOf.Length] : cases;
+
+    /// <summary>The kind of the node of a suite a framework's macro declares.</summary>
+    internal const string SuiteKind = "testSuite";
+
+    /// <summary>The kind of the node of a fixture a framework's macro has run around the whole program.</summary>
+    internal const string GlobalFixtureKind = "globalFixture";
 
     /// <summary>Whether a macro's suite and its test's name are each one name, as GoogleTest's two arguments are.</summary>
     private bool IsGoogleTest(TestMacro written) => written.Arguments.Count == 2 && Word(written, 0) is not null && Word(written, 1) is not null;
@@ -3454,755 +3453,48 @@ internal sealed class CFamilyReading
         return said;
     }
 
-    // ---- What a body calls ----
+    // ---- What a body holds ----
 
     /// <summary>
-    /// Each call the tokens of <paramref name="scan"/> from <paramref name="from"/> to <paramref name="to"/> make, from the
-    /// node of <paramref name="key"/>: a reference by its name and arity, qualified by its receiver where the code says,
-    /// and what it cannot bind marked dynamic. <paramref name="locals"/> are the names it binds with their types, which the
-    /// variables it declares join; <paramref name="pointers"/> those that are function pointers; <paramref name="owner"/>
-    /// the simple name of the type whose members it sees; <paramref name="taken"/> the parameters of the macro it is the
-    /// text of, which stand for what each use gives. Read on the reader's stack of code readings (<see cref="Run"/>), so
-    /// what the code nests in what - a placement's arguments in a <c>new</c>, a cast's type, a template's arguments, at any
-    /// depth - reaches past no stack.
+    /// What the code of <paramref name="scan"/> from <paramref name="from"/> to <paramref name="to"/> holds that is read by its
+    /// text, for the node of <paramref name="key"/>: its strings, the paths it makes and the tests it makes of functions
+    /// (<c>suite->add(BOOST_TEST_CASE(&amp;adds))</c>; one in a macro's text is each use's). What it calls, reads and names is
+    /// clang's to say (<see cref="ClangResolver"/>).
     /// </summary>
-    private void Calls(ScannedText scan, int from, int to, QualifiedName key, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers, string? owner, IReadOnlySet<string>? taken = null)
-        => Run(new CallsReading(this, scan, from, to, key, locals, pointers, owner, taken));
-
-    /// <summary>
-    /// Reads <paramref name="reading"/> on a stack of its own: each reading it begins - a cast's type in an expression, a
-    /// template's arguments in a type, an argument of those in turn - is read before the one that began it goes on, so the
-    /// references come in the order the code writes them and no nesting of code reaches past the reader's stack.
-    /// </summary>
-    private static void Run(CodeReading reading)
+    private void Code(ScannedText scan, int from, int to, QualifiedName key)
     {
-        var readings = new Stack<CodeReading>();
-        readings.Push(reading);
-
-        while (readings.TryPeek(out var top))
+        for (var at = from; at < to && at < scan.Count; at++)
         {
-            if (top.Step() is { } begun)
+            if (scan[at].Kind == ScanTokenKind.Name)
             {
-                readings.Push(begun);
-            }
-            else
-            {
-                readings.Pop();
-            }
-        }
-    }
+                _paths.Begins(scan, at, key);
 
-    /// <summary>
-    /// One reading of code on the reader's stack of them (<see cref="Run"/>): what a run of tokens calls and uses, the
-    /// types a run names, a template's arguments. Each keeps where it stands, so where it reads another inside it it answers
-    /// that one, read first, and goes on from where it stood once that one is read.
-    /// </summary>
-    private abstract class CodeReading
-    {
-        /// <summary>Reads on from where it stands: answers the reading it begins, read before it goes on; none once it is read whole.</summary>
-        public abstract CodeReading? Step();
-    }
-
-    /// <summary>What a run of a body's tokens calls and uses (<see cref="Calls"/>), read token by token.</summary>
-    private sealed class CallsReading(CFamilyReading reader, ScannedText scan, int from, int to, QualifiedName key, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers, string? owner, IReadOnlySet<string>? taken)
-        : CodeReading
-    {
-        /// <summary>The index of the next token read.</summary>
-        private int _at = from;
-
-        /// <summary>The closing brackets of the arrays a new makes, which call no element.</summary>
-        private HashSet<int>? _bounds;
-
-        /// <summary>The index of a <c>new</c> whose placement's arguments were read: what it makes is read next; -1 where none.</summary>
-        private int _made = -1;
-
-        public override CodeReading? Step()
-        {
-            if (_made >= 0)
-            {
-                _at = reader.New(scan, _made, key, _bounds ??= []);
-                _made = -1;
-            }
-
-            for (; _at < to && _at < scan.Count; _at++)
-            {
-                var at = _at;
-
-                if (scan[at].Kind != ScanTokenKind.Name)
+                if (ReferenceEquals(scan, _scan) && CFamilyTests.Find(scan.Text(at))?.Form == CFamilyTestForm.Registers && TestMacroAt(at, at, scan.Count) is { } registers)
                 {
-                    // A string's value, as its lexer read its form and its escapes, is its data: alone, or part of a path
-                    // the code makes. A character is neither but where one joins a text to another.
-                    if (scan.IsString(scan[at]) && !CFamilyLexer.IsCharacter(scan.Source, scan[at]))
-                    {
-                        var joined = reader._paths.Joins(scan, at, key);
-
-                        foreach (var (value, part) in scan.LiteralParts(scan[at]))
-                        {
-                            reader._extract.Literal(value, part, key, joined);
-                        }
-                    }
-
-                    // A type the code writes - a cast's, a sizeof's, a template's arguments - is no value it reads: its names
-                    // are references, and the reading goes on past it.
-                    if (scan.Is(at, "(") && reader.TypeInParentheses(scan, at, locals, pointers, taken) is var typed and >= 0)
-                    {
-                        _at = typed + 1;
-                        return new TypeReferencesReading(reader, scan, key, at + 1, Math.Min(typed, to), locals, pointers, owner, taken);
-                    }
-
-                    if (reader._cpp && scan.Is(at, "<") && ScanCalls.TypeArgumentsAt(scan, at, CppCodeTypes) is var listed and >= 0)
-                    {
-                        _at = listed;
-                        return new TemplateArgumentsReading(reader, scan, at, Math.Min(listed, to), key, locals, pointers, owner, taken);
-                    }
-
-                    if (scan.Is(at, "(") && scan.Next(at) is var star && scan.Is(star, "*") && scan.IsName(scan.Next(star)) && scan.Is(scan.Next(scan.Next(star)), ")")
-                        && scan.Next(scan.Next(scan.Next(star))) is var parameters && scan.Is(parameters, "("))
-                    {
-                        if (!reader.Declares(scan, scan.Previous(at), close: -1))
-                        {
-                            reader._extract.Dynamic(scan[at].Line, $"a call through the function pointer {scan.Text(scan.Next(star))}", PointerCall);
-                        }
-                        else
-                        {
-                            // A function pointer it declares - int (*fallback)(struct lexer *) - is a pointer of its own, and
-                            // the names of its parameters are its type's: none is a value read.
-                            reader.Local(scan, scan.Next(star), locals, pointers);
-                            _at = Math.Min(scan.Past(parameters), to) - 1;
-                        }
-                    }
-                    else if (reader._cpp && scan.Is(at, "[") && Bindings(scan, at) is var bound and >= 0)
-                    {
-                        // A structured binding's names - auto& [key, value] - are its own variables.
-                        for (var name = at + 1; name < bound; name++)
-                        {
-                            if (scan.IsName(name))
-                            {
-                                locals[scan.Text(name)] = null;
-                            }
-                        }
-
-                        _at = bound;
-                    }
-                    else if ((scan.Is(at, ".") || scan.Is(at, "->")) && scan.Is(scan.Next(at), "*"))
-                    {
-                        reader._extract.Dynamic(scan[at].Line, "a call through a pointer to a member", PointerCall);
-                    }
-                    else if (scan.Is(at, "]") && scan.Is(scan.Next(at), "(") && scan.Match(at) is var index and >= 0 && _bounds?.Contains(at) != true
-                        && ((scan.IsName(scan.Previous(index)) && !reader._keywords.Contains(scan.Text(scan.Previous(index)))) || scan.Is(scan.Previous(index), ")") || scan.Is(scan.Previous(index), "]")))
-                    {
-                        // An element called - table[0](1) - is a function pointer; a lambda's captures, which follow no value, are not.
-                        reader._extract.Dynamic(scan[at].Line, "a call through an element, a function pointer", PointerCall);
-                    }
-
-                    continue;
+                    _ = Registered(registers, registers.Close, ScanFrame.Top, key);
                 }
+            }
+            else if (scan.IsString(scan[at]) && !CFamilyLexer.IsCharacter(scan.Source, scan[at]))
+            {
+                // A string's value, as its lexer read its form and its escapes, is its data: alone, or part of a path the
+                // code makes. A character is neither but where one joins a text to another.
+                var joined = _paths.Joins(scan, at, key);
 
-                reader._paths.Begins(scan, at, key);
-
-                if (reader._cpp && scan.Is(at, "new"))
+                foreach (var (value, part) in scan.LiteralParts(scan[at]))
                 {
-                    // A placement's arguments are called as any are, before what the new makes.
-                    if (scan.Next(at) is var placement && scan.Is(placement, "("))
-                    {
-                        _made = at;
-                        return new CallsReading(reader, scan, placement + 1, Math.Min(scan.Past(placement) - 1, to), key, locals, pointers, owner, taken);
-                    }
-
-                    _at = reader.New(scan, at, key, _bounds ??= []) - 1;
-                    continue;
-                }
-
-                // A declaration's type - Node *n, const std::vector<Item>& items, a lambda's or a catch's parameter's - names
-                // types, no value the code reads: its references, and the reading goes on at its declarator's name.
-                if (reader.DeclaredType(scan, at) is { } declared && declared.Name < to)
-                {
-                    _at = declared.Name;
-                    return new TypeReferencesReading(reader, scan, key, at, declared.TypeEnd, locals, pointers, owner, taken);
-                }
-
-                reader.Call(scan, at, key, locals, pointers, owner, taken);
-            }
-
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// The name at <paramref name="at"/> as a body's code writes it, past what <see cref="CallsReading"/> reads around it:
-    /// a call by its name and arity, qualified by its receiver where the code says, or a use of what it reads; what it
-    /// cannot bind marked dynamic.
-    /// </summary>
-    private void Call(ScannedText scan, int at, QualifiedName key, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers, string? owner, IReadOnlySet<string>? taken)
-    {
-        var word = scan.Text(at);
-        Local(scan, at, locals, pointers);
-
-        if (ScanCalls.At(scan, at, _calls) is not { } call)
-        {
-            Used(scan, at, key, locals, pointers, taken);
-            return;
-        }
-
-        var previous = scan.Previous(at);
-        var line = scan[at].Line;
-
-        if (scan.Is(previous, ".") || scan.Is(previous, "->"))
-        {
-            if (!_cpp)
-            {
-                _extract.Dynamic(line, $"a call through the member {word}, which C makes through a function pointer", PointerCall);
-                return;
-            }
-
-            var receiver = Receiver(scan, previous, locals);
-
-            if (receiver.Kind == CodeQualifierKinds.This ? IsFieldPointer(owner, word) : receiver is { Kind: CodeQualifierKinds.Type, Name: { } type } && IsFieldPointer(type.PastLastDot(), word))
-            {
-                _extract.Dynamic(line, $"a call through the function pointer {word}", PointerCall);
-                return;
-            }
-
-            _extract.Reference(key, CodeEdgeKinds.Calls, word, line, call.Arity, receiver);
-            return;
-        }
-
-        if (scan.Is(previous, "::"))
-        {
-            _extract.Reference(key, CodeEdgeKinds.Calls, word, line, call.Arity, Scoped(scan, previous, key));
-            return;
-        }
-
-        if (Declares(scan, previous, call.Close))
-        {
-            if (_cpp && locals.TryGetValue(word, out var made) && made is not null)
-            {
-                Mention(key, CodeEdgeKinds.Instantiates, made, line);
-            }
-
-            return;
-        }
-
-        // A test made of a function in code: suite->add(BOOST_TEST_CASE(&adds)). In a macro's text it is each use's.
-        if (ReferenceEquals(scan, _scan) && CFamilyTests.Find(word)?.Form == CFamilyTestForm.Registers && TestMacroAt(at, at, scan.Count) is { } registers && Registered(registers, registers.Close, ScanFrame.Top, key))
-        {
-            return;
-        }
-
-        if (taken?.Contains(word) == true)
-        {
-            _extract.Dynamic(line, $"a call of what the macro's parameter {word} stands for", UnexpandedMacro);
-            return;
-        }
-
-        if (pointers.Contains(word) || (!locals.ContainsKey(word) && (_pointers.Contains(word) || IsFieldPointer(owner, word))))
-        {
-            _extract.Dynamic(line, $"a call through the function pointer {word}", PointerCall);
-            return;
-        }
-
-        if (_functionMacros.Contains(word))
-        {
-            _extract.Dynamic(line, $"a call of the function-like macro {word}, which is not expanded", UnexpandedMacro);
-        }
-        else if (IsMacroName(word))
-        {
-            _extract.Dynamic(line, $"a call of {word}, named as a macro is - one another file defines, which is not expanded", UnexpandedMacro);
-        }
-
-        _extract.Reference(key, CodeEdgeKinds.Calls, word, line, call.Arity);
-    }
-
-    /// <summary>
-    /// A member read or written without a call of it - <c>s.field</c>, <c>p-&gt;field</c>, <c>Enum::member</c> - or a bare
-    /// name the code reads, the first of a receiver's chain among them: a use of the member by its name, qualified by what
-    /// its receiver is where the file says. A local, a function pointer the code declares, a parameter of the macro it is
-    /// the text of (<paramref name="taken"/>), a word of the language, a template's type parameter, a label - one a
-    /// <c>goto</c> names among them - and a type - one <c>struct</c>, <c>union</c>, <c>enum</c> or <c>class</c> names, one
-    /// a declaration's name follows, a scope a <c>::</c> follows that begins its chain, a template a list of its arguments
-    /// does - is none; a type a brace initializes, <c>Point{1, 2}</c>, is one made, as a <c>new</c>'s is; a name a
-    /// <c>case</c> or a conditional writes before its colon is a value the code reads, and is. A scope written between two
-    /// <c>::</c> is a use - <c>b</c> of <c>a::b::c</c>, a template's name before its arguments too - and what is written
-    /// after a <c>::</c> is qualified by the scopes before it, as a chain's links (<see cref="Scoped"/>).
-    /// </summary>
-    private void Used(ScannedText scan, int at, QualifiedName key, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers, IReadOnlySet<string>? taken)
-    {
-        var word = scan.Text(at);
-        var previous = scan.Previous(at);
-        var next = scan.Next(at);
-        var line = scan[at].Line;
-
-        if (scan.Is(previous, ".") || scan.Is(previous, "->"))
-        {
-            // The member a chain's next name links its qualifier to.
-            _members[(scan, at)] = _extract.Reference(key, CodeEdgeKinds.Uses, word, line, qualifier: Receiver(scan, previous, locals));
-            return;
-        }
-
-        var scoped = _cpp && scan.Is(previous, "::");
-        var tagged = scan.Is(previous, "struct") || scan.Is(previous, "union") || scan.Is(previous, "enum") || scan.Is(previous, "class") || scan.Is(previous, "namespace") || scan.Is(previous, "typename");
-
-        // A template's name before its arguments, and a type a brace initializes.
-        if (_cpp && (scan.Is(next, "{") || scan.Is(next, "<")) && !_keywords.Contains(word) && !tagged
-            && (scoped || !(locals.ContainsKey(word) || pointers.Contains(word) || taken?.Contains(word) == true || _typeParameters.Contains(word))))
-        {
-            var listed = scan.Is(next, "<") ? ScanCalls.TypeArgumentsAt(scan, next, CppCodeTypes) : next;
-
-            if (scan.Is(listed, "{"))
-            {
-                // The type made, as its scopes are written: by their links, the type's chain.
-                _extract.Reference(key, CodeEdgeKinds.Instantiates, word, line, qualifier: scoped ? Scoped(scan, previous, key) : null);
-                return;
-            }
-
-            if (listed >= 0)
-            {
-                return;
-            }
-        }
-
-        if (scoped)
-        {
-            // The scope a chain's next name links its qualifier to.
-            _scopes[(scan, at)] = _extract.Reference(key, CodeEdgeKinds.Uses, word, line, qualifier: Scoped(scan, previous, key));
-            return;
-        }
-
-        if (locals.ContainsKey(word) || pointers.Contains(word) || taken?.Contains(word) == true || _keywords.Contains(word) || StatementWords.Contains(word) || Builtins.Contains(word)
-            || _typeParameters.Contains(word) || ScanCalls.NamesLabel(scan, at) || tagged
-            || (scan.IsName(next) && !_keywords.Contains(scan.Text(next))) || scan.Is(next, "::"))
-        {
-            return;
-        }
-
-        if (scan.Is(next, ":") && !scan.Is(previous, "case") && !ScanCalls.IsConditionalColon(scan, next))
-        {
-            return;
-        }
-
-        _extract.Reference(key, CodeEdgeKinds.Uses, word, line);
-    }
-
-    /// <summary>
-    /// Where the <c>]</c> of the structured binding whose <c>[</c> is at <paramref name="open"/> stands -
-    /// <c>auto [a, b] = pair</c>, <c>auto&amp; [key, value] : map</c>; -1 where it opens none.
-    /// </summary>
-    private static int Bindings(ScannedText scan, int open)
-    {
-        var before = scan.Previous(open);
-
-        while (scan.Is(before, "&") || scan.Is(before, "&&"))
-        {
-            before = scan.Previous(before);
-        }
-
-        if (!scan.Is(before, "auto") || scan.Match(open) is not (var close and >= 0))
-        {
-            return -1;
-        }
-
-        var after = scan.Next(close);
-        return scan.Is(after, "=") || scan.Is(after, ":") || scan.Is(after, "{") || scan.Is(after, "(") ? close : -1;
-    }
-
-    /// <summary>
-    /// Whether a name and its arguments after the token at <paramref name="previous"/>, closed at <paramref name="close"/>,
-    /// declare - a prototype, or in C++ a variable its type makes: after a type's name or one C builds in, but no
-    /// statement's word (<c>Foo foo(1)</c>); after a template's arguments closing a type's name that begins a statement
-    /// (<c>std::lock_guard&lt;std::mutex&gt; lock(m)</c>), or an <c>if</c>'s or a <c>for</c>'s first statement
-    /// (<c>if (std::lock_guard&lt;std::mutex&gt; lock(m); ready)</c>).
-    /// </summary>
-    private bool Declares(ScannedText scan, int previous, int close)
-    {
-        if (scan.IsName(previous))
-        {
-            var before = scan.Text(previous);
-            return !StatementWords.Contains(before) && (!_keywords.Contains(before) || Builtins.Contains(before));
-        }
-
-        if (!_cpp || !scan.Is(previous, ">") || ScanCalls.TypeArgumentsStart(scan, previous, CppCodeTypes) is not (var less and >= 0) || !scan.IsName(scan.Previous(less)))
-        {
-            return false;
-        }
-
-        var first = scan.Previous(less);
-
-        while (scan.Is(scan.Previous(first), "::") && scan.IsName(scan.Previous(scan.Previous(first))))
-        {
-            first = scan.Previous(scan.Previous(first));
-        }
-
-        return Begins(scan, first) switch
-        {
-            Opening.Statement => true,
-            Opening.For or Opening.Condition => EndsFirstStatement(scan, close),
-            _ => false,
-        };
-    }
-
-    /// <summary>Whether the bracket at <paramref name="close"/> ends the first statement an <c>if</c>'s or a <c>for</c>'s parenthesis holds: a <c>;</c> follows it.</summary>
-    private static bool EndsFirstStatement(ScannedText scan, int close) => close >= 0 && close < scan.Count && scan.Is(scan.Next(close), ";");
-
-    /// <summary>Whether the type <paramref name="type"/> names, by its simple name, holds <paramref name="name"/> as a function pointer.</summary>
-    private bool IsFieldPointer(string? type, string name) => type is not null && _fieldPointers.TryGetValue(type, out var fields) && fields.Contains(name);
-
-    /// <summary>
-    /// A <c>new</c>: an <c>instantiates</c> reference to the type it makes, and the closing brackets of an array's bounds
-    /// among <paramref name="bounds"/>; answers the index past that type's name, what the bounds hold read on from it.
-    /// </summary>
-    private int New(ScannedText scan, int at, QualifiedName key, HashSet<int> bounds)
-    {
-        var next = scan.Next(at);
-
-        // A placement's arguments come first.
-        if (scan.Is(next, "("))
-        {
-            next = scan.Past(next);
-        }
-
-        var (chain, past) = Chain(scan, next, scan.Count, CppCodeTypes);
-
-        if (chain is not null)
-        {
-            Mention(key, CodeEdgeKinds.Instantiates, QualifiedName.Of(chain), scan[next].Line);
-        }
-        else if (scan.IsName(next))
-        {
-            // A type C builds in.
-            past = scan.Next(next);
-        }
-
-        // An array's bounds are the new's own: new Foo[n]() calls no element.
-        for (var bound = past; scan.Is(bound, "[") && scan.Match(bound) is var close and >= 0; bound = scan.Next(close))
-        {
-            bounds.Add(close);
-        }
-
-        return Math.Max(past, at + 1);
-    }
-
-    /// <summary>
-    /// The variable a body declares at <paramref name="at"/>, where it declares one: its name bound to the type it is
-    /// declared with - written before it, or made by <c>new</c> or a type's name after <c>auto</c> - and a function
-    /// pointer's name among <paramref name="pointers"/>; and each later declarator of a statement's declaration.
-    /// </summary>
-    private void Local(ScannedText scan, int at, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers)
-    {
-        var next = scan.Next(at);
-        var previous = scan.Previous(at);
-        var name = scan.Text(at);
-
-        if (scan.Is(previous, "*") && scan.Is(scan.Previous(previous), "(") && scan.Is(next, ")") && scan.Is(scan.Next(next), "("))
-        {
-            pointers.Add(name);
-            return;
-        }
-
-        if (Declaring(scan, at) is not { } declaration)
-        {
-            return;
-        }
-
-        var (typeStart, typeEnd, typeName, opening) = declaration;
-
-        if (scan.Is(typeName, "auto") && scan.Is(next, "="))
-        {
-            var made = scan.Next(next);
-            made = scan.Is(made, "new") ? scan.Next(made) : made;
-            var (chain, past) = Chain(scan, made, scan.Count, CppCodeTypes);
-            locals[name] = chain is not null && (scan.Is(past, "(") || scan.Is(past, "{")) ? QualifiedName.Of(chain) : null;
-        }
-        else
-        {
-            locals[name] = TypeKey(scan, typeStart, typeEnd, CppCodeTypes);
-
-            if (IsFunctionObject(scan, typeStart, typeEnd))
-            {
-                pointers.Add(name);
-            }
-        }
-
-        // A statement's later declarators - int a = 1, *b, c[2] - are variables of the same declaration, of its type: up to
-        // a name another declares, where a statement left without its ; goes on to one after an else, a do or a label.
-        if (opening is Opening.Statement or Opening.For)
-        {
-            foreach (var later in ScanCalls.LaterDeclarators(scan, at, scan.Count, lineEnds: false, other => Declaring(scan, other) is not null))
-            {
-                var declarator = later;
-
-                while (scan.Is(declarator, "*") || scan.Is(declarator, "&") || scan.Is(declarator, "&&"))
-                {
-                    declarator = scan.Next(declarator);
-                }
-
-                var after = scan.Next(declarator);
-
-                if (scan.IsName(declarator) && !_keywords.Contains(scan.Text(declarator))
-                    && (scan.Is(after, "=") || scan.Is(after, ",") || scan.EndsStatement(after) || scan.Is(after, "[") || scan.Is(after, "(") || scan.Is(after, "{")))
-                {
-                    locals[scan.Text(declarator)] = locals[name];
+                    _extract.Literal(value, part, key, joined);
                 }
             }
         }
     }
 
-    /// <summary>
-    /// The declaration whose declarator's name is at <paramref name="at"/> in a body, where one is: where its type begins,
-    /// where it ends, the type's last name, and where the declaration begins; <see langword="null"/> where the name
-    /// declares nothing. The one rule a body's variable is told by - its type written before it, a name C builds in or one
-    /// of the file's, its pointers' and references' marks after; begun where a statement or a declaration a statement's
-    /// parentheses hold begins, no value an operator joins, as <c>a * b</c> and <c>a &amp;&amp; b</c> are; and followed by
-    /// what the place it begins in declares with: its value, its end, its arguments, an array's bounds, a range-for's colon,
-    /// or a catch's or a lambda's closing parenthesis, a condition's variable given its value.
-    /// </summary>
-    private (int TypeStart, int TypeEnd, int TypeName, Opening Opening)? Declaring(ScannedText scan, int at)
+    /// <summary>What the code from past the bracket or the brace at <paramref name="open"/> to <paramref name="last"/> holds (<see cref="Code"/>).</summary>
+    private void Inside(int open, int last, QualifiedName key)
     {
-        var next = scan.Next(at);
-        var previous = scan.Previous(at);
-
-        if (!(scan.Is(next, "=") || scan.Is(next, ";") || scan.Is(next, "(") || scan.Is(next, "{") || scan.Is(next, ",") || scan.Is(next, "[") || scan.Is(next, ":") || scan.Is(next, ")")))
+        foreach (var (from, to) in _scan.Inside(open, last))
         {
-            return null;
+            Code(_scan, from, to, key);
         }
-
-        var typeEnd = previous + 1;
-
-        while (scan.Is(previous, "*") || scan.Is(previous, "&"))
-        {
-            previous = scan.Previous(previous);
-        }
-
-        if (scan.Is(previous, ">") && ScanCalls.TypeArgumentsStart(scan, previous, CppCodeTypes) is var less and >= 0)
-        {
-            previous = scan.Previous(less);
-        }
-
-        if (!scan.IsName(previous) || StatementWords.Contains(scan.Text(previous)) || (_keywords.Contains(scan.Text(previous)) && !Builtins.Contains(scan.Text(previous)) && !Specifiers.Contains(scan.Text(previous))))
-        {
-            return null;
-        }
-
-        var typeStart = previous;
-
-        while (scan.Is(scan.Previous(typeStart), "::") && scan.IsName(scan.Previous(scan.Previous(typeStart))))
-        {
-            typeStart = scan.Previous(scan.Previous(typeStart));
-        }
-
-        var valued = (scan.Is(next, "=") && !scan.Is(scan.Next(next), "=")) || scan.Is(next, "{");
-        var opening = Begins(scan, typeStart);
-        var declares = opening switch
-        {
-            Opening.Statement => valued || scan.Is(next, ";") || scan.Is(next, "(") || scan.Is(next, ",") || scan.Is(next, "["),
-            Opening.For => valued || scan.Is(next, ";") || scan.Is(next, "(") || scan.Is(next, ",") || scan.Is(next, "[") || scan.Is(next, ":"),
-            Opening.Condition => valued || scan.Is(next, ";") || (scan.Is(next, "(") && EndsFirstStatement(scan, scan.Match(next))),
-            Opening.Parameters => valued || scan.Is(next, ")") || scan.Is(next, ",") || scan.Is(next, "["),
-            _ => false,
-        };
-
-        return declares ? (typeStart, typeEnd, previous, opening) : null;
-    }
-
-    /// <summary>
-    /// Where the declarator's name stands of the declaration of a body whose type begins at <paramref name="at"/> - a
-    /// variable's, a parameter's of a lambda or a catch - and where its type ends, as <see cref="Declaring"/> tells the name
-    /// from the type before it; <see langword="null"/> where no declaration's type begins there. The type is no value the
-    /// code reads: its names are references.
-    /// </summary>
-    private (int TypeEnd, int Name)? DeclaredType(ScannedText scan, int at)
-    {
-        if (_keywords.Contains(scan.Text(at)) || Builtins.Contains(scan.Text(at)) || scan.Is(scan.Previous(at), "::"))
-        {
-            return null;
-        }
-
-        var (chain, name) = Chain(scan, at, scan.Count, CppCodeTypes);
-
-        while (scan.Is(name, "*") || scan.Is(name, "&"))
-        {
-            name = scan.Next(name);
-        }
-
-        return chain is not null && scan.IsName(name) && !_keywords.Contains(scan.Text(name)) && Declaring(scan, name) is { } declared && declared.TypeStart == at
-            ? (declared.TypeEnd, name)
-            : null;
-    }
-
-    /// <summary>Where a statement, or a declaration a statement's parentheses hold, begins.</summary>
-    private enum Opening
-    {
-        /// <summary>Nowhere one begins: after an operator, a conditional's colon or a call's parenthesis.</summary>
-        None,
-
-        /// <summary>A statement's place: the text's first, or after <c>;</c>, a brace, a label's <c>:</c>, <c>else</c> or <c>do</c>.</summary>
-        Statement,
-
-        /// <summary>A <c>for</c>'s parenthesis: a statement's place, or a range-for's.</summary>
-        For,
-
-        /// <summary>An <c>if</c>'s, a <c>while</c>'s or a <c>switch</c>'s parenthesis, where a condition's comparisons are written too.</summary>
-        Condition,
-
-        /// <summary>A <c>catch</c>'s or a lambda's parenthesis: a parameter's place.</summary>
-        Parameters,
-    }
-
-    /// <summary>Where what is written at <paramref name="at"/> begins, the specifiers before it passed over.</summary>
-    private static Opening Begins(ScannedText scan, int at)
-    {
-        var before = scan.Is(scan.Previous(at), "::") ? scan.Previous(scan.Previous(at)) : scan.Previous(at);
-
-        while (scan.IsName(before) && Specifiers.Contains(scan.Text(before)))
-        {
-            before = scan.Previous(before);
-        }
-
-        if (before < 0 || scan.Is(before, ";") || scan.Is(before, "{") || scan.Is(before, "}") || scan.Is(before, "else") || scan.Is(before, "do")
-            || (scan.Is(before, ":") && !ScanCalls.IsConditionalColon(scan, before)))
-        {
-            return Opening.Statement;
-        }
-
-        if (!scan.Is(before, "("))
-        {
-            return Opening.None;
-        }
-
-        // An if constexpr is an if.
-        var opener = scan.Is(scan.Previous(before), "constexpr") ? scan.Previous(scan.Previous(before)) : scan.Previous(before);
-        return scan.Is(opener, "for") ? Opening.For
-            : scan.Is(opener, "if") || scan.Is(opener, "while") || scan.Is(opener, "switch") ? Opening.Condition
-            : scan.Is(opener, "catch") || scan.Is(opener, "]") ? Opening.Parameters
-            : Opening.None;
-    }
-
-    /// <summary>
-    /// What a call or a use on the receiver before <paramref name="dot"/> is qualified by: <c>this</c>, the type a value is
-    /// declared with, or the value itself - a chain of two names or more written as links (<see cref="ExtractQualifier.Link"/>)
-    /// to the reference made for its last, which was read before, so each name of a chain however long is read once.
-    /// </summary>
-    private ExtractQualifier Receiver(ScannedText scan, int dot, Dictionary<string, QualifiedName?> locals)
-    {
-        var last = scan.Previous(dot);
-
-        // A member's chain is the one before it with its name after: this.a then a's own name, a value of no said type then
-        // a value of none still, a type a local is declared with then a value of none.
-        if (scan.IsName(last) && (scan.Is(scan.Previous(last), ".") || scan.Is(scan.Previous(last), "->")) && _members.TryGetValue((scan, last), out var member))
-        {
-            return _extract.ReferenceAt(member).Qualifier switch
-            {
-                { Kind: CodeQualifierKinds.This } => new ExtractQualifier(CodeQualifierKinds.Value, scan.Text(last)),
-                { WritesNames: true } and ({ Link: not null } or { Kind: CodeQualifierKinds.Value }) => new ExtractQualifier(CodeQualifierKinds.Value) { Link = member },
-                _ => new ExtractQualifier(CodeQualifierKinds.Value),
-            };
-        }
-
-        var names = new List<string>();
-        var at = last;
-        var first = -1;
-
-        while (scan.IsName(at))
-        {
-            names.Add(scan.Text(at));
-            first = at;
-            var before = scan.Previous(at);
-
-            if (!(scan.Is(before, ".") || scan.Is(before, "->")))
-            {
-                break;
-            }
-
-            at = scan.Previous(before);
-        }
-
-        // Read from its end, last first.
-        names.Reverse();
-
-        // A receiver that is no chain of names - a call's result, an element - is a value of no type the file says.
-        if (names.Count == 0 || scan.Is(scan.Previous(first), ".") || scan.Is(scan.Previous(first), "->"))
-        {
-            return new ExtractQualifier(CodeQualifierKinds.Value);
-        }
-
-        if (names[0] == "this")
-        {
-            names.RemoveAt(0);
-            return names.Count == 0 ? new ExtractQualifier(CodeQualifierKinds.This) : new ExtractQualifier(CodeQualifierKinds.Value, string.Join('.', names));
-        }
-
-        if (locals.TryGetValue(names[0], out var declared))
-        {
-            return names.Count == 1 && declared is not null ? new ExtractQualifier(CodeQualifierKinds.Type, declared) : new ExtractQualifier(CodeQualifierKinds.Value);
-        }
-
-        return new ExtractQualifier(CodeQualifierKinds.Value, string.Join('.', names));
-    }
-
-    /// <summary>
-    /// What a name written after the <c>::</c> at <paramref name="colons"/> is qualified by, as a type or a scope, never a
-    /// value - C++ looks a name before <c>::</c> up among namespaces and types alone, past a field or a local of that name
-    /// nearer (<see cref="CodeQualifierKinds.Type"/>): none where the
-    /// <c>::</c> stands alone, the global scope's; the scope before it by its one name where that scope begins its chain;
-    /// else a link (<see cref="ExtractQualifier.Link"/>) to the reference made for that scope, whose own qualifier says the
-    /// scopes before it in turn. So a chain of scopes is a reference of one name a scope, never each scope written again by
-    /// every name after it, and is read once however long it is. A scope no reference was made for as the body was read - a
-    /// template's name before its arguments, <c>a::Box&lt;int&gt;::make()</c> - is made one here, a use as every scope a
-    /// <c>::</c> stands after is (<see cref="Used"/>), so that its chain links on.
-    /// </summary>
-    /// <param name="scan">The text.</param>
-    /// <param name="colons">The index of the <c>::</c>.</param>
-    /// <param name="key">The key of the node whose code it is, which a scope's reference made here is made from.</param>
-    private ExtractQualifier? Scoped(ScannedText scan, int colons, QualifiedName key)
-    {
-        // Back to the chain's first scope, or to one a reference was made for: the scopes between, last first.
-        var scopes = new List<int>();
-
-        for (var at = ScopeBefore(scan, colons); at >= 0; at = scan.Is(scan.Previous(at), "::") ? ScopeBefore(scan, scan.Previous(at)) : -1)
-        {
-            scopes.Add(at);
-
-            if (_scopes.ContainsKey((scan, at)))
-            {
-                break;
-            }
-        }
-
-        ExtractQualifier? qualifier = null;
-
-        for (var index = scopes.Count - 1; index >= 0; index--)
-        {
-            var at = scopes[index];
-
-            if (qualifier is null)
-            {
-                // The first: by its one name, where no reference made for it writes the scopes before it - the global scope's.
-                qualifier = _scopes.TryGetValue((scan, at), out var made) && _extract.ReferenceAt(made).Qualifier is { WritesNames: true }
-                    ? new ExtractQualifier(CodeQualifierKinds.Type) { Link = made }
-                    : new ExtractQualifier(CodeQualifierKinds.Type, Meant(scan.Text(at)));
-                continue;
-            }
-
-            var reference = _scopes[(scan, at)] = _extract.Reference(key, CodeEdgeKinds.Uses, scan.Text(at), scan[at].Line, qualifier: qualifier);
-            qualifier = new ExtractQualifier(CodeQualifierKinds.Type) { Link = reference };
-        }
-
-        return qualifier;
-    }
-
-    /// <summary>
-    /// The index of the scope's name written before the <c>::</c> at <paramref name="colons"/>, past a template's arguments
-    /// after it; -1 where none is - before the global scope's, or a word of the language.
-    /// </summary>
-    private int ScopeBefore(ScannedText scan, int colons)
-    {
-        var at = scan.Previous(colons);
-
-        if (scan.Is(at, ">") && ScanCalls.TypeArgumentsStart(scan, at, CppCodeTypes) is var less and >= 0)
-        {
-            at = scan.Previous(less);
-        }
-
-        return scan.IsName(at) && !_keywords.Contains(scan.Text(at)) ? at : -1;
     }
 
     // ---- Names, types and declarators ----
@@ -4430,115 +3722,6 @@ internal sealed class CFamilyReading
         return null;
     }
 
-    /// <summary>Whether the type from <paramref name="start"/> to <paramref name="end"/> is <c>std::function</c>, whose call is through what it holds.</summary>
-    private bool IsFunctionObject(ScannedText scan, int start, int end)
-    {
-        if (!_cpp)
-        {
-            return false;
-        }
-
-        for (var at = start; at < end && at < scan.Count; at++)
-        {
-            if (scan.Is(at, "function") && scan.Is(scan.Previous(at), "::") && scan.Is(scan.Previous(scan.Previous(at)), "std"))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// A <c>references</c> edge from the node of <paramref name="key"/> to each type the tokens of <paramref name="scan"/>
-    /// from <paramref name="start"/> to <paramref name="end"/> name that C and C++ do not build in - a signature's, and the
-    /// types a body writes: a declaration's, a cast's, a <c>sizeof</c>'s - and each of a template's arguments read by
-    /// what it is (<see cref="TemplateArgumentsReading"/>): <c>std::vector&lt;Widget*&gt;</c> names <c>Widget</c>,
-    /// <c>std::array&lt;int, N&gt;</c> reads <c>N</c>. <paramref name="locals"/>, <paramref name="pointers"/> and
-    /// <paramref name="taken"/> are what a body binds where the tokens are a body's, <paramref name="owner"/> the type whose
-    /// members it sees. Read on the reader's stack of code readings (<see cref="Run"/>), so a type's arguments nested in
-    /// one another at any depth reach past no stack.
-    /// </summary>
-    private void TypeReferences(ScannedText scan, QualifiedName key, int start, int end, Dictionary<string, QualifiedName?>? locals = null, HashSet<string>? pointers = null, string? owner = null, IReadOnlySet<string>? taken = null)
-        => Run(new TypeReferencesReading(this, scan, key, start, end, locals, pointers, owner, taken));
-
-    /// <summary>The types a run of tokens names (<see cref="TypeReferences"/>), read name by name, and the arguments of each template among them in turn.</summary>
-    private sealed class TypeReferencesReading(CFamilyReading reader, ScannedText scan, QualifiedName key, int start, int end, Dictionary<string, QualifiedName?>? locals, HashSet<string>? pointers, string? owner, IReadOnlySet<string>? taken)
-        : CodeReading
-    {
-        /// <summary>The index of the name read, or of the next token to read.</summary>
-        private int _at = start;
-
-        /// <summary>Where the run of names read last ends, its template's arguments read up to it; -1 outside one.</summary>
-        private int _past = -1;
-
-        /// <summary>The next token of that run a list of a template's arguments may open at.</summary>
-        private int _less;
-
-        public override CodeReading? Step()
-        {
-            while (true)
-            {
-                if (_past >= 0)
-                {
-                    for (; _less < _past; _less = scan.Next(_less))
-                    {
-                        if (scan.Is(_less, "<") && ScanCalls.TypeArgumentsEnd(scan, _less, CppTypes) is var listed and > 0 && listed <= _past)
-                        {
-                            var less = _less;
-                            _less = scan.Next(listed - 1);
-
-                            // Read with what the body binds where the tokens are a body's; with nothing bound of their own else.
-                            return new TemplateArgumentsReading(reader, scan, less, listed, key, locals ?? new(StringComparer.Ordinal), pointers ?? [], owner, taken);
-                        }
-                    }
-
-                    _at = scan.Next(Math.Max(_at, scan.Previous(_past)));
-                    _past = -1;
-                }
-
-                if (_at >= end || _at >= scan.Count)
-                {
-                    return null;
-                }
-
-                var at = _at;
-
-                if (scan.Is(at, "[") || scan.Is(at, "{"))
-                {
-                    _at = scan.Next(scan.Past(at) - 1);
-                    continue;
-                }
-
-                if (!scan.IsName(at) || Specifiers.Contains(scan.Text(at)) || Builtins.Contains(scan.Text(at)) || Modifying.Contains(scan.Text(at))
-                    || reader._keywords.Contains(scan.Text(at)) || reader._typeParameters.Contains(scan.Text(at)) || IsMacroName(scan.Text(at)) || reader.Continues(scan, at))
-                {
-                    _at = scan.Next(at);
-                    continue;
-                }
-
-                var (chain, past) = reader.Chain(scan, at, end, CppTypes);
-
-                if (chain is not null && !chain.StartsWith("std.", StringComparison.Ordinal) && chain != "std")
-                {
-                    reader.Mention(key, CodeEdgeKinds.References, QualifiedName.Of(chain), scan[at].Line);
-                }
-
-                _less = scan.Next(at);
-                _past = past;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Whether the name at <paramref name="at"/> goes on the names before it and begins none: it follows a <c>::</c> a name,
-    /// a template's arguments or a <c>decltype</c>'s stand before - and not the global scope's, as the one of
-    /// <c>const ::app::Shape&amp;</c> is.
-    /// </summary>
-    private bool Continues(ScannedText scan, int at)
-        => scan.Is(scan.Previous(at), "::") && scan.Previous(scan.Previous(at)) is var before
-            && (scan.IsName(before) ? !_keywords.Contains(scan.Text(before)) : scan.Is(before, ">") || scan.Is(before, ")"));
-
     /// <summary>What the tokens of a body from one index to another are as a type: none, a chain of names alone, or one only a type is.</summary>
     private enum TypeShape
     {
@@ -4548,67 +3731,64 @@ internal sealed class CFamilyReading
         /// <summary>A chain of names alone - <c>Node</c>, <c>ns::Node</c> - which a value is written as too.</summary>
         Bare,
 
-        /// <summary>What only a type is written as: a type C and C++ build in, a specifier, a template's arguments, a pointer's or a reference's mark, an array's bounds, a function type's parameters.</summary>
+        /// <summary>What only a type is written as: a type C and C++ build in, a specifier, a template's arguments, a pointer's or a reference's mark, an array's bounds.</summary>
         Certain,
     }
 
     /// <summary>
-    /// What the tokens of <paramref name="scan"/> from <paramref name="start"/> to <paramref name="end"/> are as a type
-    /// (<see cref="TypeShape"/>): specifiers and the types C builds in, a chain of names with a template's arguments, then
-    /// pointers' and references' marks and their qualifiers, then an array's bounds or - where <paramref name="functions"/>,
-    /// as a template's argument may be one - a function type's parameters, each a type of none of its own; and nothing
-    /// more. <paramref name="head"/> is the chain's first name, -1 where none is written.
+    /// What the tokens from <paramref name="start"/> to <paramref name="end"/> are as a type (<see cref="TypeShape"/>):
+    /// specifiers and the types C builds in, a chain of names with a template's arguments, then pointers' and references'
+    /// marks and their qualifiers, then an array's bounds; and nothing more. <paramref name="head"/> is the chain's first
+    /// name, -1 where none is written.
     /// </summary>
-    private TypeShape TypeShapeOf(ScannedText scan, int start, int end, bool functions, out int head)
+    private TypeShape TypeShapeOf(int start, int end, out int head)
     {
         head = -1;
         var certain = false;
         var at = start;
 
-        while (at < end && scan.IsName(at) && (Specifiers.Contains(scan.Text(at)) || Builtins.Contains(scan.Text(at))))
+        while (at < end && _scan.IsName(at) && (Specifiers.Contains(_scan.Text(at)) || Builtins.Contains(_scan.Text(at))))
         {
             certain = true;
-            at = scan.Next(at);
+            at = _scan.Next(at);
         }
 
-        if (at < end && scan.IsName(at) && !_keywords.Contains(scan.Text(at)))
+        if (at < end && _scan.IsName(at) && !_keywords.Contains(_scan.Text(at)))
         {
             head = at;
-            var (_, past) = Chain(scan, at, end, CppCodeTypes);
-            certain |= scan.Code(at, past).Any(index => scan.Is(index, "<"));
+            var (_, past) = Chain(_scan, at, end, CppCodeTypes);
+            certain |= _scan.Code(at, past).Any(index => _scan.Is(index, "<"));
             at = past;
         }
 
-        while (at < end && (scan.Is(at, "*") || scan.Is(at, "&") || scan.Is(at, "&&") || (scan.IsName(at) && Specifiers.Contains(scan.Text(at)))))
+        while (at < end && (_scan.Is(at, "*") || _scan.Is(at, "&") || _scan.Is(at, "&&") || (_scan.IsName(at) && Specifiers.Contains(_scan.Text(at)))))
         {
             certain = true;
-            at = scan.Next(at);
+            at = _scan.Next(at);
         }
 
-        // An array's bounds - (int[]) - or a function type's parameters: std::function<Result(Item)>.
-        if (at < end && (head >= 0 || certain) && (scan.Is(at, "[") || (functions && scan.Is(at, "("))) && scan.Match(at) is var close and > 0 && close < end && scan.Next(close) >= end
-            && (scan.Is(at, "[") || ScanCalls.Split(scan, at + 1, close, CppCodeTypes).All(piece => TypeShapeOf(scan, piece.Start, piece.End, functions: false, out _) != TypeShape.None)))
+        // An array's bounds: (int[]).
+        if (at < end && (head >= 0 || certain) && _scan.Is(at, "[") && _scan.Match(at) is var close and > 0 && close < end && _scan.Next(close) >= end)
         {
             certain = true;
-            at = scan.Next(close);
+            at = _scan.Next(close);
         }
 
         return at < end || (head < 0 && !certain) ? TypeShape.None : certain ? TypeShape.Certain : TypeShape.Bare;
     }
 
     /// <summary>
-    /// Whether the tokens from <paramref name="start"/> to <paramref name="end"/> are a type the code writes - a function
-    /// type among them where <paramref name="functions"/> (<see cref="TypeShapeOf"/>): one only a type is, or a chain of
-    /// names whose first is no value the reader knows - a local, a parameter, a function pointer, a macro's parameter
-    /// (<paramref name="taken"/>), or a variable, a field, a function, an enumerator or a macro the file declares. A name
+    /// Whether the tokens from <paramref name="start"/> to <paramref name="end"/> are a type the code writes
+    /// (<see cref="TypeShapeOf"/>): one only a type is, or a chain of names whose first is no value the reader knows - a
+    /// variable, a field, a function, an enumerator or a macro the file declares. A name
     /// C does not say the kind of is a type's where a type or a value may stand: a value of another file is rarely
     /// measured or cast, a type of another file often.
     /// </summary>
-    private bool IsType(ScannedText scan, int start, int end, bool functions, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers, IReadOnlySet<string>? taken)
-        => TypeShapeOf(scan, start, end, functions, out var head) switch
+    private bool IsType(int start, int end)
+        => TypeShapeOf(start, end, out var head) switch
         {
             TypeShape.Certain => true,
-            TypeShape.Bare => scan.Text(head) is var name && !locals.ContainsKey(name) && !pointers.Contains(name) && taken?.Contains(name) != true && !_values.Contains(name),
+            TypeShape.Bare => !_values.Contains(_scan.Text(head)),
             _ => false,
         };
 
@@ -4618,72 +3798,36 @@ internal sealed class CFamilyReading
     /// and an operand after it, a chain of names alone cast only where a name, a literal, a group or a brace follows, as
     /// <c>(a) - b</c> subtracts; -1 where it holds none (<see cref="IsType"/>).
     /// </summary>
-    private int TypeInParentheses(ScannedText scan, int open, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers, IReadOnlySet<string>? taken)
+    private int TypeInParentheses(int open)
     {
-        if (scan.Match(open) is not (var close and > 0) || !IsType(scan, open + 1, close, functions: false, locals, pointers, taken))
+        if (_scan.Match(open) is not (var close and > 0) || !IsType(open + 1, close))
         {
             return -1;
         }
 
-        var before = scan.Previous(open);
+        var before = _scan.Previous(open);
 
-        if (scan.IsName(before) && Measures.Contains(scan.Text(before)))
+        if (_scan.IsName(before) && Measures.Contains(_scan.Text(before)))
         {
             return close;
         }
 
-        if (before >= 0 && (scan.IsName(before) ? !CastFollowed.Contains(scan.Text(before))
-            : scan[before].Kind != ScanTokenKind.Punctuation || scan.Is(before, ")") || scan.Is(before, "]") || scan.Is(before, ">") || scan.Is(before, ".") || scan.Is(before, "->") || scan.Is(before, "::")))
+        if (before >= 0 && (_scan.IsName(before) ? !CastFollowed.Contains(_scan.Text(before))
+            : _scan[before].Kind != ScanTokenKind.Punctuation || _scan.Is(before, ")") || _scan.Is(before, "]") || _scan.Is(before, ">") || _scan.Is(before, ".") || _scan.Is(before, "->") || _scan.Is(before, "::")))
         {
             return -1;
         }
 
-        var after = scan.Next(close);
-        var bare = TypeShapeOf(scan, open + 1, close, functions: false, out _) == TypeShape.Bare;
-        var operand = after < scan.Count
-            && ((scan.IsName(after) && (!StatementWords.Contains(scan.Text(after)) || Measures.Contains(scan.Text(after))))
-                || scan[after].Kind is ScanTokenKind.Number or ScanTokenKind.Text
-                || scan.Is(after, "(") || scan.Is(after, "{")
-                || (!bare && (scan.Is(after, "*") || scan.Is(after, "&") || scan.Is(after, "-") || scan.Is(after, "+") || scan.Is(after, "!") || scan.Is(after, "~"))));
+        var after = _scan.Next(close);
+        var bare = TypeShapeOf(open + 1, close, out _) == TypeShape.Bare;
+        var operand = after < _scan.Count
+            && ((_scan.IsName(after) && (!StatementWords.Contains(_scan.Text(after)) || Measures.Contains(_scan.Text(after))))
+                || _scan[after].Kind is ScanTokenKind.Number or ScanTokenKind.Text
+                || _scan.Is(after, "(") || _scan.Is(after, "{")
+                || (!bare && (_scan.Is(after, "*") || _scan.Is(after, "&") || _scan.Is(after, "-") || _scan.Is(after, "+") || _scan.Is(after, "!") || _scan.Is(after, "~"))));
 
         return operand ? close : -1;
     }
-
-    /// <summary>
-    /// A list of a template's arguments, from the <c>&lt;</c> at <paramref name="less"/> to <paramref name="past"/>: each
-    /// argument a type the code writes (<see cref="IsType"/>) its references, any other - <c>N / 2</c>,
-    /// <c>&amp;Listener::receive</c> - a value, what it reads and calls read as code from the node of <paramref name="key"/>;
-    /// each argument a reading of its own, read in turn on the reader's stack of them (<see cref="Run"/>).
-    /// </summary>
-    private sealed class TemplateArgumentsReading(CFamilyReading reader, ScannedText scan, int less, int past, QualifiedName key, Dictionary<string, QualifiedName?> locals, HashSet<string> pointers, string? owner, IReadOnlySet<string>? taken)
-        : CodeReading
-    {
-        /// <summary>The arguments, split once the list is first read.</summary>
-        private List<(int Start, int End)>? _arguments;
-
-        /// <summary>The next argument to read.</summary>
-        private int _next;
-
-        public override CodeReading? Step()
-        {
-            _arguments ??= ScanCalls.Split(scan, less + 1, past - 1, CppTypes);
-
-            if (_next >= _arguments.Count)
-            {
-                return null;
-            }
-
-            var (start, end) = _arguments[_next++];
-
-            return reader.IsType(scan, start, end, functions: true, locals, pointers, taken)
-                ? new TypeReferencesReading(reader, scan, key, start, end, locals, pointers, owner, taken)
-                : new CallsReading(reader, scan, start, end, key, locals, pointers, owner, taken);
-        }
-    }
-
-    /// <summary>A reference of <paramref name="kind"/> to the type <paramref name="chain"/> names: its last name, the scopes before it its qualifier; one that counts no doubt where none is found, where it is a <paramref name="probe"/>.</summary>
-    private void Mention(QualifiedName key, string kind, QualifiedName chain, int line, bool probe = false)
-        => _extract.Reference(key, kind, chain.PastLastDot(), line, qualifier: chain.BeforeLastDot() is { } before ? new ExtractQualifier(CodeQualifierKinds.Type, before) : null, probe: probe);
 
     /// <summary>The run of names joined by <c>::</c> at <paramref name="at"/>, a template's arguments passed over, joined by dots, and the index past it; no run where no name is there.</summary>
     private (string? Chain, int Past) Chain(ScannedText scan, int at, int end, ScanTypeArguments types)
@@ -4697,7 +3841,7 @@ internal sealed class CFamilyReading
 
         while (at < end && scan.IsName(at) && !_keywords.Contains(scan.Text(at)))
         {
-            names.Add(Meant(scan.Text(at)));
+            names.Add(scan.Text(at));
             var next = scan.Next(at);
 
             if (_cpp && scan.Is(next, "<") && ScanCalls.TypeArgumentsEnd(scan, next, types) is var past and >= 0)
@@ -4767,12 +3911,9 @@ internal sealed class CFamilyReading
     /// <summary>The last name of <paramref name="chain"/>, names joined by dots.</summary>
     private static string Simple(string chain) => chain[(chain.LastIndexOf('.') + 1)..];
 
-    /// <summary><paramref name="name"/>, or the fixture it stands for where it is GoogleTest's <c>TestFixture</c> in a test's body.</summary>
-    private string Meant(string name) => _fixture is { } fixture && name == "TestFixture" ? fixture : name;
-
     /// <summary>The modifiers of the declaration at <paramref name="at"/>: <paramref name="modifiers"/>, and <c>conditional</c> where it lies under a conditional.</summary>
     private IReadOnlyList<string> Marks(int at, IReadOnlyList<string> modifiers)
-        => at < _conditional.Length && _conditional[at] ? [.. modifiers, "conditional"] : modifiers;
+        => at < _conditional.Length && _conditional[at] ? [.. modifiers, ConditionalMark] : modifiers;
 
     /// <summary>Whether <paramref name="node"/> is a function or a variable its file defines, which a program holds one of: no prototype, no <c>extern</c>, no macro, no field.</summary>
     internal static bool IsDefinition(ExtractNode node)
@@ -4785,7 +3926,7 @@ internal sealed class CFamilyReading
     internal static bool GivesWay(ExtractNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
-        return node.Modifiers.Contains("conditional", StringComparer.Ordinal) || Words(node.Signature).Any(WeakMarks.Contains);
+        return IsConditional(node) || Words(node.Signature).Any(WeakMarks.Contains);
 
         static IEnumerable<string> Words(string text) => new string([.. text.Select(character => char.IsAsciiLetterOrDigit(character) || character == '_' ? character : ' ')]).Split(' ', StringSplitOptions.RemoveEmptyEntries);
     }

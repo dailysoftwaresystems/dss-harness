@@ -140,7 +140,7 @@ public sealed record JsonSearchItems(JsonPath Items, WebItemTemplate Title, IRea
             return early;
         }
 
-        JsonDocument document;
+        JsonText document;
 
         try
         {
@@ -151,56 +151,53 @@ public sealed record JsonSearchItems(JsonPath Items, WebItemTemplate Title, IRea
             return WebSearchAnswer.Changed($"its answer is no JSON: {ex.Message}") with { Until = pause };
         }
 
-        using (document)
+        var root = document.RootElement;
+        var until = WebRateLimit.Later(pause, Backoff(backoff, root, response.At));
+        var found = Items.Select(root);
+
+        if (found is not [{ ValueKind: JsonValueKind.Array } array])
         {
-            var root = document.RootElement;
-            var until = WebRateLimit.Later(pause, Backoff(backoff, root, response.At));
-            var found = Items.Select(root);
-
-            if (found is not [{ ValueKind: JsonValueKind.Array } array])
-            {
-                return WebSearchAnswer.Changed(found.Count == 0
-                    ? $"'{Items}' finds nothing in its answer, where it finds the array of results"
-                    : $"'{Items}' finds {found[0].ValueKind.ToString().ToLowerInvariant()} in its answer, where it finds the array of results") with { Until = until };
-            }
-
-            var results = new List<WebSearchResult>();
-            var leftOut = 0;
-
-            foreach (var item in array.EnumerateArray())
-            {
-                var title = Title.Fill(item, root);
-                var snippet = Snippet?.Fill(item, root);
-
-                // Markup where the source says a field is: a guess reads plain text that names an element as markup, and
-                // markup that holds an element of its author's own as text.
-                var result = WebSearchResult.Of(
-                    TitleMarkup && title is not null ? WebPageText.OfMarkup(title) : title,
-                    Links.Select(link => link.Fill(item, root)).FirstOrDefault(filled => filled is not null),
-                    SnippetMarkup && snippet is not null ? WebPageText.OfMarkup(snippet) : snippet,
-                    response.Address);
-
-                if (result is null)
-                {
-                    leftOut++;
-                }
-                else
-                {
-                    results.Add(result);
-                }
-            }
-
-            if (leftOut > 0 && results.Count == 0)
-            {
-                return WebSearchAnswer.Changed($"none of its {leftOut} results gave a title by '{Title.Text}' and an address by {ReportText.Listed(Links.Select(link => $"'{link.Text}'"), "or")}") with { Until = until };
-            }
-
-            return WebSearchAnswer.Read(results) with { Total = Count(Total, root), Until = until, LeftOut = leftOut };
+            return WebSearchAnswer.Changed(found.Count == 0
+                ? $"'{Items}' finds nothing in its answer, where it finds the array of results"
+                : $"'{Items}' finds {found[0].ValueKind.ToString().ToLowerInvariant()} in its answer, where it finds the array of results") with { Until = until };
         }
+
+        var results = new List<WebSearchResult>();
+        var leftOut = 0;
+
+        foreach (var item in array.EnumerateArray())
+        {
+            var title = Title.Fill(item, root);
+            var snippet = Snippet?.Fill(item, root);
+
+            // Markup where the source says a field is: a guess reads plain text that names an element as markup, and
+            // markup that holds an element of its author's own as text.
+            var result = WebSearchResult.Of(
+                TitleMarkup && title is not null ? WebPageText.OfMarkup(title) : title,
+                Links.Select(link => link.Fill(item, root)).FirstOrDefault(filled => filled is not null),
+                SnippetMarkup && snippet is not null ? WebPageText.OfMarkup(snippet) : snippet,
+                response.Address);
+
+            if (result is null)
+            {
+                leftOut++;
+            }
+            else
+            {
+                results.Add(result);
+            }
+        }
+
+        if (leftOut > 0 && results.Count == 0)
+        {
+            return WebSearchAnswer.Changed($"none of its {leftOut} results gave a title by '{Title.Text}' and an address by {ReportText.Listed(Links.Select(link => $"'{link.Text}'"), "or")}") with { Until = until };
+        }
+
+        return WebSearchAnswer.Read(results) with { Total = Count(Total, root), Until = until, LeftOut = leftOut };
     }
 
     /// <summary>How many results <paramref name="total"/> says the source holds: a whole number at it; <see langword="null"/> where it finds none.</summary>
-    private static long? Count(JsonPath? total, JsonElement root)
+    private static long? Count(JsonPath? total, JsonPart root)
         => total?.Select(root) is [{ ValueKind: JsonValueKind.Number } number] && number.TryGetInt64(out var count) && count >= 0 ? count : null;
 
     /// <summary>
@@ -208,7 +205,7 @@ public sealed record JsonSearchItems(JsonPath Items, WebItemTemplate Title, IRea
     /// is no JSON a reader can use, refused here, before any of its texts is read.
     /// </summary>
     /// <exception cref="JsonException">It is no JSON, or one of its texts spells half a character.</exception>
-    internal static JsonDocument AnswerOf(string body)
+    internal static JsonText AnswerOf(string body)
     {
         if (Json.JsonDepth.NoUnicodeIn(body) is var (line, spelt))
         {
@@ -219,7 +216,7 @@ public sealed record JsonSearchItems(JsonPath Items, WebItemTemplate Title, IRea
     }
 
     /// <summary>When a body's <paramref name="backoff"/> - a number of seconds - lets the source be asked again; <see langword="null"/> where it asks no pause.</summary>
-    internal static DateTimeOffset? Backoff(JsonPath? backoff, JsonElement root, DateTimeOffset at)
+    internal static DateTimeOffset? Backoff(JsonPath? backoff, JsonPart root, DateTimeOffset at)
         => backoff?.Select(root) is [{ ValueKind: JsonValueKind.Number } seconds] && seconds.TryGetDouble(out var wait) && wait > 0
             ? WebRateLimit.After(at, wait)
             : null;

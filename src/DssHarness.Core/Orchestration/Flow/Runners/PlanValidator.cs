@@ -681,12 +681,11 @@ public sealed class PlanValidator(IFileSystem fileSystem, IPathBudget pathBudget
             if (homePath is null)
             {
                 problems.Add($"{where}'s {id} names no home: the one place that decides the class, or one to create where none does");
-                continue;
             }
 
             // A home that is no path inside the tree is said, and nothing more is asked of it: matched against the item's
             // paths or looked for in the tree it would name no path the tree holds, or one outside it.
-            var homeAt = TreePathOf(homePath, $"the home {where}'s {id} names", problems);
+            var homeAt = homePath is null ? null : TreePathOf(homePath, $"the home {where}'s {id} names", problems);
 
             if (homeAt is not null)
             {

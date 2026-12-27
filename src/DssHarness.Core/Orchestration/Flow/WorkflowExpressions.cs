@@ -138,7 +138,7 @@ public static class WorkflowExpressions
     /// expression. What each says of the classes is gathered by one owner (<see cref="FlowClosureRecords"/>), and what an
     /// entry of affected tests says by another (<see cref="FlowAffectedTests.Told"/>).
     /// </summary>
-    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", RunLeftover, "assumptions", "preExisting", RunCommits, RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunAffected, RunItemAffected, RunItemUntold, RunToReview];
+    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", RunLeftover, "assumptions", "preExisting", RunCommits, RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunEarlierItems, RunAffected, RunItemAffected, RunItemUntold, RunToReview];
 
     /// <summary>The run's text of what each of its loops that ended with its until still false left.</summary>
     public const string RunLeftover = "leftover";
@@ -193,6 +193,12 @@ public static class WorkflowExpressions
     /// a review sent it back.
     /// </summary>
     public const string RunCounts = "counts";
+
+    /// <summary>
+    /// The run's text of the work items the rounds before the one the read is made in were given, each by its name with its
+    /// definition of done alone, as their plan checks passed them - for the self-audit, which holds every round's.
+    /// </summary>
+    public const string RunEarlierItems = "earlierItems";
 
     /// <summary>The texts after <c>carried</c>: the same three of what one commit carries, for its message and its variables alone.</summary>
     public static IReadOnlyList<string> CarriedTexts { get; } = ["ran", "notRun", "red"];

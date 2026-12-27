@@ -124,7 +124,6 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
         new("src/Options.vue", Options)
         {
             Nodes = [new("vue:src/Options.vue", CodeNodeKinds.Type, (1, 10)), new("vue:src/Options.vue.msg", CodeNodeKinds.Member, (8, 8))],
-            Edges = [new("vue:src/Options.vue", "vue:src/Options.vue.msg", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact)],
         },
         new("src/Pay.vue", Pay)
         {
@@ -133,15 +132,6 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
                 new("vue:src/Pay.vue", CodeNodeKinds.Type, (1, 25)),
                 new("vue:src/Pay.vue.data", CodeNodeKinds.Member, (10, 12)),
                 new("vue:src/Pay.vue.pay", CodeNodeKinds.Member, (20, 20)),
-            ],
-            Edges =
-            [
-                new("vue:src/Pay.vue", "vue:src/Pay.vue.pay", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact),
-                new("vue:src/Pay.vue", "vue:src/Pay.vue.total", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
-                new("vue:src/Pay.vue", "vue:src/Pay.vue.label", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
-                new("vue:src/Pay.vue", "vue:src/Pay.vue.count", CodeEdgeKinds.Uses, 17, CodeConfidences.Exact),
-                new("vue:src/Pay.vue.pay", "vue:src/Pay.vue.save", CodeEdgeKinds.Calls, 20, CodeConfidences.Exact),
-                new("vue:src/Pay.vue.mounted", "vue:src/Pay.vue.pay", CodeEdgeKinds.Calls, 23, CodeConfidences.Exact),
             ],
         },
         new("src/Module.vue", Module)
@@ -156,12 +146,6 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
                 new("vue:src/Cart.vue.pay", CodeNodeKinds.Member, (13, 15)),
                 new("vue:src/Cart.vue#.panel", CodeNodeKinds.Member, (19, 19)),
             ],
-            Edges =
-            [
-                new("vue:src/Cart.vue", "vue:src/Cart.vue.pay", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact),
-                new("vue:src/Cart.vue", "vue:src/Cart.vue.total", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact),
-                new("vue:src/Cart.vue.pay", "vue:src/Billing.vue.charge", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
-            ],
         },
         new("src/Billing.vue", Billing)
         {
@@ -170,13 +154,6 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
         new("src/Panel.vue", Panel)
         {
             Nodes = [new("vue:src/Panel.vue", CodeNodeKinds.Type, (1, 21)), new("vue:src/Panel.vue.Props", CodeNodeKinds.Type, (4, 4)), new("vue:src/Panel.vue.save", CodeNodeKinds.Member, (7, 7))],
-            Edges =
-            [
-                new("vue:src/Panel.vue", "vue:src/child-item.vue", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Doubted),
-                new("vue:src/Panel.vue", "vue:src/Panel.vue.save", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
-                new("vue:src/Panel.vue", "vue:src/Panel.vue.submit", CodeEdgeKinds.Calls, 15, CodeConfidences.Exact),
-                new("vue:src/Panel.vue", "vue:src/Panel.vue.count", CodeEdgeKinds.Uses, 15, CodeConfidences.Exact),
-            ],
         },
         new("src/child-item.vue", """
             <template><span class="child">{{ label }}</span></template>
@@ -201,9 +178,8 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
     /// <summary>
     /// The component is a type named by its file, qualified by its path and exported default; its script - TypeScript
     /// where <c>lang="ts"</c> - is read by the JavaScript reader, its declarations and literals on the lines they stand on;
-    /// its template's component tags are instantiates and its classes and ids uses of the rules that style them, and its
-    /// code is read by the JavaScript reader as Vue compiles it - a handler that names one a call of it, a binding and a
-    /// <c>{{ }}</c> what their expressions use, each name read by itself a member of the component; its style block is
+    /// its template's classes and ids are uses of the rules that style them, and every other name of it - a component's tag, a prop,
+    /// an event, its code's - is asked of the project's own compiler where it stands, and linked by none here; its style block is
     /// read by the style sheet's reader.
     /// </summary>
     [Fact]
@@ -220,20 +196,14 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
         Assert.Equal((13, 15, "src/Cart.vue"), (pay.Start, pay.End, pay.Scope));
         Assert.Contains(new LiteralRow("done", 14, "vue:src/Cart.vue.pay"), LiteralRow.Of(extract));
 
-        var members = new ExtractQualifier(CodeQualifierKinds.This);
-
         Assert.Equal(
             [
                 new ExtractReference("vue:src/Cart.vue", CodeEdgeKinds.Uses, "#cart", 2) { Qualifier = MarkupDialect.Selector },
                 new ExtractReference("vue:src/Cart.vue", CodeEdgeKinds.Uses, ".panel", 2) { Qualifier = MarkupDialect.Selector },
                 new ExtractReference("vue:src/Cart.vue", CodeEdgeKinds.Uses, ".wide", 2) { Qualifier = MarkupDialect.Selector },
-                new ExtractReference("vue:src/Cart.vue", CodeEdgeKinds.Instantiates, "CheckoutWidget", 3),
-                new ExtractReference("vue:src/Cart.vue", CodeEdgeKinds.Uses, "total", 3) { Qualifier = members },
-                new ExtractReference("vue:src/Cart.vue", CodeEdgeKinds.Calls, "pay", 3) { Qualifier = members },
-                new ExtractReference("vue:src/Cart.vue", CodeEdgeKinds.Uses, "item", 4) { Qualifier = members },
-                new ExtractReference("vue:src/Cart.vue", CodeEdgeKinds.Uses, "name", 4) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Value, "item") },
             ],
             extract.References.Where(reference => reference.Line is >= 2 and <= 5));
+        Assert.Equal(["2 div", "2 id", "2 class", "3 checkout-widget", "3 total", "3 total", "3 click", "3 pay", "4 span", "4 item", "4 name"], Asked("src/Cart.vue", Cart, 2, 5));
 
         var rule = Assert.Single(extract.Nodes, node => node.Id == "vue:src/Cart.vue#.panel");
 
@@ -265,68 +235,11 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
     [Fact]
     public void ANestedTemplateEndsNothing_AndEachAttributeIsReadByItsName()
     {
-        var extract = Read("src/Panel.vue", Panel);
-
         Assert.Equal(
             [
-                ("isActive", CodeEdgeKinds.Uses, 12), ("ChildItem", CodeEdgeKinds.Instantiates, 13), ("ok", CodeEdgeKinds.Uses, 13), ("Other", CodeEdgeKinds.Instantiates, 14),
-                ("save", CodeEdgeKinds.Calls, 14), ("Comp", CodeEdgeKinds.Instantiates, 15), ("count", CodeEdgeKinds.Uses, 15), ("submit", CodeEdgeKinds.Calls, 15),
+                "12 div", "12 class", "12 isActive", "12 data-id", "13 ok", "13 child-item", "14 Other", "14 click", "14 save", "15 Comp", "15 model-value", "15 count", "15 click", "15 submit",
             ],
-            extract.References.Where(reference => reference.Line is >= 11 and <= 18).OrderBy(reference => reference.Line).Select(reference => (reference.Name, reference.Kind, reference.Line)));
-    }
-
-    /// <summary>
-    /// A name a component's template imports - an <c>import()</c> in an event's handler - is first what a project's paths map it to,
-    /// as its script's names are, for a component is no page with an import map of its own: under a tsconfig that maps <c>@/*</c>
-    /// to <c>src/*</c>, the template's <c>import('@/dialog.js')</c> reaches <c>src/dialog.js</c>. Red where the template is read as a
-    /// page's own code, which no project maps.
-    /// </summary>
-    [Fact]
-    public void ANameAComponentsTemplateImports_IsWhatAProjectsPathsMapItTo()
-    {
-        var linked = CodeGraphLinker.Link(
-        [
-            new CodeGraphFile("tsconfig.json", "tsconfig", new TsconfigExtractor().Extract(new CodeFileInput("tsconfig.json", """{ "compilerOptions": { "paths": { "@/*": ["src/*"] } } }"""))),
-            new CodeGraphFile("src/Cart.vue", "vue", Read("src/Cart.vue", """
-                <template>
-                  <button @click="() => import('@/dialog.js')">open</button>
-                </template>
-                """)),
-            new CodeGraphFile("src/dialog.js", "javascript", new JavaScriptExtractor().Extract(new CodeFileInput("src/dialog.js", "export const open = 1;\n"))),
-        ], TreeRoots.Any);
-
-        Assert.Equal([("file:src/Cart.vue", "file:src/dialog.js")], linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To)).Distinct());
-    }
-
-    /// <summary>
-    /// An import of a component binds to its default export, the component: a use of what it binds is an edge to the
-    /// component's node, and a member through it is the component's member - the script's own declaration.
-    /// </summary>
-    [Fact]
-    public void AnImportOfAComponent_BindsToTheComponentItExportsByDefault()
-    {
-        var linked = CodeGraphLinker.Link(
-        [
-            new CodeGraphFile("src/Cart.vue", "vue", Read("src/Cart.vue", Cart)),
-            new CodeGraphFile("src/Billing.vue", "vue", Read("src/Billing.vue", Billing)),
-            new CodeGraphFile("src/Shop.vue", "vue", Read("src/Shop.vue", """
-                <script>
-                import Billing from "./Billing.vue";
-                export default { components: { Billing } };
-                </script>
-                """)),
-        ], TreeRoots.Any);
-
-        EdgeAssert.Held(new CodeEdge("file:src/Cart.vue", "file:src/Billing.vue", CodeEdgeKinds.Imports, 9, CodeConfidences.Exact), linked);
-        Assert.Equal(
-            [
-                new CodeEdge("vue:src/Cart.vue.pay", "vue:src/Billing.vue", CodeEdgeKinds.Uses, 14, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Cart.vue.pay", "vue:src/Billing.vue.charge", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
-            ],
-            linked.Edges.Where(edge => edge.From == "vue:src/Cart.vue.pay" && edge.To.StartsWith("vue:src/Billing.vue", StringComparison.Ordinal)));
-        Assert.Equal(
-            [new CodeEdge("vue:src/Shop.vue", "vue:src/Billing.vue", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact)],
-            linked.Edges.Where(edge => edge.From.StartsWith("vue:src/Shop.vue", StringComparison.Ordinal) && edge.Kind == CodeEdgeKinds.Uses));
+            Asked("src/Panel.vue", Panel, 11, 18));
     }
 
     /// <summary>
@@ -348,12 +261,11 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
     /// <summary>
     /// A component written with the options API declares its members in its options: each prop and injection, each
     /// method and computed property, each function it holds - <c>data</c> and a lifecycle hook among them - and each
-    /// property <c>data()</c> returns is a member of the component on its own lines, so its template binds to them and a
-    /// method's <c>this.save()</c> to the method; a <c>watch</c> key is a use of the member it watches, and its handler's
-    /// code the component's.
+    /// property <c>data()</c> returns is a member of the component on its own lines, for what the project's compiler binds its template and its
+    /// methods to.
     /// </summary>
     [Fact]
-    public void AnOptionsObjectsGroups_AreTheComponentsMembers_AndTheTemplateBindsToThem()
+    public void AnOptionsObjectsGroups_AreTheComponentsMembers()
     {
         var extract = Read("src/Pay.vue", Pay);
 
@@ -365,28 +277,13 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
             extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Member).Select(node => (node.Name, node.SubKind!, node.Start, node.End)));
         Assert.All(extract.Nodes.Where(node => node.Kind == CodeNodeKinds.Member), node => Assert.Equal(("vue:src/Pay.vue", "src/Pay.vue"), (node.Parent, node.Scope)));
 
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Pay.vue", "vue", extract)], TreeRoots.Any);
-
-        Assert.Equal(
-            [
-                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.label", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.msg", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.pay", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.total", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue.total", "vue:src/Pay.vue.cart", CodeEdgeKinds.Uses, 14, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.count", CodeEdgeKinds.Uses, 17, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue", "vue:src/Pay.vue.save", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue.pay", "vue:src/Pay.vue.save", CodeEdgeKinds.Calls, 20, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Pay.vue.mounted", "vue:src/Pay.vue.pay", CodeEdgeKinds.Calls, 23, CodeConfidences.Exact),
-            ],
-            linked.Edges.Where(edge => edge.Kind != CodeEdgeKinds.Contains && edge.To.StartsWith("vue:src/Pay.vue.", StringComparison.Ordinal)).OrderBy(edge => edge.Line));
         Assert.Equal(
             [("PayButton", "vue:src/Pay.vue"), ("Pay", "vue:src/Pay.vue.label"), ("cart", "vue:src/Pay.vue"), ("hello", "vue:src/Pay.vue.data")],
             LiteralRow.Of(extract).Select(literal => (literal.Value, literal.Node)));
     }
 
     /// <summary>
-    /// The props a setup script's <c>defineProps</c> declares are members of the component, so its template binds to them:
+    /// The props a setup script's <c>defineProps</c> declares are members of the component:
     /// those of an interface the script declares and of a type written in the call alike, an array's strings and an
     /// object's keys too.
     /// </summary>
@@ -414,12 +311,6 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
         Assert.Equal(
             [("title", 3), ("count", 4), ("label", 7), ("size", 7), ("first", 10), ("second", 10), ("third", 11)],
             extract.Nodes.Where(node => node.SubKind == "property" && node.Parent is null).Select(node => (node.Name, node.Start)));
-
-        var linked = CodeGraphLinker.Link([new CodeGraphFile("src/Props.vue", "vue", extract)], TreeRoots.Any);
-
-        Assert.Equal(
-            ["vue:src/Props.vue.count", "vue:src/Props.vue.label", "vue:src/Props.vue.size", "vue:src/Props.vue.title"],
-            linked.Edges.Where(edge => edge.From == "vue:src/Props.vue" && edge.Line == 14).Select(edge => edge.To));
     }
 
     /// <summary>
@@ -436,13 +327,12 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
 
     /// <summary>
     /// A component's tag named as an element no end tag closes - a <c>Link</c>, a <c>Col</c> - is matched as written, so
-    /// it holds what it is written around and the names its loop and its slot declare are its content's own; an
-    /// <c>input</c> as written is that element, and holds nothing.
+    /// it holds what it is written around; an <c>input</c> as written is that element, and holds nothing: each name of either is asked where it stands.
     /// </summary>
     [Fact]
     public void AComponentNamedAsAVoidElement_HoldsItsContent()
     {
-        var extract = Read("src/Nav.vue", """
+        const string Nav = """
             <template>
               <nav>
                 <Link v-for="link in links" :href="link.url">{{ link.label }}</Link>
@@ -451,15 +341,11 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
                 <p>{{ link }}</p>
               </nav>
             </template>
-            """);
+            """;
 
         Assert.Equal(
-            [
-                ("Link", CodeEdgeKinds.Instantiates, 3, (string?)null), ("links", CodeEdgeKinds.Uses, 3, CodeQualifierKinds.This), ("url", CodeEdgeKinds.Uses, 3, CodeQualifierKinds.Value),
-                ("label", CodeEdgeKinds.Uses, 3, CodeQualifierKinds.Value), ("Col", CodeEdgeKinds.Instantiates, 4, null), ("name", CodeEdgeKinds.Uses, 4, CodeQualifierKinds.Value),
-                ("query", CodeEdgeKinds.Uses, 5, CodeQualifierKinds.This), ("link", CodeEdgeKinds.Uses, 6, CodeQualifierKinds.This),
-            ],
-            extract.References.OrderBy(reference => reference.Line).Select(reference => (reference.Name, reference.Kind, reference.Line, reference.Qualifier?.Kind)));
+            ["3 Link", "3 link", "3 links", "3 href", "3 link", "3 url", "3 link", "3 label", "4 Col", "4 row", "4 row", "4 name", "5 input", "5 modelValue", "5 query", "6 p", "6 link"],
+            Asked("src/Nav.vue", Nav, 3, 6));
     }
 
     /// <summary>A script's default export is the component itself: no second node is exported by default beside it.</summary>
@@ -469,7 +355,7 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
         var extract = Read("src/Billing.vue", Billing);
 
         Assert.Equal(["vue:src/Billing.vue"], extract.Nodes.Where(node => node.Name == "default" || node.Exports?.Contains("default") == true).Select(node => node.Id.Whole()));
-        Assert.Equal([("vue:src/Billing.vue", "charge", 6)], extract.References.Select(reference => (reference.From.Whole(), reference.Name, reference.Line)));
+        Assert.Empty(extract.References);
     }
 
     /// <summary>
@@ -479,29 +365,20 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
     [Fact]
     public void AComponentNamedAsARawTextElement_HoldsMarkup()
     {
-        var extract = Read("src/Page.vue", "<template>\n  <Title><child-item /></Title>\n  <textarea>{{ note }}<b-tag /></textarea>\n</template>\n");
-        var members = new ExtractQualifier(CodeQualifierKinds.This);
-
         Assert.Equal(
-            [
-                new ExtractReference("vue:src/Page.vue", CodeEdgeKinds.Instantiates, "Title", 2),
-                new ExtractReference("vue:src/Page.vue", CodeEdgeKinds.Instantiates, "ChildItem", 2),
-                new ExtractReference("vue:src/Page.vue", CodeEdgeKinds.Uses, "note", 3) { Qualifier = members },
-            ],
-            extract.References);
+            ["2 Title", "2 child-item", "3 textarea", "3 note"],
+            Asked("src/Page.vue", "<template>\n  <Title><child-item /></Title>\n  <textarea>{{ note }}<b-tag /></textarea>\n</template>\n", 1, 4));
     }
 
     /// <summary>
-    /// Every directive whose value is an expression - <c>v-model</c> with its modifiers, <c>v-if</c>, one of the
-    /// component's own - is what its expression uses, and a <c>v-for</c> what the list it walks does; a name a
-    /// <c>v-for</c>'s aliases or a slot's value declares is the template's own where it stands - in the element and what
-    /// it holds, its text among it, and nowhere after its end - and no member's, a member of it a member of that value,
-    /// though a property a slot's pattern renames, and a name its default value gives, is a member of the component.
+    /// Every name of the template is asked where it stands and none is told apart here: a directive's of the project's own by the directive
+    /// itself, a prop's, a slot's and a model's past the directive's sign, a <c>v-for</c>'s aliases and list, a slot's pattern; what
+    /// <c>v-pre</c> stands on is no code.
     /// </summary>
     [Fact]
-    public void EveryDirectivesExpression_IsAUse_AndANameTheTemplateDeclaresIsNoMember()
+    public void EveryDirectivesNames_AreAskedWhereTheyStand()
     {
-        var extract = Read("src/List.vue", """
+        const string List = """
             <template>
               <ul>
                 <li v-for="(item, index) in items" :key="index" @click="pick(item)">{{ item.name }} {{ total }}</li>
@@ -511,52 +388,41 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
               <Panel #header="slot">{{ slot.title }}</Panel>
               <p>{{ item }}</p>
               <div><Panel #footer="note">x</Panel>{{ note }}</div>
+              <p v-pre :a="b">{{ c }}<Panel /></p>
             </template>
-            """);
+            """;
 
         Assert.Equal(
             [
-                ("items", CodeEdgeKinds.Uses, 3, CodeQualifierKinds.This), ("pick", CodeEdgeKinds.Calls, 3, CodeQualifierKinds.This), ("name", CodeEdgeKinds.Uses, 3, CodeQualifierKinds.Value),
-                ("total", CodeEdgeKinds.Uses, 3, CodeQualifierKinds.This), ("name", CodeEdgeKinds.Uses, 5, CodeQualifierKinds.This), ("shown", CodeEdgeKinds.Uses, 5, CodeQualifierKinds.This),
-                ("target", CodeEdgeKinds.Uses, 5, CodeQualifierKinds.This), ("Table", CodeEdgeKinds.Instantiates, 6, (string?)null), ("fallback", CodeEdgeKinds.Uses, 6, CodeQualifierKinds.This),
-                ("row", CodeEdgeKinds.Uses, 6, CodeQualifierKinds.This), ("fallback", CodeEdgeKinds.Uses, 6, CodeQualifierKinds.This), ("Panel", CodeEdgeKinds.Instantiates, 7, null),
-                ("title", CodeEdgeKinds.Uses, 7, CodeQualifierKinds.Value), ("item", CodeEdgeKinds.Uses, 8, CodeQualifierKinds.This), ("Panel", CodeEdgeKinds.Instantiates, 9, null),
-                ("note", CodeEdgeKinds.Uses, 9, CodeQualifierKinds.This),
+                "2 ul", "3 li", "3 item", "3 index", "3 items", "3 key", "3 index", "3 click", "3 pick", "3 item", "3 item", "3 name", "3 total", "5 input", "5 modelValue", "5 name", "5 shown", "5 v-focus", "5 target",
+                "6 Table", "6 line", "6 size", "6 fallback", "6 line", "6 row", "6 size", "6 fallback", "7 Panel", "7 header", "7 slot", "7 slot", "7 title", "8 p", "8 item",
+                "9 div", "9 Panel", "9 footer", "9 note", "9 note",
             ],
-            extract.References.OrderBy(reference => reference.Line).Select(reference => (reference.Name, reference.Kind, reference.Line, reference.Qualifier?.Kind)));
+            Asked("src/List.vue", List, 1, 12));
     }
 
     /// <summary>
-    /// A handler's value is compiled as Vue's compiler compiles it and read by the JavaScript reader: a member path - a
-    /// name, <c>cart.add</c> - a call of the handler it names with whatever the event gives, of no count of arguments; a
-    /// function expression the handler itself; anything else statements the event runs - an <c>if</c> no name -
-    /// <c>$event</c> its own. A directive's dynamic argument is an expression of its own, read in its own case, and a
-    /// global Vue's compiler leaves to itself - <c>Math</c> - is no member.
+    /// A handler's names are asked where they stand, whatever it is written as - a member path, a function, statements -, with a directive's
+    /// dynamic argument, in its own case, beside the literals the JavaScript reader takes of them.
     /// </summary>
     [Fact]
-    public void AHandlersValue_IsCompiledAsVueCompilesIt_AndReadByTheJavaScriptReader()
+    public void AHandlersNames_AreAskedWhereTheyStand()
     {
-        var extract = Read("src/Act.vue", """
+        const string Act = """
             <template>
               <button @click="pay" @focus="cart.add" @blur="(e) => track(e, 1)" @keyup="if (ok) send($event); else stop()">x</button>
               <Comp :[slotKey]="Math.max(a, 1)" @[event]="handle" />
               <p>{{ isNaN(count) }}</p>
             </template>
-            """);
+            """;
 
         Assert.Equal(
             [
-                ("Comp", CodeEdgeKinds.Instantiates, 3, (int?)null, (string?)null, (string?)null), ("pay", CodeEdgeKinds.Calls, 2, null, CodeQualifierKinds.This, null),
-                ("cart", CodeEdgeKinds.Uses, 2, null, CodeQualifierKinds.This, null), ("add", CodeEdgeKinds.Calls, 2, null, CodeQualifierKinds.Value, "cart"),
-                ("track", CodeEdgeKinds.Calls, 2, 2, CodeQualifierKinds.This, null), ("ok", CodeEdgeKinds.Uses, 2, null, CodeQualifierKinds.This, null),
-                ("send", CodeEdgeKinds.Calls, 2, 1, CodeQualifierKinds.This, null), ("stop", CodeEdgeKinds.Calls, 2, 0, CodeQualifierKinds.This, null),
-                ("slotKey", CodeEdgeKinds.Uses, 3, null, CodeQualifierKinds.This, null), ("max", CodeEdgeKinds.Calls, 3, 2, CodeQualifierKinds.Named, "Math"),
-                ("a", CodeEdgeKinds.Uses, 3, null, CodeQualifierKinds.This, null), ("event", CodeEdgeKinds.Uses, 3, null, CodeQualifierKinds.This, null),
-                ("handle", CodeEdgeKinds.Calls, 3, null, CodeQualifierKinds.This, null), ("isNaN", CodeEdgeKinds.Calls, 4, 1, null, null),
-                ("count", CodeEdgeKinds.Uses, 4, null, CodeQualifierKinds.This, null),
+                "2 button", "2 click", "2 pay", "2 focus", "2 cart", "2 add", "2 blur", "2 e", "2 track", "2 e", "2 keyup", "2 ok", "2 send", "2 $event", "2 stop",
+                "3 Comp", "3 slotKey", "3 Math", "3 max", "3 a", "3 event", "3 handle", "4 p", "4 isNaN", "4 count",
             ],
-            extract.References.Select(reference => (reference.Name, reference.Kind, reference.Line, reference.Arity, reference.Qualifier?.Kind, reference.Qualifier?.Name?.Whole())));
-        Assert.Equal(["vue:src/Act.vue"], extract.Nodes.Select(node => node.Id.Whole()));
+            Asked("src/Act.vue", Act, 1, 5));
+        Assert.Equal(["vue:src/Act.vue"], Read("src/Act.vue", Act).Nodes.Select(node => node.Id.Whole()));
     }
 
     /// <summary>
@@ -571,23 +437,6 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
         Assert.Equal(
             [(CodeImportForms.Relative, "act.html", 1), (CodeImportForms.Relative, "act.js", 2), (CodeImportForms.Relative, "../css/act.css", 3)],
             extract.Imports.Select(import => (import.Form, import.Target, import.Line)));
-    }
-
-    /// <summary>A dashed tag names the component its PascalCase form does, and a component's file in either case names it so.</summary>
-    [Fact]
-    public void ADashedTag_NamesTheComponentItsPascalCaseFormDoes()
-    {
-        var child = Read("src/child-item.vue", "<template><span /></template>");
-        var linked = CodeGraphLinker.Link(
-        [
-            new CodeGraphFile("src/Panel.vue", "vue", Read("src/Panel.vue", Panel)),
-            new CodeGraphFile("src/child-item.vue", "vue", child),
-        ], TreeRoots.Any);
-
-        Assert.Equal("ChildItem", child.Nodes[0].Name);
-        Assert.Equal(
-            [new CodeEdge("vue:src/Panel.vue", "vue:src/child-item.vue", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Doubted)],
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Instantiates));
     }
 
     /// <summary>What a style block imports is the component's import, and what its script's reader marks dynamic is the component's to say: nothing an embedded reader saw is lost.</summary>
@@ -628,64 +477,47 @@ public sealed class VueExtractorTests : CodeGraphExtractorContractTests<VueExtra
     }
 
     /// <summary>
-    /// A component's <c>&lt;style module&gt;</c> is a CSS module its binding reads: <c>$style.red</c> in the template and
-    /// <c>this.$style.red</c> in a method use the module's <c>.red</c>, and <c>classes.card__title</c> of a block bound as
-    /// <c>classes</c> the suffix its <c>&amp;__title</c> writes onto <c>.card</c> and <c>.tile</c>, each exact through the
-    /// module's exports; the template's own <c>class="red"</c> reaches none of the module's - which the module renames -
-    /// but the <c>&lt;style scoped&gt;</c> rule of that name, the component's own, which no other file's class reaches.
+    /// A component's <c>&lt;style scoped&gt;</c> is reached by a class of its own template alone, and no class the template writes reaches a
+    /// <c>&lt;style module&gt;</c>'s, which the module renames; what a style's value is written by is asked where it stands, but in a comment.
     /// </summary>
     [Fact]
-    public void AStyleModule_IsReachedThroughItsBindingAlone_AndAScopedBlockFromItsComponentAlone()
+    public void AScopedBlock_IsReachedFromItsComponentAlone_AndAStylesValueIsAsked()
     {
-        var extract = Read("src/Tag.vue", """
+        const string Tag = """
             <template>
               <p :class="$style.red" class="red tint"></p>
-              <h2 :class="classes.card__title"></h2>
             </template>
-            <script>
-            export default {
-              methods: {
-                paint() { return this.$style.red; },
-              },
-            };
-            </script>
             <style module>
-            .red { color: red; }
-            </style>
-            <style module="classes" lang="scss">
-            .card, .tile { &__title { margin: 0; } }
+            .red { color: v-bind(colour); }
             </style>
             <style scoped>
-            .red { color: crimson; }
-            .tint { opacity: 0.5; }
+            .red { color: v-bind( 'theme.ink' ); /* v-bind(gone) */ }
+            .tint { opacity: v-bind("half(open)"); }
             </style>
-            """);
-
-        // Each member a binding reads names the scope its block keeps its own names to.
-        Assert.Equal(
-            [
-                new ExtractReference("vue:src/Tag.vue", CodeEdgeKinds.Uses, "red", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Module, "src/Tag.vue#$style") },
-                new ExtractReference("vue:src/Tag.vue", CodeEdgeKinds.Uses, "card__title", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Module, "src/Tag.vue#classes") },
-                new ExtractReference("vue:src/Tag.vue.paint", CodeEdgeKinds.Uses, "red", 8) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Module, "src/Tag.vue#$style") },
-            ],
-            extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Module));
-
+            """;
         var linked = CodeGraphLinker.Link(
         [
-            new CodeGraphFile("src/Tag.vue", "vue", extract),
+            new CodeGraphFile("src/Tag.vue", "vue", Read("src/Tag.vue", Tag)),
             new CodeGraphFile("src/other.html", "html", new HtmlExtractor().Extract(new CodeFileInput("src/other.html", "<p class=\"tint red\"></p>\n"))),
         ], TreeRoots.Any);
 
         Assert.Equal(
             [
-                new CodeEdge("vue:src/Tag.vue", "vue:src/Tag.vue#.red", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
                 new CodeEdge("vue:src/Tag.vue", "vue:src/Tag.vue#.red~2", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
                 new CodeEdge("vue:src/Tag.vue", "vue:src/Tag.vue#.tint", CodeEdgeKinds.Uses, 2, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Tag.vue", "vue:src/Tag.vue#.card&__title", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact),
-                new CodeEdge("vue:src/Tag.vue.paint", "vue:src/Tag.vue#.red", CodeEdgeKinds.Uses, 8, CodeConfidences.Exact),
             ],
-            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.To.Contains('#', StringComparison.Ordinal))
-                .OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Uses && edge.To.Contains('#', StringComparison.Ordinal)).OrderBy(edge => edge.To, StringComparer.Ordinal));
+        Assert.Equal(["5 colour", "8 theme", "8 ink", "9 half", "9 open"], Asked("src/Tag.vue", Tag, 4, 11));
+    }
+
+    /// <summary>Each name the component's compiler is asked of on the lines from <paramref name="first"/> to <paramref name="last"/>, with its line, in the order they stand.</summary>
+    private static IEnumerable<string> Asked(string path, string text, int first, int last)
+    {
+        var asked = VueExtractor.Read(path, CodeText.Of(text));
+
+        // Each stands where the file writes it, and the prop of a v-model where that begins.
+        Assert.All(asked.Sites, site => Assert.Equal(site.Site.Name == "modelValue" ? "v-model" : site.Site.Name, text.Substring((int)site.Site.At, site.Site.Name == "modelValue" ? 7 : site.Site.Name.Length)));
+        return asked.Sites.Select(site => site.Site).Where(site => site.Line >= first && site.Line <= last).Select(site => $"{site.Line} {site.Name}");
     }
 
     private static FileExtract Read(string path, string text) => new VueExtractor().Extract(new CodeFileInput(path, text));

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
@@ -176,7 +177,7 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
 
         // A digest handed with no log is kept under an id of its own document, the file it is kept in what the id names: one
         // id for one digest however often it is handed, and read_result without an item pages the digest itself.
-        var alone = HandedPrefix + FileContentHash.OfText(digest.Document().ToJsonString(AgentEnvelope.Written));
+        var alone = HandedPrefix + FileContentHash.OfText(digest.Document().ToText(AgentEnvelope.Written));
         HandEntry(fileSystem, stepDirectory, alone, log: null, digest);
 
         return alone;

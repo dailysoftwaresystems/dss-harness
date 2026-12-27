@@ -118,7 +118,7 @@ internal static class CSharpMetadataText
             return true;
         }
 
-        var parameters = (type.ParameterList?.Parameters ?? []).Select(parameter => parameter.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+        var parameters = (type.ParameterList?.Parameters ?? default).Select(parameter => parameter.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
         return parameters.Count > 0 && Work.Each(body.DescendantTokens()).Any(token => parameters.Contains(token.ValueText));
     }
 }

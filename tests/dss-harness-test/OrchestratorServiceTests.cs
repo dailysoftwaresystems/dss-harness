@@ -621,6 +621,50 @@ public sealed class OrchestratorServiceTests
     }
 
     /// <summary>
+    /// What a run's agents downloaded stays when the run is deleted, and the deletion names where, in its lines and its facts;
+    /// what a killed download left begun goes, and with nothing kept the folder goes too, unnamed. An earlier run's of the
+    /// same name is neither touched nor named.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeletingAnOrchestrator_LeavesWhatItsAgentsDownloaded_AndNamesIt(bool kept)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var made = kit.Harness.OrchestrationStore.ReadOrchestrator(kit.Layout)!.CreatedAt;
+        var folder = DssHarness.Core.Repository.RunDownloads.OfRun(kit.Main, "o1", made);
+        var earlier = DssHarness.Core.Repository.RunDownloads.OfRun(kit.Main, "o1", made.AddDays(-1));
+
+        foreach (var each in new[] { folder, earlier })
+        {
+            each.Take(kit.Harness.FileSystem).Dispose();
+        }
+
+        if (kept)
+        {
+            await File.WriteAllTextAsync(Path.Combine(folder.Directory, "a.zip"), "kept", Token);
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(folder.Directory, "download.tmp-0123abcd"), "part", Token);
+
+        var deleted = await Over(kit, kit.Harness.FileSystem).DeleteAsync(kit.Main, "o1", deleteEvidence: false, Token);
+
+        Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
+        Assert.Equal(kept ? $"kept {folder.Directory}, what its agents downloaded" : null, deleted.Details!.SingleOrDefault(line => line.Contains("downloaded", StringComparison.Ordinal)));
+        Assert.Equal(new OrchestratorDeleted("o1", EvidenceDeleted: false) { DownloadsKept = kept ? folder.Directory : null }, deleted.Facts);
+        Assert.Equal(kept, Directory.Exists(folder.Directory));
+
+        if (kept)
+        {
+            Assert.Equal([".run", "a.zip"], Directory.GetFiles(folder.Directory).Select(path => Path.GetFileName(path)).Order(StringComparer.Ordinal));
+        }
+
+        Assert.True(Directory.Exists(earlier.Directory));
+        Assert.False(Directory.Exists(kit.Layout.Directory));
+    }
+
+    /// <summary>
     /// A place the walk cannot see past, met once the orchestrator is deleted whole - looking whether its directory under the
     /// worktrees root is empty - is said beside the deletion, ending 13 naming it: the deletion's lines and facts are kept,
     /// never an answer that nothing was done.

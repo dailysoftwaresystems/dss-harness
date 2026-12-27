@@ -212,7 +212,7 @@ public sealed class SideTaskPolicyTests
     {
         const string Secret = "namespace Demo;\n\npublic static class Secret\n{\n    public static int Code()\n    {\n        return 7;\n    }\n}\n";
         using var tree = await CodebaseGraphToolTests.TreeAsync(("src/hidden/Secret.cs", Secret));
-        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, SideTaskLayout.Of(tree.Layout, "one"), tree.WorktreesRoot);
+        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, SideTaskLayout.Of(tree.Layout, "one"), new() { Worktrees = new() { Root = tree.WorktreesRoot } });
         await graph.OpenAsync(TestContext.Current.CancellationToken);
         var hidden = Path.Combine(tree.Tree, "src", "hidden");
         var ground = SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, new DssHarness.Core.Agents.Isolation.HiddenGround([hidden], [], []));
@@ -250,7 +250,7 @@ public sealed class SideTaskPolicyTests
     {
         using var tree = await CodebaseGraphToolTests.TreeAsync();
         var layout = SideTaskLayout.Of(tree.Layout, "one");
-        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, layout, tree.WorktreesRoot);
+        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, layout, new() { Worktrees = new() { Root = tree.WorktreesRoot } });
         await graph.OpenAsync(TestContext.Current.CancellationToken);
         var support = graph.Support(SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
         tree.Write("src/Added.cs", "namespace Demo;\n\npublic static class Added\n{\n    public static int One()\n    {\n        return 1;\n    }\n}\n");
@@ -277,7 +277,7 @@ public sealed class SideTaskPolicyTests
     {
         using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Hub.cs", CodebaseGraphToolTests.HubFile(30)));
         var layout = SideTaskLayout.Of(tree.Layout, "one");
-        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, layout, tree.WorktreesRoot);
+        using var graph = new SideTaskGraph(tree.Service, tree.Harness.FileSystem, tree.Harness.Platform, tree.Harness.GitClient, tree.Store, TimeProvider.System, tree.Layout, layout, new() { Worktrees = new() { Root = tree.WorktreesRoot } });
         await graph.OpenAsync(TestContext.Current.CancellationToken);
         var tool = graph.Support(SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!.Tool!;
         var operations = DssHarness.Core.Agents.Runtime.CodebaseGraphTool.Operations(write: true, narrow: false);

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Json;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Hosts;
 
@@ -34,7 +35,7 @@ internal static class MisplacedKeys
     {
         ArgumentNullException.ThrowIfNull(json);
 
-        JsonDocument document;
+        JsonText document;
 
         try
         {
@@ -47,19 +48,16 @@ internal static class MisplacedKeys
             return [];
         }
 
-        using (document)
-        {
-            List<string> keys = [.. RetiredAgentSections(document.RootElement)];
+        List<string> keys = [.. RetiredAgentSections(document.RootElement)];
 
-            keys.AddRange(Retired(document.RootElement));
-            keys.AddRange(Web.Search.WebSearchSources.Retired(document.RootElement));
-            keys.AddRange(RetiredProviderKeys(document.RootElement));
-            keys.AddRange(RetiredClientKeys(document.RootElement));
-            keys.AddRange(RetiredAgentBounds(document.RootElement));
-            keys.AddRange(StepKeysOnPhases(document.RootElement));
-            keys.AddRange(SetUpStrings(document.RootElement));
-            return keys;
-        }
+        keys.AddRange(Retired(document.RootElement));
+        keys.AddRange(Web.Search.WebSearchSources.Retired(document.RootElement));
+        keys.AddRange(RetiredProviderKeys(document.RootElement));
+        keys.AddRange(RetiredClientKeys(document.RootElement));
+        keys.AddRange(RetiredAgentBounds(document.RootElement));
+        keys.AddRange(StepKeysOnPhases(document.RootElement));
+        keys.AddRange(SetUpStrings(document.RootElement));
+        return keys;
     }
 
     /// <summary>The time a call of a command could name at most, a key of the plan before 2026-11-19 under <c>agentPolicy</c>.</summary>
@@ -71,10 +69,10 @@ internal static class MisplacedKeys
     /// </summary>
     internal const string CommandTimeoutSeconds = "commandTimeoutSeconds";
 
-    /// <summary>What a retired key of a command's time is refused with, after its name: no agent runs a command, and what bounds a leg tool's run.</summary>
+    /// <summary>What a retired key of a command's time is refused with, after its name: no agent runs a command line, and what bounds a leg tool's run.</summary>
     internal const string NoCommandRuns =
-        "is no longer read: no agent runs a command. A leg tool's run is bounded as a leg step's is - its legs' own bounds, "
-        + "the step's stallSeconds, timeoutMinutes and budget";
+        "is no longer read: no agent runs a command line. A leg tool's run is bounded as a leg step's is - its legs' own bounds, "
+        + "the step's stallSeconds, timeoutMinutes and budget - and a program an agent runs by the step's alone";
 
     /// <summary>The continuation record's bounds, a section of the plan before 2026-11-19 under <c>agentContext</c>.</summary>
     internal const string Continuation = "continuation";
@@ -83,7 +81,7 @@ internal static class MisplacedKeys
     /// The bounds of an agent's work that bounded nothing the work asked: each refused naming what bounds it now, so a
     /// reader moves what it was there for instead of deleting its line.
     /// </summary>
-    private static IEnumerable<string> RetiredAgentBounds(JsonElement root)
+    private static IEnumerable<string> RetiredAgentBounds(JsonPart root)
     {
         // A command's times, each said: one never hides the other.
         if (Property(root, "agentPolicy") is { ValueKind: JsonValueKind.Object } policy)
@@ -113,7 +111,7 @@ internal static class MisplacedKeys
     private const string AgentTiers = "agentTiers";
 
     /// <summary>Each retired agent section the file holds, each said: one never hides the other.</summary>
-    private static IEnumerable<string> RetiredAgentSections(JsonElement root)
+    private static IEnumerable<string> RetiredAgentSections(JsonPart root)
     {
         if (Property(root, AgentProviders) is not null)
         {
@@ -137,7 +135,7 @@ internal static class MisplacedKeys
     ];
 
     /// <summary>Every client entry that still holds a size, each key said with the model's key that took its place.</summary>
-    private static IEnumerable<string> RetiredClientKeys(JsonElement root)
+    private static IEnumerable<string> RetiredClientKeys(JsonPart root)
     {
         if (Property(root, "agentClients") is not { ValueKind: JsonValueKind.Object } clients)
         {
@@ -153,7 +151,7 @@ internal static class MisplacedKeys
         }
     }
 
-    private static IEnumerable<string> Retired(JsonElement root)
+    private static IEnumerable<string> Retired(JsonPart root)
         => (Property(root, Exec) is null
                 ? []
                 : new[]
@@ -180,7 +178,7 @@ internal static class MisplacedKeys
     /// looked for here, before the serializer, so the refusal names the set-up and the way it runs, which the serializer's
     /// reader of the value cannot see.
     /// </summary>
-    private static IEnumerable<string> SetUpStrings(JsonElement root)
+    private static IEnumerable<string> SetUpStrings(JsonPart root)
     {
         if (Property(root, "setUp") is not { ValueKind: JsonValueKind.Object } setUps)
         {
@@ -227,7 +225,7 @@ internal static class MisplacedKeys
     private const string ApiKeyName = "apiKeyName";
 
     /// <summary>Every provider entry that still holds the one-name form of its keys.</summary>
-    private static IEnumerable<string> RetiredProviderKeys(JsonElement root)
+    private static IEnumerable<string> RetiredProviderKeys(JsonPart root)
     {
         if (Property(root, "providers") is not { ValueKind: JsonValueKind.Array } providers)
         {
@@ -249,7 +247,7 @@ internal static class MisplacedKeys
     }
 
     /// <summary>Every test section the file declares - a project's and a leg's - named as a refusal names it.</summary>
-    private static IEnumerable<(string Name, JsonElement Test)> TestSections(JsonElement root)
+    private static IEnumerable<(string Name, JsonPart Test)> TestSections(JsonPart root)
     {
         if (Property(root, "projects") is { ValueKind: JsonValueKind.Array } projects)
         {
@@ -288,7 +286,7 @@ internal static class MisplacedKeys
     /// Which keys those are is read from the two lists that decide it - what a step takes and what a
     /// phase does - so a key a step gains later is refused on a phase in the same words.
     /// </remarks>
-    private static IEnumerable<string> StepKeysOnPhases(JsonElement root)
+    private static IEnumerable<string> StepKeysOnPhases(JsonPart root)
     {
         if (Property(root, "predefinedRunners") is not { ValueKind: JsonValueKind.Object } runners)
         {
@@ -336,7 +334,7 @@ internal static class MisplacedKeys
     private static string Quoted(IEnumerable<string> keys) => $"'{string.Join("', '", keys)}'";
 
     /// <summary>Every host section the file declares, named as a refusal names it.</summary>
-    private static IEnumerable<(string Name, JsonElement Settings)> HostSections(JsonElement root)
+    private static IEnumerable<(string Name, JsonPart Settings)> HostSections(JsonPart root)
     {
         if (Property(root, "hosts") is not { ValueKind: JsonValueKind.Object } hosts)
         {
@@ -363,17 +361,17 @@ internal static class MisplacedKeys
     }
 
     /// <summary>The property <paramref name="name"/> names, found ignoring case as the serializer finds it.</summary>
-    private static JsonElement? Property(JsonElement element, string name)
+    private static JsonPart? Property(JsonPart element, string name)
         => element.ValueKind == JsonValueKind.Object
             ? element.EnumerateObject()
                 .Where(property => string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-                .Select(property => (JsonElement?)property.Value)
+                .Select(property => (JsonPart?)property.Value)
                 .FirstOrDefault()
             : null;
 
     /// <summary>An entry of a list as a message names it: by its name where it has one, else by its place, from 1.</summary>
     /// <param name="entry">The entry.</param>
     /// <param name="position">Its place in the list, from 1.</param>
-    private static string NameOrPlace(JsonElement entry, int position)
+    private static string NameOrPlace(JsonPart entry, int position)
         => Property(entry, "name") is { ValueKind: JsonValueKind.String } named ? $"'{named.GetString()}'" : $"#{position}";
 }

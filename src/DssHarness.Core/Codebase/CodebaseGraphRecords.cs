@@ -141,6 +141,14 @@ public sealed record CodeGraphManifest(
     public IReadOnlyDictionary<string, string>? Readings { get; init; }
 
     /// <summary>
+    /// A name made anew (<see cref="JournalLines.MadeName"/>) each time a person has the main checkout's graph made again whole
+    /// (<see cref="CodebaseGraphSync.Rebuild"/>), and kept by every sync after: a view whose own (<see cref="CodeGraphView.MadeAgain"/>)
+    /// is another holds what was bound before, of which nothing is to be gone by. Null where it never was.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MadeAgain { get; init; }
+
+    /// <summary>
     /// The digest of a manifest of <paramref name="extractors"/> and <paramref name="files"/>: each implementation and every
     /// file's entry but when the file was written (<see cref="CodeGraphEntrySum"/>) - what was found of its content, its size
     /// and its why among it - and nothing else: not when it was synced, not the tool that synced it. A file touched, or edited
@@ -958,6 +966,13 @@ public sealed record CodeGraphView(
     /// </summary>
     [JsonPropertyOrder(-1)]
     public string? Writing { get; init; }
+
+    /// <summary>
+    /// The base's mark (<see cref="CodeGraphManifest.MadeAgain"/>) as the view was last synced whole. Where the base's is another by now, the view's next sync
+    /// goes by nothing it holds: each file the base holds alike is the base's as it was bound again, and each other is read and bound anew.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MadeAgain { get; init; }
 
     /// <summary>
     /// Every file the view holds over <paramref name="baseFiles"/>: the base's, less what it deleted, its overlay over them -

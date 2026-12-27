@@ -13,8 +13,9 @@ internal readonly record struct PhpAttribute(int Name, int From, int To);
 /// What the marks of a class, a function or a method say: its attributes, and the annotations of its documentation.
 /// PHPUnit's say the same in both, by one name (<c>#[DataProvider('rows')]</c>, <c>@dataProvider rows</c>), so each is
 /// read by one rule. Every other mark hands what it marks to code that does not name it, but those that only describe it.
-/// A mark is of the class it names, by that class's whole name where the file itself says it - writes it out, or gives it
-/// by a <c>use</c> - and by its last name only where the file says none.
+/// An attribute is of the class its name is written out to, as PHP resolves it, and no other of that last name; an
+/// annotation of a comment, which PHP resolves by nothing, is told by its last name where the file neither writes its class
+/// out nor gives it by a <c>use</c>.
 /// </summary>
 internal sealed class PhpMarks
 {
@@ -78,10 +79,9 @@ internal sealed class PhpMarks
             }
 
             var name = whole[(whole.LastIndexOf('.') + 1)..];
-            var said = known(scan.Text(attribute.Name));
             var taken = false;
 
-            if (!said || whole.StartsWith(PhpUnit, StringComparison.OrdinalIgnoreCase))
+            if (whole.StartsWith(PhpUnit, StringComparison.OrdinalIgnoreCase))
             {
                 var (text, of) = Arguments(scan, attribute);
 
@@ -91,10 +91,8 @@ internal sealed class PhpMarks
             }
 
             // PHP's own are in the global namespace, so the whole name of one is its last too.
-            var by = said ? whole : name;
-
-            Overrides |= by.Equals(Override, StringComparison.OrdinalIgnoreCase);
-            Found |= !taken && !Own.Contains(by) && !IsAside(whole);
+            Overrides |= whole.Equals(Override, StringComparison.OrdinalIgnoreCase);
+            Found |= !taken && !Own.Contains(whole) && !IsAside(whole);
         }
 
         foreach (var (written, line) in Documentation(scan, at, head))

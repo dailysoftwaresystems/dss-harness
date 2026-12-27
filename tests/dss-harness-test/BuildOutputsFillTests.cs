@@ -327,6 +327,21 @@ public sealed class BuildOutputsFillTests
         Assert.False(File.Exists(bed.Kit.Layout.ConfigWriteFile));
     }
 
+    /// <summary>A commit git refuses, whose hook a <c>dotnet</c> could not run in, says that beside git's words: the hook's own do not.</summary>
+    [Fact]
+    public async Task ACommitThatWasRefused_SaysWhatKeptItsHooksDotnetFromRunning()
+    {
+        using var temp = new TempDirectory();
+        var bed = (await Bed.MadeAsync(temp, PlatformNames.Linux)).Under(TestIsolation.Under(new PassThroughMechanism(), unreadied: ".NET SDK 1 has run nothing"));
+        bed.Finds((PlatformNames.Linux, "bin/app", "CMakeLists.txt", 1, "add_executable(app main.c)"));
+        bed.Hook("exit 1\n");
+
+        var asked = (await bed.FillAsync())!.Asked!;
+
+        Assert.Contains("could not be committed, so it was put back as it was: ", asked.Problem, StringComparison.Ordinal);
+        Assert.EndsWith(" .NET SDK 1 has run nothing.", asked.Problem, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// The attempt that finds the file without holding the main tree writes nothing: the next one holds it and writes. A step asks
     /// for the projects its own legs lacked alone, and where another asks for the same file already, waits on that question; the
@@ -784,6 +799,10 @@ public sealed class BuildOutputsFillTests
         /// <summary>The same bed, its fill asking <paramref name="git"/>.</summary>
         public Bed Over(DssHarness.Core.Git.IGitClient git)
             => new(kit, new BuildOutputsFill(reader, kit.Harness.ConfigStore, git, new DssHarness.Core.Git.GitPublisher(git, new DssHarness.Core.Ci.GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables)), kit.Harness.FileSystem, new TestIsolation(), new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System)), reader);
+
+        /// <summary>The same bed, its commit's hooks held by <paramref name="isolation"/>.</summary>
+        public Bed Under(TestIsolation isolation)
+            => new(kit, new BuildOutputsFill(reader, kit.Harness.ConfigStore, kit.Harness.GitClient, kit.Harness.GitPublisher, kit.Harness.FileSystem, isolation, new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System)), reader);
 
         public void Finds(params (string System, string Path, string File, int Line, string Text)[] entries)
             => reader.Entries = [.. entries.Select(entry => new BuildOutputsProposed(entry.System, entry.Path, entry.File, entry.Line, entry.Text))];

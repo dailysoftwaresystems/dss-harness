@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -216,7 +217,7 @@ public readonly record struct FlowValue
             }
         }
 
-        return node.DeepClone();
+        return node.Copy();
     }
 
     /// <summary>A JSON value as one of the scalars the engine reads, or <see langword="null"/> where it holds none.</summary>
@@ -244,7 +245,7 @@ public readonly record struct FlowValue
             bool truth => truth ? "true" : "false",
             long whole => whole.ToString(System.Globalization.CultureInfo.InvariantCulture),
             double fraction => fraction.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            JsonNode node => node.ToJsonString(AgentEnvelope.Written),
+            JsonNode node => node.ToText(AgentEnvelope.Written),
             _ => string.Empty,
         };
 }

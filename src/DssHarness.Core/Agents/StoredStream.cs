@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
@@ -9,7 +10,7 @@ using DssHarness.Core.Pages;
 namespace DssHarness.Core.Agents;
 
 /// <summary>
-/// The step's stored stream: every event but the deltas, one line to <c>stream.jsonl</c> in the step's own directory,
+/// The step's stored stream: every event but the deltas and a call's progress, one line to <c>stream.jsonl</c> in the step's own directory,
 /// masked, appended and on the disk per line. It is the step's transcript and there is no other: four things are
 /// written from it and from nothing else - the last iterations a continuation carries, a handoff the engine writes, a
 /// compaction, and, with the step's <c>graph.jsonl</c>, its working set.
@@ -111,20 +112,20 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
         }
     }
 
-    /// <summary>Writes one event, unless it is a delta: masked, whole, and on the disk before the next is taken.</summary>
+    /// <summary>Writes one event, unless it is a delta or a call's progress: masked, whole, and on the disk before the next is taken.</summary>
     /// <param name="event">The event, numbered and stamped.</param>
     public ValueTask EmitAsync(AgentEvent @event)
     {
         ArgumentNullException.ThrowIfNull(@event);
 
-        if (@event is TextDelta or ThinkingDelta or ToolCallInputDelta)
+        if (@event is TextDelta or ThinkingDelta or ToolCallInputDelta or ToolCallProgressed)
         {
             return ValueTask.CompletedTask;
         }
 
-        var node = JsonSerializer.SerializeToNode(@event, typeof(AgentEvent), JsonStateFile.LineOptions);
+        var node = JsonDepth.ToNode(@event, typeof(AgentEvent), JsonStateFile.LineOptions);
 
-        _log.Append((Masked(node, _mask) ?? new JsonObject()).ToJsonString(JsonStateFile.LineOptions));
+        _log.Append((Masked(node, _mask) ?? new JsonObject()).ToText(JsonStateFile.LineOptions));
 
         return ValueTask.CompletedTask;
     }
@@ -214,12 +215,18 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
     /// <returns>The node masked: a new value where it was a string, the same node otherwise.</returns>
     internal static JsonNode? Masked(JsonNode? node, ILineMask mask)
     {
-        switch (node)
+        if (Text(node) is { } alone)
         {
-            case JsonValue value when value.TryGetValue<string>(out var text):
-                return JsonValue.Create(mask.Redact(text));
+            return alone;
+        }
 
-            case JsonObject members:
+        // The lists and objects still to mask, on a stack of their own: an agent's output nests as deep as it was written.
+        var pending = new Stack<JsonNode?>([node]);
+
+        while (pending.TryPop(out var holder))
+        {
+            if (holder is JsonObject members)
+            {
                 var names = members.Select(member => (Given: member.Key, Kept: mask.Redact(member.Key))).ToList();
 
                 if (names.Any(name => name.Given != name.Kept))
@@ -237,30 +244,38 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
                 {
                     var before = members[name];
 
-                    if (Masked(before, mask) is var after && !ReferenceEquals(before, after))
+                    if (Text(before) is { } after)
                     {
                         members[name] = after;
                     }
+                    else
+                    {
+                        pending.Push(before);
+                    }
                 }
-
-                return members;
-
-            case JsonArray items:
+            }
+            else if (holder is JsonArray items)
+            {
                 for (var index = 0; index < items.Count; index++)
                 {
                     var before = items[index];
 
-                    if (Masked(before, mask) is var after && !ReferenceEquals(before, after))
+                    if (Text(before) is { } after)
                     {
                         items[index] = after;
                     }
+                    else
+                    {
+                        pending.Push(before);
+                    }
                 }
-
-                return items;
-
-            default:
-                return node;
+            }
         }
+
+        return node;
+
+        JsonValue? Text(JsonNode? held)
+            => held is JsonValue value && value.TryGetValue<string>(out var text) ? JsonValue.Create(mask.Redact(text)) : null;
     }
 }
 
@@ -435,7 +450,7 @@ public sealed class StoredConversation : IDisposable
     {
         try
         {
-            using var document = Json.JsonDepth.ParseDocument(line);
+            var document = Json.JsonDepth.ParseDocument(line);
 
             if (document.RootElement.ValueKind != JsonValueKind.Array)
             {

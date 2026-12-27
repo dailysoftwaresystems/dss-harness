@@ -352,9 +352,9 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
 
         (string Members, string Mapped)[] expected =
         [
-            (""" "typesVersions": { "<5": { "*": ["old/*"] }, ">=5": { "*": ["new/*"], "strict": ["./s.json", 1, "t"] }, "*": { "*": ["any/*"] } } """, "*: new/*; strict: ./s.json t"),
-            (""" "typesVersions": { ">=4": { "*": ["a/*"] }, "5": { "*": ["b/*"] } } """, "*: b/*"),
-            (""" "typesVersions": { "5 || bad": { "*": ["a/*"] }, "*": { "*": ["b/*"] } } """, "*: b/*"),
+            (""" "typesVersions": { "<6": { "*": ["old/*"] }, ">=6": { "*": ["new/*"], "strict": ["./s.json", 1, "t"] }, "*": { "*": ["any/*"] } } """, "*: new/*; strict: ./s.json t"),
+            (""" "typesVersions": { ">=4": { "*": ["a/*"] }, "7": { "*": ["b/*"] } } """, "*: b/*"),
+            (""" "typesVersions": { "7 || bad": { "*": ["a/*"] }, "*": { "*": ["b/*"] } } """, "*: b/*"),
             (""" "typesVersions": { ">=5": null, "*": { "*": ["b/*"] } } """, "none"),
             (""" "typesVersions": { ">=5": {}, "*": { "*": ["b/*"] } } """, "none"),
             (""" "typesVersions": { "<5": { "*": ["a/*"] } } """, "none"),
@@ -380,10 +380,10 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
     }
 
     /// <summary>
-    /// A package's <c>exports</c> give TypeScript's lookup of a configuration what TypeScript 5.9.3 takes of them
+    /// A package's <c>exports</c> give TypeScript's lookup of a configuration what TypeScript 6.0.3 takes of them
     /// (<c>src/compiler/moduleNameResolver.ts</c>): of an object, the <c>require</c>, <c>types</c>, <c>node</c> and
     /// <c>default</c> conditions and a <c>types@</c> one whose range holds TypeScript, in the order it writes them, an
-    /// <c>import</c> and a <c>null</c> none; of a list, its items in turn; a target beginning <c>./</c> with no <c>.</c>,
+    /// <c>import</c> none, and nothing after a <c>null</c>; of a list, its items in turn; a target beginning <c>./</c> with no <c>.</c>,
     /// <c>..</c> or <c>node_modules</c> segment after that, taken where it ends <c>.json</c> and with <c>.json</c> in place
     /// of a <c>.d.ts</c>, <c>.ts</c> or <c>.js</c> end, none else; every key but <c>.</c> one root's of the names under the
     /// package (<see cref="ConfigExtends.TypeScriptLookup"/>), each as it is written with its targets as they are, a key
@@ -404,7 +404,8 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
                 Exported(
                     "tsconfig:p/",
                     [new([".json", ".d.ts", ".ts", ".js"], [".json"])],
-                    new("./strict", ["./configs/strict.json"]),
+                    new("./strict", []),
+                    new("./listed", ["./configs/a.json"]),
                     new("./bad", ["./configs/a.yaml", "./configs/plain", "./configs/a.d.ts"]),
                     new("./configs/", ["./src/configs/"]),
                     new("./configs/x", ["./x/"]),
@@ -419,8 +420,9 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
             ],
             Lookups("""
                 { "name": "p", "exports": {
-                  ".": { "import": "./esm.json", "types@<5.0": "./old.json", "types@>=5.9": "./new.json", "require": ["bare.json", "./a/../up.json", "./missing.mjs", "./base.ts", "./sub\\other.json"], "default": "./tsconfig.json" },
+                  ".": { "import": "./esm.json", "types@<6.0": "./old.json", "types@>=6.0": "./new.json", "require": ["bare.json", "./a/../up.json", "./missing.mjs", "./base.ts", "./sub\\other.json"], "default": "./tsconfig.json" },
                   "./strict": { "node": null, "default": "./configs/strict.json" },
+                  "./listed": ["./configs/a.json", null, "./configs/b.json"],
                   "./bad": ["configs/a.json", "./configs/../a.json", "./configs\\..\\a.json", "./node_modules/a.json", "./configs/a.yaml", "./configs/plain", "./configs/a.d.ts"],
                   "./configs/": "./src/configs/",
                   "./configs/x": "./x/",

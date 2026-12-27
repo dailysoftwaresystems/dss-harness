@@ -41,8 +41,8 @@ public sealed partial class HelpTests
             "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); git_history (read); harness_read (read); create_file (write, alone "
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
-                + "alone in its turn); web_fetch (web); web_search (web); graph (read); measure (run, alone in its turn); "
-                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); search_issues (read); file_issue (write); amend_issue (write); close_issue (write); the run's graph and search_issues wherever the run gives them,",
+                + "alone in its turn); web_fetch (web); web_download (web); web_search (web); graph (read); measure (run, alone in its turn); "
+                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); run_program (run, alone in its turn); run_programs (run, alone in its turn); search_issues (read); list_slices (read); note_slice (write); file_issue (write); amend_issue (write); close_issue (write); the run's graph and search_issues wherever the run gives them,",
             prose,
             StringComparison.Ordinal);
 
@@ -65,7 +65,22 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains("its links followed as the system follows them, through a directory this process may pass and not list too (one whose links cannot be followed, whose way it cannot hold, or whose text on the way the system takes as no path, refused as undecided, and under an isolation so is one through a place that moved while it was judged, or by a name the system gives that leads elsewhere, and every path on a volume that cannot tell a file from every other - FAT, or a share that passes no file's number - so an isolated agent's reads on such a volume are refused, naming why) and held to the agent's roots", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "No tool runs a command: the leg tools - measure, list_tests, build_leg and run_runner, under run, given where the repository declares legs "
+            "web_download fetches a file of any type and size by the same fetch - each address decided and recorded the same way before "
+                + "it is asked - and keeps it in the main checkout's .downloads/<run>-<start>/ - its own for ever, by when its record says it began - a root every agent of the run reads and none writes, "
+                + "named by half its content's sha256 and the name its server gave it, else its address's last part, of which only letters, "
+                + "digits, '.', '_' and '-' are kept: its bytes, as they were sent, go to disk as they come, hashed on the way, and the file "
+                + "is put in place whole or not at all, with no right to be run where a system keeps one; the same bytes again are the file kept already. It "
+                + "answers with the path to give the other tools as it is, the type, the size and the sha256, never the bytes; it is "
+                + "refused, nothing asked, where git does not ignore .downloads, naming init, and a disk with no room for the file ends "
+                + "the step (16), naming the directory. With unpack: true it unpacks the file too - or, by path in place of url, one it kept already - "
+                + "itself, with no program: a zip, tar, or gz of a tar, told by its bytes, into a new folder beside it, named by the file and -files, and "
+                + "answers with the folder, how many files and their size; an archive with an entry whose name leads out of the folder or whose place "
+                + "another took, an encrypted one, a broken or cut one and one the disk has no room for is refused whole, the folder taken away and the file "
+                + "kept, saying why; links and devices are not made and are counted, no file has a right to be run, and names Windows cannot hold are said.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "No tool runs a command line. The leg tools - measure, list_tests, build_leg and run_runner, under run, given where the repository declares legs "
                 + "('help workflows') - build, test and run only what config.json declares, through the harness's own services as a leg step "
                 + "does, each bounded as a leg step is - its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; "
                 + "agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying "
@@ -116,7 +131,7 @@ public sealed partial class HelpTests
             "harness_read runs one of this tool's own verbs that read local state alone - queue, read-orchestrator-report, read-orchestrator-state, read-run-state, read-anchor, read-anchors, "
                 + "check-anchor-balance, check-anchor-arms, check-anchor-citations, validate-workflow, check-root-litter, list-worktree, list-orchestrator, "
                 + "list-side-tasks, verify-git, help - as a child of the tool in the agent's working directory, run as a phase is, with the environment every "
-                + "child of an agent has, and answers with what the verb answers, its JSON document where it has one; each of the verb's options is a member "
+                + "child of an agent has, and answers with what the verb answers, its JSON document where it has one - but read-orchestrator-state, read-run-state and list-orchestrator answer in their text, many times shorter, and in the document where json asks it; each of the verb's options is a member "
                 + "of its own, given the verb as one word with its value (--opt=value) and its argument after --, so the verb reads no value as an option; "
                 + "a choice (read-orchestrator-report's by, read-orchestrator-state's and read-run-state's raw, read-anchors' band, help's topic) is one of those the schema lists, and a name (a run's, a step "
                 + "instance's, an anchor's, a leg's, a workflow's) is held to the rule of what it names, given as the verb that lists it gives it; "
@@ -221,7 +236,7 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "No tool runs a command: the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner`, under `run`, given where the repository declares "
+            "No tool runs a command line. The leg tools - `measure`, `list_tests`, `build_leg` and `run_runner`, under `run`, given where the repository declares "
                 + "legs - build, test and run only what `config.json` declares, through the harness's own services as a leg step does, each bounded "
                 + "as a leg step is - its legs' own bounds, the step's `stallSeconds`, `timeoutMinutes` and budget; `agentPolicy.commandTimeoutSeconds` "
                 + "and `maxCommandTimeoutSeconds` are retired and refused, and so is a `Run(...)` rule, each saying what to delete. A call of a tool an "

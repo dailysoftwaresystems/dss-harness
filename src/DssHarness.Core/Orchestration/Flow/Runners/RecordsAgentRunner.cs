@@ -155,7 +155,7 @@ public sealed class RecordsAgentRunner(
 
         // The impacts are written by the tool from the templates the gate held: each placeholder the cited value in the
         // report's unit. An answer the report does not hold is no analysis, and what its run spent is still said and kept.
-        return FlowAnalysisEvidence.Rendered(output, call.Report, out var problems) is { } rendered && rendered.Deserialize<FlowAnalysis>(JsonStateFile.Options) is { } analysis
+        return FlowAnalysisEvidence.Rendered(output, call.Report, out var problems) is { } rendered && rendered.ReadAs<FlowAnalysis>(JsonStateFile.Options) is { } analysis
             ? FlowAnalysed.Given(analysis, ran.Spend ?? throw new InvalidOperationException("The analyst's run gave an answer with no run of it made."))
             : Ungiven(problems.Count > 0 ? $"the analyst's answer is not held by the report it read: {ReportText.Apart(problems)}" : "the analyst's run completed without an answer", HarnessExit.CommandFailed, ran);
 
@@ -336,7 +336,7 @@ public sealed class RecordsAgentRunner(
         // never in the run's temp, which a launch would make again (AgentIsolation.ClaudeCodeOf).
         var directory = agent.Directory(layout);
         using var placed = agent.Placed();
-        var workspace = _launch.Workspace(record: null, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout.Directory);
+        var workspace = _launch.Workspace(record: null, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout, store.MadeAt(layout));
         var ground = AgentStepGround.Of(
             context.Config,
             definition,
@@ -471,7 +471,7 @@ public sealed class RecordsAgentRunner(
             {
                 "analysis" => new(FlowValue.Of(new JsonObject
                 {
-                    ["report"] = call.Report.ToJsonString(ReportJson.Options),
+                    ["report"] = call.Report.ToText(ReportJson.Options),
                     ["keys"] = call.Keys,
                     ["records"] = call.Records,
                     ["config"] = Path.Combine(OrchestratorLayout.Of(layout, call.Run).AnalysisDirectory, call.Stamp, HarnessLayout.ConfigFileName),

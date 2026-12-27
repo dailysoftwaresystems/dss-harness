@@ -263,6 +263,7 @@ internal sealed record HostQuestions(
 public sealed class HostInspector(
     IHostCommandRunner hostCommands,
     IHostConnector connector,
+    IHostProgramResolver programs,
     IToolIdentityProvider identity,
     HostAgentService agent,
     HoldAwakeRegistry holds,
@@ -276,6 +277,7 @@ public sealed class HostInspector(
 
     private readonly IHostCommandRunner _hostCommands = hostCommands;
     private readonly IHostConnector _connector = connector;
+    private readonly IHostProgramResolver _programs = programs;
     private readonly IToolIdentityProvider _identity = identity;
     private readonly HostAgentService _agent = agent;
     private readonly HoldAwakeRegistry _holds = holds;
@@ -426,16 +428,27 @@ public sealed class HostInspector(
         var root = _identity.Current;
         var dotnet = connection.Located(DotnetProgram);
 
-        var sdks = dotnet is { Present: true }
-            ? await RunAsync(connection, connection.Spell(DotnetProgram), ["--list-sdks"], cancellationToken).ConfigureAwait(false)
-            : null;
+        if (dotnet is not { Present: true })
+        {
+            return found with { Reason = NoSdk(dotnet, null, connection) };
+        }
 
-        if (sdks is null || !sdks.Succeeded)
+        var chosen = await DotnetSdksAsync(
+            connection,
+            _programs,
+            on => RunAsync(on, on.Spell(DotnetProgram), ["--list-sdks"], cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        var sdks = chosen.Listing;
+
+        // From here on the tool is listed, installed and updated there with the copy chosen.
+        connection = chosen.Dotnet;
+
+        if (!sdks.Succeeded)
         {
             return found with { Reason = NoSdk(dotnet, sdks, connection) };
         }
 
-        var listed = HostProbes.ReadSdks(sdks.StandardOutput);
+        var listed = chosen.Sdks;
 
         // Output that holds no SDK line is unreadable, not proof that no SDK is installed.
         if (listed.Count == 0 && !string.IsNullOrWhiteSpace(sdks.StandardOutput))
@@ -446,10 +459,13 @@ public sealed class HostInspector(
             };
         }
 
-        if (!listed.Any(sdk => sdk.Major >= ToolPackage.MinimumSdkMajor))
+        if (!chosen.Enough)
         {
-            var present = listed.Count == 0 ? "none" : string.Join(", ", listed.Select(sdk => sdk.Version));
-            return found with { Reason = $"{ToolPackage.Id} needs the .NET {ToolPackage.MinimumSdkMajor} SDK there, and it has {present}" };
+            return found with
+            {
+                Reason = $"{ToolPackage.Id} needs the .NET {ToolPackage.MinimumSdkMajor} SDK there, and it has {chosen.Versions}; "
+                    + $"nothing was changed there: {ToolTrial.Remedy}",
+            };
         }
 
         // Where the SDK is installed is how a Windows host is told from any other before DssHarness
@@ -525,12 +541,88 @@ public sealed class HostInspector(
             return (busy, null);
         }
 
+        if (await WhyNotStartedAsync(connection, windowsHost, installed, root.Version, cancellationToken).ConfigureAwait(false) is { } unstarted)
+        {
+            return (unstarted, null);
+        }
+
+        // Asked again: the trial took as long as a download, and another command may have started there meanwhile.
+        if (await WhyNotUpdateAsync(connection, windowsHost, cancellationToken).ConfigureAwait(false) is { } since)
+        {
+            return (since, null);
+        }
+
         // No --allow-downgrade: the host is behind, so an update can only move it up.
         var update = await RunToolCommandAsync(connection, "update", root.Version, cancellationToken).ConfigureAwait(false);
 
         return update.Succeeded
             ? (null, $"updated {ToolPackage.Id} {installed} to {root.Version}")
             : (HostProbes.Failure($"updating {ToolPackage.Id} {installed} to {root.Version} there failed; a host runs only a version published on nuget.org", update, connection), null);
+    }
+
+    /// <summary>
+    /// The <c>dotnet</c> of a host the tool is installed and updated with there (<see cref="DotnetSdks{T}"/>): the one found, or
+    /// the first of the others whose SDKs are new enough, the connection answered with spelling it.
+    /// </summary>
+    /// <param name="connection">The connection, which carries the <c>dotnet</c> found there.</param>
+    /// <param name="programs">Finds the others.</param>
+    /// <param name="list">Runs <c>--list-sdks</c> with the <c>dotnet</c> a connection spells.</param>
+    /// <param name="cancellationToken">Stops the lookups.</param>
+    internal static Task<DotnetSdks<HostConnection>> DotnetSdksAsync(
+        HostConnection connection,
+        IHostProgramResolver programs,
+        Func<HostConnection, Task<ProcessResult>> list,
+        CancellationToken cancellationToken)
+        => DotnetSdks<HostConnection>.ChooseAsync(
+            connection,
+            async () =>
+            [
+                .. (await programs.OthersAsync(connection, DotnetProgram, ToolSearchDirectories.Posix, cancellationToken).ConfigureAwait(false))
+                    .Select(path => connection with
+                    {
+                        Programs = new Dictionary<string, ProgramLocation>(connection.Programs, StringComparer.Ordinal)
+                        {
+                            [DotnetProgram] = new ProgramLocation(DotnetProgram, ProgramFound.OffPath, path),
+                        },
+                    }),
+            ],
+            list);
+
+    /// <summary>
+    /// Why <paramref name="version"/> would not run on the host, or <see langword="null"/> where it does: put in a directory
+    /// of its own there by the very <c>dotnet</c> that would update the tool, and started from it as the installed one is
+    /// started, so its program looks for .NET where the installed one's will - in the directory <c>DOTNET_ROOT</c> names, else
+    /// where the system registers one, else where the system's installer puts it - and never in the home directory, where
+    /// <c>dotnet</c> itself may have been found. Taken away again, whatever it said. Nothing installed there is touched, so a
+    /// release that cannot run there replaces none that does.
+    /// </summary>
+    private async Task<string?> WhyNotStartedAsync(HostConnection connection, bool windowsHost, string installed, string version, CancellationToken cancellationToken)
+    {
+        // Commands start in the home directory on every kind of host.
+        var separator = connection.Shell == RemoteShell.Cmd ? '\\' : '/';
+        var directory = string.Join(separator, ToolPackage.TrialFromHome(version));
+        var kept = $"{ToolPackage.Id} {installed} there was left as it is";
+        var dotnet = connection.Spell(DotnetProgram);
+        var put = await RunAsync(connection, dotnet, ToolPackage.TrialArguments(version, directory), cancellationToken).ConfigureAwait(false);
+
+        if (!put.Succeeded)
+        {
+            return ToolTrial.SdkTooOld(put)
+                ? $"{ToolPackage.Id} {version} is built for a newer .NET than the SDKs there, so {kept}: {ToolTrial.Remedy}"
+                : HostProbes.Failure($"{kept}: putting {version} beside it to try it failed; a host runs only a version published on nuget.org", put, connection);
+        }
+
+        var started = await RunAsync(connection, directory + separator + ToolPackage.ProgramOn(windowsHost), ["--version"], cancellationToken).ConfigureAwait(false);
+        var over = await RunAsync(connection, dotnet, ToolPackage.TrialOverArguments(directory), cancellationToken).ConfigureAwait(false);
+
+        if (!over.Succeeded)
+        {
+            _output?.Warn(ToolPackage.Command, $"{connection.Host}: {HostProbes.Failure($"the {ToolPackage.Id} {version} tried in '~/{string.Join('/', ToolPackage.TrialFromHome(version))}' could not be taken away", over, connection)}");
+        }
+
+        return ToolTrial.Runs(started, version)
+            ? null
+            : HostProbes.Failure($"{ToolPackage.Id} {version} does not run there, so {kept}; {ToolTrial.Remedy}", started, connection);
     }
 
     /// <summary>Runs <c>dotnet tool install</c> or <c>update</c> for exactly <paramref name="version"/>, from nuget.org alone.</summary>
@@ -1078,7 +1170,7 @@ public sealed class HostInspector(
 
         try
         {
-            using var parsed = JsonDepth.ParseDocument(document);
+            var parsed = JsonDepth.ParseDocument(document);
             var answer = parsed.RootElement;
 
             if (answer.ValueKind == JsonValueKind.Object

@@ -1,6 +1,9 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using DssHarness.Core.Hosts;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Walks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -219,12 +222,60 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <summary>The limits of the reading of syntax alone (<see cref="CodeUnseen"/>) a file the compiler binds has not: what its binding reads exactly, or says otherwise.</summary>
     private static readonly string[] BoundAway = ["preprocessor-branches", "untyped-values", "untyped-reads", "generic-extensions", "project-code"];
 
+    /// <summary>What is said of a file taken out that no project file names, to follow it.</summary>
+    internal const string TakenInByNone = "it was taken out, and no project file says it took it in: a project that compiled it all the same, by a value its file does not tell or an item taken out too, is not known, "
+        + $"so a test of it may be missed - `{ToolPackage.Command} {TestService.CommandName}` without {AffectedSince.Option} runs every one";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each source no project file of the tree says it takes in, though one may have compiled it, by a value no text tells or by an item the change took out. None of a file whose project went with it, nor where no project stands.
+    /// </remarks>
+    public IEnumerable<(string Path, string Why)> CompiledByNone(CodeFilesTakenOut taken)
+    {
+        ArgumentNullException.ThrowIfNull(taken);
+        var sources = taken.Files.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        if (sources.Count == 0 || !Work.Each(taken.Standing).Any(IsProject))
+        {
+            return [];
+        }
+
+        var projects = taken.Files.Where(IsProject).Select(CodeGraphIds.DirectoryOf).ToHashSet(StringComparer.Ordinal);
+        sources = [.. sources.Where(path => !Below(path) && !taken.IsBuilt(path))];
+
+        if (sources.Count == 0)
+        {
+            return [];
+        }
+
+        // Asked of the project files themselves: the graph holds no set of a folder the file was the last of.
+        var sets = new CodeFileSets(Work.Each(taken.Standing).Where(path => MsbuildExtractor.Reads(path) || XmlExtractor.IsBuild(path)).Select(path => (Path: path, Extract: taken.ExtractOf(path)))
+            .Where(file => file.Extract is not null).SelectMany(file => CodeFileSet.Named(file.Path, file.Extract!)).DistinctBy(set => set.Id, StringComparer.Ordinal));
+
+        return [.. sources.Where(path => sets.Holding(path, null).Count == 0).Select(path => (path, TakenInByNone))];
+
+        static bool IsProject(string path) => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+
+        bool Below(string path)
+        {
+            for (var folder = CodeGraphIds.DirectoryOf(path); ; folder = CodeGraphIds.DirectoryOf(folder))
+            {
+                Work.Step();
+
+                if (projects.Contains(folder) || folder.Length == 0)
+                {
+                    return projects.Contains(folder);
+                }
+            }
+        }
+    }
+
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
         "C# (.cs), bound by its compiler: each project's compilation made, for each target framework, from the compiler command line its build tool gives - its restore run first where it has not run (the resolver's preparation) - with the sources its generators write, from the build's own compiler run in a child - every generator its build references run there, each deciding itself what it writes by what the compiler binds, never by a text of the code, after each project it references, given the metadata of the graph's own compilation of each, and run again only where what it reads moved - read as files, no code of the repository run in this tool - and only a project whose key moved since the last sync compiled again, with the projects it references, its key what its command line compiles and why a build does not, its sources' blobs, what its generators wrote, the ids of the files outside the tree its compilation reads, the keys of what it references and of the repository's projects whose output it runs as an analyzer, and the repository's assemblies its code loads, so a tree nothing moved in asks its build tool nothing and reads no source, and a build file of the tree moved asks again only the projects whose build may read it - binding again only those whose answer moved; every reference linked to what the compiler binds it to and nothing by a name, a member that implements an interface's or overrides a base's linked as the dispatch it is; what code runs that no word of it names linked as the compiler binds it - an operator, a conversion, a deconstruction, a foreach's enumerator, an await's awaiter, a using's Dispose, a with's clone, a collection expression's builder, a constructor's chain to its base's and its type's initializers, a type's static constructor and static initializers from any use of it, each type of the repository's handed as a type argument to code outside it (a container's registration) made there, and a member only what a generator wrote declares reached through to what it runs of the repository's; a handler an event's += stores is named by the member that writes it; and, read from each file: every namespace, type and member with its signature, summary and body; usings, base lists and overrides; xUnit's, NUnit's and MSTest's tests, with the name, title, cases and categories a runner lists each by, the types no runner runs the tests of, the fixtures, collections and data sources tests name - each bound as its framework finds it as it runs, by the compiler's types and the constants it reads, never a name the file writes - and what is run around them; the attributes of the assembly and the module; each call with what its receiver is where the file says; each member a member reads or writes without calling it - a field, a property, a constant, an enum member, and any name a nameof names; each string literal the file holds, an interpolated string's constant parts each one of its own, by its value as the compiler reads it, its line and the node it is written in; and each path its code makes of them: joined by +, in an interpolated string, by string.Concat and by Path's calls, through FileInfo and DirectoryInfo, the directories Directory and DirectoryInfo list with their patterns, the globs a FileSystemGlobbing Matcher includes, and one that begins at ~/ - none that begins at a folder of the machine's own (Path.GetTempPath, Path.GetTempFileName, Directory.CreateTempSubdirectory, Environment.GetFolderPath), nor the path File's writes, File.Create, File.Delete and Directory.Delete write or delete by, which the code reads nothing of; and the type a generic deserialize call - Deserialize<T>, DeserializeAsync<T>, DeserializeObject<T>, a configuration's Get<T> - reads into: the file a path the code makes, or a string, names is bound to T where the call is given what reads it in the same member - through a variable it is given to, an await, a call's arguments and what it is called on, a new's arguments - below the section a GetSection or a GetRequiredSection of one string names, and the keys of a bound file are the members of T their paths come to (codebaseGraph.keyNaming)",
         [
             .. CodeUnseen.Where(limit => !BoundAway.Contains(limit.Name, StringComparer.Ordinal)),
-            new CodeGraphLimit("preprocessor-branches", "code under a preprocessor branch the defines its build's compiler command line gives do not take: each such branch marked where its code begins") { Signs = [LeftOutBranch] },
+            new CodeGraphLimit("preprocessor-branches", "code under a preprocessor branch the defines of no build that compiles the file take, as each build's compiler command line gives them: each such branch marked where its code begins") { Signs = [LeftOutBranch] },
             new CodeGraphLimit("unbound-files", "a file no project's build compiles, and each file of a project whose build tool gives no compiler command line of it, whose restore failed, or whose compilation fails once it is planned - a source of it gone meanwhile - while no build of it compiles: no reference of it linked, the file marked at its first line with why - the build tool's or the restore's own words -, and named once by every ask of what changes affect (unbound), choosing no test") { Signs = [CodeGraphResolverMarks.Unbound] },
             new CodeGraphLimit("partly-bound-files", "each file of a project one of whose target frameworks' builds does not compile, or its build tool gives no command line of, while another's does: bound as the builds that compile bind it, code only that framework's defines take bound by none, the file marked at its first line with why that build does not compile, said (unbound) where a change is of the file, what is not bound choosing no test; and each file of a build whose generators may not have written all they write as its build runs them - a generator of their run failed or was not run, as its compiler says (CS8784, CS8785, an analyzer it took none of: CS8032, CS8034, CS8040, CS8850, CS9057), the run failed otherwise than at errors, it stopped before them at errors of its command line, of a file it reads first or of a source's syntax, or it ran without a project the build references that no compilation stands for or an assembly that is not there, or an analyzer it runs cannot be read - no file, no assembly, or not readable: bound with what they wrote, marked at its first line with why - what the run said, each it ran without and why, or why the analyzer is not read - and said alike; and each file of a build that references a project whose own build runs another SDK's compiler, which binds it and gives the metadata of it: what the file names of that project linked, the file marked at its first line naming the project, and said alike; a run whose errors are the build's own, after its generators ran, says nothing of theirs, and is kept while what it read holds; and each file of a project one of whose builds makes items of a type whose name its build tool does not tell - a task's Output naming it through a property function, an item list or an item's metadata of no type: bound as its builds bind it, no file those items name watched, marked at its first line naming each such name and why, and said alike; and each file of a project whose build depends on what is at a path the tool cannot watch, on what a call answers that no state the tool keeps tells, or on what a run of its build tool did not tell this sync - a path its evaluation decides what it imports by, made through a property function or an item, or a time or the attributes of what is there, written in a file of the repository, reading a property one sets, one of the project's place or one made of such before it, or built on the project's folder or a rooted value below the repository's root, whatever set it (each path the evaluation looks at - what it imports, an Exists, a file it reads or lists, one it searches for above the project - made of each property as it held where the evaluation looked, an item's of each as the property pass left it, never as the evaluation's end or a target sets it after; each path a list's Exists asks of its own items - each item the list held, each path a Remove of it after names - watched by what is there, the editorconfig discovery's among them, a file coming there asking its project again; what a file of the toolset looks at otherwise, the toolset's key covers, and what its evaluation reads that no file set before - an environment variable, one a property function gets by its name or all of them, what the registry holds - its listing's key by its value, none apart from an empty one; what the machine answers - its platform, its culture, where an SDK is installed, an environment variable kept for a user or for the machine - by what the build tool answers of the whole value it is asked in, each property it reads as it held where the call is made - a copy of the evaluation's property pass the build tool evaluates telling it, a call an item makes reading the final value, a call that pass never makes asked never -, a call that throws by what the build tool says of it, once a sync, each call on its own, and where a member whose answer is made of the culture is called - a string's casing, comparing or searching, a number's or a date's reading or writing, a regular expression's matching, of a type, a value or a list, or a comparison by the current culture's rules - by the culture's name, so asked; a call of a function whose answer no state the tool keeps tells - a time, a random id -, a value of the registry that cannot be read - a hive or a view it does not hold, a key it may not open -, a call of the machine the build tool does not answer, or whose properties where it is made that copy does not tell, a time of what is at an item's path, an Exists of what a list's functions made of its items, a Remove after one that names no paths the answer tells, and a call of the machine made of items or their metadata are never kept, naming the call or where and why - a value of the registry, a time of what is at an item's path, an Exists or a Remove so made said as a path the tool cannot watch, a call of a function no state tells or of the machine made of items as a call whose answer no state the tool keeps tells, and a call of the machine the build tool does not answer or whose properties that copy does not tell as what a run of the build tool did not tell this sync; what the build tool's response files give the evaluation - the nearest Directory.Build.rsp above the project and the MSBuild.rsp beside it, read as the build tool reads them, each run of it the graph starts, its restore too, told to read none itself and given each global property, toolset and interactive switch they set, a graph build as the property it evaluates each project of one with but to the restore, each restore property they set to the restore alone, and no other switch of them, so none runs a target or writes a log they name, each property a run gives of its own after them - by what they give, a file of them outside the tree among them): bound as its builds bind it, what comes or goes there - what the call answers, what the run did not tell - not watched, its listing never kept for any reason never cached - its project asked again at the next sync, whatever moved, its item types listed again -, marked at its first line naming the path, the call or the run and why, and said alike; and each file of a project whose build tool refuses what its response files give - a switch it does not know there, a file of them named again or not there, or any other it refuses: read without it, as no build of it is, since a build of it stops there before it begins, its listing never kept and never cached - its project asked again at the next sync, whatever moved, its item types listed again -, marked at its first line naming the first it refuses and where, and said alike") { Signs = [CodeGraphResolverMarks.PartlyBound] },
             new CodeGraphLimit("compile-errors", "a reference the compiler finds in error - one into a project of the repository whose build that writes the assembly referenced does not compile, or that is not read, among them: never bound to that assembly's old bytes as code outside - not linked, marked at its line with the compiler's diagnostic, its id and its words, and each project of the repository its build is compiled without with why, and choosing no test") { Signs = [CodeGraphResolverMarks.InError] },
@@ -251,21 +302,22 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        return input.Units.Count == 0
-            ? Read(Language, input)
-            : Read(input, [.. input.Units.Distinct(StringComparer.Ordinal).Select(unit => (Func<CSharpIds>)(() => CSharpIds.Assembly(unit)))]);
+        return Read(Language, input);
     }
 
     /// <summary>
     /// Reads C# text as another implementation's extract - a Razor file's code blocks among them - every id prefixed by
-    /// <paramref name="language"/>: the one walker every implementation's C# is read by.
+    /// <paramref name="language"/>, or named under the units it is read under, as a C# file's are: the one walker every
+    /// implementation's C# is read by.
     /// </summary>
     /// <param name="language">The implementation the extract is part of: the prefix of every id.</param>
     /// <param name="input">The C# text, at the lines it stands on in its own file.</param>
     internal static FileExtract Read(string language, CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        return Read(input, [() => CSharpIds.Unbound(language)]);
+        return Read(input, input.Units.Count == 0
+            ? [() => CSharpIds.Unbound(language)]
+            : [.. input.Units.Distinct(StringComparer.Ordinal).Select(unit => (Func<CSharpIds>)(() => CSharpIds.Assembly(unit)))]);
     }
 
     /// <summary>
@@ -810,7 +862,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         {
             _entered.Push(([], open ? _entered.Count : Open));
 
-            foreach (var parameter in list?.Parameters ?? [])
+            foreach (var parameter in list?.Parameters ?? default)
             {
                 Push(parameter.Identifier.ValueText, Declares.TypeParameter);
             }
@@ -830,7 +882,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
             var said = new HashSet<(string Name, Declares Kind)>();
 
-            foreach (var member in (declared as TypeDeclarationSyntax)?.Members ?? [])
+            foreach (var member in (declared as TypeDeclarationSyntax)?.Members ?? default)
             {
                 (string Name, Declares Kind)? names = member switch
                 {
@@ -1190,7 +1242,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>Each type parameter <paramref name="list"/> declares, seen in <paramref name="scope"/>; none where it is none.</summary>
         public static void AddTypeParameters(List<Local> declared, TypeParameterListSyntax? list, (int Start, int End) scope)
         {
-            foreach (var parameter in list?.Parameters ?? [])
+            foreach (var parameter in list?.Parameters ?? default)
             {
                 if (parameter.Identifier.ValueText is { Length: > 0 } name)
                 {
@@ -1705,7 +1757,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
                     first = fixture;
 
-                    foreach (var made in declared.BaseList?.Types ?? [])
+                    foreach (var made in declared.BaseList?.Types ?? default)
                     {
                         Arguments(fixture, made.Type, typeParameters);
                     }
@@ -4349,7 +4401,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 return fields;
             }
 
-            foreach (var parameter in typed.ParameterList?.Parameters ?? [])
+            foreach (var parameter in typed.ParameterList?.Parameters ?? default)
             {
                 fields.TryAdd(parameter.Identifier.ValueText, parameter.Type is { } written ? ValueKey(written, typeParameters) : null);
             }
@@ -4562,7 +4614,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
         private void MentionParameters(ExtractNode from, BaseParameterListSyntax? parameters, ITypeParameters typeParameters)
         {
-            foreach (var parameter in parameters?.Parameters ?? [])
+            foreach (var parameter in parameters?.Parameters ?? default)
             {
                 Mention(from, parameter.Type, typeParameters);
             }
@@ -5152,7 +5204,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             }
         }
 
-        foreach (var parameter in typed.ParameterList?.Parameters ?? [])
+        foreach (var parameter in typed.ParameterList?.Parameters ?? default)
         {
             Add(parameter.Identifier.ValueText, parameter.Type);
         }

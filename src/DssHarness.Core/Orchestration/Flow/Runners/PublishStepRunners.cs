@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -88,7 +89,17 @@ public sealed class PushStepRunner(
             return FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, $"{refused}. Nothing was pushed.");
         }
 
-        var pushed = await publisher.PushAsync(tree, remote, commit, branch, WorkflowStepTypes.CommandLimitOf(run.Step), hooks.ForProcess, cancellationToken).ConfigureAwait(false);
+        bool pushed;
+
+        try
+        {
+            pushed = await publisher.PushAsync(tree, remote, commit, branch, WorkflowStepTypes.CommandLimitOf(run.Step), hooks.ForProcess, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HarnessException refusal) when (KnownCauses.Answerable(refusal) && hooks.BesideTheHooksWords.Length > 0)
+        {
+            // git's words for a hook that failed do not say what the tool knew kept it from running.
+            return FlowStepResult.Refused(refusal, ReportText.Sentence(refusal.Message) + hooks.BesideTheHooksWords, new JsonObject { ["isolation"] = hooks.Record.ToOutput() });
+        }
 
         // What the hooks left in the tree's git directory that no git may go on over ends the step.
         if (await hooks.AfterwardAsync(CancellationToken.None).ConfigureAwait(false) is { } made)

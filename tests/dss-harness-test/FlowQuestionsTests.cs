@@ -60,12 +60,13 @@ public sealed class FlowQuestionsTests
         /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
-
             Started.Add(run.Spelling);
             Runs.Add(run);
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
 
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run);
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
+            return script(run);
         }
 
         /// <inheritdoc/>

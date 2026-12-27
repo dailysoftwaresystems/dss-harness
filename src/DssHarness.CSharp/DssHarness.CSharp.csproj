@@ -31,6 +31,10 @@
 
   <ItemGroup>
     <ProjectReference Include="../DssHarness.Core/DssHarness.Core.csproj" />
+
+    <!-- The program the projects of C# are asked of MSBuild through (Codebase/Languages/CSharpBuildTool): carried beside the tool
+         and started, never named by this code. -->
+    <ProjectReference Include="../DssHarness.BuildTool/DssHarness.BuildTool.csproj" />
   </ItemGroup>
 
 </Project>

@@ -100,7 +100,7 @@ public static partial class HelpTopics
         builder.AppendLine("                  capability (Read: read, Edit: write; an MCP tool, the sub-agent tool and");
         builder.AppendLine("                  the skill tool are named by none). It grants nothing: what an agent may");
         builder.AppendLine("                  do is its definition's and the policy's. Bash, bare or narrowed, is");
-        builder.AppendLine("                  refused wherever the skill is read: no agent runs a command - the leg");
+        builder.AppendLine("                  refused wherever the skill is read: no agent runs a command line - the leg");
         builder.AppendLine($"                  tools, {Agents.AgentLegCalls.Named}, build, test");
         builder.AppendLine("                  and run what config.json declares");
         builder.AppendLine("  shell           nothing to do: it chooses the shell of a command run when a skill is");

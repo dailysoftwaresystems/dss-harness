@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using DssHarness.Core.Codebase.MSBuild;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Codebase.Languages;
 
@@ -66,12 +67,12 @@ internal static class CSharpItemNames
     /// <param name="names">Each name made through a value of the build's (<see cref="Computed"/>).</param>
     /// <param name="properties">The build's answer's properties.</param>
     /// <param name="items">The build's answer's items, by their types.</param>
-    public static (IReadOnlyList<string> Named, IReadOnlyList<string> Untold) Told(IReadOnlyList<string> names, JsonElement properties, JsonElement items)
+    public static (IReadOnlyList<string> Named, IReadOnlyList<string> Untold) Told(IReadOnlyList<string> names, JsonPart properties, JsonPart items)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var lists = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        var lists = new Dictionary<string, JsonPart>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var property in properties.ValueKind == JsonValueKind.Object ? properties.EnumerateObject() : Enumerable.Empty<JsonProperty>())
+        foreach (var property in properties.ValueKind == JsonValueKind.Object ? properties.EnumerateObject() : Enumerable.Empty<JsonMember>())
         {
             Work.Step();
 
@@ -81,7 +82,7 @@ internal static class CSharpItemNames
             }
         }
 
-        foreach (var type in items.ValueKind == JsonValueKind.Object ? items.EnumerateObject() : Enumerable.Empty<JsonProperty>())
+        foreach (var type in items.ValueKind == JsonValueKind.Object ? items.EnumerateObject() : Enumerable.Empty<JsonMember>())
         {
             Work.Step();
 
@@ -116,7 +117,7 @@ internal static class CSharpItemNames
 
             foreach (var type in read)
             {
-                foreach (var item in lists.TryGetValue(type, out var list) ? list.EnumerateArray() : Enumerable.Empty<JsonElement>())
+                foreach (var item in lists.TryGetValue(type, out var list) ? list.EnumerateArray() : Enumerable.Empty<JsonPart>())
                 {
                     Name(name, Make(parsed.Parts, type, item));
                 }
@@ -125,7 +126,7 @@ internal static class CSharpItemNames
 
         return (named, untold);
 
-        string Make(IReadOnlyList<Part> parts, string? type, JsonElement item)
+        string Make(IReadOnlyList<Part> parts, string? type, JsonPart item)
         {
             var made = new StringBuilder();
 
@@ -170,7 +171,7 @@ internal static class CSharpItemNames
     }
 
     /// <summary>The value <paramref name="item"/> holds of the metadata <paramref name="name"/>, its case ignored (<see cref="MetadataOf"/>); empty where it holds none, as the build reads metadata an item lacks.</summary>
-    private static string Metadata(JsonElement item, string name) => MetadataOf(item, name) ?? string.Empty;
+    private static string Metadata(JsonPart item, string name) => MetadataOf(item, name) ?? string.Empty;
 
     /// <summary>
     /// The metadata <paramref name="name"/> of <paramref name="item"/> in the build tool's answer, by its name in any case,
@@ -178,7 +179,7 @@ internal static class CSharpItemNames
     /// where it has none. The one reader of an item's metadata in an answer, the names a value makes read by it too
     /// (<see cref="Told"/>), and the C# resolver's reading of each item the build tool lists.
     /// </summary>
-    internal static string? MetadataOf(JsonElement item, string name)
+    internal static string? MetadataOf(JsonPart item, string name)
     {
         if (item.ValueKind != JsonValueKind.Object)
         {

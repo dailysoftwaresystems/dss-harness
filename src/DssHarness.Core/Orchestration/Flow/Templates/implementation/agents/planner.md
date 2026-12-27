@@ -39,7 +39,10 @@ You plan a piece of work so that several agents can build it side by side and it
    another item's result; where it would, they are one item.
    Where two items would each need the same new helper, one item owns it and the plan says which.
 9. Size each item to one builder's cycle: as much work as one agent builds whole in a single sitting, with its tests -
-   never more than that, and never a sliver of it that belongs with the work beside it. A plan holds as many items as
+   never more than that. An item too small to fill a builder is merged only with work it shares a file or a class
+   with, or needs the result of: parts that share no file and no class, and need nothing of each other, are items of
+   their own, however small. One change made alike at many places is one part, wherever it
+   is made. A plan holds as many items as
    the work needs: work is never squeezed into fewer items, nor left to a later run for how many there are - a round
    builds its items in waves of the agents the run may have open.
 10. For each item, name what it reuses or extends, by path, with what each is used for; each thing it creates, with

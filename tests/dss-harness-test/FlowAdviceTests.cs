@@ -82,9 +82,11 @@ public sealed class FlowAdviceTests
         /// <inheritdoc/>
         public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
             starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
 
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run);
+            return script(run);
         }
 
         /// <inheritdoc/>
@@ -95,7 +97,7 @@ public sealed class FlowAdviceTests
     /// <summary>The advisor as a fake: each asking answered as the test says, and every call kept with the token it was given.</summary>
     private sealed class Advisor : IFlowAdvisorRunner
     {
-        private readonly Func<FlowAdvisorCall, CancellationToken, Task<FlowAdvice>> _answer;
+        private readonly Func<FlowAdvisorCall, int, CancellationToken, Task<FlowAdvice>> _answer;
         private readonly List<(int Count, TaskCompletionSource Reached)> _waits = [];
 
         /// <summary>Every asking, in order.</summary>
@@ -104,9 +106,16 @@ public sealed class FlowAdviceTests
         /// <summary>The token of every asking, in order.</summary>
         public List<CancellationToken> Tokens { get; } = [];
 
-        public Advisor(Func<FlowAdvisorCall, Task<FlowAdvice>> answer) => _answer = (call, _) => answer(call);
+        public Advisor(Func<FlowAdvisorCall, Task<FlowAdvice>> answer) => _answer = (call, _, _) => answer(call);
 
-        public Advisor(Func<FlowAdvisorCall, CancellationToken, Task<FlowAdvice>> answer) => _answer = answer;
+        public Advisor(Func<FlowAdvisorCall, CancellationToken, Task<FlowAdvice>> answer) => _answer = (call, _, token) => answer(call, token);
+
+        /// <summary>
+        /// An advisor whose answer turns on which asking it is, from 1: its place in <see cref="Asked"/>, taken as the asking is
+        /// kept there and so before anything is told it was made. An answer that counted for itself would count only as its own
+        /// thread of the pool came to it - where the session lets go of the first asking, after the next session's was made.
+        /// </summary>
+        public Advisor(Func<FlowAdvisorCall, int, CancellationToken, Task<FlowAdvice>> answer) => _answer = answer;
 
         /// <summary>Ends once <paramref name="count"/> askings were made.</summary>
         public Task Reaches(int count)
@@ -127,9 +136,12 @@ public sealed class FlowAdviceTests
         /// <inheritdoc/>
         public Task<FlowAdvice> AdviseAsync(FlowAdvisorCall call, CancellationToken cancellationToken)
         {
+            int at;
+
             lock (Asked)
             {
                 Asked.Add(call);
+                at = Asked.Count;
                 Tokens.Add(cancellationToken);
 
                 foreach (var (_, reached) in _waits.Where(wait => wait.Count <= Asked.Count))
@@ -138,7 +150,7 @@ public sealed class FlowAdviceTests
                 }
             }
 
-            return _answer(call, cancellationToken);
+            return _answer(call, at, cancellationToken);
         }
     }
 
@@ -1685,8 +1697,7 @@ public sealed class FlowAdviceTests
     public async Task AnAskingASessionsEndLetGoOf_GivesBackItsTree_SoTheNextSessionsRetryStartsTheStep()
     {
         var held = new HeldAdvisor(_starts);
-        var calls = 0;
-        var advisor = new Advisor((_, token) => Interlocked.Increment(ref calls) == 1
+        var advisor = new Advisor((_, at, token) => at == 1
             ? held.AdviseAsync(token)
             : Task.FromResult(new FlowAdvice("retry", "it went wrong", null, Directory: "steps/think/advice/2", Usd: 0.01, Tokens: 100)));
         var coordinator = TestAdvice.Coordinator(Advised(), AtItsTurnsFirst(), new RunnerFacts(), new JumpingClock(), advisor: advisor);
@@ -2225,12 +2236,11 @@ public sealed class FlowAdviceTests
         // Settled on the thread that settles it: the first asking's runner ends where the test ends it.
         var gate = new StepStarts.Gate<FlowAdvice>(_starts, inline: true);
         var spent = new FlowAdvice("fail", "the step will not pass", null, Model: "claude-opus-5-5", Directory: "steps/think/advice/1", Usd: 0.02, Tokens: 1500);
-        var calls = 0;
 
         // The second asking - the second session's own - runs until its token ends it, and its runner ends then.
-        var advisor = new Advisor(async (_, token) =>
+        var advisor = new Advisor(async (_, at, token) =>
         {
-            if (Interlocked.Increment(ref calls) == 1)
+            if (at == 1)
             {
                 return await gate.Hand();
             }
@@ -3758,8 +3768,7 @@ public sealed class FlowAdviceTests
     {
         var held = new HeldAdvisor(_starts);
         held.TornDown.SetResult();
-        var calls = 0;
-        var advisor = new Advisor((_, token) => Interlocked.Increment(ref calls) == 1 ? held.AdviseAsync(token) : Task.FromResult(new FlowAdvice("more", "now", null)));
+        var advisor = new Advisor((_, at, token) => at == 1 ? held.AdviseAsync(token) : Task.FromResult(new FlowAdvice("more", "now", null)));
         var records = new Records();
         var coordinator = TestAdvice.Coordinator(Advised(), AtItsTurnsFirst(), new RunnerFacts(), new JumpingClock(), records: records, advisor: advisor);
 
@@ -3882,8 +3891,7 @@ public sealed class FlowAdviceTests
     {
         var held = new HeldAdvisor(_starts);
         held.TornDown.SetResult();
-        var calls = 0;
-        var advisor = new Advisor((_, token) => Interlocked.Increment(ref calls) == 1 ? held.AdviseAsync(token) : Task.FromResult(new FlowAdvice("more", "now", null)));
+        var advisor = new Advisor((_, at, token) => at == 1 ? held.AdviseAsync(token) : Task.FromResult(new FlowAdvice("more", "now", null)));
         var records = new Records();
 
         // A clock that never passes the bound on the advice's runner on its own: the runner, its token ended, answers at

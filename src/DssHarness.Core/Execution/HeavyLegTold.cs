@@ -32,10 +32,10 @@ internal sealed record HeavyLegTold(string Record, int ProcessId, string RunId, 
 
         try
         {
-            using var document = JsonDepth.ParseDocument(told);
+            var document = JsonDepth.ParseDocument(told);
 
             // A member left out is read as null whatever its type says, and names no entry.
-            return document.Deserialize<HeavyLegTold>(Options) is { Record: not null, RunId: not null, Leg: not null } leg ? leg : null;
+            return document.RootElement.Deserialize<HeavyLegTold>(Options) is { Record: not null, RunId: not null, Leg: not null } leg ? leg : null;
         }
         catch (JsonException)
         {

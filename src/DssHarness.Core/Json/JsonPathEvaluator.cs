@@ -18,24 +18,24 @@ namespace DssHarness.Core.Json;
 internal static class JsonPathEvaluator
 {
     /// <summary>Adds what <paramref name="query"/> selects - from <paramref name="current"/> or <paramref name="root"/> - to <paramref name="selected"/>.</summary>
-    public static void Select(JsonPathQuery query, JsonElement current, JsonElement root, List<JsonElement> selected)
+    public static void Select(JsonPathQuery query, JsonPart current, JsonPart root, List<JsonPart> selected)
         => selected.AddRange(Nodes(query, current, root).Run());
 
     /// <summary>What <paramref name="query"/> selects - from <paramref name="current"/> or <paramref name="root"/> - in the standard's order.</summary>
-    private static Frame<List<JsonElement>> Nodes(JsonPathQuery query, JsonElement current, JsonElement root)
+    private static Frame<List<JsonPart>> Nodes(JsonPathQuery query, JsonPart current, JsonPart root)
         => new(self => Selecting(self, query, current, root));
 
-    private static IEnumerable<Frame> Selecting(Frame<List<JsonElement>> self, JsonPathQuery query, JsonElement current, JsonElement root)
+    private static IEnumerable<Frame> Selecting(Frame<List<JsonPart>> self, JsonPathQuery query, JsonPart current, JsonPart root)
     {
-        List<JsonElement> values = [query.Relative ? current : root];
+        List<JsonPart> values = [query.Relative ? current : root];
 
         foreach (var segment in query.Segments)
         {
-            var next = new List<JsonElement>();
+            var next = new List<JsonPart>();
 
             foreach (var value in values)
             {
-                IEnumerable<JsonElement> given = segment.Descendant ? SelfAndBeneath(value) : [value];
+                IEnumerable<JsonPart> given = segment.Descendant ? SelfAndBeneath(value) : [value];
 
                 foreach (var each in given)
                 {
@@ -71,9 +71,9 @@ internal static class JsonPathEvaluator
     /// <paramref name="value"/> and every value beneath it, each before what is beneath it and an array's or object's
     /// children in the document's order: walked by a stack of its own, for a document nests as deep as it likes.
     /// </summary>
-    private static IEnumerable<JsonElement> SelfAndBeneath(JsonElement value)
+    private static IEnumerable<JsonPart> SelfAndBeneath(JsonPart value)
     {
-        var waiting = new Stack<JsonElement>();
+        var waiting = new Stack<JsonPart>();
         waiting.Push(value);
 
         while (waiting.TryPop(out var at))
@@ -90,7 +90,7 @@ internal static class JsonPathEvaluator
     }
 
     /// <summary>The elements of an array, the members' values of an object, nothing of any other value.</summary>
-    private static List<JsonElement> Children(JsonElement value) => value.ValueKind switch
+    private static List<JsonPart> Children(JsonPart value) => value.ValueKind switch
     {
         JsonValueKind.Array => [.. value.EnumerateArray()],
         JsonValueKind.Object => [.. value.EnumerateObject().Select(member => member.Value)],
@@ -98,14 +98,14 @@ internal static class JsonPathEvaluator
     };
 
     /// <summary>Adds what one selector that is no filter selects of <paramref name="value"/> to <paramref name="selected"/>.</summary>
-    private static void SelectOne(JsonPathSelector selector, JsonElement value, List<JsonElement> selected)
+    private static void SelectOne(JsonPathSelector selector, JsonPart value, List<JsonPart> selected)
     {
         switch (selector)
         {
             case JsonPathSelector.Name name when value.ValueKind == JsonValueKind.Object:
                 foreach (var member in value.EnumerateObject())
                 {
-                    if (member.NameEquals(name.Member))
+                    if (string.Equals(member.Name, name.Member, StringComparison.Ordinal))
                     {
                         selected.Add(member.Value);
                         break;
@@ -135,8 +135,11 @@ internal static class JsonPathEvaluator
         }
     }
 
-    /// <summary>The elements a slice selects, by the standard's bounds: each bound counted from the end where negative, then held inside the array.</summary>
-    private static void Slice(JsonPathSelector.Slice slice, JsonElement array, List<JsonElement> selected)
+    /// <summary>
+    /// The elements a slice selects, by the standard's bounds: each bound counted from the end where negative, then held inside
+    /// the array. The array is gone through once, up to the last element it may select, each a counted step.
+    /// </summary>
+    private static void Slice(JsonPathSelector.Slice slice, JsonPart array, List<JsonPart> selected)
     {
         var step = slice.Step ?? 1;
 
@@ -154,9 +157,11 @@ internal static class JsonPathEvaluator
             var lower = Math.Clamp(Normalized(slice.Start ?? 0), 0, length);
             var upper = Math.Clamp(Normalized(slice.End ?? length), 0, length);
 
+            var items = Upto(upper);
+
             for (var at = lower; at < upper; at += step)
             {
-                selected.Add(array[(int)at]);
+                selected.Add(items[(int)at]);
             }
         }
         else
@@ -164,18 +169,33 @@ internal static class JsonPathEvaluator
             var upper = Math.Clamp(Normalized(slice.Start ?? length - 1), -1, length - 1);
             var lower = Math.Clamp(Normalized(slice.End ?? -length - 1), -1, length - 1);
 
+            var items = Upto(upper + 1);
+
             for (var at = upper; lower < at; at += step)
             {
-                selected.Add(array[(int)at]);
+                selected.Add(items[(int)at]);
             }
+        }
+
+        List<JsonPart> Upto(long end)
+        {
+            var items = new List<JsonPart>();
+
+            foreach (var item in array.EnumerateArray().Take((int)end))
+            {
+                Work.Json();
+                items.Add(item);
+            }
+
+            return items;
         }
     }
 
     /// <summary>Whether <paramref name="test"/> holds for <paramref name="current"/>, in <paramref name="root"/>.</summary>
-    private static Frame<bool> Holds(JsonPathLogical test, JsonElement current, JsonElement root)
+    private static Frame<bool> Holds(JsonPathLogical test, JsonPart current, JsonPart root)
         => new(self => Holding(self, test, current, root));
 
-    private static IEnumerable<Frame> Holding(Frame<bool> self, JsonPathLogical test, JsonElement current, JsonElement root)
+    private static IEnumerable<Frame> Holding(Frame<bool> self, JsonPathLogical test, JsonPart current, JsonPart root)
     {
         switch (test)
         {
@@ -248,10 +268,10 @@ internal static class JsonPathEvaluator
     }
 
     /// <summary>A comparable's value: a literal, a singular query's one value, or a function's; <see langword="null"/> for nothing.</summary>
-    private static Frame<JsonElement?> Value(JsonPathComparable comparable, JsonElement current, JsonElement root)
+    private static Frame<JsonPart?> Value(JsonPathComparable comparable, JsonPart current, JsonPart root)
         => new(self => Valuing(self, comparable, current, root));
 
-    private static IEnumerable<Frame> Valuing(Frame<JsonElement?> self, JsonPathComparable comparable, JsonElement current, JsonElement root)
+    private static IEnumerable<Frame> Valuing(Frame<JsonPart?> self, JsonPathComparable comparable, JsonPart current, JsonPart root)
     {
         switch (comparable)
         {
@@ -279,10 +299,10 @@ internal static class JsonPathEvaluator
     }
 
     /// <summary>A function's answer, of its type: a value or nothing, true or false, or a list of values.</summary>
-    private static Frame<Answer> Function(JsonPathFunction function, JsonElement current, JsonElement root)
+    private static Frame<Answer> Function(JsonPathFunction function, JsonPart current, JsonPart root)
         => new(self => Calling(self, function, current, root));
 
-    private static IEnumerable<Frame> Calling(Frame<Answer> self, JsonPathFunction function, JsonElement current, JsonElement root)
+    private static IEnumerable<Frame> Calling(Frame<Answer> self, JsonPathFunction function, JsonPart current, JsonPart root)
     {
         // Each argument the function takes, answered in turn, as the type the function takes it.
         var given = new List<Answer>();
@@ -331,10 +351,10 @@ internal static class JsonPathEvaluator
     }
 
     /// <summary>What a function is given, as the type it takes it: a literal's or a singular query's value, a query's values, or a logical answer.</summary>
-    private static Frame<Answer> Argument(JsonPathArgument argument, JsonElement current, JsonElement root)
+    private static Frame<Answer> Argument(JsonPathArgument argument, JsonPart current, JsonPart root)
         => new(self => Arguing(self, argument, current, root));
 
-    private static IEnumerable<Frame> Arguing(Frame<Answer> self, JsonPathArgument argument, JsonElement current, JsonElement root)
+    private static IEnumerable<Frame> Arguing(Frame<Answer> self, JsonPathArgument argument, JsonPart current, JsonPart root)
     {
         switch (argument)
         {
@@ -371,7 +391,7 @@ internal static class JsonPathEvaluator
     /// <summary>A test's truth: a logical answer as it is, a list of values where it is not empty.</summary>
     private static bool Truth(Answer answer) => answer.Nodes is { } nodes ? nodes.Count > 0 : answer.Truth;
 
-    private static JsonElement Number(int value) => JsonSerializer.SerializeToElement(value);
+    private static JsonPart Number(int value) => JsonText.Of(JsonSerializer.SerializeToElement(value));
 
     /// <summary>How many Unicode scalar values <paramref name="text"/> holds: a pair of surrogates is one.</summary>
     private static int CodePoints(string text)
@@ -392,7 +412,7 @@ internal static class JsonPathEvaluator
     }
 
     /// <summary>A comparison by the standard: nothing equals nothing alone; order is numbers' and strings' alone.</summary>
-    private static bool Compare(JsonElement? left, string comparison, JsonElement? right) => comparison switch
+    private static bool Compare(JsonPart? left, string comparison, JsonPart? right) => comparison switch
     {
         "==" => Equal(left, right),
         "!=" => !Equal(left, right),
@@ -403,7 +423,7 @@ internal static class JsonPathEvaluator
         _ => throw new InvalidOperationException($"'{comparison}' is no comparison the parser takes."),
     };
 
-    private static bool Equal(JsonElement? left, JsonElement? right)
+    private static bool Equal(JsonPart? left, JsonPart? right)
         => left is null || right is null ? left is null && right is null : Equal(left.Value, right.Value);
 
     /// <summary>
@@ -411,9 +431,9 @@ internal static class JsonPathEvaluator
     /// item, objects member by member, found by name. Gone down on a stack of its own, every pair of values still to compare
     /// held there, so values of any depth are compared.
     /// </summary>
-    private static bool Equal(JsonElement left, JsonElement right)
+    private static bool Equal(JsonPart left, JsonPart right)
     {
-        var pairs = new Stack<(JsonElement Left, JsonElement Right)>();
+        var pairs = new Stack<(JsonPart Left, JsonPart Right)>();
         pairs.Push((left, right));
 
         while (pairs.TryPop(out var pair))
@@ -481,9 +501,9 @@ internal static class JsonPathEvaluator
         return true;
     }
 
-    private static Dictionary<string, JsonElement> Members(JsonElement value)
+    private static Dictionary<string, JsonPart> Members(JsonPart value)
     {
-        var members = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var members = new Dictionary<string, JsonPart>(StringComparer.Ordinal);
 
         foreach (var member in value.EnumerateObject())
         {
@@ -494,7 +514,7 @@ internal static class JsonPathEvaluator
         return members;
     }
 
-    private static bool Less(JsonElement? left, JsonElement? right)
+    private static bool Less(JsonPart? left, JsonPart? right)
     {
         if (left is not { } a || right is not { } b || a.ValueKind != b.ValueKind)
         {
@@ -510,7 +530,7 @@ internal static class JsonPathEvaluator
     }
 
     /// <summary>A number's value as a double, as I-JSON holds JSON's numbers - a magnitude past one infinite, as JSON's is unbounded.</summary>
-    private static double NumberOf(JsonElement number)
+    private static double NumberOf(JsonPart number)
         => number.TryGetDouble(out var value) ? value : double.Parse(number.GetRawText(), NumberStyles.Float, CultureInfo.InvariantCulture);
 
     /// <summary>Two strings compared by their Unicode scalar values, as the standard orders strings - not by UTF-16's code units.</summary>
@@ -539,14 +559,14 @@ internal static class JsonPathEvaluator
     }
 
     /// <summary>A function's answer: a value or nothing, a truth, or a list of values - one of the three, by its type.</summary>
-    private readonly record struct Answer(JsonElement? Value, bool Truth, IReadOnlyList<JsonElement>? Nodes)
+    private readonly record struct Answer(JsonPart? Value, bool Truth, IReadOnlyList<JsonPart>? Nodes)
     {
         public static Answer Nothing => default;
 
-        public static Answer Of(JsonElement value) => new(value, false, null);
+        public static Answer Of(JsonPart value) => new(value, false, null);
 
         public static Answer Logical(bool truth) => new(null, truth, null);
 
-        public static Answer Listing(IReadOnlyList<JsonElement> nodes) => new(nodes is [var one] ? one : null, false, nodes);
+        public static Answer Listing(IReadOnlyList<JsonPart> nodes) => new(nodes is [var one] ? one : null, false, nodes);
     }
 }

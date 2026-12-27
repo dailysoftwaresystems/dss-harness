@@ -4,7 +4,7 @@ using DssHarness.Core.Codebase.Languages;
 
 namespace DssHarness.Tests;
 
-/// <summary>Which pattern of a TypeScript project's <c>paths</c> a name picks, and the files its places make of it, as TypeScript 5.9.3 reads them (<c>src/compiler/moduleNameResolver.ts</c>, <c>tryLoadModuleUsingPaths</c>).</summary>
+/// <summary>Which pattern of a TypeScript project's <c>paths</c> a name picks, and the files its places make of it, as TypeScript 6.0.3 reads them (<c>src/compiler/moduleNameResolver.ts</c>, <c>tryLoadModuleUsingPaths</c>).</summary>
 public sealed class PathMappingsTests
 {
     /// <summary>The endings of a lookup that takes every path as it is named.</summary>

@@ -56,7 +56,7 @@ public sealed class AgentDefinitionTests
 
     /// <summary>
     /// A restriction a definition declares is held where the file is read, as agentPolicy's are where config.json is: a
-    /// Run(...) rule - retired, for no agent runs a command - and a rule that does not read are each refused at their
+    /// Run(...) rule - retired, for no agent runs a command line - and a rule that does not read are each refused at their
     /// line, and a rule that reads beside them is not.
     /// </summary>
     [Fact]
@@ -79,7 +79,7 @@ public sealed class AgentDefinitionTests
         Assert.Null(definition);
         Assert.Equal(
             [
-                "line 6, column 5: 'restrictions': 'Run(git push *)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule",
+                "line 6, column 5: 'restrictions': 'Run(git push *)' is no longer read: no agent runs a command line, and no rule narrows which program its run capability runs; delete the rule",
                 "line 7, column 5: 'restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web",
             ],
             problems);
@@ -112,7 +112,7 @@ public sealed class AgentDefinitionTests
         Assert.Empty(problems);
         Assert.Equal(["Read(secrets/**)", "Write(gen/**)"], definition!.AddedRules);
         Assert.Equal(
-            ["agent 'worker' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command - the leg tools run only what config.json declares; it is dropped, and the run goes on without it"],
+            ["agent 'worker' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command line, and no rule narrows which program its run capability runs; it is dropped, and the run goes on without it"],
             kept.Dropped);
         Assert.Single(AgentDefinitionParser.Parse(Text, "worker").Problems);
 

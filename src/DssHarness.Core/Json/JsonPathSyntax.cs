@@ -62,7 +62,7 @@ internal abstract record JsonPathLogical
 internal abstract record JsonPathComparable
 {
     /// <summary>A literal.</summary>
-    internal sealed record Literal(JsonElement Value) : JsonPathComparable;
+    internal sealed record Literal(JsonPart Value) : JsonPathComparable;
 
     /// <summary>A singular query's value, or nothing.</summary>
     internal sealed record Query(JsonPathQuery Singular) : JsonPathComparable;
@@ -94,7 +94,7 @@ internal sealed record JsonPathFunction(string Name, IReadOnlyList<JsonPathArgum
 internal abstract record JsonPathArgument
 {
     /// <summary>A literal.</summary>
-    internal sealed record Literal(JsonElement Value) : JsonPathArgument;
+    internal sealed record Literal(JsonPart Value) : JsonPathArgument;
 
     /// <summary>A query: its values, or the one value of a singular query.</summary>
     internal sealed record Query(JsonPathQuery Of) : JsonPathArgument;

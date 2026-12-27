@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -218,7 +219,7 @@ public static partial class FlowRunReport
         ArgumentNullException.ThrowIfNull(value);
         ArgumentNullException.ThrowIfNull(member);
 
-        var number = double.Parse(value.TryGetValue<string>(out var text) ? text : value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture);
+        var number = double.Parse(value.TryGetValue<string>(out var text) ? text : value.ToText(), NumberStyles.Float, CultureInfo.InvariantCulture);
 
         return unit.Kind switch
         {

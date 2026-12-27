@@ -334,6 +334,34 @@ public sealed class ReadingAgentTests
     }
 
     /// <summary>
+    /// A commit its agent made in its tree, and one it went away from there, are discarded by the readying with whatever else
+    /// was written in it: neither keeps the tree from its deletion after.
+    /// </summary>
+    [Fact]
+    public async Task ReadyingIt_DiscardsTheCommitsMadeInIt_WhichKeepItFromNoDeletionAfter()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateReadingAgentAsync("a7");
+        var tree = kit.Worktree("a7");
+        var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+
+        OrchestrationKit.Write(tree, "left.txt", "went away from\n");
+        await kit.Harness.CommitAllAsync(tree, "left", Token);
+        await kit.GitAsync(tree, "checkout", "--quiet", "--detach", head);
+        OrchestrationKit.Write(tree, "stood.txt", "stood on\n");
+        await kit.Harness.CommitAllAsync(tree, "stood", Token);
+
+        var ready = await kit.Harness.AgentService.ReadyAsync(new AgentReadyRequest(kit.Main, OrchestrationKit.Orchestrator, "a7"), Token);
+        Assert.Equal(HarnessExit.Success, ready.Outcome.ExitCode);
+
+        var deleted = await kit.DeleteAsync("a7", apply: true);
+
+        Assert.True(deleted.Succeeded, deleted.Message);
+        Assert.False(Directory.Exists(tree));
+    }
+
+    /// <summary>
     /// Readied at a commit asked - one the main checkout has moved on from, named as git reads a commit, by a short id -
     /// its tree is brought to that commit rather than the main checkout's HEAD, as it is brought to HEAD: what it wrote there
     /// is gone, every file as that commit holds it, a file committed since not there; the record and the keepalive name the

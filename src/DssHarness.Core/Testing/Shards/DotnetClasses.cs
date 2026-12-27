@@ -37,8 +37,21 @@ internal static class DotnetClasses
         ArgumentNullException.ThrowIfNull(listing);
         ArgumentNullException.ThrowIfNull(test);
 
-        return NameOf(test) is { } name ? ListingIndex.Keyed(listing, nameof(DotnetClasses), unit => [Declared(unit.Name)], name) : [];
+        return NameOf(test) is { } name ? Named(listing, name) : [];
     }
+
+    /// <summary>The units of <paramref name="listing"/> of a class the projects <paramref name="lack"/> has taken whole declare (<see cref="ITestShardStrategy.OfProjects"/>).</summary>
+    /// <param name="listing">A .NET runner's listing, its units classes.</param>
+    /// <param name="lack">What was lacking, with the projects' types.</param>
+    public static IEnumerable<TestUnit> OfProjects(TestListing listing, AffectedLack lack)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(lack);
+
+        return Work.Each(lack.Types).SelectMany(type => Named(listing, NameOf(type.Scope, type.Types))).Distinct<TestUnit>(ReferenceEqualityComparer.Instance);
+    }
+
+    private static IEnumerable<TestUnit> Named(TestListing listing, string name) => ListingIndex.Keyed(listing, nameof(DotnetClasses), unit => [Declared(unit.Name)], name);
 
     /// <summary>
     /// The units of <paramref name="listing"/> that may be an NUnit fixture run under a name of its source's own
@@ -151,9 +164,14 @@ internal static class DotnetClasses
             return null;
         }
 
-        var type = string.Join('+', test.Types);
+        return NameOf(test.Scope, test.Types);
+    }
 
-        return test.Scope is { Length: > 0 } scope ? $"{scope}.{type}" : type;
+    private static string NameOf(string? scope, IReadOnlyList<string> types)
+    {
+        var type = string.Join('+', types);
+
+        return scope is { Length: > 0 } ? $"{scope}.{type}" : type;
     }
 
     /// <summary>

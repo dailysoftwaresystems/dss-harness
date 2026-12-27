@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Secrets;
 using DssHarness.Core.Worktrees;
@@ -26,7 +27,7 @@ public sealed class WebSearchSource
     /// <param name="name">Its name, as the configuration declares it.</param>
     /// <param name="settings">Its keys: a JSON object, kept as it is.</param>
     /// <exception cref="ArgumentException"><paramref name="settings"/> is no object.</exception>
-    public WebSearchSource(string name, JsonElement settings)
+    public WebSearchSource(string name, JsonPart settings)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
@@ -36,7 +37,7 @@ public sealed class WebSearchSource
         }
 
         Name = name;
-        Settings = settings.Clone();
+        Settings = settings;
     }
 
     /// <summary>
@@ -60,7 +61,7 @@ public sealed class WebSearchSource
     public string Name { get; }
 
     /// <summary>Its keys, as written.</summary>
-    public JsonElement Settings { get; }
+    public JsonPart Settings { get; }
 
     /// <summary>The kind it names; <see langword="null"/> where it names none, or names it by no text.</summary>
     public string? Kind => Text("kind");
@@ -145,7 +146,7 @@ public sealed class WebSearchSource
 
     /// <summary>The value of <paramref name="key"/>, matched in any case; <see langword="null"/> where it is not given.</summary>
     /// <param name="key">The key.</param>
-    public JsonElement? Value(string key) => JsonObjectKeys.Value(Settings, key);
+    public JsonPart? Value(string key) => JsonObjectKeys.Value(Settings, key);
 
     /// <summary>Whether <paramref name="key"/> is given.</summary>
     /// <param name="key">The key.</param>
@@ -248,7 +249,7 @@ public sealed record WebSearchCredential(string From, string? Name, string? Quer
 
     /// <summary>The credential <paramref name="value"/> says, held to <see cref="Problems"/>.</summary>
     /// <param name="value">The <c>credential</c> key's value.</param>
-    public static WebSearchCredential Of(JsonElement value)
+    public static WebSearchCredential Of(JsonPart value)
     {
         var from = JsonObjectKeys.Text(value, "from")?.ToLowerInvariant() ?? throw new ArgumentException("A credential names where it comes from.", nameof(value));
         var query = JsonObjectKeys.Text(value, "query");
@@ -274,18 +275,14 @@ public sealed record WebSearchCredential(string From, string? Name, string? Quer
 
     /// <summary>
     /// Every form of <paramref name="key"/> a request carries or an answer echoes, which a step's mask holds so no record,
-    /// event or answer keeps one: the key; as a query parameter, the key escaped - as an answer echoing the address it was
-    /// asked at holds it; and the key in a JSON text, as an encoder escapes it - .NET's a '+', PHP's a '/' - for an error
-    /// that quotes it is told as it was answered.
+    /// event or answer keeps one: the key as each encoding writes it (<see cref="Execution.SecretForms"/>) - an address it was sent in, an error in JSON that quotes it.
     /// </summary>
     /// <param name="key">The key.</param>
     public IReadOnlyList<string> Forms(string key)
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        string[] forms = Query is null ? [key] : [key, Uri.EscapeDataString(key)];
-
-        return [.. forms.Concat([JsonEncodedText.Encode(key).Value, key.Replace("/", "\\/", StringComparison.Ordinal)]).Distinct(StringComparer.Ordinal)];
+        return Execution.SecretForms.Of(key);
     }
 
     /// <summary>
@@ -308,7 +305,7 @@ public sealed record WebSearchCredential(string From, string? Name, string? Quer
 
     /// <summary>Why <paramref name="value"/> is no credential, each problem one line naming its key; empty where it is one.</summary>
     /// <param name="value">The <c>credential</c> key's value.</param>
-    public static IReadOnlyList<string> Problems(JsonElement value)
+    public static IReadOnlyList<string> Problems(JsonPart value)
     {
         if (value.ValueKind != JsonValueKind.Object)
         {

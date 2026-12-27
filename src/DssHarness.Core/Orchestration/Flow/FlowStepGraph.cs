@@ -96,6 +96,9 @@ public sealed class FlowStepGraph : IDisposable
     /// <summary>The read only's answer the step's view was made from, holding the graph until the step ends (<see cref="Dispose"/>).</summary>
     private CodebaseGraphRead? reading;
 
+    /// <summary>What says the step's tree may hold agents' work, as each request of it says.</summary>
+    private GraphAgentsWork? agentsWork;
+
     /// <summary>
     /// The view the step's tool answers from in place of the one it was given - a check's, a sync's after a write - held while
     /// it is the one, until the step ends (<see cref="Dispose"/>).
@@ -251,7 +254,7 @@ public sealed class FlowStepGraph : IDisposable
         // that cannot be named among the graph's syncs under way (OrchestrationStore.BeginGraphSyncs), a lock of its
         // journal another user on this machine holds - is raised to the serving's own catch (OfAsync), which says it in
         // its refusal's words, and the step goes on without a graph.
-        var (read, unread) = await CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, worktree?.Agent, cancellationToken).ConfigureAwait(false);
+        var (read, unread) = await CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, worktree?.Agent, request.AgentsWork, cancellationToken).ConfigureAwait(false);
 
         // The pack's own keys are the step's, its chain's root's where it says none: a step that goes on with another's
         // work shapes its own pack (V53), while the mode and the narrowing of reads are its conversation's, begun where
@@ -273,6 +276,7 @@ public sealed class FlowStepGraph : IDisposable
             return new FlowStepGraph(mode, from, worktree?.Agent ?? CodebaseGraphService.BaseView, tokens, pushed > 0, map: null, mapPages: 0, made: null, missing, noPack: null, store, output, directory, run.Spelling)
             {
                 section = pushed > 0 ? missing : string.Empty,
+                agentsWork = request.AgentsWork,
                 support = mode == "tools" ? new AgentGraphSupport(Tool: null) { Gone = missing } : null,
             };
         }
@@ -288,7 +292,7 @@ public sealed class FlowStepGraph : IDisposable
             bool Readable(string relative) => policy.Read(Path.Combine(tree, relative.Replace('/', Path.DirectorySeparatorChar))).Refusal() is null;
 
             var reads = ReadsOf(ground);
-            var (map, mapPages) = await MapOfAsync(graph, store, fileSystem, output, layout, place, run, request.Shape.MapTokens, reads, Readable, cancellationToken).ConfigureAwait(false);
+            var (map, mapPages) = await MapOfAsync(graph, store, fileSystem, output, layout, GraphAgentsWork.OfTheRun(context, null), place, run, request.Shape.MapTokens, reads, Readable, cancellationToken).ConfigureAwait(false);
 
             // The pack's seeds: the working sets of the work the run holds - or, where the step names one, that step's in
             // their place - and what the work changed, under graphFrom: changes, leading the pack. That is what its work item
@@ -345,6 +349,7 @@ public sealed class FlowStepGraph : IDisposable
             {
                 view = queries,
                 reading = read,
+                agentsWork = request.AgentsWork,
             };
 
             served.section = served.Pushes ? served.Pack?.Text ?? string.Empty : string.Empty;
@@ -743,7 +748,7 @@ public sealed class FlowStepGraph : IDisposable
             {
                 // A view whose records do not read at the step's end is no view (CodebaseGraphService.ReadOnlyOrUnreadAsync
                 // answers none): the working set is made of none.
-                (ending, _) = CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, View == CodebaseGraphService.BaseView ? null : View, CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+                (ending, _) = CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, View == CodebaseGraphService.BaseView ? null : View, agentsWork, CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
                 end = ending is null ? null : new CodebaseGraphQueries(ending);
             }
             catch (Exception ex) when (KnownCauses.Answerable(ex) || Unkept(ex))
@@ -1079,6 +1084,7 @@ public sealed class FlowStepGraph : IDisposable
     /// <param name="fileSystem">The file system the map is kept on.</param>
     /// <param name="output">Hears a map that could not be made or read.</param>
     /// <param name="layout">The run's own paths.</param>
+    /// <param name="agentsWork">What says the base, the main checkout, may hold agents' work.</param>
     /// <param name="place">The run's place, whose inputs say what its work is about.</param>
     /// <param name="run">The step, whose issue names terms where it triages one.</param>
     /// <param name="mapTokens">The workflow's <c>codebaseGraph.mapTokens</c>; 0 asks for no map.</param>
@@ -1091,6 +1097,7 @@ public sealed class FlowStepGraph : IDisposable
         IFileSystem fileSystem,
         IHarnessOutput output,
         OrchestratorLayout layout,
+        GraphAgentsWork agentsWork,
         FlowRunPlace place,
         FlowStepRun run,
         int mapTokens,
@@ -1113,7 +1120,7 @@ public sealed class FlowStepGraph : IDisposable
                 // (CodebaseGraphService.ReadOnlyOrUnreadAsync answers none): the pack and the tool say what the tree is, and
                 // the step after this one makes the map where the base reads again. One that cannot be read at all - a lock
                 // of the graph's journal another user holds among it - is raised, and said below in its refusal's words.
-                (@base, _) = await CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, null, cancellationToken).ConfigureAwait(false);
+                (@base, _) = await CodebaseGraphService.ReadOnlyOrUnreadAsync(graph, layout, null, agentsWork, cancellationToken).ConfigureAwait(false);
             }
 
             // The base read holds the graph until the map is made of it, or read as another step made it.

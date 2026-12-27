@@ -2187,7 +2187,7 @@ public sealed class HostCopiesTests
         var deleted = await Service(harness, new HashSet<HostId> { Pi }, hostDisk: new InterruptsOnceRemoved(harness.FileSystem, partWay ? other : free, interruption, partWay))
             .DeleteAsync(temp.Path, "feature", force: false, deleteEvidence: false, cancellationToken: interruption.Token);
 
-        Assert.Equal(HarnessExit.Cancelled, deleted.Outcome.ExitCode);
+        Ended(HarnessExit.Cancelled, deleted);
         Assert.Equal(
             "Worktree 'feature' was deleted, and the interruption came before every host holding a copy of it had been asked to remove it: "
             + "run 'dssharness delete-worktree feature' to ask the rest.",
@@ -2240,7 +2240,7 @@ public sealed class HostCopiesTests
         var deleted = await Service(harness, new HashSet<HostId> { Pi }, hostDisk: new InterruptsOnceRemoved(harness.FileSystem, aside, interruption, partWay: true))
             .DeleteAsync(temp.Path, "feature", force: false, deleteEvidence: false, cancellationToken: interruption.Token);
 
-        Assert.Equal(HarnessExit.Cancelled, deleted.Outcome.ExitCode);
+        Ended(HarnessExit.Cancelled, deleted);
         Assert.Contains(
             $"ssh pi: its copy at '{onPi}' stays, and is still recorded: its removal was stopped part way, and asking again finishes it"
             + $"; 1 mutation worker(s) kept in it were removed before that, {DiskSpace.Size(went)}",
@@ -2689,7 +2689,7 @@ public sealed class HostCopiesTests
 
         var deleted = await Service(harness, inspector).DeleteAsync(temp.Path, "feature", force: false, deleteEvidence: false, cancellationToken: interruption.Token);
 
-        Assert.Equal(HarnessExit.Cancelled, deleted.Outcome.ExitCode);
+        Ended(HarnessExit.Cancelled, deleted);
         Assert.Equal(
             "Worktree 'feature' was deleted, and the interruption came before every host holding a copy of it had been asked to remove it: "
             + "run 'dssharness delete-worktree feature' to ask the rest.",
@@ -6989,7 +6989,7 @@ public sealed class HostCopiesTests
         => new(
             harness.ContextLoader,
             harness.GitClient,
-            harness.FileSystem,
+            new WaitsForHolds(harness.FileSystem),
             harness.PathBudget,
             harness.Platform,
             harness.Output,
@@ -7002,6 +7002,41 @@ public sealed class HostCopiesTests
             harness.LocalTransport,
             harness.RunLock,
             harness.ProcessContext);
+
+    /// <summary>Expects the deletion to end in <paramref name="exit"/>, showing what it said where it does not.</summary>
+    private static void Ended(int exit, WorktreeOutcome deleted)
+        => Assert.True(exit == deleted.Outcome.ExitCode, $"expected {exit}, and it ended {deleted.Outcome.ExitCode} ({deleted.Outcome.Cause}): {deleted.Outcome.Message}\n{string.Join('\n', deleted.Outcome.Details ?? [])}");
+
+    /// <summary>
+    /// This machine's disk, but that what another program holds of a worktree is let go of before the deletion is told of it. A deletion is refused, rightly, while a program holds a file of the
+    /// worktree; these rows make a worktree and delete it at once, and what Windows opens of a file just written - its indexer, its scanner - would refuse one before any host is asked. No row here holds a
+    /// file of a worktree itself.
+    /// </summary>
+    private sealed class WaitsForHolds(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public override IReadOnlyList<HeldEntry> FindHeld(string path, CancellationToken cancellationToken = default)
+        {
+            var told = string.Empty;
+
+            while (base.FindHeld(path, cancellationToken) is { Count: > 0 } held)
+            {
+                var waits = $"waits for {string.Join(", ", held.Select(entry => $"'{entry.Path}'"))} to be let go of, which another program holds: {held[0].Reason}";
+
+                if (waits != told)
+                {
+                    TestContext.Current.SendDiagnosticMessage(told = waits);
+                    TestContext.Current.TestOutputHelper?.WriteLine(waits);
+                }
+
+                if (cancellationToken.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(20)))
+                {
+                    throw new OperationCanceledException($"The row was stopped as it {waits}", cancellationToken);
+                }
+            }
+
+            return [];
+        }
+    }
 
     private static RunLock Lock(HarnessFactory harness) => new(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord);
 

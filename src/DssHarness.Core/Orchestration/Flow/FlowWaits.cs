@@ -160,17 +160,26 @@ public static class FlowWaits
     /// <summary>The machine a step's legs run on, the room its builds need: every leg of the step still to run waits for it.</summary>
     public const string MachineRoom = "the machine's room";
 
+    /// <summary>Room on the disk for the worktree the step makes for its agent: the step has none of <c>maxOpenAgents</c> meanwhile, and is asked again as anything of the run ends, and every little while beside.</summary>
+    /// <param name="shortOf">What the worktree needs and what is free, as it was read when the wait began.</param>
+    public static string Disk(string shortOf)
+        => $"{OnTheDisk}{shortOf}; an agent of a run deleted, a build ended or anything removed there frees it ('dssharness clean' says what can go)";
+
+    /// <summary>The words that begin a wait for room on the disk (<see cref="Disk"/>).</summary>
+    private const string OnTheDisk = "room on the disk: ";
+
     /// <summary>Another run, which holds the tree or the build directory a step's legs work in: every leg of the step still to run waits for it to let go.</summary>
     public const string AnotherRun = "another run in its tree";
 
     /// <summary>
     /// Whether <paramref name="wait"/> is a wait for room - a claim, the run to be quiet, a counter of the run's limits,
     /// admission's first look (<see cref="NotWeighed"/>), or the machine its legs run on holding them in its queue, for its
-    /// memory or for its room, or another run holding what they work in - which only the run's or the machine's own pace ends, and whose length no step's time says.
+    /// memory or for its room, room on the disk for a worktree, or another run holding what they work in - which only the run's or the machine's own pace ends, and whose length no step's time says.
     /// </summary>
     /// <param name="wait">One word of a record's <c>waitsOn</c>.</param>
     public static bool ForRoom(string wait)
-        => wait is Claim or Quiet or NotWeighed or ReasoningAgents or ParallelProcesses or OpenAgents or MachineQueue or MachineMemory or MachineRoom or AnotherRun;
+        => wait is Claim or Quiet or NotWeighed or ReasoningAgents or ParallelProcesses or OpenAgents or MachineQueue or MachineMemory or MachineRoom or AnotherRun
+            || wait.StartsWith(OnTheDisk, StringComparison.Ordinal);
 
     /// <summary>
     /// Whether <paramref name="wait"/> is a wait on a person: a question's own id, which the step that asked it waits on,

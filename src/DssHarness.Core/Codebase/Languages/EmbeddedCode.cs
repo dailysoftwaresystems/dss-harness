@@ -81,7 +81,8 @@ internal static class EmbeddedCode
     /// </summary>
     /// <param name="host">The host's own extract: what its reader of markup made.</param>
     /// <param name="embedded">What each reader of the code it embeds made of it.</param>
-    public static FileExtract Merged(FileExtract host, IEnumerable<FileExtract> embedded)
+    /// <param name="given">Told the id each node of each of them, in their order, is given.</param>
+    public static FileExtract Merged(FileExtract host, IEnumerable<FileExtract> embedded, List<IReadOnlyDictionary<QualifiedName, QualifiedName>>? given = null)
     {
         var ids = new ExtractIds();
         var nodes = new List<ExtractNode>();
@@ -116,16 +117,17 @@ internal static class EmbeddedCode
         foreach (var extract in embedded)
         {
             // An id the host or an earlier reader gave is told apart; whatever names the node follows it.
-            var given = new Dictionary<QualifiedName, QualifiedName>();
+            var told = new Dictionary<QualifiedName, QualifiedName>();
+            given?.Add(told);
 
             foreach (var node in extract.Nodes)
             {
-                given[node.Id] = ids.Next(node.Id);
+                told[node.Id] = ids.Next(node.Id);
             }
 
             // A field that names a reference by its place among its own extract's follows it here, after those held.
             var before = references.Count;
-            var renamed = extract.Renamed(id => given.GetValueOrDefault(id, id)).Placed(at => at + before);
+            var renamed = extract.Renamed(id => told.GetValueOrDefault(id, id)).Placed(at => at + before);
 
             nodes.AddRange(renamed.Nodes);
             byValue.AddRange(renamed.Nodes.Select(node => renamed.InstancesByValueAt(node.Id)));
@@ -182,11 +184,9 @@ internal static class EmbeddedCode
     }
 
     /// <summary>
-    /// The JavaScript a template's or a page's expressions and handlers are read as, by the JavaScript reader, through
-    /// <paramref name="regions"/>: each a function of its own - named by its place, its parameters the names the markup
-    /// declares where its code stands that the code names - holding that code on the host's line it stands on, so the
-    /// reader's own rules say what it calls and uses, what it declares and what it holds, and no name one region's code
-    /// declares is another's; what the reader makes of it, each function folded into the host's node its region stands for.
+    /// What the JavaScript a template's or a page's expressions and handlers are says of itself, by the JavaScript reader, through
+    /// <paramref name="regions"/>: the literals it holds and the paths it makes, each the code of the host's node its region
+    /// stands for - and nothing of what its names mean (<see cref="Unlinked"/>).
     /// </summary>
     /// <param name="language">The host's implementation, whose name prefixes every id.</param>
     /// <param name="path">The host's path.</param>
@@ -195,20 +195,53 @@ internal static class EmbeddedCode
     /// <param name="regions">The regions, in the order their code is written.</param>
     /// <param name="typescript">Whether the code is TypeScript, as the host's script is.</param>
     /// <param name="page">Whether the host is a page, whose code no project's path mappings name a file for, rather than a component a project builds.</param>
-    public static FileExtract Script(string language, string path, CodeText text, CodeLineIndex lines, IReadOnlyList<CodeRegion> regions, bool typescript, bool page)
+    /// <param name="unbound">The kind of the mark on each line whose names nothing binds, and why; null where a compiler is asked of them.</param>
+    public static FileExtract Script(string language, string path, CodeText text, CodeLineIndex lines, IReadOnlyList<CodeRegion> regions, bool typescript, bool page, (string Kind, string Why)? unbound = null)
     {
         var written = new EmbeddedText(text, lines);
-        var hosts = Framed(written, regions, name => ($"function {name}(", ") {", "}"));
+        var hosts = Framed(written, regions, name => ($"function {name}() {{", "}"));
 
-        return Folded(new JsReading(language, path, written.Text(), typescript, markup: false, module: false, page: page).Read(), node => node.Parent is null && hosts.TryGetValue(node.Name, out var host) ? host : null);
+        return Unlinked(Folded(new JsReading(language, path, written.Text(), typescript, markup: false, module: false, page: page).Read(), node => node.Parent is null && hosts.TryGetValue(node.Name, out var host) ? host : null), unbound);
     }
 
     /// <summary>
-    /// Writes each of <paramref name="regions"/> framed by <paramref name="frame"/> - what stands before its parameters,
-    /// between them and its code and after it - on the host's lines, in the order they stand in the host; answers the
+    /// <paramref name="read"/>, a script's extract, with nothing in it linked by a name's spelling: what it styles by a rule's name and
+    /// what declares its tests stay, every other name is a compiler's to say - and where none is asked, each line that writes one says so.
+    /// </summary>
+    /// <param name="read">What the JavaScript reader made of code no compiler is asked of here.</param>
+    /// <param name="unbound">The kind of the mark on each line whose names nothing binds, and why; null where a compiler is asked of them.</param>
+    public static FileExtract Unlinked(FileExtract read, (string Kind, string Why)? unbound = null)
+    {
+        var (kept, dropped) = (new List<ExtractReference>(), new SortedSet<int>());
+
+        foreach (var reference in read.References)
+        {
+            if (reference.Styles || reference.Qualifier is { Kind: CodeQualifierKinds.Own })
+            {
+                kept.Add(reference);
+            }
+            else
+            {
+                dropped.Add(reference.Line);
+            }
+        }
+
+        return read with
+        {
+            References = kept,
+            Dynamic =
+            [
+                .. read.Dynamic.Where(mark => unbound is null || mark.Kind is not (JsReading.FunctionValue or JsReading.AnyValue)),
+                .. unbound is var (kind, why) ? dropped.Select(line => new ExtractDynamic(line, why, kind)) : [],
+            ],
+        };
+    }
+
+    /// <summary>
+    /// Writes each of <paramref name="regions"/> framed by <paramref name="frame"/> - what stands before its code and after it - on the host's lines, in the order they stand in the host; answers the
     /// name each frame is given, by its place, with the host's node it stands for.
     /// </summary>
-    private static Dictionary<string, QualifiedName> Framed(EmbeddedText written, IReadOnlyList<CodeRegion> regions, Func<string, (string Open, string Body, string Close)> frame)
+    private static Dictionary<string, QualifiedName> Framed(EmbeddedText written, IReadOnlyList<CodeRegion> regions, Func<string, (string Open, string Close)> frame)
     {
         var hosts = new Dictionary<string, QualifiedName>(StringComparer.Ordinal);
 
@@ -216,10 +249,10 @@ internal static class EmbeddedCode
         {
             var region = regions[at];
             var name = string.Create(CultureInfo.InvariantCulture, $"__region{at + 1}");
-            var (open, body, close) = frame(name);
+            var (open, close) = frame(name);
 
             hosts[name] = region.Node;
-            written.Write(region.Offset, $"{open}{region.Parameters}{body}");
+            written.Write(region.Offset, open);
             written.Write(region.Offset, region.Code);
             written.Write(region.Offset, close);
         }
@@ -230,119 +263,9 @@ internal static class EmbeddedCode
 
 /// <summary>Code a markup holds that is read as one function's (<see cref="EmbeddedCode.Script"/>, and a Razor file's C# by the C# part's <c>CSharpEmbedded.Read</c>).</summary>
 /// <param name="Node">The id of the host's node the code is the code of: an element's section, the component.</param>
-/// <param name="Parameters">The parameters the function is given: the names the markup declares where the code stands that it names.</param>
 /// <param name="Offset">Where the code stands in the host.</param>
 /// <param name="Code">The code, its line breaks the host's own.</param>
-internal sealed record CodeRegion(QualifiedName Node, string Parameters, long Offset, string Code)
-{
-    /// <summary>
-    /// Whether the code is the call of a handler a markup names, which its framework makes with whatever the event gives:
-    /// its call says no count of arguments.
-    /// </summary>
-    public bool Called { get; init; }
-}
-
-/// <summary>
-/// The names a markup's code declares for what stands after it, each over the stretch of the host it is declared for -
-/// a loop's aliases over its element, a C# block's locals to its close - read in the order the host writes them: each
-/// declared where it is reached and gone once its stretch is passed, so each name is held once however many regions name
-/// it, and a region is given those it names alone (<see cref="Given"/>). Stretches nest, as scopes do, so the one
-/// declared last is the first to end.
-/// </summary>
-internal sealed class DeclaredNames
-{
-    /// <summary>Each name declared where the walk is, with how each of its declarations writes a parameter of it, the innermost last.</summary>
-    private readonly Dictionary<string, List<string>> _held = new(StringComparer.Ordinal);
-
-    /// <summary>The stretches open, the innermost last: where each ends, and the names it declares.</summary>
-    private readonly Stack<(long End, IReadOnlyList<(string Name, string Written)> Names)> _open = new();
-
-    /// <summary>Declares <paramref name="names"/> - each by its name and how a parameter of it is written - until <paramref name="end"/>.</summary>
-    public void Declare(IReadOnlyList<(string Name, string Written)> names, long end)
-    {
-        if (names.Count == 0)
-        {
-            return;
-        }
-
-        foreach (var (name, written) in names)
-        {
-            if (!_held.TryGetValue(name, out var declarations))
-            {
-                _held[name] = declarations = [];
-            }
-
-            declarations.Add(written);
-        }
-
-        _open.Push((end, names));
-    }
-
-    /// <summary>Declares <paramref name="names"/> - each written as its name alone - until <paramref name="end"/>.</summary>
-    public void Declare(IEnumerable<string> names, long end) => Declare([.. names.Select(name => (name, name))], end);
-
-    /// <summary>Leaves every stretch that ends at or before <paramref name="offset"/>: what stands there is declared in none of them.</summary>
-    public void Leave(long offset)
-    {
-        while (_open.Count > 0 && _open.Peek().End <= offset)
-        {
-            foreach (var (name, _) in _open.Pop().Names)
-            {
-                var declarations = _held[name];
-                declarations.RemoveAt(declarations.Count - 1);
-
-                if (declarations.Count == 0)
-                {
-                    _held.Remove(name);
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// The parameters a region whose code is <paramref name="code"/> is given: each name declared where the walk stands
-    /// that the code writes - a name in a string or a comment among them, which a parameter it is not read by does not
-    /// change - written as its innermost declaration writes it, in the order the code first writes each, apart by commas.
-    /// </summary>
-    public string Given(string code)
-    {
-        if (_held.Count == 0)
-        {
-            return string.Empty;
-        }
-
-        var given = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        for (var at = 0; at < code.Length;)
-        {
-            if (!IsName(code[at]) || char.IsAsciiDigit(code[at]))
-            {
-                at++;
-                continue;
-            }
-
-            var start = at;
-
-            while (at < code.Length && IsName(code[at]))
-            {
-                at++;
-            }
-
-            var name = code[start..at];
-
-            if (_held.TryGetValue(name, out var declarations) && seen.Add(name))
-            {
-                given.Add(declarations[^1]);
-            }
-        }
-
-        return string.Join(", ", given);
-    }
-
-    /// <summary>Whether <paramref name="character"/> may be part of a name in the code a markup holds: JavaScript's and C#'s alike.</summary>
-    private static bool IsName(char character) => char.IsLetterOrDigit(character) || character is '_' or '$';
-}
+internal sealed record CodeRegion(QualifiedName Node, long Offset, string Code);
 
 /// <summary>
 /// Code a reader of embedded code is given, written piece by piece on the host's lines: each piece on the line its

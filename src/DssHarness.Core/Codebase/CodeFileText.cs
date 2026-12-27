@@ -19,7 +19,30 @@ public static class CodeFileText
     /// What a Git LFS pointer is under, in bytes, by the Git LFS specification's own rule: a file that begins like one and
     /// holds this many bytes or more is a file of its own.
     /// </summary>
-    private const int LfsPointerUnder = 1024;
+    internal const int LfsPointerUnder = 1024;
+
+    /// <summary>The size of the file that <paramref name="bytes"/>, a file's whole content, stand for, as its own line of a Git LFS pointer names it; null where they are none.</summary>
+    /// <param name="bytes">The file's bytes.</param>
+    internal static long? SizeAPointerNames(ReadOnlySpan<byte> bytes)
+    {
+        if (!IsLfsPointer(bytes))
+        {
+            return null;
+        }
+
+        foreach (var line in bytes.Split((byte)'\n'))
+        {
+            if (bytes[line].StartsWith("size "u8) && long.TryParse(bytes[line]["size ".Length..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var size))
+            {
+                return size;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether <paramref name="bytes"/>, a file's whole content, are a Git LFS pointer.</summary>
+    private static bool IsLfsPointer(ReadOnlySpan<byte> bytes) => bytes.StartsWith(LfsPointer) && bytes.Length < LfsPointerUnder;
 
     /// <summary>
     /// What <paramref name="bytes"/>, a file's whole content, are to the graph: a Git LFS pointer and a file with a NUL in
@@ -28,7 +51,7 @@ public static class CodeFileText
     /// </summary>
     /// <param name="bytes">The file's bytes.</param>
     public static CodeFileDecoding Decode(ReadOnlySpan<byte> bytes)
-        => bytes.StartsWith(LfsPointer) && bytes.Length < LfsPointerUnder ? LfsPointerDecoding : Of(EncodedText.Read(bytes));
+        => IsLfsPointer(bytes) ? LfsPointerDecoding : Of(EncodedText.Read(bytes));
 
     /// <summary>
     /// What the file at <paramref name="path"/>, of <paramref name="length"/> bytes as it stood, is to the graph, by the rules

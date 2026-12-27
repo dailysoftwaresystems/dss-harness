@@ -89,7 +89,17 @@ public static class AgentPrices
     /// <param name="pricedAt">The prices it was counted at; asked only where it is refused.</param>
     /// <exception cref="HarnessException">Where it is past a decimal's range.</exception>
     internal static decimal InDecimal(double cost, string what, Func<string> pricedAt)
-        => Countable(cost) ? (decimal)cost : throw PastCounting(what, LargestCountable, pricedAt);
+        => Countable(cost) ? Decimal(cost) : throw PastCounting(what, LargestCountable, pricedAt);
+
+    /// <summary>
+    /// <paramref name="amount"/> as a decimal of the fifteen digits a double holds for certain: five thousandths of a dollar are
+    /// <c>0.005</c>, as every release's records and answers say a cost. The one owner of it, and never the language's own
+    /// conversion: since .NET 11 that one writes out the double's binary value, <c>0.0050000000000000001040834086</c>.
+    /// </summary>
+    /// <param name="amount">The amount, finite.</param>
+    /// <exception cref="OverflowException">Where it is past a decimal's range.</exception>
+    internal static decimal Decimal(double amount)
+        => decimal.Parse(amount.ToString("G15", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Whether <paramref name="amount"/> is a number a cost is counted in: finite, and within a decimal's range - the number
@@ -108,7 +118,7 @@ public static class AgentPrices
 
         try
         {
-            _ = (decimal)amount;
+            _ = Decimal(amount);
             return true;
         }
         catch (OverflowException)

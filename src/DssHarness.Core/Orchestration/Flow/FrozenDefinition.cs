@@ -82,7 +82,7 @@ public static class FrozenDefinition
     /// </summary>
     public static IReadOnlyList<(Type Record, string Member, Func<string, bool> IsRetired, Func<object, string> Where, string Called, string Why)> RetiredValues { get; } =
     [
-        // A step's Run(...) rule: no agent runs a command, so no rule of one is left to apply. A new definition naming one
+        // A step's Run(...) rule: no agent runs a command line, so no rule of one is left to apply. A new definition naming one
         // is refused by its reader (Agents.Policy.AgentRule.Problem).
         (typeof(WorkflowStep), "restrictions", Agents.Policy.AgentRule.IsRetired, step => $"step '{((WorkflowStep)step).Name}'", "the restriction", Agents.Policy.AgentRule.RetiredWhy),
     ];

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Agents.ClaudeCode;
 
@@ -13,6 +14,18 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// <param name="Node">The line as it was read, whole.</param>
 public abstract record ClaudeLine(JsonObject Node)
 {
+    /// <summary>What a person is told the line is: its type as Claude Code names it, with what kind of it it is where it says.</summary>
+    public string Named
+    {
+        get
+        {
+            var kind = Text(Node["subtype"]) ?? Text(Node["request"]?["subtype"]) ?? Text(Node["event"]?["type"]);
+            return $"type '{Text(Node["type"])}'{(kind is null ? null : $", '{kind}'")}{(this is User { Replay: true } ? ", its echo of a message it was given" : null)}";
+
+            static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        }
+    }
+
     /// <summary><c>system/init</c>: what the launch runs as, said again at every turn.</summary>
     /// <param name="Node">The line.</param>
     /// <param name="Model">The model it runs on.</param>
@@ -206,7 +219,7 @@ public abstract record ClaudeLine(JsonObject Node)
 
         try
         {
-            node = Json.JsonDepth.ParseNode(line) as JsonObject;
+            node = Json.JsonDepth.ParseNode(line, Json.JsonDepth.LastStands) as JsonObject;
         }
         catch (JsonException)
         {
@@ -296,7 +309,7 @@ public abstract record ClaudeLine(JsonObject Node)
                     thinking.Add(TextOf(block["thinking"]) ?? string.Empty);
                     break;
                 case "tool_use":
-                    calls.Add(new Call(TextOf(block["id"]) ?? string.Empty, TextOf(block["name"]) ?? string.Empty, block["input"]?.DeepClone()));
+                    calls.Add(new Call(TextOf(block["id"]) ?? string.Empty, TextOf(block["name"]) ?? string.Empty, block["input"]?.Copy()));
                     break;
             }
         }
@@ -394,7 +407,7 @@ public abstract record ClaudeLine(JsonObject Node)
             TextOf(node["subtype"]) ?? string.Empty,
             node["is_error"] is JsonValue error && error.TryGetValue<bool>(out var failed) && failed,
             TextOf(node["result"]),
-            node["structured_output"]?.DeepClone(),
+            node["structured_output"]?.Copy(),
             TextsOf(node["errors"]),
             TextOf(node["terminal_reason"]),
             TextOf(node["stop_reason"]),
@@ -422,7 +435,7 @@ public abstract record ClaudeLine(JsonObject Node)
             (int)Number(node["attempt"]),
             (int)Number(node["max_retries"]),
             TimeSpan.FromMilliseconds(Number(node["retry_delay_ms"])),
-            TextOf(node["error"]) ?? TextOf(node["error_status"]) ?? (node["error_status"] is JsonValue status ? status.ToJsonString(Written) : "a failure Claude Code tries again"));
+            TextOf(node["error"]) ?? TextOf(node["error_status"]) ?? (node["error_status"] is JsonValue status ? status.ToText(Written) : "a failure Claude Code tries again"));
 
     /// <summary>A call's result as text: a string as it is, a list of blocks as their texts joined.</summary>
     private static string ResultText(JsonNode? content)
@@ -431,7 +444,7 @@ public abstract record ClaudeLine(JsonObject Node)
             JsonValue value when value.TryGetValue<string>(out var text) => text,
             JsonArray blocks => string.Concat(blocks.OfType<JsonObject>().Select(block => TextOf(block["text"]) ?? string.Empty)),
             null => string.Empty,
-            var other => other.ToJsonString(Written),
+            var other => other.ToText(Written),
         };
 
     /// <summary>

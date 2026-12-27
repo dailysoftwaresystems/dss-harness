@@ -1,6 +1,7 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -644,13 +645,15 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <param name="main">The main tree's root.</param>
     /// <param name="paths">The paths asked about, relative to the tree and spelt with forward slashes.</param>
     /// <param name="cancellationToken">Stops the reads.</param>
+    /// <param name="atHead">The commit HEAD names, where the caller read it under the hold of the tree it still has; null where it did not, and it is read here.</param>
     /// <exception cref="HarnessException">git could not read HEAD, or what a file holds.</exception>
     public static async Task<IReadOnlySet<string>> DifferingAsync(
         IGitClient git,
         IFileSystem fileSystem,
         string main,
         IReadOnlyCollection<string> paths,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? atHead = null)
     {
         ArgumentNullException.ThrowIfNull(git);
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -664,7 +667,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
             return differing;
         }
 
-        var head = await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false);
+        var head = atHead ?? await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false);
         var held = head is null ? null : await git.HeldAtAsync(main, head, asked, cancellationToken).ConfigureAwait(false);
         var files = asked.Where(path => !UnfollowedFiles.IsBelowLink(fileSystem, main, path) && fileSystem.KindOf(Path.Combine(main, path)) == PathKind.File).ToList();
         var stored = await git.ListStagedIdsAsync(main, files, cancellationToken).ConfigureAwait(false);
@@ -681,6 +684,26 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         }
 
         return differing;
+    }
+
+    /// <summary>
+    /// Which of <paramref name="owed"/>, paths folds changed and owe a commit, the main tree at <paramref name="main"/> holds otherwise than its HEAD does
+    /// (<see cref="DifferingAsync"/>). A path git ignores is one no commit takes, whatever it holds, so it is none. One below a link,
+    /// which the tree does not hold, is not asked of git, which may look for rules through the link.
+    /// </summary>
+    /// <param name="git">Reads HEAD, and what the files hold.</param>
+    /// <param name="fileSystem">Tells which paths hold a file.</param>
+    /// <param name="main">The main tree's root.</param>
+    /// <param name="owed">The paths, of any run (<see cref="OwedPaths"/>).</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    public static async Task<IReadOnlySet<string>> StandingAsync(IGitClient git, IFileSystem fileSystem, string main, IEnumerable<string> owed, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(git);
+
+        var asked = owed.Distinct(StringComparer.Ordinal).ToList();
+        var ignored = await git.FindIgnoredAsync(main, [.. asked.Where(path => !UnfollowedFiles.IsBelowLink(fileSystem, main, path))], cancellationToken).ConfigureAwait(false);
+
+        return await DifferingAsync(git, fileSystem, main, [.. asked.Where(path => !ignored.Contains(path))], cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Every path <paramref name="status"/> names - both of a rename's - each once: each change status says the tree holds, staged or not.</summary>

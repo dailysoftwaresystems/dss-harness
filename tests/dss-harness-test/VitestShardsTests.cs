@@ -255,7 +255,7 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
 
         AffectedProjects.CopyTo(AffectedProjects.Folder(nameof(VitestShards)), _temp);
 
-        using var listed = JsonDepth.ParseDocument(ShardFixtures.Text("vitest", "vue-list.json"));
+        var listed = JsonDepth.ParseDocument(ShardFixtures.Text("vitest", "vue-list.json"));
         var files = listed.RootElement.EnumerateArray().Select(file => file.GetProperty("file").GetString()![Stood.Length..]).ToList();
 
         return _strategy.ListAsync(Tests("npx|vitest|run", Answering([], _ => files)), cancellationToken);

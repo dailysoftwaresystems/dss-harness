@@ -19,6 +19,15 @@ public sealed class ClaudeLineTests
         ("system", "model_fallback"),
     ];
 
+    /// <summary>What a person is told a line is: its type, what kind of it where it says, and an echo as one.</summary>
+    [Theory]
+    [InlineData("""{"type":"user","isReplay":true,"message":{"content":"a"}}""", "type 'user', its echo of a message it was given")]
+    [InlineData("""{"type":"user","message":{"content":"a"}}""", "type 'user'")]
+    [InlineData("""{"type":"result","subtype":"success"}""", "type 'result', 'success'")]
+    [InlineData("""{"type":"stream_event","event":{"type":"message_start"}}""", "type 'stream_event', 'message_start'")]
+    [InlineData("""{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool"}}""", "type 'control_request', 'can_use_tool'")]
+    public void ALine_IsNamedByItsTypeAndKind(string line, string named) => Assert.Equal(named, ClaudeLine.Read(line)!.Named);
+
     public static TheoryData<string> Channels => [.. ClaudeCodeProbe.Recorded.Select(kept => kept.Channel)];
 
     /// <summary>

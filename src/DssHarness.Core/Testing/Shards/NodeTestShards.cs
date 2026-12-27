@@ -26,7 +26,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>test</c> as written; and a <c>.ts</c>, <c>.mts</c> and <c>.cts</c> of those names too where it strips TypeScript's
 /// types (<see cref="Typed"/>). The files are found here by the same names; a file named on the command line is taken as it
 /// is, and a pattern is refused, for it would be guessed at. A shard's file whose path begins with <c>-</c> or <c>@</c> is
-/// given from <c>./</c>, which names the same file, so Node never reads one as an option of its own; and from Node 21.0.0,
+/// given from <c>./</c>, which names the same file, so Node never reads one as an option of its own; and Node,
 /// which reads each file it is given as a pattern of its glob, each character of the path that pattern reads as more than
 /// itself is given as the class of it alone (<see cref="GivenAs"/>), and a path no pattern names alone is refused as the
 /// files are listed (<see cref="UnnamedBecause"/>). Each file runs in a process of its own, and a file that holds
@@ -37,7 +37,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// level is the <c>describe</c> suites - so the strategy gives it a reporter of its own (<see cref="ShardReporters.Node"/>),
 /// by a <c>file:</c> URL (a bare path is refused on Windows), which writes the shape jest's reporter writes, with each
 /// test's file, once at its end where <c>--test-reporter-destination</c> names; beside it, the reporter Node's whole run
-/// prints with where its output is no terminal - <c>tap</c> below 23.0.0, <c>spec</c> from it, by the version the Node that
+/// prints with where its output is no terminal - <c>tap</c> of 22, <c>spec</c> from 24 on, by the version the Node that
 /// runs says (<see cref="ConsoleReporterOf"/>) - prints to the console, so the success pattern is matched as it is on the
 /// whole run. A shard's files that one command line cannot hold are given over as many runs as hold them, each
 /// with its own report. What chooses tests among a file's (<c>--test-only</c>, <c>--test-name-pattern</c>,
@@ -66,14 +66,20 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// <summary>The directory, and the file's name without its ending, Node takes a file by wherever it is.</summary>
     private const string TestName = "test";
 
-    /// <summary>Node's own reporter of what the whole run prints where its output is no terminal, below 23.0.0.</summary>
+    /// <summary>Node's own reporter of what the whole run prints where its output is no terminal, of 22.</summary>
     private const string Tap = "tap";
 
-    /// <summary>Node's own reporter of what the whole run prints from 23.0.0, whatever its output is.</summary>
+    /// <summary>Node's own reporter of what the whole run prints from 24 on, whatever its output is.</summary>
     private const string Spec = "spec";
 
-    /// <summary>The first major version of Node whose whole run prints with <see cref="Spec"/> where its output is no terminal.</summary>
-    private const int SpecByDefault = 23;
+    /// <summary>
+    /// The least Node whose tests are split: the first of the 22 line that strips TypeScript's types where it is told nothing
+    /// of it, as every later line does.
+    /// </summary>
+    private static readonly Version Oldest = new(22, 18, 0);
+
+    /// <summary>The line between two that are kept up, whose first releases read a run's files otherwise: none of it is split.</summary>
+    private const int NotSplit = 23;
 
     /// <summary>Where a reporter of Node's prints to the console.</summary>
     private const string Console = "stdout";
@@ -89,17 +95,8 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// <summary>What has Node strip no types, and so take no TypeScript file as a test.</summary>
     private const string NoTypeScript = "--no-experimental-strip-types";
 
-    /// <summary>The first Node of the 22 line that strips TypeScript's types where it is told nothing of it.</summary>
-    private static readonly Version StripsIn22 = new(22, 18, 0);
-
-    /// <summary>The first Node past the 22 line that strips TypeScript's types where it is told nothing of it, and every one after.</summary>
-    private static readonly Version Strips = new(23, 6, 0);
-
     /// <summary>What <c>node --version</c> says.</summary>
     private static readonly Regex VersionLine = LinearRegex.Compile(@"^v(?<version>\d+\.\d+\.\d+)$");
-
-    /// <summary>The first major version of Node whose runner reads each file it is given as a pattern of its glob.</summary>
-    private const int GlobsFrom = 21;
 
     /// <summary>
     /// What a pattern of Node's glob reads as more than the character it is: a wildcard, a class's start, and the <c>(</c>
@@ -208,9 +205,8 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// <inheritdoc/>
     /// <remarks>
     /// The Node that runs is asked its version once (<see cref="VersionAsync"/>), on the leg's own machine beside its listing,
-    /// which says the reporter its whole run prints with and whether it reads each file it is given as a pattern - both kept
-    /// in the listing's <see cref="TestListing.About"/>, the reporter then the version, for each shard - and, where no option
-    /// says, whether TypeScript's files are tests. A file no pattern of that Node names alone is refused, naming why.
+    /// which says whether it is one whose tests are split and the reporter its whole run prints with, kept
+    /// in the listing's <see cref="TestListing.About"/> for each shard. A file no pattern of Node's names alone is refused, naming why.
     /// </remarks>
     public async Task<TestListing> ListAsync(SplitTests tests, CancellationToken cancellationToken)
     {
@@ -220,16 +216,16 @@ public sealed class NodeTestShards : ITestShardStrategy
         var version = await VersionAsync(tests, cancellationToken).ConfigureAwait(false);
         var files = words.Targets.Count > 0
             ? Named(tests, words.Targets)
-            : Found(tests, Typed(tests, words, version) ? [.. Endings, .. TypeScriptEndings] : Endings);
+            : Found(tests, Typed(tests, words) ? [.. Endings, .. TypeScriptEndings] : Endings);
 
-        if (files.Select(file => (File: file, Why: UnnamedBecause(file, version))).FirstOrDefault(unnamed => unnamed.Why is not null) is { Why: not null } unnamed)
+        if (files.Select(file => (File: file, Why: UnnamedBecause(file))).FirstOrDefault(unnamed => unnamed.Why is not null) is { Why: not null } unnamed)
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"node --test would be given '{unnamed.File}', and Node {version.ToString(3)} reads each file it is given as a pattern, {unnamed.Why}: no argument names that file alone. No test was run.");
+                $"node --test would be given '{unnamed.File}', and Node reads each file it is given as a pattern, {unnamed.Why}: no argument names that file alone. No test was run.");
         }
 
-        return new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files), ConsoleReporterOf(version), version.ToString(3));
+        return new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files), ConsoleReporterOf(version));
 
         // The files the command names, each as it is given, where it is a file.
         static IReadOnlyList<string> Named(SplitTests tests, IReadOnlyList<string> targets)
@@ -345,12 +341,11 @@ public sealed class NodeTestShards : ITestShardStrategy
 
     /// <summary>
     /// What the Node that runs is, by its version, asked of it once (<c>node --version</c>): what decides the reporter its whole
-    /// run prints with (<see cref="ConsoleReporterOf"/>) and, where no option says, whether it takes TypeScript's files as tests
-    /// (<see cref="Typed"/>).
+    /// run prints with (<see cref="ConsoleReporterOf"/>).
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="cancellationToken">Stops the asking.</param>
-    /// <exception cref="HarnessException">Node did not say its version.</exception>
+    /// <exception cref="HarnessException">Node did not say its version, or is none whose tests are split (<see cref="Oldest"/>).</exception>
     private static async Task<Version> VersionAsync(SplitTests tests, CancellationToken cancellationToken)
     {
         var answer = await tests.Ask(tests.Command with { Arguments = ["--version"] }, cancellationToken).ConfigureAwait(false);
@@ -359,11 +354,16 @@ public sealed class NodeTestShards : ITestShardStrategy
         {
             throw new HarnessException(
                 HarnessExit.CommandFailed,
-                $"node did not say which version it is - {answer.Said} - which says the reporter its whole run prints with, whether it reads "
-                + "each file it is given as a pattern, and whether it takes TypeScript's files as tests. No test was run.");
+                $"node did not say which version it is - {answer.Said} - which says whether its tests can be split and the reporter its "
+                + "whole run prints with. No test was run.");
         }
 
-        return Version.Parse(line.Groups["version"].Value);
+        var version = Version.Parse(line.Groups["version"].Value);
+
+        return version >= Oldest && version.Major != NotSplit ? version
+            : throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"node says it is {version.ToString(3)}, and node --test is split with Node {Oldest.ToString(3)} or a later one of 22, or with 24 or later: install one of them. No test was run.");
     }
 
     /// <summary>
@@ -371,37 +371,33 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// 22.12.0 <c>kDefaultReporter = process.stdout.isTTY ? 'spec' : 'tap'</c>, so <c>tap</c>; in 23.5.0
     /// <c>kDefaultReporter = 'spec'</c> whatever its output is (<c>lib/internal/test_runner/utils.js</c> line 127 of each, read in
     /// its own source). The change of what every run prints is semver-major, which Node ships in a major version alone, never
-    /// in a minor or a patch one: 22.12.0 reads <c>tap</c> and 23.5.0 <c>spec</c>, so the change is in no 22 and came with
-    /// 23.0.0, the one major version between them - reasoned from those two versions read, as 23.0.0's own source was not.
+    /// in a minor or a patch one: so it is in no 22, and in every line from 24 on.
     /// </summary>
     /// <param name="version">The Node that runs.</param>
     internal static string ConsoleReporterOf(Version version)
     {
         ArgumentNullException.ThrowIfNull(version);
 
-        return version.Major >= SpecByDefault ? Spec : Tap;
+        return version.Major == Oldest.Major ? Tap : Spec;
     }
 
     /// <summary>
-    /// What Node <paramref name="version"/> is given the file at <paramref name="path"/> - from where the tests start, with
-    /// <c>/</c> between - as, so it takes that file alone: from 21.0.0 its runner hands each file it is given to its glob
+    /// What Node is given the file at <paramref name="path"/> - from where the tests start, with
+    /// <c>/</c> between - as, so it takes that file alone: its runner hands each file it is given to its glob
     /// (<c>createTestFileList</c>, <c>lib/internal/test_runner/runner.js</c>), whose matchers minimatch makes
     /// (<c>lib/internal/fs/glob.js</c>, read in 22.12.0, which bundles minimatch 10.0.1), so each of <c>* ? [ (</c> is
     /// written as the class of its one character, <c>[*]</c>: minimatch 10.0.1's <c>parseClass</c>
     /// (<c>src/brace-expressions.ts</c>) reads a class of one character as that character alone, and no pattern of it as
     /// magic, so no case is folded; its parser (<c>src/ast.ts</c>) begins an extglob only at one of <c>! ? + * @</c> right
     /// before a <c>(</c>, and reads what a class holds as text. A <c>]</c> outside a class, and a <c>!</c> or a <c>#</c>
-    /// that begins it - Node's glob says <c>nonegate</c> and <c>nocomment</c> - are each themselves. Below 21.0.0 the path
-    /// is given as it is.
+    /// that begins it - Node's glob says <c>nonegate</c> and <c>nocomment</c> - are each themselves.
     /// </summary>
     /// <param name="path">The file, as the listing names it.</param>
-    /// <param name="version">The Node that runs, as it said.</param>
-    internal static string GivenAs(string path, Version version)
+    internal static string GivenAs(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        ArgumentNullException.ThrowIfNull(version);
 
-        if (version.Major < GlobsFrom || path.AsSpan().IndexOfAny(Globbed) < 0)
+        if (path.AsSpan().IndexOfAny(Globbed) < 0)
         {
             return path;
         }
@@ -424,23 +420,20 @@ public sealed class NodeTestShards : ITestShardStrategy
     }
 
     /// <summary>
-    /// Why no pattern of Node <paramref name="version"/>'s glob names the file at <paramref name="path"/> alone; null where one
-    /// does (<see cref="GivenAs"/>): from 21.0.0 its glob gives minimatch <c>windowsPathsNoEscape</c>, which reads each
+    /// Why no pattern of Node's glob names the file at <paramref name="path"/> alone; null where one
+    /// does (<see cref="GivenAs"/>): its glob gives minimatch <c>windowsPathsNoEscape</c>, which reads each
     /// <c>\</c> as <c>/</c> before anything else, so no character is escaped by one, and minimatch hands the whole pattern
     /// to brace-expansion wherever a <c>{</c> stands before a <c>}</c> (<c>braceExpand</c>, <c>src/index.ts</c>) before it
     /// reads a class, so no class keeps a brace from it.
     /// </summary>
     /// <param name="path">The file, as the listing names it.</param>
-    /// <param name="version">The Node that runs, as it said.</param>
-    internal static string? UnnamedBecause(string path, Version version)
+    internal static string? UnnamedBecause(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        ArgumentNullException.ThrowIfNull(version);
 
         var open = path.IndexOf('{', StringComparison.Ordinal);
 
-        return version.Major < GlobsFrom ? null
-            : path.Contains('\\', StringComparison.Ordinal) ? "which reads each '\\' in it as '/' between names"
+        return path.Contains('\\', StringComparison.Ordinal) ? "which reads each '\\' in it as '/' between names"
             : open >= 0 && path.IndexOf('}', open + 1) > open ? "whose braces it expands before it reads anything else, which no class or escape keeps them from"
             : null;
     }
@@ -449,14 +442,12 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// Whether Node takes TypeScript's files as tests too, as its runner's default pattern does where it strips their types
     /// (<c>lib/internal/test_runner/utils.js</c>, read in 22.12.0: <c>.ts</c>, <c>.mts</c> and <c>.cts</c> beside the others,
     /// where <c>--experimental-strip-types</c> holds). The last of <see cref="TypeScript"/> and <see cref="NoTypeScript"/>
-    /// given says - in <c>NODE_OPTIONS</c>, which Node reads before its command line, then on the line; where none is, the
-    /// Node that runs says by its version: it strips types of itself from 22.18.0 of the 22 line and from 23.6.0 on, read
-    /// from Node's releases, not measured.
+    /// given says - in <c>NODE_OPTIONS</c>, which Node reads before its command line, then on the line; where none is, it
+    /// does, as every Node from <see cref="Oldest"/> on does of itself, read from Node's releases, not measured.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="words">Its command, read as Node's.</param>
-    /// <param name="version">The Node that runs.</param>
-    private static bool Typed(SplitTests tests, RunnerWords words, Version version)
+    private static bool Typed(SplitTests tests, RunnerWords words)
     {
         bool? said = null;
 
@@ -465,7 +456,7 @@ public sealed class NodeTestShards : ITestShardStrategy
             said = TypeScript.Contains(option, StringComparer.Ordinal) ? true : option == NoTypeScript ? false : said;
         }
 
-        return said ?? (version >= Strips || (version.Major == StripsIn22.Major && version >= StripsIn22));
+        return said ?? true;
     }
 
     /// <summary>
@@ -521,16 +512,15 @@ public sealed class NodeTestShards : ITestShardStrategy
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
         ArgumentNullException.ThrowIfNull(listing);
 
-        // The reporter the whole run prints with, and the version of the Node that listed the files, as it said.
-        var (printed, version) = listing.About is [var reporter, var said] && Version.TryParse(said, out var read)
-            ? (reporter, read)
-            : throw new ArgumentException("A listing of node --test's names the reporter its whole run prints with, then the version of the Node that listed it.", nameof(listing));
+        var printed = listing.About is [var reporter]
+            ? reporter
+            : throw new ArgumentException("A listing of node --test's names the reporter its whole run prints with.", nameof(listing));
 
         // As many runs as hold the files, each with its own report, and Node's own report of the whole run on its console.
         return GivenText.Runs(
             Runner,
             units,
-            unit => Options.Placed(GivenAs(unit.Given!, version)),
+            unit => Options.Placed(GivenAs(unit.Given!)),
             GivenText.RoomOf(tests.Command),
             files =>
             {

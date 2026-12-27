@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -58,6 +59,19 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// <summary>The environment every child of C#'s toolchain runs with (<see cref="ResolverChildren.Environment"/>).</summary>
     private readonly Dictionary<string, string?> _environment = ResolverChildren.Environment(own, CSharpProjects.Settings);
 
+    /// <summary>
+    /// The oldest .NET SDK C# is bound with. It is the SDK a build runs, never the framework a project is built for: a project of <c>net8.0</c> or .NET Framework is bound as any
+    /// other where an SDK from this one on builds it.
+    /// </summary>
+    internal const int OldestSdk = 10;
+
+    /// <summary>Why nothing whose build runs SDK <paramref name="version"/> is bound, the one owner of the rule (<see cref="OldestSdk"/>); null where it is one C# is bound with.</summary>
+    /// <param name="version">An SDK's version, as <c>dotnet --version</c> says it.</param>
+    internal static string? TooOld(string version)
+        => int.TryParse(version.AsSpan(0, Math.Max(version.IndexOf('.', StringComparison.Ordinal), 0)), NumberStyles.None, CultureInfo.InvariantCulture, out var major) && major >= OldestSdk
+            ? null
+            : $"its build runs .NET SDK {version}, and C# is bound from .NET SDK {OldestSdk} on: install .NET SDK {OldestSdk} or later and have its global.json name that one - the frameworks it targets may stay as they are";
+
     /// <summary>The label of the line of <c>dotnet --info</c> that names the folder of the SDK it runs (<see cref="SdkAsync"/>).</summary>
     internal const string BasePath = "Base Path:";
 
@@ -84,17 +98,39 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     public int Loads { get; private set; }
 
     /// <summary>
-    /// The compiler of the SDK a build run in <paramref name="folder"/> runs, loaded once while its assemblies stand (<see cref="Of"/>); or why it
-    /// cannot be told (<see cref="SdkAsync"/>), each said of the folder: <c>dotnet --version</c> failed or named none, <c>dotnet --info</c>
-    /// failed, or its <c>--info</c> names no <see cref="BasePath"/>.
+    /// The compiler of the SDK a build run in <paramref name="folder"/> runs, loaded once while its assemblies stand (<see cref="Of"/>); the one that reads and binds nothing (<see cref="Reader"/>) where that SDK is
+    /// older than C# is bound with, none is told, or its compiler binds nothing (<see cref="CSharpCompiler.Unbound"/>): each project is then refused by its own folder's answer, which says why (<see cref="SdkFolderAsync"/>).
     /// </summary>
     /// <param name="folder">Where the build is run.</param>
     /// <param name="cancellationToken">Stops the questions.</param>
-    public async Task<(CSharpCompiler? Compiler, string? Why)> OfAsync(string folder, CancellationToken cancellationToken)
+    public async Task<CSharpCompiler> OfAsync(string folder, CancellationToken cancellationToken)
+        => (await SdkAsync(folder, cancellationToken).ConfigureAwait(false)).Sdk is { } sdk && Of(sdk) is { Make: not null } binds ? binds : Reader();
+
+    /// <summary>What the compiler that reads a tree whose root's SDK binds nothing is said to be of (<see cref="Reader"/>).</summary>
+    internal const string NoSdk = "none";
+
+    /// <summary>
+    /// What reads a tree whose root's build runs an SDK older than C# is bound with (<see cref="TooOld"/>), one <c>dotnet</c> does not tell or one whose compiler binds nothing: the compiler the tool ships with, whose resolver reads what each file declares - so every test of a
+    /// project that is refused is known, and runs - and binds nothing itself: a project is refused by its own SDK (<see cref="SdkFolderAsync"/>), and one below that root whose own is new enough is bound by that
+    /// SDK's compiler, as another SDK's project of any tree is (<see cref="At"/>).
+    /// </summary>
+    private CSharpCompiler Reader()
     {
-        var (sdk, why) = await SdkAsync(folder, cancellationToken).ConfigureAwait(false);
-        return sdk is null ? (null, why) : (Of(sdk), null);
+        lock (_loaded)
+        {
+            var folder = Path.GetDirectoryName(typeof(Microsoft.CodeAnalysis.Compilation).Assembly.Location)!;
+
+            return _reader ??= CSharpCompiler.Fit(
+                new DotnetSdk(NoSdk, folder),
+                folder,
+                CSharpBoundWith.Running(NoSdk),
+                (runner, files, store) => CSharpResolver.Bound(runner, files, store, system, NoSdk, folder, this),
+                CSharpShare.Unread,
+                (files, bind, others) => CSharpShare.Open(files, NoSdk, folder, bind, others));
+        }
     }
+
+    private CSharpCompiler? _reader;
 
     /// <summary>
     /// The SDK a build run in <paramref name="folder"/> runs, as <c>dotnet</c> itself resolves it there - by the nearest
@@ -106,18 +142,21 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// global.json it finds from there, by its content -, however many trees and syncs make it: a choice whose global.json
     /// changed, or that another <c>dotnet</c> makes, is asked anew. An answer that names no SDK is kept by no one, for what it
     /// lacked - an SDK not installed yet, a <c>dotnet</c> that failed as it ran - no choice shows: it answers those waiting on
-    /// it, and the next asks again, until one is named. Nor is an ask a stop ended: the next asks again,
+    /// it and the rest of the bind it was asked in (<see cref="CodeGraphBind"/>), and the next asks again, until one is named. Nor is an ask a stop ended: the next asks again,
     /// and one waiting on it that was not stopped asks itself. Where the global.json cannot be looked at or read,
     /// <c>dotnet</c> is asked each time, as no choice is known. An SDK installed or removed while the run lasts is read by the projects' own builds,
     /// whose evaluations name the compiler each runs (<see cref="CSharpProjects"/>), never by this answer.
     /// </summary>
     /// <param name="folder">Where the build is run.</param>
     /// <param name="cancellationToken">Stops the questions.</param>
-    internal async Task<(DotnetSdk? Sdk, string? Why)> SdkAsync(string folder, CancellationToken cancellationToken)
+    internal async Task<(DotnetSdk? Sdk, string? Why)> SdkAsync(string folder, CancellationToken cancellationToken) => (await AnswerAsync(folder, cancellationToken).ConfigureAwait(false)).In(folder);
+
+    /// <summary>What <see cref="SdkAsync"/> says of <paramref name="folder"/>, as it is kept.</summary>
+    private async Task<SdkAnswer> AnswerAsync(string folder, CancellationToken cancellationToken)
     {
         if (ChoiceOf(folder) is not { } choice)
         {
-            return (await AskSdkAsync(folder, cancellationToken).ConfigureAwait(false)).In(folder);
+            return await AskSdkAsync(folder, cancellationToken).ConfigureAwait(false);
         }
 
         for (; ; )
@@ -139,12 +178,23 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
             {
                 var answer = await asked.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-                if (answer.Sdk is null)
+                if (answer is not { Sdk: null, TooOld: false })
+                {
+                    return answer;
+                }
+
+                // None told: it answers every project of the bind it was asked in, and no other.
+                var here = CodeGraphBind.Current;
+
+                if (here is null || !ReferenceEquals(answer.Under, here))
                 {
                     LetGo(choice, held);
                 }
 
-                return answer.In(folder);
+                if (ReferenceEquals(answer.Under, here))
+                {
+                    return answer;
+                }
             }
             catch (UntoldPathException)
             {
@@ -210,6 +260,11 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
             return new(null, at => $"the SDK its build runs in '{at}' cannot be told: '{CSharpProjects.Dotnet} --version' named no version");
         }
 
+        if (TooOld(asked) is { } old)
+        {
+            return new(null, _ => old) { TooOld = true };
+        }
+
         var (info, untold) = await AskAsync(["--info"], folder, new Dictionary<string, string?>(_environment, StringComparer.Ordinal) { [UiLanguage] = "en" }, cancellationToken).ConfigureAwait(false);
 
         if (untold is not null)
@@ -230,6 +285,12 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// <param name="Why">Why none is told, said of a folder; null where one is.</param>
     private sealed record SdkAnswer(DotnetSdk? Sdk, Func<string, string>? Why)
     {
+        /// <summary>Whether the SDK is told, and is one C# is not bound with (<see cref="CSharpCompilers.TooOld"/>).</summary>
+        public bool TooOld { get; init; }
+
+        /// <summary>The bind it was asked in; null under none.</summary>
+        public CodeGraphBind? Under { get; } = CodeGraphBind.Current;
+
         /// <summary>The answer for a build run in <paramref name="folder"/>.</summary>
         public (DotnetSdk? Sdk, string? Why) In(string folder) => (Sdk, Why?.Invoke(folder));
     }
@@ -270,7 +331,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// - the id of each assembly a load reads (<see cref="AssembliesAt"/>), read as a project's key, which watches them, reads
     /// them (<see cref="CSharpAssemblyIds.Told"/>): its load context - the process's one for that content (<see cref="CompilerContext.Of"/>) -, the part
     /// loaded in it, the compiler's version, and what it lacks of what the part names (<see cref="Lacking"/>). An SDK that
-    /// holds no compiler, or whose compiler cannot be loaded, or lacks anything the part names, is kept as such - said, never run:
+    /// holds no compiler, or whose compiler needs a newer .NET runtime than this process's (<see cref="NewerRuntime"/>), cannot be loaded, or lacks anything the part names, is kept as such - said, never run:
     /// whatever ends its load but a stop - an assembly or the part's own metadata that cannot be read, a type or member
     /// that cannot be resolved - is its why, naming the SDK and the folder, loaded once however often it is asked; but a place
     /// its files are in that the harness cannot look into, which goes on as it came, no answer kept, to the sync that says it
@@ -282,6 +343,20 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     public CSharpCompiler Of(DotnetSdk sdk)
     {
         ArgumentNullException.ThrowIfNull(sdk);
+
+        var place = CompilerBelow(Path.Combine(sdk.Folder, Targets));
+
+        if (TooOld(sdk.Version) is { } old)
+        {
+            return CSharpCompiler.Unfit(sdk, place, old);
+        }
+
+        // An SDK that stands where agents write - in their tree, by its global.json's sdk.paths - is run in no process of this tool's: asked
+        // here whatever this run loaded before for a tree of a person's own, and again of the very bytes loaded (CompilerContext.Of).
+        if (GraphToolchain.Current is not null && AssembliesAt(place).Where(fileSystem.IsFileOrUnlooked).Select(KeptOut).FirstOrDefault(why => why is not null) is { } kept)
+        {
+            return CSharpCompiler.Unfit(sdk, place, $"SDK '{sdk.Version}''s compiler is not loaded to bind C# with: {kept}");
+        }
 
         lock (_loaded)
         {
@@ -297,12 +372,25 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         }
     }
 
+    private string? KeptOut(string path)
+    {
+        using var opened = fileSystem.OpenRead(path);
+        return GraphToolchain.KeptOut(fileSystem, opened, path);
+    }
+
     /// <summary>
     /// What decides a load of the compiler at <paramref name="folder"/>: the id of each assembly it reads, or why it cannot be
     /// read, as a project's key reads them (<see cref="CSharpAssemblyIds.Told"/>) - one line each, in order.
     /// </summary>
     private string Decides(string folder)
         => string.Join('\n', AssembliesAt(folder).Select(path => CSharpAssemblyIds.Told(fileSystem, path, assembly: true)).Select(id => $"{id.Id}\t{id.Unread}"));
+
+    /// <inheritdoc/>
+    public async Task<(string? Folder, string? Why)> SdkFolderAsync(string folder, CancellationToken cancellationToken)
+    {
+        var (sdk, why) = await SdkAsync(folder, cancellationToken).ConfigureAwait(false);
+        return sdk is null ? (null, why) : Of(sdk).Unbound is { } unbound ? (null, unbound) : (sdk.Folder, null);
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -339,6 +427,12 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         try
         {
             var context = CompilerContext.Of(fileSystem, folder);
+
+            if (NewerRuntime(context.Assemblies) is { } newer)
+            {
+                return CSharpCompiler.Unfit(sdk, folder, $"SDK '{sdk.Version}''s compiler at '{folder}' needs the .NET runtime {newer.Major}.{newer.Minor}, and this process runs on {Environment.Version}, so it cannot be loaded to bind C# with - install that .NET runtime, or name in the tree's global.json an SDK whose compiler this process can load");
+            }
+
             var image = typeof(CSharpCompilers).Assembly.Location;
             var part = context.LoadFromAssemblyPath(image);
             var compiler = context.LoadFromAssemblyName(new AssemblyName(CompilerAssemblies[0]));
@@ -376,6 +470,26 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
             return CSharpCompiler.Unfit(sdk, folder, $"SDK '{sdk.Version}''s compiler at '{folder}' cannot be loaded to bind C# with: {ex.Message.TrimEnd('.')}");
         }
     }
+
+    /// <summary>
+    /// The newest .NET runtime an assembly of <paramref name="compiler"/> was built for, where it is newer than the one this process runs on: an SDK's compiler a system's
+    /// own packages build names the runtime that SDK ships, which a process of an earlier one never loads. Null where the process's serves each. Read of
+    /// what each assembly names, nothing it names loaded.
+    /// </summary>
+    private static Version? NewerRuntime(IEnumerable<Assembly> compiler)
+    {
+        var own = new Version(Environment.Version.Major, Environment.Version.Minor);
+
+        return compiler.Where(assembly => CompilerAssemblies.Contains(assembly.GetName().Name, StringComparer.Ordinal))
+            .SelectMany(assembly => assembly.GetReferencedAssemblies())
+            .Where(named => named is { Name: RuntimeAssembly, Version: not null })
+            .Select(named => new Version(named.Version!.Major, named.Version.Minor))
+            .Where(version => version > own)
+            .Max();
+    }
+
+    /// <summary>The assembly every other names the runtime it was built for by: its version is the runtime's.</summary>
+    private const string RuntimeAssembly = "System.Runtime";
 
     /// <summary>
     /// Each type and member of the compiler the part names that the compiler loaded beside <paramref name="part"/> lacks, by
@@ -546,10 +660,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
     /// part loaded in it binds through that compiler and hands the core its own types. One a process for each compiler, by the
     /// content of its assemblies (<see cref="Of"/>), and kept until the process ends, however many runs, trees and SDKs' folders
     /// bind with it: what a process keeps is one compiler for each distinct content it met.
-    /// Never collectible: a .NET runtime before 10.0.16 that lets a collectible context go may give the place of its thread-static
-    /// fields to the next one while other threads still hold the first's, and so write over memory that is no longer its own
-    /// (dotnet/runtime issues 134928 and 134931, mended in 10.0.16 by its pull request 136481), and the runtime this tool runs
-    /// on is the machine's.
+    /// Never collectible, for none is let go.
     /// The compiler's assemblies are read whole through the file system and loaded from what was read, so no file of the SDK is
     /// held open while the run binds with it. Each is loaded once and handed back whatever version is asked of it: the part
     /// names the version of the package it is built against, which an older SDK's compiler is below (SDK 10.0.1xx's is
@@ -574,7 +685,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         /// </summary>
         /// <param name="fileSystem">Reads the assemblies.</param>
         /// <param name="folder">The folder they are read from.</param>
-        /// <exception cref="IOException">One of them cannot be read.</exception>
+        /// <exception cref="IOException">One of them cannot be read, or stands where agents write (<see cref="GraphToolchain.KeptOut"/>).</exception>
         /// <exception cref="UnauthorizedAccessException">One of them may not be read.</exception>
         /// <exception cref="BadImageFormatException">One of them is no assembly.</exception>
         public static CompilerContext Of(IFileSystem fileSystem, string folder)
@@ -619,6 +730,12 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         private static MemoryStream Read(IFileSystem fileSystem, string path)
         {
             using var stream = fileSystem.OpenRead(path);
+
+            if (GraphToolchain.KeptOut(fileSystem, stream, path) is { } kept)
+            {
+                throw new IOException(kept);
+            }
+
             var whole = new MemoryStream();
             stream.CopyTo(whole);
             whole.Position = 0;

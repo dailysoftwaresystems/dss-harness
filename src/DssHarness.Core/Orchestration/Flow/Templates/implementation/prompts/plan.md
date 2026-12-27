@@ -43,6 +43,13 @@ holds to it.
 
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
+## The legs this repository declares
+
+Every leg of its configuration, with the system, the processor, the configuration, the sanitizer, the project and the
+toolchain it builds: read them here, and not in the configuration's own file.
+
+{orient.legs}
+
 ## How the tests are run
 
 Each item names the tests its change affects, in tests, one unit to an entry: the test classes that test what the
@@ -139,10 +146,12 @@ and says why in noClass.
    record each assumption.
 5. Design the work, then split it into items by sets of files, as many as it needs, as your instructions say. Size each item to
    one builder's cycle: as much work as one agent builds whole in a single sitting, with its tests - never more than
-   that, and never a sliver of one; an item too small to fill a builder is merged with the work beside it. Items are
-   built at the same time: none may need another's result. Leave nothing inside an item that you already know only a
-   person can give: ask it now, or, where you may not, leave it out and name it in the summary. A builder that finds
-   part of its item cannot be done says so, and a person is asked before anything of the item is folded.
+   that. An item too small to fill a builder is merged only with work it shares a file or a class with, or needs the
+   result of: parts that share no file and no class, and need nothing of each other, are items of their own, however
+   small. One change made alike at many places is one part, wherever it is made. Items are built at the same time: none may need another's result. Leave nothing inside an item that you
+   already know only a person can give: ask it now, or, where you may not, leave it out and name it in the summary. A
+   builder that finds part of its item cannot be done says so, and a person is asked before anything of the item is
+   folded.
 6. For each item write: instructions a builder with none of this conversation can follow; its definition of done -
    each behaviour, the test that pins it, and what is true of the tree when the builder reports - by the rule for a
    definition of done below, the run's base commit being `{orient.startCommit}`; the paths it owns and the paths it

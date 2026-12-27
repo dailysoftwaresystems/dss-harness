@@ -473,7 +473,18 @@ public sealed record WorkedTree(string Path)
     /// (<see cref="Orchestration.Flow.FlowStepLegs"/>).
     /// </summary>
     public IReadOnlyDictionary<string, FileSystem.FileContent>? Built { get; init; }
+
+    /// <summary>
+    /// Where the leg builds in the tree, and each file its project declares the build to make; null for a leg that builds
+    /// nothing. Never written out: it is said to the agent whose call built the leg (<see cref="Agents.AgentLegCalls.BuiltIn"/>).
+    /// </summary>
+    public WorkedBuild? Build { get; init; }
 }
+
+/// <summary>Where a leg builds, as the machine it ran on spells it.</summary>
+/// <param name="Directory">Its build directory.</param>
+/// <param name="Outputs">Each file its project declares the build to make there (<see cref="Configuration.ProjectConfig.DeclaredOutputs"/>), whole; empty where it declares none.</param>
+public sealed record WorkedBuild(string Directory, IReadOnlyList<string> Outputs);
 
 /// <summary>
 /// Collects what each leg did while the run is going on, and hands the whole set to the report at

@@ -11,6 +11,35 @@ namespace DssHarness.Tests;
 public sealed class PhpAffectedTests
 {
     /// <summary>
+    /// A change of a method alone chooses the test that runs it by another's name, which nothing but the class that takes both joins: of a trait's that stands in the
+    /// place of a base's, the test that calls the base's; of a base's a trait's with no body asks for, and of the class's own in the place of two traits', in whichever order, the
+    /// one that calls the trait's. Of a class no code makes a value of, none runs, and none is chosen.
+    /// </summary>
+    [Theory]
+    [InlineData("class Mail extends Job { use Sends; }", "$m->run()", "src/Sends.php", "php:Sends.handle")]
+    [InlineData("class Mail extends Base { use Greets; }", "$m->greet()", "src/Base.php", "php:Base.name")]
+    [InlineData("class Mail { use Greets, Sends; function name() {} function handle() {} }", "$m->sent()", "src/Mail.php", "php:Mail.handle")]
+    [InlineData("class Mail { use Sends, Other; function handle() {} }", "$m->sent()", "src/Mail.php", "php:Mail.handle")]
+    [InlineData("class Mail { use Other, Sends; function handle() {} }", "$m->sent()", "src/Mail.php", "php:Mail.handle")]
+    [InlineData("class Mail { use Sends, Other { Other::handle insteadof Sends; } }", "$m->sent()", "src/Other.php", "php:Other.handle")]
+    public void AMethodThatStandsInAnothers_ChoosesTheTestsThatCallTheOther(string mail, string call, string path, string id)
+    {
+        AffectedTree Tree(string made) => AffectedTree.Of(
+            ("composer.json", "{ \"name\": \"acme/shop\" }\n"),
+            ("phpunit.xml", "<phpunit>\n</phpunit>\n"),
+            ("src/Job.php", "<?php\nabstract class Job { abstract function handle(); function run() { $this->handle(); } }\n"),
+            ("src/Sends.php", "<?php\ntrait Sends { function handle() { return 1; } function sent() { return $this->handle(); } }\n"),
+            ("src/Other.php", "<?php\ntrait Other { function handle() { return 2; } }\n"),
+            ("src/Greets.php", "<?php\ntrait Greets { abstract function name(); function greet() { return $this->name(); } }\n"),
+            ("src/Base.php", "<?php\nclass Base { function name() { return 'a'; } }\n"),
+            ("src/Mail.php", $"<?php\n{mail}\n"),
+            ("tests/MailTest.php", $"<?php\nuse PHPUnit\\Framework\\TestCase;\nclass MailTest extends TestCase {{ public function testSends(): void {{ $m = {made}; {call}; }} }}\n"));
+
+        Assert.Equal(["tests/MailTest.php"], Tree("new Mail()").Affected(path, id).Tests.Select(test => test.Path));
+        Assert.Empty(Tree("null").Affected(path, id).Tests);
+    }
+
+    /// <summary>
     /// A path is what the code joins - by <c>.</c>, the file's own folder and those above it, PHP's separator, and the calls
     /// that keep, join or clean one, each told by the whole name the file gives it - and each text of it is part of it and
     /// no name of its own.
@@ -243,6 +272,7 @@ public sealed class PhpAffectedTests
     {
         var extract = Read("tests/CartTest.php", """
             <?php
+            use PHPUnit\Framework\Attributes\{Group, Small};
             #[Group('cart'), Small]
             class CartTest extends TestCase
             {
@@ -264,7 +294,7 @@ public sealed class PhpAffectedTests
     /// An attribute is the class's the file says it names - by a <c>use</c> of it, under another name, in a group or of the
     /// namespace above it, or written out - and says what PHPUnit's or PHP's of its last name says only where it is that
     /// one: another library's, the global namespace's and the file's own namespace's say nothing of it.
-    /// One the file says nothing of is told by its name.
+    /// One the file imports nothing of is its own namespace's, and none of PHPUnit's.
     /// </summary>
     [Fact]
     public void AnAttribute_IsTheOneTheFileSaysItNames_WhateverItsLastName()
@@ -288,7 +318,7 @@ public sealed class PhpAffectedTests
                 public function testOthers(): void {}
                 #[\Group('d'), Attributes\Group('e'), namespace\Small]
                 public function testWritten(): void {}
-                #[Large, TestDox('Is told by its name'), Deprecated]
+                #[Large, TestDox('Is of its namespace'), Deprecated]
                 public function testUnsaid(): void {}
                 #[Test]
                 public function others(): void {}
@@ -300,12 +330,13 @@ public sealed class PhpAffectedTests
             """);
 
         Assert.Equal(
-            [Row("testRouted"), Row("testUnits", tags: "a,small,T-1,b,c"), Row("testOthers"), Row("testWritten"), Row("testUnsaid", title: "Is told by its name", tags: "large")],
+            [Row("testRouted"), Row("testUnits", tags: "a,small,T-1,b,c"), Row("testOthers"), Row("testWritten"), Row("testUnsaid")],
             RunnerTestRow.Of(extract));
         Assert.DoesNotContain(extract.Nodes, node => node.WithHolder);
-        Assert.Equal(
-            [("overrides", CodeEdgeKinds.Overrides)],
-            extract.References.Where(reference => reference.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Overrides).Select(reference => (reference.Name, reference.Kind)));
+
+        // Each method asks its bases for one of its name; only what PHP's own #[Override] marks says there is one.
+        Assert.Equal(["overrides"], extract.References.Where(reference => reference is { Kind: CodeEdgeKinds.Overrides, Probe: false }).Select(reference => reference.Name));
+        Assert.DoesNotContain(extract.References, reference => reference.Kind == CodeEdgeKinds.Calls);
 
         static RunnerTestRow Row(string name, string? title = null, string? tags = null)
             => new($"php:Tests.CartTest.{name}", CodeTestFrameworks.PhpUnit, name, Title: title, ByType: true, Tags: tags);
@@ -464,7 +495,7 @@ public sealed class PhpAffectedTests
             trait Checks
             {
                 public function testNamed(): void {}
-                #[Test]
+                #[\PHPUnit\Framework\Attributes\Test]
                 public function marked(): void {}
             }
             interface Opens { public function testOpens(): void; }
@@ -499,7 +530,7 @@ public sealed class PhpAffectedTests
         Assert.Equal(
             [
                 ("php:Tests.Orders", "byType"), ("php:Tests.Orders.testOpens", "byType listed"), ("php:Tests.Middle", "byType none"),
-                ("php:Tests.ShopTest", "test base"), ("php:Tests.ShopTest.testShop", "test listed"),
+                ("php:Tests.ShopTest", "byType"), ("php:Tests.ShopTest.testShop", "byType listed"),
             ],
             Marks(built));
         Assert.All(RunnerTestRow.Of(extract).Concat(RunnerTestRow.Of(built)), row => Assert.True(row.ByType, row.Id));
@@ -913,7 +944,7 @@ public sealed class PhpAffectedTests
 
     /// <summary>
     /// Each of Pest's tests is given the top of what Pest loads from its folder of tests - exactly, where it loads one file,
-    /// and each a candidate where it loads several - not of a file of the name elsewhere, nor of another package's folder;
+    /// and each a candidate where it loads several, a file of its folder <c>Helpers</c> among them - not of a file of the name elsewhere, nor of another package's folder;
     /// and the dataset it names, wherever that is declared. A dataset no file declares shows its limit, and no file to
     /// load is no limit.
     /// </summary>
@@ -923,6 +954,8 @@ public sealed class PhpAffectedTests
         var linked = Link(
             ("tests/Pest.php", "<?php\nuses(Tests\\Base::class)->in('Feature');\n"),
             ("tests/Expectations.php", "<?php\nexpect()->extend('toBeOne', fn () => one());\n"),
+            ("tests/Helpers/deep/Carts.php", "<?php\nfunction cart() {}\nboot();\n"),
+            ("tests/Feature/Helpers/Carts.php", "<?php\nfeature();\n"),
             ("tests/Feature/Pest.php", "<?php\nother();\n"),
             ("tests/Datasets/Emails.php", "<?php\ndataset('emails', fn () => mails());\n"),
             ("tests/Feature/CartTest.php", "<?php\nit('adds', fn () => add())->with('emails');\n"),
@@ -935,6 +968,7 @@ public sealed class PhpAffectedTests
                 ("php:other/tests/OtherTest.php.'others'", "php:other/tests/Pest.php.(script)", CodeConfidences.Exact),
                 ("php:tests/Feature/CartTest.php.'adds'", "php:tests/Datasets/Emails.php.emails", CodeConfidences.Exact),
                 ("php:tests/Feature/CartTest.php.'adds'", "php:tests/Expectations.php.(script)", CodeConfidences.Candidates),
+                ("php:tests/Feature/CartTest.php.'adds'", "php:tests/Helpers/deep/Carts.php.(script)", CodeConfidences.Candidates),
                 ("php:tests/Feature/CartTest.php.'adds'", "php:tests/Pest.php.(script)", CodeConfidences.Candidates),
             ],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.References).Select(edge => (edge.From, edge.To, edge.Confidence))
@@ -947,11 +981,11 @@ public sealed class PhpAffectedTests
 
     /// <summary>
     /// <c>$this</c>, <c>self</c> and <c>static</c> written in no type - a Pest test's closure, which <c>uses()</c> binds a
-    /// test case to - say a value of no type the file says, so a member of theirs is any of its name, a trait's the test
-    /// case uses among them; written in a type, they are the type's own still, and no other type's member of the name.
+    /// test case to - say a value of no type the file says, so a member of theirs is bound to nothing, whatever declares one of its
+    /// name; written in a type, they are the type's own still, and no other type's member of the name.
     /// </summary>
     [Fact]
-    public void ThisInNoType_IsAValueOfNoType_WhoseMembersAreFoundByTheirNames()
+    public void ThisInNoType_IsAValueOfNoType_WhoseMembersAreBoundToNothing()
     {
         const string Members = "function signIn() { } static function make() { } static function reset() { } public $user; const LIMIT = 1;";
         const string Uses = "$this->signIn(); self::make(); static::reset(); $limit = self::LIMIT; return $this->user;";
@@ -970,16 +1004,6 @@ public sealed class PhpAffectedTests
                 ("php:Tests.TestCase.own", "php:Tests.SignsIn.make", CodeEdgeKinds.Calls),
                 ("php:Tests.TestCase.own", "php:Tests.SignsIn.reset", CodeEdgeKinds.Calls),
                 ("php:Tests.TestCase.own", "php:Tests.SignsIn.signIn", CodeEdgeKinds.Calls),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.$user", CodeEdgeKinds.Uses),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.LIMIT", CodeEdgeKinds.Uses),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.make", CodeEdgeKinds.Calls),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.reset", CodeEdgeKinds.Calls),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:App.Other.signIn", CodeEdgeKinds.Calls),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.$user", CodeEdgeKinds.Uses),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.LIMIT", CodeEdgeKinds.Uses),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.make", CodeEdgeKinds.Calls),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.reset", CodeEdgeKinds.Calls),
-                ("php:tests/Feature/CartTest.php.'adds'", "php:Tests.SignsIn.signIn", CodeEdgeKinds.Calls),
             ],
             linked.Edges.Where(edge => edge.From is "php:Tests.TestCase.own" or "php:tests/Feature/CartTest.php.'adds'" && edge.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Uses)
                 .Select(edge => (edge.From, edge.To, edge.Kind)).OrderBy(edge => edge.From, StringComparer.Ordinal).ThenBy(edge => edge.To, StringComparer.Ordinal));
@@ -1023,21 +1047,21 @@ public sealed class PhpAffectedTests
     {
         var help = new PhpExtractor().Help;
 
-        Assert.Equal(9, new PhpExtractor().Version);
+        Assert.Equal(10, new PhpExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(
             [
-                "inferred-types", "string-classes", "name-case", "variable-calls", "reflection", "computed-includes", "ambiguous-includes", "computed-paths", "folder-helpers",
+                "undeclared-types", "string-classes", "two-of-a-name", "variable-calls", "reflection", "computed-includes", "ambiguous-includes", "computed-paths", "folder-helpers",
                 "other-patterns", "unclosed", "closures", "test-classes", "pest-datasets", "pest-files", "framework-calls", "template-engines",
             ],
             help.DoesNotSee.Select(limit => limit.Name));
         Assert.Equal(
             [
-                (PhpReading.VariableCall, "variable-calls"), (PhpReading.Reflection, "reflection"), (PhpReading.UnfollowedInclude, "computed-includes"),
+                (CodeGraphLimit.Untyped, "undeclared-types"), (CodeGraphLimit.Candidates, "two-of-a-name"), (PhpReading.VariableCall, "variable-calls"), (PhpReading.Reflection, "reflection"), (PhpReading.UnfollowedInclude, "computed-includes"),
                 (CodeGraphLimit.CandidateImports, "ambiguous-includes"), (PhpReading.Unclosed, "unclosed"),
             ],
-            ((string[])[PhpReading.VariableCall, PhpReading.Reflection, PhpReading.UnfollowedInclude, CodeGraphLimit.CandidateImports, PhpReading.Unclosed])
+            ((string[])[CodeGraphLimit.Untyped, CodeGraphLimit.Candidates, PhpReading.VariableCall, PhpReading.Reflection, PhpReading.UnfollowedInclude, CodeGraphLimit.CandidateImports, PhpReading.Unclosed])
                 .Select(sign => (sign, Assert.Single(help.DoesNotSee, limit => limit.Signs.Contains(sign)).Name)));
     }
 

@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -43,13 +44,13 @@ public sealed partial class FlowCoordinator
     /// <param name="before">The plan as it was.</param>
     private JsonObject With(JsonNode answer, PlanBefore before)
     {
-        var plan = before.Plan?.DeepClone() as JsonObject ?? [];
+        var plan = before.Plan?.Copy() as JsonObject ?? [];
 
         foreach (var name in new[] { _definition.Amend?.Judged, "preExisting" }.OfType<string>())
         {
             if ((answer as JsonObject)?.TryGetPropertyValue(name, out var own) == true)
             {
-                plan[name] = own?.DeepClone();
+                plan[name] = own?.Copy();
             }
         }
 
@@ -122,7 +123,7 @@ public sealed partial class FlowCoordinator
         {
             var answer = With(visit.Output!, before);
 
-            if (!JsonNode.DeepEquals(visit.Output, answer))
+            if (!JsonWalk.Same(visit.Output, answer))
             {
                 visit.Output = answer;
                 WriteStepRecordOf(visit);
@@ -137,7 +138,7 @@ public sealed partial class FlowCoordinator
                 continue;
             }
 
-            if (UseOutputs(loop, loop.Children[^1]) is null && !JsonNode.DeepEquals(read, loop.Output))
+            if (UseOutputs(loop, loop.Children[^1]) is null && !JsonWalk.Same(read, loop.Output))
             {
                 WriteStepRecordOf(loop);
             }

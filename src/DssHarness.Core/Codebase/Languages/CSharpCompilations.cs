@@ -62,7 +62,12 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
     /// base names no place of the main checkout. A step each character.
     /// </summary>
     /// <param name="why">The reason, as it was made.</param>
-    internal string Said(string why) => PathsInText.FromRoot(why, Root, Place, Paths);
+    internal string Said(string why) => PathsInText.FromRoot(AsGiven?.Invoke(why) ?? why, Root, Place, Paths);
+
+    /// <summary>What writes a text's paths of the tree, and of the place the resolver keeps of it, as each is given here (<see cref="CodeGraphTreeRoot.Spelling"/>): a tool names them by where their links lead too. Null where that is the same.</summary>
+    internal Func<string, string>? AsGiven => _asGiven.Value;
+
+    private readonly Lazy<Func<string, string>?> _asGiven = new(() => CodeGraphTreeRoot.Spelling(fileSystem, root, place));
 
     /// <summary>
     /// The other compilers' shares of each bind its projects are compiled in (<see cref="ICompilerBinds"/>), which compile each
@@ -228,29 +233,32 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
         {
             Work.Step();
 
-            // A file its line names twice, spelled two ways too, is compiled once, as its compiler does.
-            if (!named.Add(Path.GetFullPath(source.Path)))
+            // A file its line names twice, spelled two ways too, is compiled once, as its compiler does; and one it names through the
+            // folder above - a source of another folder's - is known by where it leads, as a version and every table name it.
+            var full = Path.GetFullPath(source.Path);
+
+            if (!named.Add(full))
             {
                 continue;
             }
 
-            if (Version is { } version && version.Texts.TryGetValue(source.Path, out var held))
+            if (Version is { } version && version.Texts.TryGetValue(full, out var held))
             {
                 // A source the version holds none of is none of what its build compiles there.
                 if (held is not null)
                 {
-                    sources.Add(source.Path);
+                    sources.Add(full);
                 }
 
                 continue;
             }
 
-            if (!fileSystem.IsFile(source.Path, out var unlooked))
+            if (!fileSystem.IsFile(full, out var unlooked))
             {
-                return new CSharpPlanned(project, build.TargetFramework, [], [], NotThere(source.Path, unlooked), Compiles: false) { Build = build, CommandLine = parsed };
+                return new CSharpPlanned(project, build.TargetFramework, [], [], NotThere(full, unlooked), Compiles: false) { Build = build, CommandLine = parsed };
             }
 
-            sources.Add(source.Path);
+            sources.Add(full);
         }
 
         sources.AddRange(Work.Each(Version?.Added.GetValueOrDefault(project) ?? []));
@@ -271,6 +279,7 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
         {
             Build = build,
             CommandLine = parsed,
+            Razor = generated?.Razor is { } files ? made.Where(files.ContainsKey).ToDictionary(file => file, file => files[file], StringComparer.Ordinal) : null,
         };
     }
 
@@ -305,14 +314,19 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
     }
 
     /// <summary>
-    /// The first error of <paramref name="diagnostics"/> as the code has them, by where each begins, its id, then its message; null where none is one. The compiler binds
+    /// The first error of <paramref name="diagnostics"/> as the code has them (<see cref="Errors"/>); null where none is one.
+    /// </summary>
+    internal static Diagnostic? FirstError(IEnumerable<Diagnostic> diagnostics) => Errors(diagnostics).FirstOrDefault();
+
+    /// <summary>
+    /// The errors of <paramref name="diagnostics"/> as the code has them, by where each begins, its id, then its message. The compiler binds
     /// declarations at once and gives its errors as they come, so the first it gives is another from run to run, and what is said of it would be too.
     /// Of an attribute it finds by neither name it gives two alike, and the one of the name as the code writes it comes first here: the other's goes on where that ends.
     /// </summary>
-    internal static Diagnostic? FirstError(IEnumerable<Diagnostic> diagnostics)
+    internal static IEnumerable<Diagnostic> Errors(IEnumerable<Diagnostic> diagnostics)
         => diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
             .OrderBy(error => error.Location.SourceSpan.Start).ThenBy(error => error.Id, StringComparer.Ordinal)
-            .ThenBy(error => error.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparer.Ordinal).FirstOrDefault();
+            .ThenBy(error => error.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparer.Ordinal);
 
     /// <summary>Why a command line does not read, as the compiler's parser that read it says it: its first error; null where it found none.</summary>
     /// <param name="parsed">A command line, parsed (<see cref="Parse"/>).</param>
@@ -541,7 +555,7 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
         => (generated ? TextOf(fileSystem, path) : Read(path)) is { } text ? CSharpSyntaxTree.ParseText(SourceText.From(text), options, path) : null;
 
     /// <summary>The text of the file at <paramref name="path"/>, the version's where these are made of one that holds it (<see cref="Version"/>); null where it is not there.</summary>
-    private string? Read(string path) => Version is { } version && version.Texts.TryGetValue(path, out var text) ? text : Reads.TextOf(path);
+    internal string? Read(string path) => Version is { } version && version.Texts.TryGetValue(path, out var text) ? text : Reads.TextOf(path);
 
     /// <summary>The text of the source at <paramref name="path"/> as <paramref name="fileSystem"/> holds it (<see cref="SourceReads.TextOf(IFileSystem, string)"/>); null where it is not there.</summary>
     /// <param name="fileSystem">The file system the source is read through.</param>
@@ -868,7 +882,7 @@ public sealed class CSharpCompiling
 
         return _built[_plans[project][build]].Compilation is { } compilation
             && DocumentationCommentId.GetSymbolsForDeclarationId(documented, compilation).FirstOrDefault(symbol => SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly)) is { } declared
-                ? new CompilerDeclared([.. CSharpBinder.SpotsOf(declared).Select(spot => (spot.Tree.FilePath, spot.At))], CSharpBinder.ItsTypes(declared))
+                ? new CompilerDeclared([.. CSharpBinder.SpotsOf(declared).Select(spot => _built[_plans[project][build]].Razor.Spot(spot.Tree, spot.At))], CSharpBinder.ItsTypes(declared))
                 : CompilerDeclared.Nowhere;
     }
 
@@ -1180,6 +1194,7 @@ public sealed class CSharpCompiling
             Outputs = outputs,
             Unreferenced = unreferenced,
             Across = across,
+            Razor = CSharpRazorTrees.Of(plan.Razor, _compilations.Paths, _compilations.Read),
             Untold = untold,
             Unkept = unkept,
             Refused = refused,
@@ -1297,6 +1312,12 @@ public sealed record CSharpPlanned(string Project, string TargetFramework, IRead
     /// - whether or not the build compiles; null where it does not read, or the build tool gave none.
     /// </summary>
     public CSharpCommandLineArguments? CommandLine { get; init; }
+
+    /// <summary>Each of <see cref="Generated"/> that is of a Razor file, with that file, both by their full paths (<see cref="CSharpGenerated.Razor"/>); null where none is.</summary>
+    public IReadOnlyDictionary<string, string>? Razor { get; init; }
+
+    /// <summary>The files a build compiles of the repository's, among others: its sources, and each Razor file what its generator wrote of is compiled.</summary>
+    internal IEnumerable<string> Compiled => Razor is null ? Sources : Sources.Concat(Razor.Values.Distinct(StringComparer.Ordinal));
 }
 
 /// <summary>
@@ -1454,6 +1475,9 @@ public sealed record CSharpCompiled(string Project, string TargetFramework, CSha
 
     /// <summary>Each project of the repository another compiler compiles that the compilation references, by the metadata that compiler emits of it.</summary>
     internal IReadOnlyList<CSharpAcross> Across { get; init; } = [];
+
+    /// <summary>The trees of the compilation that are what the SDK's Razor generator wrote of a file.</summary>
+    internal CSharpRazorTrees Razor { get; init; } = CSharpRazorTrees.None;
 
     /// <summary>Whether it stands for a project not read, as its plan says (<see cref="CSharpPlanned.ProjectUnread"/>): no compilation, its project's why.</summary>
     public bool ProjectUnread { get; init; }

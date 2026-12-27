@@ -226,7 +226,7 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
             var number = _taken;
             (_next, _taken) = (_next + sizeof(int) + bytes.Length, _taken + 1);
 
-            using var document = JsonDepth.ParseDocument(bytes);
+            var document = JsonDepth.ParseDocument(bytes);
 
             return document.RootElement.TryGetProperty(HeldMember, out _) && _held.Remove(number, out var held) ? held : Made(document.RootElement);
         }
@@ -291,15 +291,12 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
                 new JsonObject
                 {
                     [TypeMember] = named,
-                    [EventMember] = JsonSerializer.SerializeToNode(@event, type, Options),
+                    [EventMember] = JsonDepth.ToNode(@event, type, Options),
                 },
                 Options);
 
             // Read back as it will be: an event its reader cannot make is held instead, never lost when it is taken.
-            using (var document = JsonDepth.ParseDocument(written))
-            {
-                _ = Made(document.RootElement);
-            }
+            _ = Made(JsonDepth.ParseDocument(written).RootElement);
 
             return Framed(written);
         }
@@ -311,7 +308,7 @@ public sealed class EventSpill(IFileSystem fileSystem, string path) : IDisposabl
 
     /// <summary>The event a record names the type and members of, made again.</summary>
     /// <exception cref="JsonException">The record names no event this build makes.</exception>
-    private static RunEvent Made(JsonElement record)
+    private static RunEvent Made(JsonPart record)
     {
         var type = Type.GetType(record.GetProperty(TypeMember).GetString() ?? string.Empty, throwOnError: false);
 

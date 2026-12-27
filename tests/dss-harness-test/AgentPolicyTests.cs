@@ -322,10 +322,10 @@ public sealed partial class AgentPolicyTests
         var windows = OperatingSystem.IsWindows();
 
         Assert.Equal(
-            windows ? AgentPolicyAnswer.Allow : new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{named}' is outside the paths this step may write: a/**"),
+            windows ? AgentPolicyAnswer.Allow : new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{named}' is outside the paths this step may write: a/**, .temp/**"),
             ground.Policy(writes: ["a/**"]).Write(named));
         Assert.Equal(
-            windows ? new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{named}' is outside the paths this step may write: a?b") : AgentPolicyAnswer.Allow,
+            windows ? new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{named}' is outside the paths this step may write: a?b, .temp/**") : AgentPolicyAnswer.Allow,
             ground.Policy(writes: ["a?b"]).Write(named));
         Assert.Equal(
             windows ? new AgentPolicyAnswer.Denied("Write(a/**)", AgentPolicySource.Config, $"'{named}' is denied by Write(a/**), a restriction of agentPolicy.restrictions") : AgentPolicyAnswer.Allow,
@@ -570,7 +570,7 @@ public sealed partial class AgentPolicyTests
 
     /// <summary>
     /// A Run rule declared is refused as retired before its pattern is read: one whose pattern would not read either is
-    /// told to be deleted, never to be mended, for no agent runs a command.
+    /// told to be deleted, never to be mended, for no agent runs a command line.
     /// </summary>
     [Fact]
     public void ADeclaredRunRule_IsRefusedAsRetired_WhateverItsPatternSays()
@@ -581,7 +581,7 @@ public sealed partial class AgentPolicyTests
         });
 
         Assert.Equal(
-            ["agentPolicy.restrictions[0] 'Run(git push o*)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule"],
+            ["agentPolicy.restrictions[0] 'Run(git push o*)' is no longer read: no agent runs a command line, and no rule narrows which program its run capability runs; delete the rule"],
             problems);
     }
 
@@ -805,10 +805,10 @@ public sealed partial class AgentPolicyTests
         var notes = Path.Combine(ground.Worktree, "docs", "notes.md");
 
         Assert.Equal(
-            $"'{generated}' is outside the paths this step may write: docs/generated, *.md; 'docs/generated' names a file: a directory to be made is written 'docs/generated/'",
+            $"'{generated}' is outside the paths this step may write: docs/generated, *.md, .temp/**; 'docs/generated' names a file: a directory to be made is written 'docs/generated/'",
             Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(generated)).Reason);
         Assert.Equal(
-            $"'{notes}' is outside the paths this step may write: docs/generated, *.md; '*.md' names the root's own: '**/*.md' names any depth",
+            $"'{notes}' is outside the paths this step may write: docs/generated, *.md, .temp/**; '*.md' names the root's own: '**/*.md' names any depth",
             Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(notes)).Reason);
         Assert.Equal(AgentPolicyAnswer.Allow, ground.Policy(writes: ["docs/generated/", "**/*.md"]).Write(generated));
         Assert.Equal(AgentPolicyAnswer.Allow, ground.Policy(writes: ["docs/generated/", "**/*.md"]).Write(notes));
@@ -830,14 +830,14 @@ public sealed partial class AgentPolicyTests
         var elsewhere = Path.Combine(ground.Worktree, "lib", "calc.c");
 
         Assert.Equal(
-            $"'{generated}' is outside the paths this step may write: docs/generated, src, *.md; 'docs/generated' names a file: a directory to be made is written 'docs/generated/'; "
+            $"'{generated}' is outside the paths this step may write: docs/generated, src, *.md, .temp/**; 'docs/generated' names a file: a directory to be made is written 'docs/generated/'; "
                 + "no path is taken for a directory of the run's start tree, which could not be read: the run names no commit it started from",
             Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(generated)).Reason);
         Assert.Equal(
-            $"'{notes}' is outside the paths this step may write: docs/generated, src, *.md; '*.md' names the root's own: '**/*.md' names any depth",
+            $"'{notes}' is outside the paths this step may write: docs/generated, src, *.md, .temp/**; '*.md' names the root's own: '**/*.md' names any depth",
             Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(notes)).Reason);
         Assert.Equal(
-            $"'{elsewhere}' is outside the paths this step may write: docs/generated, src, *.md",
+            $"'{elsewhere}' is outside the paths this step may write: docs/generated, src, *.md, .temp/**",
             Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(elsewhere)).Reason);
     }
 
@@ -1105,7 +1105,7 @@ public sealed partial class AgentPolicyTests
         var beneath = Path.GetFullPath(Path.Combine(ground.Worktree, "STRASSE", "x.txt"));
 
         Assert.Equal(
-            new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{beneath}' is outside the paths this step may write: src/**"),
+            new AgentPolicyAnswer.Denied("the step's writes", AgentPolicySource.Builtin, $"'{beneath}' is outside the paths this step may write: src/**, .temp/**"),
             ground.Policy(worktree: Path.Combine(ground.Worktree, "stra\u00DFe"), writes: ["src/**"]).Write(beneath));
     }
 
@@ -1372,7 +1372,7 @@ public sealed partial class AgentPolicyTests
 
         Assert.Equal("the step's writes", denied.Rule);
         Assert.Equal(
-            $"'{Path.GetFullPath(Path.Combine(ground.Worktree, "src", "b", "file.cs"))}' is outside the paths this step may write: src/a/**, tests/a/**",
+            $"'{Path.GetFullPath(Path.Combine(ground.Worktree, "src", "b", "file.cs"))}' is outside the paths this step may write: src/a/**, tests/a/**, .temp/**",
             denied.Reason);
 
         // A write outside the worktree - its work directory - is not narrowed by them.
@@ -1395,7 +1395,7 @@ public sealed partial class AgentPolicyTests
         var policy = ground.Policy(writes: ["Makefile"], stepStart: start);
 
         string Outside(params string[] relative)
-            => $"'{Path.GetFullPath(Path.Combine([ground.Worktree, .. relative]))}' is outside the paths this step may write: Makefile";
+            => $"'{Path.GetFullPath(Path.Combine([ground.Worktree, .. relative]))}' is outside the paths this step may write: Makefile, .temp/**";
 
         Assert.Equal(AgentPolicyAnswer.Allow, policy.Delete("calc.o", untracked: true));
         Assert.Equal(AgentPolicyAnswer.Allow, policy.Delete("out/deps.o", untracked: true));

@@ -102,6 +102,7 @@ public sealed class OrientRunner(
             // nothing it could be read on.
             ["ciConfigured"] = config.Ci.Unset().Count == 0 && baseBranch is not null && checkout.OnForge,
             ["hasMutations"] = MutationService.Declares(context, fileSystem),
+            ["legs"] = new JsonArray([.. legs.Select(leg => (JsonNode)LegOf(config, leg))]),
             ["tests"] = new JsonArray([.. legs.Select(leg => TestsOf(config, leg)).OfType<JsonNode>()]),
 
             // One for each way that is missing, named by the first leg asked for that would use it: what builds one
@@ -163,6 +164,23 @@ public sealed class OrientRunner(
             }
         }
     }
+
+    /// <summary>
+    /// What <paramref name="leg"/> builds and for what, as the configuration declares it: its system and processor, its
+    /// configuration, its sanitizer, null where it names none, its project - the default where it names none, null where there
+    /// is none - and the toolchain its variant is keyed by (<see cref="VariantKey.For"/>).
+    /// </summary>
+    private static JsonObject LegOf(Configuration.HarnessConfig config, SelectedLeg leg)
+        => new()
+        {
+            ["name"] = leg.Name,
+            ["os"] = leg.Leg.Os,
+            ["processor"] = leg.Leg.Processor,
+            ["config"] = leg.Leg.Config,
+            ["sanitizer"] = leg.Leg.Sanitizer,
+            ["project"] = VariantKey.ProjectFor(config, leg.Leg)?.Name,
+            ["toolchain"] = VariantKey.For(config, leg.Leg, leg.Leg.Os).Toolchain,
+        };
 
     /// <summary>
     /// How <paramref name="leg"/> tests, where it does - its test invocation as <see cref="TestInvocationResolver"/>

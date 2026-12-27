@@ -120,7 +120,7 @@ public static partial class CodeGraphLinker
 
     /// <summary>What one file holds of the keys a finding may read (<see cref="PartsHeld"/>), by their hashes, with the places in its extract of the nodes that hold each.</summary>
     /// <param name="File">The file, as it was given.</param>
-    /// <param name="Parts">What it holds of each key, as the link reads it.</param>
+    /// <param name="Parts">What it holds of each key.</param>
     /// <param name="Nodes">The nodes that hold one.</param>
     internal sealed record FileParts(CodeGraphFile File, IReadOnlyDictionary<uint, List<object>> Parts, IReadOnlyDictionary<uint, HashSet<int>> Nodes)
     {
@@ -133,12 +133,10 @@ public static partial class CodeGraphLinker
     {
         private readonly LinkKeyHashes _hashes;
         private readonly Linking _linking;
-        private readonly Func<LinkTree?> _tree;
 
-        /// <summary>A reader of the files of a tree at <paramref name="root"/>, each as a link of <paramref name="tree"/> reads it: in the scope a directory above it names there. As it is given while there is none.</summary>
-        public PartsReader(CodeGraphTreeRoot root, Func<LinkTree?>? tree = null)
+        /// <summary>A reader of the files of a tree at <paramref name="root"/>.</summary>
+        public PartsReader(CodeGraphTreeRoot root)
         {
-            _tree = tree ?? (() => null);
             var (nothing, keys) = (new HashSet<string>(), new LinkKeys(told: true));
             _hashes = LinkKeyHashes.Following(keys);
             _linking = new Linking(memory: null, [], [], [], root, new LinkedPart(nothing, nothing, nothing, nothing, keys));
@@ -148,7 +146,7 @@ public static partial class CodeGraphLinker
         public FileParts Of(CodeGraphFile file, IReadOnlySet<uint>? asked = null)
         {
             var nodes = new Dictionary<int, List<int>>();
-            var parts = _linking.PartsByNodeOf(_tree() is { } tree ? Linking.ReadIn(file, tree) : file, nodes, asked);
+            var parts = _linking.PartsByNodeOf(file, nodes, asked);
 
             return new FileParts(file, By(parts, held => held, static (all, more) => all.AddRange(more)), By(nodes, held => held.ToHashSet(), static (all, more) => all.UnionWith(more)));
         }
@@ -175,14 +173,14 @@ public static partial class CodeGraphLinker
     }
 
     /// <summary>
-    /// <paramref name="held"/>'s file with the nodes alone at <paramref name="nodes"/>, which hold each key of <paramref name="asked"/> a node of it does, and of its references none but their bases: to every finding that
+    /// <paramref name="held"/>'s file with the nodes alone at <paramref name="nodes"/>, which hold each key of <paramref name="asked"/> a node of it does, of its references none but their bases, and of the edges its compiler says those at <paramref name="edges"/>: to every finding that
     /// reads no other key of it, the same file (<see cref="Relink"/>'s own rule). The file whole where what is left holds one of those keys otherwise.
     /// </summary>
-    internal static CodeGraphFile Cut(FileParts held, IReadOnlySet<uint> asked, HashSet<int> nodes, PartsReader reader)
+    internal static CodeGraphFile Cut(FileParts held, IReadOnlySet<uint> asked, HashSet<int> nodes, IReadOnlyCollection<int> edges, PartsReader reader)
     {
         var extract = held.File.Extract!;
 
-        if (nodes.Count == extract.Nodes.Count)
+        if (nodes.Count == extract.Nodes.Count && edges.Count == (extract.Edges?.Count ?? 0))
         {
             return held.File;
         }
@@ -191,7 +189,7 @@ public static partial class CodeGraphLinker
         var ids = kept.Select(node => node.Id).ToHashSet();
         var cut = held.File with
         {
-            Extract = extract with { Nodes = kept, References = [.. held.Bases.Where(reference => ids.Contains(reference.From))], Literals = [] },
+            Extract = extract with { Nodes = kept, References = [.. held.Bases.Where(reference => ids.Contains(reference.From))], Edges = edges.Count == 0 ? null : [.. edges.Select(at => extract.Edges![at])], Literals = [] },
         };
         var left = reader.Of(cut, asked).Parts;
 
@@ -201,10 +199,6 @@ public static partial class CodeGraphLinker
     /// <summary>Whether the last rounds of <paramref name="one"/> and <paramref name="other"/>, two links, hold the bases of <paramref name="type"/> otherwise.</summary>
     internal static bool BasesMoved(CodeGraphLinked one, CodeGraphLinked other, QualifiedName type)
         => !string.Equals(Linking.RanksText(one.Memory!.Rounds[^1].Bases.GetValueOrDefault(type)), Linking.RanksText(other.Memory!.Rounds[^1].Bases.GetValueOrDefault(type)), StringComparison.Ordinal);
-
-    /// <summary>The language and the directory a file names the scope of (<see cref="ExtractImport.Namespace"/>), with the scope: what every file of that language under it is read in; none where it names none.</summary>
-    internal static (string Directory, string Language, string Scope)? ScopeNamedBy(CodeGraphFile? file)
-        => file is not null && Linking.Naming(file) is { } named ? (CodeGraphIds.DirectoryOf(file.Path), named.Language, named.Scope) : null;
 
     private sealed partial class Linking
     {
@@ -253,11 +247,5 @@ public static partial class CodeGraphLinker
 
         /// <summary>A type's ranks of bases written out (<see cref="Ranks"/>).</summary>
         public static string RanksText(List<string[]>? ranks) => Ranks(ranks);
-
-        /// <summary><paramref name="file"/> as a link of <paramref name="tree"/> reads it, its nodes each at its place (<see cref="InFolderScope"/>).</summary>
-        public static CodeGraphFile ReadIn(CodeGraphFile file, LinkTree tree) => InFolderScope(file, tree.Folder, was: null).Read;
-
-        /// <summary>The scope <paramref name="file"/> names for its language's files under its directory (<see cref="NamedBy"/>).</summary>
-        public static (string Language, string Scope)? Naming(CodeGraphFile file) => NamedBy(file);
     }
 }

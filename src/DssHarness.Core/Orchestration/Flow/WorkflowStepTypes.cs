@@ -168,7 +168,7 @@ public static class WorkflowStepTypes
             "graphify-codebase",
             [
                 new("in", "the create-agent step whose agent's worktree it syncs the view of, held against the base - the base synced first where the run has none; an agent that only reads has the base for its view"),
-                new("rebuild", "extract every file of the tree it syncs again, reusing no extract"),
+                new("rebuild", "extract every file of the tree it syncs again, reusing no extract and nothing the tools that bind a language kept"),
                 new("failOn", "what a graph with files it could not read does: never (the default), the step ends done and lists them, or incomplete, it fails"),
             ],
             [],
@@ -693,7 +693,7 @@ public static class WorkflowStepTypes
 
     /// <summary>
     /// What an <c>orient</c> step answers: the run's branch and the one its pull request goes to, the commit it started
-    /// on, and what the repository has - a remote and whether it is on a forge, legs and how each tests, those whose tests
+    /// on, and what the repository has - a remote and whether it is on a forge, legs, what each is for and how each tests, those whose tests
     /// the workflow runs in shards and nothing says how to split, anchors and how the run's agents change them, CI, mutation arms - with what is dirty, which
     /// agents are open and what is in flight.
     /// </summary>
@@ -709,6 +709,7 @@ public static class WorkflowStepTypes
         ("issueTools", Text),
         ("ciConfigured", Flag),
         ("hasMutations", Flag),
+        ("legs", ListOf(ObjectOf(("name", Text), ("os", Text), ("processor", Text), ("config", Text), ("sanitizer", TextOrNull), ("project", TextOrNull), ("toolchain", Text)))),
         ("tests", ListOf(ObjectOf(("name", Text), ("program", Text), ("filterArg", TextOrNull), ("exclude", ListOf(Text)), ("remoteExcludes", ListOf(Text))))),
         ("unsharded", ListOf(ObjectOf(("leg", Text), ("legs", ListOf(Text)), ("program", Text), ("shards", WholeNumber)))),
         ("dirtyPaths", ListOf(Text)),

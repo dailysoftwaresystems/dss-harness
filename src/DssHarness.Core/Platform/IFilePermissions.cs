@@ -26,6 +26,26 @@ public interface IFilePermissions
     bool IsExecutable(string path);
 
     /// <summary>
+    /// Whether what is at <paramref name="path"/> only stands in the place of a program that is not installed: the entry Windows keeps for <c>python</c> and <c>python3</c>, which starts no Python and
+    /// leads to the Microsoft Store. Such an entry is no program (<see cref="IsExecutable"/>), and one that says why looks for it by this (<see cref="StandIn"/>). Never on another system.
+    /// </summary>
+    /// <param name="path">A fully qualified path.</param>
+    bool StandsIn(string path) => false;
+
+    /// <summary>Whether a file at <paramref name="path"/>, of either system's spelling, has a name such an entry has: Python's. Said by the name alone, so it is only where to look (<see cref="StandsIn"/>).</summary>
+    /// <param name="path">A path.</param>
+    static bool MayStandIn(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return path[(path.LastIndexOfAny(['\\', '/']) + 1)..].StartsWith("python", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>What is said of the entry at <paramref name="path"/> that stands in for a program (<see cref="StandsIn"/>), where the program is not found: the one wording of it, no sentence's end after it.</summary>
+    /// <param name="path">The entry.</param>
+    static string StandIn(string path)
+        => $"'{path}' is no Python: it is what Windows keeps in the place of one that is not installed, which only leads to the Microsoft Store";
+
+    /// <summary>
     /// Whether git records the file at <paramref name="path"/> as one that can be run: on Unix by its owner's execute bit alone,
     /// where <see cref="IsExecutable"/>, which asks whether anyone may run it, takes any. A file one of the two would run and
     /// the other not is ordinary. Never on Windows.

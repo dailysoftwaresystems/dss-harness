@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -343,7 +344,7 @@ public static class AnchorCitationReports
         ArgumentNullException.ThrowIfNull(report);
 
         IReadOnlyList<string> data = json
-            ? [Document(report).ToJsonString(ReportJson.Options)]
+            ? [Document(report).ToText(ReportJson.Options)]
             : [.. report.Unresolved.Select(Line)];
 
         var looked =

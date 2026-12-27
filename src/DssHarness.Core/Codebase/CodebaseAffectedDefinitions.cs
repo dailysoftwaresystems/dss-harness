@@ -23,7 +23,7 @@ internal sealed class CodebaseAffectedDefinitions(CodebaseGraphQueries queries)
     private readonly ConcurrentDictionary<string, Named> _named = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Named?> _ofIds = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ILookup<string, string>> _qualified = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, ILookup<string, (int Line, string Name)>> _madeIn = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ILookup<string, (int Line, string Name, IReadOnlyList<string> Targets)>> _madeIn = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Making> _making = new(StringComparer.Ordinal);
 
     /// <summary>One definition of a name.</summary>
@@ -92,14 +92,15 @@ internal sealed class CodebaseAffectedDefinitions(CodebaseGraphQueries queries)
 
     /// <summary>
     /// The files whose code of the node <paramref name="from"/> makes the references on <paramref name="lines"/> to
-    /// <paramref name="name"/>: its one file; of a node several hold, each that names it on one of those lines - each that
+    /// the node <paramref name="reached"/>: its one file; of a node several hold, each whose compiler binds one there to that node, else each that names it on one of those lines - each that
     /// makes a reference there, where none does by that name, which a name for another may hide, and all of them where none
     /// makes any.
     /// </summary>
     /// <param name="from">A node's id, or a file's.</param>
     /// <param name="lines">The lines of its edges.</param>
-    /// <param name="name">The simple name of what they reach.</param>
-    public IReadOnlyList<string> FilesMaking(string from, IReadOnlyList<int> lines, string name)
+    /// <param name="reached">The id of what they reach.</param>
+    /// <param name="name">The simple name of that.</param>
+    public IReadOnlyList<string> FilesMaking(string from, IReadOnlyList<int> lines, string reached, string name)
     {
         if (CodeGraphIds.PathOf(from) is { } file)
         {
@@ -114,7 +115,8 @@ internal sealed class CodebaseAffectedDefinitions(CodebaseGraphQueries queries)
         }
 
         IReadOnlyList<string> files = [.. Work.Each(lines).Distinct()
-            .SelectMany(line => making.ByName[(line, name)].ToList() is { Count: > 0 } named ? named : making.ByLine[line])
+            .SelectMany(line => making.ByTarget[(line, reached)].ToList() is { Count: > 0 } bound ? bound
+                : making.ByName[(line, name)].ToList() is { Count: > 0 } named ? named : making.ByLine[line])
             .Distinct(StringComparer.Ordinal)];
 
         return files.Count > 0 ? files : making.Paths;
@@ -123,6 +125,12 @@ internal sealed class CodebaseAffectedDefinitions(CodebaseGraphQueries queries)
     /// <summary>The files that hold the code of the node <paramref name="from"/>, and which references each makes.</summary>
     private Making MadeBy(string from)
     {
+        // One only the compiler makes stands in no file, and is of the one that is compiled.
+        if (CodeGraphGeneratedMember.Is(from))
+        {
+            return new Making(CodeGraphGeneratedMember.FileOf(from) is var of && queries.Files.ContainsKey(of) ? [of] : [], Nothing<(int, string)>(), Nothing<(int, string)>(), Nothing<int>());
+        }
+
         var parts = queries.PartsOf(from);
         List<string> paths = [.. parts.Where(part => !part.Node.Prototype).Select(part => part.Path).Distinct(StringComparer.Ordinal)];
 
@@ -131,14 +139,16 @@ internal sealed class CodebaseAffectedDefinitions(CodebaseGraphQueries queries)
             paths = [.. parts.Select(part => part.Path).Distinct(StringComparer.Ordinal)];
         }
 
-        var made = paths.Count < 2 ? [] : paths.SelectMany(path => _madeIn.GetOrAdd(path, ReferencesOf)[from].Select(one => (Path: path, one.Line, one.Name))).ToList();
+        var made = paths.Count < 2 ? [] : paths.SelectMany(path => _madeIn.GetOrAdd(path, ReferencesOf)[from].Select(one => (Path: path, one.Line, one.Name, one.Targets))).ToList();
 
-        return new Making(paths, made.ToLookup(one => (one.Line, one.Name), one => one.Path), made.ToLookup(one => one.Line, one => one.Path));
+        return new Making(paths, made.SelectMany(one => one.Targets.Select(target => (one.Path, one.Line, Target: target))).ToLookup(one => (one.Line, one.Target), one => one.Path), made.ToLookup(one => (one.Line, one.Name), one => one.Path), made.ToLookup(one => one.Line, one => one.Path));
     }
 
-    private ILookup<string, (int Line, string Name)> ReferencesOf(string path)
+    private static ILookup<TKey, string> Nothing<TKey>() => Array.Empty<(TKey Key, string Path)>().ToLookup(one => one.Key, one => one.Path);
+
+    private ILookup<string, (int Line, string Name, IReadOnlyList<string> Targets)> ReferencesOf(string path)
         => Work.Each(queries.ExtractOf(path)?.References ?? []).Where(reference => !reference.Probe)
-            .ToLookup(reference => reference.From.Whole(), reference => (reference.Line, reference.Name), StringComparer.Ordinal);
+            .ToLookup(reference => reference.From.Whole(), reference => (reference.Line, reference.Name, reference.Targets ?? []), StringComparer.Ordinal);
 
     /// <summary>Whether the language of the file at <paramref name="path"/> has definitions of a program's own.</summary>
     private bool Defining(string path)
@@ -151,5 +161,5 @@ internal sealed class CodebaseAffectedDefinitions(CodebaseGraphQueries queries)
         => id.LastIndexOf('~') is > 0 and var at && int.TryParse(id.AsSpan(at + 1), NumberStyles.None, CultureInfo.InvariantCulture, out _) ? id[..at] : id;
 
     /// <summary>The files that hold a node's code, and which of them make a reference by its line, and by its line and its name.</summary>
-    private sealed record Making(IReadOnlyList<string> Paths, ILookup<(int Line, string Name), string> ByName, ILookup<int, string> ByLine);
+    private sealed record Making(IReadOnlyList<string> Paths, ILookup<(int Line, string Target), string> ByTarget, ILookup<(int Line, string Name), string> ByName, ILookup<int, string> ByLine);
 }

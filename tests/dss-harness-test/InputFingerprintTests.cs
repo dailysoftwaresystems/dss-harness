@@ -767,8 +767,13 @@ public sealed class InputFingerprintTests
 
         var after = await fingerprint.TakeAsync(temp.Path, inputs, TestContext.Current.CancellationToken);
 
-        // Heard in order: word of either write, had the watch been told of it, came before word of the edit after both.
-        Assert.Equal([".worktrees/notes.txt"], heard.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+        // Heard in order: word of either write, had the watch been told of it, came before word of the edit after both. On
+        // macOS a watch is sometimes told of what was made just before it began (InputWatch.ReportsEarlierWrites): the
+        // directory beside the placeholder is such, no input is in it, and its name is none of the write's below it.
+        Assert.Equal(
+            [".worktrees/notes.txt"],
+            heard.Distinct(StringComparer.Ordinal).Where(path => !OperatingSystem.IsMacOS() || path != ".worktrees/o1").Order(StringComparer.Ordinal));
+        Assert.Equal([".worktrees/.gitkeep"], watch.Changed);
         Assert.Equal(InputChange.Moved, InputFingerprint.Compare(before, after, watch).Change);
     }
 

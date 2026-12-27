@@ -360,7 +360,9 @@ public static class Waits
     /// passed since it last said so; a live holder of another process than the one told is told as found anew. It tells
     /// once more as it finds a holder ended, naming it, where it had told a live one - a holder found ended at the first
     /// look was never waited for. Nothing is told as the holder lets go: the caller's next act says what it then took. A
-    /// holder is told apart from the next by its process id and stamp, never by its name, which may say more each look.
+    /// holder is told apart from the next by its process id and stamp, never by its name, which may say more each look. One a
+    /// look alone tells of (<see cref="WaitHolder.AsLooked"/>) - a program at a file the look reads - is never asked whether it
+    /// lives: it holds until a look finds it no more.
     /// A failure of <paramref name="holder"/>'s or <paramref name="identity"/>'s own is raised through.
     /// </remarks>
     /// <param name="holder">Who holds what is waited for, asked at every look; <see langword="null"/> where nothing does.</param>
@@ -402,7 +404,7 @@ public static class Waits
                     return new WaitEnd<bool>(WaitEndKind.Done, false, waited);
                 }
 
-                if (!identity.IsAlive(holding.ProcessId, holding.Stamp))
+                if (!holding.AsLooked && !identity.IsAlive(holding.ProcessId, holding.Stamp))
                 {
                     if (told is not null)
                     {

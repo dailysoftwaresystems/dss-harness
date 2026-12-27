@@ -68,6 +68,13 @@ public sealed record CodeFileSet(string Pattern)
     /// <param name="path">A path, from the tree's root with forward separators.</param>
     public static CodeFileSet At(string path) => new(Named(path));
 
+    /// <summary>What the items of the project's file at <paramref name="path"/> take in, one set for each path or glob they write, whether or not the tree holds a file of it, or the folder it begins in; none of one out of the tree.</summary>
+    /// <param name="path">The file's path, from the tree's root.</param>
+    /// <param name="extract">What was read of it.</param>
+    internal static IEnumerable<CodeFileSet> Named(string path, FileExtract extract)
+        => Work.Each((extract.Items ?? []).SelectMany(item => item.Files)).Select(written => CodeGraphIds.Normalize(CodeGraphIds.In(CodeGraphIds.DirectoryOf(path), written)))
+            .OfType<string>().Where(glob => GlobPattern.ProblemOfFiles(glob) is null).Distinct(StringComparer.Ordinal).Select(glob => new CodeFileSet(glob));
+
     /// <summary>Every file of the folder <paramref name="folder"/> - the tree's root where it is empty - that <paramref name="within"/> matches below it.</summary>
     /// <param name="folder">A folder, from the tree's root with forward separators.</param>
     /// <param name="within">A glob of the paths below it.</param>

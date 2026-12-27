@@ -11,6 +11,7 @@ public sealed class FlowRandomIssuesTests
     /// one decided or being fixed, and nothing fixed twice; it ends the same whether one engine drives it or another takes it up
     /// at every pause, and holds to the same rules where it is stopped as triages end. These seeds are the ones found red where
     /// what a triage follows was decided once and kept, for what it followed goes on; the seed is in what a failure says.
+    /// They are asked by four tests, which a runner's shards can share, for each seed is four whole runs.
     /// </summary>
     /// <param name="seed">The seed the run is drawn from.</param>
     [Theory]
@@ -114,7 +115,11 @@ public sealed class FlowRandomIssuesTests
     // A repeat of an issue whose own triage was answering still.
     [InlineData(23171)]
     [InlineData(23648)]
+    public Task TheFirstIssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
+    /// <summary>The same of the second of the seeds found red (<see cref="TheFirstIssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds"/>).</summary>
+    /// <param name="seed">The seed the run is drawn from.</param>
+    [Theory]
     // Found among a hundred thousand on a third machine, in the code before the mends of those above.
     [InlineData(110817)]
     [InlineData(116473)]
@@ -194,7 +199,11 @@ public sealed class FlowRandomIssuesTests
     // for an issue a person had planned, once another's fix took it over.
     [InlineData(2500010)]
     [InlineData(2000160)]
+    public Task TheSecondIssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
+    /// <summary>The same of the third of the seeds found red (<see cref="TheFirstIssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds"/>).</summary>
+    /// <param name="seed">The seed the run is drawn from.</param>
+    [Theory]
     // An issue fixed for another once the work item it had stopped was over; and one whose triage took the place of another's.
     [InlineData(2000349)]
     [InlineData(2500409)]
@@ -274,7 +283,11 @@ public sealed class FlowRandomIssuesTests
     [InlineData(2500570)]
     [InlineData(2500597)]
     [InlineData(2500751)]
+    public Task TheThirdIssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
+    /// <summary>The same of the last of the seeds found red (<see cref="TheFirstIssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds"/>).</summary>
+    /// <param name="seed">The seed the run is drawn from.</param>
+    [Theory]
     // A step of a fix whose wait closed a circle: failed where none stands, or sent back by the fix of another issue it met.
     [InlineData(2500020)]
     [InlineData(2500063)]
@@ -371,7 +384,7 @@ public sealed class FlowRandomIssuesTests
 
     // An issue given up that the solution of what it was joined to fixed since, a workaround of that one built before it was met.
     [InlineData(3004627)]
-    public Task IssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
+    public Task TheLastIssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
     /// <summary>
     /// The same of a thousand seeds each, one in ten of them taken up by other engines too: asked for by name alone

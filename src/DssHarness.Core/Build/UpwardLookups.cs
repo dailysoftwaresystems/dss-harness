@@ -146,7 +146,7 @@ public sealed record UpwardLookup(string Name, UpwardReach Reach, bool OfProject
     {
         try
         {
-            using var document = JsonDepth.ParseDocument(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            var document = JsonDepth.ParseDocument(text, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
             return document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("isRoot", out var root)

@@ -6,6 +6,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -518,7 +519,7 @@ public static class CiLegsReports
     {
         ArgumentNullException.ThrowIfNull(report);
 
-        IReadOnlyList<string> data = json ? [Document(report).ToJsonString(ReportJson.Options)] : Text(report);
+        IReadOnlyList<string> data = json ? [Document(report).ToText(ReportJson.Options)] : Text(report);
 
         if (report.MatrixNeverRan)
         {

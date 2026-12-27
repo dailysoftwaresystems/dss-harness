@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace DssHarness.Tests;
 
 /// <summary>
@@ -12,8 +14,8 @@ public sealed class HeapWatchTests
 
     /// <summary>
     /// What was allocated and dropped is no growth, even where the collector would have let all of it gather - as it does
-    /// here, told to collect nothing of its own while this much is allocated; what is held is growth, all of it but
-    /// what little else the process let go of meanwhile.
+    /// here, told to collect nothing of its own while this much is allocated; what is held is growth, and all of it is in
+    /// what a reading counts.
     /// </summary>
     [Fact]
     public void WhatWasDropped_IsNoGrowth_AndWhatIsHeld_IsAllOfIt()
@@ -51,13 +53,35 @@ public sealed class HeapWatchTests
         // What is held is measured from the heap as the dropping left it: the room set aside for it, and the pressure it
         // made, let the process let go of what it kept beside the test - its caches, its pooled buffers, some 8 MB of
         // large objects on a CI machine - which a baseline taken before the dropping would count against what is held.
+        // What it lets go of later still, by the clock, is why the watch is asked for most of it alone.
+        var (with, withParts) = Holding();
+        var (without, withoutParts) = HeapWatch.Collected();
+
+        // All of it, by the same measure read with it and then without it: what the process lets go of between the two
+        // can only add to the difference.
+        Assert.True(
+            with - without >= Much - (Much / 16),
+            $"{Much:N0} bytes held were {with - without:N0} of the heap: with them {withParts}; without them {withoutParts}");
+    }
+
+    /// <summary>
+    /// Holds as much as is measured and reads the heap with it, the watch asked for its growth too. A method of its own,
+    /// so that nothing of its caller's still leads to what was held.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (long Held, string Parts) Holding()
+    {
         using var holding = new HeapWatch();
         var held = new byte[Much];
 
         AwaitAReading(holding);
 
-        Assert.True(holding.Growth >= Much - (Much / 16), $"{Much:N0} bytes held grew the heap by {holding.Growth:N0}: {holding.Where}");
+        Assert.True(holding.Growth >= Much / 2, $"{Much:N0} bytes held grew the heap by {holding.Growth:N0}: {holding.Where}");
+
+        var with = HeapWatch.Collected();
         GC.KeepAlive(held);
+
+        return with;
     }
 
     /// <summary>Waits for a reading taken wholly after this was called: the one under way may have begun before it.</summary>

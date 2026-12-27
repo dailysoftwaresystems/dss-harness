@@ -589,7 +589,7 @@ public sealed class CMakeAdapter : IBuildAdapter
     public BuildInputKinds InputKinds { get; } = new(
         [
             ".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm", ".cu", ".cuh",
-            ".h", ".hh", ".hpp", ".hxx", ".h++", ".inc", ".ipp", ".tcc", ".def",
+            ".h", ".hh", ".hpp", ".hxx", ".h++", ".inc", ".inl", ".ipp", ".tcc", ".tpp", ".txx", ".def",
             ".ixx", ".cppm", ".ccm", ".cxxm",
             ".s", ".asm", ".rc", ".manifest",
             ".cmake", ".in", ".ninja", ".make", ".mk", ".pc",

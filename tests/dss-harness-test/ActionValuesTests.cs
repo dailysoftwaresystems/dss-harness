@@ -45,6 +45,52 @@ public sealed class ActionValuesTests
     }
 
     /// <summary>
+    /// A secret is masked however what holds it was written - in JSON by either encoder, by one that escapes a '/', in an address, in XML, in a word
+    /// quoted for a shell -, the text around it as it was, and in a file read byte for byte of any encoding too; and no cut parts a form of it.
+    /// </summary>
+    [Theory]
+    [InlineData("json")]
+    [InlineData("json, relaxed")]
+    [InlineData("json, slashes")]
+    [InlineData("address")]
+    [InlineData("address, slashes kept")]
+    [InlineData("address, small hex")]
+    [InlineData("xml")]
+    [InlineData("shell")]
+    public void ASecret_IsMaskedHoweverItWasWritten(string by)
+    {
+        const string Secret = "a+b/c&d\"e\\f'g\u00e9\nh";
+        var values = new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["AWKWARD"] = Secret });
+
+        string Written(string text) => by switch
+        {
+            "json" => System.Text.Json.JsonSerializer.Serialize(new { said = text }),
+            "json, relaxed" => System.Text.Json.JsonSerializer.Serialize(new { said = text }, new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }),
+            "json, slashes" => $"\"{text.Replace("/", "\\/", StringComparison.Ordinal)}\"",
+            "address" => $"https://example.com/?q={Uri.EscapeDataString(text)}&r=1",
+            "address, slashes kept" => $"https://example.com/{Uri.EscapeDataString(text).Replace("%2F", "/", StringComparison.Ordinal)}/of",
+            "address, small hex" => $"https://example.com/?q={System.Web.HttpUtility.UrlEncode(text)}&r=1",
+            "xml" => $"<said>{System.Security.SecurityElement.Escape(text)}</said>",
+            _ => $"echo '{text.Replace("'", "'\\''", StringComparison.Ordinal)}'",
+        };
+
+        var (written, masked) = (Written($"x{Secret}y"), Written("x***y").Replace("%2A%2A%2A", "***", StringComparison.Ordinal));
+        Assert.Equal(masked, values.Redact(written));
+
+        foreach (var encoding in new[] { System.Text.Encoding.UTF8, System.Text.Encoding.Unicode, System.Text.Encoding.BigEndianUnicode })
+        {
+            var read = values.ReadByteForByte().Redact(System.Text.Encoding.Latin1.GetString(encoding.GetBytes(written)));
+            Assert.Equal(masked, encoding.GetString(System.Text.Encoding.Latin1.GetBytes(read)));
+        }
+
+        for (var at = 0; at <= written.Length; at++)
+        {
+            var cut = values.Cut(written[..at]);
+            Assert.Equal(masked, values.Redact(written[..cut]) + values.Redact(written[cut..]));
+        }
+    }
+
+    /// <summary>
     /// The plain values an action reads, and the copy a run line names them by, are handed out read-only: a caller that
     /// casts either back to a dictionary writes nothing, and the two never move apart.
     /// </summary>
@@ -82,7 +128,9 @@ public sealed class ActionValuesTests
 
         // A form of one byte order a byte off inside text of the other is replaced with the very bytes the other's would be.
         Assert.Equal(Bytes(System.Text.Encoding.Unicode, "x *** y"), read.Redact(Bytes(System.Text.Encoding.Unicode, "x TOPSECRET y")));
-        Assert.Equal(["PLAIN", "PLAIN#bytes", "PLAIN#bytes2", "WIDE", "WIDE#bytes", "WIDE#bytes2", "WIDE#bytes3"], read.SecretNames.Order(StringComparer.Ordinal));
+
+        // The wide one's, and its forms' in an address and in JSON, which are ASCII, each once.
+        Assert.Equal(["PLAIN", "PLAIN#bytes", "PLAIN#bytes2", "WIDE", "WIDE#bytes", .. Enumerable.Range(2, 8).Select(at => $"WIDE#bytes{at}")], read.SecretNames.Order(StringComparer.Ordinal));
     }
 
     [Fact]

@@ -52,7 +52,7 @@ public sealed class ClaudeApiNativeSearch(ApiConnection connection, string api, 
     string IAgentNativeSearch.Source => SourceName;
 
     /// <inheritdoc/>
-    public long InputTokens(string query, string model) => Codebase.EstimatedTokens.Of(Body(query, model, ToolLoop.FirstMaxTokens(Most(model))).ToJsonString(ApiBody.Json));
+    public long InputTokens(string query, string model) => Codebase.EstimatedTokens.Of(Body(query, model, ToolLoop.FirstMaxTokens(Most(model))).ToText(ApiBody.Json));
 
     /// <inheritdoc/>
     public async Task<AgentNativeSearched> SearchAsync(string query, string model, AgentKey key, CancellationToken cancellationToken)
@@ -183,12 +183,12 @@ public sealed class ClaudeApiNativeSearch(ApiConnection connection, string api, 
                 return [new ChatPart.Failed(ClaudeApiFailures.OfStream(item.Data, first: true, model))];
             }
 
-            JsonElement data;
+            JsonPart data;
 
             try
             {
-                using var document = JsonDepth.ParseDocument(item.Data);
-                data = document.RootElement.Clone();
+                var document = JsonDepth.ParseDocument(item.Data);
+                data = document.RootElement;
             }
             catch (JsonException ex)
             {

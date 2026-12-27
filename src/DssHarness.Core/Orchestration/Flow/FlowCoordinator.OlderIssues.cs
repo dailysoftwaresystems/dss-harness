@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -73,7 +74,7 @@ public sealed partial class FlowCoordinator
     /// <summary><paramref name="answer"/> with each of <paramref name="members"/> in the place of what it says there: a new one, for what holds an instance's output is told of it as it is set.</summary>
     private static JsonObject With(JsonNode answer, params (string Name, JsonNode? Value)[] members)
     {
-        var said = (JsonObject)answer.DeepClone();
+        var said = (JsonObject)answer.Copy();
 
         foreach (var (name, value) in members)
         {
@@ -113,7 +114,7 @@ public sealed partial class FlowCoordinator
     internal static decimal? DaysOf(JsonNode? node)
         => node is JsonValue said
             && said.GetValueKind() == System.Text.Json.JsonValueKind.Number
-            && decimal.TryParse(said.ToJsonString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var days)
+            && decimal.TryParse(said.ToText(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var days)
             && days > 0
                 ? days
                 : null;
@@ -407,7 +408,7 @@ public sealed partial class FlowCoordinator
             // Its own alone, empty where it gave none: what the run's list keeps of it is told by that, whoever's is built.
             (Best, own ?? string.Empty),
             ("solution", solution),
-            ("days", days?.DeepClone()));
+            ("days", days?.Copy()));
 
         // Told as it is said, not as its fix is given: the records written between the two are written of an issue that is to be fixed.
         ChainsTurned(taken);

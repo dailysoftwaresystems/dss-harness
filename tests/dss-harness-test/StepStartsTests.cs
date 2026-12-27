@@ -1,4 +1,5 @@
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
@@ -544,6 +545,162 @@ public sealed class StepStartsTests
     [InlineData(false, "while (true)", "{", "}", "await Task.Delay(1, cancellationToken);")]
     public void TheReadingOfTheRowsOfTheStarts_SaysEachFormHeldWithNeitherAHandNorABound(bool refused, params string[] lines)
         => Assert.Equal(refused ? [lines[^1]] : [], Unheld(lines));
+
+    /// <summary>
+    /// A run waits on the hold its step has as its start is told, whatever the row that start wakes gives the step at once:
+    /// opening that hold ends that run, and the other is the next run's. Red where the runner tells the start first and only
+    /// then takes the hold: the run waits on the next one's, and opening its own ends nobody.
+    /// </summary>
+    [Fact]
+    public async Task ARunIsHeldByTheHoldItsStartFound_NotByOneTheRowItWokePutThere()
+    {
+        var runner = new FlowPlanUpdateTests.FakeRunner();
+        var first = runner.Hold("build");
+        StepStarts.Gate<FlowStepResult>? next = null;
+        runner.Starts.AsMade = _ => next ??= runner.Hold("build");
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: build\n    type: orient\n");
+        var coordinator = TestAdvice.Coordinator(definition, runner, new FlowPlanUpdateTests.RunnerFacts(), new JumpingClock());
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        await runner.StartedAsync("build");
+        _ = first.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+        Assert.Equal(FlowRunStatus.Done, (await runner.Starts.Ended(session, "the session never ended, its step's own hold open")).Status);
+        Assert.NotNull(next);
+    }
+
+    /// <summary>
+    /// Every runner of a test's tells a start last: what it answers from is taken, and what it keeps of the run kept, before the
+    /// row that start wakes acts. Told first, the row may give the step another hold, or read what is not kept yet, before the
+    /// runner's own thread goes on - on a slow machine alone (<see cref="ARunIsHeldByTheHoldItsStartFound_NotByOneTheRowItWokePutThere"/>).
+    /// Read of the sources.
+    /// </summary>
+    [Fact]
+    public void ARunnerTellsAStart_OnceItHoldsAllItAnswersFromAndHasKeptTheRun()
+        => Assert.Empty(RowsOfTheStarts().SelectMany(file => TakenLate(file.Lines).Select(line => $"{file.Name}: {line}")));
+
+    /// <summary>
+    /// The reading of <see cref="ARunnerTellsAStart_OnceItHoldsAllItAnswersFromAndHasKeptTheRun"/> says each form a runner takes
+    /// what it answers from, or keeps a run, in after it told the start, and none before it or of another member.
+    /// </summary>
+    /// <param name="late">Whether the last of the lines is late.</param>
+    /// <param name="lines">The lines of a source.</param>
+    [Theory]
+    [InlineData(true, "_starts.Made(run.Spelling);", "if (_gates.TryGetValue(run.Step.Name, out var gate))")]
+    [InlineData(true, "Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));", "", "return _scripts.GetValueOrDefault(run.Step.Name, _ => Done)(run);")]
+    [InlineData(true, "starts.Made(spelling);", "if (_deaf.Contains(run.Step.Name))")]
+    [InlineData(true, "_starts.Made(spelling);", "return _heldTurns.ContainsKey(run.Step.Name) ? ended.Task : Answers();")]
+    [InlineData(true, "_starts.Made(spelling);", "Runs.Add(run);")]
+    [InlineData(true, "_begun.Made(spelling);", "Given[run.Attempt] = run.Handoff;")]
+    [InlineData(true, "_starts.Made(spelling);", "return _gates[run.Step.Name].Hand(cancellationToken);")]
+    [InlineData(false, "var gate = _gates.GetValueOrDefault(run.Step.Name);", "Runs.Add(run);", "_starts.Made(spelling);")]
+    [InlineData(false, "_starts.Made(spelling);", "// _gates.TryGetValue(run.Step.Name, out var gate)")]
+    [InlineData(false, "_starts.Made(spelling);", "return script(run);")]
+    [InlineData(false, "            _starts.Made(spelling);", "        }", "", "        public Runner On(string step)", "            _scripts[step] = script;")]
+    public void TheReadingOfTheRowsOfTheStarts_SaysWhatARunnerTakesOrKeepsLate(bool late, params string[] lines)
+        => Assert.Equal(late ? [lines[^1]] : [], TakenLate(lines));
+
+    /// <summary>
+    /// Each of <paramref name="lines"/>, trimmed, that reads or writes a table of the runner's own - a hold, a script, a run kept -
+    /// after a line of the same member told a start.
+    /// </summary>
+    private static IEnumerable<string> TakenLate(IEnumerable<string> lines)
+    {
+        var tells = Reading($@"\b(?:\w*[sS]tarts|_begun)\.{nameof(StepStarts.Made)}\(");
+        var table = Reading(@"(?<![\w.])(?:_\w+|[A-Z]\w*)(?:\.(?:TryGetValue|GetValueOrDefault|Contains|ContainsKey|Add|TryAdd|Remove)\(|\[)");
+        var member = Reading(@"^ +(?:public|private|internal|protected)\b");
+        var told = false;
+
+        foreach (var line in lines.Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)))
+        {
+            told &= !member.IsMatch(line);
+
+            if (told && table.IsMatch(line))
+            {
+                yield return line.Trim();
+            }
+
+            told |= tells.IsMatch(line);
+        }
+    }
+
+    /// <summary>
+    /// Every row that watches its records for what comes after its watch begins, begins it before it lets go what that comes of:
+    /// a call of its runner it holds, the session, an answer, a stop. Begun after, the run may have written it already, on a
+    /// thread of its own, and a run with nothing left to do goes quiet without writing it again: a watch no run ends. Read of
+    /// the sources, but <see cref="FlowResumeTests"/>', whose watches are answered by what was written before them too.
+    /// </summary>
+    [Fact]
+    public void AWatchOfWhatIsWrittenAfterIt_IsBegunBeforeWhatItWatchesForIsLetGo()
+        => Assert.Empty(RowsOfTheStarts()
+            .Where(file => file.Name != $"{nameof(FlowResumeTests)}.cs")
+            .SelectMany(file => BegunLate(file.Lines).Select(line => $"{file.Name}: {line}")));
+
+    /// <summary>
+    /// The reading of <see cref="AWatchOfWhatIsWrittenAfterIt_IsBegunBeforeWhatItWatchesForIsLetGo"/> says a watch begun after a
+    /// call is let go, with nothing awaited between, and none begun before it, after an await, or beside a call another flow
+    /// lets go.
+    /// </summary>
+    /// <param name="late">Whether the last of the lines begins its watch late.</param>
+    /// <param name="lines">The lines of a source.</param>
+    [Theory]
+    [InlineData(true, "held.SetResult(done);", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "held.SetResult(done);", "Assert.Empty(asked);", "await records.SeenAsync(Holds);")]
+    [InlineData(true, "gate.Done();", "var said = records.SaidAsync(kind, \"q1\");")]
+    [InlineData(true, "gate.Fail(1);", "using (records)", "{", "    var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "var session = coordinator.RunAsync(Token);", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "Assert.True(coordinator.TryAnswer(\"q1\", \"skip\", out _));", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "_ = await coordinator.Weighed(coordinator.OfferAnswerAsync(\"q1\", \"retry\"));", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(true, "coordinator.RequestStop();", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(false, "var seen = records.SeenAsync(Holds);", "held.SetResult(done);")]
+    [InlineData(false, "gate.Done();", "await first;", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(false, "scheduled: turn =>", "{", "    _ = walked.TrySetResult();", "});", "var seen = records.SeenAsync(Holds);")]
+    [InlineData(false, "    gate.Done();", "}", "", "private static async Task OtherAsync()", "{", "    var seen = records.SeenAsync(Holds);")]
+    public void TheReadingOfTheRowsOfTheStarts_SaysAWatchBegunLate(bool late, params string[] lines)
+        => Assert.Equal(late ? [lines[^1].Trim()] : [], BegunLate(lines));
+
+    /// <summary>
+    /// Each of <paramref name="lines"/>, trimmed, that begins a watch of what a run writes from then on, where a line before it
+    /// in the same block or one around it let go of what the run waited on, and none between awaited anything.
+    /// </summary>
+    private static IEnumerable<string> BegunLate(IEnumerable<string> lines)
+    {
+        var watches = Reading(@"\w\.(?:SeenAsync|SaidAsync|FlushedIn)\(");
+        var letsGo = Reading(
+            $@"\.(?:{nameof(TaskCompletionSource.SetResult)}|{nameof(TaskCompletionSource.TrySetResult)}|{nameof(TaskCompletionSource.SetException)}|Done|End|Fail|Ask|Release"
+            + $@"|{nameof(FlowCoordinator.RunAsync)}|{nameof(FlowCoordinator.TryAnswer)}|{nameof(FlowCoordinator.OfferAnswerAsync)}|{nameof(FlowCoordinator.OfferAmendmentAsync)}"
+            + $@"|{nameof(FlowCoordinator.AmendmentHandedOver)}|{nameof(FlowCoordinator.RequestStop)})\(");
+
+        // The blocks around the line that let go since they last awaited, the innermost on top, by how far each is indented.
+        var let = new Stack<int>();
+
+        foreach (var line in lines.Where(line => line.Trim() is [_, ..] said && !said.StartsWith("//", StringComparison.Ordinal)))
+        {
+            var indent = line.Length - line.TrimStart().Length;
+            var said = line.Trim();
+
+            // A line less indented ended every block deeper than it: what one let go, another flow or an earlier member did.
+            while (let.TryPeek(out var deeper) && deeper > indent)
+            {
+                _ = let.Pop();
+            }
+
+            if (let.Count > 0 && watches.IsMatch(line))
+            {
+                yield return said;
+            }
+
+            if (said.Contains("await ", StringComparison.Ordinal))
+            {
+                let.Clear();
+            }
+
+            if (letsGo.IsMatch(line))
+            {
+                let.Push(indent);
+            }
+        }
+    }
 
     /// <summary>The sources of the rows whose runners hold their starts, by name: each file that names the starts or a holder of them, and every other part of a class it declares.</summary>
     private static List<(string Name, string[] Lines)> RowsOfTheStarts()

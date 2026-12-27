@@ -78,10 +78,10 @@ public sealed partial class AgentToolRuntimeTests
                 ("by", "step"),
                 ("top", 3))));
         Assert.Equal(
-            (true, "read-orchestrator-state --steps=s1 --raw=stream --json -- run-1"),
+            (true, "read-orchestrator-state --steps=s1 --raw=stream -- run-1"),
             Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "read-orchestrator-state"), ("orchestrator", "run-1"), ("steps", new[] { "s1" }), ("all", false), ("raw", "stream"))));
         Assert.Equal(
-            (true, "read-run-state --raw=log --phase=native/test --lines=40 --json -- 20261022-035935-e6571255"),
+            (true, "read-run-state --raw=log --phase=native/test --lines=40 -- 20261022-035935-e6571255"),
             Said(await Call(
                 runtime,
                 AgentTools.HarnessRead,
@@ -90,10 +90,30 @@ public sealed partial class AgentToolRuntimeTests
                 ("raw", "log"),
                 ("phase", "native/test"),
                 ("lines", 40))));
+
+        // A verb with both forms answers in its text, and in its document where the call asks it.
+        Assert.Equal((true, "list-orchestrator --steps -- run-1"), Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "list-orchestrator"), ("orchestrator", "run-1"), ("steps", true), ("json", false))));
+        Assert.Equal((true, "list-orchestrator --steps --json -- run-1"), Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "list-orchestrator"), ("orchestrator", "run-1"), ("steps", true), ("json", true))));
+        Assert.StartsWith("queue does not take json: it takes no other member; ", (await Call(runtime, AgentTools.HarnessRead, ("verb", "queue"), ("json", true))).Text, StringComparison.Ordinal);
         Assert.Equal((true, "read-anchors --band=P0 --band=P2 --json"), Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "read-anchors"), ("band", new[] { "P0", "P2" }))));
         Assert.Equal((true, "check-anchor-arms --legs=-a --json"), Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "check-anchor-arms"), ("legs", new[] { "-a" }))));
         Assert.Equal((true, "help -- agent-clients"), Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "help"), ("topic", "agent-clients"))));
         Assert.Equal((true, "help"), Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "help"))));
+    }
+
+    /// <summary>
+    /// A control character in an answer in text - a program's colours in a log it reads - reaches the agent as its escape, and a
+    /// document is given as the verb wrote it.
+    /// </summary>
+    [Fact]
+    public async Task HarnessRead_AControlCharacterOfATextAnswer_IsSaidAsItsEscape()
+    {
+        const string Red = "\u001b[31mred";
+        var runtime = Open(self: () => OperatingSystem.IsWindows() ? ("cmd", ["/c", "echo", Red]) : ("sh", ["-c", "echo \"$*\"", "sh", Red]));
+
+        Assert.Equal((true, $"{DssHarness.Core.Output.ReportText.Visible(Red)} list-orchestrator"), Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "list-orchestrator"))));
+        Assert.DoesNotContain('\u001b', DssHarness.Core.Output.ReportText.Visible(Red));
+        Assert.Equal((true, $"{Red} list-orchestrator --json"), Said(await Call(runtime, AgentTools.HarnessRead, ("verb", "list-orchestrator"), ("json", true))));
     }
 
     /// <summary>

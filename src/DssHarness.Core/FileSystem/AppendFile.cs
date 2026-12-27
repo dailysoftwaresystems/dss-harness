@@ -203,7 +203,7 @@ internal sealed class PhysicalAppendFile : IAppendFile
             }
             catch (UnauthorizedAccessException denied)
             {
-                if (existing && FileHolds.DeniedAsItWent(denied, path))
+                if (existing && FileHolds.DeniedAsItWent(denied, path, followed: true))
                 {
                     throw new FileNotFoundException($"'{path}' is not there: it was deleted as it was opened.", path, denied);
                 }

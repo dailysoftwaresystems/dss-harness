@@ -347,7 +347,8 @@ public static class PathCase
     /// file system gives each file a number of its own - and a check that permits, read so, would take another place for the
     /// one it was given. And a directory changes as it is read, so the listing that lacks the other spelling is a whole one
     /// begun once a look found it, and a look after it finds it still: a spelling made or taken away meanwhile is held by the
-    /// one or missed by the other, and names compare exactly. A listing its caller made is read as it was given, whole before
+    /// one or missed by the other, and names compare exactly - but where the name itself went meanwhile, which says nothing, so
+    /// the next is asked by. A listing its caller made is read as it was given, whole before
     /// any look.
     /// </remarks>
     /// <param name="fileSystem">The file system to ask.</param>
@@ -395,7 +396,17 @@ public static class PathCase
                     }
                 }
 
-                return unread ? null : anew is null || IsFound(other);
+                if (unread)
+                {
+                    return null;
+                }
+
+                if (anew is null || IsFound(other))
+                {
+                    return true;
+                }
+
+                // Neither spelling is there any more: the name went while the directory was listed anew.
             }
 
             if (IsFound(name))

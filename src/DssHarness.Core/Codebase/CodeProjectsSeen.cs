@@ -57,7 +57,8 @@ internal sealed class CodeProjectsSeen
 
         if (file.Language is not { } language || !Kinds.Contains(language))
         {
-            return (null, file.Extract is { ProjectsUnseen: true });
+            // A project of a kind whose code binds names otherwise says it of itself alone.
+            return (null, file.Extract is { ProjectsUnseen: true } other && !other.Nodes.Any(node => node.Kind == CodeNodeKinds.Project));
         }
 
         if (file.Extract is not { } extract || extract.Nodes.FirstOrDefault(node => node.Kind == CodeNodeKinds.Project) is not { } node)

@@ -111,6 +111,18 @@ public static class WebBlocks
         return text.Replace("&", "&amp;", StringComparison.Ordinal).Replace("\"", "&quot;", StringComparison.Ordinal).Replace("<", "&lt;", StringComparison.Ordinal).Replace(">", "&gt;", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// <paramref name="text"/>, which others than the harness wrote, as it stands inside a block the harness writes around it: no
+    /// tag of it opens or closes one, whichever it is, for each <c>&lt;</c> is written as an entity.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    public static string Untagged(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        return text.Replace("<", "&lt;", StringComparison.Ordinal);
+    }
+
     /// <summary><paramref name="text"/> with every tag a block is made of written as text, in any case.</summary>
     private static string Inside(string text)
         => Tags.Aggregate(text, (written, tag) => written.Replace(tag, "&lt;" + tag[1..], StringComparison.OrdinalIgnoreCase));

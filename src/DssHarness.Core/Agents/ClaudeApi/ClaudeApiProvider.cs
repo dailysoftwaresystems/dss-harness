@@ -65,7 +65,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             ["eager_input_streaming"] = true,
         })]);
 
-        return list.ToJsonString(ApiBody.Json);
+        return list.ToText(ApiBody.Json);
     }
 
     /// <inheritdoc/>
@@ -73,7 +73,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
     {
         ArgumentNullException.ThrowIfNull(text);
 
-        return new JsonObject { ["role"] = "user", ["content"] = new JsonArray(TextBlock(text)) }.ToJsonString(ApiBody.Json);
+        return new JsonObject { ["role"] = "user", ["content"] = new JsonArray(TextBlock(text)) }.ToText(ApiBody.Json);
     }
 
     /// <inheritdoc/>
@@ -98,7 +98,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
                     ["cache_control"] = new JsonObject { ["type"] = "ephemeral", ["ttl"] = _settings.CacheTtl },
                 },
                 TextBlock(rest)),
-        }.ToJsonString(ApiBody.Json);
+        }.ToText(ApiBody.Json);
     }
 
     /// <inheritdoc/>
@@ -113,7 +113,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             ["role"] = "system",
             ["content"] = new JsonArray(),
             ["output_config"] = new JsonObject { ["effort"] = effort },
-        }.ToJsonString(ApiBody.Json);
+        }.ToText(ApiBody.Json);
     }
 
     /// <inheritdoc/>
@@ -147,7 +147,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             content.Add(TextBlock(message));
         }
 
-        return content.Count == 0 ? [] : [new JsonObject { ["role"] = "user", ["content"] = content }.ToJsonString(ApiBody.Json)];
+        return content.Count == 0 ? [] : [new JsonObject { ["role"] = "user", ["content"] = content }.ToText(ApiBody.Json)];
     }
 
     /// <inheritdoc/>
@@ -176,7 +176,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
         private readonly bool _first = request.Messages.Count == 1;
         private string? _model;
         private string? _stopReason;
-        private JsonElement? _stopDetails;
+        private JsonPart? _stopDetails;
         private readonly ClaudeApiUsage _used = new(settings.CacheTtl);
 
         /// <summary>The parts an event of the answer comes to; one that ends it - a turn or a failure - last.</summary>
@@ -189,12 +189,12 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
                 return [];
             }
 
-            JsonElement data;
+            JsonPart data;
 
             try
             {
-                using var document = JsonDepth.ParseDocument(item.Data);
-                data = document.RootElement.Clone();
+                var document = JsonDepth.ParseDocument(item.Data);
+                data = document.RootElement;
             }
             catch (JsonException ex)
             {
@@ -214,7 +214,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             };
         }
 
-        private IEnumerable<ChatPart> Started(JsonElement data)
+        private IEnumerable<ChatPart> Started(JsonPart data)
         {
             if (!data.TryGetProperty("message", out var message) || ApiAnswers.Text(message, "model") is not { Length: > 0 } model)
             {
@@ -232,7 +232,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             return [new ChatPart.Used(Usage()), new ChatPart.Began(model)];
         }
 
-        private IEnumerable<ChatPart> BlockStarted(JsonElement data)
+        private IEnumerable<ChatPart> BlockStarted(JsonPart data)
         {
             if (!data.TryGetProperty("content_block", out var start) || start.ValueKind != JsonValueKind.Object || ApiAnswers.Text(start, "type") is not { } type)
             {
@@ -250,7 +250,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
                 return [Failed(ChatFailureKind.Transient, $"the answer's stream began block {Index(data)} where block {_blocks.Count} stood next")];
             }
 
-            var block = new Block(type, JsonDepth.ParseNode(start.GetRawText())!.AsObject());
+            var block = new Block(type, JsonDepth.ParseNode(start.GetRawText(), JsonDepth.LastStands)!.AsObject());
 
             if (type == Block.ToolUse && (block.Id is not { Length: > 0 } || block.Name is not { Length: > 0 }))
             {
@@ -262,7 +262,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             return type == Block.ToolUse ? [new ChatPart.CallBegan(block.Id!, block.Name!)] : [];
         }
 
-        private IEnumerable<ChatPart> Delta(JsonElement data)
+        private IEnumerable<ChatPart> Delta(JsonPart data)
         {
             if (Index(data) is not { } at || at < 0 || at >= _blocks.Count || !data.TryGetProperty("delta", out var delta) || ApiAnswers.Text(delta, "type") is not { } type)
             {
@@ -295,7 +295,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             };
         }
 
-        private IEnumerable<ChatPart> MessageDelta(JsonElement data)
+        private IEnumerable<ChatPart> MessageDelta(JsonPart data)
         {
             var delta = data.TryGetProperty("delta", out var given) && given.ValueKind == JsonValueKind.Object ? given : default;
 
@@ -305,7 +305,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             // the conversation's context, wherever the event puts them: beside the reason, or beside the delta.
             if ((ApiAnswers.Member(delta, "stop_details") ?? ApiAnswers.Member(data, "stop_details")) is { } details)
             {
-                _stopDetails = details.Clone();
+                _stopDetails = details;
             }
 
             List<ChatPart> parts = [];
@@ -366,7 +366,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
             // An end its calls disagree with, and a call the loop would run that is not whole, are settled alike for every API.
             return ApiAnswers.Settled(new ChatTurn(
                 ended,
-                message.ToJsonString(ApiBody.Json),
+                message.ToText(ApiBody.Json),
                 model,
                 string.Concat(texts.Select(block => block.Written)),
                 thinking.Count == 0 ? null : string.Concat(thinking.Select(block => block.Written)),
@@ -387,13 +387,13 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
                 : null;
 
         /// <summary>Takes what a usage says, by the one reader of the API's usage.</summary>
-        private void Used(JsonElement usage) => _used.Take(usage);
+        private void Used(JsonPart usage) => _used.Take(usage);
 
         /// <summary>What the request used, as the one reader of the API's usage says it.</summary>
         private AgentUsage Usage() => _used.Used();
 
         /// <summary>The place of the block an event is of; null where it names none.</summary>
-        private static int? Index(JsonElement data)
+        private static int? Index(JsonPart data)
             => data.TryGetProperty("index", out var index) && index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out var at) ? at : null;
     }
 
@@ -425,7 +425,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
         public string Written => $"{Begun(Type == Text ? "text" : "thinking")}{_written}";
 
         /// <summary>A call's input as the API produced it: what its deltas wrote, else what it began with.</summary>
-        public string Input => _input.Length > 0 ? _input.ToString() : start["input"]?.ToJsonString(ApiBody.Json) ?? "{}";
+        public string Input => _input.Length > 0 ? _input.ToString() : start["input"]?.ToText(ApiBody.Json) ?? "{}";
 
         public void Add(string delta, string fragment)
         {
@@ -435,7 +435,7 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
         /// <summary>The block whole, as the conversation stores it and sends it back.</summary>
         public JsonObject Whole()
         {
-            var whole = start.DeepClone().AsObject();
+            var whole = start.Copy().AsObject();
 
             switch (Type)
             {
@@ -459,6 +459,6 @@ public sealed class ClaudeApiProvider(ApiConnection connection, string api, Clau
 
         /// <summary>A call's input as JSON, where what its deltas wrote reads as an object; the input it began with otherwise, which only a call cut off part way has.</summary>
         private JsonNode InputNode()
-            => (_input.Length > 0 ? ApiAnswers.ObjectOf(_input.ToString()) : null) ?? start["input"]?.DeepClone() ?? new JsonObject();
+            => (_input.Length > 0 ? ApiAnswers.ObjectOf(_input.ToString()) : null) ?? start["input"]?.Copy() ?? new JsonObject();
     }
 }

@@ -124,7 +124,7 @@ public static partial class HelpTopics
             + $"the tree that ran it: its dispatcher looks for the stop every {StopCadence.PollEvery.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s "
             + $"and stops as an interrupt stops it - each leg stopped where it stands, its ledger written with what was reached, exit {HarnessExit.Cancelled} "
             + $"- and {RunStopService.CommandName} waits for it while it lives, said every five minutes, saying "
-            + $"the run stopped only where its dispatcher took the stop: one that ended on its own first is nothing it stopped ({HarnessExit.Refused}). "
+            + $"the run stopped only where its dispatcher took the stop: one that ended on its own first is nothing it stopped ({HarnessExit.Refused}), and one whose record of that cannot be read is said not known ({HarnessExit.FileFailed}). "
             + "--now ends the dispatcher's process where it stands, with all it started, and its ledger is never written. A second Ctrl+C is the "
             + "hard stop: the dispatcher ends where it stands, as a kill ends it, and its ledger is never written. On Windows every phase "
             + "a leg runs on its own machine, its keepAwake command, and the ssh or wsl.exe that carries a leg to a host, is bound to its "
@@ -142,7 +142,8 @@ public static partial class HelpTopics
             + "how long, and each running or failed phase with the last line it printed and its log. What nothing tells - a runner that prints no line "
             + "as a test starts, a leg a host ran - is said untold, with why, and never 0. '--legs' tells of those legs alone. '--raw run' answers the "
             + "run's own record as written, '--raw log --phase <leg>/<phase>' a phase's log, '--raw affected' the tests each leg chose for the changes it was given ('help affected'), each with where to read on from ('--from'), so a log is "
-            + "followed without reading a line twice. '--hosts' asks each host that ran a leg of its own run of it, and tells what it keeps there; "
+            + "followed without reading a line twice. A control character a log holds is shown as its escape, never handed to the terminal, wherever the "
+            + "output goes; '--json' holds it as it is. '--hosts' asks each host that ran a leg of its own run of it, and tells what it keeps there; "
             + $"one that does not answer leaves the rest told, exit {HarnessExit.HostUnavailable}, and one that answers why it tells nothing leaves it told in its own words and code. It changes nothing and exits 0 whatever the run came to; {HarnessExit.Refused} where there is no such run here.");
         builder.AppendLine();
         AppendWrapped(

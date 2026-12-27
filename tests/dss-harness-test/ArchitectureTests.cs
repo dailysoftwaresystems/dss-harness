@@ -742,6 +742,8 @@ public sealed partial class ArchitectureTests
         // The owner itself: every other call names it.
         [@"DssHarness.Core\Json\JsonDepth.cs"] = "the one owner of the options every other call is held to name",
 
+        [@"DssHarness.Core\Json\JsonDepth.Nodes.cs"] = "the same owner's other file, whose readers are given options made of JsonDepth.Reader",
+
         // A literal's writing: a number, a boolean, a null - nothing nests, so no options are passed.
         [@"DssHarness.Core\Json\JsonPathParser.cs"] = "SerializeToElement of a literal operand, which holds no nesting",
         [@"DssHarness.Core\Json\JsonPathEvaluator.cs"] = "SerializeToElement of a number, which holds no nesting",
@@ -784,6 +786,8 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Json\JsonPathParser.cs|MostInteger"] = "E7: JSON and JSONPath integers are exact only up to 2^53-1 (I-JSON)",
         [@"DssHarness.Core\Mutations\PristineJudge.cs|LongestBound"] = "E8: .NET's timer maximum of uint.MaxValue-1 milliseconds",
         [@"DssHarness.Core\Platform\HostPlatform.cs|WindowsMaxPath"] = "E9: Windows MAX_PATH is 260",
+        [@"DssHarness.Core\Web\WebFileName.cs|MostOfAName"] = "E9: a file system's longest name is 255, less the hash a downloaded file's begins with",
+        [@"DssHarness.Core\Agents\Runtime\TarReading.cs|MostOfAName"] = "E9: the longest path any system opens is 32,767 characters, each of three bytes at the most",
         [@"DssHarness.Core\Platform\MacSandboxHost.cs|MostPathBytes"] = "E9: macOS PATH_MAX is 1024",
         [@"DssHarness.Core\Processes\Containment.cs|JobObjectExtendedLimit"] = "E9: the Windows information class a job's limits are set through, the interop's own value",
         [@"DssHarness.Core\Web\Index\SitemapDocument.cs|MostEntries"] = "E11: a sitemap holds at most 50,000 URLs (sitemaps.org)",
@@ -848,6 +852,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Orchestration\Flow\FlowRunReport.cs|LeastTop"] = "floor: top, the caller's own count of the steps each signal names, counts from the first of a list, 1; any larger count names more",
 
         // Presentation, not a cap: a derived label's shape.
+        [@"DssHarness.Core\Web\WebFileName.cs|MostOfAnEnding"] = "presentation: the ending kept of a downloaded file's name longer than a file system holds; the bytes are kept whole",
         [@"DssHarness.Core\Agents\SideTasks\SideTaskService.cs|MostNameCharacters"] = "presentation: the label of a derived side-task name; the prompt is kept whole",
 
         // The caller's own selection, no ceiling of the tool's.
@@ -993,6 +998,7 @@ public sealed partial class ArchitectureTests
         // The hidden process commands the program starts for its own machinery.
         ["DssHarness.Core.Processes.ContainExec"] = "the hidden command that places a contained child, which the program runs for itself",
         ["DssHarness.Core.Processes.IsolateExec"] = "the hidden command that starts an isolated child's place on Windows, which the program runs for itself",
+        ["DssHarness.Core.Codebase.CodeGraphReadingChildren"] = "the hidden command that reads a language by a library of its own, which the program runs for itself",
         ["DssHarness.Core.Hosts.HangUp"] = "the hang-up a held machine waits out, which the hidden hold's own wiring takes",
         ["DssHarness.Core.Hosts.HostKeeperStart"] = "the hidden keeper's start, which records what ends it before its session's services are built, so only that command's own wiring can make it",
 

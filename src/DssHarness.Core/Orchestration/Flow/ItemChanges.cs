@@ -52,7 +52,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="fileSystem">Reads each side, and keeps it.</param>
 /// <param name="permissions">How a side is kept.</param>
 /// <param name="output">Says what of a telling could not be removed once it was done.</param>
-public sealed class ItemChanges(
+public sealed partial class ItemChanges(
     OrchestrationStore store,
     IAgentService agents,
     ICodebaseGraphService graph,

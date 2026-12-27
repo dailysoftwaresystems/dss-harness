@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Http;
 using DssHarness.Core.Agents.Loop;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Agents.ZaiApi;
 
@@ -97,7 +98,7 @@ public static class ZaiApiRequest
             body["response_format"] = new JsonObject { ["type"] = "json_object" };
         }
 
-        var system = new JsonObject { ["role"] = "system", ["content"] = request.System }.ToJsonString(ApiBody.Json);
+        var system = new JsonObject { ["role"] = "system", ["content"] = request.System }.ToText(ApiBody.Json);
         IReadOnlyList<string> messages = [system, .. request.Messages];
 
         return ApiBody.Write(body, request.Tools, messages, settings.RequestExtras);

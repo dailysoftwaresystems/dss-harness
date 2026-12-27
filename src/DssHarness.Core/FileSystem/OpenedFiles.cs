@@ -175,7 +175,22 @@ internal static class OpenedFiles
 
         handle.Dispose();
 
-        throw Win32Files.Failed(error, path, CancellationToken.None);
+        // An app execution alias is no link, and no open passes it: it is the entry it is, opened as itself. Whatever else no open passes stays refused.
+        if (error == CannotAccess && WindowsLinks.AliasTargetOf(path) is not null)
+        {
+            handle = CreateFileW(path, ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics | Win32Files.OpenReparsePoint, IntPtr.Zero);
+
+            if (!handle.IsInvalid)
+            {
+                return handle;
+            }
+
+            error = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+        }
+
+        // One being deleted, or below a directory that is, is opened by nobody any more, as every other system says it.
+        return FileHolds.OrNotThere<SafeFileHandle>(path, () => throw Win32Files.Failed(error, path, CancellationToken.None), directory: false, followed: true);
     }
 
     /// <summary>FILE_SHARE_READ, FILE_SHARE_WRITE and FILE_SHARE_DELETE.</summary>
@@ -183,6 +198,9 @@ internal static class OpenedFiles
 
     /// <summary>FILE_READ_ATTRIBUTES: what reads what tells a file from every other, and nothing of what it holds.</summary>
     private const uint ReadAttributes = 0x80;
+
+    /// <summary>ERROR_CANT_ACCESS_FILE: a reparse point no open follows, for nothing on the machine answers for its tag in an open.</summary>
+    private const int CannotAccess = 1920;
 
     /// <summary>OPEN_EXISTING.</summary>
     private const uint OpenExisting = 3;

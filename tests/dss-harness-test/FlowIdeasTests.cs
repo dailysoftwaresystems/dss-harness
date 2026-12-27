@@ -64,19 +64,22 @@ public sealed class FlowIdeasTests
         /// <inheritdoc/>
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
-            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
-
             lock (Runs)
             {
                 Runs.Add(run);
             }
 
-            if (_held.TryGetValue(run.Step.Name, out var gate))
+            var gate = _held.GetValueOrDefault(run.Step.Name);
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Done);
+
+            Starts.Made(DssHarness.Core.Work.Uncounted(() => run.Spelling));
+
+            if (gate is not null)
             {
                 await gate.Hand(cancellationToken);
             }
 
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => Done)(run);
+            return script(run);
         }
 
         /// <inheritdoc/>

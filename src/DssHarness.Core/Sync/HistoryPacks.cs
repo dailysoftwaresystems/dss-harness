@@ -90,13 +90,14 @@ internal sealed class HistoryPacks : IDisposable
     /// </summary>
     /// <param name="leftOut">The commit of its own the copy holds, left out of the pack, or <see langword="null"/> where nothing is.</param>
     /// <param name="cancellationToken">Stops the packing; the copy asking next packs again.</param>
+    /// <param name="tagsHeld">What the reading's tags name that the copy holds with all behind it, left out as well.</param>
     /// <exception cref="HarnessException">
     /// git could not answer in the tree - it could not pack the history, or the tree is no repository's now - which refuses the
     /// copy (<see cref="SyncRefusals.AskedOfTheTreeAsync"/>); or nothing could be kept where the packs go - the pack's file
     /// among it, which the git client writes as git packs (<see cref="IGitClient.PackHistoryAsync"/>) - a file failure the
     /// harness met (<see cref="HarnessExit.FileFailed"/>), never git's.
     /// </exception>
-    public async Task<GitHistoryPack> ForAsync(string? leftOut, CancellationToken cancellationToken)
+    public async Task<GitHistoryPack> ForAsync(string? leftOut, CancellationToken cancellationToken, IReadOnlyList<string>? tagsHeld = null)
     {
         // One at a time: two copies lacking the same thing are sent one pack, and the second waits for it.
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -105,7 +106,7 @@ internal sealed class HistoryPacks : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            var key = leftOut ?? string.Empty;
+            var key = string.Join('\n', [leftOut ?? string.Empty, .. tagsHeld ?? []]);
 
             if (!_made.TryGetValue(key, out var pack))
             {
@@ -114,7 +115,7 @@ internal sealed class HistoryPacks : IDisposable
                 // Git asked in the tree for a copy, through the one owner of that ask: git that could not pack what the copy
                 // lacks is what is in the copy's way, never a failure of the command the copy was for.
                 var into = _kept.Path;
-                pack = await SyncRefusals.AskedOfTheTreeAsync(_root, () => _git.PackHistoryAsync(_root, _wanted, leftOut, into, cancellationToken)).ConfigureAwait(false);
+                pack = await SyncRefusals.AskedOfTheTreeAsync(_root, () => _git.PackHistoryAsync(_root, _wanted, leftOut, into, cancellationToken, tagsHeld)).ConfigureAwait(false);
 
                 _made[key] = pack;
             }

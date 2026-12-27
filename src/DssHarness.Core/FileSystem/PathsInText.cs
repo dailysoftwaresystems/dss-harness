@@ -57,6 +57,61 @@ internal static class PathsInText
     }
 
     /// <summary>
+    /// <paramref name="text"/> with each path at or below one of <paramref name="others"/>, other paths that lead to <paramref name="folder"/>, written by <paramref name="folder"/>: read once, so what is
+    /// written by it already is passed over, the longest that stands at a place the one it is written by - one may stand in another -, and one separator after it, a disk's own root too. A step each place one of them is found.
+    /// </summary>
+    /// <param name="text">What writes the paths.</param>
+    /// <param name="folder">The folder, absolute, as its paths are to be written.</param>
+    /// <param name="others">The other paths that lead to it, absolute; one with no name, the root of a file system of no disks, is none a text can be told by.</param>
+    /// <param name="paths">How the folder's file system compares paths.</param>
+    public static string AsGiven(string text, string folder, IEnumerable<string> others, StringComparer paths)
+    {
+        var given = Path.GetFullPath(folder);
+        var whole = given.TrimEnd(PathContainment.Separators);
+        List<string> each = [.. others.Select(other => other.TrimEnd(PathContainment.Separators)).Where(other => other.Length > 0 && !string.Equals(other, whole, StringComparison.Ordinal))
+            .Distinct(StringComparer.Ordinal).Prepend(whole).Where(one => one.Length > 0).OrderByDescending(one => one.Length)];
+
+        if (each.All(one => ReferenceEquals(one, whole)))
+        {
+            return text;
+        }
+
+        var comparison = PathCase.ComparisonOf(paths);
+        var next = each.Select(one => Next(text, one, 0, comparison)).ToArray();
+        StringBuilder? made = null;
+        var from = 0;
+
+        while (true)
+        {
+            var first = -1;
+
+            for (var at = 0; at < next.Length; at++)
+            {
+                Work.Step();
+                next[at] = next[at] >= 0 && next[at] < from ? Next(text, each[at], from, comparison) : next[at];
+
+                if (next[at] >= 0 && (first < 0 || next[at] < next[first]))
+                {
+                    first = at;
+                }
+            }
+
+            if (first < 0)
+            {
+                return made is null ? text : made.Append(text, from, text.Length - from).ToString();
+            }
+
+            var end = next[first] + each[first].Length;
+            var parted = end < text.Length && PathContainment.IsSeparator(text[end]);
+
+            // A disk and its colon alone is the folder it stands in there, not its root.
+            made = (made ??= new StringBuilder(text.Length)).Append(text, from, next[first] - from)
+                .Append(ReferenceEquals(each[first], whole) || (each[first][^1] == ':' && !parted) ? text[next[first]..end] : parted ? whole : given);
+            from = end;
+        }
+    }
+
+    /// <summary>
     /// Where the path written below a folder found in <paramref name="text"/> at <paramref name="at"/>, ending at
     /// <paramref name="end"/>, begins, past the separators after the folder, and where it ends: at what ends a name - where a quote
     /// stands right before the folder, only at the quote that closes it or a line's end, a space and the like among the path -,

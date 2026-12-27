@@ -68,6 +68,17 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         </Project>
         """;
 
+    /// <summary>A project of a language nothing reads, F#'s or Visual Basic's: what it names is read, and no C# below it is its code nor takes what its items import.</summary>
+    private const string Areas = """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <ItemGroup>
+            <Compile Include="Areas.fs" />
+            <ProjectReference Include="../Geometry/Geometry.csproj" />
+            <Using Include="System.Text" />
+          </ItemGroup>
+        </Project>
+        """;
+
     private const string Solution = """
         <Solution>
           <Folder Name="/src/">
@@ -105,6 +116,15 @@ public sealed class MsbuildExtractorTests : CodeGraphExtractorContractTests<Msbu
         new("tools/Draw/Draw.csproj", Draw)
         {
             Nodes = [new("msbuild:tools/Draw/Draw.csproj", CodeNodeKinds.Project, (1, 10))],
+        },
+        new("src/Areas/Areas.fsproj", Areas)
+        {
+            Nodes = [new("msbuild:src/Areas/Areas.fsproj", CodeNodeKinds.Project, (1, 7))],
+            Edges = [new("msbuild:src/Areas/Areas.fsproj", "msbuild:src/Geometry/Geometry.csproj", CodeEdgeKinds.ProjectReference, 4, CodeConfidences.Unique)],
+        },
+        new("src/Sizes/Sizes.vbproj", Areas)
+        {
+            Edges = [new("msbuild:src/Sizes/Sizes.vbproj", "msbuild:src/Geometry/Geometry.csproj", CodeEdgeKinds.ProjectReference, 4, CodeConfidences.Unique)],
         },
         new("Shapes.slnx", Solution)
         {

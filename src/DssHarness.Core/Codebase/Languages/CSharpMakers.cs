@@ -172,8 +172,8 @@ internal sealed class CSharpMakers
 
                     break;
 
-                case ICollectionExpressionOperation held:
-                    foreach (var one in held.Elements)
+                case ICollectionExpressionOperation collection:
+                    foreach (var one in collection.Elements)
                     {
                         open.Push(one);
                     }

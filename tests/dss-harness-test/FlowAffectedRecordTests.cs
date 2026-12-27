@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Codebase;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
@@ -87,6 +88,12 @@ public sealed class FlowAffectedRecordTests
                 + "leg 'wsl': its changes chose 1 of its 3 unit(s); chose no test for match at 'src/a.cs': no unit holds it; "
                 + "docs/a.md (md:docs/a.md#Use) reaches no test: it reached Use, b.md; named for it and run nowhere: CheckTests",
             entry.Told());
+
+        // A project whose language's tool is lacking had every test of it chosen: said as that, never as a doubt that chose none.
+        var lacking = new AffectedDoubt(GraphAffectedDoubts.Lacking, string.Empty, "every test of dart runs, as nothing says which of them the changes reach: it is not installed here");
+        Assert.Equal(
+            "work item 'a' (items[0]): leg 'wsl': its changes chose 1 of its 3 unit(s); every test of dart runs, as nothing says which of them the changes reach: it is not installed here",
+            Item("items[0]", "a", [chose with { Doubts = [lacking] }]).Told());
         Assert.Equal("work item 'b' (items[1]): no leg owes it a choice: its changes reach no test", Item("items[1]", "b", null).Told());
         Assert.Equal(
             "work item 'items[2]': no leg's choice is kept yet, so what it needs on each is not known and each runs whole at the gate",
@@ -756,7 +763,7 @@ public sealed class FlowAffectedRecordTests
     }
 
     /// <summary>
-    /// What the graph missed holds a name a check gave to the units its leg's runner lists for it, and those to what chose
+    /// What a check named beyond the graph's choice holds that name to the units its leg's runner lists for it, and those to what chose
     /// them - never the name to a unit's name, another language for most runners: a name whose units the changes chose is
     /// no miss, though its name is no unit's; one with a unit only the name chose is; one its runner lists nothing for ran
     /// nowhere and is none; and one named by a plan is none, for only a check's judges the graph. None is said where a leg
@@ -795,9 +802,28 @@ public sealed class FlowAffectedRecordTests
             ],
         };
 
-        Assert.Equal(["pay"], entry.Missed);
-        Assert.Empty((entry with { Legs = [leg, Whole("native", "why")] }).Missed);
-        Assert.Empty((entry with { Legs = [leg with { Owed = true }] }).Missed);
+        Assert.Equal((0, "pay"), (entry.Missed.Count, Assert.Single(entry.Besides)));
+        Assert.Empty((entry with { Legs = [leg, Whole("native", "why")] }).Besides);
+        Assert.Empty((entry with { Legs = [leg with { Owed = true }] }).Besides);
+
+        // One that failed is what the graph missed, and stays so once it is mended; one of another leg or unit is not.
+        var failed = entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Red)] };
+        var mended = failed.With(entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Passed)] }, Items);
+
+        Assert.Equal(("pay", 0), (Assert.Single(failed.Missed), failed.Besides.Count));
+        Assert.Equal(("pay", 0), (Assert.Single(mended.Missed), mended.Besides.Count));
+        Assert.Equal("pay", Assert.Single(mended.With(entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Passed)] }, Items).Missed));
+        Assert.Empty((entry with { Ran = [Came("native", "tests/pay.test.js", AgainOutcomes.Red), Came("wsl", "tests/cart.test.js", AgainOutcomes.Red)] }).Missed);
+
+        // One red without the item's change, or now and then, is none; one red of its own beside it, or of no verdict, is.
+        Assert.Equal(("pay", 0), (Assert.Single(Proved(FlowProofVerdicts.Before, FlowProofVerdicts.Changing).Besides), Proved(FlowProofVerdicts.Before, FlowProofVerdicts.Changing).Missed.Count));
+        Assert.Equal("pay", Assert.Single(Proved(FlowProofVerdicts.Before, null).Missed));
+        Assert.Empty(Proved(FlowProofVerdicts.Before).With(entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Passed)] }, Items).Missed);
+
+        FlowAffectedTests Proved(params string?[] verdicts)
+            => entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Red) with { Red = [.. verdicts.Select((verdict, at) => new FlowAffectedRanTest($"t{at}", verdict))] }] };
+
+        static FlowAffectedRan Came(string on, string unit, string came) => new(on, unit, came, [], "items[0].verify", DateTimeOffset.UnixEpoch);
     }
 
     /// <summary>

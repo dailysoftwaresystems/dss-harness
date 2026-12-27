@@ -2229,14 +2229,14 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             step.Made,
             step.Question,
             step.Handoff is { } handoff ? new FlowHandoffRecord(handoff.By, handoff.Why) : null,
-            step.Output?.DeepClone(),
+            step.Output?.Copy(),
             step.Item.IsMissing ? null : step.Item.ToNode(),
             step.Index,
             step.Iteration,
             step.Assumptions is [_, ..] assumed ? [.. assumed] : null,
             step.Handlers,
             step.HandledBy,
-            step.Leftover?.DeepClone(),
+            step.Leftover?.Copy(),
             step.RaisedBy,
             step.Direction,
             step.NotRunCause?.ToString(),
@@ -2253,11 +2253,11 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             step.PieceOf,
             step.AgainOf,
             step.Skills,
-            step.Graph?.DeepClone(),
+            step.Graph?.Copy(),
             step.AttemptBegan,
             step.EndedIn,
             step.ReportedIn,
-            step.Inputs?.DeepClone().AsObject(),
+            step.Inputs?.Copy().AsObject(),
             step.Decided,
             step.Measure,
             step.DrawnIn,
@@ -2464,7 +2464,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
 
         if (step.Output is not null)
         {
-            JsonStateFile.Write(_fileSystem, Path.Combine(directory, OrchestratorLayout.StepOutputFileName), step.Output, CancellationToken.None);
+            JsonStateFile.Write(_fileSystem, Path.Combine(directory, OrchestratorLayout.StepOutputFileName), step.Output, CancellationToken.None, JsonStateFile.LineOptions);
         }
 
         // Its tellings before its record, the lines told since its log was last written appended to it, so the record names

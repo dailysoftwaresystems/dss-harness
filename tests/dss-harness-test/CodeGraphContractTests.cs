@@ -207,8 +207,8 @@ public sealed class CodeGraphContractTests
 
     /// <summary>
     /// An implementation at a version below one its extracts are stored for fails, naming that version's folder - a raise of
-    /// its version taken back while what the raise stored stands is red - and one at that version, or past it, passes: the
-    /// versions are told by their numbers, never by their names' order.
+    /// its version taken back while what the raise stored stands is red - and one at that version passes, once the
+    /// extracts of the versions before it are gone: the versions are told by their numbers, never by their names' order.
     /// </summary>
     [Fact]
     public void Stored_Fails_WhereExtractsAreStoredForALaterVersion_AsARaiseTakenBackLeavesThem()
@@ -219,6 +219,8 @@ public sealed class CodeGraphContractTests
 
         Red(() => CodeGraphContract.Stored(new Toy(), [B], stored.Path, store: false), $"'toy' is at version 1, and extracts are stored for a later one of it in {Path.Combine(stored.Path, "toy")}: v2; a raise of its version is never taken back");
 
+        Red(() => CodeGraphContract.Stored(new Toy { Version = 2 }, [B], stored.Path, store: false), $"'toy' is at version 2, and extracts of an older one of it still stand in {Path.Combine(stored.Path, "toy")}: v1; remove them");
+        Directory.Delete(Path.Combine(stored.Path, "toy", "v1"), recursive: true);
         CodeGraphContract.Stored(new Toy { Version = 2 }, [B], stored.Path, store: false);
         CodeGraphContract.Stored(new Toy { Version = 10 }, [B], stored.Path, store: true);
 

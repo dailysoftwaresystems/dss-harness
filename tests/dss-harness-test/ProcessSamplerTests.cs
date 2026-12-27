@@ -338,8 +338,8 @@ public sealed class ProcessSamplerTests
         // ever match a build directory, and every leg reports no contender for ever.
         var report = Classify(
         [
-            new ProcessSample(0, TimeSpan.Zero, [], "the process table could not be read from WMI"),
-            new ProcessSample(1, TimeSpan.FromSeconds(5), [], "the process table could not be read from WMI"),
+            new ProcessSample(0, TimeSpan.Zero, [], "the process table could not be read: Windows did not give its list of processes"),
+            new ProcessSample(1, TimeSpan.FromSeconds(5), [], "the process table could not be read: Windows did not give its list of processes"),
         ]);
 
         Assert.False(report.Looked);

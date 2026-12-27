@@ -71,9 +71,11 @@ public sealed class FlowHandlerTests
             var spelling = DssHarness.Core.Work.Uncounted(() => run.Spelling);
 
             Started.Add(spelling);
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
             Starts.Made(spelling);
 
-            return _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run);
+            return script(run);
         }
 
         /// <inheritdoc/>
@@ -3205,14 +3207,12 @@ public sealed class FlowHandlerRecordsTests
             var spelling = DssHarness.Core.Work.Uncounted(() => run.Spelling);
 
             Started.Add(spelling);
+            var hearing = _hearing.Contains(run.Step.Name) ? _gates[run.Step.Name] : null;
+            var script = _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)));
+
             Starts.Made(spelling);
 
-            if (_hearing.Contains(run.Step.Name))
-            {
-                return await _gates[run.Step.Name].Hand(cancellationToken);
-            }
-
-            return await _scripts.GetValueOrDefault(run.Step.Name, _ => Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success)))(run);
+            return hearing is not null ? await hearing.Hand(cancellationToken) : await script(run);
         }
 
         /// <inheritdoc/>

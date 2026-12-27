@@ -27,7 +27,8 @@ one of its sites is left.
 ## What to do
 
 1. Read each problem and find what in your change caused it: a planned site with no after, a home that is not the
-   planned one with no homeMoved saying why, a search cited that no call of your streams made, a neighbour whose tests
+   planned one with no homeMoved saying why, or with no site saying what became of the planned one, a search cited
+   that no call of your streams made, a neighbour whose tests
    never passed on its leg, a pin that names a test the worktree does not declare, an arm that is not the registry's or does not mutate
    the home, a universe that leaves out an axis the planned class's universe says applies, a claim that names no
    universe.

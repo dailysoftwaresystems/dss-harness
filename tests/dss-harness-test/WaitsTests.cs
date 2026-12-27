@@ -207,6 +207,77 @@ public sealed class WaitsTests
     }
 
     /// <summary>
+    /// A program that holds a file a look had to read is waited past as any holder is, said once and once more every five
+    /// minutes, but never asked whether it lives, for no process is known of it: the look that finds it no more ends it. Red
+    /// where its life is asked, which would end the wait at once.
+    /// </summary>
+    [Fact]
+    public async Task WhileHeld_ByAProgramAtAFile_IsLookedPastAgain_ItsLifeNeverAsked()
+    {
+        var clock = new TimerClock();
+        var told = new ConcurrentQueue<WaitTold>();
+        var machine = new LivingHolder(HolderId, HolderStamp);
+        var held = true;
+
+        var run = Waits.WhileHeldAsync(
+            _ => Task.FromResult(Volatile.Read(ref held) ? WaitHolder.OfAFile(new FileHeld("owner.json", "it is in use.")) : null),
+            machine,
+            new WaitWatch(Lock, told.Enqueue, null, clock),
+            Token);
+
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        await clock.AdvanceAsync(Waits.LooksAgainEvery);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        await clock.AdvanceAsync(Waits.SaidEvery);
+        await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
+        Volatile.Write(ref held, false);
+        await clock.AdvanceAsync(Waits.LooksAgainEvery);
+
+        Assert.Equal(new WaitEnd<bool>(WaitEndKind.Done, false, Waits.SaidEvery + Waits.LooksAgainEvery + Waits.LooksAgainEvery), await run.WaitAsync(ClockDrive.Within, Token));
+        Assert.Equal(
+            [
+                "waits for the run's lock, held by another program, so 'owner.json' could not be read (it is in use)",
+                "has waited 5m01s for the run's lock, held by another program, so 'owner.json' could not be read (it is in use)",
+            ],
+            told.Select(one => one.Line()));
+        Assert.Empty(machine.Asked);
+    }
+
+    /// <summary>
+    /// A wait of a cadence of its own says a file another program holds as it is met, again every five minutes while the same
+    /// one is held, and anew for another file or once the first was read meanwhile. Red where each look says it, or none after
+    /// the first.
+    /// </summary>
+    [Fact]
+    public void AHoldMetByAWaitOfItsOwnCadence_IsSaidOnce_ThenEveryFiveMinutes()
+    {
+        var clock = new ManualClock();
+        var told = new List<string>();
+        var said = new HoldsSaid(new WaitWatch("the pause", one => told.Add(one.Line()), Bound: null, clock));
+        var owner = new FileHeld("owner.json", "it is in use");
+        var state = new FileHeld("flow.json", "it is in use");
+
+        said.Looked(null);
+        said.Looked(owner);
+        clock.Advance(Waits.SaidEvery - TimeSpan.FromSeconds(1));
+        said.Looked(owner);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        said.Looked(owner);
+        said.Looked(state);
+        said.Looked(null);
+        said.Looked(state);
+
+        Assert.Equal(
+            [
+                "waits for the pause, held by another program, so 'owner.json' could not be read (it is in use)",
+                "has waited 5m00s for the pause, held by another program, so 'owner.json' could not be read (it is in use)",
+                "has waited 5m00s for the pause, held by another program, so 'flow.json' could not be read (it is in use)",
+                "has waited 5m00s for the pause, held by another program, so 'flow.json' could not be read (it is in use)",
+            ],
+            told);
+    }
+
+    /// <summary>
     /// A holder that lives past the user's bound ends the wait at the bound, saying so: a live holder is waited for only as
     /// long as the person allows, and no longer.
     /// </summary>

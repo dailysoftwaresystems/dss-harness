@@ -160,9 +160,8 @@ public sealed record FlowCheckout(
         ArgumentNullException.ThrowIfNull(definition);
 
         var branch = await gitClient.GetBranchAsync(root, cancellationToken).ConfigureAwait(false);
-        var head = await gitClient.ResolveCommitAsync(root, "HEAD", cancellationToken).ConfigureAwait(false);
         var merging = (await gitClient.ListMergeHeadsAsync(root, cancellationToken).ConfigureAwait(false)).Count > 0;
-        var status = await gitClient.ReadStatusAsync(root, cancellationToken).ConfigureAwait(false);
+        var (status, head) = await gitClient.ReadStatusAtHeadAsync(root, cancellationToken).ConfigureAwait(false);
         var remotes = await gitClient.ListRemotesAsync(root, cancellationToken).ConfigureAwait(false);
 
         var named = PushRemoteOf(definition);

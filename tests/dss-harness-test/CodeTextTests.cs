@@ -215,7 +215,7 @@ public sealed class CodeTextTests
     public void WhereATextsLinesBegin_TakesMemoryByItsLines_AndIsReadBackAsItWasAdded()
     {
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var few = new LineStarts();
+        var few = new LineStarts(empty: false);
 
         for (var line = 1; line < 100; line++)
         {
@@ -224,7 +224,7 @@ public sealed class CodeTextTests
 
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 1, 100 * 100);
 
-        var starts = new LineStarts();
+        var starts = new LineStarts(empty: false);
 
         for (var line = 1; line < 140_000; line++)
         {

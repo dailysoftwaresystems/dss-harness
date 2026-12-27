@@ -39,7 +39,7 @@ namespace DssHarness.Tests;
 internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 {
     /// <summary>The properties the resolver asks of a project, each as <c>-getProperty:</c> names it, in the order it asks them.</summary>
-    private static readonly string[] Properties = ["-getProperty:Language", "-getProperty:TargetFramework", "-getProperty:TargetFrameworks", "-getProperty:ProjectAssetsFile", "-getProperty:NetCoreRoot", "-getProperty:RoslynTargetsPath"];
+    private static readonly string[] Properties = ["-getProperty:Language", "-getProperty:TargetFramework", "-getProperty:TargetFrameworks", "-getProperty:ProjectAssetsFile", "-getProperty:MSBuildProjectExtensionsPath", "-getProperty:MSBuildToolsPath", "-getProperty:MSBuildExtensionsPath", "-getProperty:MSBuildSDKsPath", "-getProperty:DOTNET_HOST_PATH", "-getProperty:MSBuildLoadMicrosoftTargetsReadOnly", "-getProperty:MSBUILDFAILONDRIVEENUMERATINGWILDCARD", "-getProperty:NetCoreRoot", "-getProperty:RoslynTargetsPath"];
 
     /// <summary>The design-time build's own properties, which follow the framework in each run of the resolver's that evaluates a framework as that build does.</summary>
     private static readonly string[] Designed = ["-Property:DesignTimeBuild=true", "-Property:SkipCompilerExecution=true", "-Property:ProvideCommandLineArgs=true", "-Property:BuildProjectReferences=false"];
@@ -117,6 +117,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     private readonly TempDirectory _sdk = new();
     private readonly Dictionary<string, ProcessResult> _answers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _after = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Hint, string Said, string? Framework)> _unwritten = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _removes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Func<IReadOnlyList<string>, IEnumerable<string>>> _amends = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Queue<Action>> _then = new(StringComparer.Ordinal);
@@ -126,6 +127,16 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
     /// <summary>Every command it was given, in order.</summary>
     public List<ProcessRequest> Started { get; } = [];
+
+    /// <summary>What <paramref name="request"/> asks of <c>dotnet</c>: a restore, the build tool - by its command or by its own assembly -, or an assembly run.</summary>
+    /// <param name="request">The start.</param>
+    public static string Verb(ProcessRequest request)
+        => request.Arguments.Contains(CSharpPreparation.RestoreTarget) ? "restore" : request.Arguments is ["exec", var run, ..] && Path.GetFileName(run) == "MSBuild.dll" ? "msbuild" : request.Arguments[0];
+
+    /// <summary>The arguments of <paramref name="request"/> as <c>dotnet msbuild</c> is given them, whichever way the build tool is started.</summary>
+    /// <param name="request">The start.</param>
+    public static IReadOnlyList<string> Given(ProcessRequest request)
+        => request.Arguments[0] == "exec" && Verb(request) == "msbuild" ? ["msbuild", .. request.Arguments.Skip(2)] : request.Arguments;
 
     /// <summary>Whether the build tool is on the machine; where it is not, nothing it is asked to run can be started.</summary>
     public bool Installed { get; set; } = true;
@@ -173,6 +184,9 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// names one, to stand for a call no evaluation will answer.
     /// </summary>
     public List<string> Refused { get; } = [];
+
+    /// <summary>Each project a restore was asked of, in order, those one start names among them.</summary>
+    public List<string> RestoresOf { get; } = [];
 
     /// <summary>Each plain project of calls of the machine it evaluated, as written, in order; with the folder it was started from.</summary>
     public List<(string Text, string? From)> Machined { get; } = [];
@@ -232,8 +246,11 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <summary>The build's own compiler, which runs its generators.</summary>
     public string Compiler => Path.Combine(CSharpCompilers.CompilerBelow(RoslynTargetsPath), "csc.dll");
 
+    /// <summary>The version <c>dotnet --version</c> answers in a folder and below it, in place of <see cref="SdkVersion"/>, by the folder's full path: what a global.json there names. An empty one is none it finds.</summary>
+    public Dictionary<string, string> Versions { get; } = new(Paths);
+
     /// <summary>The version of the SDK it is, as <c>dotnet --version</c> answers it.</summary>
-    public const string SdkVersion = "9.9.9";
+    public const string SdkVersion = "19.9.9";
 
     /// <summary>
     /// The SDK's own folder, as <c>dotnet --info</c>'s Base Path names it: the one whose Roslyn folder its builds name unless
@@ -246,12 +263,13 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <c>--info</c> its folder (<see cref="SdkFolder"/>), whose compiler - the one the tool ships with, copied there the first
     /// time it is asked - binds the tree; null for any other question.
     /// </summary>
-    private ProcessResult? SdkAnswer(IReadOnlyList<string> arguments)
+    private ProcessResult? SdkAnswer(IReadOnlyList<string> arguments, string? folder)
     {
         switch (arguments)
         {
             case ["--version"]:
-                return Result(0, SdkVersion + "\n");
+                var version = UpwardLookups.FoldersFrom(folder!).Select(Versions.GetValueOrDefault).FirstOrDefault(version => version is not null) ?? SdkVersion;
+                return version.Length > 0 ? Result(0, version + "\n") : Result(145, "A compatible .NET SDK was not found.\n");
             case ["--info"]:
                 lock (_sdk)
                 {
@@ -290,6 +308,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <summary>The folder NuGet keeps the machine's packages in where nothing names one: <c>.nuget/packages</c> in the user's home.</summary>
     public string DefaultPackages => Path.Combine(_sdk.Path, "home", ".nuget", "packages");
 
+    /// <summary>The SDK's Razor generator, which the build of a project of a Razor SDK runs.</summary>
+    public string RazorGenerator => Path.Combine(_sdk.Path, "sdk", "Sdks", "Microsoft.NET.Sdk.Razor", "source-generators", RazorDouble.Assembly + ".dll");
+
+    /// <summary>The assembly of ASP.NET Core's targeting pack the build of such a project compiles against.</summary>
+    private string RazorLibrary => Path.Combine(_sdk.Path, "packs", "Microsoft.AspNetCore.App.Ref", "ref", RazorDouble.Library + ".dll");
+
     /// <summary>The analyzer of .NET's own targeting pack every project's build runs, which declares the regular expressions' generator; placed when a build first names it.</summary>
     public string RegexGenerator => Path.Combine(_sdk.Path, "packs", "Microsoft.NETCore.App.Ref", "analyzers", "dotnet", "cs", "System.Text.RegularExpressions.Generator.dll");
 
@@ -314,6 +338,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// <paramref name="said"/>.
     /// </summary>
     public void FailAfterGenerators(string project, string said) => _after[Key(MsbuildStep.Generators, project)] = said;
+
+    /// <summary>
+    /// Answers the generators' run for the project at <paramref name="project"/> - for the project its folder holds - as one that
+    /// writes all they make but the file named <paramref name="hint"/>, and fails saying <paramref name="said"/>: each build's, or that of the build for <paramref name="framework"/> alone.
+    /// </summary>
+    public void FailWriting(string project, string hint, string said, string? framework = null) => _unwritten[Key(MsbuildStep.Generators, project)] = (hint, said, framework);
 
     /// <summary>
     /// Has the generators' run for the project at <paramref name="project"/> - for the project its folder holds - take the
@@ -381,6 +411,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // The program C#'s projects are asked through runs the SDK's own MSBuild, and this one is none: each question is a start's.
+        if (request.Arguments is ["exec", var asked, ..] && asked == CSharpBuildTool.Program)
+        {
+            return Task.FromResult(Result(1, "error: the build tool double runs no program that asks MSBuild\n"));
+        }
+
         Started.Add(request);
 
         if (!Installed)
@@ -398,7 +434,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             return Task.FromResult(Result(145, "The command could not be loaded, possibly because:\n  * You intended to execute a .NET SDK command:\n      A compatible .NET SDK was not found.\n"));
         }
 
-        if (SdkAnswer(request.Arguments) is { } sdk)
+        if (SdkAnswer(request.Arguments, request.WorkingDirectory) is { } sdk)
         {
             return Task.FromResult(sdk);
         }
@@ -410,8 +446,10 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         return Task.FromResult(request.Arguments.ToArray() switch
         {
-            ["restore", var path, "--nologo", "-noAutoResponse", .. var rest] when Restoring(rest) is { } from => Step(MsbuildStep.Restore, path, () => Restore(path, from)),
-            ["msbuild", var path, "-nologo", "-nodeReuse:false", "-noAutoResponse", .. var rest] => Evaluating(request, path, rest[..Own(rest)], rest[Own(rest)..]),
+            ["msbuild", var naming, "-nologo", "-noAutoResponse", "-t:Restore", .. var rest, "-getProperty:MSBuildProjectFullPath"] when naming.EndsWith(".proj", StringComparison.Ordinal) && Restoring(rest) is { } from => RestoreAll(naming, from),
+            ["msbuild", var path, "-nologo", "-noAutoResponse", "-t:Restore", .. var rest, "-getProperty:MSBuildProjectFullPath"] when Restoring(rest) is { } from => Step(MsbuildStep.Restore, path, () => Restore(path, from)),
+            ["msbuild", var path, "-nologo", "-nodeReuse:false", "-maxcpucount:1", "-noAutoResponse", .. var rest] => Evaluating(request, path, rest[..Own(rest)], rest[Own(rest)..]),
+            ["exec", var tool, var path, "-nologo", "-nodeReuse:false", "-maxcpucount:1", "-noAutoResponse", .. var rest] when tool == Path.Combine(SdkFolder, "MSBuild.dll") && rest[Own(rest)..] is [var asks, ..] && asks.StartsWith("-pp:", StringComparison.Ordinal) => Evaluating(request, path, rest[..Own(rest)], rest[Own(rest)..]),
             ["exec", var compiler, "/noconfig", var response] when _others.Values.Select(targets => Path.Combine(CSharpCompilers.CompilerBelow(targets), "csc.dll")).Append(Compiler).Contains(compiler, Paths) && response.StartsWith('@') && request.WorkingDirectory is { } folder
                 => Step(MsbuildStep.Generators, Path.Combine(folder, "-"), () => Generated(response[1..], folder, cancellationToken)),
             _ => Unanswered(request),
@@ -519,6 +557,19 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             : rest.TakeWhile(Carried).Count();
 
     /// <summary>
+    /// The restore of every project the one at <paramref name="naming"/> names, as NuGet's targets restore them: each as its own restore is
+    /// answered, every other restored where one fails, and the run failed then, saying what each that failed said.
+    /// </summary>
+    private ProcessResult RestoreAll(string naming, Sources from)
+    {
+        var results = XDocument.Parse(File.ReadAllText(naming)).Descendants("RestoreGraphProjectInputItems")
+            .Select(item => Uri.UnescapeDataString(item.Attribute("Include")!.Value))
+            .Select(path => Step(MsbuildStep.Restore, path, () => Restore(path, from)))
+            .ToList();
+        return Result(results.Any(result => result.ExitCode != 0) ? 1 : 0, string.Concat(results.Select(result => result.StandardOutput)));
+    }
+
+    /// <summary>
     /// Where a restore given <paramref name="rest"/> after the project and the switches every restore of the resolver's is
     /// given takes its packages from: each a switch a response file's is carried as (<see cref="Carried"/>), the properties
     /// it is evaluated by its own (<c>-RestoreProperty</c>) where one is given, else the global properties (<c>-Property</c>),
@@ -545,7 +596,8 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         }
 
         var from = new Sources(values.GetValueOrDefault("RestoreConfigFile"), values.GetValueOrDefault("RestoreSources"));
-        return from == Sources.Build ? null : from;
+        // A restore of the graph's writes beside no project it was not asked for.
+        return from == Sources.Build || values.GetValueOrDefault("RestoreRecursive") != "false" ? null : from;
     }
 
     /// <summary>
@@ -649,11 +701,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     }
 
     /// <summary>
-    /// A restore of the project at <paramref name="path"/> and each it references, taking its packages from where
-    /// <paramref name="from"/> says: each one's assets written where its build names them, or the package no source holds.
+    /// A restore of the project at <paramref name="path"/> alone, which reads each it references, taking its packages from where
+    /// <paramref name="from"/> says: its assets written where its build names them, or the package no source holds.
     /// </summary>
     private ProcessResult Restore(string path, Sources from)
     {
+        RestoresOf.Add(path);
         var (project, failed) = Load(path);
 
         if (project is null)
@@ -684,12 +737,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             }
         }
 
-        foreach (var one in restored)
+        foreach (var one in restored.Take(1))
         {
             Write(one, from, ExpectedPackageFiles, Path.Combine(_sdk.Path, "packages"), package => _generators.ContainsKey(package) ? Analyzer(package) : null);
         }
 
-        return Result(0, string.Join(string.Empty, restored.Select(one => $"  Restored {one.Full}.\n")));
+        return Result(0, string.Join(string.Empty, restored.Take(1).Select(one => $"  Restored {one.Full}.\n")));
     }
 
     /// <summary>
@@ -796,8 +849,14 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         {
             writer.WriteNumber("format", 1);
             writer.WriteStartObject("restore");
-            writer.WriteStartObject(project.Full);
-            writer.WriteEndObject();
+
+            // The build gives every project of the closure as one to restore; a restore writes beside a project's assets that project alone.
+            foreach (var one in packagesOf is null ? [project] : closure)
+            {
+                writer.WriteStartObject(one.Full);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
             writer.WriteStartObject("projects");
 
@@ -902,10 +961,12 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         return project is null ? failed! : Result(0, Json(writer =>
         {
             writer.WriteStartObject("Properties");
-            writer.WriteString("Language", "C#");
+            writer.WriteString("Language", project.Many ? string.Empty : "C#");
             writer.WriteString("TargetFramework", project.Many ? string.Empty : project.Frameworks.FirstOrDefault() ?? string.Empty);
             writer.WriteString("TargetFrameworks", project.Many ? string.Join(';', project.Frameworks) : string.Empty);
-            writer.WriteString("ProjectAssetsFile", project.Assets);
+            writer.WriteString("ProjectAssetsFile", project.Many ? string.Empty : project.Assets);
+            writer.WriteString("MSBuildProjectExtensionsPath", Path.GetDirectoryName(project.Assets) + Path.DirectorySeparatorChar);
+            writer.WriteString("MSBuildToolsPath", SdkFolder);
             writer.WriteString("NetCoreRoot", DotnetRoot);
             writer.WriteString("RoslynTargetsPath", _others.GetValueOrDefault(path) ?? RoslynTargetsPath);
             writer.WriteEndObject();
@@ -1069,7 +1130,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             arguments.Add($"/langversion:{language}");
         }
 
-        arguments.AddRange(Framework.Concat(packaged).Concat(project.Assemblies).Concat(referenced.Select(reference => reference.Assembly)).Select(reference => $"/reference:{Spelt(reference)}"));
+        arguments.AddRange(Framework.Concat(packaged).Concat(project.IsRazor ? [Placed(RazorLibrary, () => RazorDouble.Image)] : []).Concat(project.Assemblies).Concat(referenced.Select(reference => reference.Assembly)).Select(reference => $"/reference:{Spelt(reference)}"));
         arguments.AddRange(["/debug+", "/debug:portable", "/filealign:512", "/optimize-", $"/out:{Spelt(Path.Combine(intermediate, project.Name + ".dll"))}", $"/refout:{Spelt(Path.Combine(intermediate, "refint", project.Name + ".dll"))}", project.Exe ? "/target:exe" : "/target:library", "/warnaserror-", "/utf8output", "/deterministic+"]);
         if (documentation is { } documented)
         {
@@ -1078,7 +1139,8 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         arguments.Add($"/analyzerconfig:{Spelt(Path.Combine(intermediate, project.Name + ".GeneratedMSBuildEditorConfig.editorconfig"))}");
         arguments.AddRange(analyzers.Select(analyzer => $"/analyzer:{Spelt(analyzer)}"));
-        arguments.AddRange(project.Additional.Select(file => $"/additionalfile:{Spelt(file)}"));
+        arguments.AddRange(project.IsRazor ? [$"/analyzer:{Spelt(Placed(RazorGenerator, () => Regex.Value))}"] : []);
+        arguments.AddRange(project.Additional.Concat(project.Razor).Select(file => $"/additionalfile:{Spelt(file)}"));
         arguments.AddRange(project.Sources());
         arguments.AddRange(project.Writes(framework, intermediate).Where(file => file.Path.EndsWith(".cs", StringComparison.Ordinal)).Select(file => file.Path));
         arguments.Add("/warnaserror+:NU1605,SYSLIB0011");
@@ -1280,7 +1342,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             File.Delete(taken);
         }
 
-        var ran = Generate(response, folder, cancellationToken);
+        var ran = Generate(response, folder, stops: !_after.ContainsKey(Key(MsbuildStep.Generators, Path.Combine(folder, "-"))), cancellationToken);
         return ran.Succeeded && _after.TryGetValue(Key(MsbuildStep.Generators, Path.Combine(folder, "-")), out var said) ? Result(1, said + "\n") : ran;
     }
 
@@ -1293,13 +1355,23 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// source a generator makes are made only where the folder the run says is there; else the source cannot be written, an
     /// error CS0016 of each.
     /// </summary>
-    private ProcessResult Generate(string response, string folder, CancellationToken cancellationToken)
+    private ProcessResult Generate(string response, string folder, bool stops, CancellationToken cancellationToken)
     {
         var parsed = CSharpCommandLineParser.Default.Parse(["/noconfig", $"@{response}"], folder, sdkDirectory: null);
 
         if (parsed.MetadataReferences.FirstOrDefault(reference => !File.Exists(Path.GetFullPath(reference.Reference, folder))) is { Reference: { } missing })
         {
             return Result(1, $"error CS0006: Metadata file '{missing}' could not be found\n");
+        }
+
+        // As the compiler stops at an error of a source's syntax before it runs a generator, but where a row says it failed after them.
+        var unparsed = parsed.SourceFiles.Where(source => stops && File.Exists(source.Path))
+            .SelectMany(source => CSharpSyntaxTree.ParseText(File.ReadAllText(source.Path), parsed.ParseOptions, source.Path, cancellationToken: cancellationToken).GetDiagnostics(cancellationToken))
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Select(diagnostic => diagnostic + "\n").ToList();
+
+        if (unparsed.Count > 0)
+        {
+            return Result(1, string.Concat(unparsed));
         }
 
         var lines = File.ReadAllLines(response).Select(line => line.Trim()).ToList();
@@ -1312,9 +1384,22 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         var analyzers = lines.Where(line => line.StartsWith("/analyzer:", StringComparison.Ordinal)).Select(line => Unquoted(line["/analyzer:".Length..])).ToList();
         var unwritten = new List<string>();
+        var (kept, said, only) = _unwritten.GetValueOrDefault(Key(MsbuildStep.Generators, Path.Combine(folder, "-")));
+
+        if (only is not null && !parsed.AnalyzerConfigPaths.Where(File.Exists).SelectMany(File.ReadAllLines).Contains($"build_property.TargetFramework = {only}"))
+        {
+            kept = null;
+        }
+
 
         void Write(string file, string text)
         {
+            if (Path.GetFileName(file) == kept)
+            {
+                unwritten.Add(said + "\n");
+                return;
+            }
+
             if (!Directory.Exists(written))
             {
                 unwritten.Add($"error CS0016: Could not write to output file '{file}' -- 'Could not find a part of the path '{file}'.'\n");
@@ -1340,6 +1425,11 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
             Regexes(parsed, written, Write, cancellationToken);
         }
 
+        if (analyzers.Contains(RazorGenerator, Paths))
+        {
+            Razors(parsed, written, Write, cancellationToken);
+        }
+
         return unwritten.Count == 0 ? Result(0, string.Empty) : Result(1, string.Concat(unwritten));
     }
 
@@ -1355,19 +1445,59 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
     /// </summary>
     private static void Regexes(CSharpCommandLineArguments parsed, string written, Action<string, string> write, CancellationToken cancellationToken)
     {
-        var compilation = CSharpCompilation.Create(
-            "generating",
-            parsed.SourceFiles.Where(source => File.Exists(source.Path)).Select(source => CSharpSyntaxTree.ParseText(File.ReadAllText(source.Path), parsed.ParseOptions, source.Path, cancellationToken: cancellationToken)),
-            parsed.MetadataReferences.Select(reference => reference.Reference).Where(IsAssembly)
-                .Select(path => Framework.Contains(path, StringComparer.Ordinal) ? FrameworkReferences.GetOrAdd(path, one => MetadataReference.CreateFromFile(one)) : MetadataReference.CreateFromFile(path)),
-            parsed.CompilationOptions);
-        var run = CSharpGeneratorDriver.Create(new RegexStandIn()).RunGenerators(compilation, cancellationToken).GetRunResult();
+        var run = CSharpGeneratorDriver.Create(new RegexStandIn()).RunGenerators(Generating(parsed, cancellationToken), cancellationToken).GetRunResult();
 
         foreach (var made in run.Results.SelectMany(result => result.GeneratedSources))
         {
             write(Path.Combine(written, RegexStandIn.Assembly, $"{RegexStandIn.Assembly}.{RegexStandIn.Type}", made.HintName), made.SourceText.ToString());
         }
     }
+
+    /// <summary>
+    /// What the SDK's Razor generator writes in that run: its stand-in's (<see cref="RazorDouble"/>), of each Razor file the
+    /// response file gives, by the path from the project's folder and the root namespace its analyzer configurations say, as
+    /// the real one is told them.
+    /// </summary>
+    private void Razors(CSharpCommandLineArguments parsed, string written, Action<string, string> write, CancellationToken cancellationToken)
+    {
+        var (root, section, placed) = (string.Empty, string.Empty, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
+        foreach (var line in parsed.AnalyzerConfigPaths.Where(File.Exists).SelectMany(File.ReadAllLines))
+        {
+            if (line.StartsWith('['))
+            {
+                // As the compiler reads one: a character it reads as a pattern's, not written after a backslash, names no file.
+                section = System.Text.RegularExpressions.Regex.Replace(line[1..^1], @"\\[*?{,;}\[\]#!]", string.Empty).IndexOfAny(['*', '?', '{', ',', '}', '[']) >= 0
+                    ? string.Empty
+                    : Path.GetFullPath(System.Text.RegularExpressions.Regex.Replace(line[1..^1], @"\\([*?{,;}\[\]#!])", "$1"));
+            }
+            else if (line.StartsWith("build_property.RootNamespace = ", StringComparison.Ordinal))
+            {
+                root = line["build_property.RootNamespace = ".Length..];
+            }
+            else if (line.StartsWith("build_metadata.AdditionalFiles.TargetPath = ", StringComparison.Ordinal))
+            {
+                placed[section] = Encoding.UTF8.GetString(Convert.FromBase64String(line["build_metadata.AdditionalFiles.TargetPath = ".Length..])).Replace('\\', '/');
+            }
+        }
+
+        // A file no analyzer configuration places is one the real generator writes nothing of.
+        var files = parsed.AdditionalFiles.Select(file => Path.GetFullPath(file.Path)).Where(file => RazorDouble.Is(file) && File.Exists(file) && placed.ContainsKey(file)).Select(file => (file, placed[file], File.ReadAllText(file))).ToList();
+
+        foreach (var (hint, text) in RazorDouble.Of(files, root, Generating(parsed, cancellationToken)))
+        {
+            write(Path.Combine(written, RazorDouble.Assembly, RazorDouble.Type, hint), text);
+        }
+    }
+
+    /// <summary>The compilation the response file the compiler's parser read as <paramref name="parsed"/> makes: its sources, its references that are assemblies there, its options.</summary>
+    private static CSharpCompilation Generating(CSharpCommandLineArguments parsed, CancellationToken cancellationToken)
+        => CSharpCompilation.Create(
+            "generating",
+            parsed.SourceFiles.Where(source => File.Exists(source.Path)).Select(source => CSharpSyntaxTree.ParseText(File.ReadAllText(source.Path), parsed.ParseOptions, source.Path, cancellationToken: cancellationToken)),
+            parsed.MetadataReferences.Select(reference => reference.Reference).Where(IsAssembly)
+                .Select(path => Framework.Contains(path, StringComparer.Ordinal) ? FrameworkReferences.GetOrAdd(path, one => MetadataReference.CreateFromFile(one)) : MetadataReference.CreateFromFile(path)),
+            parsed.CompilationOptions);
 
     /// <summary>Whether the file at <paramref name="path"/> is there and is an image of .NET metadata - not a native image, not bytes of no image.</summary>
     private static bool IsAssembly(string path)
@@ -2134,6 +2264,19 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
 
         public IReadOnlyList<string> Packages => Items("PackageReference", "Include");
 
+        /// <summary>Whether it is of an SDK whose builds compile Razor files.</summary>
+        public bool IsRazor => (string?)_document.Root?.Attribute("Sdk") is "Microsoft.NET.Sdk.Razor" or "Microsoft.NET.Sdk.Web";
+
+        /// <summary>The Razor files its build compiles, by their full paths: each below its folder, but what its builds write, and each elsewhere its <c>Content</c> items name.</summary>
+        public IReadOnlyList<string> Razor
+            => !IsRazor ? [] : [.. Directory.EnumerateFiles(Folder, "*", SearchOption.AllDirectories)
+                .Where(file => RazorDouble.Is(file) && !Path.GetRelativePath(Folder, file).Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj" || part.StartsWith('.')))
+                .Concat(Items("Content", "Include").Select(file => Path.GetFullPath(Path.Combine(Folder, file))).Where(RazorDouble.Is)).Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)];
+
+        /// <summary>The path its build gives the Razor file at <paramref name="file"/> in the project: from its folder, or, of one elsewhere, its name, as a linked item's.</summary>
+        private string Linked(string file) => Path.GetRelativePath(Folder, file) is var from && from.StartsWith("..", StringComparison.Ordinal) ? Path.GetFileName(file) : from;
+
         /// <summary>The files its analyzers and generators are given to read (its <c>AdditionalFiles</c> items), by their full paths.</summary>
         public IReadOnlyList<string> Additional => [.. Items("AdditionalFiles", "Include").Select(file => Path.GetFullPath(Path.Combine(Folder, file)))];
 
@@ -2173,7 +2316,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         public IReadOnlyList<string> Sources()
         {
             var removed = Items("Compile", "Remove").Select(path => Path.GetFullPath(Path.Combine(Folder, path))).ToHashSet(Paths);
-            return [.. Globbed("*.cs").Concat(Items("Compile", "Include")).Where(file => !removed.Contains(Path.GetFullPath(Path.Combine(Folder, file))))];
+            return [.. Globbed("*.cs").Concat(Items("Compile", "Include").SelectMany(Expanded)).Where(file => !removed.Contains(Path.GetFullPath(Path.Combine(Folder, file))))];
         }
 
         /// <summary>
@@ -2277,7 +2420,7 @@ internal sealed class MsbuildDouble : IProcessRunner, IDisposable
         {
             var written = new List<(string Path, string Text)>
             {
-                (Path.Combine(intermediate, Name + ".GeneratedMSBuildEditorConfig.editorconfig"), $"is_global = true\nbuild_property.TargetFramework = {framework}\nbuild_property.RootNamespace = {Name}\nbuild_property.ProjectDir = {Folder}{Path.DirectorySeparatorChar}\n"),
+                (Path.Combine(intermediate, Name + ".GeneratedMSBuildEditorConfig.editorconfig"), $"is_global = true\nbuild_property.TargetFramework = {framework}\nbuild_property.RootNamespace = {Name}\nbuild_property.ProjectDir = {Folder}{Path.DirectorySeparatorChar}\n{string.Concat(Razor.Select(file => $"\n[{System.Text.RegularExpressions.Regex.Replace(file.Replace('\\', '/'), @"[*?{,;}\[\]#!]", @"\$0")}]\nbuild_metadata.AdditionalFiles.TargetPath = {Convert.ToBase64String(Encoding.UTF8.GetBytes(Linked(file)))}\n"))}"),
             };
 
             if (Property("ImplicitUsings") is "enable" or "true")
@@ -2396,6 +2539,9 @@ internal sealed record MsbuildProject
     /// <summary>Each file its analyzers and generators are given to read (an <c>AdditionalFiles</c> item), by its path from the project's folder.</summary>
     public IReadOnlyList<string> Additional { get; init; } = [];
 
+    /// <summary>Each file its build carries along (a <c>Content</c> item), by its path from the project's folder: a Razor file of another folder among them, which its build compiles.</summary>
+    public IReadOnlyList<string> Content { get; init; } = [];
+
     /// <summary>Each file its build embeds beyond its folder's <c>.resx</c> files (an <c>EmbeddedResource</c> item), by its path from the project's folder or whole.</summary>
     public IReadOnlyList<string> Embedded { get; init; } = [];
 
@@ -2410,6 +2556,9 @@ internal sealed record MsbuildProject
 
     /// <summary>Whether it builds a program, not a library.</summary>
     public bool Exe { get; init; }
+
+    /// <summary>Whether its SDK is the one whose builds compile Razor files.</summary>
+    public bool Razor { get; init; }
 
     /// <summary>The C# it is compiled in, as its <c>LangVersion</c> names it - <c>preview</c> among them; its framework's default where null.</summary>
     public string? LangVersion { get; init; }
@@ -2448,11 +2597,12 @@ internal sealed record MsbuildProject
                 .Concat(Included.Select(source => $"    <Compile Include=\"{source}\" />\n"))
                 .Concat(Removed.Select(source => $"    <Compile Remove=\"{source}\" />\n"))
                 .Concat(Additional.Select(file => $"    <AdditionalFiles Include=\"{file}\" />\n"))
+                .Concat(Content.Select(file => $"    <Content Include=\"{file}\" />\n"))
                 .Concat(Embedded.Select(file => $"    <EmbeddedResource Include=\"{file}\" />\n"))
                 .Concat(Protos.Select(file => $"    <Protobuf Include=\"{file}\" />\n"));
             var group = string.Concat(items);
 
-            return $"<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n{properties}  </PropertyGroup>\n{(group.Length > 0 ? $"  <ItemGroup>\n{group}  </ItemGroup>\n" : string.Empty)}{string.Concat(Imports.Select(import => $"  <Import Project=\"{import}\" />\n"))}</Project>\n";
+            return $"<Project Sdk=\"Microsoft.NET.Sdk{(Razor ? ".Razor" : string.Empty)}\">\n  <PropertyGroup>\n{properties}  </PropertyGroup>\n{(group.Length > 0 ? $"  <ItemGroup>\n{group}  </ItemGroup>\n" : string.Empty)}{string.Concat(Imports.Select(import => $"  <Import Project=\"{import}\" />\n"))}</Project>\n";
         }
     }
 

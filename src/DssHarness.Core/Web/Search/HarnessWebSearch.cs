@@ -900,7 +900,7 @@ public sealed record WebSearched(string Query, IReadOnlyList<WebSearchPart> Part
     /// <summary>The rule that refused the search, where a rule did - the mask - rather than its input; <see langword="null"/> otherwise.</summary>
     public string? RefusedBy { get; init; }
 
-    /// <summary>Whether any source answered - results, or none: a search none of whose sources answered is no answer.</summary>
+    /// <summary>Whether any source answered - results, or none: a search none of whose sources answered, an index with no page yet among them, is no answer.</summary>
     public bool Answered => Parts.Any(part => part.Answer.Outcome is WebSearchOutcome.Ok or WebSearchOutcome.NoResults);
 
     /// <summary>

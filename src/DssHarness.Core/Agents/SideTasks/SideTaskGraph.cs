@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration;
@@ -49,7 +50,7 @@ public sealed class SideTaskGraph : IDisposable
     /// <param name="clock">The clock its reads and writes are timed by.</param>
     /// <param name="repository">The repository whose main checkout is the graph's base.</param>
     /// <param name="layout">The side-task's own layout.</param>
-    /// <param name="worktreesRoot">The configured worktrees root, which the tool's state paths name.</param>
+    /// <param name="config">The configuration: its worktrees root, which the tool's state paths name, and what isolates the toolchain of a tree its turns write.</param>
     /// <param name="mask">The secrets the side-task holds, as its records and answers are masked by: what its graph tool keeps of an answer holds none.</param>
     public SideTaskGraph(
         ICodebaseGraphService graph,
@@ -60,7 +61,7 @@ public sealed class SideTaskGraph : IDisposable
         TimeProvider clock,
         HarnessLayout repository,
         SideTaskLayout layout,
-        string worktreesRoot,
+        HarnessConfig config,
         Execution.ILineMask? mask = null)
     {
         this.graph = graph;
@@ -71,7 +72,11 @@ public sealed class SideTaskGraph : IDisposable
         this.clock = clock;
         this.layout = layout;
         this.mask = mask;
-        request = new CodebaseGraphSync(repository, layout.AsGraph, CodebaseGraphShape.Default, worktreesRoot, Rebuild: false, $"the side-task '{layout.Name}' opened");
+        request = new CodebaseGraphSync(repository, layout.AsGraph, CodebaseGraphShape.Default, config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot, Rebuild: false, $"the side-task '{layout.Name}' opened")
+        {
+            // Its turns write the tree it is opened in, those of the chat before this one among them.
+            AgentsWork = new GraphAgentsWork(config, repository),
+        };
     }
 
     /// <summary>
@@ -180,7 +185,7 @@ public sealed class SideTaskGraph : IDisposable
     /// place or the side-task ends; null where the side-task has no graph yet.
     /// </summary>
     private async Task<CodebaseGraphQueries?> ReadAsync(CancellationToken cancellationToken)
-        => await graph.ReadOnlyAsync(layout.AsGraph, null, cancellationToken).ConfigureAwait(false) is { } read
+        => await graph.ReadOnlyAsync(layout.AsGraph, null, request.AgentsWork, cancellationToken).ConfigureAwait(false) is { } read
             ? views.Take(new CodebaseGraphQueries(read))
             : null;
 

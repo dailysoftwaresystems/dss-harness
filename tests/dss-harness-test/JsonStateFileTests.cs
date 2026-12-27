@@ -45,6 +45,43 @@ public sealed class JsonStateFileTests
     }
 
     /// <summary>
+    /// A deflated file is told to hold a record by what it inflates to: the record it was written of, and none that is another in one place, however far into the file, nor one that begins as it
+    /// does and goes on, or ends before it; and a file that does not inflate holds none.
+    /// </summary>
+    [Fact]
+    public void ADeflatedFile_HoldsTheRecordItWasWrittenOf_AndNoOther()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var file = temp.Combine("held.json.gz");
+        string[] names = [.. Enumerable.Range(0, 20_000).Select(at => $"name {at}")];
+
+        JsonStateFile.WriteDeflated(fileSystem, file, names, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+
+        Assert.True(Holds([.. names]));
+        Assert.False(Holds(["other", .. names.Skip(1)]));
+        Assert.False(Holds([.. names.SkipLast(1), "other"]));
+        Assert.False(Holds([.. names, "more"]));
+        Assert.False(Holds([.. names.SkipLast(1)]));
+        Assert.False(Holds([]));
+
+        File.WriteAllText(file, "no deflated text");
+        Assert.False(Holds(names));
+
+        // What the file holds after the record is no part of it.
+        JsonStateFile.WriteDeflated(fileSystem, file, names, TestContext.Current.CancellationToken, JsonStateFile.LineOptions);
+        using (var end = new FileStream(file, FileMode.Append))
+        using (var more = new System.IO.Compression.GZipStream(end, System.IO.Compression.CompressionLevel.Optimal))
+        {
+            more.Write("more"u8);
+        }
+
+        Assert.False(Holds(names));
+
+        bool Holds(string[] record) => JsonStateFile.HoldsDeflated(fileSystem, file, record, JsonStateFile.LineOptions);
+    }
+
+    /// <summary>
     /// A whole write through a helper over it - a text, a record, a record's lines - hands on its caller's stop: stopped
     /// while its put in place waits on a holder (<see cref="StoppedWhileHeld"/>), it ends as asked, the file it was to write
     /// not made - never a wait its caller cannot end. Red where a helper hands the write no stop (WholeFiles.WriteAllTextAtomic,
@@ -339,17 +376,17 @@ public sealed class JsonStateFileTests
     {
         using var temp = new TempDirectory();
         var fileSystem = new HarnessFactory().FileSystem;
-        using var deep = JsonDepth.ParseDocument(string.Concat(Enumerable.Repeat("""{"a":""", Deep)) + "0" + new string('}', Deep));
+        var deep = JsonDepth.ParseNode(string.Concat(Enumerable.Repeat("""{"a":""", Deep)) + "0" + new string('}', Deep))!;
         var state = temp.Combine("state.json");
         var lines = temp.Combine("lines.jsonl");
 
-        JsonStateFile.Write(fileSystem, state, deep.RootElement, TestContext.Current.CancellationToken);
-        JsonStateFile.WriteLines(fileSystem, lines, writer => writer.Write(deep.RootElement), TestContext.Current.CancellationToken);
+        JsonStateFile.Write(fileSystem, state, deep, TestContext.Current.CancellationToken);
+        JsonStateFile.WriteLines(fileSystem, lines, writer => writer.Write(deep), TestContext.Current.CancellationToken);
 
-        var read = JsonStateFile.Read<JsonElement>(fileSystem, state);
-        var line = JsonStateFile.ReadLines(fileSystem, lines, reader => reader.Next<JsonElement>("the deep value"));
+        var read = JsonStateFile.Read<System.Text.Json.Nodes.JsonNode>(fileSystem, state);
+        var line = JsonStateFile.ReadLines(fileSystem, lines, reader => reader.Next<System.Text.Json.Nodes.JsonNode>("the deep value"));
 
-        static string Said(JsonElement value)
+        static string Said(System.Text.Json.Nodes.JsonNode? value)
         {
             var places = JsonWalk.Descendants(value).ToList();
             return $"{places.Count} places, {places.Max(place => place.Place.Depth)} deep";

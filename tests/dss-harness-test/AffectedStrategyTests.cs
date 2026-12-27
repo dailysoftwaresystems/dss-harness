@@ -178,7 +178,7 @@ public sealed class AffectedStrategyTests
         /// <summary>The fixture at <paramref name="holds"/>.</summary>
         public static Fixture Read(string holds)
         {
-            using var document = JsonDepth.ParseDocument(File.ReadAllText(holds));
+            var document = JsonDepth.ParseDocument(File.ReadAllText(holds));
             var root = document.RootElement;
 
             return new Fixture(

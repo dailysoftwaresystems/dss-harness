@@ -227,14 +227,16 @@ public sealed class FlowDisagreementTests
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
             Runs.Add(run);
+            var (planning, instead) = (Planning, Over);
+
             _starts.Made(run.Spelling);
 
-            if (run.Step.Name == "planupdate" && Planning is { } held)
+            if (run.Step.Name == "planupdate" && planning is { } held)
             {
                 await held.Hand(cancellationToken).ConfigureAwait(false);
             }
 
-            if (Over?.Invoke(run) is { } over)
+            if (instead?.Invoke(run) is { } over)
             {
                 return over;
             }

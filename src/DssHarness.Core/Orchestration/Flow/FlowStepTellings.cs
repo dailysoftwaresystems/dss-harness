@@ -92,7 +92,7 @@ internal sealed class FlowStepTellings
         if (line.Was is not { } was)
         {
             Stand(_slots.Count, line.Update, line.How!);
-            _slots.Add(new FlowStepTold(line.Update, line.At, line.How!));
+            _slots.Add(new FlowStepTold(line.Update, line.At, line.How!) { Attempt = line.Attempt });
         }
         else
         {

@@ -17,6 +17,9 @@ public sealed class CSharpResolverRegistration : ICodeGraphResolverRegistration
     public string Language => CSharpExtractor.Name;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> Languages => CSharpResolver.Bindings;
+
+    /// <inheritdoc/>
     public string? ReadyWhen => CSharpPreparation.Ready;
 
     /// <summary>What help says binds C#: the compiler of the SDK a tree's build runs, never the one the tool ships with.</summary>
@@ -26,10 +29,9 @@ public sealed class CSharpResolverRegistration : ICodeGraphResolverRegistration
         + "once a run beside the graph's C# code - and again, with the tree bound through the new load, as an assembly it reads "
         + "moves -, never the compiler the tool ships with nor a language version guessed; the "
         + "C# resolver's index names the SDK and the compiler's version it bound with. A tree's C# and Razor files and its project "
-        + "files' Using names are read by the same compiler, before they are bound. An SDK dotnet cannot name, whose compiler "
-        + "cannot be loaded, or that lacks a type or member the binding calls of it, reads and binds nothing, one outcome however each file was read "
-        + "or bound before: every C# and Razor file of the tree - one bound before, one bound to nothing and generated code kept "
-        + "out alike - unreadable with why, naming the SDK and what it lacks, and its project files' Using names untold; a "
+        + "files' Using names are read by the same compiler, before they are bound. C# is bound from .NET SDK 10 on - the SDK a build runs, never the framework a project targets, "
+        + "which may be net8.0 or .NET Framework -: a project whose SDK is older, that dotnet cannot name, or whose compiler cannot be loaded or lacks a type or member the binding calls of it, is asked nothing and bound to nothing, saying why, its files read by the compiler the tool ships with where the "
+        + "whole tree's is, and a change that comes to it runs every test of it. A "
         + "project whose own build runs another SDK, by a global.json nearer it than the root, is compiled and bound by that "
         + "SDK's compiler, loaded once a run too, and again as an assembly it reads moves: a reference between the two is linked to the declaration it names - one no "
         + "source of the tree declares, as a generator's, to none, marked unplaced naming its project and not read through -, and each "
@@ -39,7 +41,10 @@ public sealed class CSharpResolverRegistration : ICodeGraphResolverRegistration
     /// <inheritdoc/>
     public string Help
         => Bound
-            + " Reflection is a mark, in the declaration its call is part of though a lambda begins on its line: the call is linked to "
+            + " Razor's views and Blazor's components are bound by it too, over the C# the SDK's own Razor generator writes of them as "
+            + "the build runs it, each reference on the line of the .razor or .cshtml file that makes it: C# and a test that use a "
+            + "component, a component that uses C#, and one that holds another are linked alike. "
+            + "Reflection is a mark, in the declaration its call is part of though a lambda begins on its line: the call is linked to "
             + "the member the compiler binds it to, and what it finds as it runs is no link; which call finds or makes declarations is "
             + "what reflection's model says of that member, never a name the code writes: "
             + CSharpLibraries.ReflectionSaid

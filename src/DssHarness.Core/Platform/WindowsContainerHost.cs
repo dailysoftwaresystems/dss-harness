@@ -20,10 +20,18 @@ public sealed record WindowsContainerHost(Func<WindowsContainerSupport> Support)
     /// </summary>
     public Func<bool> HasDesktop { get; init; } = () => Environment.UserInteractive;
 
+    /// <summary>
+    /// Whether this Windows is a Windows Server, as it says itself: its builds are numbered as Windows 11's and are none of
+    /// <see cref="Builds"/>, so no update brings it the container - Windows Server 2025 has none at build 26100.34034.
+    /// </summary>
+    public Func<bool> IsServer { get; init; } = static () => new HostPlatform()
+        .RegistryValue(RegistryRoot.Machine64, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "InstallationType")
+        ?.Text?.Contains("Server", StringComparison.Ordinal) is true;
+
     /// <summary>What Windows ends a program with whose library would not start (STATUS_DLL_INIT_FAILED), as a decision writes it.</summary>
     public const string LibraryNotStarted = "0xC0000142";
 
-    /// <summary>The Windows builds MXC's process container needs, as a remedy and help say them.</summary>
+    /// <summary>The Windows builds MXC's process container needs, as a remedy and help say them: no Windows Server's (<see cref="IsServer"/>).</summary>
     public const string Builds = "Windows 11 24H2 build 26100.9278 or later, or 26H2 build 26300.9550 or later";
 
     /// <summary>

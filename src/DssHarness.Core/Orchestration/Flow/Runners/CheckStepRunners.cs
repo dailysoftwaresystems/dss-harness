@@ -210,7 +210,7 @@ public sealed class ClassClosureStepRunner(
             ["untold"] = new JsonArray([.. judged.Untold.Select(untold => (JsonNode?)untold)]),
 
             // The record judged, as it was read: what the run's words and its report gather of the item.
-            ["record"] = record!.DeepClone(),
+            ["record"] = record!.Copy(),
         };
 
         if (judged.Problems.Count > 0)
@@ -997,7 +997,7 @@ public sealed class ClassClosureStepRunner(
         CancellationToken cancellationToken)
     {
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
-        var view = await graphs.ReadOnlyAsync(layout, agent, cancellationToken).ConfigureAwait(false);
+        var view = await graphs.ReadOnlyAsync(layout, agent, GraphAgentsWork.OfTheRun(context, agent), cancellationToken).ConfigureAwait(false);
         var unread = view;
 
         try
@@ -1027,7 +1027,7 @@ public sealed class ClassClosureStepRunner(
             unsynced = HarnessException.CauseOf(ex).TrimEnd().TrimEnd('.');
         }
 
-        return (await graphs.ReadOnlyAsync(layout, agent, cancellationToken).ConfigureAwait(false), unsynced);
+        return (await graphs.ReadOnlyAsync(layout, agent, GraphAgentsWork.OfTheRun(context, agent), cancellationToken).ConfigureAwait(false), unsynced);
     }
 
     /// <summary>

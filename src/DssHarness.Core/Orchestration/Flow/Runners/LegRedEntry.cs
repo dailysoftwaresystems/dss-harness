@@ -49,7 +49,7 @@ public static class LegRedEntry
                 // What a red result printed, typed and said for a model, so the step that goes on starts from the first
                 // error - written as every JSON an agent reads is (AgentEnvelope.Written), so what the tool printed reads as
                 // it printed it; the raw lines beside it, so a leg no parser read is never said by its line alone.
-                var digest = red["digest"] is { } typed && typed.GetValueKind() == JsonValueKind.Object ? typed.ToJsonString(Agents.AgentEnvelope.Written) : null;
+                var digest = red["digest"] is { } typed && typed.GetValueKind() == JsonValueKind.Object ? typed.ToText(Agents.AgentEnvelope.Written) : null;
                 IReadOnlyList<string> tail = red["tail"] is JsonArray lines ? [.. lines.Select(TextOf).OfType<string>()] : [];
 
                 // Its log, whose lines the digest's ranges number, as the entry names it - the copy the step kept beside its
@@ -158,7 +158,7 @@ public static class LegRedEntry
         var handed = Withheld(kept(), entry["digest"] as JsonObject, [.. (entry[lines] as JsonArray ?? []).Select(TextOf).OfType<string>()]);
 
         entry[lines] = new JsonArray([.. (handed?.Lines ?? []).Select(line => (JsonNode?)line)]);
-        entry["digest"] = handed?.Digest?.DeepClone();
+        entry["digest"] = handed?.Digest?.Copy();
 
         if (handed?.Digest is not null)
         {
@@ -185,7 +185,7 @@ public static class LegRedEntry
     internal static void KeepLogless(IFileSystem fileSystem, string place, HandedToAModel handed)
         => fileSystem.WriteAllTextAtomic(
             place + LoglessExtension,
-            new JsonObject { ["lines"] = new JsonArray([.. handed.Lines.Select(line => (JsonNode?)line)]), ["digest"] = handed.Digest?.DeepClone() }.ToJsonString(Agents.AgentEnvelope.Written),
+            new JsonObject { ["lines"] = new JsonArray([.. handed.Lines.Select(line => (JsonNode?)line)]), ["digest"] = handed.Digest?.Copy() }.ToText(Agents.AgentEnvelope.Written),
             CancellationToken.None);
 
     /// <summary>What <see cref="KeepLogless"/> kept by <paramref name="place"/>; null where nothing is kept there.</summary>
@@ -193,7 +193,7 @@ public static class LegRedEntry
     internal static HandedToAModel? ReadLogless(IFileSystem fileSystem, string place)
         => !LoglessKept(fileSystem, place) ? null
             : JsonDepth.ParseNode(fileSystem.ReadAllText(place + LoglessExtension)) is JsonObject kept && kept["lines"] is JsonArray lines
-                ? new HandedToAModel(kept["digest"]?.DeepClone() as JsonObject, [.. lines.Select(TextOf).OfType<string>()])
+                ? new HandedToAModel(kept["digest"]?.Copy() as JsonObject, [.. lines.Select(TextOf).OfType<string>()])
                 : throw new JsonException("'lines' is no list");
 
     /// <summary>Whether what an entry says where its log is named by nothing is kept beside <paramref name="place"/> (<see cref="KeepLogless"/>).</summary>
@@ -339,7 +339,7 @@ public static class LegRedEntry
         {
             // The units the leg's build failed, as the ledger's --json says them, where its own tool failed it: the tail holds
             // a build's last lines alone, and a build that went on past its first failure ends far from them.
-            entry["failedUnits"] = failedUnits is null ? null : JsonSerializer.SerializeToNode(failedUnits.Document(path => path), ReportJson.Options);
+            entry["failedUnits"] = failedUnits is null ? null : JsonDepth.ToNode(failedUnits.Document(path => path), ReportJson.Options);
         }
 
         return entry;

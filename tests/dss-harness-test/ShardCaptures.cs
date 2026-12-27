@@ -114,8 +114,7 @@ internal sealed class ShardCaptures : IDisposable
                 (command, at) => Written(at == 0 ? "list.json" : $"list-{ProjectOf(command)}.json", command.Environment["PLAYWRIGHT_JSON_OUTPUT_FILE"])),
             "dart" => new(new DartShards(), ShardProjects.Dart, "dart|test", "report.jsonl", Loaded) { Here = true },
             "flutter" => new(new FlutterShards(), ShardProjects.Flutter, "flutter|test", "report.jsonl", Loaded) { Here = true },
-            // 13.4's, and 10.5's, whose listing is of its own form.
-            "phpunit" or "phpunit-10" => new(new PhpUnitShards(), ShardProjects.PhpUnit, "php|vendor/bin/phpunit", "report.xml", (command, _) => Written("list.xml", After(command, "--list-tests-xml="))),
+            "phpunit" => new(new PhpUnitShards(), ShardProjects.PhpUnit, "php|vendor/bin/phpunit", "report.xml", (command, _) => Written("list.xml", After(command, "--list-tests-xml="))),
             _ => throw new ArgumentOutOfRangeException(nameof(folder), folder, "It has no captures."),
         };
 

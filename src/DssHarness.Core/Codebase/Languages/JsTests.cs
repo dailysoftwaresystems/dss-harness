@@ -120,6 +120,32 @@ internal static class JsTests
         _ => null,
     };
 
+    /// <summary>The framework whose package declares what stands in <paramref name="file"/>, a file of a <c>node_modules</c> with forward separators; null where it is none's.</summary>
+    /// <param name="file">The file.</param>
+    public static string? Declaring(string file)
+    {
+        const string Modules = "/node_modules/";
+
+        if (file.LastIndexOf(Modules, StringComparison.Ordinal) is not (var at and >= 0))
+        {
+            return null;
+        }
+
+        var parts = file[(at + Modules.Length)..].Split('/');
+
+        return (parts is [['@', ..] scope, var named, ..] ? $"{scope}/{named}" : parts[0]) switch
+        {
+            "@types/jest" or "@jest/globals" or "jest" => CodeTestFrameworks.Jest,
+            "vitest" or "@vitest/runner" => CodeTestFrameworks.Vitest,
+            "@playwright/test" or "playwright" => CodeTestFrameworks.Playwright,
+            "@types/mocha" or "mocha" => CodeTestFrameworks.Mocha,
+            "@types/jasmine" or "jasmine-core" => CodeTestFrameworks.Jasmine,
+            "cypress" => CodeTestFrameworks.Cypress,
+            "@types/node" when parts[^1] == "test.d.ts" => CodeTestFrameworks.Node,
+            _ => null,
+        };
+    }
+
     /// <summary>The frameworks the path <paramref name="path"/> says its tests are of: Cypress's, by its own name or directory.</summary>
     /// <param name="path">The file's path.</param>
     public static IReadOnlyList<string> SignsOf(string path)

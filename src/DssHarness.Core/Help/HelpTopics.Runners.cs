@@ -101,12 +101,6 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "Deprecated, and going in a coming release: a run written as one plain line - one command, no quote and none of "
-            + "| & ; $ < > ` ( ) \\ * ? - is read as its words split by white space, with no shell, and every read of the "
-            + "file warns naming the file and the step; any other text is refused, naming the list form.");
-        builder.AppendLine();
-        AppendWrapped(
-            builder,
             "Each word reaches its program as the file writes it, never through a shell: nothing splits, joins or trims "
             + "a word, or reads a quote, a variable or a wildcard in it. A run written as text - the form a step's lines "
             + "took until they became lists - is refused when the file is read, showing the list to write in its place: "
@@ -608,8 +602,8 @@ public static partial class HelpTopics
         builder.AppendLine("The first samples the process table against the leg's build directory, so another");
         builder.AppendLine("run building there is reported rather than silently shared with. It needs a leg: an");
         builder.AppendLine("action run without one is refused, because a sample of no directory reports a clean");
-        builder.AppendLine("one. The second fingerprints the tracked files before, during and after, so the result");
-        builder.AppendLine("never describes a tree that did not exist.");
+        builder.AppendLine("one. The second fingerprints the tracked files, a submodule's among them, before,");
+        builder.AppendLine("during and after, so the result never describes a tree that did not exist.");
         builder.AppendLine();
         builder.AppendLine("expectedExceptions names failures a runner may produce, with the outcome to");
         builder.AppendLine("report instead. Every entry names the keys marked required below, and is refused");

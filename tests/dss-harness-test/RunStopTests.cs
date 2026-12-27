@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Results;
@@ -661,8 +662,8 @@ public sealed class RunStopTests
         await watch.EndThenAsync(() => Task.CompletedTask);
 
         Assert.False(File.Exists(RunStops.FileOf(directory)), "a request the run never took stayed behind it");
-        Assert.True(stops.TakenBack(directory, "test"), "the first process that asked did not read the stop as taken");
-        Assert.True(stops.TakenBack(directory, "test"), "a second process that asked did not read the stop as taken");
+        Assert.True(stops.TakenBack(directory, "test", TestContext.Current.CancellationToken), "the first process that asked did not read the stop as taken");
+        Assert.True(stops.TakenBack(directory, "test", TestContext.Current.CancellationToken), "a second process that asked did not read the stop as taken");
         Assert.True(File.Exists(RunStops.TakenFileOf(directory)), "reading the run's record of the stop removed it");
     }
 
@@ -703,7 +704,7 @@ public sealed class RunStopTests
 
         Assert.Equal(Environment.ProcessId, watch.Taken!.Asked.ProcessId);
         Assert.False(File.Exists(RunStops.FileOf(directory)), "the request a run took stayed asked");
-        Assert.True(stops.IsTaken(directory, "test"));
+        Assert.True(stops.IsTaken(directory, "test", TestContext.Current.CancellationToken));
 
         await watch.EndThenAsync(() => Task.CompletedTask);
     }
@@ -782,6 +783,82 @@ public sealed class RunStopTests
     }
 
     /// <summary>
+    /// The run's record of the stop it took, held by another program as it is read, is read once it is let go, never taken for
+    /// a stop nobody took; where the wait is stopped, or the record cannot be read at all, whether the run took a stop is not
+    /// known, and is said so.
+    /// </summary>
+    [Fact]
+    public void ARecordOfAStopTakenThatIsHeld_IsReadOnceLetGo_AndNeverTakenForNone()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var directory = temp.Combine("runs", Run);
+        var record = RunStops.TakenFileOf(directory);
+        var files = new HeldReads(harness.FileSystem, record) { Refusals = 2 };
+        var stops = new RunStops(files, harness.Identity, harness.Output, new LogOwnership(files, harness.Output, harness.Identity));
+
+        Directory.CreateDirectory(directory);
+        TookTheStop(directory);
+
+        Assert.True(stops.TakenBack(directory, "test", TestContext.Current.CancellationToken));
+        Assert.Equal(0, files.Refusals);
+        Assert.Empty(harness.StandardError.ToString());
+
+        files.Refusals = int.MaxValue;
+        Assert.Null(stops.IsTaken(directory, "test", new CancellationToken(canceled: true)));
+        Assert.Contains($"test: WARN - '{record}', the run's record of the stop it took, could not be read: {HeldReads.Why}. Whether the run took a stop is not known.", harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A dispatcher gone whose record of the stop it took cannot be read is said to have stopped nothing by no one: the
+    /// command ends in the code of a file that could not be read, naming the record.
+    /// </summary>
+    [Fact]
+    public async Task AStopWhoseRecordCannotBeRead_IsNeverSaidToHaveStoppedNothing()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = new Core.Repository.HarnessLayout(temp.Path, temp.Path);
+        var directory = layout.RunDirectory(Run);
+        var record = RunStops.TakenFileOf(directory);
+        var files = new UnreadFile(harness.FileSystem, record);
+        var ownership = new LogOwnership(files, harness.Output, harness.Identity);
+        var stops = new RunStops(files, harness.Identity, harness.Output, ownership);
+        var service = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), ownership, stops, harness.Identity, files);
+
+        Assert.True((await ownership.ClaimAsync(directory, RunId.Parse(Run), cancellationToken: TestContext.Current.CancellationToken)).Taken);
+
+        var dispatcher = Task.Run(
+            async () =>
+            {
+                while (stops.Take(directory, "test") is null)
+                {
+                    await Task.Delay(20, TestContext.Current.CancellationToken);
+                }
+
+                await ownership.ReleaseAsync(directory, RunId.Parse(Run), TestContext.Current.CancellationToken);
+            },
+            TestContext.Current.CancellationToken);
+
+        var outcome = await service.StopAsync(temp.Path, Run, now: false, json: true, TestContext.Current.CancellationToken);
+        await dispatcher;
+
+        using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
+
+        Assert.Equal(HarnessExit.FileFailed, outcome.ExitCode);
+        Assert.EndsWith($") has gone, and whether it took the stop could not be read, as said above: '{record}' says so once it can be read", outcome.Message, StringComparison.Ordinal);
+        Assert.False(document.RootElement.GetProperty("stopped").GetBoolean());
+        Assert.Equal(record, document.RootElement.GetProperty("records").GetProperty("stop").GetString());
+    }
+
+    /// <summary>The real file system, whose file at <paramref name="path"/> this user may not read.</summary>
+    private sealed class UnreadFile(IFileSystem inner, string path) : PassThroughFileSystem(inner)
+    {
+        public override Stream OpenRead(string asked)
+            => asked == path ? throw new UnauthorizedAccessException($"Access to the path '{path}' is denied.") : base.OpenRead(asked);
+    }
+
+    /// <summary>
     /// The run's record of a stop taken is read as the shape of its own file: one that is not a record of a stop taken - an
     /// empty object, a request, a schema this build does not read, a request in it that names no process - is said, is no
     /// stop taken, and stays, the run's own.
@@ -805,8 +882,8 @@ public sealed class RunStopTests
         Directory.CreateDirectory(directory);
         File.WriteAllText(RunStops.TakenFileOf(directory), text);
 
-        Assert.False(stops.IsTaken(directory, "test"));
-        Assert.False(stops.TakenBack(directory, "test"));
+        Assert.False(stops.IsTaken(directory, "test", TestContext.Current.CancellationToken));
+        Assert.False(stops.TakenBack(directory, "test", TestContext.Current.CancellationToken));
         Assert.Contains($"test: WARN - '{RunStops.TakenFileOf(directory)}' is the run's record of the stop it took, and {said}", harness.StandardError.ToString(), StringComparison.Ordinal);
         Assert.Contains("It is no stop taken.", harness.StandardError.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(RunStops.TakenFileOf(directory)), "the run's own record was removed");
@@ -887,7 +964,7 @@ public sealed class RunStopTests
 
         Assert.False(leftAtGivingUp, "a request the run never took was left at its directory's giving up");
         Assert.False(untaken.Stopping.IsCancellationRequested);
-        Assert.False(stops.TakenBack(directory, "test"), "a stop asked as the directory was given up was taken by the run that ended");
+        Assert.False(stops.TakenBack(directory, "test", TestContext.Current.CancellationToken), "a stop asked as the directory was given up was taken by the run that ended");
     }
 
     /// <summary>
@@ -951,7 +1028,7 @@ public sealed class RunStopTests
 
         Assert.Null(watch.Taken);
         Assert.False(File.Exists(RunStops.TakenFileOf(directory)));
-        Assert.False(stops.TakenBack(directory, "test"), "a stop no leg saw was still said taken");
+        Assert.False(stops.TakenBack(directory, "test", TestContext.Current.CancellationToken), "a stop no leg saw was still said taken");
         Assert.Contains("test: WARN - The run ended on its own as the stop was taken: nothing was stopped, and the run's record of the stop is taken back.", harness.StandardError.ToString(), StringComparison.Ordinal);
 
         var untaken = stops.Watch(directory, "test", TestContext.Current.CancellationToken);
@@ -970,7 +1047,7 @@ public sealed class RunStopTests
         await seen.EndThenAsync(() => Task.CompletedTask);
 
         Assert.NotNull(seen.Taken);
-        Assert.True(stops.TakenBack(directory, "test"), "the stop the run ended by was taken back");
+        Assert.True(stops.TakenBack(directory, "test", TestContext.Current.CancellationToken), "the stop the run ended by was taken back");
         Assert.Equal(1, Occurrences(harness.StandardError.ToString(), "The run ended on its own"));
     }
 

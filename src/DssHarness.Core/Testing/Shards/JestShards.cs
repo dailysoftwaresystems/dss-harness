@@ -188,7 +188,7 @@ public sealed class JestShards : ITestShardStrategy
 
         try
         {
-            return JsonDepth.ParseNode(line) is JsonArray listed && listed.Select(ResultFiles.TextOf).ToList() is var paths && paths.TrueForAll(path => path is not null)
+            return JsonDepth.ParseNode(line, JsonDepth.LastStands) is JsonArray listed && listed.Select(ResultFiles.TextOf).ToList() is var paths && paths.TrueForAll(path => path is not null)
                 ? [.. paths.OfType<string>()]
                 : null;
         }

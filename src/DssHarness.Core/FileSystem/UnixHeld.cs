@@ -485,11 +485,24 @@ internal sealed class UnixHeld : IHeldNative
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// On macOS an <c>openat</c> that makes what is not there is refused as finding nothing where the file it found was removed under it, as a
+    /// lock's file is by the holder that lets it go. Whether the directory itself is gone is asked by making the file as a new one
+    /// alone: that is refused so in a directory that is gone, and as standing already where another made it since, which is opened then.
+    /// </remarks>
     public SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path)
     {
         RefuseUnopened(parent, System.Text.Encoding.UTF8.GetBytes(name), path);
 
-        var descriptor = MadeAt(parent, name, ReadWrite | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec, 0x180);
+        const int OwnersAlone = 0x180;
+        var flags = ReadWrite | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec;
+        var descriptor = MadeAt(parent, name, flags, OwnersAlone);
+
+        while (descriptor < 0 && Marshal.GetLastPInvokeError() == NoSuchEntry
+            && (descriptor = MadeAt(parent, name, flags | Exclusive, OwnersAlone)) < 0 && Marshal.GetLastPInvokeError() == Exists)
+        {
+            descriptor = MadeAt(parent, name, flags, OwnersAlone);
+        }
 
         if (descriptor < 0)
         {

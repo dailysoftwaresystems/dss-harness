@@ -164,6 +164,10 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 Effort = started.Effort ?? Effort;
                 break;
 
+            case MessageSent { Id: { } posted }:
+                events?.MessageWritten(posted);
+                break;
+
             case LaunchLeft:
                 // The walk leaves the launch under way for another try - a move, a retry: what it began stands, whatever the
                 // next comes to, and what the run stands on now is what a next try that cannot start leaves it on.

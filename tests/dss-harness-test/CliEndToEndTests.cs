@@ -59,7 +59,7 @@ public sealed partial class CliEndToEndTests
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("--wait", said, StringComparison.Ordinal);
         Assert.Contains("--tool-path <directory>", said, StringComparison.Ordinal);
-        Assert.Contains("dotnet tool exec DssHarness --yes --source https://api.nuget.org/v3/index.json -- update-tool", said, StringComparison.Ordinal);
+        Assert.Contains("dotnet tool exec DssHarness --yes --no-http-cache --source https://api.nuget.org/v3/index.json -- update-tool", said, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -262,10 +262,13 @@ public sealed partial class CliEndToEndTests
         var token = TestContext.Current.CancellationToken;
         var harness = new HarnessFactory();
 
+        // The framework this process runs on, whose packs the machine's SDK holds: nothing is downloaded to build it.
+        var framework = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
+
         temp.WriteFile("App.slnx", "<Solution>\n  <Project Path=\"src/Lib/Lib.csproj\" />\n  <Project Path=\"src/Tool/Tool.csproj\" />\n</Solution>\n");
-        temp.WriteFile(Path.Combine("src", "Lib", "Lib.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n");
+        temp.WriteFile(Path.Combine("src", "Lib", "Lib.csproj"), $"<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>{framework}</TargetFramework>\n  </PropertyGroup>\n</Project>\n");
         temp.WriteFile(Path.Combine("src", "Lib", "Lib.cs"), "namespace Lib;\n\npublic static class Answer\n{\n    public static int Value => 42;\n}\n");
-        temp.WriteFile(Path.Combine("src", "Tool", "Tool.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n    <OutputType>Exe</OutputType>\n    <AssemblyName>tool</AssemblyName>\n  </PropertyGroup>\n</Project>\n");
+        temp.WriteFile(Path.Combine("src", "Tool", "Tool.csproj"), $"<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>{framework}</TargetFramework>\n    <OutputType>Exe</OutputType>\n    <AssemblyName>tool</AssemblyName>\n  </PropertyGroup>\n</Project>\n");
         temp.WriteFile(Path.Combine("src", "Tool", "Program.cs"), "System.Console.WriteLine(\"tool\");\n");
         await harness.InitializeGitRepositoryAsync(temp.Path, token);
 

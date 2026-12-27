@@ -87,7 +87,7 @@ internal static class GraphLookupsAlike
         foreach (var path in paths)
         {
             asked.Add(($"file {path}", of => $"{of.IsTestFile(path)} {string.Join(",", of.InFile(path))} {string.Join(",", of.Unplaced(path))}"));
-            asked.Add(($"said of {path}", of => of.Said(path) is { } said ? $"{said.Bound} {said.Dynamic} {string.Join(",", said.Marks)}" : "none"));
+            asked.Add(($"said of {path}", of => of.Said(path) is { } said ? $"{said.Bound} {said.Dynamic} {string.Join(",", said.Marks)} {string.Join(",", said.Lacks)}" : "none"));
             asked.Add(($"unsaid in {path}", of => of.Unsaid(path) is var unsaid ? new[] { unsaid.Makes, unsaid.Names, unsaid.Runs }.Select(kind => string.Join(" ", kind.Order())).Append(string.Join(" ", unsaid.Foreign.Order(StringComparer.Ordinal))) : null));
             asked.Add(($"saying what {path} declares none of", of => held.Unsaid(path).Foreign.Order(StringComparer.Ordinal).Select(id => $"{id}: {string.Join(",", of.Saying(id))}")));
             asked.Add(($"making in {path}", of => of.Making(path)));
@@ -98,6 +98,7 @@ internal static class GraphLookupsAlike
         asked.AddRange(Names(held.BySimple).Select(name => ($"simple {name}", (Func<IGraphLookups, object?>)(of => of.Simple(name)))));
         asked.AddRange(Names(held.ByLoose).Select(name => ($"loose {name}", (Func<IGraphLookups, object?>)(of => of.Loose(name)))));
         asked.AddRange(held.EveryReference.Select(name => name.Key).Append(None).Select(name => ($"references {name}", (Func<IGraphLookups, object?>)(of => of.References(name)))));
+        asked.AddRange(held.EveryReference.Select(name => name.Key).Append(None).Select(name => ($"files naming {name}", (Func<IGraphLookups, object?>)(of => of.FilesNaming(name)))));
         asked.AddRange(held.EveryOutsideAsked.Select(name => name.Key).Append(None).Select(name => ($"outside asked {name}", (Func<IGraphLookups, object?>)(of => of.OutsideAsked(name)))));
         asked.AddRange(held.EveryOutsideMade.Keys.Append(None).Select(name => ($"outside made {name}", (Func<IGraphLookups, object?>)(of => of.OutsideMade(name)))));
         asked.AddRange(held.Frequencies.Keys.Append("nosuchword").Select(word => ($"weight {word}", (Func<IGraphLookups, object?>)(of => of.WeightOf(word)))));

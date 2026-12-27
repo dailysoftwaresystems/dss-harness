@@ -10,6 +10,7 @@ using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Secrets;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -93,12 +94,18 @@ public sealed class OrchestratorItemService(
 
         var context = await MainTree.LoadAsync(contextLoader, platform, startDirectory, cancellationToken).ConfigureAwait(false);
 
-        if (store.ReadStanding(OrchestratorLayout.Of(context.Layout, run)) is not { Layout: var layout })
+        // A following looks again past a file another program holds, so it begins once no other program holds what it begins
+        // from; a read of what stands is answered at once, held or not.
+        T Begun<T>(Func<T> read) => ask.Follow ? store.ReadToChange(read) : read();
+
+        if (Begun(() => store.ReadStanding(OrchestratorLayout.Of(context.Layout, run))) is not { Layout: var layout })
         {
             return CommandOutcome.Refused(OrchestrationReports.NoOrchestrator(run));
         }
 
-        if (OrchestratorService.EngineHeld(store, _owner, layout, out var stateGone) is not { } read)
+        string? stateGone = null;
+
+        if (Begun(() => OrchestratorService.EngineHeld(store, _owner, layout, out stateGone)) is not { } read)
         {
             return CommandOutcome.Refused(stateGone ?? $"orchestrator '{run}' holds no '{layout.FlowFile}': no workflow runs it, so it has no work item to read");
         }
@@ -153,7 +160,7 @@ public sealed class OrchestratorItemService(
 
         if (ask.Transcript)
         {
-            report = report with { Transcript = Transcript(layout, view, ask) };
+            report = report with { Transcript = Transcript(layout, view, engine, ask) };
         }
         else if (named.Item is { } item)
         {
@@ -205,7 +212,7 @@ public sealed class OrchestratorItemService(
         }
     }
 
-    private ItemTranscriptPart Transcript(OrchestratorLayout layout, ItemView view, OrchestratorItemAsk ask)
+    private ItemTranscriptPart Transcript(OrchestratorLayout layout, ItemView view, FlowEngineState engine, OrchestratorItemAsk ask)
     {
         if (view.Named.Item is not { } item)
         {
@@ -215,7 +222,7 @@ public sealed class OrchestratorItemService(
         }
 
         var transcript = ItemTranscript.Of(fileSystem, layout, item, ask.From);
-        var (told, more) = transcript.Read(view.Steps.Where(step => ItemViewReader.HasBegun(step.Record)), ask.Lines);
+        var (told, more) = transcript.Read(view.Steps.Where(step => ItemViewReader.HasBegun(step.Record)), ask.Lines, stands: FlowStatus.Stands(engine));
 
         return new ItemTranscriptPart(told, transcript.Cursor, more);
     }
@@ -223,16 +230,32 @@ public sealed class OrchestratorItemService(
     /// <summary>
     /// Tells the item's transcript as it is written, until the item ended (0), its run stopped, paused or ended before it did or
     /// its engine has gone (<see cref="HarnessExit.Incomplete"/>), or the person leaves (<see cref="HarnessExit.Cancelled"/>).
-    /// Whether an engine stands is asked before what it recorded is read, so nothing it recorded as it went is left untold.
+    /// Whether an engine stands is asked before what it recorded is read, so nothing it recorded as it went is left untold. A
+    /// file of the run another program holds that moment ends nothing: it is said, and looked at again at the next look, with
+    /// what was read before it told and nothing told twice.
     /// </summary>
     private async Task<CommandOutcome> FollowAsync(OrchestratorLayout layout, FlowNamedItem named, OrchestratorItemAsk ask, CancellationToken cancellationToken)
     {
         ItemFollowing? following = null;
         ItemTranscript? transcript = null;
+        var holds = new HoldsSaid(new WaitWatch($"what work item '{named.Name}' says", told => output.Info(OrchestratorStateService.CommandName, told.Line()), Bound: null, clock));
 
         while (true)
         {
-            var (ended, gone) = store.RecordsOfTheRun(layout, () =>
+            FileHeld? held = null;
+            Look? ended = null;
+            string? gone = null;
+
+            try
+            {
+                (ended, gone) = store.RecordsOfTheRun(layout, Looked);
+            }
+            catch (HarnessException met) when (KnownCauses.Unplaced(met) && FileHeld.Among(met) is not null)
+            {
+                held = FileHeld.Among(met);
+            }
+
+            Look Looked()
             {
                 var engine = store.ReadOwner(layout) is { } owner && _owner.Stands(owner);
 
@@ -250,7 +273,7 @@ public sealed class OrchestratorItemService(
                 {
                     transcript ??= ItemTranscript.Of(fileSystem, layout, item, ask.From);
                     var settled = new HashSet<string>(StringComparer.Ordinal);
-                    var (told, _) = transcript.Read(following.Open, lines: null, step => settled.Add(step.Record.Instance));
+                    var (told, _) = transcript.Read(following.Open, lines: null, step => settled.Add(step.Record.Instance), met => held = met, engine);
 
                     following.Settle(settled);
 
@@ -260,17 +283,20 @@ public sealed class OrchestratorItemService(
                     }
                 }
 
-                return new Look(following.Ended ? CommandOutcome.Ok($"work item '{following.Named.Name}' ended: {following.State!.ToLower(CultureInfo.InvariantCulture)}")
+                return new Look(held is not null ? null
+                    : following.Ended ? CommandOutcome.Ok($"work item '{following.Named.Name}' ended: {following.State!.ToLower(CultureInfo.InvariantCulture)}")
                     : engine ? null
                     : new CommandOutcome(HarnessExit.Incomplete, ItemViewReports.LeftBehind(following.Run, following.Named)));
-            });
+            }
+
+            holds.Looked(held);
 
             if (gone is not null)
             {
                 return CommandOutcome.Refused(gone);
             }
 
-            if (ended!.End is { } end)
+            if (ended?.End is { } end)
             {
                 return end;
             }
@@ -283,7 +309,7 @@ public sealed class OrchestratorItemService(
             {
                 var next = transcript is null ? string.Empty : $" --from {transcript.Cursor}";
 
-                return CommandOutcome.Failed(HarnessExit.Cancelled, $"no longer following work item '{following!.Named.Name}', which goes on; '{ItemViewReports.TranscriptCommand(following.Run.Run, following.Named)} --follow{next}' goes on from here");
+                return CommandOutcome.Failed(HarnessExit.Cancelled, $"no longer following work item '{(following?.Named ?? named).Name}', which goes on; '{ItemViewReports.TranscriptCommand(following?.Run.Run ?? layout.Name, following?.Named ?? named)} --follow{next}' goes on from here");
             }
         }
     }

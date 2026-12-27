@@ -32,7 +32,7 @@ public sealed class ListedExtractor : ICodeGraphExtractor
     public string Language => "listed";
 
     /// <inheritdoc/>
-    public int Version => 2;
+    public int Version => 3;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims => CodeGraphClaims.OfFallback;

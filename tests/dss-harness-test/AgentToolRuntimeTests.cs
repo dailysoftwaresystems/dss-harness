@@ -81,10 +81,10 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     {
         Assert.Equal(
             [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile,
-             AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
+             AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebDownload, AgentTools.WebFetch],
             Names(Open()));
         Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(capabilities: [AgentCapability.Read])));
-        Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch], Names(Open(capabilities: [AgentCapability.Read, AgentCapability.Web])));
+        Assert.Equal([AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebDownload, AgentTools.WebFetch], Names(Open(capabilities: [AgentCapability.Read, AgentCapability.Web])));
         Assert.Equal([AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile], Names(Open(reporterRoot: _worktree)));
 
         static IEnumerable<string> Names(AgentToolRuntime runtime) => runtime.Tools.Select(tool => tool.Name);
@@ -320,16 +320,16 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var retired = AgentTools.Retired("run_command")!;
 
         Assert.Equal(
-            "run_command is retired: no agent runs a command; build with build_leg, test with measure, list a leg's tests with list_tests, run a runner config.json declares with run_runner, read history with git_history and read this tool's own state with harness_read",
+            "run_command is retired: no agent runs a command line; build with build_leg, test with measure, list a leg's tests with list_tests, run a runner config.json declares with run_runner, read history with git_history and read this tool's own state with harness_read",
             retired.Refusal(["view_file", "build_leg", "measure", "list_tests", "run_runner", "git_history", "harness_read"]));
         Assert.Equal(
-            "run_command is retired: no agent runs a command; test with measure",
+            "run_command is retired: no agent runs a command line; test with measure",
             retired.Refusal(["view_file", "measure"]));
         Assert.Equal(
-            "run_command is retired: no agent runs a command; this step is given none of the tools that do its work now: it is given view_file, find_files",
+            "run_command is retired: no agent runs a command line; this step is given none of the tools that do its work now: it is given view_file, find_files",
             retired.Refusal(["view_file", "find_files"]));
         Assert.Equal(
-            $"run_command is retired: no agent runs a command; this step is given none of the tools that do its work now: {AgentTools.GivenSaid([])}",
+            $"run_command is retired: no agent runs a command line; this step is given none of the tools that do its work now: {AgentTools.GivenSaid([])}",
             retired.Refusal([]));
     }
 
@@ -1394,7 +1394,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         // A write over what the step made would leave it standing outside the step's writes: refused in a write's words.
         var overwritten = await Call(runtime, AgentTools.CreateFile, ("path", "calc.o"), ("content", "x"), ("overwrite", true));
-        Assert.Equal($"'{Path.Combine(_worktree, "calc.o")}' is outside the paths this step may write: Makefile", overwritten.Text);
+        Assert.Equal($"'{Path.Combine(_worktree, "calc.o")}' is outside the paths this step may write: Makefile, .temp/**", overwritten.Text);
 
         Assert.Equal("deleted 'calc.o'", (await Call(runtime, AgentTools.DeleteFile, ("path", "calc.o"))).Text);
         Assert.Equal("deleted 'obj' and the 1 entry(ies) it held", (await runtime.ServeAsync(Request("call_2", AgentTools.DeleteDirectory, ("path", "obj"), ("recursive", true)), Token)).Text);
@@ -1404,12 +1404,12 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         var before = await Call(runtime, AgentTools.DeleteFile, ("path", "old.o"));
         Assert.Equal(
-            $"'{Path.Combine(_worktree, "old.o")}' is outside the paths this step may write: Makefile; {AgentPolicy.OwnMakingSaid} - and this one, or a path in it, was there untracked when the step's run began",
+            $"'{Path.Combine(_worktree, "old.o")}' is outside the paths this step may write: Makefile, .temp/**; {AgentPolicy.OwnMakingSaid} - and this one, or a path in it, was there untracked when the step's run began",
             before.Text);
 
         var tracked = await Call(runtime, AgentTools.DeleteFile, ("path", "notes.txt"));
         Assert.Equal(
-            $"'{Path.Combine(_worktree, "notes.txt")}' is outside the paths this step may write: Makefile; {AgentPolicy.OwnMakingSaid} - and git tracks this one, or ignores it",
+            $"'{Path.Combine(_worktree, "notes.txt")}' is outside the paths this step may write: Makefile, .temp/**; {AgentPolicy.OwnMakingSaid} - and git tracks this one, or ignores it",
             tracked.Text);
 
         Assert.Equal("there before the step", Read("old.o"));
@@ -2619,7 +2619,9 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         _indexes!.Dispose();
 
-        Assert.True(result.Ok);
+        // It holds no page yet, whether the fill still runs or has ended by then: no source answered, never told as no results.
+        Assert.False(result.Ok);
+        Assert.Contains("docs: its index holds no page", result.Text, StringComparison.Ordinal);
         Assert.Equal(["https://docs.example.test/robots.txt", "https://cdn.example.test/sitemap.xml"], endpoint.Asked.Select(sent => sent.Address.AbsoluteUri));
 
         // The site itself is the step's to decide: an agent's rule that refuses it refuses the source, nothing asked.
@@ -2692,6 +2694,30 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.StartsWith($"page 1 of 2 · 400 results · ask read_result with id: 'big', page: 2 for the next · the whole is '{big.File}'\nbig.txt:1: ", big.Text, StringComparison.Ordinal);
         Assert.EndsWith("big.txt:400: " + new string('x', 99), File.ReadAllText(big.File!), StringComparison.Ordinal);
         Assert.Equal((big.File, big.Text), (_events.All.OfType<ToolCallFinished>().Last().ResultFile, _events.All.OfType<ToolCallFinished>().Last().Result));
+    }
+
+    /// <summary>
+    /// A secret JSON writes in escapes reaches no record of the calls that hold it - the stream's calls, their numbered log, the web's lines, the
+    /// denials -, whatever the call: its input is a text of JSON already as each keeps it.
+    /// </summary>
+    [Fact]
+    public async Task ASecretJsonEscapes_ReachesNoRecordOfACall()
+    {
+        const string Secret = "tok+1&\"q\"\\.\u00e9-0123456789";
+        var mask = new DssHarness.Core.Runners.ActionValues(new DssHarness.Core.Platform.EnvironmentVariables(), new DssHarness.Core.Platform.EnvironmentVariables { ["AWKWARD"] = Secret });
+        Write("a.txt", $"token={Secret}\n");
+        var kept = Path.Combine(Path.GetDirectoryName(_step)!, "numbers");
+        var runtime = Open(mask: mask, webDomains: ["docs.example.org"], calls: new AgentCallLog(_harness.FileSystem, kept, "one", TimeProvider.System));
+
+        Assert.True((await Call(runtime, AgentTools.SearchFiles, "s1", ("pattern", "token="), ("glob", "a.txt"))).Ok);
+        _ = await Call(runtime, AgentTools.SearchFiles, "s2", ("pattern", Secret), ("glob", "a.txt"));
+        Assert.False((await Call(runtime, AgentTools.WebFetch, ("url", "https://docs.example.org/?key=" + Secret))).Ok);
+        runtime.Dispose();
+
+        var stream = _events.All.Select(@event => System.Text.Json.JsonSerializer.Serialize(@event));
+        var files = new[] { _step, kept }.SelectMany(directory => Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)).Select(File.ReadAllText).ToList();
+        Assert.Equal(2, AgentCallLog.Read(_harness.FileSystem, kept).Count);
+        Assert.DoesNotContain(stream.Concat(files), text => WrittenInJson.Holds(text, Secret));
     }
 
     /// <summary>
@@ -3530,7 +3556,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         IReadOnlyList<string>? webDomains = null,
         string? reporterRoot = null,
         IReadOnlyList<string>? writable = null,
-        Masking? mask = null,
+        ILineMask? mask = null,
         AgentChildSettings? child = null,
         IReadOnlyList<string>? withheld = null,
         WebEndpoint? endpoint = null,
@@ -3549,6 +3575,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Func<string, CancellationToken, Task<DssHarness.Core.Platform.MachineWideHold?>>? treeLock = null,
         Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? issues = null,
         IAgentIssues? keptIssues = null,
+        Func<CancellationToken, Task<IReadOnlyList<string>>>? slices = null,
+        IAgentNotes? notes = null,
         IReadOnlyList<string>? slots = null,
         AgentStepStart? stepStart = null,
         string? working = null,
@@ -3556,7 +3584,9 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         bool rules = true,
         IHarnessOutput? phaseOutput = null,
         DssHarness.Core.Git.IGitClient? git = null,
-        AgentCallLog? calls = null)
+        AgentCallLog? calls = null,
+        AgentWorkspace? workspace = null,
+        AgentPolicyGround? stands = null)
     {
         working ??= _worktree;
         var ground = PolicyGrounds.Of(
@@ -3578,6 +3608,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             ground = ground with { SideTask = true, LiveRun = liveRun, WorktreeRules = false, ProtectedPaths = false };
         }
 
+        ground = stands ?? ground;
+
         var fetch = new HarnessFetch(new RunningToolDouble("1.2.3"), WebNamesDouble.AllPublic, endpoint ?? new WebEndpoint(_ => WebEndpoint.Page("page", "text/plain")));
         var files = fileSystem ?? _harness.FileSystem;
         var search = webSearch is null ? null : Search(fetch, clock ?? TimeProvider.System);
@@ -3588,7 +3620,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             // This test process is no such program as the tool: a verb harness_read runs is the build's own tool, as a host runs it.
             Self = self ?? (() => (TestHost.DotnetExecutable, ["exec", CliRunner.CliAssemblyPath])),
         };
-        var runtime = host.Open(AgentRuns.Of(_step, working, mask, ground, limits, child, withheld, webSearch) with { NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs, Issues = issues, KeptIssues = keptIssues, Calls = calls }, _events, native);
+        var run = AgentRuns.Of(_step, working, mask, ground, limits, child, withheld, webSearch);
+        var runtime = host.Open(run with { Workspace = workspace ?? run.Workspace, NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs, Issues = issues, KeptIssues = keptIssues, Slices = slices, Notes = notes, Calls = calls }, _events, native);
 
         _opened.Add(fetch);
         _opened.Add(runtime);

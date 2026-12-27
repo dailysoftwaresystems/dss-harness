@@ -14,7 +14,7 @@ public sealed class HarnessReadVerbsTests
 
     /// <summary>
     /// Each served verb's members are its command's own: an option of the verb's is a member named for it, of the kind its
-    /// value is, needed where the option is, or withheld with why - <c>--json</c> and the options every command takes
+    /// value is, needed where the option is, or withheld with why - <c>--json</c>, but of a verb with both forms, and the options every command takes
     /// apart - and its argument is a member named as it is, of its kind, needed where the argument is; the verb answers in
     /// its own document exactly where its command takes <c>--json</c>. Read from the commands as the tool builds them.
     /// </summary>
@@ -28,10 +28,10 @@ public sealed class HarnessReadVerbsTests
             Assert.True(commands.TryGetValue(verb.Name, out var command), $"the tool has no command '{verb.Name}'");
 
             var options = Symbols(command, "Options").ToList();
-            var own = options.Where(option => !GlobalOptions.Contains(Name(option)) && Name(option) != "--json").ToList();
+            var own = options.Where(option => !GlobalOptions.Contains(Name(option)) && (Name(option) != "--json" || verb.Form == HarnessReadForm.Either)).ToList();
             var arguments = Symbols(command, "Arguments").ToList();
 
-            Assert.Equal(verb.Json, options.Any(option => Name(option) == "--json"));
+            Assert.Equal(verb.Form != HarnessReadForm.Text, options.Any(option => Name(option) == "--json"));
             Assert.Equal(
                 own.Select(Name).Order(StringComparer.Ordinal),
                 verb.Members.Where(member => member.Option is not null).Select(member => member.Option!)
@@ -54,6 +54,20 @@ public sealed class HarnessReadVerbsTests
     }
 
     /// <summary>
+    /// What a plan update's document holds and its lines do not is named by the member that asks for the document, so an agent
+    /// the text leaves short knows where the rest is: a member added to the document is said there, or in the lines and here.
+    /// </summary>
+    [Fact]
+    public void WhatOfAPlanUpdateTheTextLeavesOut_IsNamedByTheMemberThatAsksForTheDocument()
+    {
+        string[] inTheLines = ["id", "cause", "state", "why", "pieces", "addedIteration", "askedAtBound", "addedWithdrawnBy", "checkedAgain"];
+        var held = DssHarness.Core.Orchestration.Flow.FlowReports.UpdateOf(new("u1", "amendment", "underWay", DateTimeOffset.UnixEpoch), DssHarness.Core.Orchestration.Flow.FlowInstanceTree.Of(null));
+        var says = HarnessReadVerbs.Served.Single(verb => verb.Name == "list-orchestrator").Members.Single(member => member.Name == HarnessReadVerbs.JsonMember).Says;
+
+        Assert.All(held.Select(member => member.Key).Except(inTheLines), member => Assert.Matches($@"\b{member}\b", says));
+    }
+
+    /// <summary>
     /// Every verb the tool lists is served or says why it is not - left out with its reason, refused as one that reads a
     /// credential slot or writes the tool's state, or <c>run-side-task</c>, which no agent starts - never both; and no name
     /// any list holds is one the tool lacks but its hidden steps, which nobody types and which are refused all the same.
@@ -68,7 +82,7 @@ public sealed class HarnessReadVerbsTests
             .Where(line => line.StartsWith("  ", StringComparison.Ordinal) && line.Trim().Length > 0)
             .Select(line => line.Trim().Split(' ')[0])
             .ToList();
-        IReadOnlyList<string> hidden = ["host-agent", "sync-serve", "host-hold", "host-keeper", "contain-exec", "isolate-exec"];
+        IReadOnlyList<string> hidden = ["host-agent", "sync-serve", "host-hold", "host-keeper", "contain-exec", "isolate-exec", "graph-read"];
         var served = HarnessReadVerbs.Served.Select(verb => verb.Name).ToList();
         var leftOut = HarnessReadVerbs.LeftOut.Select(left => left.Verb).ToList();
 
@@ -88,11 +102,11 @@ public sealed class HarnessReadVerbsTests
         => Assert.Equal(
             [
                 "init", "create-worktree", "delete-worktree", "create-orchestrator", "delete-orchestrator", "list-agent-providers",
-                "run-orchestrator", "resume-orchestrator", "answer-orchestrator", "amend-orchestrator-request", "pause-orchestrator",
+                "run-orchestrator", "resume-orchestrator", "answer-orchestrator", "amend-orchestrator-request", "note-agent", "pause-orchestrator",
                 "stop-orchestrator", "ask-orchestrator-status", "ask-orchestrator", "analyze-orchestrator-report", "create-agent", "seed-agent", "refresh-agent",
                 "rebase-agent", "fold-agent", "delete-agent", "legs", "install-missing-tools", "update-tool", "sync", "build", "test",
                 "run", "check-mutations", "prove-affected-tests", "stop-run", "clean", "host-exec", "up", "down", "host-agent", "sync-serve", "host-hold",
-                "host-keeper", "contain-exec", "isolate-exec", "workflow-cache",
+                "host-keeper", "contain-exec", "isolate-exec", "graph-read", "workflow-cache",
             ],
             HarnessReadVerbs.SlotOrStateVerbs);
 

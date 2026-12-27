@@ -33,7 +33,7 @@ internal static class UpdateToolCommand
         GlobalOptions.AddTo(command);
 
         CommandRunner.Wire(command, (context, cancellationToken) => context.Get<ToolUpdateService>().RunAsync(
-            new ToolUpdateRequest(context.ParseResult.GetValue(WaitOption), context.ParseResult.GetValue(ToolPathOption)),
+            new ToolUpdateRequest(context.ParseResult.GetValue(WaitOption), context.ParseResult.GetValue(ToolPathOption) is { Length: > 0 } kept ? Path.GetFullPath(kept) : null),
             cancellationToken));
 
         return command;

@@ -1,7 +1,7 @@
 namespace DssHarness.Core.Codebase.Languages;
 
 /// <summary>
-/// Whether TypeScript 5.9.3 (<c>src/compiler/corePublic.ts</c>, <c>version</c>) is in a range as its own
+/// Whether a version of TypeScript is in a range as TypeScript's own
 /// <c>VersionRange.tryParse</c> and <c>test</c> read one (<c>src/compiler/semver.ts</c>): the text, trimmed, split at each
 /// <c>||</c> into alternatives, an empty one passed over and none at all holding every version - one of blanks alone is none
 /// it can read, so the whole is none; an alternative
@@ -12,27 +12,24 @@ namespace DssHarness.Core.Codebase.Languages;
 /// prerelease or build its <c>Version</c> refuses (it throws there). What the versioned <c>types@</c> conditions of a
 /// package's <c>exports</c> are read by (<c>src/compiler/moduleNameResolver.ts</c>, <c>isApplicableVersionedTypesKey</c>),
 /// and the ranges of its <c>typesVersions</c> (<c>getPackageJsonTypesVersionsPaths</c>).
-/// Each bound is TypeScript's own, less what can make no difference against 5.9.3: the prerelease <c>0</c> a bound made of a
-/// partial version is given, which could only tell a version of patch 0 from it, and the upper bound of a <c>^</c> range
-/// of a 0 major below 1.0.0, which excludes 5.9.3 as 1.0.0 does.
+/// Each bound is TypeScript's own, less what can make no difference against a release of a major above 0: the prerelease <c>0</c> a bound made of a
+/// partial version is given, which could only tell a prerelease from it, and the upper bound of a <c>^</c> range
+/// of a 0 major below 1.0.0, which excludes every such release as 1.0.0 does.
 /// </summary>
 internal static class TypeScriptVersionRange
 {
-    /// <summary>The version every range is tested against: TypeScript's own, with no prerelease.</summary>
-    private static readonly (long Major, long Minor, long Patch) Tested = (5, 9, 3);
-
     /// <summary>What a number longer than any a <see langword="long"/> holds is read as: one above every version's part, as JavaScript's <c>parseInt</c> reads it above any of them.</summary>
     private const long Huge = 1_000_000_000_000_000_000;
 
     /// <summary>One bound of a range: its operator and the version it compares with, whether that has a prerelease.</summary>
     private readonly record struct Bound(string Operator, long Major, long Minor, long Patch, bool Prerelease)
     {
-        /// <summary>Whether the tested version meets it - a version with no prerelease after any of the same three numbers with one.</summary>
-        public bool Holds()
+        /// <summary>Whether <paramref name="release"/> meets it - a version with no prerelease after any of the same three numbers with one.</summary>
+        public bool Holds(Version release)
         {
-            var order = Tested.Major != Major ? Tested.Major.CompareTo(Major)
-                : Tested.Minor != Minor ? Tested.Minor.CompareTo(Minor)
-                : Tested.Patch != Patch ? Tested.Patch.CompareTo(Patch)
+            var order = release.Major != Major ? ((long)release.Major).CompareTo(Major)
+                : release.Minor != Minor ? ((long)release.Minor).CompareTo(Minor)
+                : release.Build != Patch ? ((long)release.Build).CompareTo(Patch)
                 : Prerelease ? 1 : 0;
 
             return Operator switch
@@ -63,10 +60,13 @@ internal static class TypeScriptVersionRange
             => minor ? new(@operator, Major, Minor + 1, 0, Prerelease: false) : new(@operator, Major + 1, 0, 0, Prerelease: false);
     }
 
-    /// <summary>Whether TypeScript 5.9.3 is in <paramref name="range"/>, as TypeScript reads the range.</summary>
-    public static bool Holds(string range)
+    /// <summary>Whether <paramref name="release"/> of TypeScript is in <paramref name="range"/>, as TypeScript reads the range.</summary>
+    /// <param name="range">The range, as a package writes it.</param>
+    /// <param name="release">The release, by its three numbers.</param>
+    public static bool Holds(string range, Version release)
     {
         ArgumentNullException.ThrowIfNull(range);
+        ArgumentNullException.ThrowIfNull(release);
 
         var alternatives = range.Trim().Split("||").Where(alternative => alternative.Length > 0).Select(alternative => alternative.Trim()).ToList();
 
@@ -85,7 +85,7 @@ internal static class TypeScriptVersionRange
                 return false;
             }
 
-            any |= bounds.All(bound => bound.Holds());
+            any |= bounds.All(bound => bound.Holds(release));
         }
 
         return any;

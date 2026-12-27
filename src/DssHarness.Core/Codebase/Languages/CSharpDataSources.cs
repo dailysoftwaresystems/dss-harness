@@ -335,34 +335,41 @@ internal sealed class CSharpDataSources
     /// <summary>What the chains of bases the finder reads answer, kept for every file the binder reads.</summary>
     private readonly CSharpBases _bases;
 
-    /// <summary>The finder over <paramref name="declared"/>, each class a compilation declares with that compilation.</summary>
-    /// <param name="declared">Each class a compilation declares, with that compilation.</param>
-    /// <param name="bases">What the chains of bases of the binder's types answer, kept for every file it reads.</param>
-    internal CSharpDataSources(IEnumerable<(Compilation Compilation, INamedTypeSymbol Type)> declared, CSharpBases bases)
-    {
-        _bases = bases;
+    /// <summary>The types a compilation declares in the files the finder looks over.</summary>
+    private readonly Func<Compilation, IEnumerable<INamedTypeSymbol>> _declared;
 
-        foreach (var (compilation, type) in declared)
+    /// <summary>Whether a tree is of a file the finder looks over.</summary>
+    private readonly Func<SyntaxTree, bool> _looked;
+
+    /// <summary>The finder over what <paramref name="declared"/> gives of a compilation, asked of one once, the first time what it declares decides an answer: a bind that asks nothing of one goes through none of its types.</summary>
+    /// <param name="declared">The types a compilation declares in the files looked over.</param>
+    /// <param name="looked">Whether a tree is of one of those files.</param>
+    /// <param name="bases">What the chains of bases of the binder's types answer, kept for every file it reads.</param>
+    internal CSharpDataSources(Func<Compilation, IEnumerable<INamedTypeSymbol>> declared, Func<SyntaxTree, bool> looked, CSharpBases bases)
+        => (_declared, _looked, _bases) = (declared, looked, bases);
+
+    /// <summary>The classes <paramref name="compilation"/> declares, gone through the first time they are asked for.</summary>
+    private Classes ClassesOf(Compilation compilation)
+    {
+        if (_compilations.TryGetValue(compilation, out var classes))
+        {
+            return classes;
+        }
+
+        classes = new Classes();
+
+        foreach (var type in _declared(compilation))
         {
             Work.Step();
 
-            if (type.TypeKind != TypeKind.Class)
+            if (type.TypeKind == TypeKind.Class)
             {
-                continue;
+                classes.All.Add(type.OriginalDefinition);
             }
-
-            if (!_compilations.TryGetValue(compilation, out var classes))
-            {
-                _compilations[compilation] = classes = new Classes();
-            }
-
-            classes.All.Add(type.OriginalDefinition);
         }
 
-        foreach (var classes in _compilations.Values)
-        {
-            classes.Walk();
-        }
+        classes.Walk();
+        return _compilations[compilation] = classes;
     }
 
     /// <summary>The members <paramref name="source"/> names, as its framework finds them, with which of them it only may find; none where it names none.</summary>
@@ -388,11 +395,7 @@ internal sealed class CSharpDataSources
             return CSharpDataFound.None;
         }
 
-        // A compilation that declares no class keeps what its sources find too.
-        if (!_compilations.TryGetValue(source.Compilation, out var classes))
-        {
-            _compilations[source.Compilation] = classes = new Classes();
-        }
+        var classes = ClassesOf(source.Compilation);
 
         return source is { Rule: CSharpDataRule.XunitThree or CSharpDataRule.XunitSkip, Said: null } && classes.Spans.ContainsKey(start.OriginalDefinition)
             ? OnRunners(classes, source, name, start)
@@ -441,8 +444,16 @@ internal sealed class CSharpDataSources
 
     private IReadOnlyList<(IMethodSymbol Test, IReadOnlyList<ISymbol> Found)> ToldAcross(Compilation compilation, INamedTypeSymbol type)
     {
-        if (type.TypeKind != TypeKind.Class || !_compilations.TryGetValue(compilation, out var classes)
-            || type.BaseType?.OriginalDefinition is not { } on || classes.All.Contains(on) || CSharpBinder.Outside(on) || !classes.Spans.ContainsKey(type.OriginalDefinition))
+        // What it is built on tells it of nearly every class, and of the compilation's classes the few others alone are asked.
+        if (type.TypeKind != TypeKind.Class || type.BaseType?.OriginalDefinition is not { } on || CSharpBinder.Outside(on)
+            || (SymbolEqualityComparer.Default.Equals(on.ContainingAssembly, compilation.Assembly) && on.DeclaringSyntaxReferences.Any(part => _looked(part.SyntaxTree))))
+        {
+            return [];
+        }
+
+        var classes = ClassesOf(compilation);
+
+        if (!classes.Spans.ContainsKey(type.OriginalDefinition))
         {
             return [];
         }

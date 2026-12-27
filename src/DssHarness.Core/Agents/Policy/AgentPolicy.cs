@@ -191,10 +191,11 @@ public sealed partial class AgentPolicy
         _webDomains = [.. (ground.WebDomains ?? []).Select(domain => domain.Trim().TrimEnd('.'))];
         // The step's writes are a list of its tree's own paths - a work item's owned paths flow into them - so each is
         // read from the worktree's root, as the plan's check read it: a path names a directory's contents only where the
-        // run's start tree holds that directory, the one tree the check, the holds and the folds ask too.
+        // run's start tree holds that directory, the one tree the check, the holds and the folds ask too. A step that has
+        // them writes its scratch besides, which no fold takes.
         _writes = ground.Writes is { } writes
             ? ground.WritesTree is { } tree
-                ? [.. writes.Select(pattern => (tree.ForWriting(pattern), pattern))]
+                ? [.. writes.Concat(writes.Count > 0 ? [AgentScratch.Pattern] : []).Select(pattern => (tree.ForWriting(pattern), pattern))]
                 : throw new ArgumentException("the ground names writes and no tree they are read against", nameof(ground))
             : [];
         _worktreePolicyWrites = [.. WorktreePolicyWrites.Select(pattern => (GlobPattern.Parse(pattern), pattern))];
@@ -796,7 +797,9 @@ public sealed partial class AgentPolicy
     }
 
     /// <summary>Whether one of the step's <c>writes</c> patterns names <paramref name="relative"/>, as the worktree's file system compares names (<see cref="Permits"/>).</summary>
-    private bool Covers(string relative) => _writes.Any(write => write.Pattern.Matches(relative, Permits(_workingRoot)));
+    /// <remarks>What git tracks in the scratch is the repository's: it is written only by a step whose own paths name it.</remarks>
+    private bool Covers(string relative)
+        => _writes.Take(_ground.StepStart?.TracksInScratch(relative) == true ? _ground.Writes!.Count : _writes.Count).Any(write => write.Pattern.Matches(relative, Permits(_workingRoot)));
 
     /// <summary>
     /// How a check that lets a path through compares it beneath <paramref name="root"/>, one of the ground's: as each

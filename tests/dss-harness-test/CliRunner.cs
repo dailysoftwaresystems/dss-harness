@@ -220,19 +220,22 @@ public static class CliRunner
 
     /// <summary>
     /// Reads the CLI assembly's path from this assembly's metadata, where the build put it
-    /// by asking the CLI project for its own output path. Guessing it from directory names
+    /// by asking the CLI project for its own output path, from this assembly's own directory: the
+    /// two may be run elsewhere than where they were built. Guessing it from directory names
     /// breaks as soon as the output layout changes.
     /// </summary>
     private static string LocateCliAssembly()
     {
-        var path = typeof(CliRunner).Assembly
+        var recorded = typeof(CliRunner).Assembly
             .GetCustomAttributes<AssemblyMetadataAttribute>()
             .FirstOrDefault(attribute => attribute.Key == "DssHarnessCliPath")
             ?.Value;
 
         Assert.False(
-            string.IsNullOrEmpty(path),
+            string.IsNullOrEmpty(recorded),
             "This test assembly records no DssHarnessCliPath; the EmbedCliPath build target did not run.");
+
+        var path = Path.GetFullPath(recorded, AppContext.BaseDirectory);
 
         Assert.True(File.Exists(path), $"The CLI assembly is not at '{path}'. Build the solution first.");
         return path;

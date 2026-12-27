@@ -255,7 +255,7 @@ public sealed partial class AgentToolRuntime
         }
         catch (UntoldPathException untold)
         {
-            Interlocked.CompareExchange(ref _followedUntold, untold, null);
+            Interlocked.CompareExchange(ref _met, untold, null);
         }
     }
 

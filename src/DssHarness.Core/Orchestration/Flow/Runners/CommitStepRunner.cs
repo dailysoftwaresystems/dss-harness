@@ -144,7 +144,7 @@ public sealed class CommitStepRunner(
 
         var weighed = FoldLedger.Owed(store.ReadFolds(layout), upstream).Paths;
         var head = await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false);
-        var differing = head is null ? null : await FoldLedger.DifferingAsync(git, fileSystem, main, [.. weighed.Select(path => path.Path)], cancellationToken).ConfigureAwait(false);
+        var differing = head is null ? null : await FoldLedger.DifferingAsync(git, fileSystem, main, [.. weighed.Select(path => path.Path)], cancellationToken, head).ConfigureAwait(false);
         var staging = new List<(FoldOwedPath Path, string? Holds)>();
         var byHand = new List<(FoldOwedPath Path, string? Holds)>();
         var changed = new List<FoldOwedPath>();
@@ -255,12 +255,12 @@ public sealed class CommitStepRunner(
             {
                 return FlowStepResult.Refused(
                     refused,
-                    $"'{run.Spelling}': " + ReportText.Clauses([refused.Message, $"what it staged could not be unstaged ({unstaging.Message}): fix what git reported, then resume, which settles it."]),
+                    $"'{run.Spelling}': " + ReportText.Clauses([refused.Message, $"what it staged could not be unstaged ({unstaging.Message}): fix what git reported, then resume, which settles it."]) + hooks.BesideTheHooksWords,
                     Isolated(hooks));
             }
 
             ledger.Unstaged(layout, id);
-            return FlowStepResult.Refused(refused, $"'{run.Spelling}': {ReportText.Clause(refused.Message)}; what it staged was unstaged: fix what git reported, then resume.", Isolated(hooks));
+            return FlowStepResult.Refused(refused, $"'{run.Spelling}': {ReportText.Clause(refused.Message)}; what it staged was unstaged: fix what git reported, then resume.{hooks.BesideTheHooksWords}", Isolated(hooks));
         }
 
         var sha = made.Sha!;
@@ -314,7 +314,7 @@ public sealed class CommitStepRunner(
             if (head is not null
                 && !string.Equals(head, left.Head, StringComparison.Ordinal)
                 && await AsStagedAsync(main, left.Paths, cancellationToken).ConfigureAwait(false)
-                && (await FoldLedger.DifferingAsync(git, fileSystem, main, paths, cancellationToken).ConfigureAwait(false)).Count == 0)
+                && (await FoldLedger.DifferingAsync(git, fileSystem, main, paths, cancellationToken, head).ConfigureAwait(false)).Count == 0)
             {
                 if (left.Strayed is null && await SweptAsync(run, layout, main, left, head, paths, cancellationToken).ConfigureAwait(false) is { } swept)
                 {

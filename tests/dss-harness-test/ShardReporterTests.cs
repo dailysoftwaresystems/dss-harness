@@ -338,9 +338,7 @@ public sealed class ShardReporterTests : IDisposable
     public async Task Unittests_program_lists_and_reports_each_test_as_unittest_ran_it()
     {
         var harness = new HarnessFactory();
-        var python = harness.ProcessRunner.Locate("python3").Path ?? harness.ProcessRunner.Locate("python").Path;
-
-        BuildTools.Need(harness.ProcessRunner, "a run of the program the harness gives unittest", python is null ? "python3" : Path.GetFileName(python));
+        var python = await PythonTools.RunsAsync("a run of the program the harness gives unittest");
 
         _temp.WriteFile("tests/__init__.py", string.Empty);
         _temp.WriteFile(
@@ -398,7 +396,7 @@ public sealed class ShardReporterTests : IDisposable
             => harness.ProcessRunner.RunAsync(
                 new ProcessRequest
                 {
-                    FileName = python!,
+                    FileName = python,
                     Arguments = ["-c", ShardReporters.TextOf(ShardReporters.Unittest), .. arguments],
                     WorkingDirectory = _temp.Path,
                     Environment = environment,

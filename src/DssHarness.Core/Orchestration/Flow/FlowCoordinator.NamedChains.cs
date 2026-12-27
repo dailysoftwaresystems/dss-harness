@@ -645,11 +645,49 @@ public sealed partial class FlowCoordinator
     private void WaitForTheIssuesAnew(bool takenUp = false)
     {
         JudgeWhatTurned();
+        var asked = Work.Each(_unsettled.Keys.Concat(_stoppedTurned).Concat(_redirects.Select(redirect => redirect.SentBack).OfType<FlowInstance>())).Distinct().OrderBy(step => step.MadeAt).ToList();
 
-        foreach (var step in Work.Each(_unsettled.Keys.Concat(_stoppedTurned).Concat(_redirects.Select(redirect => redirect.SentBack).OfType<FlowInstance>())).Distinct().OrderBy(step => step.MadeAt).ToList())
+        if (takenUp)
+        {
+            // Those the process ended before owing again: a group in progress holds none else whose ending is left.
+            _endingsLeft.UnionWith(asked.Where(step => _kept.Stopping(step).Count > 0 && IsEndingLeft(step) && !FailingAround(step) && step.DeclaredScope is { } scope && ScopeDraws(scope)));
+        }
+
+        foreach (var step in asked)
         {
             _ = WaitForItsIssues(step, takenUp);
         }
+
+        OweTheEndingsLeft();
+    }
+
+    /// <summary>The steps an issue stopped whose failed group a plan update put in progress again, till what that failure let go of their endings is owed again (<see cref="OweTheEndingsLeft"/>).</summary>
+    private readonly HashSet<FlowInstance> _endingsLeft = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Has each step an issue stopped, whose failed group is in progress again, owe its ending again (<see cref="OweItsEndingAgain"/>) and stand stopped as before
+    /// (<see cref="WaitAgainForTheirIssues"/>). Not while the hold of an update planned there covers it: nothing there waits for an issue then, so its ending would be
+    /// followed on work half made; it is as the hold lifts, or as a session begins.
+    /// </summary>
+    private void OweTheEndingsLeft()
+    {
+        if (_endingsLeft.Count == 0)
+        {
+            return;
+        }
+
+        var due = Work.Each(_endingsLeft).Where(step => !InHeldScope(step.DeclaredScope) || InHeldScope(_top)).OrderBy(step => step.MadeAt).ToList();
+        _endingsLeft.ExceptWith(due);
+
+        // One run again meanwhile left its ending behind it.
+        _ = due.RemoveAll(step => step.LeftBy is not null);
+
+        foreach (var step in due)
+        {
+            OweItsEndingAgain(step);
+        }
+
+        WaitAgainForTheirIssues(due);
     }
 
     /// <summary>The steps an issue of which was judged again since this was last asked (<see cref="JudgeWhatTurned"/>), each once, in the order the run made them: what <see cref="RunTheReportersAgain"/> looks at.</summary>

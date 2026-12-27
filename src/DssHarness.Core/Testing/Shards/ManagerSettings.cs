@@ -324,11 +324,11 @@ internal static class ManagerSettings
 
             try
             {
-                return JsonDepth.ParseNode(value) switch
+                return JsonDepth.ParseNode(value, JsonDepth.LastStands) switch
                 {
                     null => "null",
                     JsonValue held when held.TryGetValue<string>(out var said) => said,
-                    var node => node.ToJsonString(),
+                    var node => node.ToText(),
                 };
             }
             catch (JsonException)

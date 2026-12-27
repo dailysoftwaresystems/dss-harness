@@ -160,6 +160,10 @@ public interface ISyncTransport
     /// git there shows none of them changed (<see cref="Git.IGitClient.IndexExactlyAsync"/>).
     /// </param>
     /// <param name="cancellationToken">Stops the work.</param>
+    /// <param name="submodules">
+    /// The submodules it is to record besides, each by its path and the commit it is at, whose directories are made where
+    /// they are not there; none where null.
+    /// </param>
     /// <remarks>
     /// A copy is a git repository the sync made, and the sync wrote its files without staging one, so its
     /// index named nothing. Everything that reads the tracked files there read none: a build fingerprinted
@@ -167,7 +171,48 @@ public interface ISyncTransport
     /// watched nothing - silently. Asked on every sync, rather than only of a new copy, so a copy made
     /// before this is put right by the next sync, whatever that sync carries.
     /// </remarks>
-    Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default);
+    Task IndexAsync(string root, IReadOnlyList<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null);
+
+    /// <summary>
+    /// What the copy holds at each directory asked about as a submodule's, before anything is written: its repository's HEAD
+    /// and what it holds of the history asked of it; or, where the tree has no submodule there, whose repository that is.
+    /// </summary>
+    /// <param name="root">The copy's root.</param>
+    /// <param name="asked">The directories.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <returns>What each holds, in the order asked.</returns>
+    /// <exception cref="HarnessException">A link is on the way to one, one's <c>.git</c> leads out of the copy, or git could not answer: the copy is refused.</exception>
+    Task<IReadOnlyList<SubmoduleHeld>> InspectSubmodulesAsync(string root, IReadOnlyList<SubmoduleAsked> asked, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends the copy pieces of the packs its submodules lack, each kept aside in that submodule's own repository as a piece
+    /// of the copy's own history is (<see cref="SendHistoryAsync"/>), made there where there is none, until
+    /// <see cref="PlaceSubmodulesAsync"/> takes the pack.
+    /// </summary>
+    /// <param name="root">The copy's root.</param>
+    /// <param name="pieces">The pieces, at most <see cref="SyncServe.LargestBatch"/> bytes together, those of one pack in order.</param>
+    /// <param name="cancellationToken">Stops the write.</param>
+    /// <exception cref="HarnessException">As <see cref="SendHistoryAsync"/> and <see cref="InitialiseRepositoryAsync"/> say.</exception>
+    Task SendSubmoduleHistoryAsync(string root, IReadOnlyList<SubmodulePiece> pieces, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Makes each submodule of the copy what it is in the tree: a repository of its own, made where there is none, its HEAD at
+    /// the commit given as the copy's own is moved (<see cref="TakeHistoryAsync"/>), and its index holding its files.
+    /// </summary>
+    /// <param name="root">The copy's root.</param>
+    /// <param name="submodules">The submodules, each after the one it is in.</param>
+    /// <param name="cancellationToken">Stops the work.</param>
+    /// <returns>Where the HEAD of each was, in their order; none for one given no history to take.</returns>
+    Task<IReadOnlyList<GitHeadMoved?>> PlaceSubmodulesAsync(string root, IReadOnlyList<SubmodulePlaced> submodules, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Removes the repository a sync made for each submodule the tree no longer has - its <c>.git</c> alone: its files go by
+    /// the plan, as any other. One no sync made, by its record, is refused naming it, and none of them is then removed.
+    /// </summary>
+    /// <param name="root">The copy's root.</param>
+    /// <param name="paths">The submodules' directories, relative to the root.</param>
+    /// <param name="cancellationToken">Stops the removal between one and the next.</param>
+    Task RemoveSubmodulesAsync(string root, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Refuses, before anything of them crosses, the first of <paramref name="paths"/> the machine at <paramref name="root"/>

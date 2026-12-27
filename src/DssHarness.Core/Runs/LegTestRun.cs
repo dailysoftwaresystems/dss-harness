@@ -4,6 +4,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Output;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Affected;
 
 namespace DssHarness.Core.Runs;
 
@@ -117,6 +118,12 @@ internal static class LegTestRun
             Progress = work.Progress,
             Chose = work.Chose,
         }, asked, leg.Name);
+
+        // The ask as this leg takes it: which legs run whole for files no project holds, its configuration says.
+        if (request.Affected is { } ask)
+        {
+            request = request with { Affected = AffectedRunners.OnLeg(ask, config, leg.Leg) };
+        }
 
         // Refused before the build rather than after it: everything the command is made from is known now.
         tests.Check(config, request);

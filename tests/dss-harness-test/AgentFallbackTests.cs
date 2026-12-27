@@ -861,6 +861,29 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
+    /// The look at the other slices the step was given is each run's of it: the first entry's, the next one's after a move, and
+    /// the run of a step with no order.
+    /// </summary>
+    [Fact]
+    public async Task TheLookAtTheOtherSlices_IsEveryRunsOfTheStep()
+    {
+        Func<CancellationToken, Task<IReadOnlyList<string>>> look = _ => Task.FromResult<IReadOnlyList<string>>([]);
+        var first = new Scripted("one") { Script = (run, events, _) => Refused(run, events, null, turns: 1) };
+        var second = new Scripted("two") { Script = (run, events, _) => Completed(run, events, "claude-haiku-5-5", turns: 1) };
+        var step = Step(order: [Entry("claude-fable-5-1", "anthropic", "one", key: "WORK_KEY"), Entry("claude-haiku-5-5", "anthropic", "two", key: "WORK_KEY")]) with { Slices = look };
+
+        _ = await new AgentRunner([first, second], _harness.FileSystem, Elevation.User, TimeProvider.System).RunAsync(step, new Collecting(), Token);
+
+        Assert.Same(look, first.Given!.Slices);
+        Assert.Same(look, second.Given!.Slices);
+
+        var alone = new Scripted("one");
+        _ = await new AgentRunner([alone], _harness.FileSystem, Elevation.User, TimeProvider.System).RunAsync(step with { Order = [], Attempt = 2 }, new Collecting(), Token);
+
+        Assert.Same(look, alone.Given!.Slices);
+    }
+
+    /// <summary>
     /// What a client said it moved to is that run's, not the next one's: a later run that said nothing is read from
     /// the entry the walk started it on.
     /// </summary>

@@ -1056,11 +1056,11 @@ public sealed record FlowLoopDecision(string At, string To)
 }
 
 /// <summary>
-/// One telling of a step by a plan update, as its own record holds it: the update, when it was told, and the way it
+/// One telling of a step by a plan update or a note (<see cref="FlowNote"/>), as its own record holds it: which, when it was told, and the way it
 /// reached it - <c>a message</c> into the conversation it was in, <c>the answer</c> it was given with, or <c>a
 /// prompt</c> of an attempt that began after.
 /// </summary>
-/// <param name="Update">The update's id.</param>
+/// <param name="Update">The update's id, or the note's.</param>
 /// <param name="At">When the step was told.</param>
 /// <param name="How">The way it reached it.</param>
 public sealed record FlowStepTold(
@@ -1069,7 +1069,11 @@ public sealed record FlowStepTold(
     string How)
 {
     /// <summary>The line of the step's log of tellings that adds this telling after those before (<see cref="FlowStepToldLine"/>).</summary>
-    public FlowStepToldLine Line() => new(Update, At, How);
+    public FlowStepToldLine Line() => new(Update, At, How) { Attempt = Attempt };
+
+    /// <summary>The attempt whose conversation a note was posted into, which a resume looks at where a crash cut it off; null for an update's telling.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Attempt { get; init; }
 
     /// <summary>How a message into the conversation the step was in is said.</summary>
     public const string ByMessage = "a message";
@@ -1089,7 +1093,7 @@ public sealed record FlowStepTold(
 /// telling into another. Written once, as the telling is made or taken out; read by <see cref="FlowStepTellings.Fold"/>,
 /// the one reader of what the lines come to.
 /// </summary>
-/// <param name="Update">The update's id.</param>
+/// <param name="Update">The update's id, or the note's.</param>
 /// <param name="At">When the step was told, or the telling taken out.</param>
 /// <param name="How">The way it reached it (<see cref="FlowStepTold"/>); null for a telling taken out.</param>
 /// <param name="Was">The way the telling taken out had reached it; null for a telling added.</param>
@@ -1099,9 +1103,13 @@ public sealed record FlowStepToldLine(
     string? How,
     string? Was = null)
 {
+    /// <summary>The attempt a note was posted to (<see cref="FlowStepTold.Attempt"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Attempt { get; init; }
+
     /// <summary>What is wrong with the line, said of it; null where nothing is.</summary>
     public string? Problem()
-        => !FlowUpdateIds.IsId(Update) ? $"'{Update}' is not an update's id"
+        => !FlowUpdateIds.IsId(Update) && !FlowNote.IsId(Update) ? $"'{Update}' is not an update's id, nor a note's"
             : How is not null && string.IsNullOrWhiteSpace(How) ? "it names no way the telling reached the step"
             : How is null && Was is null ? "it adds a telling that reached the step no way"
             : Was is not null && string.IsNullOrWhiteSpace(Was) ? "it takes out a telling that reached the step no way"
@@ -1738,14 +1746,16 @@ public sealed record FlowFile(
         => new(Schema, Run, Definition, DefinitionDigest, Status, Spent, BudgetGranted, StartedAt, StartCommit, Branch, Pause, Hold, InputCopies, StoppingSince, Starting, Handed, Closed, Acted, TakenBack, Log);
 
     /// <summary>
-    /// The steps the file holds running that are no group's own record, each by its whole spelling as every listing
+    /// The steps the file holds running that are no group's own record nor an agent's, each by its whole spelling as every listing
     /// names an instance (<see cref="FlowInstanceTree.Spelt"/>): once a pause is complete, the machine steps it left to
-    /// finish, which the engine stays to record - the one rule <c>pause-orchestrator</c> and <c>list-orchestrator</c>
+    /// finish, which the engine stays to record. A reason step it holds running then is none of them: its agent had answered
+    /// as the pause was taken, so it was asked for no handoff, and the engine reads its answer next
+    /// (<c>FlowCoordinator.LeftToItsAnswer</c>). The one rule <c>pause-orchestrator</c> and <c>list-orchestrator</c>
     /// both read. The file's instances are read once, so the list is linear in the file.
     /// </summary>
     public IReadOnlyList<string> MachineStepsRunning()
     {
-        var running = Steps.Where(step => !step.Group && step.State == nameof(FlowInstanceState.Running)).ToList();
+        var running = Steps.Where(step => !step.Group && step.Type != "reason" && step.State == nameof(FlowInstanceState.Running)).ToList();
 
         if (running.Count == 0)
         {
@@ -3468,15 +3478,16 @@ public sealed record FlowAffectedTests(
 
     /// <summary>
     /// The units a check named for the work item of which some leg's runner listed a unit that only the name chose - no
-    /// change did - each once in the order named: what the codebase graph missed, as the check that named it
-    /// judged. Held like with like: the name to the unit of the leg's listing it was found in
+    /// change did - each once in the order named, and whether such a unit came out red in any run of the item's: what failed is a
+    /// test the codebase graph missed (<see cref="Missed"/>), and any other ran besides what it chose (<see cref="Besides"/>), for that a
+    /// check named a test says nothing of whether it comes to the change. Held like with like: the name to the unit of the leg's listing it was found in
     /// (<see cref="Testing.Affected.AffectedLeg.NamedUnits"/>), and that to what chose it. A name no listing holds ran
     /// nowhere, and is no miss; one of which
     /// that is not known is said nowhere here. None where no leg chose yet, a leg ran whole, or the newest visit owes a
     /// leg a choice, for what the graph chose there is not known. Linear: each leg's units and names read once.
     /// </summary>
     [JsonIgnore]
-    public IReadOnlyList<string> Missed
+    private IReadOnlyList<(string Unit, bool Red)> NamedAlone
     {
         get
         {
@@ -3485,7 +3496,8 @@ public sealed record FlowAffectedTests(
                 return [];
             }
 
-            var missed = new HashSet<string>(StringComparer.Ordinal);
+            var alone = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var red = Ran.Where(ran => ran.Unit is not null && ran.WasRed).Select(ran => (ran.Leg, Unit: ran.Unit!)).ToHashSet();
 
             foreach (var leg in legs)
             {
@@ -3493,16 +3505,26 @@ public sealed record FlowAffectedTests(
 
                 foreach (var named in leg.NamedUnits)
                 {
-                    if (named.Chose.Any(byNameAlone.Contains))
+                    var chose = named.Chose.Where(byNameAlone.Contains).ToList();
+
+                    if (chose.Count > 0)
                     {
-                        missed.Add(named.Unit);
+                        alone[named.Unit] = alone.GetValueOrDefault(named.Unit) || chose.Any(unit => red.Contains((leg.Leg, unit)));
                     }
                 }
             }
 
-            return [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal).Where(missed.Contains)];
+            return [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal).Where(alone.ContainsKey).Select(unit => (unit, alone[unit]))];
         }
     }
+
+    /// <summary>The units a check named, no change chose, and a run of the item's named red: what the codebase graph missed (<see cref="NamedAlone"/>).</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Missed => [.. NamedAlone.Where(named => named.Red).Select(named => named.Unit)];
+
+    /// <summary>The units a check named, no change chose, and no run of the item's named red: run besides what the codebase graph chose (<see cref="NamedAlone"/>).</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Besides => [.. NamedAlone.Where(named => !named.Red).Select(named => named.Unit)];
 
     /// <summary>
     /// What it says, whole, for a reader of the run - a review of its work item, the self-audit: the units it gives every
@@ -3564,7 +3586,7 @@ public sealed record FlowAffectedTests(
             }
 
             // What could not be told chooses no test on any leg: each said once, whichever legs keep it.
-            said.AddRange((Legs ?? []).SelectMany(leg => leg.Doubts).Where(doubt => !doubt.Unbounded).Select(doubt => doubt.Said).Distinct(StringComparer.Ordinal).Select(doubt => $"chose no test for {doubt}"));
+            said.AddRange((Legs ?? []).SelectMany(leg => leg.Doubts).Where(doubt => !doubt.Unbounded).Select(doubt => doubt.Kind == Codebase.GraphAffectedDoubts.Lacking ? doubt.Why : $"chose no test for {doubt.Said}").Distinct(StringComparer.Ordinal));
         }
 
         said.AddRange(Untested.Select(untested
@@ -3634,6 +3656,7 @@ public sealed record FlowAffectedTests(
         // Each result by its leg and its unit, the later visit's read once; and what an earlier run's reports said, and the red
         // tests it named that no unit of it holds, kept while a result of that run is.
         var ranLater = later.Ran.Select(ran => (ran.Leg, ran.Unit, ran.Filtered)).ToHashSet();
+        var wasRed = Ran.Where(earlier => earlier.WasRed).Select(earlier => (earlier.Leg, earlier.Unit, earlier.Filtered)).ToHashSet();
         var ranEarlier = Ran.Where(earlier => !ranLater.Contains((earlier.Leg, earlier.Unit, earlier.Filtered))).ToList();
         var runsKept = ranEarlier.Select(ran => (ran.Leg, ran.Order)).ToHashSet();
 
@@ -3647,7 +3670,7 @@ public sealed record FlowAffectedTests(
             Name = later.Name ?? Name,
             Named = NamedWith(later.Named),
             Legs = legs,
-            Ran = [.. ranEarlier, .. later.Ran],
+            Ran = [.. ranEarlier, .. later.Ran.Select(ran => wasRed.Contains((ran.Leg, ran.Unit, ran.Filtered)) ? ran with { RedBefore = true } : ran)],
             Reported = [.. Reported.Where(earlier => runsKept.Contains((earlier.Leg, earlier.Order))), .. later.Reported],
             Unplaced = [.. Unplaced.Where(earlier => runsKept.Contains((earlier.Leg, earlier.Order))), .. later.Unplaced],
             Unasked = Unasked && later.Unasked,
@@ -3834,6 +3857,18 @@ public sealed record FlowAffectedRan(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Filtered { get; init; }
+
+    /// <summary>Whether an earlier run of the item's, which this result took the place of, was red as <see cref="WasRed"/> counts it. Left out where false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RedBefore { get; init; }
+
+    /// <summary>
+    /// Whether this run or an earlier one of the item's named a test of it red that may be the item's to answer for: not where the
+    /// proof found every one of them red without its change, or coming out now one way and now another.
+    /// </summary>
+    [JsonIgnore]
+    public bool WasRed => RedBefore
+        || (Came == Testing.Affected.AgainOutcomes.Red && (Red.Count == 0 || Red.Any(red => red.Verdict is not (FlowProofVerdicts.Before or FlowProofVerdicts.Changing))));
 
     /// <summary>How it is said: of a unit, of the leg run whole, or of the leg run under a filter as a person wrote it.</summary>
     [JsonIgnore]

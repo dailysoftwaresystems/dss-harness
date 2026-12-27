@@ -282,7 +282,7 @@ public sealed record ClosureCounts(string Held, string Making)
     /// </summary>
     private ClosureCountUnread Unread(JsonPlace place, bool there, JsonNode? held, int least)
     {
-        var said = $"{Held} counts {(there ? held?.ToJsonString() ?? "null" : "nothing")} at '{place.Path()}', no whole number of "
+        var said = $"{Held} counts {(there ? held?.ToText() ?? "null" : "nothing")} at '{place.Path()}', no whole number of "
             + $"{(least == 0 ? "none" : least == 1 ? "one" : least.ToString(CultureInfo.InvariantCulture))} or more, and a record is never guessed at";
 
         return new ClosureCountUnread(place, $"{said}: {Making} is not made of it.", $"{said}: {Making} leaves it out of its counts, saying it uncounted");
@@ -365,6 +365,9 @@ public sealed record ClassClosureRecord(
     string Claim,
     ClassHomeAudit? HomeAudit)
 {
+    /// <summary>What decides at a site after the work where the site is the home itself.</summary>
+    public const string Home = "home";
+
     /// <summary>What decides at a site after the work where the site now reads its home: the decision consolidated there.</summary>
     public const string ReadsHome = "reads-home";
 
@@ -1079,7 +1082,7 @@ public static class ClassClosureRules
 
         foreach (var (name, items) in JsonDepth.ParseNode(ManualCitations)!.AsObject())
         {
-            members[name]!["items"] = items!.DeepClone();
+            members[name]!["items"] = items!.Copy();
         }
 
         return schema;
@@ -1226,7 +1229,7 @@ public static class ClassClosureRules
 
         foreach (var node in record)
         {
-            var copy = node?.DeepClone();
+            var copy = node?.Copy();
             completed.Add(copy);
 
             if (copy is not JsonObject entry || !classes.TryGetValue(Said(entry["class"]), out var from))
@@ -1234,11 +1237,11 @@ public static class ClassClosureRules
                 continue;
             }
 
-            entry["invariant"] ??= from["invariant"]?.DeepClone();
+            entry["invariant"] ??= from["invariant"]?.Copy();
             // A home the work moved leaves the planned one to be accounted for: what became of it is the builder's to say.
             var moved = entry["home"] is JsonObject at && from["home"] is JsonObject was && PlaceOf(at) != PlaceOf(was);
 
-            entry["home"] ??= from["home"] is JsonObject home ? new JsonObject { ["path"] = home["path"]?.DeepClone(), ["symbol"] = home["symbol"]?.DeepClone() } : null;
+            entry["home"] ??= from["home"] is JsonObject home ? new JsonObject { ["path"] = home["path"]?.Copy(), ["symbol"] = home["symbol"]?.Copy() } : null;
 
             var sites = entry["sites"] as JsonArray ?? [];
             var plannedSites = (from["sites"] as JsonArray ?? []).OfType<JsonObject>().ToList();
@@ -1248,9 +1251,9 @@ public static class ClassClosureRules
             {
                 Work.Step();
 
-                if (!said.Contains(PlaceOf(site)) && Said(site["then"]) is { Length: > 0 } then && !(moved && then == "home"))
+                if (!said.Contains(PlaceOf(site)) && Said(site["then"]) is { Length: > 0 } then && !(moved && then == ClassClosureRecord.Home))
                 {
-                    sites.Add(new JsonObject { ["path"] = site["path"]?.DeepClone(), ["symbol"] = site["symbol"]?.DeepClone(), ["before"] = site["decides"]?.DeepClone(), ["after"] = site["then"]?.DeepClone() });
+                    sites.Add(new JsonObject { ["path"] = site["path"]?.Copy(), ["symbol"] = site["symbol"]?.Copy(), ["before"] = site["decides"]?.Copy(), ["after"] = site["then"]?.Copy() });
                 }
             }
 
@@ -1661,12 +1664,17 @@ public static class ClassClosureRules
         string PathKey(string path) => proof.PathComparison is StringComparison.OrdinalIgnoreCase ? ClassClosureReading.PathOf(path).ToUpperInvariant() : ClassClosureReading.PathOf(path);
 
         // A home is where the decision stands: one the tree does not declare closes nothing, whoever named it.
-        if (proof.Declares is { } holds
+        var homeGone = proof.Declares is { } holds
             && Reads(entry.HomePath, proof.Unreachable)
-            && holds(entry.HomePath, proof.NamesTheFile(entry.HomePath, entry.HomeSymbol) ? string.Empty : entry.HomeSymbol).Gone)
+            && holds(entry.HomePath, proof.NamesTheFile(entry.HomePath, entry.HomeSymbol) ? string.Empty : entry.HomeSymbol).Gone;
+
+        if (homeGone)
         {
             problems.Add(planned is not null && proof.SamePath(entry.HomePath, planned.HomePath) && string.Equals(entry.HomeSymbol, planned.HomeSymbol, StringComparison.Ordinal)
-                ? $"class '{entry.Class}': the planned home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home and why it moved (homeMoved)"
+                ? $"class '{entry.Class}': the planned home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home as the tree declares it (home) and why it moved (homeMoved)"
+                    + (entry.Sites.Any(site => site.After == ClassClosureRecord.Home && proof.SamePath(site.Path, planned.HomePath) && string.Equals(site.Symbol.Trim(), planned.HomeSymbol.Trim(), StringComparison.Ordinal))
+                        ? $", and under sites what became of '{entry.HomeSymbol}' in '{entry.HomePath}' - {ClassClosureRecord.Deleted}, where nothing of that name is left there"
+                        : string.Empty)
                 : $"class '{entry.Class}': the home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home as the tree declares it");
         }
 
@@ -1781,9 +1789,9 @@ public static class ClassClosureRules
 
             if (neighbour.Leg is { } leg)
             {
-                if (proof.Measures is not null && UnshownBy(entry, neighbour, leg, proof, lookups.Runs) is { } unshown)
+                if (proof.Measures is not null)
                 {
-                    problems.Add(unshown);
+                    problems.AddRange(UnshownBy(entry, neighbour, leg, proof, lookups.Runs));
                 }
 
                 continue;
@@ -1903,8 +1911,9 @@ public static class ClassClosureRules
                 {
                     problems.Add($"class '{entry.Class}': the arm '{armId}' is not an arm of the registry its worktree holds");
                 }
-                else if (!proof.SamePath(named.Site, entry.HomePath))
+                else if (!homeGone && !proof.SamePath(named.Site, entry.HomePath))
                 {
+                    // Held to a home that is there alone: where the work moved it and the record does not say so, the arm may be right.
                     problems.Add($"class '{entry.Class}': the arm '{armId}' mutates '{named.Site}', not the home '{entry.HomePath}'");
                 }
             }
@@ -1951,28 +1960,31 @@ public static class ClassClosureRules
     }
 
     /// <summary>
-    /// Why <paramref name="neighbour"/>, which names the leg and the tests that show it, is not shown: a test of them nothing
+    /// Every reason <paramref name="neighbour"/>, which names the leg and the tests that show it, is not shown: a test of them nothing
     /// ran on that leg in the tree as it is - no measure call, no test step of the run - naming the newest run that was too old
-    /// where there is one, or one whose newest run there failed; null where the newest run of each passed, whatever cell its call
+    /// where there is one, or one whose newest run there failed; none where the newest run of each passed, whatever cell its call
     /// was given, and where a test nothing ran waits on the run's own tests (<see cref="ClassClosureProof.TestsToCome"/>).
     /// </summary>
-    private static string? UnshownBy(ClassClosureRecord entry, ClassClosureNeighbour neighbour, string leg, ClassClosureProof proof, ClassClosureRuns runs)
+    private static List<string> UnshownBy(ClassClosureRecord entry, ClassClosureNeighbour neighbour, string leg, ClassClosureProof proof, ClassClosureRuns runs)
     {
         var said = $"class '{entry.Class}': the neighbour '{neighbour.Cell}'";
         var tests = neighbour.Tests.Count > 0 ? neighbour.Tests : entry.PinTests;
+        List<string> problems = [];
+
+        // On a leg that is none, no test runs: nothing is asked of them there.
+        if (proof.Legs is { } declared && !declared.Contains(leg, StringComparer.Ordinal))
+        {
+            problems.Add($"{said} names '{leg}', no leg this run's configuration declares: a cell on another reference is named unmeasured, with the reason");
+            return problems;
+        }
 
         if (tests.Count == 0)
         {
-            return $"{said} names no tests that show it, and its class pins none";
-        }
-
-        if (proof.Legs is { } declared && !declared.Contains(leg, StringComparer.Ordinal))
-        {
-            return $"{said} names '{leg}', no leg this run's configuration declares: a cell on another reference is named unmeasured, with the reason";
+            problems.Add($"{said} names no tests that show it, and its class pins none");
         }
 
         List<string> unrun = [];
-        (string Test, (string Call, ClassClosureMeasured Measured) Run)? old = null;
+        List<(string Test, (string Call, ClassClosureMeasured Measured) Run)> old = [];
 
         foreach (var test in tests)
         {
@@ -1984,40 +1996,62 @@ public static class ClassClosureRules
                     break;
 
                 case ClassClosureTold.Failed:
-                    return $"{said} is not shown: {SaidOf(proof, read.Run!.Value)}, the newest to run '{test}' on the leg '{leg}', answered 'failed'";
+                    problems.Add($"{said} is not shown: {SaidOf(proof, read.Run!.Value)}, the newest to run '{test}' on the leg '{leg}', answered 'failed'");
+                    break;
 
                 case ClassClosureTold.Untold:
-                    return $"{said} is not shown: whether '{test}' passes on the leg '{leg}' cannot be told, for {SaidOf(proof, read.Run!.Value)} failed after the run that passed it, and {read.Run.Value.Measured.Reported.Untold}: run it there once more";
+                    problems.Add($"{said} is not shown: whether '{test}' passes on the leg '{leg}' cannot be told, for {SaidOf(proof, read.Run!.Value)} failed after the run that passed it, and {read.Run.Value.Measured.Reported.Untold}: run it there once more");
+                    break;
 
                 case ClassClosureTold.Skipped:
-                    return $"{said} is not shown: {SaidOf(proof, read.Run!.Value)} skipped '{test}' on the leg '{leg}', and what did not run shows nothing: name a test that runs there, or name the cell unmeasured, with the reason";
+                    problems.Add($"{said} is not shown: {SaidOf(proof, read.Run!.Value)} skipped '{test}' on the leg '{leg}', and what did not run shows nothing: name a test that runs there, or name the cell unmeasured, with the reason");
+                    break;
 
                 default:
-                    unrun.Add(test);
-                    old ??= runs.OldOf(leg, test) is { } before ? (test, before) : null;
+                    if (runs.OldOf(leg, test) is { } before)
+                    {
+                        old.Add((test, before));
+                    }
+                    else
+                    {
+                        unrun.Add(test);
+                    }
+
                     break;
             }
         }
 
         // What nothing ran yet on the tree as it is, the run's own tests may still run: the check says at its own moment what they left.
-        if (unrun.Count == 0 || proof.TestsToCome)
+        if (proof.TestsToCome)
         {
-            return null;
+            return problems;
+        }
+
+        foreach (var stale in old.GroupBy(test => test.Run.Call, StringComparer.Ordinal))
+        {
+            var run = stale.First().Run;
+
+            problems.Add($"{said} is not shown: {SaidOf(proof, run)}, the newest to run {ReportText.Listed([.. stale.Select(test => $"'{test.Test}'")], "and")} on the leg '{leg}', is too old, for {run.Measured.Old}; run it there once more");
+        }
+
+        if (unrun.Count == 0)
+        {
+            return problems;
         }
 
         // The whole names the newest run there gave that end as one written in part does: said, and none of them taken.
-        IReadOnlyList<string> whole = old is null && runs.UntoldOn(leg) is null ? [.. unrun.SelectMany(test => runs.EndingSo(leg, test)).Distinct(StringComparer.Ordinal)] : [];
+        IReadOnlyList<string> whole = runs.UntoldOn(leg) is null ? [.. unrun.SelectMany(test => runs.EndingSo(leg, test)).Distinct(StringComparer.Ordinal)] : [];
 
-        return old is { } stale
-            ? $"{said} is not shown: {SaidOf(proof, stale.Run)}, the newest to run '{stale.Test}' on the leg '{leg}', is too old, for {stale.Run.Measured.Old}; run it there once more"
-            : runs.UntoldOn(leg) is { } untold
+        problems.Add(runs.UntoldOn(leg) is { } untold
             ? $"{said} is not shown: whether {SaidOf(proof, untold)} ran {ReportText.Listed([.. unrun.Select(test => $"'{test}'")], "or")} on the leg '{leg}' cannot be told, for {untold.Measured.Reported.Untold} - a report of each test would tell; without one, name the cell unmeasured, with the reason"
             : $"{said} is not shown: nothing ran {ReportText.Listed([.. unrun.Select(test => $"'{test}'")], "or")}, by that whole name, on the leg '{leg}' in the tree as it is - "
                 + (runs.NewestOn(leg) is { } newest
                     ? whole.Count > 0
                         ? $"{SaidOf(proof, newest)}, the newest there, ran {ReportText.Listed([.. whole.Select(name => $"'{name}'")], "and")}, which {(whole.Count == 1 ? "ends" : "end")} so: name under tests the one you mean, whole"
                         : $"{SaidOf(proof, newest)}, the newest there, ran {newest.Measured.TestsSaid}: where those show it, name them under tests; else run them once"
-                    : "run them there once, for every cell they show");
+                    : "run them there once, for every cell they show"));
+
+        return problems;
     }
 
     /// <summary>

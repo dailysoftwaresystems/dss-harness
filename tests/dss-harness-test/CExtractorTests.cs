@@ -104,8 +104,9 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         """;
 
     /// <summary>
-    /// Comments, string and character literals and a directive's continued lines are never read as code: a body's calls are
-    /// the calls its code makes, and a macro's text its own, which alone is text that takes its name's place.
+    /// Comments, string and character literals and a directive's continued lines are never read as code: a body's strings are
+    /// those its code writes, what a macro's text names that may be another macro is a reference of it, and it alone is text
+    /// that takes its name's place.
     /// </summary>
     [Fact]
     public void CommentsLiteralsAndContinuedDirectives_AreNeverReadAsCode()
@@ -119,11 +120,12 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
                 /* second(2); { */
                 const char *text = "third(3) // { (";
                 char open = '(';
-                return real(4);
+                return real("4");
             }
             """);
 
-        Assert.Equal(["real"], Calls(extract, "c:go"));
+        Assert.Equal(["third(3) // { (", "4"], LiteralRow.Of(extract).Where(row => row.Node == "c:go").Select(row => row.Value));
+        Assert.Empty(Calls(extract, "c:go"));
         Assert.Equal(["later"], Calls(extract, "c:a.c:NOTE"));
         Assert.Equal((1, 2), Lines(extract, "c:a.c:NOTE"));
         Assert.Equal((3, 10), Lines(extract, "c:go"));
@@ -177,53 +179,31 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
     }
 
     /// <summary>
-    /// What it cannot bind is marked dynamic and makes no reference: a macro standing in the place of a declaration, a call
-    /// of what a macro's parameter stands for, a call through a member, through a function pointer the file shows as one
-    /// and through an element; a call of a function-like macro - one the file defines, or one named as a macro is - is
-    /// marked and still a call of the macro. A function pointer declared is no call, and a struct's field is no name a
-    /// call by itself makes through it.
+    /// A macro standing in the place of a declaration is marked dynamic, and nothing a body calls: whatever that is through - a
+    /// macro, a member, a function pointer, an element - it is clang's to bind.
     /// </summary>
     [Fact]
-    public void WhatItCannotBind_IsMarkedDynamic()
+    public void AMacroInADeclarationsPlace_IsMarkedDynamic_AndNoCallIs()
     {
         var extract = Read("d.c", """
-            #define CALL(f) f()
+            #define CALL(f) f() + INNER(f) + LIMIT
             struct ops { int (*read)(void); };
             DECLARE_MODULE(io);
             static int run(struct ops *o, int (*cb)(int), int (*table[2])(int))
             {
                 CALL(go);
                 o->read();
-                cb(1);
                 (*cb)(2);
-                int (*fallback)(int) = cb;
                 table[0](3);
-                MAX(1, 2);
                 return done() + read();
             }
             """);
 
-        Assert.Equal(
-            [
-                (1, "a call of what the macro's parameter f stands for"),
-                (3, "the macro DECLARE_MODULE stands here in the place of a declaration, which is not seen"),
-                (6, "a call of the function-like macro CALL, which is not expanded"),
-                (7, "a call through the member read, which C makes through a function pointer"),
-                (8, "a call through the function pointer cb"),
-                (9, "a call through the function pointer cb"),
-                (11, "a call through an element, a function pointer"),
-                (12, "a call of MAX, named as a macro is - one another file defines, which is not expanded"),
-            ],
-            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)).Order());
-        Assert.Equal(
-            [
-                (1, CFamilyReading.UnexpandedMacro), (3, CFamilyReading.UnexpandedMacro), (6, CFamilyReading.UnexpandedMacro), (7, CFamilyReading.PointerCall),
-                (8, CFamilyReading.PointerCall), (9, CFamilyReading.PointerCall), (11, CFamilyReading.PointerCall), (12, CFamilyReading.UnexpandedMacro),
-            ],
-            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind)).Order());
+        Assert.Equal([(3, "the macro DECLARE_MODULE stands here in the place of a declaration, which is not seen", CFamilyReading.UnexpandedMacro)], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why, dynamic.Kind)));
         CodeGraphContract.Signed(new CExtractor(), extract, "d.c");
-        Assert.Equal(["CALL", "MAX", "done", "read"], Calls(extract, "c:d.c:run"));
-        Assert.Empty(Calls(extract, "c:d.c:CALL"));
+        Assert.Equal(
+            [("c:d.c:CALL", CodeEdgeKinds.Calls, "INNER"), ("c:d.c:CALL", CodeEdgeKinds.Uses, "LIMIT")],
+            extract.References.Select(reference => (reference.From.Whole(), reference.Kind, reference.Name)));
     }
 
     /// <summary>An include in quotes is an import beside the file, then one by its path's ending standing in for it; in angle brackets one by its ending alone; one a macro names is none.</summary>
@@ -270,11 +250,9 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
     }
 
     /// <summary>
-    /// A name with internal linkage is its file's alone, its path in its id: a call from anywhere in its file finds it
-    /// exact, the file's closed scope being one every declaration of it is written in, and a call from another file never
-    /// reaches it - but a header's, which is each includer's own copy, is the repository's as its macros are. A prototype
-    /// and its definition are one id - one node of two parts across files - and in one file the definition takes the id,
-    /// the prototype the next, which declares it.
+    /// A name with internal linkage is its file's alone, its path in its id - but a header's, which is each includer's own
+    /// copy, is the repository's as its macros are. A prototype and its definition are one id - one node of two parts across
+    /// files - and in one file the definition takes the id, the prototype the next.
     /// </summary>
     [Fact]
     public void AStaticName_IsItsFilesAlone_AndAPrototype_IsItsDefinitionsNode()
@@ -287,12 +265,7 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         ], TreeRoots.Any);
 
         Assert.Equal(["src/a.c", "src/a.h"], linked.Symbols.Single(symbol => symbol.Id == "c:shared").Paths.Order());
-        EdgeAssert.Held(new CodeEdge("c:src/b.c:main", "c:shared", CodeEdgeKinds.Calls, 2, CodeConfidences.Doubted), linked);
-        EdgeAssert.Held(new CodeEdge("c:src/b.c:main", "c:src/b.c:own", CodeEdgeKinds.Calls, 2, CodeConfidences.Exact), linked);
-        EdgeAssert.Held(new CodeEdge("c:shared", "c:src/a.c:own", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked);
-        EdgeAssert.Held(new CodeEdge("c:shared", "c:clampi", CodeEdgeKinds.Calls, 4, CodeConfidences.Unique), linked);
-        EdgeAssert.Held(new CodeEdge("c:src/a.c:own~2", "c:src/a.c:own", CodeEdgeKinds.Declares, 2, CodeConfidences.Unique), linked);
-        Assert.DoesNotContain(linked.Edges, edge => edge.From == "c:src/b.c:main" && edge.To.StartsWith("c:src/a.c:", StringComparison.Ordinal));
+        Assert.Equal(["c:clampi", "c:shared", "c:src/a.c:own", "c:src/a.c:own~2", "c:src/b.c:main", "c:src/b.c:own"], linked.Symbols.Select(symbol => symbol.Id).Where(id => CodeGraphIds.PathOf(id) is null).Order(StringComparer.Ordinal));
     }
 
     /// <summary>A declaration's summary is the first sentence of the comments directly above it - a Doxygen brief's, the lines of a run joined - and none past a blank line or from a comment trailing the line above.</summary>
@@ -375,7 +348,6 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         Assert.Equal("struct", Node(extract, "c:point_t").SubKind);
         Assert.Equal("union", Node(extract, "c:U").SubKind);
         Assert.Equal("typedef", Node(extract, "c:Foo").SubKind);
-        Assert.Contains(extract.References, reference => reference is { Kind: CodeEdgeKinds.References, Name: "_Foo" } && reference.From.Is("c:Foo"));
     }
 
     /// <summary>A bracket one branch of a conditional leaves open and no other does is read as holding nothing, marked dynamic: what follows the conditional is read as it stands.</summary>
@@ -386,12 +358,12 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             #if 0
             this is not ( code
             #endif
-            int ok(void) { return done(); }
+            int ok(void) { return done("done"); }
             """);
 
         Assert.Equal(["c:ok"], extract.Nodes.Select(node => node.Id.Whole()));
         Assert.Equal((4, 4), Lines(extract, "c:ok"));
-        Assert.Equal(["done"], Calls(extract, "c:ok"));
+        Assert.Equal([new LiteralRow("done", 4, "c:ok")], LiteralRow.Of(extract));
         Assert.Contains(extract.Dynamic, dynamic => dynamic is { Line: 2, Why: "a bracket one branch of a conditional leaves open and no other does: read as holding nothing", Kind: CFamilyReading.OpenBranch });
         CodeGraphContract.Signed(new CExtractor(), extract, "u.c");
     }
@@ -444,7 +416,6 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
         Assert.True(Node(extract, "c:shared").Prototype);
         Assert.False(Node(extract, "c:x.c:ops").Prototype);
-        Assert.Equal("op", Node(extract, "c:x.c:ops").ValueType);
     }
 
     /// <summary>A macro after specifiers, where a declaration begins, stands in the place of one: marked, and no function.</summary>
@@ -464,7 +435,7 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
     [Fact]
     public void AMacroBetweenSpecifiersAndADeclaration_IsPassedOver_ItsSpecifiersTheDeclarations()
     {
-        var extract = Read("m.c", "static EXPORT(1) int count;\nstatic EXPORT(2) ALIGNED(8) int twice(void) { return 2; }\nstatic EXPORT(int) third(void) { bar(); }\n");
+        var extract = Read("m.c", "static EXPORT(1) int count;\nstatic EXPORT(2) ALIGNED(8) int twice(void) { return 2; }\nstatic EXPORT(int) third(void) { bar(\"bar\"); }\n");
 
         Assert.Equal(["c:m.c:count", "c:m.c:third", "c:m.c:twice"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
         Assert.Equal(
@@ -472,7 +443,7 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
         Assert.Equal(Enumerable.Repeat(CFamilyReading.UnexpandedMacro, 4), extract.Dynamic.Select(dynamic => dynamic.Kind));
         CodeGraphContract.Signed(new CExtractor(), extract, "m.c");
-        Assert.Equal(["bar"], Calls(extract, "c:m.c:third"));
+        Assert.Equal([new LiteralRow("bar", 3, "c:m.c:third")], LiteralRow.Of(extract));
     }
 
     /// <summary>
@@ -491,10 +462,10 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
     [Fact]
     public void AnOperatorWord_IsAnyNameOfC()
     {
-        var extract = Read("o.c", "int operator = compute();\n");
+        var extract = Read("o.c", "int operator = compute(\"x\");\n");
 
         Assert.Equal([("c:operator", "variable")], extract.Nodes.Select(node => (node.Id.Whole(), node.SubKind)));
-        Assert.Equal(["compute"], Calls(extract, "c:operator"));
+        Assert.Equal([new LiteralRow("x", 1, "c:operator")], LiteralRow.Of(extract));
     }
 
     /// <summary>A file a generator writes is answered generated by what its first lines say, as the generator writes it.</summary>
@@ -532,7 +503,7 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
 
     /// <summary>
     /// A typedef's struct or a function whose head is written under each branch of a conditional over one body is one
-    /// node holding what every branch writes after its own head - the first branch's fields and calls among them - the
+    /// node holding what every branch writes after its own head - the first branch's fields and strings among them - the
     /// head another branch repeats none of its body: never a nested type of its own name.
     /// </summary>
     [Fact]
@@ -549,25 +520,25 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             } foo_t;
             #ifdef _WIN32
             int net_init(void) {
-                WSAStartup(MAKEWORD(2,2), &wsa);
+                WSAStartup("first");
             #else
             int net_init(void) {
-                signal_off();
+                signal_off("second");
             #endif
-                return setup();
+                return setup("after");
             }
             """);
 
         Assert.Equal(
             [("c:foo", "struct", null), ("c:foo.pad", "field", "c:foo"), ("c:foo.x", "field", "c:foo"), ("c:foo_t", "typedef", null), ("c:net_init", "function", null)],
             extract.Nodes.OrderBy(node => node.Id.Whole(), StringComparer.Ordinal).Select(node => (node.Id.Whole(), node.SubKind, node.Parent?.Whole())));
-        Assert.Equal(["WSAStartup", "MAKEWORD", "signal_off", "setup"], Calls(extract, "c:net_init"));
+        Assert.Equal(["first", "second", "after"], LiteralRow.Of(extract).Where(row => row.Node == "c:net_init").Select(row => row.Value));
     }
 
     /// <summary>
     /// An old-style definition's parameters are read in every form C declares one in - a function pointer in parentheses
-    /// with a star, an array's pointer, a storage class, two declarators of one type, a pointer to a pointer - and a call
-    /// through a function pointer among them is marked dynamic, as one through any is; none declares anything of the file's.
+    /// with a star, an array's pointer, a storage class, two declarators of one type, a pointer to a pointer - and none
+    /// declares anything of the file's.
     /// </summary>
     [Fact]
     public void AnOldStyleDefinitionsParameters_AreReadInEveryFormOfDeclarator()
@@ -595,10 +566,7 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
 
         Assert.Equal([("c:serve", (6, 6)), ("c:sort", (3, 3))], extract.Nodes.OrderBy(node => node.Id.Whole(), StringComparer.Ordinal).Select(node => (node.Id.Whole(), Arity(extract, node.Id.Whole()))));
         Assert.Equal([((1, 8), 5), ((10, 18), 16)], new[] { "c:sort", "c:serve" }.Select(id => (Lines(extract, id), Node(extract, id).BodyStart)));
-        Assert.Equal(["run"], Calls(extract, "c:sort"));
-        Assert.Empty(Calls(extract, "c:serve"));
-        Assert.Equal([(7, "a call through the function pointer cmp", CFamilyReading.PointerCall), (17, "a call through the function pointer handler", CFamilyReading.PointerCall)], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why, dynamic.Kind)));
-        CodeGraphContract.Signed(new CExtractor(), extract, "sort.c");
+        Assert.Empty(extract.Dynamic);
     }
 
     /// <summary>
@@ -611,7 +579,6 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         var extract = Read("p.h", "struct pipe { enum pipe_format format:16; unsigned bound:1; };\n");
 
         Assert.Equal([("c:pipe", "struct"), ("c:pipe.bound", "field"), ("c:pipe.format", "field")], extract.Nodes.OrderBy(node => node.Id.Whole(), StringComparer.Ordinal).Select(node => (node.Id.Whole(), node.SubKind!)));
-        Assert.Equal("pipe_format", Node(extract, "c:pipe.format").ValueType);
     }
 
     /// <summary>
@@ -652,8 +619,8 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
 
     /// <summary>
     /// A function defined in the old style - its parameters' names alone in its list, each declared after it, as vendored
-    /// zlib writes - is a function taking as many as its list names, its body's calls its own and its parameters' types
-    /// referenced; their declarations declare nothing of the file's. One of an implicit int, and pointers declared after
+    /// zlib writes - is a function taking as many as its list names, its body its own; its
+    /// parameters' declarations declare nothing of the file's. One of an implicit int, and pointers declared after
     /// their list, are read alike.
     /// </summary>
     [Fact]
@@ -683,9 +650,6 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         Assert.Equal("int ZEXPORT deflateInit_(strm, level) z_streamp strm; int level;", Node(extract, "c:deflateInit_").Signature);
         Assert.Equal(((1, 6), 4), (Lines(extract, "c:deflateInit_"), Node(extract, "c:deflateInit_").BodyStart));
         Assert.Equal(((2, 2), (2, 2)), (Arity(extract, "c:deflateInit_"), Arity(extract, "c:deflate.c:main")));
-        Assert.Equal(
-            [("c:deflateInit_", CodeEdgeKinds.References, "z_streamp"), ("c:deflateInit_", CodeEdgeKinds.Calls, "helper"), ("c:deflate.c:main", CodeEdgeKinds.Calls, "run"), ("c:after", CodeEdgeKinds.Calls, "done")],
-            extract.References.Select(reference => (reference.From.Whole(), reference.Kind, reference.Name)));
         Assert.Empty(extract.Dynamic);
     }
 
@@ -725,138 +689,6 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
                 new LiteralRow("one two", 9, "c:src/t.c:main"),
             ],
             LiteralRow.Of(extract));
-    }
-
-    /// <summary>
-    /// What a declaration names is no use - a macro's parameter in its text, a function pointer's own parameters, a local
-    /// function pointer wherever it is read, a type a <c>struct</c> or an <c>enum</c> names and one a declaration is
-    /// written with - while a receiver's first name the code reads is, and so is each branch of a conditional, its colon
-    /// no label's.
-    /// </summary>
-    [Fact]
-    public void ADeclarationIsNoUse_ButAReceiversFirstNameAndAConditionalsBranchesAre()
-    {
-        var extract = Read("src/t.c", """
-            #define TWICE(x) ((x) * 2)
-
-            struct lexer
-            {
-                int (*peek)(struct lexer *self, int code);
-            };
-
-            struct settings { int verbose; } config;
-
-            enum Kind { One, Two }; typedef struct lexer Lexer;
-
-            static int (*handler)(int code) = on_code;
-
-            int take(struct lexer *lx, int c)
-            {
-                int (*fallback)(struct lexer *self, int code) = lx->peek;
-                enum Kind which = One;
-                config.verbose = TWICE(c);
-                if (fallback == 0) return c;
-                int size = sizeof(struct lexer);
-                Lexer copy = *lx;
-                (*fallback)(lx);
-                return c ? COUNT : LIMIT;
-            }
-            """);
-
-        Assert.Equal(
-            [
-                ("c:src/t.c:handler", "on_code", 12, ""), ("c:take", "peek", 16, "type lexer"), ("c:take", "One", 17, ""), ("c:take", "config", 18, ""),
-                ("c:take", "verbose", 18, "value config"), ("c:take", "COUNT", 23, ""), ("c:take", "LIMIT", 23, ""),
-            ],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.From.Whole(), reference.Name, reference.Line, $"{reference.Qualifier?.Kind} {reference.Qualifier?.Name}".Trim())));
-    }
-
-    /// <summary>
-    /// Every declarator of a declaration declares a variable - <c>int a = 1, *b, c[2]</c>, a <c>for</c>'s among them - and
-    /// none is a use, while what their values read is.
-    /// </summary>
-    [Fact]
-    public void EachDeclaratorOfADeclaration_IsAVariable_AndNoUse()
-    {
-        var extract = Read("src/t.c", """
-            int sum(void)
-            {
-                int a = 1, *b = &total, c[2] = { first, second };
-                for (int i = 0, j = LIMIT; i < j; i++) { }
-                return a + *b + c[0];
-            }
-            """);
-
-        Assert.Equal(
-            [("total", 3), ("first", 3), ("second", 3), ("LIMIT", 4)],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.Name, reference.Line)));
-    }
-
-    /// <summary>
-    /// A type a body writes - a declaration's, a cast's, a <c>sizeof</c>'s - is a reference and no use, while a name in
-    /// those parentheses the file declares as a value is one: a <c>sizeof</c> of a table, of a macro, and a parenthesis
-    /// that subtracts. A type's users are what reads it, never each declaration that mentions it.
-    /// </summary>
-    [Fact]
-    public void ATypeABodyWrites_IsAReference_AndAValueInParenthesesAUse()
-    {
-        var extract = Read("src/t.c", """
-            typedef struct node Node;
-            static int table[4];
-            #define LIMIT 4
-
-            int take(void *p)
-            {
-                char buf[16];
-                Node *n = (Node *)p;
-                int s = sizeof(Node) + sizeof(buf) + sizeof(table) + sizeof(LIMIT);
-                struct node *m = (struct node *)p;
-                int d = (s) - 1;
-                return (int)d + (Shape)s;
-            }
-            """);
-
-        Assert.Equal(
-            [
-                (CodeEdgeKinds.References, "Node", 8), (CodeEdgeKinds.References, "Node", 8), (CodeEdgeKinds.References, "Node", 9), (CodeEdgeKinds.Uses, "table", 9),
-                (CodeEdgeKinds.Uses, "LIMIT", 9), (CodeEdgeKinds.References, "node", 10), (CodeEdgeKinds.References, "node", 10), (CodeEdgeKinds.References, "Shape", 12),
-            ],
-            extract.References.Where(reference => reference.From == "c:take").Select(reference => (reference.Kind, reference.Name, reference.Line)));
-    }
-
-    /// <summary>
-    /// An enumerator's value is its enumerator's code, what it reads a use of each name: one of the enumerators before it
-    /// and a macro among them. The values an enumeration is made of are read as C# reads them.
-    /// </summary>
-    [Fact]
-    public void AnEnumeratorsValue_IsTheEnumeratorsCode()
-    {
-        var extract = Read("src/t.c", """
-            enum Kind { One = BASE + 1, Two = One | MASK, Three };
-            """);
-
-        Assert.Equal(
-            [("c:One", "BASE", 1), ("c:Two", "One", 1), ("c:Two", "MASK", 1)],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.From.Whole(), reference.Name, reference.Line)));
-    }
-
-    /// <summary>A label a <c>goto</c> names is a jump's target and no use, while what the code reads around it is one.</summary>
-    [Fact]
-    public void ALabelAGotoNames_IsNoUse()
-    {
-        var extract = Read("src/t.c", """
-            int run(int x)
-            {
-                if (x) goto out;
-                x = LIMIT;
-            out:
-                return x;
-            }
-            """);
-
-        Assert.Equal(
-            [("LIMIT", 4)],
-            extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.Name, reference.Line)));
     }
 
     /// <summary>
@@ -912,21 +744,7 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
-        new("src/reads.c", Reads)
-        {
-            Edges =
-            [
-                // An enumerator's value read by its enumerator, a file-scope variable read bare, a local's type a
-                // reference, an enum's member in a case, a pointer's value compared, and a conditional's branch read.
-                new("c:Two", "c:One", CodeEdgeKinds.Uses, 6, CodeConfidences.Unique),
-                new("c:take", "c:src/reads.c:count", CodeEdgeKinds.Uses, 11, CodeConfidences.Exact),
-                new("c:take", "c:Kind", CodeEdgeKinds.References, 12, CodeConfidences.Unique),
-                new("c:take", "c:One", CodeEdgeKinds.Uses, 12, CodeConfidences.Unique),
-                new("c:take", "c:One", CodeEdgeKinds.Uses, 15, CodeConfidences.Unique),
-                new("c:take", "c:greeting", CodeEdgeKinds.Uses, 18, CodeConfidences.Unique),
-                new("c:take", "c:src/reads.c:count", CodeEdgeKinds.Uses, 18, CodeConfidences.Exact),
-            ],
-        },
+        new("src/reads.c", Reads),
         new("src/lex.h", LexHeader)
         {
             Nodes =
@@ -946,8 +764,6 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             Edges =
             [
                 new("file:src/lex.h", "file:src/token.h", CodeEdgeKinds.Imports, 6, CodeConfidences.Exact),
-                new("c:lex_next", "c:lexer", CodeEdgeKinds.References, 26, CodeConfidences.Unique),
-                new("c:lex_next", "c:token", CodeEdgeKinds.References, 26, CodeConfidences.Unique),
             ],
         },
         new("src/token.h", TokenHeader)
@@ -975,11 +791,6 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             Edges =
             [
                 new("file:src/lex.c", "file:src/lex.h", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact),
-                new("c:lex_next", "c:src/lex.c:skip_ws", CodeEdgeKinds.Calls, 24, CodeConfidences.Exact),
-                new("c:lex_next", "c:IS_DIGIT", CodeEdgeKinds.Calls, 25, CodeConfidences.Unique),
-                new("c:lex_next", "c:src/lex.c:TWICE", CodeEdgeKinds.Calls, 27, CodeConfidences.Exact),
-                new("c:lex_next", "c:lex_name", CodeEdgeKinds.Calls, 32, CodeConfidences.Doubted),
-                new("c:src/lex.c:skip_ws~2", "c:src/lex.c:skip_ws", CodeEdgeKinds.Declares, 9, CodeConfidences.Unique),
             ],
         },
         new("src/names.c", Names)
@@ -987,10 +798,6 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
             Nodes =
             [
                 new("c:lex_name", CodeNodeKinds.Member, (4, 7)),
-            ],
-            Edges =
-            [
-                new("c:lex_name", "c:lex_next", CodeEdgeKinds.Calls, 6, CodeConfidences.Unique),
             ],
         },
     ];

@@ -708,6 +708,7 @@ public sealed class FlowOutputLogsTests
         File.WriteAllBytes(Path.Combine(scene.Run.Directory, "notes", "utf16le.txt"), [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes($"zai {Zai} key {Web} end\n")]);
         File.WriteAllBytes(Path.Combine(scene.Run.Directory, "notes", "utf16be.txt"), Encoding.BigEndianUnicode.GetBytes($"anthropic {Anthropic} token {Later} end\n"));
         Write(scene.Run, "notes/web.txt", $"sent {Web} then {Later}\n");
+        Write(scene.Run, "notes/record.json", System.Text.Json.JsonSerializer.Serialize(new { said = $"zai {Zai} end" }) + "\n");
         var across = new string('x', 81920 - 5);
         Write(scene.Run, "notes/across.txt", across + Anthropic + "\n");
         var zip = outside.Combine("logs.zip");
@@ -760,6 +761,7 @@ public sealed class FlowOutputLogsTests
         Assert.Equal([.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes("zai *** key *** end\n")], entries.Single(entry => entry.Name == "run/notes/utf16le.txt").Bytes);
         Assert.Equal(Encoding.BigEndianUnicode.GetBytes("anthropic *** token *** end\n"), entries.Single(entry => entry.Name == "run/notes/utf16be.txt").Bytes);
         Assert.Equal("sent *** then ***\n", Text(entries, "run/notes/web.txt"));
+        Assert.Equal("{\"said\":\"zai *** end\"}\n", Text(entries, "run/notes/record.json"));
         Assert.Equal(across + "***\n", Text(entries, "run/notes/across.txt"));
 
         var manifest = Manifest(zip);

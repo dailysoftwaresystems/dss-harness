@@ -1,20 +1,24 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
 /// <summary>
 /// The operating system's isolation run for real, as this machine's mechanism gives it: the probe's mechanism - the test
 /// skipped where the mechanism is not this system's, and where none proves itself here, saying why and the remedy, or
-/// failed instead where the machine says it holds every build tool - and a step's launch over a real repository, a
+/// failed instead where the machine says it holds every build tool and could hold this (<see cref="CouldProve"/>) - and a step's launch over a real repository, a
 /// credential slot holding a canary, the isolation of the agents' work over its tree built by the one owner of a profile.
 /// </summary>
 internal static class RealIsolation
@@ -50,11 +54,51 @@ internal static class RealIsolation
 
         if (found.Mechanism is null)
         {
-            BuildTools.Lacks($"This machine has no {mechanism} that proves itself: {found.Unavailable}; {found.Remedy}.");
+            BuildTools.Lacks(
+                $"This machine has no {mechanism} that proves itself: {found.Unavailable}; {found.Remedy}.",
+                couldHold: OperatingSystem.IsWindows()
+                    ? CouldProve(WindowsContainerHost.ThisMachine.Support(), WindowsContainerHost.ThisMachine.IsServer(), WindowsSays("CurrentBuildNumber"), WindowsSays("UBR"))
+                    : CouldProve(windows: null));
         }
 
         return found.Mechanism;
     }
+
+    /// <summary>
+    /// Whether a machine whose isolation proved nothing could be made to hold one: Linux and macOS by installing it, and a
+    /// Windows whose build can hold MXC's container and that has none. One whose build cannot hold it, or that has it and
+    /// whose container does not run a program there, is what that Windows is, and nothing installed changes it.
+    /// </summary>
+    /// <param name="windows">What Windows says of its container; null on any other system.</param>
+    /// <param name="server">Whether it is a Windows Server, which has none whatever its build.</param>
+    /// <param name="build">Its build's number.</param>
+    /// <param name="revision">Its build's revision.</param>
+    internal static bool CouldProve(WindowsContainerSupport? windows, bool server = false, string? build = null, string? revision = null)
+        => windows is null || (windows.Unavailable is not null && !server && CouldHold(build, revision));
+
+    /// <summary>
+    /// Whether a Windows is one <see cref="WindowsContainerHost.Builds"/> names: its build is the last of the
+    /// builds named there that is no later than its own, at that one's revision or a later one, or is later than all of them.
+    /// A Windows that does not say is taken for one that can: what it lacks is then failed for, never passed over unsaid.
+    /// </summary>
+    private static bool CouldHold(string? build, string? revision)
+    {
+        if (!int.TryParse(build, CultureInfo.InvariantCulture, out var own) || !int.TryParse(revision, CultureInfo.InvariantCulture, out var at))
+        {
+            return true;
+        }
+
+        var named = Regex.Matches(WindowsContainerHost.Builds, @"build (\d+)\.(\d+)")
+            .Select(one => (Build: int.Parse(one.Groups[1].Value, CultureInfo.InvariantCulture), Revision: int.Parse(one.Groups[2].Value, CultureInfo.InvariantCulture)))
+            .OrderBy(one => one.Build)
+            .ToList();
+
+        return own > named[^1].Build || named.LastOrDefault(one => one.Build <= own) is { Build: > 0 } floor && at >= floor.Revision;
+    }
+
+    /// <summary>What this Windows says of itself under <paramref name="name"/>; null where it does not say.</summary>
+    private static string? WindowsSays(string name)
+        => new HostPlatform().RegistryValue(RegistryRoot.Machine64, @"SOFTWARE\Microsoft\Windows NT\CurrentVersion", name)?.Text;
 
     /// <summary>
     /// A step's launch in its worktree over a real repository: a canary in a credential slot of the main checkout, a Claude
@@ -191,6 +235,45 @@ internal static class RealIsolation
                 Contained = true,
             },
             Token);
+    }
+
+    /// <summary>
+    /// A process of the tool's inside a leg's isolation that takes a machine-wide lock holds the mutex alone, and says so: the
+    /// directory the locks' files are kept in is hidden from it, so it neither makes one there nor opens one to hold it, and one held outside stays
+    /// held. Red where the work inside reaches the file, or is refused for it.
+    /// </summary>
+    /// <param name="temp">Where the repository is made.</param>
+    /// <param name="platform">This machine's isolation, proved.</param>
+    public static async Task HoldsAMutexAloneInsideAsync(TempDirectory temp, IIsolationPlatform platform)
+    {
+        using var home = Home();
+        var locks = Core.Git.GitWorkRecords.LocksIn(UserState.AccountIsolationDirectory(new HomedPlatform(home.Path))!);
+        var name = MachineWideMutex.NameFor("test", [temp.Path], ignoreCase: true);
+        var opener = new MutexOpener(MutexOpener.OfTheSystem.Create, TimeProvider.System) { Locks = () => locks };
+        var launch = await StepLaunchAsync(temp, home, platform);
+        using var file = opener.FileOf(name)!;
+        Assert.True(file.Take(TimeSpan.Zero));
+        var written = Directory.CreateDirectory(Path.Combine(launch.Worktree, "session")).FullName;
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(written, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var child = TestHost.ChildRequest(MachineWideLockProcessTests.Child, name, MachineWideLockProcessTests.Within, locks);
+        var environment = new Dictionary<string, string?>(child.Environment, StringComparer.Ordinal) { ["XDG_RUNTIME_DIR"] = written };
+
+        var inside = await InsideAsync(launch.Work, launch.Worktree, environment, child.FileName, [.. child.Arguments]);
+
+        Assert.True(inside.ExitCode == 0, inside.StandardError);
+        var lines = inside.StandardOutput.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n');
+        Assert.True(lines.Length == 2, inside.StandardOutput);
+        Assert.StartsWith("holds each machine-wide lock by the system's named mutex alone, with no file of it below the account's home: ", lines[0], StringComparison.Ordinal);
+        Assert.Equal("held", lines[1]);
+        Assert.Equal([MutexFile.NameOf(name, new HostPlatform().MachineId.Id)], Directory.GetFileSystemEntries(locks).Select(Path.GetFileName));
+
+        using var other = opener.FileOf(name)!;
+        Assert.False(other.Take(TimeSpan.Zero));
     }
 
     /// <summary>

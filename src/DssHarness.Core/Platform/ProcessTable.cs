@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
@@ -30,7 +29,8 @@ namespace DssHarness.Core.Platform;
 /// matched against a build directory, which the report states rather than passing over.
 /// </param>
 /// <param name="Executable">
-/// The full path of the program it runs, where the platform reports one: Windows' image path, the link
+/// The full path of the program it runs, where the platform reports one: on Windows the file it was started from,
+/// each link on the way followed, wherever that file has been moved since, the link
 /// <c>/proc/&lt;id&gt;/exe</c> names on Linux, libproc's <c>proc_pidpath</c> on macOS - none for a process whose
 /// program this user may not read, as another user's on Linux, or that ended. Read beside the command line because a
 /// command line need not name its program by a path at all - on Linux a program a shell found on the PATH is started
@@ -42,7 +42,7 @@ public sealed record SampledProcess(int Id, int? ParentId, string Name, DateTime
 /// <summary>Reading the machine's process table.</summary>
 /// <remarks>
 /// A seam for the same reason file permissions are one: every platform answers this question, and
-/// each answers it its own way — WMI on Windows, <c>/proc</c> on Linux, <c>ps</c> and libproc on macOS. Behind
+/// each answers it its own way — the list the system keeps on Windows, <c>/proc</c> on Linux, <c>ps</c> and libproc on macOS. Behind
 /// the seam, so nothing above it observes the operating system, and so a test can say what the
 /// machine was running without the machine having to be running it.
 /// </remarks>
@@ -75,9 +75,9 @@ public interface IProcessTable
 public sealed record ProcessTableReading(IReadOnlyList<SampledProcess> Processes, string? Degraded)
 {
     /// <summary>
-    /// The program the reading was read through, by its id - PowerShell on Windows, the <c>ps</c> whose listing it is on
-    /// macOS - which lists itself among the processes this one started; <see langword="null"/> where the reading ran none
-    /// (Linux reads <c>/proc</c> in place) or its runner named no id. The table started it and is its one owner, so a
+    /// The program the reading was read through, by its id - the <c>ps</c> whose listing it is on macOS - which lists itself
+    /// among the processes this one started; <see langword="null"/> where the reading ran none (Windows' list and Linux's
+    /// <c>/proc</c> are read in place) or its runner named no id. The table started it and is its one owner, so a
     /// reader of the reading never counts it as anything this process started for anything else.
     /// </summary>
     public int? Reader { get; init; }
@@ -104,10 +104,10 @@ public static class ProcessTableFactory
 
 /// <inheritdoc cref="IProcessTable"/>
 /// <param name="platform">Says which machine this is.</param>
-/// <param name="processRunner">Starts the program a platform has to be asked through: PowerShell on Windows, ps on macOS.</param>
+/// <param name="processRunner">Starts the program a platform has to be asked through: ps on macOS.</param>
 /// <param name="kernel">What the kernel says in place - Linux's <c>/proc</c>, macOS's libproc -; this machine's where none is given.</param>
 /// <param name="output">
-/// Where what a stop of PowerShell or ps could not reach or end is said, under the tool's name
+/// Where what a stop of ps could not reach or end is said, under the tool's name
 /// (<see cref="UnreachedSaying"/>); nowhere where none is given.
 /// </param>
 public sealed class ProcessTable(IHostPlatform platform, IProcessRunner processRunner, IProcessKernel? kernel = null, Output.IHarnessOutput? output = null) : IProcessTable
@@ -120,13 +120,10 @@ public sealed class ProcessTable(IHostPlatform platform, IProcessRunner processR
     private readonly IProcessKernel _kernel = kernel ?? new ProcessKernel(platform);
 
     /// <summary>
-    /// When a process a Windows reading lists was made - by its id and its listed creation time, as a file time - as the
-    /// walk of a tree orders a creator and its child (<see cref="Containment.OrderOf(int, long)"/>): this machine's where
-    /// it is Windows, and the creation time alone elsewhere, where no handle to a Windows process can be opened; a test's
-    /// in its place, for a reading whose clock stepped.
+    /// What Windows says of every process (<see cref="WindowsProcesses.Every"/>): this machine's, or a test's in its place,
+    /// for what a running machine cannot be made to hold on demand.
     /// </summary>
-    internal Func<int, long, CreationOrder> MadeAt { get; init; } = static (id, created)
-        => OperatingSystem.IsWindows() ? Containment.OrderOf(id, created) : new CreationOrder(created, Sequence: null);
+    internal Func<CancellationToken, IReadOnlyList<WindowsProcess>?> Windows { get; init; } = WindowsProcesses.Every;
 
     /// <summary>Why a platform query failed, in one line, with what it said.</summary>
     private static string HostFailure(string what, ProcessResult result)
@@ -138,19 +135,12 @@ public sealed class ProcessTable(IHostPlatform platform, IProcessRunner processR
             : $"{what} (it exited {result.ExitCode}: {LineSplitter.LinesOf(said)[0]})";
     }
 
-    /// <summary>
-    /// What the Windows query separates its fields with: the unit separator, which no process name
-    /// or command line contains. Written as a code point rather than typed in as the byte, because a
-    /// source file holding a control character is one git and grep read as binary.
-    /// </summary>
-    private const char UnitSeparator = (char)31;
-
     /// <inheritdoc/>
     public async Task<ProcessTableReading> ReadAsync(CancellationToken cancellationToken = default)
     {
         var (table, problem, reader) = _platform.Current switch
         {
-            PlatformId.Windows => await WindowsTableAsync(cancellationToken).ConfigureAwait(false),
+            PlatformId.Windows => WindowsTable(cancellationToken),
             PlatformId.Linux => LinuxTable(),
             _ => await MacTableAsync(cancellationToken).ConfigureAwait(false),
         };
@@ -170,96 +160,38 @@ public sealed class ProcessTable(IHostPlatform platform, IProcessRunner processR
 
 
     /// <summary>
-    /// The table from WMI, which is the only source on Windows that carries a command line. Asked
-    /// through PowerShell because reading WMI in process would add a dependency the tool does not
-    /// otherwise need, and the query is sent base64-encoded so no layer of quoting can change it.
+    /// The table as Windows itself keeps it, read in place (<see cref="WindowsProcesses"/>): no other program is started,
+    /// so a sample costs what asking each process once does. A command line that holds line breaks is shown on one line.
     /// </summary>
-    private async Task<(IReadOnlyList<SampledProcess> Table, string? Problem, int? Reader)> WindowsTableAsync(CancellationToken cancellationToken)
-    {
-        const string script = """
-            $s = [char]31
-            Get-CimInstance Win32_Process | ForEach-Object {
-                $created = ''
-                if ($_.CreationDate) { $created = $_.CreationDate.ToUniversalTime().ToString('o') }
-                $line = $_.CommandLine
-                if ($line) { $line = $line -replace '[\r\n]+', ' ' } else { $line = '' }
-                [string]::Join($s, @([string]$_.ProcessId, [string]$_.ParentProcessId, $created, [string]$_.Name, $line, [string]$_.ExecutablePath))
-            }
-            """;
-
-        var result = await _processRunner.RunAsync(
-            new ProcessRequest
-            {
-                FileName = "powershell",
-                Arguments =
-                [
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-EncodedCommand",
-                    Convert.ToBase64String(Encoding.Unicode.GetBytes(script)),
-                ],
-            },
-            cancellationToken).SayingUnreached("PowerShell reading the process table", _say).ConfigureAwait(false);
-
-        if (!result.Succeeded)
-        {
-            return ([], HostFailure("the process table could not be read from WMI through PowerShell", result), result.ProcessId);
-        }
-
-        var processes = new List<SampledProcess>();
-
-        foreach (var line in Lines(result.StandardOutput))
-        {
-            var fields = line.Split(UnitSeparator);
-
-            if (fields.Length < 5 || !int.TryParse(fields[0], CultureInfo.InvariantCulture, out var id))
-            {
-                continue;
-            }
-
-            processes.Add(new SampledProcess(
-                id,
-                int.TryParse(fields[1], CultureInfo.InvariantCulture, out var parent) ? parent : null,
-                CleanName(fields[3]),
-                DateTimeOffset.TryParse(fields[2], CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var started) ? started : null,
-                fields[4].Length == 0 ? null : fields[4],
-                fields.Length > 5 && fields[5].Length > 0 ? fields[5] : null));
-        }
-
-        return (WithTheirCreators(processes), null, result.ProcessId);
-    }
+    private (IReadOnlyList<SampledProcess> Table, string? Problem, int? Reader) WindowsTable(CancellationToken cancellationToken)
+        => Windows(cancellationToken) is { } processes
+            ? (WithTheirCreators(processes), null, null)
+            : ([], "the process table could not be read: Windows did not give its list of processes", null);
 
     /// <summary>
     /// <paramref name="processes"/>, as a Windows reading lists them, each naming as its parent only the process that made
     /// it (<see cref="SampledProcess.ParentId"/>): Windows goes on naming a creator once it has gone, and gives its id out
     /// again, so a process listed under that id and made after the child (<see cref="CreationOrder"/>) is a later holder of
     /// it, and none is named. Ordered as the walk of a tree orders a creator and its child, the clock deciding only where a
-    /// sequence number could not be read; a process the reading could not date keeps the parent it names, as nothing
-    /// tells it from that parent's.
+    /// sequence number could not be read; a process the list does not date keeps the parent it names, as nothing tells it
+    /// from that parent's.
     /// </summary>
-    private List<SampledProcess> WithTheirCreators(List<SampledProcess> processes)
+    private static List<SampledProcess> WithTheirCreators(IReadOnlyList<WindowsProcess> processes)
     {
-        var listed = processes.GroupBy(process => process.Id).ToDictionary(same => same.Key, same => same.First());
-        var made = new Dictionary<int, CreationOrder?>();
+        var made = new Dictionary<int, CreationOrder>();
 
-        CreationOrder? MadeOf(int id)
+        foreach (var process in processes.Where(process => process.Made.Created != 0))
         {
-            if (!made.TryGetValue(id, out var order))
-            {
-                order = listed.TryGetValue(id, out var process) && process.StartedUtc is { } started ? MadeAt(id, started.ToFileTime()) : null;
-                made[id] = order;
-            }
-
-            return order;
+            _ = made.TryAdd(process.Id, process.Made);
         }
 
-        return [.. processes.Select(process => process.ParentId is { } parent
-            && listed.ContainsKey(parent)
-            && MadeOf(process.Id) is { } child
-            && MadeOf(parent) is { } creator
-            && child.MadeBefore(creator)
-                ? process with { ParentId = null }
-                : process)];
+        return [.. processes.Select(process => new SampledProcess(
+            process.Id,
+            process.Made.Created != 0 && made.TryGetValue(process.ParentId, out var creator) && process.Made.MadeBefore(creator) ? null : process.ParentId,
+            CleanName(process.Name),
+            process.Made.Created != 0 ? new DateTimeOffset(DateTime.FromFileTimeUtc(process.Made.Created)) : null,
+            process.CommandLine is { } line ? string.Join(' ', line.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)) : null,
+            process.Program))];
     }
 
     /// <summary>

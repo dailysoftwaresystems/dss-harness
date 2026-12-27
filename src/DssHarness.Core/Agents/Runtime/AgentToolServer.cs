@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Agents.Runtime;
 
@@ -122,19 +123,49 @@ public sealed class AgentToolServer(IServedTools tools)
     /// refusal or a failure, whose text says why. A call its client cancelled is answered as cancelled, with what the stop
     /// left of the call's making after it where it left something (<see cref="Results.StoppedLeavingException.Told(string, Exception)"/>).
     /// </summary>
+    /// <remarks>
+    /// Where the client asked for the call's progress (<see cref="AgentToolServerMessage.Call.ProgressToken"/>) and the channel
+    /// carries it, each newest state of it is one <c>notifications/progress</c>, the last written before the reply is made. Its
+    /// <c>progress</c> is how many changes were told, which grows from each to the next as MCP says it must, and how far each thing is stands in its
+    /// <c>message</c>: no <c>total</c> is sent, for how much a call has to do as a whole is not known, and a client makes a
+    /// percentage of one.
+    /// </remarks>
     /// <param name="call">The call.</param>
     /// <param name="cancellationToken">Cancels the call: its client's cancellation, or the launch's end.</param>
+    /// <param name="notify">Writes a notification to the client; null where the channel carries none.</param>
     /// <returns>The reply, and what the runtime answered; null where the call was cancelled.</returns>
-    public async Task<(JsonObject Reply, AgentToolCallResult? Result)> CallAsync(AgentToolServerMessage.Call call, CancellationToken cancellationToken)
+    public async Task<(JsonObject Reply, AgentToolCallResult? Result)> CallAsync(AgentToolServerMessage.Call call, CancellationToken cancellationToken, Func<JsonObject, Task>? notify = null)
     {
         ArgumentNullException.ThrowIfNull(call);
 
+        if (notify is null || call.ProgressToken is not { } token)
+        {
+            return await AnsweredAsync(call, cancellationToken).ConfigureAwait(false);
+        }
+
+        var progress = new CallProgress(call.CallId ?? Key(call.Id), call.Tool, mask: null, TimeProvider.System, (newest, _) => notify(Progressed(token, newest)));
+
+        try
+        {
+            using (progress.Enter())
+            {
+                return await AnsweredAsync(call, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await progress.EndAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task<(JsonObject Reply, AgentToolCallResult? Result)> AnsweredAsync(AgentToolServerMessage.Call call, CancellationToken cancellationToken)
+    {
         AgentToolCallResult result;
 
         try
         {
             result = await _served.ServeAsync(
-                new AgentToolCallRequest(call.CallId ?? throw new ArgumentException("a call the engine allowed names the call it was asked as", nameof(call)), call.Tool, call.Arguments.ToJsonString()),
+                new AgentToolCallRequest(call.CallId ?? throw new ArgumentException("a call the engine allowed names the call it was asked as", nameof(call)), call.Tool, call.Arguments.ToText()),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException stopped) when (cancellationToken.IsCancellationRequested)
@@ -179,11 +210,24 @@ public sealed class AgentToolServer(IServedTools tools)
             return new AgentToolServerMessage.Answered(Error(id, InvalidParams, $"the call of '{tool}' gives arguments that are no object"));
         }
 
-        var arguments = parameters["arguments"]?.DeepClone() as JsonObject ?? [];
+        var arguments = parameters["arguments"]?.Copy() as JsonObject ?? [];
         var callId = (parameters["_meta"] as JsonObject)?[CallIdMeta] is JsonValue meta && meta.TryGetValue<string>(out var said) && said.Length > 0 ? said : null;
 
-        return new AgentToolServerMessage.Call(id.DeepClone(), tool, arguments, callId);
+        return new AgentToolServerMessage.Call(id.Copy(), tool, arguments, callId) { ProgressToken = TokenOf((parameters["_meta"] as JsonObject)?["progressToken"]) };
     }
+
+    /// <summary>A progress token as MCP has one, a text or a whole number; null for anything else, which asks for no progress.</summary>
+    private static JsonNode? TokenOf(JsonNode? given)
+        => given is JsonValue value && (value.TryGetValue<string>(out _) || value.TryGetValue<long>(out _)) ? value.Copy() : null;
+
+    /// <summary>One state of a call's progress, as the notification that tells it.</summary>
+    private static JsonObject Progressed(JsonNode token, ToolCallProgressed newest)
+        => new()
+        {
+            ["jsonrpc"] = "2.0",
+            ["method"] = "notifications/progress",
+            ["params"] = new JsonObject { ["progressToken"] = token.Copy(), ["progress"] = newest.Seq, ["message"] = newest.Said() },
+        };
 
     /// <summary>A tool's answer as MCP carries it: its text, and whether it is an error.</summary>
     private static JsonObject Text(string text, bool isError)
@@ -195,11 +239,11 @@ public sealed class AgentToolServer(IServedTools tools)
 
     /// <summary>A request's result.</summary>
     private static JsonObject Result(JsonNode id, JsonObject result)
-        => new() { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = result };
+        => new() { ["jsonrpc"] = "2.0", ["id"] = id.Copy(), ["result"] = result };
 
     /// <summary>A request's error.</summary>
     private static JsonObject Error(JsonNode? id, int code, string message)
-        => new() { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["error"] = new JsonObject { ["code"] = code, ["message"] = message } };
+        => new() { ["jsonrpc"] = "2.0", ["id"] = id?.Copy(), ["error"] = new JsonObject { ["code"] = code, ["message"] = message } };
 
     /// <summary>What a notification, or a message no server answers, is acknowledged with: nothing of its own.</summary>
     private static JsonObject Acknowledged() => new() { ["jsonrpc"] = "2.0", ["result"] = new JsonObject() };
@@ -210,7 +254,7 @@ public sealed class AgentToolServer(IServedTools tools)
     {
         ArgumentNullException.ThrowIfNull(id);
 
-        return id.ToJsonString();
+        return id.ToText();
     }
 }
 
@@ -226,7 +270,11 @@ public abstract record AgentToolServerMessage
     /// <param name="Tool">The tool, by the runtime's name.</param>
     /// <param name="Arguments">Its arguments.</param>
     /// <param name="CallId">The call Claude Code asked the engine about, by its id; null where the call names none.</param>
-    public sealed record Call(JsonNode Id, string Tool, JsonObject Arguments, string? CallId) : AgentToolServerMessage;
+    public sealed record Call(JsonNode Id, string Tool, JsonObject Arguments, string? CallId) : AgentToolServerMessage
+    {
+        /// <summary>What the client asked the call's progress to be told by, a text or a whole number; null where it asked for none.</summary>
+        public JsonNode? ProgressToken { get; init; }
+    }
 
     /// <summary>A call's cancellation, acknowledged at once.</summary>
     /// <param name="Reply">The acknowledgement.</param>

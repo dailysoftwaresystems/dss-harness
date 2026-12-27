@@ -234,6 +234,41 @@ public sealed class HostProgramResolverTests
         Assert.Equal(["where.exe", "where.exe"], asked);
     }
 
+    /// <summary>
+    /// A Python a Windows host names in its folder of aliases may be the entry Windows keeps where none is installed: it is one where it says its version, else the next file named elsewhere is, and with
+    /// none whether one is there is not established. One named elsewhere first, and another program's alias, are asked nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("python", "alias", true, ProgramFound.OnPath, "alias", true)]
+    [InlineData("python", "alias,other", true, ProgramFound.OnPath, "alias", true)]
+    [InlineData("python", "alias,other", false, ProgramFound.OnPath, "other", true)]
+    [InlineData("python", "alias", false, ProgramFound.Unreadable, null, true)]
+    [InlineData("python", "other,alias", false, ProgramFound.OnPath, "other", false)]
+    [InlineData("winget", "alias", false, ProgramFound.OnPath, "alias", false)]
+    public async Task OnAWindowsShell_AnAliasOfPythons_IsOneWhereItSaysItsVersion(string program, string named, bool says, ProgramFound found, string? at, bool asks)
+    {
+        string At(string which) => (which == "alias" ? @"C:\Users\dev\AppData\Local\Microsoft\WindowsApps\" : @"C:\Python\") + program + ".exe";
+        var asked = 0;
+        var commands = new ScriptedHostCommands((_, command) =>
+        {
+            if (command.Program == "where.exe")
+            {
+                return HostResults.Ok(string.Concat(named.Split(',').Select(which => At(which) + "\r\n")));
+            }
+
+            Assert.Equal((program, "--version"), (command.Program, Assert.Single(command.Arguments)));
+            asked++;
+            return says ? HostResults.Ok("Python 3.14.0\r\n") : HostResults.Failed(9009, "Python was not found");
+        });
+
+        var located = (await Resolve(commands, SshHost with { Shell = RemoteShell.Cmd }, [program], [])).Located(program)!;
+
+        Assert.Equal((found, at is null ? null : At(at), asks ? 1 : 0), (located.Found, located.Path, asked));
+        Assert.Equal(
+            found == ProgramFound.Unreadable ? $"'{At("alias")}' does not say its version, as the entry Windows keeps there in the place of a Python that is not installed does not" : null,
+            located.Reason);
+    }
+
     /// <summary>With nothing to look in beyond the PATH, the PATH was everywhere there was to look.</summary>
     [Fact]
     public async Task OnACmdShell_WithNoDirectoriesToLookIn_AProgramOffThePathIsNowhere()

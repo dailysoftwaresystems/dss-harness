@@ -347,6 +347,13 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             ? isolation.Command(inside.Program, inside.Arguments)
             : inside;
 
+        // A session with no runtime directory - ssh with no session manager, a container - names none, and the child has one all the same.
+        if (request.Isolation?.Mechanism.SessionPlace is { } session
+            && (!startInfo.Environment.TryGetValue(Bubblewrap.RuntimeVariable, out var named) || string.IsNullOrEmpty(named)))
+        {
+            startInfo.Environment[Bubblewrap.RuntimeVariable] = session;
+        }
+
         // The job a contained run on Windows is held in, kept for as long as the run: terminated as
         // the child ends, it ends whatever the child left behind, and closed by this process's own
         // end it ends the child with it.
@@ -413,6 +420,19 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             if (utf8 && request.Isolation is null)
             {
                 startInfo.ArgumentList.Add(ContainExec.Utf8Option);
+            }
+
+            // The step becomes the program on Linux and macOS, and .NET's own end never runs in it: it listens for no debugger,
+            // which would leave files in the program's temporary folder, and hands the program what it was to have.
+            if (!windows)
+            {
+                if (startInfo.Environment.TryGetValue(ContainExec.DiagnosticsVariable, out var diagnostics) && diagnostics is not null)
+                {
+                    startInfo.ArgumentList.Add(ContainExec.DiagnosticsOption);
+                    startInfo.ArgumentList.Add(diagnostics);
+                }
+
+                startInfo.Environment[ContainExec.DiagnosticsVariable] = ContainExec.NoDiagnostics;
             }
 
             startInfo.ArgumentList.Add(ContainExec.StatusOption);
@@ -1352,11 +1372,10 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
         if (!IsPath(command))
         {
-            return Located(command, [command], Environment.GetEnvironmentVariable(PathVariable), windows, _filePermissions.IsExecutable);
+            return Located(command, [command], Environment.GetEnvironmentVariable(PathVariable), windows, _filePermissions.IsExecutable, standsIn: _filePermissions.StandsIn);
         }
 
-        var path = ProgramAtPath(command, windows);
-        return _filePermissions.IsExecutable(path) ? new ProgramLocation(command, ProgramFound.OnPath, path) : new ProgramLocation(command, ProgramFound.Nowhere);
+        return LocatedAt(command, ProgramAtPath(command, windows), _filePermissions);
     }
 
     /// <inheritdoc/>
@@ -1368,7 +1387,19 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // A path walks no PATH: where it names, as the look reads it.
         return IsPath(command)
             ? Locate(command)
-            : Located(command, [command], Environment.GetEnvironmentVariable(PathVariable), _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable, () => startsIn);
+            : Located(command, [command], Environment.GetEnvironmentVariable(PathVariable), _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable, () => startsIn, _filePermissions.StandsIn);
+    }
+
+    /// <summary>Where <paramref name="program"/>, named by its path, is: at <paramref name="path"/>, or nowhere - saying what stands there in its place, where that is no program (<see cref="IFilePermissions.StandsIn"/>).</summary>
+    /// <param name="program">The program, as it was asked for.</param>
+    /// <param name="path">The file its path names, whole.</param>
+    /// <param name="permissions">Says whether that file is a program.</param>
+    internal static ProgramLocation LocatedAt(string program, string path, IFilePermissions permissions)
+    {
+        ArgumentNullException.ThrowIfNull(permissions);
+
+        return permissions.IsExecutable(path) ? new ProgramLocation(program, ProgramFound.OnPath, path)
+            : new ProgramLocation(program, ProgramFound.Nowhere, Reason: permissions.StandsIn(path) ? IFilePermissions.StandIn(path) : null);
     }
 
     /// <summary>
@@ -1896,9 +1927,14 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// <exception cref="ExecutableNotFoundException">A name is in none of the PATH directories.</exception>
     private string ResolveProgram(string fileName, string? pathVariable, Func<string?> startsIn)
         => IsPath(fileName)
-            ? ProgramAtPath(fileName, _platform.Current == PlatformId.Windows)
+            ? Program(ProgramAtPath(fileName, _platform.Current == PlatformId.Windows))
             : ProgramOnPath([fileName], pathVariable, _platform.Current == PlatformId.Windows, _filePermissions.IsExecutable, startsIn)
-                ?? throw new ExecutableNotFoundException(fileName);
+                ?? throw new ExecutableNotFoundException(fileName, standIn: StandIn([fileName], pathVariable, _platform.Current == PlatformId.Windows, startsIn, _filePermissions.StandsIn));
+
+    /// <summary><paramref name="path"/>, a file named to be started, unless it only stands in a program's place (<see cref="IFilePermissions.StandsIn"/>).</summary>
+    /// <exception cref="ProgramStartException">It does: no program is there to start.</exception>
+    private string Program(string path)
+        => _filePermissions.StandsIn(path) ? throw new ProgramStartException(path, $"{IFilePermissions.StandIn(path)}.") : path;
 
     /// <summary>
     /// This process's directory, where a child given no working directory starts (<see cref="Context"/>): none where it
@@ -1925,10 +1961,15 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// Reads the directory what is found will start in (<see cref="WholeDirectories"/>); <see langword="null"/> where that
     /// is not known here.
     /// </param>
-    internal static ProgramLocation Located(string program, IReadOnlyList<string> names, string? path, bool windows, Func<string, bool> isExecutable, Func<string?>? startsIn = null)
+    /// <param name="standsIn">Whether a file only stands in a program's place (<see cref="IFilePermissions.StandsIn"/>), which a verdict of nowhere then says; <see langword="null"/> asks of none.</param>
+    internal static ProgramLocation Located(string program, IReadOnlyList<string> names, string? path, bool windows, Func<string, bool> isExecutable, Func<string?>? startsIn = null, Func<string, bool>? standsIn = null)
         => ProgramOnPath(names, path, windows, isExecutable, startsIn) is { } found ? new ProgramLocation(program, ProgramFound.OnPath, found)
             : PassedBy(path, startsIn) is { } why ? new ProgramLocation(program, ProgramFound.Unreadable, Reason: why)
-            : new ProgramLocation(program, ProgramFound.Nowhere);
+            : new ProgramLocation(program, ProgramFound.Nowhere, Reason: StandIn(names, path, windows, startsIn, standsIn));
+
+    /// <summary>What the first entry of <paramref name="path"/> that <paramref name="standsIn"/> takes for one in a program's place is said to be (<see cref="IFilePermissions.StandIn"/>), of a walk that found no program; null where none is.</summary>
+    private static string? StandIn(IReadOnlyList<string> names, string? path, bool windows, Func<string?>? startsIn, Func<string, bool>? standsIn)
+        => standsIn is not null && ProgramOnPath(names, path, windows, standsIn, startsIn) is { } at ? IFilePermissions.StandIn(at) : null;
 
     /// <summary>
     /// Every copy of a program started by <paramref name="names"/> on <paramref name="path"/>, in the order a walk finds

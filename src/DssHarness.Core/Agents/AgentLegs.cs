@@ -1,5 +1,8 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Execution;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Agents;
 
@@ -25,6 +28,9 @@ public sealed record AgentLegs
 
     /// <summary>Answers one <c>run_runner</c> call: runs the runner it names, as a run step runs it; null where the repository declares no runner.</summary>
     public Func<AgentRunnerCall, CancellationToken, Task<AgentLegRun>>? RunRunner { get; init; }
+
+    /// <summary>What <c>run_program</c> and <c>run_programs</c> run one program inside; null where the agent's ground gives them none.</summary>
+    public AgentPrograms? Programs { get; init; }
 
     /// <summary>The runners the repository declares, by name, in its order: what <c>run_runner</c>'s schema takes.</summary>
     public IReadOnlyList<string> Runners { get; init; } = [];
@@ -242,6 +248,38 @@ public static class AgentLegCalls
         "Where a leg was held back by its machine before its work was let start, waited says for what - its queue, its memory or room on its "
         + "disk - or by another run in its tree (lock), and for how many seconds: time of the call that no build or test took.";
 
+    /// <summary>What <c>measure</c> and <c>build_leg</c> are told of where their legs built (<see cref="BuiltIn"/>).</summary>
+    public const string BuiltTold =
+        "built names where each leg builds, so nothing has to be looked for: its build directory, and as outputs each file its project declares the build "
+        + "to make - from your tree's root where it is in it, else as the leg's machine spells it.";
+
+    /// <summary>
+    /// Where each leg of <paramref name="lines"/> builds, as an agent whose tree is <paramref name="tree"/> is told it: the leg,
+    /// its build directory and each file its project declares the build to make, a path in the agent's tree from its root with
+    /// forward slashes, and any other as the leg's machine spells it; null where none of them builds.
+    /// </summary>
+    /// <param name="tree">The tree the agent works in.</param>
+    /// <param name="lines">The legs' lines.</param>
+    internal static JsonArray? BuiltIn(string tree, IEnumerable<LedgerLine> lines)
+    {
+        var built = lines.Where(line => line.Tree?.Build is not null).Select(line =>
+        {
+            var build = line.Tree!.Build!;
+            var said = new JsonObject { ["leg"] = line.Leg, ["directory"] = Said(build.Directory) };
+
+            if (build.Outputs.Count > 0)
+            {
+                said["outputs"] = new JsonArray([.. build.Outputs.Select(output => (JsonNode)Said(output))]);
+            }
+
+            return (JsonNode)said;
+        }).ToArray();
+
+        return built.Length == 0 ? null : new JsonArray(built);
+
+        string Said(string path) => PlatformPaths.RelativeAsWritten(tree, path) ?? path;
+    }
+
     /// <summary>What <c>list_tests</c> is told it does.</summary>
     public const string ListTestsTold =
         "Lists the tests of a leg this run's configuration declares: builds the leg where this run works, as measure builds it, and asks its test "
@@ -271,7 +309,7 @@ public static class AgentLegCalls
             ["additionalProperties"] = false,
             ["required"] = new JsonArray("leg"),
             ["properties"] = new JsonObject { ["leg"] = LegChosen(legs, "The leg whose tests to list, one this run's configuration declares.") },
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>
@@ -355,7 +393,7 @@ public static class AgentLegCalls
         + "written builds, before any test is run. Answers whether every leg built, each leg's verdict, and for each that did not, red: the phase that "
         + "did not pass, the digest of what it printed with the lines it does not hold, its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read, and the units that failed to "
         + "build. With keep_going each leg's build goes on past the first units that fail, so every one is named. A leg that is not declared is "
-        + "refused, and where this machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + WaitedTold + " The answer "
+        + "refused, and where this machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + BuiltTold + " " + WaitedTold + " The answer "
         + "names where the run's records are.";
 
     /// <summary>
@@ -376,7 +414,7 @@ public static class AgentLegCalls
                 ["legs"] = LegsMember(legs, legSets, "The legs to build, each a leg or a leg set this run's configuration declares."),
                 ["keep_going"] = new JsonObject { ["type"] = "boolean", ["description"] = "Whether each leg's build goes on past the units that fail to build, so every one is named." },
             },
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
 
     /// <summary>
     /// A leg tool's <c>legs</c>: at least one, each one of <paramref name="legs"/> and <paramref name="legSets"/> where they
@@ -443,7 +481,7 @@ public static class AgentLegCalls
                     "The legs it runs on, each a leg or a leg set this run's configuration declares - among the runner's own where it names them; the runner's own where it is left out."),
                 ["inputs"] = AgentRunnerInputs.Member(runners, inputs),
             },
-        }.ToJsonString(AgentEnvelope.Written);
+        }.ToText(AgentEnvelope.Written);
     }
 
     /// <summary>
@@ -480,13 +518,13 @@ public static class AgentLegCalls
         ArgumentNullException.ThrowIfNull(asked);
         ArgumentNullException.ThrowIfNull(run);
 
-        var said = (JsonObject)asked.DeepClone();
+        var said = (JsonObject)asked.Copy();
 
         if (run.Output is { } output)
         {
             foreach (var (name, value) in output)
             {
-                said[name] = value?.DeepClone();
+                said[name] = value?.Copy();
             }
         }
         else

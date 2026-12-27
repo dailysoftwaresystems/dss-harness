@@ -131,7 +131,7 @@ public sealed class ProcessKernel : IProcessKernel
         {
             PlatformId.Linux => Linked(id),
             PlatformId.MacOs => LibProc(id),
-            _ => throw new PlatformNotSupportedException("Windows names the program a process runs through WMI, beside its command line."),
+            _ => throw new PlatformNotSupportedException("Windows names the program a process runs beside its command line, in one reading of every process."),
         };
 
     /// <summary>

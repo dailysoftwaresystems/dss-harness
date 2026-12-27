@@ -41,18 +41,23 @@ public sealed class ReasonLaunch(IFileSystem fileSystem, AgentKeyStore keys, Cla
     /// <param name="record">The agent's record; null where the run works as no agent of the run's.</param>
     /// <param name="repository">The repository's layout, the main checkout's.</param>
     /// <param name="workDirectory">The run's own work directory.</param>
-    /// <param name="runDirectory">The run's directory.</param>
-    public AgentWorkspace Workspace(AgentRecord? record, HarnessLayout repository, string workDirectory, string runDirectory)
+    /// <param name="run">The run's layout.</param>
+    /// <param name="made">When the run's record says it was made (<see cref="OrchestrationStore.MadeAt"/>), which names the folder of what its agents download; null where none stands.</param>
+    public AgentWorkspace Workspace(AgentRecord? record, HarnessLayout repository, string workDirectory, OrchestratorLayout run, DateTimeOffset? made)
     {
         ArgumentNullException.ThrowIfNull(repository);
         ArgumentException.ThrowIfNullOrWhiteSpace(workDirectory);
-        ArgumentException.ThrowIfNullOrWhiteSpace(runDirectory);
+        ArgumentNullException.ThrowIfNull(run);
 
         var worktree = record is null ? null : AgentWorktrees.WorkedIn(fileSystem, record, repository);
         fileSystem.CreateDirectory(workDirectory);
 
-        return new AgentWorkspace(worktree, workDirectory, repository.MainCheckoutRoot, [], worktree ?? workDirectory, runDirectory)
+        var downloads = made is { } at ? RunDownloads.OfRun(repository.MainCheckoutRoot, run.Name, at) : null;
+
+        return new AgentWorkspace(worktree, workDirectory, repository.MainCheckoutRoot, [], worktree ?? workDirectory, run.Directory)
         {
+            Downloads = downloads,
+            DownloadsUnread = downloads?.IsReadable(fileSystem) == false,
             OnlyReads = record is { Reads: true },
         };
     }

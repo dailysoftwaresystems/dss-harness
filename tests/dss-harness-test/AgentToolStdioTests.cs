@@ -161,6 +161,60 @@ public sealed class AgentToolStdioTests
         await Assert.ThrowsAsync<NotSupportedException>(() => serving);
     }
 
+    /// <summary>
+    /// A call whose client gave a progress token is told of as it runs, by that token as it was given - a text or a whole number -, each
+    /// notification with a greater progress and none with a total, and all before the call's answer, which holds nothing of
+    /// them; what is told once the call has ended is written nowhere. Red where a notification follows the answer.
+    /// </summary>
+    [Theory]
+    [InlineData("7")]
+    [InlineData("\"seven\"")]
+    public async Task ACallThatAsksForItsProgress_IsToldOfItBeforeItsAnswer(string token)
+    {
+        var tools = new Tools { Telling = true };
+        await using var client = new StdioClient(tools);
+
+        await client.SendAsync(Call(1, token));
+        await tools.Began.Task.WaitAsync(Token);
+
+        Assert.Equal(Progress(1, "reading: 0 of 2 files"), await client.ReplyAsync());
+        tools.Part!.One();
+        Assert.Equal(Progress(2, "reading: 1 of 2 files"), await client.ReplyAsync());
+
+        tools.Hold.TrySetResult();
+        Assert.Equal(Answered(1), await client.ReplyAsync());
+        tools.Part.One();
+
+        await client.SendAsync(Ping);
+        Assert.Equal(Pong, await client.ReplyAsync());
+        Assert.Equal([], await client.EndAsync());
+
+        string Progress(int told, string message)
+            => """{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":""" + token + $",\"progress\":{told},\"message\":\"{message}\"}}}}";
+    }
+
+    /// <summary>A call that gives no progress token, or none MCP has, is told nothing of: its work has no progress to tell.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("null")]
+    [InlineData("1.5")]
+    [InlineData("{}")]
+    public async Task ACallThatAsksForNoProgress_IsToldNone(string? token)
+    {
+        var tools = new Tools { Telling = true };
+        await using var client = new StdioClient(tools);
+
+        await client.SendAsync(token is null ? Call(1) : Call(1, token));
+        await tools.Began.Task.WaitAsync(Token);
+        Assert.Null(tools.Part);
+        tools.Hold.TrySetResult();
+
+        Assert.Equal(Answered(1), await client.ReplyAsync());
+        Assert.Equal([], await client.EndAsync());
+    }
+
+    private static string Call(int id, string token) => """{"jsonrpc":"2.0","id":""" + $"{id}" + ""","method":"tools/call","params":{"name":"held","_meta":{"progressToken":""" + token + "}}}";
+
     private static string Call(int id) => """{"jsonrpc":"2.0","id":""" + $"{id}" + ""","method":"tools/call","params":{"name":"held"}}""";
 
     private static string Answered(int id) => """{"jsonrpc":"2.0","id":""" + $"{id}" + ""","result":{"content":[{"type":"text","text":"done"}],"isError":false}}""";
@@ -176,6 +230,12 @@ public sealed class AgentToolStdioTests
 
         public List<string> Calls { get; } = [];
 
+        /// <summary>Whether a call tells how far it is, where that is asked.</summary>
+        public bool Telling { get; init; }
+
+        /// <summary>What it tells it by; null where nobody is shown it.</summary>
+        public CallProgress.Part? Part { get; private set; }
+
         IReadOnlyList<AgentToolDefinition> IServedTools.Tools { get; } = [new("held", AgentCapability.Read, Barrier: false, "Waits.", """{"type":"object"}""")];
 
         public string ToolVersion => "1.2.3";
@@ -183,6 +243,7 @@ public sealed class AgentToolStdioTests
         public async Task<AgentToolCallResult> ServeAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
         {
             Calls.Add(call.Id);
+            Part = Telling ? CallProgress.Current?.Begin(new WorkUnderWay("reading", Unit: "file", Done: 0, Total: 2)) : null;
             Began.TrySetResult();
 
             try

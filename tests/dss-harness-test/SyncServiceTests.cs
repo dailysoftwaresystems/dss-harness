@@ -2528,46 +2528,6 @@ public sealed class SyncServiceTests
     }
 
     /// <summary>
-    /// A submodule crosses as its files, with no repository of its own, and git in the copy shows it so: removed, its files
-    /// added in its place, nothing else changed - what README, 'help config' and the architecture say of it, so none of them
-    /// says a copy's git answers of a submodule as here.
-    /// </summary>
-    [Fact]
-    public async Task ASubmodule_CrossesAsItsFiles_AndTheCopysGitShowsItSo_AsTheDocumentsSay()
-    {
-        using var temp = new TempDirectory();
-        using var library = new TempDirectory();
-        var cancellationToken = TestContext.Current.CancellationToken;
-        var (harness, service) = await PrepareAsync(temp, cancellationToken);
-        var copy = SyncKit.CopyPath(temp);
-
-        await harness.InitializeGitRepositoryAsync(library.Path, cancellationToken);
-        library.WriteFile("tool.sh", "echo\n");
-        await harness.CommitAllAsync(library.Path, "tool", cancellationToken);
-        await harness.RunGitAsync(temp.Path, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.Path, "tool"], cancellationToken);
-        await harness.CommitAllAsync(temp.Path, "a submodule", cancellationToken);
-
-        try
-        {
-            Assert.True((await service.SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(), cancellationToken)).Verified);
-
-            var shown = await harness.RunGitAsync(copy, ["status", "--porcelain", "--", "tool"], cancellationToken);
-
-            Assert.Equal(["D  tool", "A  tool/README.md", "A  tool/tool.sh"], shown.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')));
-            Assert.Equal("echo\n", await File.ReadAllTextAsync(Path.Combine(copy, "tool", "tool.sh"), cancellationToken));
-        }
-        finally
-        {
-            SyncKit.DeleteIfPresent(copy);
-        }
-
-        Assert.Contains(
-            Prose.Words("A submodule crosses as its files alone, with no repository of its own, so `git status` in a host's copy shows it as removed and its files as added"),
-            Prose.Document("README.md"),
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A stop that comes as one file of a request is answered ends the deletions there: the files after it stay, unanswered.
     /// Red where the stop was looked at only before the first of them.
     /// </summary>

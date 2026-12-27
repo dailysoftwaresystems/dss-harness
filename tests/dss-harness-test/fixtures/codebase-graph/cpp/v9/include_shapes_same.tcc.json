@@ -1,0 +1,1 @@
+{"nodes":[{"id":"cpp:same(T)","kind":"member","name":"same","qualified":"same","start":1,"end":1,"signature":"template <class T> T same(T of)","subKind":"function","bodyStart":1,"modifiers":["template"],"minArity":1,"maxArity":1}],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[]}

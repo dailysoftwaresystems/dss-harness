@@ -22,7 +22,8 @@ public static class AgentStepGround
     /// ever folded - and reads the main checkout besides, whose run records and logs it is pointed at; one whose record an
     /// older tool wrote with no tree reads the main checkout alone. Every agent reads the run's inputs
     /// (<see cref="OrchestratorLayout.InputsDirectoryOf"/>), the copies of the files the run's own file inputs named as it
-    /// started, which its steps read for those inputs, wherever its own tree was cut from. The tool's own state under each
+    /// started, which its steps read for those inputs, wherever its own tree was cut from - and what the run's agents
+    /// downloaded (<see cref="RunDownloads"/>), which the tool alone writes. The tool's own state under each
     /// tree it touches - its worktree, and always the main checkout, whose run records and other worktrees a write reaches
     /// from the worktree - git's own files beneath both, and every credential slot of both
     /// (<see cref="HarnessLayout.SecretSlotDirectoriesUnder"/>), every Claude Code directory and every place the
@@ -114,6 +115,13 @@ public static class AgentStepGround
         // work is folded as well as one that only reads, whichever commit its tree was cut from - a root it reads and never
         // writes, in the run's directory beside what it is handed.
         reads.Add(OrchestratorLayout.InputsDirectoryOf(workspace.RunDirectory));
+
+        // What the run's agents downloaded, kept in the main checkout, where it outlives the worktree of the one that asked:
+        // that run's directory alone, a root each of them reads and none writes.
+        if (workspace is { Downloads: { } downloads, DownloadsUnread: false })
+        {
+            reads.Add(downloads.Directory);
+        }
 
         // A worktree is written only where the agent writes: a definition's `writes: false`, and a run that only reads,
         // leave it to be read, and the work directory is all the agent writes. The tree of an agent that only reads is its

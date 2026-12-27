@@ -214,7 +214,7 @@ public sealed class JsonApiKind : IWebSearchKind
 
             try
             {
-                using var document = JsonSearchItems.AnswerOf(answer.Body);
+                var document = JsonSearchItems.AnswerOf(answer.Body);
 
                 if (JsonPath.Parse(path).Select(document.RootElement).Select(WebItemTemplate.TextOf).FirstOrDefault(text => !string.IsNullOrWhiteSpace(text)) is not { } value)
                 {
@@ -377,15 +377,15 @@ public sealed class JsonApiKind : IWebSearchKind
             : [];
 
     /// <summary>Every text in <paramref name="value"/>, member names apart, in document order, by the one walk of a document (<see cref="JsonWalk"/>), which goes down a nesting of any depth.</summary>
-    private static IEnumerable<string> Texts(JsonElement value)
-        => JsonWalk.Descendants(value).Where(place => place.Element.ValueKind == JsonValueKind.String).Select(place => place.Element.GetString()!);
+    private static IEnumerable<string> Texts(JsonPart value)
+        => JsonWalk.Descendants(value).Where(place => place.Part.ValueKind == JsonValueKind.String).Select(place => place.Part.GetString()!);
 
     /// <summary>
     /// <paramref name="body"/> with each text filled as a template - a text that is <c>{limit}</c>, <c>{page}</c> or
     /// <c>{start}</c> alone the number - written as JSON: each place in document order, by the one walk of a document
     /// (<see cref="JsonWalk"/>), an object or array closed once the walk has left it - no depth is too deep for it.
     /// </summary>
-    private static string Filled(JsonElement body, string query, WebSearchPage page, IReadOnlyDictionary<string, string> found)
+    private static string Filled(JsonPart body, string query, WebSearchPage page, IReadOnlyDictionary<string, string> found)
     {
         using var buffer = new MemoryStream();
 

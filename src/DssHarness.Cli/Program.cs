@@ -38,6 +38,7 @@ root.Subcommands.Add(RunOrchestratorCommand.Create());
 root.Subcommands.Add(ResumeOrchestratorCommand.Create());
 root.Subcommands.Add(AnswerOrchestratorCommand.Create());
 root.Subcommands.Add(AmendOrchestratorRequestCommand.Create());
+root.Subcommands.Add(NoteAgentCommand.Create());
 root.Subcommands.Add(PauseOrchestratorCommand.Create());
 root.Subcommands.Add(StopOrchestratorCommand.Create());
 root.Subcommands.Add(AskOrchestratorStatusCommand.Create());
@@ -101,6 +102,9 @@ root.Subcommands.Add(ContainExecCommand.Create());
 
 // Started by the contained step in an isolated child's place on Windows, and never typed.
 root.Subcommands.Add(IsolateExecCommand.Create());
+
+// Started by the codebase graph to read a language by a library the tool's own process does not load, and never typed.
+root.Subcommands.Add(GraphReadCommand.Create());
 
 return await RunAsync(args, atTheTerminal: true, CancellationToken.None).ConfigureAwait(false);
 

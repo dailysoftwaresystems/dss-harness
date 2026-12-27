@@ -52,6 +52,30 @@ public sealed class MachineWideFileTests
     }
 
     /// <summary>
+    /// A file every run decides by that another program holds as it is read - a scanner's look at an owner file, at the run
+    /// lock - refuses no run: it is read once it is let go. A stop of the work ends the wait, and the hold is then why it could
+    /// not be read, in the code of a file failure. Red where the first refusal is the answer.
+    /// </summary>
+    [Fact]
+    public void AFileAnotherProgramHolds_IsReadOnceItIsLetGo()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteFile("kept.json", "[1, 2]");
+        var files = new HeldReads(TestFiles.Here, path) { Refusals = 2 };
+
+        Assert.Equal([1, 2], MachineWideFile.Read<List<int>>(files, path, ex => ex.Message, "Remove it."));
+        Assert.Equal(0, files.Refusals);
+
+        files.Refusals = int.MaxValue;
+
+        using (Core.FileSystem.FileHolds.StoppedBy(new CancellationToken(canceled: true)))
+        {
+            var unread = Assert.Throws<HarnessException>(() => MachineWideFile.Read<List<int>>(files, path, ex => ex.Message, "Remove it."));
+            Assert.Equal((HarnessExit.FileFailed, HeldReads.Why + "."), (unread.ExitCode, unread.Message));
+        }
+    }
+
+    /// <summary>
     /// The lines an update gives to say once the file is let go are each said in turn whatever came before, and what could
     /// not be said is raised together once, in one step - every line's failure kept, the first first - in work linear in how
     /// many lines there are, never each raised again beside all before it (MachineWideFile.Update, EachPart.Met). Red where

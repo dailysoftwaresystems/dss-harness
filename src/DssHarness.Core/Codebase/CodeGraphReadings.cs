@@ -211,9 +211,22 @@ public sealed class CodeGraphReadings(IReadOnlyList<ICodeGraphResolver> resolver
     /// <param name="tag">The resolver's tag; empty where it answers none.</param>
     internal static string? WithBuilt(string? settings, string tag) => tag.Length == 0 ? Read(settings) : $"{Read(settings)}{Apart}{tag}";
 
-    /// <summary>What a file was read with, of the settings its extract holds: all of them but a resolver's tag of what a project's own code reaches (<see cref="WithBuilt"/>); null where it was read with none.</summary>
+    /// <summary>
+    /// The settings of an extract a file's resolver bound, tagged <paramref name="tag"/>: that tag - after what the file was read with, of one whose implementation takes settings
+    /// (<paramref name="takes"/>), so whether those are still the ones the tree gives it is told of its entry, in any process, and the file is not read again to know.
+    /// </summary>
+    /// <param name="settings">The settings the extract holds now.</param>
+    /// <param name="tag">The resolver's tag.</param>
+    /// <param name="takes">Whether its implementation takes settings (<see cref="ICodeGraphExtractor.Takes"/>).</param>
+    internal static string WithBound(string? settings, string tag, bool takes) => takes ? $"{Read(settings)}{Tied}{tag}" : tag;
+
+    /// <summary>The resolver's tag of a file it bound, of the settings its extract holds (<see cref="WithBound"/>); of one none bound, what it was read with.</summary>
     /// <param name="settings">The settings the extract holds.</param>
-    internal static string? Read(string? settings) => settings?.IndexOf(Apart) switch
+    internal static string? BoundBy(string? settings) => settings?.IndexOf(Tied) is >= 0 and var at ? settings[(at + 1)..] : settings;
+
+    /// <summary>What a file was read with, of the settings its extract holds: all of them but a resolver's tag of what a project's own code reaches (<see cref="WithBuilt"/>), or of its binding (<see cref="WithBound"/>); null where it was read with none.</summary>
+    /// <param name="settings">The settings the extract holds.</param>
+    internal static string? Read(string? settings) => settings?.IndexOfAny([Apart, Tied]) switch
     {
         null => null,
         < 0 => settings,
@@ -227,6 +240,9 @@ public sealed class CodeGraphReadings(IReadOnlyList<ICodeGraphResolver> resolver
 
     /// <summary>What stands between the settings a project's file was read with and its resolver's tag: in no digest and no tag.</summary>
     private const char Apart = '+';
+
+    /// <summary>What stands between the settings a file was read with and its resolver's tag of its binding: in no digest and no tag.</summary>
+    private const char Tied = '&';
 
     /// <summary>Whether <paramref name="resolver"/>'s reading governs the file at <paramref name="path"/> <paramref name="extractor"/> reads.</summary>
     private static bool Governs(ICodeGraphResolver resolver, ICodeGraphExtractor extractor, string path)

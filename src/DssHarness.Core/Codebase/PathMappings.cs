@@ -2,7 +2,7 @@ namespace DssHarness.Core.Codebase;
 
 /// <summary>
 /// What a TypeScript project's <c>compilerOptions.paths</c> make of each name a file of it imports, and a package's
-/// <c>typesVersions</c> of each name under it, as TypeScript 5.9.3 reads them both
+/// <c>typesVersions</c> of each name under it, as TypeScript 6.0.3 reads them both
 /// (<c>src/compiler/moduleNameResolver.ts</c>, <c>tryLoadModuleUsingPaths</c>): the one rule of which pattern a name
 /// picks, and of the files that pattern's places make of it. A name is as the code writes it - what follows the package's, for
 /// a package - and none that is a path from the importing file (<c>tryLoadModuleUsingPathsIfEligible</c>), which its reader says.

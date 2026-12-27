@@ -110,7 +110,7 @@ public sealed class JsonTokens(Stream stream)
             }
         }
 
-        return JsonDepth.ParseUtf8(_buffer.AsSpan(from, _start - from));
+        return JsonDepth.ParseUtf8(_buffer.AsSpan(from, _start - from), JsonDepth.LastStands);
     }
 
     /// <summary>

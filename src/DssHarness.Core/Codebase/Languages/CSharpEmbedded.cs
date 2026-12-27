@@ -12,57 +12,40 @@ internal static class CSharpEmbedded
     /// <summary>
     /// The C# a Razor file holds read as Razor compiles it into one class, by the C# reader: after
     /// <paramref name="head"/> - the class's opening - <paramref name="members"/> as written, and each of
-    /// <paramref name="regions"/> - the code its markup holds - a field of its own whose value is a function, its
-    /// parameters the names the markup's code declares where the region stands that it names, typed as each is declared,
-    /// holding the region's code - its parameters on lines of their own, whose types are no reference of the region's, for
-    /// the declaration names each where it stands. A region's code may stand inside another's - an expression in the markup a statement
+    /// <paramref name="regions"/> - the code its markup holds - a field of its own whose value is a function holding the
+    /// region's code. A region's code may stand inside another's - an expression in the markup a statement
     /// switches to - so each piece is written on lines of its own and every line the reader names is given back as the
-    /// host's line it stands for (<see cref="FileExtract.Relined"/>); the reader's own rules say what the code calls, makes
-    /// and uses, each region sees the class's members, and no name one region's code declares is another's. What the
-    /// reader makes of it, each field and the function it holds folded into the host's node its region stands for.
+    /// host's line it stands for (<see cref="FileExtract.Relined"/>): what the code writes, the paths it makes and the texts it
+    /// holds, each by the host's node its region stands for, into which the field and the function it holds are folded. What
+    /// its names are of is the compiler's to say, never this reading's.
     /// </summary>
     /// <param name="language">The host's implementation, whose name prefixes every id.</param>
+    /// <param name="unit">The build unit the class is compiled into, which names what it declares; null where none is known, and the host's implementation's name does.</param>
     /// <param name="path">The host's path.</param>
     /// <param name="lines">Where the host's lines begin.</param>
     /// <param name="lineCount">How many lines the host has (<see cref="CodeFileText.Lines"/>): no line past them is named.</param>
     /// <param name="head">The class's opening.</param>
     /// <param name="members">The class's members as written - its code blocks', a directive's - each where it stands in the host.</param>
-    /// <param name="regions">
-    /// The regions, each one's code a block's statements in a method of the class: a name one reads or calls by itself -
-    /// none of its own, no local's - is the instance's.
-    /// </param>
-    public static FileExtract Read(string language, string path, CodeLineIndex lines, int lineCount, string head, IReadOnlyList<(long Offset, string Code)> members, IReadOnlyList<CodeRegion> regions)
+    /// <param name="regions">The regions, each one's code a block's statements in a method of the class.</param>
+    public static FileExtract Read(string language, string? unit, string path, CodeLineIndex lines, int lineCount, string head, IReadOnlyList<(long Offset, string Code)> members, IReadOnlyList<CodeRegion> regions)
     {
         var written = new StringBuilder(head);
         var host = new List<int> { 1 };
         var hosts = new Dictionary<string, QualifiedName>(StringComparer.Ordinal);
-        var called = new HashSet<string>(StringComparer.Ordinal);
-        var given = new HashSet<int>();
 
-        // Each piece on a line of its own, the host's line it begins on said, and each line it breaks the host's next;
-        // the lines of a piece that is given (a region's parameters) kept apart.
-        void Write(long offset, string code, bool isGiven = false)
+        // Each piece on a line of its own, the host's line it begins on said, and each line it breaks the host's next.
+        void Write(long offset, string code)
         {
             var line = lines.LineAt(Math.Max(offset, 0));
 
             written.Append('\n').Append(code);
             host.Add(line);
 
-            if (isGiven)
-            {
-                given.Add(host.Count);
-            }
-
             foreach (var character in code)
             {
                 if (character == '\n')
                 {
                     host.Add(++line);
-
-                    if (isGiven)
-                    {
-                        given.Add(host.Count);
-                    }
                 }
             }
         }
@@ -85,23 +68,13 @@ internal static class CSharpEmbedded
             var name = string.Create(CultureInfo.InvariantCulture, $"__region{at + 1}");
 
             hosts[name] = region.Node;
-
-            if (region.Called)
-            {
-                called.Add(name);
-            }
-
-            Write(region.Offset, $"object {name} = async ({region.Parameters}) =>", isGiven: true);
+            Write(region.Offset, $"object {name} = async () =>");
             Write(region.Offset, $"{{ {region.Code} }};");
         }
 
         written.Append(" }");
 
-        // The types a region's parameters are written with are the ones the markup's code declares each name with, which
-        // names them where it declares it: the region names none, as the method Razor compiles both into does not - and
-        // what names a reference by its place names it where it stands once those are left out.
-        var read = CSharpExtractor.Read(language, new CodeFileInput(path, written.ToString()));
-        read = read.Kept(reference => reference.Kind != CodeEdgeKinds.References || !given.Contains(reference.Line))
+        var read = CSharpExtractor.Read(language, new CodeFileInput(path, written.ToString()) { Units = unit is null ? [] : [unit] })
             .Relined(line => FileExtract.LineWithin(host[Math.Clamp(line, 1, host.Count) - 1], lineCount));
         var frames = read.Nodes.Where(node => node.Parent is not null && hosts.ContainsKey(node.Name)).ToDictionary(node => node.Id, node => node.Name);
 
@@ -159,17 +132,6 @@ internal static class CSharpEmbedded
         {
             Frame(node.Id);
         }
-
-        // A region's own names are what the class's code reads by itself; a handler's call is given what the event gives.
-        read = read with
-        {
-            References = [.. read.References.Select(reference => !frames.TryGetValue(reference.From, out var frame) ? reference
-                : reference with
-                {
-                    Arity = called.Contains(frame) && reference.Kind == CodeEdgeKinds.Calls ? null : reference.Arity,
-                    Qualifier = reference is { Qualifier: null, Kind: CodeEdgeKinds.Uses or CodeEdgeKinds.Calls } ? new ExtractQualifier(CodeQualifierKinds.This) : reference.Qualifier,
-                })],
-        };
 
         return EmbeddedCode.Folded(read, node => frames.TryGetValue(node.Id, out var frame) ? hosts[frame] : null);
     }

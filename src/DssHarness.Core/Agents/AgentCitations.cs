@@ -101,7 +101,7 @@ public static class AgentCitations
                 kinds.Add(kind);
             }
 
-            var why = call is null ? $"{number.ToJsonString()} is the number of no call of this work" : $"call {AgentCallLog.Number(call.Call)} is a call of {call.Tool}, no {Named(kind)}";
+            var why = call is null ? $"{number.ToText()} is the number of no call of this work" : $"call {AgentCallLog.Number(call.Call)} is a call of {call.Tool}, no {Named(kind)}";
             problems.Add($"{place.Path()}: {why}");
 
             return Said(JsonSchemaSubset.Integer(number) ?? 0, string.Empty, string.Empty, why);

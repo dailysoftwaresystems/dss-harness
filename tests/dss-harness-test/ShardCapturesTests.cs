@@ -14,7 +14,7 @@ namespace DssHarness.Tests;
 /// Each is of the project's whole run, or of the listing its strategy asks for, in <c>fixtures/shards</c> by the name
 /// given here; a listing Playwright wrote of one project's file is named for that project as well. GoogleTest's are of
 /// <see cref="ShardProjects.GoogleTest"/>; Catch2's are of <see cref="ShardProjects.Catch2Names"/>, a program its strategy
-/// refuses to split, and so are held to that refusal; PHPUnit's are of 13.4 and of 10.5.
+/// refuses to split, and so are held to that refusal; PHPUnit's are of 13.4.
 /// </remarks>
 public sealed class ShardCapturesTests : IDisposable
 {
@@ -36,7 +36,6 @@ public sealed class ShardCapturesTests : IDisposable
     [InlineData("dart")]
     [InlineData("flutter")]
     [InlineData("phpunit")]
-    [InlineData("phpunit-10")]
     public async Task What_a_runner_reports_is_what_it_listed(string folder)
     {
         var capture = _captures.Of(folder);
@@ -108,32 +107,5 @@ public sealed class ShardCapturesTests : IDisposable
             XDocument.Parse(_captures.Text("catch2", "list.xml")).Descendants("Name").Select(name => name.Value).Order(StringComparer.Ordinal));
         Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(_captures.Text("catch2", capture.Report))), reported.Add));
         Assert.Equal(capture.Project.Reports, reported.Select(test => test.Full).Order(StringComparer.Ordinal));
-    }
-
-    /// <summary>
-    /// PHPUnit 10.5 lists every test whatever filter or group its command gives with the listing, and says that it passed
-    /// over that option: what it printed is refused, naming the option, and no test is run.
-    /// </summary>
-    /// <param name="printed">What it printed as it wrote that listing.</param>
-    /// <param name="option">The option its command gave, with its value.</param>
-    [Theory]
-    [InlineData("filtered.txt", "--filter|CartTest")]
-    [InlineData("grouped.txt", "--group|default")]
-    public async Task What_PHPUnit_10_says_of_a_listing_that_passes_over_its_command_is_refused(string printed, string option)
-    {
-        var capture = _captures.Of("phpunit-10");
-
-        ShardCaptures.Captured("phpunit-10", capture.Strategy, Directory.Exists);
-
-        var said = capture with
-        {
-            Command = $"{capture.Command}|{option}",
-            Answer = (command, at) => capture.Answer(command, at) with { Output = ShardFixtures.Text("phpunit-10", printed) },
-        };
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => capture.Strategy.ListAsync(_captures.Tests(said), TestContext.Current.CancellationToken));
-
-        Assert.Equal(
-            (HarnessExit.CommandFailed, $"PHPUnit lists its tests whatever '{option.Split('|')[0]}' chooses, as 11.5 and later do not. No test was run."),
-            (refused.ExitCode, refused.Message));
     }
 }

@@ -18,6 +18,11 @@ public sealed class AgentStepGroundTests
     /// <summary>The run's inputs, in the run's directory every workspace here names: a root every agent of the run reads.</summary>
     private static readonly string Inputs = Path.Combine("C:/source/repo/.orchestrators/r1", "inputs");
 
+    /// <summary>What the run's agents downloaded, that run's directory alone, in the main checkout.</summary>
+    private static readonly string Downloaded = Path.Combine("C:/source/repo", ".downloads", "r1-20261225-123005");
+
+    private static readonly DssHarness.Core.Repository.RunDownloads Downloads = DssHarness.Core.Repository.RunDownloads.OfRun("C:/source/repo", "r1", new DateTimeOffset(2026, 12, 25, 12, 30, 5, TimeSpan.Zero));
+
     /// <summary>
     /// An agent whose work is folded writes its worktree and its work directory and reads them, the main checkout unread -
     /// and reads the run's inputs besides, the copies of the files the run's own file inputs named as it started, which
@@ -30,12 +35,12 @@ public sealed class AgentStepGroundTests
             new HarnessConfig(),
             Definition(),
             Step(),
-            new AgentWorkspace("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1"),
+            new AgentWorkspace("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1") { Downloads = Downloads },
             webSearchGiven: false,
             hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
         Assert.Equal("C:/trees/w1", ground.WorkingDirectory);
-        Assert.Equal(["C:/trees/w1", "C:/runs/r1/agents/a1/work", Inputs], ground.ReadRoots);
+        Assert.Equal(["C:/trees/w1", "C:/runs/r1/agents/a1/work", Inputs, Downloaded], ground.ReadRoots);
         Assert.Equal(["C:/trees/w1", "C:/runs/r1/agents/a1/work"], ground.WritableRoots);
     }
 
@@ -57,7 +62,7 @@ public sealed class AgentStepGroundTests
             config,
             definition: null,
             Step(),
-            new AgentWorkspace(null, "C:/source/repo/.orchestrators/r1/work/a1", "C:/source/repo", [], "C:/source/repo/.orchestrators/r1/work/a1", "C:/source/repo/.orchestrators/r1"),
+            new AgentWorkspace(null, "C:/source/repo/.orchestrators/r1/work/a1", "C:/source/repo", [], "C:/source/repo/.orchestrators/r1/work/a1", "C:/source/repo/.orchestrators/r1") { Downloads = Downloads },
             webSearchGiven: false,
             hidden,
             readsOnly: true);
@@ -82,7 +87,7 @@ public sealed class AgentStepGroundTests
     [Fact]
     public void AReadOnlyAgentWorksInItsOwnTree_WritesItAndItsWorkDirectory_AndReadsTheMainCheckout()
     {
-        var tree = new AgentWorkspace("C:/trees/o1/a1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/o1/a1", "C:/source/repo/.orchestrators/r1") { OnlyReads = true };
+        var tree = new AgentWorkspace("C:/trees/o1/a1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/o1/a1", "C:/source/repo/.orchestrators/r1") { OnlyReads = true, Downloads = Downloads };
         var writesNothing = new AgentDefinition("reviewer", "what it is for", "the system prompt", Writes: false);
 
         foreach (var definition in new[] { Definition(), writesNothing })
@@ -90,7 +95,7 @@ public sealed class AgentStepGroundTests
             var ground = AgentStepGround.Of(new HarnessConfig(), definition, Step(), tree, webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
             Assert.Equal("C:/trees/o1/a1", ground.WorkingDirectory);
-            Assert.Equal(["C:/trees/o1/a1", "C:/runs/r1/agents/a1/work", "C:/source/repo", Inputs], ground.ReadRoots);
+            Assert.Equal(["C:/trees/o1/a1", "C:/runs/r1/agents/a1/work", "C:/source/repo", Inputs, Downloaded], ground.ReadRoots);
             Assert.Equal(["C:/trees/o1/a1", "C:/runs/r1/agents/a1/work"], ground.WritableRoots);
             Assert.Equal(["C:/trees/o1/a1", "C:/source/repo"], ground.Trees);
         }
@@ -98,7 +103,7 @@ public sealed class AgentStepGroundTests
         var advice = AgentStepGround.Of(new HarnessConfig(), writesNothing, Step(), tree with { WorkDirectory = "C:/runs/r1/advice/1/work" }, webSearchGiven: false, hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None, readsOnly: true);
 
         Assert.Equal(["C:/runs/r1/advice/1/work"], advice.WritableRoots);
-        Assert.Equal(["C:/trees/o1/a1", "C:/runs/r1/advice/1/work", "C:/source/repo", Inputs], advice.ReadRoots);
+        Assert.Equal(["C:/trees/o1/a1", "C:/runs/r1/advice/1/work", "C:/source/repo", Inputs, Downloaded], advice.ReadRoots);
     }
 
     /// <summary>
@@ -112,11 +117,11 @@ public sealed class AgentStepGroundTests
             new HarnessConfig(),
             Definition(),
             Step(),
-            new AgentWorkspace(null, "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/runs/r1/agents/a1/work", "C:/source/repo/.orchestrators/r1"),
+            new AgentWorkspace(null, "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/runs/r1/agents/a1/work", "C:/source/repo/.orchestrators/r1") { Downloads = Downloads },
             webSearchGiven: false,
             hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
-        Assert.Equal(["C:/runs/r1/agents/a1/work", "C:/source/repo", Inputs], ground.ReadRoots);
+        Assert.Equal(["C:/runs/r1/agents/a1/work", "C:/source/repo", Inputs, Downloaded], ground.ReadRoots);
         Assert.Equal(["C:/runs/r1/agents/a1/work"], ground.WritableRoots);
     }
 
@@ -184,7 +189,7 @@ public sealed class AgentStepGroundTests
         {
             Assert.Equal(["C:/runs/r1/agents/a1/work"], ground.WritableRoots);
             Assert.Equal("C:/trees/w1", ground.WorkingDirectory);
-            Assert.Equal(["C:/trees/w1", "C:/runs/r1/agents/a1/work", Inputs], ground.ReadRoots);
+            Assert.Equal(["C:/trees/w1", "C:/runs/r1/agents/a1/work", Inputs, Downloaded], ground.ReadRoots);
         }
     }
 
@@ -236,7 +241,7 @@ public sealed class AgentStepGroundTests
             new HarnessConfig(),
             Definition(),
             Step(),
-            new AgentWorkspace(null, "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/runs/r1/agents/a1/work", "C:/source/repo/.orchestrators/r1"),
+            new AgentWorkspace(null, "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/runs/r1/agents/a1/work", "C:/source/repo/.orchestrators/r1") { Downloads = Downloads },
             webSearchGiven: false,
             hidden: DssHarness.Core.Agents.Isolation.HiddenGround.None);
 
@@ -321,7 +326,7 @@ public sealed class AgentStepGroundTests
 
     /// <summary>A workspace over a worktree, the shape most of the tests use.</summary>
     private static AgentWorkspace Workspace()
-        => new("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1");
+        => new("C:/trees/w1", "C:/runs/r1/agents/a1/work", "C:/source/repo", [], "C:/trees/w1", "C:/source/repo/.orchestrators/r1") { Downloads = Downloads };
 
     /// <summary>An agent definition, with what a test changes of it.</summary>
     private static AgentDefinition Definition(IReadOnlyList<string>? restrictions = null)

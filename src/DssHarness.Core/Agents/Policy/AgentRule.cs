@@ -4,7 +4,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Agents.Policy;
 
 /// <summary>
-/// The kind of action a rule refuses. A <c>Run</c> rule, of commands, is none: no agent runs a command, so one declared
+/// The kind of action a rule refuses. A <c>Run</c> rule, of commands, is none: no agent runs a command line, so one declared
 /// is refused where its file is read (<see cref="AgentRule.IsRetired"/>).
 /// </summary>
 public enum AgentRuleVerb
@@ -27,7 +27,7 @@ public enum AgentRuleVerb
 /// </summary>
 /// <remarks>
 /// <para>
-/// A <c>Run</c> rule, of commands, is read no more: no agent runs a command, so one a configuration, a
+/// A <c>Run</c> rule, of commands, is read no more: no agent runs a command line, so one a configuration, a
 /// definition or a workflow declares is refused where its file is read, saying to delete it
 /// (<see cref="IsRetired"/>), and one an earlier release kept is dropped, said.
 /// </para>
@@ -70,7 +70,7 @@ public sealed class AgentRule
     /// Why a <c>Run</c> rule no longer applies (<see cref="IsRetired"/>): the reason a declared one is refused with, and
     /// the reason one an earlier release kept is said with as it is dropped (<see cref="Orchestration.Flow.FrozenDefinition.Dropped"/>).
     /// </summary>
-    public const string RetiredWhy = "no agent runs a command - the leg tools run only what config.json declares";
+    public const string RetiredWhy = "no agent runs a command line, and no rule narrows which program its run capability runs";
 
     /// <summary>
     /// Why <paramref name="rule"/> is no rule a configuration, a definition or a workflow may declare, or
@@ -136,7 +136,7 @@ public sealed class AgentRule
 
     /// <summary>
     /// Whether <paramref name="rule"/> is a <c>Run</c> rule: one an earlier release read, which this one refuses where it is
-    /// declared - no agent runs a command - and drops, saying so, from what an earlier release kept: a run's frozen definition
+    /// declared - no agent runs a command line - and drops, saying so, from what an earlier release kept: a run's frozen definition
     /// (<see cref="Orchestration.Flow.FrozenDefinition"/>) and a file it kept (<see cref="Orchestration.Flow.DefinitionReading.Kept"/>),
     /// never applied.
     /// </summary>

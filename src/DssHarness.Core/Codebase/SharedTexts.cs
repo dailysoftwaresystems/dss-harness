@@ -73,6 +73,7 @@ internal sealed class SharedTexts
         }
 
         qualifier.Name?.Share(this);
+        qualifier.Or?.Name?.Share(this);
         return qualifier;
     }
 

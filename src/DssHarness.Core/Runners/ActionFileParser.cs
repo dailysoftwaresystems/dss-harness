@@ -258,22 +258,8 @@ public sealed class ActionFileParser(
             throw Refuse(path, problems);
         }
 
-        foreach (var step in steps.Where(step => step.PlainLine))
-        {
-            _output.Warn("run", PlainLineWarning(path, step));
-        }
-
         return new ActionFile(path, name, description, inputs, steps);
     }
-
-    /// <summary>
-    /// What every read of an action file says of a step whose <c>run</c> is one plain line: deprecated, and going.
-    /// </summary>
-    /// <param name="path">The action file.</param>
-    /// <param name="step">The step.</param>
-    internal static string PlainLineWarning(string path, ActionStep step)
-        => $"'{path}': step '{step.Name}' writes its 'run' as one plain line, read as {CommandList.Sequence([.. step.Commands.Select(command => command.Arguments)])} "
-            + "with no shell between; plain lines are deprecated and go in a coming release - write it as that list, the official form.";
 
     /// <summary>
     /// Holds each input of a kind but <c>choice</c> to where its value may stand, by no grammar: a word of its own, whole,
@@ -1280,8 +1266,7 @@ public sealed class ActionFileParser(
         }
 
         var action = ReadUses(usesNode, uses, runNode is not null, node, problems);
-        var plainLine = false;
-        var commands = runNode is null ? [] : ReadCommands(runNode, problems, out plainLine);
+        var commands = runNode is null ? [] : ReadCommands(runNode, problems);
 
         var needs = needsNode is null ? [] : ReadNeeds(needsNode, name, manual, runOn, earlier, problems);
         IReadOnlyList<ActionInput> stepInputs = inputsNode is null ? [] : [.. ReadInputs(inputsNode, $"step '{name}' inputs", problems)];
@@ -1330,7 +1315,6 @@ public sealed class ActionFileParser(
             Uses = action,
             Reference = reference,
             Commands = commands,
-            PlainLine = plainLine,
             WorkingDirectory = workingDirectory,
             WorkingDirectoryRoot = workingDirectoryRoot,
             RunOn = runOn,
@@ -1634,27 +1618,12 @@ public sealed class ActionFileParser(
     /// write (<see cref="CommandLineText.ReadAs"/>); and so are a run holding no command, a command that is no list, holds
     /// no word or names no program, and a word that is no single value.
     /// </summary>
-    /// <remarks>
-    /// Deprecated, and read until it goes: text that is one plain line - one command, no quote and no shell character - is
-    /// read as its words split by white space alone (<see cref="CommandLineText.Plain"/>), and every read of it warns
-    /// (<see cref="ActionStep.PlainLine"/>).
-    /// </remarks>
     /// <param name="node">The <c>run</c> value.</param>
     /// <param name="problems">Where problems are collected.</param>
-    /// <param name="plainLine">Whether it was read from one plain line.</param>
-    private static IReadOnlyList<ActionCommand> ReadCommands(YamlNode node, List<string> problems, out bool plainLine)
+    private static IReadOnlyList<ActionCommand> ReadCommands(YamlNode node, List<string> problems)
     {
         const string Form = "a list of commands, each a list of words - its program, then its arguments - such as "
             + "[[\"cmake\", \"--build\", \"build\"], [\"ctest\"]]";
-
-        plainLine = false;
-
-        if (node is YamlScalarNode { Value: { } plain } && CommandLineText.Plain(plain) is { } split)
-        {
-            plainLine = true;
-
-            return [new ActionCommand((int)node.Start.Line, split)];
-        }
 
         if (node is YamlScalarNode { Value: { } text })
         {

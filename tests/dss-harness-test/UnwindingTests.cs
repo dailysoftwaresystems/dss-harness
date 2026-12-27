@@ -130,6 +130,8 @@ public sealed class UnwindingTests
             return bound;
         }
 
+        public bool TellsOfGenerators(CodeGraphFile file) => true;
+
         public Task<CodeGraphGenerated> GeneratingAsync(CodeGraphGenerating request, CancellationToken cancellationToken = default)
         {
             Told.Add(_made.Count);

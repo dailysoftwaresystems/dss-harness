@@ -51,7 +51,7 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(CodeFileStates.Outlined, manifest.Files["README.md"].State);
         Assert.Equal(CodeFileStates.Listed, manifest.Files["notes.txt"].State);
         Assert.Equal(CodeFileStates.Binary, manifest.Files["logo.bin"].State);
-        Assert.Equal("9.9.9", manifest.Tool);
+        Assert.Equal("19.9.9", manifest.Tool);
         Assert.Equal(graph.Tree, manifest.Tree);
         Assert.Equal(manifest.Digest, symbols.Graph);
         Assert.Contains(symbols.Edges, edge => edge is { From: "toy:A", To: "toy:B", Kind: CodeEdgeKinds.Instantiates, Confidence: CodeConfidences.Doubted });
@@ -170,7 +170,7 @@ public sealed class CodebaseGraphServiceTests
     public async Task AConfigurationsChangedSettings_ReadTheFilesThatTakeThemAgain_AndNoOther()
     {
         using var graph = await Graph.CreateAsync();
-        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
+        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor()).Resolving();
         graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\n");
         graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert True\n");
         graph.Write("web/test_page.py", "def test_page():\n    assert True\n");
@@ -1027,7 +1027,7 @@ public sealed class CodebaseGraphServiceTests
     public async Task ASyncByPaths_SweepsTheExtractItsOwnReadWrote_ThatAReadUnderTheSettingsMovedReplaced()
     {
         using var graph = await Graph.CreateAsync();
-        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
+        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor()).Resolving();
         graph.Write("pytest.ini", "[pytest]\npython_files = test_*.py\npython_functions = check\n");
         graph.Write("tests/test_a.py", "def check_a():\n    assert True\n");
         await graph.CommitAsync();
@@ -1062,7 +1062,7 @@ public sealed class CodebaseGraphServiceTests
         await graph.SyncAsync();
         reads.Bytes = 0;
 
-        using var read = (await graph.Service.ReadOnlyAsync(graph.Run, null, TestContext.Current.CancellationToken))!;
+        using var read = (await graph.Service.ReadOnlyAsync(graph.Run, null, null, TestContext.Current.CancellationToken))!;
 
         Assert.Equal(0, reads.Bytes);
         Assert.Equal(["toy:A"], read.Extract("a.toy")!.Nodes.Select(node => node.Id));
@@ -1959,19 +1959,19 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
-    /// Where a tree's C# reading cannot be had, each file whose implementation reads a name by it - a project and a
-    /// <c>.props</c>, each with a <c>Using</c> item - says that name untold with why, its extract held by that reading's key; a
-    /// solution and an XML data file of the same tree, whose implementations read none by it, hold no key and no such mark.
-    /// Red where a file's kind is not what says whose names it reads.
+    /// Where a tree's SDK is not told, each file whose implementation reads a name by C#'s reading - a project and a <c>.props</c>, each with a <c>Using</c> item - has that name read as an SDK's reads it, by the compiler
+    /// the tool ships with, whose key it is held by, so once an SDK is told it is read again; what binds the project is lacking, with why. A solution and an XML data file of the same tree, whose implementations read none
+    /// by it, hold no key. Red where a reading no SDK bound is held as one's.
     /// </summary>
     [Fact]
-    public async Task ATreesUsingItems_AreUntoldWhereItsReadingCannotBeHad_AndNoFileThatHoldsNoneIs()
+    public async Task ATreesUsingItems_AreReadByTheToolsOwnCompiler_WhereNoSdkIsTold_AndAgainOnceOneIs()
     {
         using var graph = await Graph.CreateAsync();
         graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
         graph.Msbuild.Installed = false;
         const string Using = "<Project>\n  <ItemGroup>\n    <Using Include=\"A.B\" />\n  </ItemGroup>\n</Project>\n";
         graph.Write("App.csproj", Using.Replace("<Project>", "<Project Sdk=\"Microsoft.NET.Sdk\">", StringComparison.Ordinal));
+        graph.Write("A.cs", "class A { }\n");
         graph.Write("Directory.Build.props", Using);
         graph.Write("App.slnx", "<Solution>\n</Solution>\n");
         graph.Write("pom.xml", "<project>\n  <artifactId>app</artifactId>\n</project>\n");
@@ -1979,18 +1979,59 @@ public sealed class CodebaseGraphServiceTests
         await graph.SyncAsync();
         var (_, why) = await new CSharpCompilers(graph.Msbuild, graph.Harness.FileSystem, TestHost.System).SdkAsync(graph.Tree, TestContext.Current.CancellationToken);
         var files = graph.Manifest().Files;
+        var key = CodeGraphReadings.Digest(null, [], $"C# by SDK '{CSharpCompilers.NoSdk}''s compiler {CSharpBoundWith.Running(CSharpCompilers.NoSdk).Compiler}");
         var read = (await graph.ReadOnlyAsync())!;
-        var key = CodeGraphReadings.Digest(null, [], $"untold: {why}");
-        string[] untold = [$"a Using item whose names the tree's csharp reading reads, which cannot be had: {why} - a namespace, a type or an alias every C# file of its project imports, not told"];
+        var props = read.Extract("Directory.Build.props")!;
 
         Assert.NotNull(why);
-        Assert.Equal([key, key, null, null], new[] { "App.csproj", "Directory.Build.props", "App.slnx", "pom.xml" }.Select(path => files[path].Settings));
-        Assert.Equal(untold, Usings("App.csproj"));
-        Assert.Equal(untold, Usings("Directory.Build.props"));
-        Assert.Empty(Usings("App.slnx"));
-        Assert.Empty(Usings("pom.xml"));
+        Assert.Equal([key, key, null, null], new[] { "App.csproj", "Directory.Build.props", "App.slnx", "pom.xml" }.Select(path => CodeGraphReadings.Read(files[path].Settings)));
+        Assert.All(new[] { "App.csproj", "Directory.Build.props" }, path => Assert.DoesNotContain(read.Extract(path)!.Dynamic, mark => mark.Kind == MsbuildItems.UnseenUsing));
+        Assert.Contains(why, Assert.Single(new CodebaseGraphQueries(read).Affecting.Lacking).Lack.Why, StringComparison.Ordinal);
 
-        IEnumerable<string> Usings(string path) => read.Extract(path)!.Dynamic.Where(mark => mark.Kind == MsbuildItems.UnseenUsing).Select(mark => mark.Why);
+        graph.Msbuild.Installed = true;
+        await graph.SyncAsync();
+
+        Assert.NotEqual(key, graph.Manifest().Files["Directory.Build.props"].Settings);
+        Assert.Equal(Told(props), Told((await graph.ReadOnlyAsync())!.Extract("Directory.Build.props")!));
+
+        static string Told(FileExtract extract) => System.Text.Json.JsonSerializer.Serialize(extract);
+    }
+
+    /// <summary>
+    /// Where a resolver's reading of C# cannot be had, a sync says of each <c>Using</c> item - a project's and a <c>.props</c>'s - that its names are not told, with why, each file held by that reading's key; one whose
+    /// implementation reads no name by it holds neither. Once the reading is had, each is read again and says it no more.
+    /// </summary>
+    [Fact]
+    public async Task ATreesUsingItems_AreUntoldWithWhy_WhereAResolversReadingCannotBeHad_UntilItIs()
+    {
+        var reading = new ReadingResolver(new CSharpExtractor()) { Language = "csharp", Reads = ["csharp"], Untold = "no compiler" };
+        using var graph = (await Graph.CreateAsync()).Over([.. CodeGraphExtractors.OfThisBuild.All]).Resolving(reading);
+        const string Using = "<Project>\n  <ItemGroup>\n    <Using Include=\"A.B\" />\n  </ItemGroup>\n</Project>\n";
+        graph.Write("App.csproj", Using);
+        graph.Write("Directory.Build.props", Using);
+        graph.Write("App.slnx", "<Solution>\n</Solution>\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        string[] read = ["App.csproj", "Directory.Build.props"];
+        const string Untold = "a Using item whose names the tree's csharp reading reads, which cannot be had: no compiler - a namespace, a type or an alias every C# file of its project imports, not told";
+
+        var untold = await SaidAsync();
+        Assert.Equal([Untold, Untold], read.Select(path => Assert.Single(untold[path].Usings)));
+        Assert.All(read, path => Assert.Equal(CodeGraphReadings.Digest(null, [], "untold: no compiler"), untold[path].Settings));
+        Assert.Equal((null, 0), (untold["App.slnx"].Settings, untold["App.slnx"].Usings.Count));
+
+        reading.Untold = null;
+        await graph.SyncAsync();
+
+        var had = await SaidAsync();
+        Assert.All(read, path => Assert.Empty(had[path].Usings));
+        Assert.All(read, path => Assert.NotEqual(untold[path].Settings, had[path].Settings));
+
+        async Task<Dictionary<string, (string? Settings, IReadOnlyList<string> Usings)>> SaidAsync()
+        {
+            var held = (await graph.ReadOnlyAsync())!;
+            return read.Append("App.slnx").ToDictionary(path => path, path => (graph.Manifest().Files[path].Settings, (IReadOnlyList<string>)[.. held.Extract(path)!.Dynamic.Where(mark => mark.Kind == MsbuildItems.UnseenUsing).Select(mark => mark.Why)]), StringComparer.Ordinal);
+        }
     }
 
     /// <summary>
@@ -2122,7 +2163,7 @@ public sealed class CodebaseGraphServiceTests
         /// <summary>How many links bound a tree by it.</summary>
         public int Bound => _bound;
 
-        public string Language => _toy.Language;
+        public string Language { get; init; } = "toy";
 
         public IResolverPreparationEntry? Preparation => null;
 
@@ -2547,7 +2588,7 @@ public sealed class CodebaseGraphServiceTests
             }
         };
         var made = new CancellationTokenSource();
-        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, made.Token))!;
+        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, null, made.Token))!;
 
         // The call that made the view ends: its stop is stopped, and let go.
         made.Cancel();
@@ -2630,7 +2671,7 @@ public sealed class CodebaseGraphServiceTests
 
         // The view's own stop is stopped as the move waits for another program to let go of the file.
         var files = new StoppedWhileHeld(graph.Harness.FileSystem, nameof(IFileSystem.ReplaceFileAsync), made);
-        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, made.Token))!;
+        using var read = (await graph.WithFiles(files).Service.ReadOnlyAsync(graph.Run, null, null, made.Token))!;
 
         Assert.Null(CodebaseGraphRead.Asking);
         Assert.Null(read.Extract("a.toy"));
@@ -2853,7 +2894,7 @@ public sealed class CodebaseGraphServiceTests
         var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.SyncAsync());
 
         Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
-        Assert.StartsWith($"git could not list '{graph.Tree}' for the codebase graph: Could not resolve 'HEAD': ", refused.Message, StringComparison.Ordinal);
+        Assert.StartsWith($"git could not list '{graph.Tree}' for the codebase graph: Could not read the working tree's status: ", refused.Message, StringComparison.Ordinal);
         Assert.False(File.Exists(graph.Run.GraphManifestFile));
     }
 
@@ -2891,7 +2932,8 @@ public sealed class CodebaseGraphServiceTests
         var listing = 0;
         var most = 0;
 
-        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        // A whole listing begins with its working files, and ends with its index.
+        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             lock (gate)
             {
@@ -2899,18 +2941,18 @@ public sealed class CodebaseGraphServiceTests
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(150), call.ArgAt<CancellationToken>(1));
-            return await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
+            return await real.ListWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
         });
-        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
-            var working = await real.ListWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
+            var indexed = await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
 
             lock (gate)
             {
                 listing--;
             }
 
-            return working;
+            return indexed;
         });
 
         graph.WithGit(git);
@@ -3065,7 +3107,7 @@ public sealed class CodebaseGraphServiceTests
                 (await graph.Service.CheckAsync(graph.Request(), [], token)).Read.Dispose();
             }
 
-            (await graph.Service.ReadOnlyAsync(graph.Run, null, token))!.Dispose();
+            (await graph.Service.ReadOnlyAsync(graph.Run, null, null, token))!.Dispose();
         });
 
         Assert.Empty(Directory.EnumerateFiles(graph.Run.GraphSyncsDirectory));
@@ -3181,7 +3223,7 @@ public sealed class CodebaseGraphServiceTests
                 && graph.Manifest().Digest != before && Interlocked.Exchange(ref armed, 0) == 1)
             {
                 Volatile.Write(ref extracts, 0);
-                using var read = reader.ReadOnlyAsync(graph.Run, "w", TestContext.Current.CancellationToken).GetAwaiter().GetResult()!;
+                using var read = reader.ReadOnlyAsync(graph.Run, "w", null, TestContext.Current.CancellationToken).GetAwaiter().GetResult()!;
                 met = (graph.View("w").Base, read.View, new CodebaseGraphQueries(read).Resolve("B") is GraphResolve.Found);
             }
         };
@@ -3249,7 +3291,7 @@ public sealed class CodebaseGraphServiceTests
 
         graph.WithFiles(files);
         graph.Write("a.toy", "class A\nclass Moved\n");
-        var answer = Task.Run(() => reader.ReadOnlyAsync(graph.Run, "w", TestContext.Current.CancellationToken), TestContext.Current.CancellationToken);
+        var answer = Task.Run(() => reader.ReadOnlyAsync(graph.Run, "w", null, TestContext.Current.CancellationToken), TestContext.Current.CancellationToken);
         Assert.True(begun.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
         await graph.SyncAsync();
         using var answered = (await answer)!;
@@ -3352,6 +3394,7 @@ public sealed class CodebaseGraphServiceTests
         var asked = new List<string[]>();
         var resolver = Substitute.For<ICodeGraphResolver>();
         resolver.Language.Returns("toy");
+        resolver.Languages.Returns(["toy"]);
         resolver.Reads.Returns([]);
         resolver.UnitsOfAsync(Arg.Any<CodeGraphTree>(), Arg.Any<Func<string, FileExtract?>>(), Arg.Any<IReadOnlySet<string>>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
@@ -3993,7 +4036,7 @@ public sealed class CodebaseGraphServiceTests
         var mostOfOne = 0;
         var most = 0;
 
-        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
             var tree = call.ArgAt<string>(0);
 
@@ -4005,20 +4048,20 @@ public sealed class CodebaseGraphServiceTests
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(200), call.ArgAt<CancellationToken>(1));
-            return await real.ListIndexAsync(tree, call.ArgAt<CancellationToken>(1));
+            return await real.ListWorkingFilesAsync(tree, call.ArgAt<CancellationToken>(1));
         });
 
-        // A whole listing ends with its working files.
-        git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        // A whole listing begins with its working files, and ends with its index.
+        git.ListIndexAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
         {
-            var working = await real.ListWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
+            var indexed = await real.ListIndexAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1));
 
             lock (gate)
             {
                 listing[call.ArgAt<string>(0)]--;
             }
 
-            return working;
+            return indexed;
         });
 
         graph.WithGit(git);
@@ -4491,7 +4534,7 @@ public sealed class CodebaseGraphServiceTests
         };
 
         _ = await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
-        using var read = (await first.ReadOnlyAsync(graph.Run, null, TestContext.Current.CancellationToken))!;
+        using var read = (await first.ReadOnlyAsync(graph.Run, null, null, TestContext.Current.CancellationToken))!;
 
         Assert.Equal(0, armed);
         Assert.Equal(graph.Manifest().Digest, read.Symbols.Graph);
@@ -4618,7 +4661,7 @@ public sealed class CodebaseGraphServiceTests
         await graph.CommitAsync();
         await graph.SyncAsync();
         var manifest = graph.Manifest();
-        var line = new CodeGraphManifestChange(manifest.Journal!, "9.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
+        var line = new CodeGraphManifestChange(manifest.Journal!, "19.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
         File.WriteAllText(graph.Run.GraphJournalFile, JsonSerializer.Serialize(line, JsonStateFile.LineOptions) + "\n");
         var unread = Assert.Throws<HarnessException>(() => graph.Store.ReadGraphManifest(graph.Run)).Cause;
         graph.Write("a.toy", "class A\nclass Aa\n");
@@ -4678,7 +4721,7 @@ public sealed class CodebaseGraphServiceTests
         await graph.CommitAsync();
         await graph.WithFiles(files).SyncAsync();
         var manifest = graph.Manifest();
-        var line = new CodeGraphManifestChange(manifest.Journal!, "9.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
+        var line = new CodeGraphManifestChange(manifest.Journal!, "19.9.9", manifest.Head, false, DateTimeOffset.UnixEpoch, new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal), ["gone.toy"], manifest.Digest, JournalLines.MadeName());
         var bad = JsonSerializer.Serialize(line, JsonStateFile.LineOptions) + "\n";
         File.WriteAllText(graph.Run.GraphJournalFile, bad);
         var unread = Assert.Throws<HarnessException>(() => graph.Store.ReadGraphManifest(graph.Run)).Cause;
@@ -6745,6 +6788,48 @@ public sealed class CodebaseGraphServiceTests
     }
 
     /// <summary>
+    /// A base a person has made again whole leaves each view as it is read, and marks itself: a view's next sync, of the whole tree or of a path, in this
+    /// process or another, reads its own files anew and goes by the base's as they were bound again; the one after it reads none. A sync of the base
+    /// that is no rebuild marks nothing. Red where a view keeps what it held before the rebuild, or reads its files at every sync after.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ABaseMadeAgainWhole_HasEachViewReadItsOwnFilesAnew_AtItsNextSync(bool paths, bool restarted)
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        graph.Write("b.toy", "class B\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var worktree = await graph.WorktreeAsync("one");
+        await File.WriteAllTextAsync(Path.Combine(worktree, "a.toy"), "class A\nclass Own\n", TestContext.Current.CancellationToken);
+        await graph.SyncViewAsync("one", worktree);
+        Assert.Null(graph.Manifest().MadeAgain);
+
+        await graph.SyncAsync(rebuild: true);
+        var mark = graph.Manifest().MadeAgain;
+        Assert.NotNull(mark);
+
+        using (var read = (await graph.ReadOnlyAsync("one"))!)
+        {
+            Assert.Contains(read.Extract("a.toy")!.Nodes, node => node.Name == "Own");
+        }
+
+        graph.Write("a.toy", "class A\nclass More\n");
+        await graph.SyncAsync();
+        Assert.Equal(mark, graph.Manifest().MadeAgain);
+
+        var now = restarted ? graph.Restarted() : graph;
+        Assert.Equal(1, await AgainAsync());
+        Assert.Equal(0, await AgainAsync());
+
+        async Task<int> AgainAsync()
+            => paths ? (await now.Service.SyncPathsAsync(now.Request("one", worktree), ["a.toy"], TestContext.Current.CancellationToken))!.Extracted : (await now.SyncViewAsync("one", worktree)).Extracted;
+    }
+
+    /// <summary>
     /// A file written while it was read keeps nothing, though it was put back as it was before git was asked of it again:
     /// its time moved while it was read, and the bytes read were none of what git lists.
     /// </summary>
@@ -7396,13 +7481,20 @@ public sealed class CodebaseGraphServiceTests
         git.ResolveCommitAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => real.ResolveCommitAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<CancellationToken>(2)));
         git.ListNamesChangedBetweenAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => real.ListNamesChangedBetweenAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<string>(2), call.ArgAt<CancellationToken>(3)));
         git.HashWorkingFilesAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).Returns(call => real.HashWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<IReadOnlyList<string>>(1), call.ArgAt<CancellationToken>(2)));
+
+        // The two told by one git, asked of what stands for each here: a test that answers one otherwise answers both.
+        git.ListWorkingFilesAtHeadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            var head = await git.ResolveCommitAsync(call.ArgAt<string>(0), "HEAD", call.ArgAt<CancellationToken>(1));
+            return (await git.ListWorkingFilesAsync(call.ArgAt<string>(0), call.ArgAt<CancellationToken>(1)), head);
+        });
         return git;
     }
 
     /// <summary>
     /// A resolver of a language no implementation of the graph reads is wiring that could bind no file: the service refuses
     /// it, naming its language, where it is made - never passing over it in silence at each sync - and takes each of this
-    /// build's with this build's implementations.
+    /// build's with this build's implementations, and one that binds several languages with an implementation of one of them.
     /// </summary>
     [Fact]
     public void AResolverOfALanguageNoImplementationReads_IsRefused_NamingItsLanguage()
@@ -7410,10 +7502,13 @@ public sealed class CodebaseGraphServiceTests
         var harness = new HarnessFactory();
         var resolvers = CodeGraphResolvers.OfThisBuild(harness.ProcessRunner, harness.FileSystem, harness.OrchestrationStore, TestHost.System);
 
-        var refused = Assert.Throws<ArgumentException>(() => new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, new CodeGraphExtractors([new ListedExtractor(), new MarkdownExtractor()]), harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers));
+        var refused = Assert.Throws<ArgumentException>(() => new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, new CodeGraphExtractors([new ListedExtractor(), new MarkdownExtractor()]), harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers, harness.GraphToolchains(harness.FileSystem)));
 
         Assert.StartsWith($"the resolver of the language '{CodeGraphResolvers.LanguagesOfThisBuild[0]}' binds files no implementation of the graph reads", refused.Message, StringComparison.Ordinal);
-        Assert.NotNull(new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers));
+        Assert.NotNull(new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, CodeGraphExtractors.OfThisBuild, harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, resolvers, harness.GraphToolchains(harness.FileSystem)));
+
+        var several = new CodeGraphResolvers([resolvers.All.First(resolver => resolver.Languages.Count > 1)], harness.ProcessRunner);
+        Assert.NotNull(new CodebaseGraphService(harness.GitClient, harness.FileSystem, harness.OrchestrationStore, new CodeGraphExtractors([new CSharpExtractor(), new ListedExtractor(), new MarkdownExtractor()]), harness.Platform, new RunningToolDouble(), harness.Output, TimeProvider.System, several, harness.GraphToolchains(harness.FileSystem)));
     }
 
     /// <summary>

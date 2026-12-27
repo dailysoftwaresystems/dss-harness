@@ -88,7 +88,7 @@ public sealed class ExecutionIsolationTests
             ],
             isolated.Profile!.Hidden);
         Assert.Equal(writes.OrderBy(write => write.Path, StringComparer.Ordinal), isolated.Profile.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
-        Assert.Equal([new("TMPDIR", isolated.Profile.Temp!), .. IsolationCaches.Environment(caches)], isolated.Profile.Environment);
+        Assert.Equal([new("TMPDIR", isolated.Profile.Temp!), .. IsolationCaches.Environment(caches), .. DotnetFirstRun.Settings], isolated.Profile.Environment);
         Assert.Empty(isolated.Profile.Sockets);
         Assert.Same(isolated.Profile, isolated.ForProcess!.Profile);
         Assert.Equal(new AgentIsolationRecord(AgentIsolationMode.Required) { Mechanism = "test", Version = "1.0" }, isolated.Record);

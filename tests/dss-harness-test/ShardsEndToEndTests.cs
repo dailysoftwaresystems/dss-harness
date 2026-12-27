@@ -1018,10 +1018,9 @@ public sealed partial class ShardsEndToEndTests
 
     /// <summary>
     /// A repository of two .NET test projects in a solution, with one leg, tested as <paramref name="tests"/> makes of what
-    /// init seeds. Their packages are restored here first, and only from what this machine keeps of them (<see cref="NuGetConfig"/>):
-    /// one that can restore none lacks what the test needs and is skipped - or fails, where the machine says it is meant to
-    /// hold every test runner and that packages may be fetched (<see cref="BuildTools.LacksRunner(string)"/>), as the runners' own
-    /// tests are - and nothing is ever fetched, save where the machine says so.
+    /// init seeds. Their packages are restored here first, only from what this machine keeps of them unless it says they may
+    /// be fetched (<see cref="NuGetConfig"/>). Where the restore fails the test is skipped, for want of packages the machine
+    /// keeps not - and fails where they may be fetched (<see cref="BuildTools.LacksPackages(string)"/>).
     /// </summary>
     /// <param name="temp">Where it is made.</param>
     /// <param name="testingPlatform">
@@ -1129,9 +1128,7 @@ public sealed partial class ShardsEndToEndTests
 
         if (restored.ExitCode != 0)
         {
-            // The runner's rule, not the build tool's: what the restore lacks is a runner's packages, and a machine that has
-            // not said they may be fetched is not meant to hold them.
-            BuildTools.LacksRunner($"This machine could not restore {string.Join(", ", packages)}: {restored.StandardOutput.Trim()} {restored.StandardError.Trim()}");
+            BuildTools.LacksPackages($"This machine could not restore {string.Join(", ", packages)}: {restored.StandardOutput.Trim()} {restored.StandardError.Trim()}");
         }
     }
 }

@@ -20,7 +20,7 @@ namespace DssHarness.Core.Execution;
 public sealed class RunId : IEquatable<RunId>
 {
     /// <summary>How the timestamp part is spelled, in UTC.</summary>
-    private const string TimestampFormat = "yyyyMMdd-HHmmss";
+    internal const string TimestampFormat = "yyyyMMdd-HHmmss";
 
     /// <summary>Characters of timestamp in an id, before the hyphen and the hex.</summary>
     private const int StampLength = 15;

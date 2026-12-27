@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Results;
 
@@ -76,9 +77,10 @@ public sealed partial class CliEndToEndTests
     /// loop adds, one that begins in a library's <c>main</c> and one that begins in a header its source includes: a change of
     /// one function runs each entry whose program calls it, and no other - told by CMake's own answer of what each program is
     /// compiled from and links and by what ninja kept of each compile, and why a short line a step. A change of a document
-    /// chooses none, and one of a script an entry's command names runs that.
+    /// chooses none, and one of a script an entry's command names runs that. On a machine with no clang installed, or one too old, whose calls
+    /// nothing says, every test runs and the reason is said.
     /// Skipped where this machine lacks one of the tools - and failed there instead, where it says it is meant to hold every
-    /// build tool (<see cref="BuildTools"/>).
+    /// build tool (<see cref="BuildTools"/>); and failed where its image is meant to hold a clang that is served and none is (<see cref="BuildTools.NeedClang(string)"/>).
     /// </summary>
     [Fact]
     public async Task TestAffected_OfCProgramsALoopAdds_RunsTheOneThatCallsWhatChanged()
@@ -92,6 +94,17 @@ public sealed partial class CliEndToEndTests
         var token = TestContext.Current.CancellationToken;
 
         BuildTools.Need(harness.ProcessRunner, "a real build of C test programs", "cmake", "ninja", "ctest", compiler);
+
+        var (clang, unserved) = await ClangReadersTests.InstalledAsync();
+
+        // Which half of this row a runner of continuous integration held stands in its job's log, passed or failed.
+        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") is { Length: > 0 })
+        {
+            Console.WriteLine($"::notice title=Installed clang::{Environment.GetEnvironmentVariable("RUNS_ON")}: {(clang is null ? unserved : $"{clang.Library}, headers of {Path.GetFileName(clang.Resources)}")}");
+        }
+
+        BuildTools.NeedClang(unserved);
+
         await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
         {
             Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [platform.PlatformKey], Generator = "Ninja", Env = { ["CC"] = compiler } } },
@@ -145,6 +158,16 @@ public sealed partial class CliEndToEndTests
             var chose = tested.Leg.GetProperty("affected");
 
             Assert.Equal("passed", tested.Leg.GetProperty("verdict").GetString());
+
+            // With no clang installed, or one too old to tell all it is asked, nothing says what calls what: every test runs, and why is said.
+            if (clang is null)
+            {
+                Assert.True(chose.GetProperty("whole").GetBoolean());
+                Assert.EndsWith(unserved!, chose.GetProperty("wholeBecause").GetString(), StringComparison.Ordinal);
+                return;
+            }
+
+            Assert.True(!chose.GetProperty("whole").GetBoolean(), chose.GetRawText());
             Assert.Equal((5, false), (chose.GetProperty("listed").GetInt32(), chose.GetProperty("whole").GetBoolean()));
             Assert.Equal(["clamp", "suite", "entry"], Names(chose));
 

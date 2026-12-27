@@ -479,6 +479,17 @@ public sealed class SandboxExecTests
         await RealIsolation.KeepsEveryHiddenPlaceAsync(temp, platform);
     }
 
+    /// <summary>A process of the tool's inside holds a machine-wide mutex alone, said, and reaches no file of a lock (<see cref="RealIsolation.HoldsAMutexAloneInsideAsync"/>).</summary>
+    [Fact]
+    public async Task AToolInside_HoldsAMachineWideMutexAlone_AndReachesNoFileOfALock()
+    {
+        using var temp = new TempDirectory();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+
+        await RealIsolation.HoldsAMutexAloneInsideAsync(temp, platform);
+    }
+
     /// <summary>
     /// A command inside moves no directory above a guarded place - neither the repository's git directory, whose hooks it
     /// may not write, nor the directory that holds the credential slots - for the sandbox meets a place by its path, and a

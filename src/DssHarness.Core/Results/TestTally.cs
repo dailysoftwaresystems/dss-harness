@@ -388,6 +388,19 @@ internal sealed class TestTally
         _summedTotal = (_summedTotal ?? 0) + total;
     }
 
+    /// <summary>
+    /// How many tests have ended and how many there are while the phase runs, each null where <see cref="Told"/> tells it
+    /// untold: the same counts, for a reader that asks at every line.
+    /// </summary>
+    /// <param name="tells">What the console this was told from says of its tests.</param>
+    public (long? Done, long? Total) Running(TestTells tells)
+        => _mixed ? (null, null)
+            : (_doubted is null && (_each || (!tells.EachFailure && _ended[(int)TestOutcome.Passed] > 0)) ? _ended.Sum() : null,
+                AnnouncedStands(tells) ? _announced : null);
+
+    /// <summary>Whether what the programs announced is how many tests there are while the phase runs: said by the one program the runner has.</summary>
+    private bool AnnouncedStands(TestTells tells) => _programs == 1 && !_awaited && tells.OneProgram;
+
     /// <summary>The counts as they stand, in the words of <paramref name="tells"/> where one cannot be told.</summary>
     /// <param name="tells">What the console this was told from says of its tests.</param>
     /// <param name="ended">Whether the phase has ended: what its programs said as they ended is then the whole's, and a test still open ended with them.</param>
@@ -464,7 +477,7 @@ internal sealed class TestTally
         var skipped = Count(TestOutcome.Skipped, TalliedTests.Names.Skipped, lost);
 
         // A program cut short may have had others after it, which said no total.
-        var announced = _programs > 0 && !_awaited && ((ended && whole) || (tells.OneProgram && _programs == 1));
+        var announced = (_programs > 0 && !_awaited && ended && whole) || AnnouncedStands(tells);
 
         // What ended is all there is only where its runner said it was: a program cut short names none it had still to run.
         var total = announced ? _announced

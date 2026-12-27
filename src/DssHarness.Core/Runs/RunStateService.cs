@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Application;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
@@ -104,7 +105,7 @@ public sealed class RunStateService(IHarnessContextLoader contextLoader, RunStat
         {
             Data = request.Json
                 ? [RunStateReports.Document(exitCode, line, RunStateReports.Node(state, path => path))]
-                : RunStateReports.Lines(state, path => path),
+                : [.. RunStateReports.Lines(state, path => path).Select(ReportText.Visible)],
             Quiet = true,
         };
     }
@@ -153,13 +154,13 @@ public sealed class RunStateService(IHarnessContextLoader contextLoader, RunStat
             return new CommandOutcome(exitCode, why) { Data = request.Json ? [RunStateReports.Document(exitCode, why)] : [], Quiet = true };
         }
 
-        var said = $"{host}: {answer.Document["summary"]}";
+        var said = $"{host}: {answer.Document["summary"]?.ToWords()}";
 
         return new CommandOutcome(HarnessExit.Success, said)
         {
             Data = request.Json
-                ? [RunStateReports.Document(HarnessExit.Success, said, raw: (JsonObject)raw.DeepClone())]
-                : [.. raw["lines"]!.AsArray().Select(line => line!.GetValue<string>())],
+                ? [RunStateReports.Document(HarnessExit.Success, said, raw: (JsonObject)raw.Copy())]
+                : [.. raw["lines"]!.AsArray().Select(line => ReportText.Visible(line!.GetValue<string>()))],
             Quiet = request.Json,
         };
     }
@@ -196,7 +197,7 @@ public sealed class RunStateService(IHarnessContextLoader contextLoader, RunStat
         {
             Data = request.Json
                 ? [RunStateReports.Document(HarnessExit.Success, said, raw: RunStateReports.RawNode(file, part, json))]
-                : text,
+                : [.. text.Select(ReportText.Visible)],
 
             // Where the next reading begins is no line of the file: said beside them, and held by the document itself.
             Quiet = request.Json,

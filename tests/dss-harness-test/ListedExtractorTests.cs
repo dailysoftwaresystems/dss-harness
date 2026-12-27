@@ -46,7 +46,7 @@ public sealed class ListedExtractorTests : CodeGraphExtractorContractTests<Liste
     [InlineData("config.H.IN", "C or C++")]
     [InlineData("src/Main.java", "Java")]
     [InlineData("src/Main.KT", "Kotlin")]
-    [InlineData("Shop.fsproj", "F#")]
+    [InlineData("Shop.FSI", "F#")]
     [InlineData("Shop.sln", "MSBuild")]
     [InlineData("tools/run.ps1", "PowerShell")]
     [InlineData("tools/run.cmd", "batch")]

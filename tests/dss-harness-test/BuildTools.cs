@@ -15,7 +15,8 @@ namespace DssHarness.Tests;
 /// for good, and nothing say so.
 /// <para>
 /// The same two variables say whether a test's restore may fetch packages (<see cref="MayFetch(bool)"/>): only on a machine
-/// that has so declared that tools must be there, so that no developer's machine downloads anything.
+/// that has so declared that tools must be there, so that no developer's machine downloads anything. Where it may, a restore
+/// that fails fails its test (<see cref="LacksPackages(string)"/>).
 /// </para>
 /// </remarks>
 internal static class BuildTools
@@ -110,6 +111,45 @@ internal static class BuildTools
     [DoesNotReturn]
     public static void LacksRunner(Func<string, string?> variable, string lacked)
         => Lacks(variable, RunnersVariable, "test runner", lacked, couldHold: true);
+
+    /// <summary>What says that this machine's image holds a clang the tool serves, installed: set by what the image is, and not by what else it holds.</summary>
+    public const string ClangVariable = "DSSHARNESS_TESTS_REQUIRE_CLANG";
+
+    /// <summary>
+    /// Fails the test where the machine says its image holds a clang the tool serves, and the tool found none, with what the tool says of that
+    /// (<paramref name="unserved"/>); goes on elsewhere.
+    /// </summary>
+    /// <param name="unserved">Why no clang is served, as the tool says it; null where one is.</param>
+    public static void NeedClang(string? unserved) => NeedClang(Environment.GetEnvironmentVariable, unserved);
+
+    /// <inheritdoc cref="NeedClang(string)"/>
+    /// <param name="variable">What an environment variable holds, or <see langword="null"/>.</param>
+    /// <param name="unserved">Why no clang is served, as the tool says it; null where one is.</param>
+    public static void NeedClang(Func<string, string?> variable, string? unserved)
+        => Assert.False(
+            unserved is not null && Says(variable, ClangVariable),
+            $"{unserved}. {ClangVariable} is set, which says this machine's image holds a clang that is served: either the image lost it, or the tool no longer finds it.");
+
+    /// <summary>
+    /// Skips the test whose restore of a project the .NET SDK restores failed, for what <paramref name="lacked"/> says it could
+    /// not restore - or fails it, where the machine says that restore may fetch packages (<see cref="MayFetch(bool)"/>):
+    /// there none is lacked for not being kept, so what failed is the source, or what the test asks of it.
+    /// </summary>
+    /// <param name="lacked">What could not be restored, a sentence: the skip's reason, and how the failure begins.</param>
+    [DoesNotReturn]
+    public static void LacksPackages(string lacked) => LacksPackages(Environment.GetEnvironmentVariable, lacked);
+
+    /// <inheritdoc cref="LacksPackages(string)"/>
+    /// <param name="variable">What an environment variable holds, or <see langword="null"/>.</param>
+    /// <param name="lacked">What could not be restored, a sentence.</param>
+    [DoesNotReturn]
+    public static void LacksPackages(Func<string, string?> variable, string lacked)
+    {
+        Assert.False(
+            MayFetch(variable),
+            $"{lacked} {(Says(variable, RunnersVariable) ? RunnersVariable : RequiredVariable)} is set, which says a test's restore may fetch packages on this machine.");
+        Assert.Skip(lacked);
+    }
 
     /// <summary>Skips the test, or fails it where the machine says by <paramref name="required"/> that it is meant to hold every <paramref name="held"/>.</summary>
     [DoesNotReturn]

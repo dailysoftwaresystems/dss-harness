@@ -110,7 +110,7 @@ public sealed class RunnerTargetPlacesTests : IDisposable
         "unittest" => (new UnittestShards(), "python|-m|unittest", []),
         "jest" => (new JestShards(), "npx|jest", []),
         "vitest" => (new VitestShards(), "npx|vitest|src", []),
-        "node" => (new NodeTestShards(), "node|--test", ["tap", "22.12.0"]),
+        "node" => (new NodeTestShards(), "node|--test", ["tap"]),
         "dart" => (new DartShards(), "dart|test", []),
         "flutter" => (new FlutterShards(), "flutter|test", []),
         "cypress" => (new CypressShards(), "cypress|run", []),

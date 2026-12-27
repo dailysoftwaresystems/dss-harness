@@ -39,7 +39,8 @@ public sealed class HarnessFactory
     /// What every program the services start passes through, over the real runner - a test's counting of what git is
     /// started for; the real runner alone where this is left out.
     /// </param>
-    public HarnessFactory(bool verbose = false, HomeShorthand? home = null, Func<IProcessRunner, IProcessRunner>? processes = null)
+    /// <param name="files">What every file the services read passes through, over the real file system; the real one alone where this is left out.</param>
+    public HarnessFactory(bool verbose = false, HomeShorthand? home = null, Func<IProcessRunner, IProcessRunner>? processes = null, Func<IFileSystem, IFileSystem>? files = null)
     {
         // This machine as a user's process on it, whatever account runs the suite - an administrator's on a hosted Windows
         // runner, where every agent the real answer reaches would be refused as elevated; a test of that refusal asks for
@@ -51,7 +52,8 @@ public sealed class HarnessFactory
         // that the recorder behaves, not that the output does.
         Output = new ConsoleHarnessOutput(StandardOutput, StandardError, verbose, home);
 
-        FileSystem = new IsolatedFiles(new PhysicalFileSystem(FilePermissions));
+        var physical = new IsolatedFiles(new PhysicalFileSystem(FilePermissions));
+        FileSystem = files is null ? physical : files(physical);
         var runner = new ProcessRunner(Platform, FilePermissions, CliRunner.CliProgram);
         ProcessRunner = processes is null ? runner : processes(runner);
         _heard = processes is not null;
@@ -113,7 +115,8 @@ public sealed class HarnessFactory
             new ManagedIgnoreCheck(GitClient, FileSystem, Platform, Output),
             Platform,
             PathBudget,
-            ShippedCopiesUpdate);
+            ShippedCopiesUpdate,
+            new DssHarness.Core.Codebase.CodeGraphResolvers([], ProcessRunner));
 
         OrchestrationLog = new OrchestrationLog(FileSystem, TimeProvider.System, Output, OrchestrationStore);
         Transcripts = TranscriptsOver(FileSystem);
@@ -357,7 +360,10 @@ public sealed class HarnessFactory
 
     /// <summary>The sync of a run's codebase graph over this build's implementations, as the tool registers it: one for the factory, as one for the process.</summary>
     public DssHarness.Core.Codebase.CodebaseGraphService CodebaseGraph
-        => _codebaseGraph ??= new(GitClient, FileSystem, OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, Platform, RunningTool, Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(ProcessRunner, FileSystem, OrchestrationStore, TestHost.System));
+        => _codebaseGraph ??= new(GitClient, FileSystem, OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, Platform, RunningTool, Output, TimeProvider.System, DssHarness.Core.Codebase.CodeGraphResolvers.OfThisBuild(ProcessRunner, FileSystem, OrchestrationStore, TestHost.System), GraphToolchains(FileSystem));
+
+    /// <summary>What holds the toolchain of a tree of agents' work a sync starts, over <paramref name="files"/>, as the tool registers it: under no isolation, unless <paramref name="isolation"/> decides one.</summary>
+    internal DssHarness.Core.Codebase.GraphToolchains GraphToolchains(IFileSystem files, IAgentIsolation? isolation = null) => new(isolation ?? new TestIsolation(), files, Windows, Platform, Output, new DssHarness.Core.Orchestration.AgentsWork(files, GitClient, OrchestrationStore, Identity));
 
     /// <summary>The run's ledger of its folds, as the tool registers it.</summary>
     public DssHarness.Core.Orchestration.Flow.FoldLedger FoldLedger => new(OrchestrationStore, FileSystem, TimeProvider.System);

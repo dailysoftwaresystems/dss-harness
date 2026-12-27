@@ -2063,6 +2063,90 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
+    /// The files of an agent's tree are that tree's, though it stands in the main checkout at a worktrees root git is not told
+    /// to ignore and is a repository of its own: what is written in it is nothing to the main checkout's build. The same
+    /// repository that borrows another's objects, or is marked and borrows none, is the tree's as any in it is.
+    /// </summary>
+    [Fact]
+    public async Task AnAgentsRepositoryInTheTree_IsNoneOfIt()
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var main = (await factory.GitClient.GetMainWorktreeAsync(temp.Path, token))!.Path;
+
+        async Task<string> MadeAsync(string from, string name)
+        {
+            var path = Path.Combine(main, "agents", "o1", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var made = await new AgentRepositories(factory.GitClient, factory.FileSystem).MakeAsync(from, WorktreeAddress.Nested("o1", name), path, token);
+            Assert.True(made.Failure is null, made.Failure?.Message);
+            return path;
+        }
+
+        var agents = await MadeAsync(main, "a");
+        var other = outside.Combine("other");
+        Directory.CreateDirectory(other);
+        await factory.InitializeGitRepositoryAsync(other, token);
+        await MadeAsync((await factory.GitClient.GetMainWorktreeAsync(other, token))!.Path, "theirs");
+        var parted = await MadeAsync(main, "parted");
+        await factory.RunGitAsync(parted, ["repack", "--quiet", "-a", "-d"], token);
+        File.Delete(Path.Combine(parted, ".git", "objects", "info", "alternates"));
+
+        IEnumerable<string> Inputs() => BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys;
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        Assert.DoesNotContain(Inputs(), path => path.StartsWith("agents/o1/a/", StringComparison.Ordinal));
+        Assert.Contains("agents/o1/theirs/README.md", Inputs());
+        Assert.Contains(Inputs(), path => path.StartsWith("agents/o1/parted/", StringComparison.Ordinal));
+
+        await File.WriteAllTextAsync(Path.Combine(agents, "Directory.Build.props"), "<Project />", token);
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+
+        await File.WriteAllTextAsync(Path.Combine(parted, "Directory.Build.props"), "<Project />", token);
+        Assert.Equal(SaidOtherwise("agents/o1/parted/Directory.Build.props"), (await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+    }
+
+    /// <summary>
+    /// A repository in the tree whose configuration the tool cannot read as an agent's, or whose .git is a link, as some tools
+    /// that keep many repositories make one, is the tree's as any in it is: its files are the build's, and the next build goes
+    /// on from what is there.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepositoryInTheTree_WhoseMarkCannotBeRead_IsTheTrees(bool linked)
+    {
+        Assert.SkipWhen(linked && OperatingSystem.IsWindows(), "Making a link needs a right on Windows that a test is not given.");
+
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var nested = temp.Combine("nested");
+        Directory.CreateDirectory(nested);
+        await factory.InitializeGitRepositoryAsync(nested, token);
+        var git = Path.Combine(nested, ".git");
+
+        if (linked)
+        {
+            Directory.Move(git, outside.Combine("kept"));
+            Directory.CreateSymbolicLink(git, outside.Combine("kept"));
+        }
+        else
+        {
+            await File.AppendAllTextAsync(Path.Combine(git, "config"), "[harness]\n\tmainCheckout = \"open\n", token);
+        }
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+        Assert.Contains(BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys, path => path.StartsWith("nested/", StringComparison.Ordinal));
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+    }
+
+    /// <summary>
     /// What says which project each thing was made of is forgotten with what was made, though nothing records a build there
     /// and the directory is kept, as it holds nothing else: no build after it is held to things that are gone.
     /// </summary>
@@ -8664,6 +8748,41 @@ public sealed partial class BuildServiceTests
         Assert.NotNull(again.RebuiltFromClean);
         Assert.StartsWith("a moving tree:", again.RebuiltFromClean, StringComparison.Ordinal);
         Assert.Contains("src/app.cpp", again.RebuiltFromClean, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A source of a submodule is an input of the build as one of the tree's own is, by the submodule's own index: moved
+    /// while a build ran, that build is of no tree, and one whose date hides that it changed has the next start from clean.
+    /// By the tree's index alone it was watched by nothing.
+    /// </summary>
+    [Fact]
+    public async Task ASourceOfASubmodule_IsAnInputOfTheBuild()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, request) = await TrackedTreeAsync(temp, token);
+
+        Directory.CreateDirectory(temp.Combine("libs", "inner"));
+        await File.WriteAllTextAsync(temp.Combine("libs", "inner", "lib.cpp"), "int lib();\n", token);
+        await factory.InitializeGitRepositoryAsync(temp.Combine("libs", "inner"), token);
+        await factory.CommitAllAsync(temp.Combine("libs", "inner"), "the library", token);
+        await factory.CommitAllAsync(temp.Path, "a submodule", token);
+
+        Assert.Equal(LegVerdict.Passed, (await BuildOnceAsync(factory, request, token)).Verdict.Verdict);
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+
+        await EditAsync(temp, "libs/inner/lib.cpp", "int changed();\n", HoursFromNow(-2.0), token);
+        Assert.StartsWith(
+            "a change a build system could miss: 'libs/inner/lib.cpp' differs from what this directory was last given to build",
+            (await BuildOnceAsync(factory, request, token)).RebuiltFromClean,
+            StringComparison.Ordinal);
+
+        var editing = Service(
+            factory,
+            exitCode: 0,
+            phases: new ScriptedPhases(building: () => File.WriteAllText(temp.Combine("libs", "inner", "lib.cpp"), "int moved();\n")));
+
+        Assert.Equal(LegVerdict.InputsMoved, (await BuildOnceAsync(factory, request, token, editing)).Verdict.Verdict);
     }
 
     /// <summary>

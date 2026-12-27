@@ -39,7 +39,9 @@ internal static class MachineWideFile
     /// could not look at just then: a record read as absent from it would be written over. A file that cannot be looked
     /// at or read, holds a shape this build does not know - a member it needs left out included - or holds null, is
     /// refused as <paramref name="refusal"/> says it, never read as absent: that is exactly the reading that lets two
-    /// processes proceed.
+    /// processes proceed. One another program's open holds that moment - a scanner's, an indexer's - is read once it lets
+    /// go, the wait told (<see cref="FileHolds.OnceFree"/>), for a hold that passes is no reason to refuse a run; a stop of
+    /// the work ends that wait, and the hold is then why it could not be read.
     /// </remarks>
     /// <typeparam name="T">What the file holds.</typeparam>
     /// <param name="fileSystem">Reads the file.</param>
@@ -62,9 +64,11 @@ internal static class MachineWideFile
         ArgumentNullException.ThrowIfNull(refusal);
         ArgumentException.ThrowIfNullOrWhiteSpace(remedy);
 
-        if (TryRead<T>(fileSystem, path, out var value, out var unread))
+        var read = ReadOnceFree<T>(fileSystem, path);
+
+        if (read.Unread is not { } unread)
         {
-            return value;
+            return read.Value;
         }
 
         var refused = KnownCauses.FileFailure(unread)
@@ -73,6 +77,38 @@ internal static class MachineWideFile
 
         Unreads.AddOrUpdate(refused, refused);
         throw refused;
+    }
+
+    /// <summary>What one read of a file gave: what it holds, null where nothing is there, or why it could not be read.</summary>
+    /// <typeparam name="T">What the file holds.</typeparam>
+    /// <param name="Value">What it holds.</param>
+    /// <param name="Unread">Why it could not be read.</param>
+    public sealed record Reading<T>(T? Value, Exception? Unread)
+        where T : class;
+
+    /// <summary>
+    /// Reads <paramref name="path"/> as <see cref="TryRead{T}"/> does, once no other program's open of it forbids that, the
+    /// wait told: a stop of the work ends the wait, and the file is then read once more as it is, a hold on it being why it
+    /// could not be read (<see cref="FileHolds.OrAtOnce"/>).
+    /// </summary>
+    /// <typeparam name="T">What the file holds.</typeparam>
+    /// <param name="fileSystem">Reads the file.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="clock">Times the wait; the system's where null.</param>
+    /// <param name="cancellationToken">The stop of the wait; the work's where none is given.</param>
+    public static Reading<T> ReadOnceFree<T>(IFileSystem fileSystem, string path, TimeProvider? clock = null, CancellationToken cancellationToken = default)
+        where T : class
+    {
+        return FileHolds.OrAtOnce(
+            () => FileHolds.OnceFree<Reading<T>>(
+                $"'{path}' to be read",
+                () => AsItIs() is var read && FileHolds.HeldWhy(read.Unread) is { } why ? FileHolds.Held<Reading<T>>(why) : new RetryTry<Reading<T>>.Done(read),
+                Waits.Told,
+                clock ?? TimeProvider.System,
+                cancellationToken),
+            AsItIs);
+
+        Reading<T> AsItIs() => TryRead<T>(fileSystem, path, out var value, out var unread) ? new(value, null) : new(null, unread);
     }
 
     /// <summary>The refusals <see cref="Read{T}"/> raised, held as long as each is: what tells a file that could not be read from any other failure (<see cref="Unread"/>).</summary>
@@ -423,10 +459,13 @@ internal static class MachineWideFile
     /// for another process's change of the file by its path, and ended by <paramref name="cancellationToken"/>.
     /// </summary>
     /// <remarks>
-    /// The mutex (<see cref="RecordMutex"/>) is taken by a hold on a thread of its own (<see cref="MachineWideMutex.HoldAsync(string, string, TimeSpan, CancellationToken, bool)"/>), which keeps it until
-    /// the hold is let go: the work, synchronous, runs on the calling thread meanwhile, and the hold lets the mutex go from
-    /// whichever thread ends it. A work under a file's update that updates the same file again, however it spells its path,
-    /// goes on inside the hold it runs under, as a mutex its own thread held was taken again at once.
+    /// The mutex is held by the calling thread itself, which runs the work, synchronous, and lets it go
+    /// (<see cref="RecordMutex.Within{T}"/>); one another holds is waited for, and then held, by a thread of its own
+    /// (<see cref="MachineWideMutex.HoldAsync(string, string, TimeSpan, CancellationToken, bool)"/>), as is every mutex of a
+    /// change made under a claim, which lets it go between two tries (<see cref="RecordMutex.LetGoMeanwhile"/>). Work that
+    /// answers a task would go on once the file is let go, guarded by nothing: it is refused before anything is taken. A work
+    /// under a file's update that updates the same file again, however it spells its path, goes on inside the hold it runs
+    /// under, as a mutex its own thread held was taken again at once.
     /// </remarks>
     /// <typeparam name="T">What the work answers.</typeparam>
     /// <param name="fileSystem">Tells where the file's directory leads, which the mutex is named by (<see cref="NameFor"/>).</param>
@@ -473,7 +512,51 @@ internal static class MachineWideFile
         ArgumentNullException.ThrowIfNull(work);
         ArgumentNullException.ThrowIfNull(opener);
 
+        // No type argument can be told to be no task, so each is asked here, the one door of every change.
+        if (Awaited<T>.IsTask)
+        {
+            throw new ArgumentException($"A change of '{path}' answers a {typeof(T).Name}, which goes on once its lock is let go: work under a record's lock is synchronous.", nameof(work));
+        }
+
         var held = HeldHere.Value!;
+
+        if (claim is null)
+        {
+            var names = RecordMutex.NamesOf(fileSystem, path);
+
+            // As below: a change of this file inside one of it goes on inside that hold.
+            if (held.Contains(names[0]))
+            {
+                return (work(), null);
+            }
+
+            IReadOnlyList<string> taking = [.. names.Where(name => !held.Contains(name))];
+
+            return (
+                RecordMutex.Within(
+                    path,
+                    taking,
+                    window,
+                    tell,
+                    clock,
+                    opener,
+                    () =>
+                    {
+                        held.UnionWith(taking);
+
+                        try
+                        {
+                            return work();
+                        }
+                        finally
+                        {
+                            held.ExceptWith(taking);
+                        }
+                    },
+                    cancellationToken),
+                null);
+        }
+
         using var mutex = RecordMutex.Take(fileSystem, path, held, window, tell, clock, opener, cancellationToken);
 
         // A work under this file's hold that updates the file again - by whichever spelling of its path - goes on inside the
@@ -487,7 +570,7 @@ internal static class MachineWideFile
 
         try
         {
-            var claimed = claim?.Take(mutex, tell, clock, cancellationToken);
+            var claimed = claim.Take(mutex, tell, clock, cancellationToken);
             var done = default(T)!;
             var worked = false;
             Func<Exception>? left = null;
@@ -504,14 +587,14 @@ internal static class MachineWideFile
                 {
                     try
                     {
-                        claimed?.Dispose();
+                        claimed.Dispose();
                     }
                     catch (HarnessException ex) when (KnownCauses.Answerable(ex) && worked && ClaimLeftException.Alone(ex))
                     {
-                        left = claimed!.AsItStands;
+                        left = claimed.AsItStands;
                     }
 
-                    if (claimed?.Another is { } standing)
+                    if (claimed.Another is { } standing)
                     {
                         another(standing);
                     }
@@ -523,6 +606,16 @@ internal static class MachineWideFile
         {
             held.ExceptWith(mutex.Names);
         }
+    }
+
+    /// <summary>Whether an answer of type <typeparamref name="T"/> is work still under way.</summary>
+    /// <typeparam name="T">What a change's work answers.</typeparam>
+    private static class Awaited<T>
+    {
+        /// <summary>Whether it is a task of either kind.</summary>
+        public static readonly bool IsTask = typeof(Task).IsAssignableFrom(typeof(T))
+            || typeof(T) == typeof(ValueTask)
+            || (typeof(T).IsGenericType && typeof(T).GetGenericTypeDefinition() == typeof(ValueTask<>));
     }
 
     /// <summary>

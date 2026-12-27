@@ -127,8 +127,8 @@ records live" and "Reporting".
 
 ## 8. A workflow
 
-See [release-and-ci.md](release-and-ci.md) §7. Only `test.yml`, `pipeline-pkg.yml` and `deploy.yml` are embedded
-and tested; embedding another takes one `EmbeddedResource` line in the test project.
+See [release-and-ci.md](release-and-ci.md) §7. Only `test.yml`, the action its jobs take a build by, `pipeline-pkg.yml` and
+`deploy.yml` are embedded and tested; embedding another takes one `EmbeddedResource` line in the test project.
 
 ## 9. A language of the codebase graph
 

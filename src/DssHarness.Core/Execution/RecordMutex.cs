@@ -155,6 +155,64 @@ internal sealed class RecordMutex : IDisposable
     }
 
     /// <summary>
+    /// Runs <paramref name="work"/>, synchronous, under the mutexes of the record <paramref name="path"/>
+    /// (<see cref="NamesOf"/>), taken in turn as <see cref="Take"/> takes them and let go, the last taken first, however the
+    /// work ends. One nobody holds is held by the calling thread itself (<see cref="MachineWideMutex.TryHoldHere"/>), which
+    /// runs the work and lets it go; only one another holds is waited for, and then held, by a thread of its own, as
+    /// <see cref="Take"/> does for all: starting a thread and waiting for it to end at each change of a record is what a
+    /// change on a busy machine took most of its time for.
+    /// </summary>
+    /// <remarks>
+    /// No hold leaves this call, so the thread that takes a mutex is the one that lets it go, whatever the work is.
+    /// </remarks>
+    /// <typeparam name="T">What the work answers: never a task, which its one caller refuses (<see cref="MachineWideFile"/>).</typeparam>
+    /// <param name="path">The record.</param>
+    /// <param name="names">The mutexes to take, in order: the record's that the calling thread does not hold already.</param>
+    /// <param name="window">How long the whole take may wait: <see cref="MachineWideFile.Window"/>, or a bound of the caller's own.</param>
+    /// <param name="tell">Told where each wait stands.</param>
+    /// <param name="clock">The clock the waits are told on.</param>
+    /// <param name="opener">Opens each mutex, and times the waits between two tries of it.</param>
+    /// <param name="work">The work.</param>
+    /// <param name="cancellationToken">Ends the wait, before the work begins.</param>
+    /// <exception cref="HarnessException">As <see cref="Take"/> says; nothing is held, and the work was not begun.</exception>
+    /// <exception cref="OperationCanceledException">The token ended the wait; nothing is held, and the work was not begun.</exception>
+    public static T Within<T>(
+        string path,
+        IReadOnlyList<string> names,
+        TimeSpan window,
+        Action<WaitTold> tell,
+        TimeProvider clock,
+        MutexOpener opener,
+        Func<T> work,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(work);
+
+        return From(0, TimeSpan.Zero);
+
+        T From(int at, TimeSpan waited)
+        {
+            if (at == names.Count)
+            {
+                return work();
+            }
+
+            using (var here = MachineWideMutex.TryHoldHere(names[at], $"'{path}'", opener, everyRunDecidesBy: true))
+            {
+                if (here.Held)
+                {
+                    return From(at + 1, waited);
+                }
+            }
+
+            using var hold = Held(path, names[at], waited, window, tell, clock, opener, cancellationToken);
+
+            return From(at + 1, waited + hold.Waited);
+        }
+    }
+
+    /// <summary>
     /// Lets every mutex go while what the record is changed under besides them is waited for, until they are taken again
     /// (<see cref="TakeAgain"/>): whoever is to let that go may have to change the record for it, and would wait on these. The
     /// thread still counts as holding them, making no other change of the record meanwhile.
@@ -195,29 +253,8 @@ internal sealed class RecordMutex : IDisposable
         {
             foreach (var name in taking)
             {
-                // The caller's bound is the holds' own: the take ends there with nothing held, as it ends at the token.
                 var waited = holds.Aggregate(TimeSpan.Zero, (sum, hold) => sum + hold.Waited);
-                var left = window == Timeout.InfiniteTimeSpan ? window : window > waited ? window - waited : TimeSpan.Zero;
-                var end = Waits.ForAsync(
-                        // The file every run decides by: its mutex the system will not open stops every run alike, said once.
-                        token => MachineWideMutex.HoldAsync(name, $"'{path}'", left, opener, token, everyRunDecidesBy: true),
-                        new WaitWatch($"another process's change of '{path}'", tell, Bound: null, clock),
-                        cancellationToken)
-                    .GetAwaiter()
-                    .GetResult();
-
-                if (end.Value is null)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    throw new HarnessException(
-                        HarnessExit.Refused,
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"Another {ToolPackage.Id} process has been updating '{path}' for {window.TotalSeconds:0} seconds, so nothing was changed."));
-                }
-
-                holds.Add(end.Value);
+                holds.Add(Held(path, name, waited, window, tell, clock, opener, cancellationToken));
             }
 
             return holds;
@@ -227,6 +264,41 @@ internal sealed class RecordMutex : IDisposable
             LetGo(holds);
             throw;
         }
+    }
+
+    /// <summary>The mutex <paramref name="name"/> of the record <paramref name="path"/>, waited for and held by a thread of its own, the take having waited <paramref name="waited"/> of <paramref name="window"/> already.</summary>
+    private static MachineWideHold Held(
+        string path,
+        string name,
+        TimeSpan waited,
+        TimeSpan window,
+        Action<WaitTold> tell,
+        TimeProvider clock,
+        MutexOpener opener,
+        CancellationToken cancellationToken)
+    {
+        // The caller's bound is the holds' own: the take ends there with nothing held, as it ends at the token.
+        var left = window == Timeout.InfiniteTimeSpan ? window : window > waited ? window - waited : TimeSpan.Zero;
+        var end = Waits.ForAsync(
+                // The file every run decides by: its mutex the system will not open stops every run alike, said once.
+                token => MachineWideMutex.HoldAsync(name, $"'{path}'", left, opener, token, everyRunDecidesBy: true),
+                new WaitWatch($"another process's change of '{path}'", tell, Bound: null, clock),
+                cancellationToken)
+            .GetAwaiter()
+            .GetResult();
+
+        if (end.Value is { } held)
+        {
+            return held;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        throw new HarnessException(
+            HarnessExit.Refused,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Another {ToolPackage.Id} process has been updating '{path}' for {window.TotalSeconds:0} seconds, so nothing was changed."));
     }
 
     /// <summary>Lets every mutex go, the last taken first.</summary>

@@ -65,6 +65,30 @@ public sealed record NestedRepository(string WorkTree, string GitDirectory)
         => new(directory, await GitFile.NamedAsync(fileSystem, directory, cancellationToken).ConfigureAwait(false) ?? Path.Combine(directory, GitFile.Name));
 
     /// <summary>
+    /// Whether git finds a repository of its own at <paramref name="directory"/>, which holds a <c>.git</c>: not where that is
+    /// a file naming none, or one that is not there, nor a directory that is no git directory - from each of which git goes on
+    /// upwards and answers for the repository around it.
+    /// </summary>
+    /// <param name="git">Asked of the git directory alone, running nothing its configuration names.</param>
+    /// <param name="fileSystem">Reads the file.</param>
+    /// <param name="directory">The directory, whole.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <exception cref="IOException">Its <c>.git</c> could not be looked at.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not look at it.</exception>
+    internal static async Task<bool> IsAtAsync(IGitClient git, IFileSystem fileSystem, string directory, CancellationToken cancellationToken)
+    {
+        var at = Path.Combine(directory, GitFile.Name);
+
+        if (fileSystem.KindOf(at) == PathKind.File
+            && (await GitFile.NamedAsync(fileSystem, directory, cancellationToken).ConfigureAwait(false) is not { } named || !fileSystem.StandsAtNameOrUnlooked(named)))
+        {
+            return false;
+        }
+
+        return await git.ResolveGitDirectoryAsync(directory, at, cancellationToken).ConfigureAwait(false) is not null;
+    }
+
+    /// <summary>
     /// The git directory that a repository's worktrees share, where <paramref name="gitDirectory"/> is that of one of them:
     /// the one a linked worktree's is in, and any other itself.
     /// </summary>

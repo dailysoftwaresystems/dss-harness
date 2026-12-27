@@ -3957,6 +3957,22 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         };
     }
 
+    /// <summary>The files of one commit, by its whole id (<see cref="MainTreeAnswers"/>).</summary>
+    private sealed record CommitFiles(string Commit, IReadOnlyList<string> Files);
+
+    /// <summary>The files of the last commit a fold of an engine's session listed whole (<see cref="MainTreeAnswers"/>).</summary>
+    private sealed class LastListed
+    {
+        private CommitFiles? _files;
+
+        /// <summary>The commit and its files; null before any is listed.</summary>
+        public CommitFiles? Files
+        {
+            get => Volatile.Read(ref _files);
+            set => Volatile.Write(ref _files, value);
+        }
+    }
+
     /// <summary>
     /// What git answers of the main tree in one measuring of a fold, each question asked once, and only where something
     /// asks it: whether it moved from the agent's base, what its status lists, whether it ignores case, what its HEAD and
@@ -4039,6 +4055,30 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         public Task<IReadOnlyDictionary<string, (GitEntry Entry, string Spelling)>> HeadAsync(IReadOnlyList<string> paths) => EntriesAtAsync("HEAD", paths);
 
         /// <summary>
+        /// Each file <paramref name="commit"/> holds whose name is UTF-8. A commit named by its whole id holds the same files
+        /// whenever it is asked, so an engine's session keeps those of the last one a fold asked for, the base the next fold
+        /// most often weighs against too; one named otherwise is listed at each asking, for the name may move.
+        /// </summary>
+        private async Task<IReadOnlyList<string>> FilesAtAsync(string commit)
+        {
+            var last = GitObjectId.IsWhole(commit) ? Execution.EngineSession.Of(() => new LastListed()) : null;
+
+            if (last?.Files is { } kept && string.Equals(kept.Commit, commit, StringComparison.Ordinal))
+            {
+                return kept.Files;
+            }
+
+            IReadOnlyList<string> files = [.. (await git.ListFilesAtCommitAsync(main, commit, cancellationToken).ConfigureAwait(false)).Where(name => name.IsUtf8).Select(name => name.Text)];
+
+            if (last is not null)
+            {
+                last.Files = new CommitFiles(commit, files);
+            }
+
+            return files;
+        }
+
+        /// <summary>
         /// The entry <paramref name="commit"/> holds at each of <paramref name="paths"/>, found as git spells the path: as
         /// asked, and where the main tree finds a name in any case (<c>inAnyCase</c>) and the commit holds nothing so
         /// spelled, as the commit spells it in another case - with that spelling.
@@ -4058,7 +4098,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
 
             if (!_files.TryGetValue(commit, out var files))
             {
-                _files[commit] = files = [.. (await git.ListFilesAtCommitAsync(main, commit, cancellationToken).ConfigureAwait(false)).Where(name => name.IsUtf8).Select(name => name.Text)];
+                _files[commit] = files = await FilesAtAsync(commit).ConfigureAwait(false);
             }
 
             // A file spelled so in another case, or the directory a file lies in.

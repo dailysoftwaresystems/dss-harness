@@ -1053,6 +1053,10 @@ public sealed class HollowedMountsSearchTests
 
                             _laid.Add(new Mount(to, led, !option.StartsWith("--ro", StringComparison.Ordinal)));
                             break;
+                        case "--dir" when line[at + 1] == Bubblewrap.OwnRuntime:
+                            // Made in the device directory bubblewrap lays for the child, whose own names no world here tells.
+                            at++;
+                            break;
                         case "--tmpfs":
                             at++;
 

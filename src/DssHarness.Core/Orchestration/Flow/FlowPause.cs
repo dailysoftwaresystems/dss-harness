@@ -203,7 +203,7 @@ public static class FlowRunBudget
     public static decimal? Bound(decimal? own, double? left)
         => left is not { } run ? own
             : ShareProblem(run) is { } past ? throw new Results.HarnessException(Results.HarnessExit.ConfigInvalid, past)
-            : (decimal)Math.Round(Math.Max(0, run), 6, MidpointRounding.ToZero) is var share && (own is not { } mine || share < mine) ? share
+            : Agents.AgentPrices.Decimal(Math.Round(Math.Max(0, run), 6, MidpointRounding.ToZero)) is var share && (own is not { } mine || share < mine) ? share
             : own;
 
     /// <summary>

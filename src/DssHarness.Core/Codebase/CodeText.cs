@@ -140,7 +140,7 @@ public sealed class CodeText : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentOutOfRangeException.ThrowIfLessThan(blockCharacters, FewestBlockCharacters);
 
-        var starts = new LineStarts();
+        var starts = new LineStarts(empty: false);
         var charStarts = new List<long>();
         var byteStarts = new List<long>();
         var first = new List<char[]>();
@@ -799,7 +799,7 @@ public sealed class CodeText : IDisposable
         {
             var starts = new List<long>();
             var sources = new List<long>();
-            var lines = new LineStarts();
+            var lines = new LineStarts(empty: false);
             var first = new List<char[]>();
             var size = source._blockCharacters;
             var block = new char[size];
@@ -927,7 +927,7 @@ public sealed class CodeText : IDisposable
             starts.Add(at[^1]);
 
             var blocks = new ComposedBlocks(source, kept, at, [.. starts]);
-            var text = new CodeText(blocks, new CodeLineIndex(new LineStarts()), carriageReturn: false, [], source._blockCharacters);
+            var text = new CodeText(blocks, new CodeLineIndex(new LineStarts(empty: false)), carriageReturn: false, [], source._blockCharacters);
 
             // Its own lines and whether it holds a carriage return, read through once.
             return new CodeText(blocks, CodeLineIndex.Of(text), text.IndexOf('\r') >= 0, [], source._blockCharacters);
@@ -1126,7 +1126,7 @@ public sealed class CodeLineIndex
     /// <summary>The index of <paramref name="text"/>'s lines, found by reading it through once.</summary>
     internal static CodeLineIndex Of(CodeText text)
     {
-        var starts = new LineStarts();
+        var starts = new LineStarts(empty: false);
 
         for (var at = text.FindAny("\r\n", 0, text.Length); at >= 0; at = at + 1 < text.Length ? text.FindAny("\r\n", at + 1, text.Length) : -1)
         {
@@ -1193,7 +1193,7 @@ internal sealed class LineStarts : IReadOnlyList<long>
     private readonly List<long[]> _segments = [];
 
     /// <summary>Starts holding a text's first line, at 0, or none where <paramref name="empty"/>.</summary>
-    public LineStarts(bool empty = false)
+    public LineStarts(bool empty)
     {
         if (!empty)
         {

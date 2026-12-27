@@ -246,7 +246,7 @@ public static class FlowAnalysisEvidence
             return null;
         }
 
-        var rendered = analysis.DeepClone();
+        var rendered = analysis.Copy();
 
         foreach (var (point, at) in (rendered["painPoints"] as JsonArray ?? []).Select((point, at) => (point as JsonObject, at)))
         {
@@ -255,7 +255,7 @@ public static class FlowAnalysisEvidence
                 continue;
             }
 
-            var template = point["impact"]?.DeepClone();
+            var template = point["impact"]?.Copy();
             point["impact"] = read.Impacts[at];
 
             // The value of each citation is the report's, which the analyst names and never copies out.
@@ -368,12 +368,12 @@ public static class FlowAnalysisEvidence
             return null;
         }
 
-        if (decimal.TryParse(days.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var read))
+        if (decimal.TryParse(days.ToText(), NumberStyles.Float, CultureInfo.InvariantCulture, out var read))
         {
             return read;
         }
 
-        problems.Add($"{path}: {days.ToJsonString()} is no number of a person's working days");
+        problems.Add($"{path}: {days.ToText()} is no number of a person's working days");
         return null;
     }
 
@@ -646,7 +646,7 @@ public static class FlowAnalysisEvidence
         if (kind == JsonValueKind.Number)
         {
             // A number is the same number however it is written: 182000, 0.030 and 3E-2 alike are read for their value.
-            var holds = value.ToJsonString();
+            var holds = value.ToText();
             var same = decimal.TryParse(holds, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact)
                 ? decimal.TryParse(said, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var given) && given == exact
                 : double.TryParse(said, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var wide) && wide == double.Parse(holds, CultureInfo.InvariantCulture);
@@ -660,13 +660,13 @@ public static class FlowAnalysisEvidence
             return null;
         }
 
-        var text = kind == JsonValueKind.String ? value.GetValue<string>() : value.ToJsonString();
+        var text = kind == JsonValueKind.String ? value.GetValue<string>() : value.ToText();
 
         if (said is not null && !string.Equals(text, said, StringComparison.Ordinal))
         {
             // Said back to the analyst in its own conversation, so written as every JSON an agent reads is: a text with an
             // apostrophe reads as the report holds it, never as an escape.
-            return $"{named} is {value.ToJsonString(Agents.AgentEnvelope.Written)}, not '{said}'";
+            return $"{named} is {value.ToText(Agents.AgentEnvelope.Written)}, not '{said}'";
         }
 
         // A text is a figure only where it is one number whole, as the report writes a step's run or a hotspot's touches,

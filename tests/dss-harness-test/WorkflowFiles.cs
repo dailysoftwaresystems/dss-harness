@@ -1,7 +1,9 @@
 namespace DssHarness.Tests;
 
 /// <summary>
-/// The workflow that runs this suite, and the two that release this tool, as written: embedded into the tests, so a
+/// The workflow that runs this suite, with the actions its jobs take a runner's build and each artifact by
+/// (<c>take-test-build.yml</c> and <c>take-artifact.yml</c> here), and
+/// the two workflows that release this tool, as written: embedded into the tests, so a
 /// test can hold a job or a step of one to what it has to say. Nothing runs a workflow here; what one says is all a
 /// test of it can read.
 /// </summary>

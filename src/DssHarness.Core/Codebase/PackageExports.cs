@@ -1,7 +1,7 @@
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
-/// What a package's <c>exports</c> give each name under it, and its <c>imports</c> each name of its own, as TypeScript 5.9.3
+/// What a package's <c>exports</c> give each name under it, and its <c>imports</c> each name of its own, as TypeScript 6.0.3
 /// reads them both (<c>src/compiler/moduleNameResolver.ts</c>): the one rule of which key a name picks, and of what that
 /// key's targets make of it - each a file of the package or a package's name (<see cref="PackageTarget"/>). A name is written as the keys are: from the package's directory, <c>./presets/node</c>, or, of
 /// <c>imports</c>, as code writes it, <c>#db</c>.

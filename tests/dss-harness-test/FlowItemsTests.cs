@@ -2279,14 +2279,17 @@ public sealed class FlowItemsTests
 
         public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
         {
+            var before = _before.GetValueOrDefault(run.Step.Name);
+            var ends = _steps.GetValueOrDefault(run.Step.Name);
+
             _starts.Made(run.Spelling);
 
-            if (_before.TryGetValue(run.Step.Name, out var before))
+            if (before is not null)
             {
                 await before(run);
             }
 
-            return _steps.TryGetValue(run.Step.Name, out var ends) ? await ends(run) : Green;
+            return ends is not null ? await ends(run) : Green;
         }
 
         public Task<string?> HandoffAsync(FlowStepRun run, CancellationToken cancellationToken) => Task.FromResult<string?>(null);

@@ -45,6 +45,13 @@ Items:
 
 {plan.latest.items}
 
+## The legs this repository declares
+
+Every leg of its configuration, with the system, the processor, the configuration, the sanitizer, the project and the
+toolchain it builds: read them here, and not in the configuration's own file.
+
+{orient.legs}
+
 ## How the tests are run
 
 The legs this run tests on, each with its test runner, the option a filter is given through, and what the leg leaves
@@ -108,7 +115,9 @@ The work of this run: {update.work}
    run's base commit being `{orient.startCommit}`: every statement one a check can answer - a behaviour and what pins
    it, never prose - and none that the run's other work would break; each item's covering the whole of its
    instructions, and the plan's covering the whole of what was asked. And check the sizing: no item carrying more than
-   one builder's cycle of work, and none a sliver of one that belongs to the work beside it.
+   one builder's cycle of work, and none a sliver that shares a file or a
+   class with the work beside it, or needs its result: parts that do not are items of their own, however small, but one
+   change made alike at many places is one part.
 7. Read each item as its builder will, and each test as someone who wants it to fail.
 8. Where a person gave a plan, check their plan against the items and the departures, as your instructions say.
 9. Weigh each assumption: is it one a careful colleague would make, or one that should have been a question?

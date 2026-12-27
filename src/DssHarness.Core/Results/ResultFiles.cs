@@ -498,7 +498,7 @@ public static partial class ResultFiles
     {
         try
         {
-            return line.Trim().Length == 0 ? null : JsonDepth.ParseNode(line);
+            return line.Trim().Length == 0 ? null : JsonDepth.ParseNode(line, JsonDepth.LastStands);
         }
         catch (JsonException)
         {

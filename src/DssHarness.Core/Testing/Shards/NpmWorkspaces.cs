@@ -310,6 +310,107 @@ internal static class NpmWorkspaces
     }
 
     /// <summary>
+    /// Whether npm, started in <paramref name="tree"/>'s start, a project, may take for its root one above it that <paramref name="outside"/> tells to be: the one that names it (<see cref="RootFrom"/>), and where the packages of one
+    /// nearer cannot be told, one whose patterns may reach it (<see cref="Reaches"/>), up to the first that surely does.
+    /// </summary>
+    /// <param name="tree">Where npm starts, and its files.</param>
+    /// <param name="outside">Whether a directory is outside what is asked about.</param>
+    /// <exception cref="UntoldPathException">As <see cref="RootOf"/> raises it.</exception>
+    internal static bool MayLeave(RunnerTree tree, Func<string, bool> outside)
+    {
+        ArgumentNullException.ThrowIfNull(tree);
+        ArgumentNullException.ThrowIfNull(outside);
+
+        var root = RootFrom(tree, above: true);
+
+        if (root.Unsure is null)
+        {
+            return root.Implied is not null && outside(root.Root);
+        }
+
+        for (var at = root.Unsure; at is not null; at = UntoldAbove(tree, at, root.Namer))
+        {
+            var reached = Reaches(RunnerStart.ProjectIn(tree, at).Patterns ?? [], Path.GetRelativePath(at, root.Root).Split(Path.DirectorySeparatorChar));
+
+            if (outside(at) ? reached != false : reached == true)
+            {
+                return outside(at);
+            }
+        }
+
+        return root.Namer is { } namer && outside(namer);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="patterns"/>, a project's <c>workspaces</c>, reach the directory <paramref name="names"/> lead to from it, as @npmcli/map-workspaces has glob read them: a name, <c>*</c> and <c>**</c> told - neither of the
+    /// two a name that begins with a <c>.</c>, and nothing below a <c>node_modules</c> -; null where it cannot be told: a pattern that comes to a name with more than these, or one a negation takes back.
+    /// </summary>
+    /// <param name="patterns">The patterns, as the file writes them.</param>
+    /// <param name="names">The names of the directories, in turn.</param>
+    internal static bool? Reaches(IReadOnlyList<string> patterns, IReadOnlyList<string> names)
+    {
+        bool? reached = false;
+        var taken = false;
+
+        foreach (var pattern in names.Contains("node_modules", StringComparer.Ordinal) ? [] : patterns)
+        {
+            var rest = pattern.TrimStart('!');
+            var one = Reached(rest.Split(['/', '\\']).Where(name => name is not ("" or ".")).ToList());
+
+            if ((pattern.Length - rest.Length) % 2 == 1)
+            {
+                taken |= one != false;
+            }
+            else if (one != false && reached != true)
+            {
+                reached = one;
+            }
+        }
+
+        return reached == true && taken ? null : reached;
+
+        // The places in the pattern the names so far may stand before, a ** gone past or stayed at.
+        bool? Reached(List<string> pattern)
+        {
+            var at = Past([0], pattern);
+
+            foreach (var name in names)
+            {
+                Work.Step();
+
+                if (at.Any(place => place < pattern.Count && IsUntold(pattern[place])))
+                {
+                    return null;
+                }
+
+                var hidden = name.StartsWith('.');
+                at = Past(at.Where(place => place < pattern.Count && (pattern[place] is "*" or "**" ? !hidden : string.Equals(pattern[place], name, PathCase.Compared))).Select(place => pattern[place] == "**" ? place : place + 1), pattern);
+            }
+
+            return at.Contains(pattern.Count);
+        }
+
+        static SortedSet<int> Past(IEnumerable<int> places, List<string> pattern)
+        {
+            var all = new SortedSet<int>();
+
+            foreach (var place in places)
+            {
+                var at = place;
+
+                while (all.Add(at) && at < pattern.Count && pattern[at] == "**")
+                {
+                    at++;
+                }
+            }
+
+            return all;
+        }
+
+        static bool IsUntold(string name) => name is not ("*" or "**") && (name == ".." || name.IndexOfAny(Magic) >= 0);
+    }
+
+    /// <summary>
     /// The packages the project in <paramref name="root"/> names by its <c>workspaces</c>, each by its name - its <c>name</c>,
     /// else its directory's, after its scope's where that is in one (<c>@scope/dir</c>, npm's name-from-folder) - and its
     /// directory as npm gives it, the root's and the names after it, no link followed, as

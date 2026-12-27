@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using DssHarness.Core.Output;
 using DssHarness.Core.Text;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
 
@@ -87,6 +88,7 @@ public sealed partial class CodebaseGraphQueries : IDisposable
         _holding = new(() => new CodeFileSets(_held.Sets.Select(symbol => symbol.Set!)));
         _seen = new(() => new CodeFilesSeen(_read.Files.Keys.Where(path => Holds(CodeGraphIds.FileId(path))).Select(path => (path, NamesOf(path)))));
         _affecting = new(() => new CodebaseAffectedIndex(this));
+        _notBound = new(() => new CodebaseGraphNotBound(this));
         _generatedTypes = new(() =>
         {
             var types = Work.Each(_held.Answering(GraphFileAnswers.OwnCode))
@@ -1218,6 +1220,23 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <param name="kind">A kind of what an extract declares (<see cref="CodeNodeKinds"/>).</param>
     internal IEnumerable<string> NodesOf(string kind) => _held.OfKind(kind);
 
+    /// <summary>What of the view is not bound, or was not read: what an answer that gives none, or some, says it may miss.</summary>
+    internal CodebaseGraphNotBound NotBound => _notBound.Value;
+
+    private readonly Lazy<CodebaseGraphNotBound> _notBound;
+
+    /// <summary>Every place of the file at <paramref name="path"/> its extract says is not bound, or not read, with why.</summary>
+    internal IReadOnlyList<ExtractDynamic> MarksIn(string path) => _held.Said(path)?.Marks ?? [];
+
+    /// <summary>What the resolver of the file at <paramref name="path"/> lacked to bind it, or the project it declares.</summary>
+    internal IReadOnlyList<ExtractLack> LacksIn(string path) => _held.Said(path)?.Lacks ?? [];
+
+    /// <summary>The files, by path, that write a reference named <paramref name="name"/>, bound or not: none of them read.</summary>
+    internal IReadOnlyList<string> FilesNaming(string name) => _held.FilesNaming(name);
+
+    /// <summary>Each file and line that writes a reference named <paramref name="name"/>, bound or not.</summary>
+    internal IEnumerable<(string Path, int Line)> Writing(string name) => _held.References(name).Select(made => (made.Path, made.Line));
+
     /// <summary>What the walk of what changes affect asks of the view (<see cref="CodebaseAffected"/>), made the first time it is.</summary>
     internal CodebaseAffectedIndex Affecting => _affecting.Value;
 
@@ -1283,6 +1302,9 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     internal bool IsUnheld(string path) => _held.Unheld.Contains(path);
 
+    /// <summary>The root of the tree the view is of.</summary>
+    internal CodeGraphTreeRoot Root => _read.Root;
+
     /// <summary>Whether the file at <paramref name="path"/> is generated code whose declarations are left out of the view's links.</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     internal bool IsKeptOut(string path) => _read.Files.TryGetValue(path, out var entry) && KeptOut(entry);
@@ -1319,13 +1341,31 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     public bool IsSet(string id) => _held.KindOf(id) == CodeNodeKinds.Files || IsCandidates(id);
 
     /// <summary>
-    /// Whether <paramref name="id"/> names a node an answer goes through, on the way it came, and never shows: a set of candidates, or a
-    /// type's initialization (<see cref="CodeGraphGeneratedMember.IsInitialization"/>), which is no declaration - what names it names
+    /// Whether <paramref name="id"/> names a node an answer goes through, on the way it came, and never shows: a set of candidates, or one
+    /// that stands for others (<see cref="CodeGraphGeneratedMember.StandsForOthers"/>), which is no declaration - what names it names
     /// each it names. It is no hop of its own and takes nothing of a score. The one rule of it, of an answer's steps, a hop's, a
     /// <c>related</c> walk's, a change's impact's, a context pack's and a card's counts.
     /// </summary>
     /// <param name="id">A node's id.</param>
-    internal bool IsPassed(string id) => IsCandidates(id) || (_held.KindOf(id) == CodeNodeKinds.Generated && CodeGraphGeneratedMember.IsInitialization(id));
+    internal bool IsPassed(string id) => IsCandidates(id) || (_held.KindOf(id) == CodeNodeKinds.Generated && CodeGraphGeneratedMember.StandsForOthers(id));
+
+    /// <summary>
+    /// The edges on <paramref name="side"/> of the node <paramref name="passed"/> an answer passes over: its own; and where it is of all a file may give, which leads
+    /// to that of each file it loads, those past each such in turn, each gone through once.
+    /// </summary>
+    /// <param name="passed">The node's id.</param>
+    /// <param name="side">The side it is gone on from.</param>
+    private IEnumerable<CodeEdge> Past(string passed, GraphSide side)
+    {
+        var edges = Work.Each(side == GraphSide.Out ? _held.Out(passed) : _held.In(passed));
+
+        return !CodeGraphGeneratedMember.IsGiven(passed) ? edges
+            : Walk.Visit([passed], one => one, one => EdgesOf(one).Select(EndOf).Where(CodeGraphGeneratedMember.IsGiven), comparer: StringComparer.Ordinal)
+                .SelectMany(EdgesOf).Where(edge => !CodeGraphGeneratedMember.IsGiven(EndOf(edge)));
+
+        IEnumerable<CodeEdge> EdgesOf(string one) => Work.Each(side == GraphSide.Out ? _held.Out(one) : _held.In(one));
+        string EndOf(CodeEdge edge) => side == GraphSide.Out ? edge.To : edge.From;
+    }
 
     /// <summary>
     /// Whether an answer may list the node <paramref name="id"/> names: any but one it passes over (<see cref="IsPassed"/>) and a
@@ -1554,7 +1594,11 @@ public sealed partial class CodebaseGraphQueries : IDisposable
             Generated(path),
             Dynamic(path),
             callers,
-            callees);
+            callees)
+        {
+            // The one count a line would be read by as a use there is none of; a card that writes no count asks nothing.
+            MayHaveCallers = callers == 0 && callees > 0 && _notBound.Value.MayHide(id, symbol.Kind, node.SubKind, path, node.Name),
+        };
     }
 
     /// <summary>
@@ -1621,7 +1665,7 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <summary>The distinct nodes the view holds on <paramref name="side"/> of the set of candidates, or the type's initialization, <paramref name="set"/> names, by an edge of <paramref name="kind"/>: what names it, or its members - gathered once a view.</summary>
     private SetEnds EndsOf(string set, GraphSide side, string kind)
         => _setEnds.GetOrAdd((set, side, kind), key => new SetEnds(
-            Work.Each(key.Side == GraphSide.Out ? _held.Out(key.Set) : _held.In(key.Set)).Where(edge => string.Equals(edge.Kind, key.Kind, StringComparison.Ordinal)).Select(edge => key.Side == GraphSide.Out ? edge.To : edge.From).Where(Holds).ToHashSet(StringComparer.Ordinal)));
+            Past(key.Set, key.Side).Where(edge => string.Equals(edge.Kind, key.Kind, StringComparison.Ordinal)).Select(edge => key.Side == GraphSide.Out ? edge.To : edge.From).Where(Holds).ToHashSet(StringComparer.Ordinal)));
 
     /// <summary>
     /// The distinct nodes the view holds that one edge of <paramref name="edges"/> reaches from <paramref name="member"/> -
@@ -1941,7 +1985,7 @@ public sealed partial class CodebaseGraphQueries : IDisposable
         IEnumerable<GraphStep> Through(GraphStep step)
             => IsListed(step.To) ? [step]
                 : !sets.Add((step.To, step.Kind)) ? []
-                : IsPassed(step.To) ? StepsPassing(step.To, [(step.Side, step.Kind)], into).Select(onward => onward with { Confidence = CodeConfidences.Weaker(step.Confidence, onward.Confidence), Through = step.Through })
+                : IsPassed(step.To) ? StepsPassing(step.To, [(step.Side, step.Kind)], into).Select(onward => onward with { Confidence = CodeConfidences.Weaker(step.Confidence, onward.Confidence), Through = step.Through }).SelectMany(Through)
                 : step.Side == GraphSide.Out ? FilesOf(step.To).Select(path => step with { To = CodeGraphIds.FileId(path) })
                 : StepsBySet(step.To, edges).Select(onward => onward with { Through = step.Through });
     }
@@ -2005,18 +2049,61 @@ public sealed partial class CodebaseGraphQueries : IDisposable
 
         passing |= !bySet;
 
-        return [.. edges
-            .SelectMany((edge, order) => Work.Each(edge.Side == GraphSide.Out ? _held.Out(id) : _held.In(id))
-                .Where(found => Goes(found, edge.Kind))
-                .SelectMany(found => Through(found, edge))
-                .Where(found => into is null || IsCandidates(found.To) || string.Equals(SubKindOf(found.To), into, StringComparison.Ordinal))
-                .SelectMany(found => Ends(edge.Side == GraphSide.Out ? found.To : found.From, bySet).Select(to => (To: to, edge.Side, edge.Kind, found.Confidence, found.Line, Order: order)))
-                .Concat(Work.Each(OfSets(id, edge, bySet)).Select(found => (found.To, edge.Side, found.Kind, found.Confidence, found.Line, Order: order))))
-            .Where(step => Holds(step.To) || _held.KindOf(step.To) == CodeNodeKinds.Generated || (bySet && _held.KindOf(step.To) == CodeNodeKinds.Files) || (byCandidates && IsCandidates(step.To)))
+        // Its edges of a side are asked of the graph once, however many kinds are followed from it, and most nodes have none of most kinds.
+        IEnumerable<CodeEdge>? leaving = null;
+        IEnumerable<CodeEdge>? reaching = null;
+        List<(string To, GraphSide Side, string Kind, string Confidence, int Line, int Order)>? taken = null;
+
+        for (var order = 0; order < edges.Count; order++)
+        {
+            var edge = edges[order];
+
+            foreach (var found in edge.Side == GraphSide.Out ? leaving ??= _held.Out(id) : reaching ??= _held.In(id))
+            {
+                Work.Step();
+
+                if (!Goes(found, edge.Kind))
+                {
+                    continue;
+                }
+
+                foreach (var one in Through(found, edge))
+                {
+                    if (into is null || IsCandidates(one.To) || string.Equals(SubKindOf(one.To), into, StringComparison.Ordinal))
+                    {
+                        foreach (var to in Ends(edge.Side == GraphSide.Out ? one.To : one.From, bySet))
+                        {
+                            Take(to, edge.Side, edge.Kind, one.Confidence, one.Line, order);
+                        }
+                    }
+                }
+            }
+
+            foreach (var found in Work.Each(OfSets(id, edge, bySet)))
+            {
+                Take(found.To, edge.Side, found.Kind, found.Confidence, found.Line, order);
+            }
+        }
+
+        if (taken is null)
+        {
+            return [];
+        }
+
+        return [.. taken
             .GroupBy(step => (step.To, step.Side, step.Kind, step.Order))
             .Select(group => new GraphStep(group.Key.To, group.Key.Side, group.Key.Kind, group.Select(step => step.Confidence).Aggregate(CodeConfidences.Surer)) { Order = group.Key.Order, Lines = lines ? [.. group.Select(step => step.Line)] : [] })
             .OrderBy(step => step.To, StringComparer.Ordinal)
             .ThenBy(step => step.Order)];
+
+        // One step on, where its end is a node this walk takes one for.
+        void Take(string to, GraphSide side, string kind, string confidence, int line, int order)
+        {
+            if (Holds(to) || _held.KindOf(to) is var of && (of == CodeNodeKinds.Generated || (bySet && of == CodeNodeKinds.Files)) || (byCandidates && IsCandidates(to)))
+            {
+                (taken ??= []).Add((to, side, kind, confidence, line, order));
+            }
+        }
 
         // An edge to or from a set of candidates, where it is no node here, as each edge it stands for: what names the set
         // names each member, as sure as its edge to the set, for the set's own edges are exact; and so one to or from a type's
@@ -2031,8 +2118,8 @@ public sealed partial class CodebaseGraphQueries : IDisposable
             }
 
             return edge.Side == GraphSide.Out
-                ? Work.Each(_held.Out(end)).Where(member => Goes(member, edge.Kind)).Select(member => (found.From, member.To, found.Confidence, found.Line))
-                : Work.Each(_held.In(end)).Where(named => Goes(named, edge.Kind)).Select(named => (named.From, found.To, named.Confidence, named.Line));
+                ? Past(end, GraphSide.Out).Where(member => Goes(member, edge.Kind)).Select(member => (found.From, member.To, found.Confidence, found.Line))
+                : Past(end, GraphSide.In).Where(named => Goes(named, edge.Kind)).Select(named => (named.From, found.To, named.Confidence, named.Line));
         }
 
         bool Goes(CodeEdge found, string kind) => passing ? Follows(found, kind) : string.Equals(found.Kind, kind, StringComparison.Ordinal);

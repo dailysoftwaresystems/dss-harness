@@ -7,12 +7,12 @@ namespace DssHarness.Core.Codebase;
 
 /// <summary>
 /// The texts and the lists of texts of one extract's record, each written once (<see cref="FileExtractJson"/>): a text met
-/// again is written as its place among the texts written before it, and a list met again - the very list, as an extract that
-/// shares one holds it - as its place among the lists; so a text every reference repeats (a type's name), a long address, or
+/// again is written as its place among the texts written before it, and a list met again as its place among the lists; so a text every reference repeats (a type's name), a long address, or
 /// a list every configuration of one import repeats (Dart's <c>show</c> and <c>hide</c>) costs its length once however often
 /// it stands, and read back each is one instance again. A text is known again by being the very text, else by its
-/// characters, read once for each instance; a list by being the very list. So writing is linear in what the extract holds in
-/// memory, and the record in what it holds once.
+/// characters, read once for each instance; a list by being the very list, else by its texts, read once for each instance too.
+/// So writing is linear in what the extract holds in memory, the record in what it holds once, and what is written is told by
+/// what the extract says alone, never by which of its lists are one object: two extracts that say the same are written the same.
 /// </summary>
 /// <remarks>
 /// Written as JSON, a text is a string the first time it is written and a number - its place, from 0 - each time after; a
@@ -38,8 +38,11 @@ internal sealed class StoredTexts : IDisposable
     /// <summary>Each text written, by its characters, with the place it was first written at.</summary>
     private readonly Dictionary<string, int> _byText = new(StringComparer.Ordinal);
 
-    /// <summary>Each list written, the very list, with its place.</summary>
+    /// <summary>Each instance of a list written, with its place: the very list, known again with no look at its texts.</summary>
     private readonly Dictionary<IReadOnlyList<string>, int> _lists = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Each list written, by its texts, with its place.</summary>
+    private readonly Dictionary<IReadOnlyList<string>, int> _byTexts = new(new SameTexts());
 
     /// <summary>Each text read as a string, in its place.</summary>
     private readonly List<string> _read = [];
@@ -183,8 +186,9 @@ internal sealed class StoredTexts : IDisposable
         {
             var table = Current;
 
-            if (table._lists.TryGetValue(value, out var at))
+            if (table._lists.TryGetValue(value, out var at) || table._byTexts.TryGetValue(value, out at))
             {
+                table._lists.TryAdd(value, at);
                 writer.WriteNumberValue(at);
                 return;
             }
@@ -204,7 +208,28 @@ internal sealed class StoredTexts : IDisposable
             }
 
             writer.WriteEndArray();
-            table._lists.Add(value, table._listsWritten++);
+            table._lists.Add(value, table._listsWritten);
+            table._byTexts.Add(value, table._listsWritten++);
+        }
+    }
+
+    /// <summary>Two lists of the same texts in the same order.</summary>
+    private sealed class SameTexts : IEqualityComparer<IReadOnlyList<string>>
+    {
+        /// <inheritdoc/>
+        public bool Equals(IReadOnlyList<string>? x, IReadOnlyList<string>? y) => ReferenceEquals(x, y) || (x is not null && y is not null && x.Count == y.Count && x.SequenceEqual(y, StringComparer.Ordinal));
+
+        /// <inheritdoc/>
+        public int GetHashCode(IReadOnlyList<string> obj)
+        {
+            var hash = new HashCode();
+
+            foreach (var text in obj)
+            {
+                hash.Add(text, StringComparer.Ordinal);
+            }
+
+            return hash.ToHashCode();
         }
     }
 }
