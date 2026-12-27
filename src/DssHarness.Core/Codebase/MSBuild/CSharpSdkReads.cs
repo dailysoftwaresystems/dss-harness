@@ -206,10 +206,7 @@ internal static class CSharpSdkReads
             return (null, $"no SDK is installed in '{roots[0]}', where its 'dotnet' is");
         }
 
-        var folders = roots.Append(variable(ResolverRoot)).Append(UserRoot(variable)).Where(root => !string.IsNullOrEmpty(root))
-            .SelectMany(root => new[] { "sdk", "sdk-manifests", "packs" }.Select(folder => Path.Combine(root!, folder)))
-            .Concat(Split(variable(ManifestRoots)))
-            .Concat(Split(variable(PackRoots)).Select(root => Path.Combine(root, "packs")))
+        var folders = Installed(roots, variable)
             .Concat(new[] { ResolverSdks, SdksPath, ExtensionsPath }.Select(variable).OfType<string>().Where(folder => folder.Length > 0))
             .Where(fileSystem.IsDirectoryOrUnlooked)
             .Select(fileSystem.ResolveLinks)
@@ -220,6 +217,28 @@ internal static class CSharpSdkReads
             ? (null, Linked(link))
             : ([.. folders.SelectMany(folder => fileSystem.EnumerateFiles(folder, recursive: true)).Where(IsImported).Distinct(StringComparer.Ordinal)], null);
     }
+
+    /// <summary>
+    /// The folders the files .NET ships to an evaluation are in, for the SDK in the folder <paramref name="sdk"/>: that folder, and those of the SDKs, the workload manifests and the packs of its dotnet root, of the user's own
+    /// workloads and of each folder a variable names for them. A workload's pack is no project's own file: an evaluation imports what each installed one gives every project, whatever the project is for.
+    /// </summary>
+    /// <param name="sdk">The SDK's folder, <c>sdk/&lt;version&gt;</c> of its dotnet root; one that lies otherwise tells of no root.</param>
+    /// <param name="variable">The value the environment gives a variable.</param>
+    public static IReadOnlyList<string> Shipped(string sdk, Func<string, string?> variable)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(sdk);
+        ArgumentNullException.ThrowIfNull(variable);
+
+        var sdks = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(sdk));
+        return [sdk, .. Installed(Path.GetFileName(sdks) == "sdk" && Path.GetDirectoryName(sdks) is { } root ? [root] : [], variable)];
+    }
+
+    /// <summary>The folders the SDKs, workload manifests and packs of <paramref name="roots"/> are in, of the user's own workloads, and those a variable names for them; whether each is there is not looked at.</summary>
+    private static IEnumerable<string> Installed(IReadOnlyList<string> roots, Func<string, string?> variable)
+        => roots.Append(variable(ResolverRoot)).Append(UserRoot(variable)).Where(root => !string.IsNullOrEmpty(root))
+            .SelectMany(root => new[] { "sdk", "sdk-manifests", "packs" }.Select(folder => Path.Combine(root!, folder)))
+            .Concat(Split(variable(ManifestRoots)))
+            .Concat(Split(variable(PackRoots)).Select(root => Path.Combine(root, "packs")));
 
     /// <summary>Whether a file of the toolset's, or of a package, is one an evaluation can import, by its name: the kinds those are written as.</summary>
     /// <param name="file">The file.</param>

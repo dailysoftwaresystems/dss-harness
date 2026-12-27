@@ -68,8 +68,11 @@ internal sealed class MSBuildCalls(string sdk)
         /// <summary>How many evaluations the comparison by folder made (<see cref="ApartOf"/>), told with each build's answer.</summary>
         private int _compared;
 
-        /// <summary>Of each file read, by its path: whether it is not the SDK's, whether it names <see cref="StartedFrom"/>, whether it may read by the folder it is evaluated in, by a function (<see cref="CSharpFunctions.ReadsByFolder"/>) or a time of an item's file, whether it names a time of an item's file (<see cref="Times"/>), and each folder a <c>\</c> of its follows (<see cref="Standing"/>). The SDK's own do none but the last for what this asks.</summary>
+        /// <summary>Of each file read, by its path: whether it is not the SDK's, whether it names <see cref="StartedFrom"/>, whether it may read by the folder it is evaluated in, by a function (<see cref="CSharpFunctions.ReadsByFolder"/>) or a time of an item's file, whether it names a time of an item's file (<see cref="Times"/>), and each folder a <c>\</c> of its follows (<see cref="Standing"/>). The SDK's own do none but the last for what this asks. Of a workload's, which .NET ships beside the SDK (<see cref="_shipped"/>), the functions count as little, and the rest as a project's own.</summary>
         private readonly Dictionary<string, (bool Own, bool StartedFrom, bool Calls, bool Times, HashSet<string> Folders)> _files = [];
+
+        /// <summary>The folders .NET's own files are in (<see cref="CSharpSdkReads.Shipped"/>): the functions one calls are the SDK's own reading, as those of a file in the SDK's folder.</summary>
+        private readonly IReadOnlyList<string> _shipped = [.. CSharpSdkReads.Shipped(sdk, Environment.GetEnvironmentVariable).Select(folder => Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar)];
 
         /// <summary>The names of the folders in each folder asked of.</summary>
         private readonly Dictionary<string, List<string>> _folders = [];
@@ -551,7 +554,7 @@ internal sealed class MSBuildCalls(string sdk)
                 // The time of an item's file, asked as the project is evaluated, is of what is at its path from the folder MSBuild stands in.
                 // Those of the SDK's own files too: they are read whole for it, once.
                 var folders = OperatingSystem.IsWindows() || !File.Exists(file) ? [] : FoldersOf(own ? text : File.ReadAllText(file));
-                _files[file] = read = (own, text.Contains(StartedFrom, StringComparison.OrdinalIgnoreCase), times || CSharpFunctions.ReadsByFolder(text), times, folders);
+                _files[file] = read = (own, text.Contains(StartedFrom, StringComparison.OrdinalIgnoreCase), times || (!_shipped.Any(folder => file.StartsWith(folder, StringComparison.OrdinalIgnoreCase)) && CSharpFunctions.ReadsByFolder(text)), times, folders);
             }
 
             return read;

@@ -2,6 +2,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Codebase.MSBuild;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Processes;
 
@@ -459,19 +460,31 @@ public sealed class CSharpBuildToolTests : IDisposable
     /// <summary>
     /// What a tree costs to compare grows with its projects, not with what each refers to at any depth: a chain of projects each referring to the one before is ten projects with 45 such pairs, and each is evaluated anew twice at most. The SDK's own files
     /// call functions, and the chain's a comparison of versions, that read nothing by the folder. So it is where each lies a folder deeper than the one before. Red where any function counts, one evaluation for each pair; and
-    /// where what was compared no deeper than it had to be is compared anew for each deeper folder; and, off Windows, where each folder a project's sources lie in counts as one MSBuild may read a value by, of which no two of these projects have the same.
+    /// where what was compared no deeper than it had to be is compared anew for each deeper folder; and, off Windows, where each folder a project's sources lie in counts as one MSBuild may read a value by, of which no two of these projects have the same;
+    /// and where a file an installed workload's pack gives every project counts as the project's own, for the functions it calls.
     /// </summary>
     [Theory]
     [InlineData("", false)]
     [InlineData("in/", false)]
     [InlineData("", true)]
-    public async Task ATreesProjects_AreEvaluatedAnewByTheirNumber_NotByWhatEachRefersTo(string deeper, bool folders)
+    [InlineData("", false, true)]
+    public async Task ATreesProjects_AreEvaluatedAnewByTheirNumber_NotByWhatEachRefersTo(string deeper, bool folders, bool workload = false)
     {
         const int Chain = 10;
         Write(null, Framework);
+        var given = string.Empty;
+
+        if (workload)
+        {
+            // As Apple's give every project, whatever its platform.
+            _ = CSharpTrees.Write(_temp, ("installed/packs/Phone.Sdk/1.0.0/Sdk/AutoImport.props", "<Project><ItemGroup Condition=\"'$(TargetPlatformIdentifier)' == 'phone'\"><Kept Include=\"**/*.kept\"><Link>$([MSBuild]::MakeRelative ('$(MSBuildProjectDirectory)', '%(FullPath)'))</Link></Kept></ItemGroup></Project>\n"));
+            _machine.Sets = (CSharpSdkReads.PackRoots, _temp.Combine("installed"));
+            given = $"<Import Project=\"{_temp.Combine("installed", "packs", "Phone.Sdk", "1.0.0", "Sdk", "AutoImport.props")}\" />";
+        }
+
         _ = CSharpTrees.Write(_temp, [.. Enumerable.Range(0, Chain).Select(at => (
             FileOf(at),
-            $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{Framework}</TargetFramework><Newer Condition=\"$([MSBuild]::VersionGreaterThan('2.0', '1.0'))\">true</Newer></PropertyGroup>{CSharpTrees.WithoutItsPack(Framework)}{(at == 0 ? string.Empty : $"<ItemGroup><ProjectReference Include=\"{(deeper.Length == 0 ? "../" : "../../")}P{at - 1}/P{at - 1}.csproj\" /></ItemGroup>")}</Project>\n"))]);
+            $"<Project Sdk=\"Microsoft.NET.Sdk\">{given}<PropertyGroup><TargetFramework>{Framework}</TargetFramework><Newer Condition=\"$([MSBuild]::VersionGreaterThan('2.0', '1.0'))\">true</Newer></PropertyGroup>{CSharpTrees.WithoutItsPack(Framework)}{(at == 0 ? string.Empty : $"<ItemGroup><ProjectReference Include=\"{(deeper.Length == 0 ? "../" : "../../")}P{at - 1}/P{at - 1}.csproj\" /></ItemGroup>")}</Project>\n"))]);
 
         if (folders)
         {

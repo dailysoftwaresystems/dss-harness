@@ -47,4 +47,26 @@ public sealed class CSharpFunctionsFolderTests
     [InlineData("$([System.String, mscorlib]::Copy('a'))")]
     [InlineData("]::")]
     public void AnyOtherFunction_MayReadByTheFolder(string text) => Assert.True(CSharpFunctions.ReadsByFolder(text));
+
+    /// <summary>
+    /// The files .NET ships are in the SDK's folder and, of its dotnet root, of the user's own workloads and of each root a variable names, where SDKs, workload manifests and packs are. Red where a workload's pack is taken for a
+    /// project's own, or where an SDK that lies in no <c>sdk</c> folder has the folders beside it taken for .NET's.
+    /// </summary>
+    [Theory]
+    [InlineData("sdk", true)]
+    [InlineData("tools", false)]
+    public void WhatNetShips_IsBesideTheSdk_AndWhereAVariableNamesIt(string folder, bool isRoot)
+    {
+        var root = Path.GetFullPath("dotnet");
+        var home = Path.GetFullPath("home");
+        var given = Path.GetFullPath("given");
+        var sdk = Path.Combine(root, folder, "11.0.101");
+
+        var shipped = CSharpSdkReads.Shipped(sdk, name => name == CSharpSdkReads.CliHome ? home : name == CSharpSdkReads.PackRoots ? given : null);
+
+        string[] kinds = ["sdk", "sdk-manifests", "packs"];
+        Assert.Equal(
+            [sdk, .. isRoot ? kinds.Select(kind => Path.Combine(root, kind)) : [], .. kinds.Select(kind => Path.Combine(home, ".dotnet", kind)), Path.Combine(given, "packs")],
+            shipped);
+    }
 }
