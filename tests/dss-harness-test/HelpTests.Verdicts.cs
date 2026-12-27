@@ -353,7 +353,7 @@ public sealed partial class HelpTests
         => Assert.Contains(
             "A leg stopped because git did not answer what the harness asked it for itself, or because the system had no room to start a program - no "
             + "process, memory or open file left - is unmeasured too, never failed: neither says anything of the work. A step of a run stopped so "
-            + "before its legs, or one that only reads, is run again after 10, 30 and 60 s, saying why, and no agent is asked to mend it; once a leg told what it reached, "
+            + "before its legs, one that only reads, or one that writes before it begins to, is run again after 10, 30 and 60 s, saying why, and no agent is asked to mend it; once a leg told what it reached, "
             + "that stands. A shard with no room to start is unmeasured itself, and a red shard beside it is the leg's still.",
             Prose.Words(HelpTopics.Render(HelpTopicNames.Verdicts)),
             StringComparison.Ordinal);

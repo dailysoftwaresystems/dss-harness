@@ -175,6 +175,70 @@ public sealed class PythonResolverPyrightTests : IDisposable
         Assert.Equal(["python:a.g calls python:a.f"], Leaving(tree, "python:a.g"));
     }
 
+    /// <summary>
+    /// A pyright that breaks off at a question after others it answered costs the project it was asked of alone: each file of that one lacks its binding, with why, the sync names it, another project
+    /// stands, and the next sync binds it as a whole build does. Red where the other project is let go with it, and where nothing says it.
+    /// </summary>
+    [Fact]
+    public async Task APyrightThatBreaksOff_CostsItsProjectAlone_AndIsSaid()
+    {
+        const string Text = "def f(): ...\ndef g():\n    f()\n    f()\n";
+        using var tree = await TreeAsync(("one/pyproject.toml", "[tool.pyright]\n"), ("one/a.py", Text), ("two/pyproject.toml", "[tool.pyright]\n"), ("two/b.py", Text));
+
+        // Each project's server runs in its folder, by which its files are named here.
+        foreach (var at in new[] { "a.py", "b.py" })
+        {
+            _pyright.Declared[$"{at}:2:4"] = _pyright.Declared[$"{at}:3:4"] = [$"{at}:0:4"];
+        }
+
+        _pyright.BreaksAt = "a.py:3:4";
+
+        var synced = await tree.SyncAsync();
+
+        // That each project is read from nothing is said beside it.
+        var said = Assert.Single(synced.Notes, note => note.Contains("pyright failed", StringComparison.Ordinal));
+        Assert.Contains("pyright failed as it was asked of 'one', and each file of it is bound to nothing until the next sync asks again: ", said, StringComparison.Ordinal);
+        Assert.Contains("the pipe is closed", said, StringComparison.Ordinal);
+        var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+        Assert.StartsWith("pyright failed: ", queries.ExtractOf("one/a.py")!.Lack!.Why, StringComparison.Ordinal);
+        Assert.Null(queries.ExtractOf("two/b.py")!.Lack);
+        Assert.Equal([3, 4], Calls("two/b.py"));
+
+        _pyright.BreaksAt = null;
+        Assert.DoesNotContain((await tree.SyncAsync()).Notes, note => note.Contains("failed", StringComparison.Ordinal));
+        Assert.Equal([3, 4], Calls("one/a.py"));
+        await TypeScriptEndsTests.AsAWholeBuildAsync(tree);
+
+        IEnumerable<int> Calls(string file) => tree.Symbols().Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls && edge.From.EndsWith(".g", StringComparison.Ordinal) && edge.From.Contains(Path.GetFileNameWithoutExtension(file) + ".", StringComparison.Ordinal)).Select(edge => edge.Line).Order();
+    }
+
+    /// <summary>
+    /// What a disk takes no more of costs no file its binding: the older record goes, with its journal, the sync says why, and the next has every project asked again. Red where the language is let go for
+    /// it, and where the older record is gone on from.
+    /// </summary>
+    [Fact]
+    public async Task ARecordTheDiskDoesNotTake_IsTakenOut_AndSaid()
+    {
+        using var tree = await TreeAsync(("a.py", "def f(): ...\ndef g():\n    f()\n"));
+        var full = new FullDisk(tree.Harness.FileSystem, "python.json");
+        tree.Resolving(_pyright.Resolver(tree, new(full, tree.Output)));
+        _pyright.Declared["a.py:2:4"] = ["a.py:0:4"];
+        full.IsFull = true;
+
+        var synced = await tree.SyncAsync();
+
+        Assert.True(full.Refused > 0);
+        Assert.Contains($"what Python was bound from could not be kept, so the next sync binds all of it again: {FullDisk.Why}", Assert.Single(synced.Notes, note => note.Contains("could not be kept", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Equal(["python:a.g calls python:a.f"], Leaving(tree, "python:a.g"));
+        Assert.Empty(full.Standing(tree.Run.GraphDirectory));
+
+        full.IsFull = false;
+        tree.Write("a.py", "def f(): ...\ndef g():\n    f()\n\n");
+        Assert.DoesNotContain((await tree.SyncAsync()).Notes, note => note.Contains("could not be kept", StringComparison.Ordinal));
+        Assert.Single(full.Standing(tree.Run.GraphDirectory));
+        Assert.Equal(["python:a.g calls python:a.f"], Leaving(tree, "python:a.g"));
+    }
+
     /// <summary>An answer in a shape not known is refused whole, and none is no place.</summary>
     [Theory]
     [InlineData("null", "")]

@@ -1533,7 +1533,7 @@ internal static class TestChild
 
         start.ArgumentList.Add("exec");
         start.ArgumentList.Add(TestHost.AssemblyPath);
-        start.ArgumentList.Add("120000");
+        start.ArgumentList.Add("600000");
         start.Environment[TestHost.ChildModeVariable] = "sleep";
 
         using var sleeper = Process.Start(start)
@@ -1579,7 +1579,7 @@ internal static class TestChild
 
         start.ArgumentList.Add("exec");
         start.ArgumentList.Add(TestHost.AssemblyPath);
-        start.ArgumentList.Add("120000");
+        start.ArgumentList.Add("600000");
         start.Environment[TestHost.ChildModeVariable] = "sleep";
 
         using var sleeper = Process.Start(start)

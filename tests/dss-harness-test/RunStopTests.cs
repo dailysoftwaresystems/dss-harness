@@ -114,10 +114,7 @@ public sealed class RunStopTests
         var dispatcher = Task.Run(
             async () =>
             {
-                while (stops.Take(directory, "test") is null)
-                {
-                    await Task.Delay(20, TestContext.Current.CancellationToken);
-                }
+                await TestWaits.UntilAsync(() => stops.Take(directory, "test") is not null, TestContext.Current.CancellationToken);
 
                 await ownership.ReleaseAsync(directory, RunId.Parse(Run), TestContext.Current.CancellationToken);
             },
@@ -161,10 +158,7 @@ public sealed class RunStopTests
         var first = service.StopAsync(temp.Path, Run, now: false, json: false, TestContext.Current.CancellationToken);
         var second = service.StopAsync(temp.Path, Run, now: false, json: false, TestContext.Current.CancellationToken);
 
-        while (stops.Take(directory, "test") is null)
-        {
-            await Task.Delay(20, TestContext.Current.CancellationToken);
-        }
+        await TestWaits.UntilAsync(() => stops.Take(directory, "test") is not null, TestContext.Current.CancellationToken);
 
         await ownership.ReleaseAsync(directory, RunId.Parse(Run), TestContext.Current.CancellationToken);
         var outcomes = await Task.WhenAll(first, second);
@@ -198,10 +192,7 @@ public sealed class RunStopTests
         var dispatcher = Task.Run(
             async () =>
             {
-                while (!File.Exists(RunStops.FileOf(directory)))
-                {
-                    await Task.Delay(20, TestContext.Current.CancellationToken);
-                }
+                await TestWaits.UntilAsync(() => File.Exists(RunStops.FileOf(directory)), TestContext.Current.CancellationToken);
 
                 await watch.EndThenAsync(() => ownership.ReleaseAsync(directory, RunId.Parse(Run), TestContext.Current.CancellationToken));
             },
@@ -403,7 +394,7 @@ public sealed class RunStopTests
             Assert.Equal(HarnessExit.Success, outcome.ExitCode);
             Assert.StartsWith($"ended run {Run}'s dispatcher (pid {dispatcher.Id}, run {Run}, since ", outcome.Message, StringComparison.Ordinal);
             Assert.True(document.RootElement.GetProperty("stopped").GetBoolean());
-            Assert.True(dispatcher.WaitForExit(TimeSpan.FromSeconds(30)), "the dispatcher was not ended");
+            Assert.True(dispatcher.WaitForExit(TestBound.Hang.Span), "the dispatcher was not ended");
             Assert.False(File.Exists(LogOwnership.OwnerFile(directory)));
             Assert.False(File.Exists(RunStops.FileOf(directory)), "the stop asked of the ended dispatcher stayed");
         }
@@ -568,7 +559,7 @@ public sealed class RunStopTests
             parent.BeginOutputReadLine();
             parent.BeginErrorReadLine();
 
-            var after = await told.Task.WaitAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken);
+            var after = await told.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
             lock (lines)
             {
@@ -834,10 +825,7 @@ public sealed class RunStopTests
         var dispatcher = Task.Run(
             async () =>
             {
-                while (stops.Take(directory, "test") is null)
-                {
-                    await Task.Delay(20, TestContext.Current.CancellationToken);
-                }
+                await TestWaits.UntilAsync(() => stops.Take(directory, "test") is not null, TestContext.Current.CancellationToken);
 
                 await ownership.ReleaseAsync(directory, RunId.Parse(Run), TestContext.Current.CancellationToken);
             },
@@ -916,10 +904,7 @@ public sealed class RunStopTests
         var dispatcher = Task.Run(
             async () =>
             {
-                while (!File.Exists(RunStops.FileOf(directory)))
-                {
-                    await Task.Delay(20, token);
-                }
+                await TestWaits.UntilAsync(() => File.Exists(RunStops.FileOf(directory)), token);
 
                 await claims.ReleaseAsync(directory, RunId.Parse(Run), token);
             },
@@ -1099,10 +1084,7 @@ public sealed class RunStopTests
 
         var stopping = service.StopAsync(temp.Path, Run, now: false, json: true, TestContext.Current.CancellationToken);
 
-        while (!File.Exists(RunStops.FileOf(directory)))
-        {
-            await Task.Delay(20, TestContext.Current.CancellationToken);
-        }
+        await TestWaits.UntilAsync(() => File.Exists(RunStops.FileOf(directory)), TestContext.Current.CancellationToken);
 
         if (tookTheStop)
         {
@@ -1334,7 +1316,7 @@ public sealed class RunStopTests
         if (!sleeper.HasExited)
         {
             sleeper.Kill(entireProcessTree: true);
-            sleeper.WaitForExit(TimeSpan.FromSeconds(30));
+            sleeper.WaitForExit(TestBound.Hang.Span);
         }
     }
 

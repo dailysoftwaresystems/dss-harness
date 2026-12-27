@@ -121,6 +121,14 @@ public static class AgentEndings
             Handoff: answer is null ? new AgentHandoff(WhyNone: whyNone is null ? null : mask.Redact(whyNone)) : new AgentHandoff(mask.Redact(answer)));
     }
 
+    /// <summary>A run whose agent was asked for a handoff before its conversation was full: its answer, or why there is none, masked.</summary>
+    /// <param name="answer">The agent's handoff; null where it gave none.</param>
+    /// <param name="whyNone">Why there is none, where there is none.</param>
+    /// <param name="why">Why it was asked (<see cref="AgentContextFill.Said"/>).</param>
+    /// <param name="mask">The run's mask.</param>
+    public static AgentRunResult ContextHandedOff(string? answer, string? whyNone, string why, ILineMask mask)
+        => HandedOff(answer, whyNone, mask) with { Status = AgentRunStatus.ContextHandedOff, Error = why };
+
     /// <summary>A run that ended on its account's limit, carrying the limit: whose it is - a model's on a key, a key's whole - where a key is named.</summary>
     /// <param name="who">Who reported it: <c>Claude Code</c>, <c>the provider</c>.</param>
     /// <param name="limit">The limit.</param>

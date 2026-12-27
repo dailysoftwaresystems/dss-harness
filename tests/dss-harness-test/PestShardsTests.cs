@@ -11,6 +11,21 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class PestShardsTests : IDisposable, IListsItsFixture<PestShards>
 {
+    /// <summary>
+    /// Nothing it defines tells a failure of its run by its red tests alone from one beside them, so each is left untold,
+    /// naming why, whatever the run ended with.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ItsFailure_IsNeverToldItsRedTestsAlone_NamingWhy(int exitCode)
+    {
+        const string Untold = "Pest ends 1 where a test failed, as it does for each warning, deprecation, risky or skipped test it is asked to fail for, says nothing of a coverage bound missed where a test failed, and counts what it ran at its end in words of its own, not PHPUnit's, so neither its code nor its report tells a run that failed by its red tests alone from one that failed beside them too";
+        ITestShardStrategy strategy = new PestShards();
+
+        Assert.Equal((null, Untold, Untold), (strategy.Tells, strategy.Untold, await strategy.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
+    }
+
     /// <summary>Where the capture says its project stood (Pest's root beside the installed vendor), as Pest spells a whole path.</summary>
     private const string Root = @"D:\a\app\app";
 

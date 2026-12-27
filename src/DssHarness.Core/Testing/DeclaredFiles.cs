@@ -44,13 +44,20 @@ internal sealed record DeclaredFiles(
     /// <param name="directory">The directory every entry is relative to.</param>
     /// <param name="linkRoot">Where the walk for a link on the way to a file starts: the tree the work writes, where the directory is in it.</param>
     /// <param name="setting">What to call the setting where an entry's name is filled in.</param>
+    /// <param name="folder">
+    /// What a file of the directory is named by in a folder that is one of several such directories, as each test application's
+    /// is where <c>dotnet test</c> gives it one (<see cref="DotnetTest.FromItsFolder"/>), which a plain entry names as well,
+    /// where it names nothing in the directory itself - a pattern of names alone finds them at any depth; none where the
+    /// directory holds no such folder.
+    /// </param>
     public static DeclaredFiles Find(
         IFileSystem fileSystem,
         IReadOnlyList<string> declared,
         LegPaths paths,
         string directory,
         string linkRoot,
-        string setting)
+        string setting,
+        Func<string, string?>? folder = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(declared);
@@ -197,6 +204,22 @@ internal sealed record DeclaredFiles(
                             .EnumerateReachableFiles(full, (passed, _) => PassedBy(passed))
                             .Select(Below));
                     }
+                    else if (folder is not null)
+                    {
+                        // As the directory's own file system names a file, as the look at it above does.
+                        var comparison = PathCase.ComparisonOf(PathCase.In(fileSystem, directory));
+                        var apart = List().Where(file => folder(file.Relative) is { } within && IsOrHolds(relative, within, comparison)).Select(file => file.Relative).ToList();
+
+                        // Any folder the listing passed by may be one that holds it.
+                        unlisted.ForEach(PassedBy);
+
+                        if (apart.Count == 0 && unlisted.Count == 0)
+                        {
+                            namedNothing.Add(entry);
+                        }
+
+                        matched.UnionWith(apart);
+                    }
                     else
                     {
                         namedNothing.Add(entry);
@@ -278,7 +301,7 @@ internal sealed record DeclaredFiles(
             if (Within(directory, expanded, out var named)
                 && (IsPattern(named, out var pattern)
                     ? pattern is not null && GlobPattern.Reads(relative) && pattern.Matches(relative)
-                    : relative.Equals(named, comparison) || relative.StartsWith(named + "/", comparison)))
+                    : IsOrHolds(named, relative, comparison)))
             {
                 return true;
             }
@@ -286,6 +309,9 @@ internal sealed record DeclaredFiles(
 
         return false;
     }
+
+    /// <summary>Whether <paramref name="named"/>, a plain entry, is <paramref name="file"/> or a directory that holds it.</summary>
+    private static bool IsOrHolds(string named, string file, StringComparison comparison) => file.Equals(named, comparison) || file.StartsWith(named + "/", comparison);
 
     /// <summary>
     /// Whether an entry, from its directory with its names filled in, is a pattern, never a path as it is written: one that

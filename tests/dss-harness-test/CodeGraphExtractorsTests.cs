@@ -488,6 +488,21 @@ public sealed class CodeGraphExtractorsTests
         static bool InAWord(char letter) => char.IsLetterOrDigit(letter) || letter == '_';
     }
 
+    /// <summary>
+    /// Every limit that names one sign says alike whether what a mark of it tells stands for its own lines: a mark names the sign and no language. Red where one of two languages' limits of one sign says otherwise.
+    /// </summary>
+    [Fact]
+    public void EachLimitOfOneSign_SaysAlikeWhetherItStandsAlone()
+    {
+        var limits = CodeGraphExtractors.OfThisBuild.All.SelectMany(extractor => extractor.Help.DoesNotSee).SelectMany(limit => limit.Signs.Select(sign => (Sign: sign, limit.StandsAlone))).Distinct().ToList();
+
+        Assert.Empty(limits.GroupBy(limit => limit.Sign, StringComparer.Ordinal).Where(said => said.Count() > 1).Select(said => said.Key));
+        Assert.Equal(
+            ["macro", "other-style", "other-template", "passed-over", "preprocessor-branch"],
+            limits.Where(limit => limit.StandsAlone).Select(limit => limit.Sign).Order(StringComparer.Ordinal));
+        Assert.All(limits, limit => Assert.Equal(limit.StandsAlone, CodeGraphExtractors.OfThisBuild.StandsAlone(limit.Sign)));
+    }
+
     /// <summary>An implementation is found by its language, and none for one no implementation is named.</summary>
     [Fact]
     public void AnImplementation_IsFoundByItsLanguage()

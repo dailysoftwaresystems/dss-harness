@@ -101,9 +101,9 @@ public sealed class HostAgentLastResortTests
             Assert.Equal(new[] { started.Id, stepped.Id, undated.Id }.Order(), outcome.Ended);
             Assert.Empty(outcome.Left);
             Assert.Null(outcome.Unlisted);
-            Assert.True(started.WaitForExit(TimeSpan.FromSeconds(30)), "The process it started was left running.");
-            Assert.True(stepped.WaitForExit(TimeSpan.FromSeconds(30)), "The process it started, which a clock that stepped dates before it, was left running.");
-            Assert.True(undated.WaitForExit(TimeSpan.FromSeconds(30)), "The process it started, which the table could not date, was left running.");
+            Assert.True(started.WaitForExit(TestBound.Hang.Span), "The process it started was left running.");
+            Assert.True(stepped.WaitForExit(TestBound.Hang.Span), "The process it started, which a clock that stepped dates before it, was left running.");
+            Assert.True(undated.WaitForExit(TestBound.Hang.Span), "The process it started, which the table could not date, was left running.");
             Assert.False(earlierHolders.HasExited, "A process the table names as no one's child was ended.");
             Assert.False(anothers.HasExited, "A process another started was ended.");
         }
@@ -172,7 +172,7 @@ public sealed class HostAgentLastResortTests
             var outcome = await HostAgentLastResort.EndStartedByAsync(table, HostDoubles.Platform(machine, "x64"), Parent, Token);
 
             Assert.Equal(ended ? new[] { console.Id, started.Id }.Order() : [started.Id], outcome.Ended);
-            Assert.True(started.WaitForExit(TimeSpan.FromSeconds(30)), "The process it started was left running.");
+            Assert.True(started.WaitForExit(TestBound.Hang.Span), "The process it started was left running.");
             Assert.Equal(ended, console.WaitForExit(ended ? TimeSpan.FromSeconds(30) : TimeSpan.FromMilliseconds(500)));
         }
         finally
@@ -199,7 +199,7 @@ public sealed class HostAgentLastResortTests
         using var over = Sleeping();
 
         over.Kill(entireProcessTree: true);
-        Assert.True(over.WaitForExit(TimeSpan.FromSeconds(30)));
+        Assert.True(over.WaitForExit(TestBound.Hang.Span));
 
         // Held open by this test, so the system still knows the id: what a reader not yet let go of leaves behind.
         var table = new ListedProcesses(
@@ -254,7 +254,7 @@ public sealed class HostAgentLastResortTests
         {
             using var process = Process.GetProcessById(id);
 
-            return process.WaitForExit(TimeSpan.FromSeconds(30));
+            return process.WaitForExit(TestBound.Hang.Span);
         }
         catch (ArgumentException)
         {
@@ -280,16 +280,16 @@ public sealed class HostAgentLastResortTests
             using var kill = Process.Start(new ProcessStartInfo("kill") { ArgumentList = { "-HUP", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture) } })!;
             await kill.WaitForExitAsync(Token);
 
-            await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+            await cancelled.Task.WaitAsync(TestBound.Hang, Token);
         }
 
         Assert.True(source.IsCancellationRequested);
     }
 
-    /// <summary>A process of this test's own that sleeps for a minute, unless ended first.</summary>
+    /// <summary>A process of this test's own that sleeps for ten minutes, well past what its end is waited for, unless ended first.</summary>
     private static Process Sleeping()
     {
-        var start = TestHost.StartOf(TestHost.ChildRequest("sleep", "60000"));
+        var start = TestHost.StartOf(TestHost.ChildRequest("sleep", "600000"));
 
         start.CreateNoWindow = true;
         start.RedirectStandardInput = true;

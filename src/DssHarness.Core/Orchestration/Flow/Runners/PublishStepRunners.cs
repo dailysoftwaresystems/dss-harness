@@ -20,7 +20,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// names no commit waits on. HEAD detached, the main checkout on another branch than the run started on
 /// (<see cref="FlowRunPlace.OffItsBranch"/>), no commit to push or no remote fails it 13 with nothing pushed; a push the
 /// remote refused fails it 20, one that did not finish in time 21. A checkpoint push the switch keeps off never reaches it:
-/// the engine skips it (<c>pushCheckpoints</c>). Run again, it pushes what is pushed already, and answers <c>pushed</c> false.
+/// the engine skips it (<c>pushCheckpoints</c>). It begins to write as its <c>git push</c> runs
+/// (<see cref="IFlowStepTypeRunner.TellsItsWrite"/>): whatever git did not answer before, a push the system had no room to
+/// start among it, runs it again. Run again, it pushes what is pushed already, and answers <c>pushed</c> false.
 /// The push runs the repository's push hooks inside the operating system's isolation of the agents' work
 /// (<see cref="ExecutionGrounds.OfHooks"/>), as <c>isolation</c> in its output says; where this machine has none,
 /// <c>agentPolicy.isolation: required</c> fails it 14 with nothing pushed, and <c>preferred</c> runs them outside.
@@ -41,6 +43,9 @@ public sealed class PushStepRunner(
 {
     /// <inheritdoc/>
     public string Type => "push";
+
+    /// <inheritdoc/>
+    public bool TellsItsWrite => true;
 
     /// <inheritdoc/>
     public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
@@ -93,11 +98,12 @@ public sealed class PushStepRunner(
 
         try
         {
-            pushed = await publisher.PushAsync(tree, remote, commit, branch, WorkflowStepTypes.CommandLimitOf(run.Step), hooks.ForProcess, cancellationToken).ConfigureAwait(false);
+            pushed = await publisher.PushAsync(tree, remote, commit, branch, WorkflowStepTypes.CommandLimitOf(run.Step), hooks.ForProcess, cancellationToken, run.Write.Begins).ConfigureAwait(false);
         }
-        catch (HarnessException refusal) when (KnownCauses.Answerable(refusal) && hooks.BesideTheHooksWords.Length > 0)
+        catch (HarnessException refusal) when (KnownCauses.Answerable(refusal) && hooks.BesideTheHooksWords.Length > 0 && (run.Write.Begun || refusal is { GitFailed: false, NotAnswered: false }))
         {
-            // git's words for a hook that failed do not say what the tool knew kept it from running.
+            // git's words for a hook that failed do not say what the tool knew kept it from running - no hook, where git did
+            // not answer before the push ran.
             return FlowStepResult.Refused(refusal, ReportText.Sentence(refusal.Message) + hooks.BesideTheHooksWords, new JsonObject { ["isolation"] = hooks.Record.ToOutput() });
         }
 
@@ -128,7 +134,8 @@ public sealed class PushStepRunner(
 /// step started - written to its directory for the forge's tool to read. The forge's tool is always given the repository
 /// by name and started in the step's own directory, which no work writes, never the main checkout: no git it runs reads a
 /// repository, nor waits on what a work left in one (<see cref="Ci.GhProcess.RunApartAsync"/>). One already open from that branch to that base is
-/// answered as it is, <c>created</c> false, so a step run again opens no second; its title and body are a person's then.
+/// answered as it is, <c>created</c> false, so a step run again opens no second - one the machine did not answer
+/// before the call that opens it ran is (<see cref="IFlowStepTypeRunner.TellsItsWrite"/>); its title and body are a person's then.
 /// It answers the pull request's number and address - one open from a fork's branch of the same name is none of the run's
 /// (<see cref="IGitPublisher.FindPullRequestAsync"/>). A title blank once filled fails it 12; HEAD detached, the main
 /// checkout on another branch than the run started on (<see cref="FlowRunPlace.OffItsBranch"/>), no remote, a remote that
@@ -152,6 +159,9 @@ public sealed class PullRequestStepRunner(
 {
     /// <inheritdoc/>
     public string Type => "pull-request";
+
+    /// <inheritdoc/>
+    public bool TellsItsWrite => true;
 
     /// <inheritdoc/>
     public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
@@ -229,7 +239,7 @@ public sealed class PullRequestStepRunner(
 
         fileSystem.WriteAllTextAtomic(file, body, cancellationToken);
 
-        return Answered(await publisher.OpenPullRequestAsync(own, where, title, file, run.Step.Draft == true, limit, cancellationToken).ConfigureAwait(false), created: true);
+        return Answered(await publisher.OpenPullRequestAsync(own, where, title, file, run.Step.Draft == true, limit, cancellationToken, run.Write.Begins).ConfigureAwait(false), created: true);
     }
 
     private static FlowStepResult Refused(string why) => FlowStepResult.Ended(passed: false, HarnessExit.Refused, why);

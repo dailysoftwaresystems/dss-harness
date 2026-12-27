@@ -76,13 +76,15 @@ internal static class PythonTools
 
     /// <summary>The interpreter that has the module <paramref name="module"/>; the test is skipped where none has, or fails where the machine is meant to hold every runner (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
     /// <param name="module">The module: <c>mypy</c>.</param>
-    public static async Task<string> WithAsync(string module)
+    /// <param name="needs">What needs it, as the reason ends.</param>
+    /// <param name="asked">The option the module is asked to end well with, having done nothing: unittest has no <c>--version</c>.</param>
+    public static async Task<string> WithAsync(string module, string needs = "a real binding of Python", string asked = "--version")
     {
         foreach (var python in new[] { Environment.GetEnvironmentVariable(Variable), Runner.Locate("python3").Path, Runner.Locate("python").Path }.Where(python => !string.IsNullOrEmpty(python)))
         {
             try
             {
-                if ((await Runner.RunAsync(new ProcessRequest { FileName = python!, Arguments = ["-I", "-m", module, "--version"] }, TestContext.Current.CancellationToken)).Succeeded)
+                if ((await Runner.RunAsync(new ProcessRequest { FileName = python!, Arguments = ["-I", "-m", module, asked] }, TestContext.Current.CancellationToken)).Succeeded)
                 {
                     return python!;
                 }
@@ -93,7 +95,7 @@ internal static class PythonTools
             }
         }
 
-        BuildTools.LacksRunner($"This machine has no Python with {module}, which a real binding of Python needs.");
+        BuildTools.LacksRunner($"This machine has no Python with {module}, which {needs} needs.");
         return string.Empty;
     }
 

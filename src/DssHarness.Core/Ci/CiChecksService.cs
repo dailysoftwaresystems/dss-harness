@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
@@ -238,13 +239,15 @@ public sealed class CiChecksService(
 
     /// <summary>
     /// The checks as one read of them answers, read again for as long as a read that failed can change
-    /// (<see cref="Retrying"/>): a network that dropped, a read that did not answer in time, a server error and a rate
+    /// (<see cref="Retrying"/>): a network that dropped, a read that did not answer in time, a machine with no room to start
+    /// one (<see cref="ProgramStartException.NoRoom"/>), a server error and a rate
     /// limit pass by nature and are read again however often they come; a failure of another kind is read again while it
     /// is new, and ends the wait where the same one comes again; one no read changes - the forge refusing the credential
     /// (401) or answering that the thing asked is not there (404) - ends it at once. Each read again is said as it is
     /// waited for, the first a poll after the failure and each later one twice as long up to five minutes. The time of the
     /// wait, the planned waitMinutes, still ends it: where it is spent before the next read, the wait ends with the last
-    /// failure's own code - but never a wait that reads once, whose reads go on at the poll for as long as they fail,
+    /// failure's own code - save where the machine had no room, whose last read is made once it has (<see cref="LastReadAsync"/>) -
+    /// but never a wait that reads once, whose reads go on at the poll for as long as they fail,
     /// however short the wait its step says. A refusal of the command's own - another repository named, gh not there -
     /// is raised at once.
     /// </summary>
@@ -255,9 +258,21 @@ public sealed class CiChecksService(
     /// <exception cref="HarnessException">The reads ended on a failure, raised as the read raised it.</exception>
     private async Task<IReadOnlyList<CiCheck>> ReadUntilAnsweredAsync(string root, CiChecksRequest request, TimeSpan waited, CancellationToken cancellationToken)
     {
-        HarnessException? last = null;
+        Exception? last = null;
         var left = request.Wait - waited;
         var poll = request.Poll > TimeSpan.Zero ? request.Poll : Waits.LooksAgainEvery;
+
+        // A wait that reads once has no time of the wait's own to cut a read's again to: each read that failed is read
+        // again at the next poll, however short the wait its step says.
+        RetryTry<IReadOnlyList<CiCheck>> Again(Exception failed, RetryTry<IReadOnlyList<CiCheck>> again)
+        {
+            last = failed;
+
+            return request.Once && again is RetryTry<IReadOnlyList<CiCheck>>.Passing { After: null } passing
+                ? new RetryTry<IReadOnlyList<CiCheck>>.Passing(passing.Cause, poll)
+                : again;
+        }
+
         var ended = await Retrying.RunAsync(
                 async (_, token) =>
                 {
@@ -265,16 +280,16 @@ public sealed class CiChecksService(
                     {
                         return new RetryTry<IReadOnlyList<CiCheck>>.Done(await ReadAsync(root, request, token).ConfigureAwait(false));
                     }
-                    catch (HarnessException ex) when (ex.ExitCode is HarnessExit.CommandFailed or HarnessExit.Incomplete)
+                    catch (ProgramStartException ex) when (ex.NoRoom)
                     {
-                        last = ex;
-                        var again = GhProcess.Try<IReadOnlyList<CiCheck>>(ex);
-
-                        // A wait that reads once has no time of the wait's own to cut a read's again to: each read
-                        // that failed is read again at the next poll, however short the wait its step says.
-                        return request.Once && again is RetryTry<IReadOnlyList<CiCheck>>.Passing { After: null } passing
-                            ? new RetryTry<IReadOnlyList<CiCheck>>.Passing(passing.Cause, poll)
-                            : again;
+                        // A machine with no room to start gh passes by itself, as a network that dropped does.
+                        return Again(ex, Passing(ex));
+                    }
+                    catch (HarnessException ex) when (KnownCauses.Answerable(ex) && (ex.GitFailed || ex.ExitCode is HarnessExit.CommandFailed or HarnessExit.Incomplete))
+                    {
+                        // And so does one with none for the git asked before gh is; a git that gave no answer for any other
+                        // cause may give none each time, and ends the reads where it fails the same again.
+                        return Again(ex, OfNoRoom(ex) ? Passing(ex) : GhProcess.Try<IReadOnlyList<CiCheck>>(ex));
                     }
                 },
                 new RetryWatch(
@@ -297,16 +312,50 @@ public sealed class CiChecksService(
         cancellationToken.ThrowIfCancellationRequested();
 
         // The wait's time spent between two reads: its last read is made at its end, after a read that failed as after one
-        // that answered, and what that read raises is the failure the wait ends on.
-        if (ended.Kind == RetryEndKind.Bound && left > TimeSpan.Zero)
+        // that answered, and what that read raises is the failure the wait ends on - but for a machine with no room for it,
+        // whose read is still owed: made at the next poll, for as long as there is none, so the wait ends by what the checks
+        // are and is never begun anew over them.
+        if (ended.Kind == RetryEndKind.Bound && (left > TimeSpan.Zero || OfNoRoom(last)))
         {
-            return await ReadAsync(root, request, cancellationToken).ConfigureAwait(false);
+            return await LastReadAsync(root, request, poll, cancellationToken).ConfigureAwait(false);
         }
 
         // The failure the reads ended on, as the read raised it: its code says what it was, and nothing here rewords it.
         System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(last!).Throw();
         throw new UnreachableException("a captured failure was thrown");
     }
+
+    /// <summary>
+    /// The one read a wait whose time is spent still makes, made again at each poll while the machine has no room for it, each
+    /// said as it is waited for; what else it raises is raised as it came.
+    /// </summary>
+    private async Task<IReadOnlyList<CiCheck>> LastReadAsync(string root, CiChecksRequest request, TimeSpan poll, CancellationToken cancellationToken)
+    {
+        var ended = await Retrying.RunAsync<IReadOnlyList<CiCheck>>(
+                async (_, token) =>
+                {
+                    try
+                    {
+                        return new RetryTry<IReadOnlyList<CiCheck>>.Done(await ReadAsync(root, request, token).ConfigureAwait(false));
+                    }
+                    catch (Exception ex) when ((KnownCauses.Answerable(ex) || ex is ProgramStartException) && OfNoRoom(ex))
+                    {
+                        return new RetryTry<IReadOnlyList<CiCheck>>.Passing(ex.Message.TrimEnd('.'), poll);
+                    }
+                },
+                new RetryWatch($"the last read of the checks of {request.Commit}", told => output.Warn(request.Command, told.Line()), poll, null, clock),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return ended.Value!;
+    }
+
+    /// <summary>Whether <paramref name="failed"/> is, or was caused by, a program the system had no room to start then.</summary>
+    private static bool OfNoRoom(Exception? failed) => failed is ProgramStartException { NoRoom: true } || (failed is not null && OfNoRoom(failed.InnerException));
+
+    /// <summary>A read the machine had no room for, as one try of a run of them: tried again for as long as it lasts.</summary>
+    private static RetryTry<IReadOnlyList<CiCheck>> Passing(Exception unanswered) => new RetryTry<IReadOnlyList<CiCheck>>.Passing(unanswered.Message.TrimEnd('.'), null);
 
     /// <summary>
     /// How long it waits before it reads again, <paramref name="waited"/> into the wait: a poll, cut to the end of a wait

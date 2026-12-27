@@ -182,6 +182,10 @@ public sealed class PestShards : ITestShardStrategy
     public string Runner => "Pest";
 
     /// <inheritdoc/>
+    /// <remarks>Read of Pest 5.3.7's own code (<c>Kernel::handle</c>, its plugins' <c>addOutput</c>): it ends by PHPUnit's codes, and by its coverage's bound where nothing failed before it.</remarks>
+    public string? Untold => "Pest ends 1 where a test failed, as it does for each warning, deprecation, risky or skipped test it is asked to fail for, says nothing of a coverage bound missed where a test failed, and counts what it ran at its end in words of its own, not PHPUnit's, so neither its code nor its report tells a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Pest, Codebase.CodeTestFrameworks.PhpUnit];
 
     /// <inheritdoc/>

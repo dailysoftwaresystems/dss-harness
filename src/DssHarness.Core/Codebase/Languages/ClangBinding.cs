@@ -13,6 +13,7 @@ internal sealed class ClangBinding
     private readonly ClangRecords _records;
     private readonly IReadOnlyDictionary<string, ClangUnitRecord> _units;
     private readonly string? _untold;
+    private readonly ClangPrograms _programs;
 
     /// <summary>Each unit that says something of a file, with where that is kept.</summary>
     private readonly Dictionary<string, List<(string Unit, ClangKeptShare Share)>> _reading = new(StringComparer.Ordinal);
@@ -31,9 +32,10 @@ internal sealed class ClangBinding
     /// <param name="records">Where they are kept.</param>
     /// <param name="units">What each came to, by its key.</param>
     /// <param name="untold">What a build that does not say how it compiles its files says of that; null where each does.</param>
-    internal ClangBinding(ClangRecords records, IReadOnlyDictionary<string, ClangUnitRecord> units, string? untold)
+    /// <param name="programs">What each program of the tree's builds is made of.</param>
+    internal ClangBinding(ClangRecords records, IReadOnlyDictionary<string, ClangUnitRecord> units, string? untold, ClangPrograms programs)
     {
-        (_records, _units, _untold) = (records, units, untold);
+        (_records, _units, _untold, _programs) = (records, units, untold, programs);
 
         foreach (var (key, unit) in units.OrderBy(unit => unit.Key, StringComparer.Ordinal))
         {
@@ -82,6 +84,7 @@ internal sealed class ClangBinding
         var bodies = new HashSet<string>(StringComparer.Ordinal);
         var suites = new HashSet<string>(StringComparer.Ordinal);
         var shared = new HashSet<string>(StringComparer.Ordinal);
+        var programs = false;
 
         foreach (var key in _units.Keys.Concat(before._units.Keys).Distinct(StringComparer.Ordinal))
         {
@@ -98,6 +101,13 @@ internal sealed class ClangBinding
             bodies.UnionWith(Differing(now?.Defines ?? [], then?.Defines ?? [], alike).Select(defines => defines.Symbol));
             shared.UnionWith(Differing(Bodies(now), Bodies(then), alike));
             suites.UnionWith(Differing(now?.Gives ?? [], then?.Gives ?? [], alike).Select(gives => gives.Suite));
+            programs |= !alike || now!.Problem is null != then!.Problem is null || Differing(now.Tests, then.Tests, alike).Any() || Differing(now.Around, then.Around, alike).Any();
+        }
+
+        // Which tests a program holds may be others: what runs around them is of those.
+        if (programs)
+        {
+            moved.UnionWith(Around);
         }
 
         foreach (var one in shared)
@@ -180,6 +190,44 @@ internal sealed class ClangBinding
         }
     }
 
+    /// <summary>The names the code of a file writes, by its path, with its extract (<see cref="CFamilyReading.Names"/>); asked of one nothing binds alone.</summary>
+    internal required Func<string, FileExtract, IReadOnlyList<ExtractReference>> Names { private get; init; }
+
+    /// <summary>The files that hold what runs around every test of a program.</summary>
+    internal IEnumerable<string> Around => _units.Values.SelectMany(unit => unit.Around).Distinct(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether <paramref name="node"/> runs around every test of the program its file is built into, and of no other: GoogleTest's environment, Boost's global fixture, and a <c>main</c> that runs a
+    /// framework's tests. What runs as any program starts, one a test may start among them, is none.
+    /// </summary>
+    internal static bool IsAround(ExtractNode node) => node.WithProject && (node.Entry || node.SubKind is CFamilyReading.GlobalFixtureKind or "method");
+
+    /// <summary>What of the file of <paramref name="extract"/> runs around the tests of the programs the units <paramref name="reading"/> it are built into, and the files that hold those; null where nothing does, or nothing says around which.</summary>
+    private ExtractPrograms? ProgramsOf(FileExtract extract, IEnumerable<string> reading, bool isRefused)
+    {
+        if (extract.Nodes.Where(IsAround).Select(node => node.Id.Whole()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList() is not { Count: > 0 } around || isRefused || _untold is not null)
+        {
+            return null;
+        }
+
+        var files = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var unit in _programs.With(reading) ?? (IEnumerable<string?>)[null])
+        {
+            Work.Step();
+
+            // One that was not read may take in a test no other does; one that is not there has none.
+            if (unit is null || (_units.TryGetValue(unit, out var record) && record.Problem is not null))
+            {
+                return null;
+            }
+
+            files.UnionWith(record?.Tests ?? []);
+        }
+
+        return new([.. around], [.. files]);
+    }
+
     private List<string> NodesOf(string symbol) => [.. _bodies.Value[symbol].Concat(_shared.Value[symbol]).Select(body => body.Defines.Node).Distinct(StringComparer.Ordinal)];
 
     /// <summary>The file at <paramref name="path"/> bound: <paramref name="extract"/>, its reader's own, with what clang bound in place of every name it refers by.</summary>
@@ -201,10 +249,17 @@ internal sealed class ClangBinding
 
         if (reading.Count == 0)
         {
-            return whys.Count > 0 ? extract.UnboundBy(whys[0], toolFailed: true)
+            return whys.Count > 0 ? Written(extract).UnboundBy(whys[0], toolFailed: true)
                 : _units.Count == 0 || _untold is not null ? extract.UnboundBy(new ExtractLack("cpp", _untold ?? ClangResolver.NoBuild))
                 : _unlisted is { } unlisted ? extract.UnboundBy(new ExtractLack("cpp", unlisted.Problem!))
-                : extract.UnboundBy(ClangResolver.NotCompiled);
+                : Written(extract).UnboundBy(ClangResolver.NotCompiled);
+        }
+
+        // Nothing binds it, so it is told by the names it writes: those its reader found and those of its code, beside the reader's own, which the file is bound by where a build compiles it later.
+        FileExtract Written(FileExtract extract)
+        {
+            var own = Work.Each(extract.References).Where(reference => reference.Probe).ToList();
+            return extract with { References = [.. own, .. own.Select(reference => reference with { Probe = false }), .. Names(path, extract)] };
         }
 
         var references = new Dictionary<(string From, string Kind, string Name, int Line, bool Told), Bound>();
@@ -242,14 +297,15 @@ internal sealed class ClangBinding
             Bound = true,
             Lack = null,
             References = [.. references.OrderBy(one => one.Key.Line).ThenBy(one => one.Key.Kind, StringComparer.Ordinal).ThenBy(one => one.Key.Name, StringComparer.Ordinal).ThenBy(one => one.Key.From, StringComparer.Ordinal).ThenBy(one => one.Key.Told)
-                .Select(one => new ExtractReference(QualifiedName.Of(one.Key.From), one.Key.Kind, one.Key.Name, one.Key.Line)
+                .SelectMany(one => (IEnumerable<ExtractReference>)[new ExtractReference(QualifiedName.Of(one.Key.From), one.Key.Kind, one.Key.Name, one.Key.Line)
                 {
                     Targets = [.. one.Value.Sure.Union(one.Value.Perhaps, StringComparer.Ordinal).Order(StringComparer.Ordinal)],
                     Perhaps = one.Value.Perhaps.Except(one.Value.Sure, StringComparer.Ordinal).ToList() is { Count: > 0 } perhaps ? perhaps : null,
                     Constructor = one.Value.Constructor.Count > 0 ? [.. one.Value.Constructor] : null,
                     Qualifier = one.Value.Qualifier,
                     Probe = one.Key.Told,
-                })],
+                }, .. ConstructorsOf(one.Key, one.Value)])],
+            Programs = ProgramsOf(extract, reading.Select(one => one.Unit).Distinct(StringComparer.Ordinal), refused.Count > 0),
             Edges = edges.Count > 0 ? [.. edges.Select(edge => new ExtractEdge(edge.From, edge.To, edge.Kind, edge.Line))] : null,
             Dynamic = [.. marks.Select(mark => new ExtractDynamic(mark.Line, mark.Why, mark.Kind) { Unbound = mark.Name.Length > 0 ? mark.Name : null }), .. extract.Dynamic.Where(mark => !CodeGraphResolverMarks.IsOne(mark.Kind) && mark.Kind != ClangMarks.Dependent)],
         };
@@ -333,7 +389,18 @@ internal sealed class ClangBinding
         => file.References.Select(reference => string.Join('\0', [reference.From.Whole(), reference.Kind, reference.Name, reference.Line.ToString(CultureInfo.InvariantCulture), .. reference.Targets ?? [], "?", .. reference.Perhaps ?? [], "new", .. reference.Constructor ?? []]))
             .Concat((file.Edges ?? []).Select(edge => $"{edge.From}\0{edge.To}\0{edge.Kind}\0{edge.Line}"))
             .Concat(file.Dynamic.Select(mark => $"{mark.Line}\0{mark.Why}\0{mark.Kind}\0{mark.ToolFailed}\0{mark.Unbound}"))
+            .Concat(file.Programs is { } programs ? [.. programs.Around, "around", .. programs.Files] : [])
             .Concat(file.Lack is { } lack ? [lack.Why] : []);
+
+    /// <summary>
+    /// The call of the constructors a value is made by, beside the reference that says what is made: no word of the code names them, and what changes one is met by it. None where the compiler makes the
+    /// constructor, which stands for the type, nor where another repository's does.
+    /// </summary>
+    private static IEnumerable<ExtractReference> ConstructorsOf((string From, string Kind, string Name, int Line, bool Told) key, Bound bound)
+    {
+        List<string> runs = [.. bound.Constructor.Where(run => !CodeGraphOutside.Is(run) && !bound.Sure.Contains(run) && !bound.Perhaps.Contains(run))];
+        return runs.Count == 0 ? [] : [new ExtractReference(QualifiedName.Of(key.From), CodeEdgeKinds.Calls, key.Name, key.Line) { Targets = runs, Constructor = runs, Implied = true }];
+    }
 
     private static List<T> Of<T>(Dictionary<string, List<T>> held, string key) => held.TryGetValue(key, out var list) ? list : held[key] = [];
 

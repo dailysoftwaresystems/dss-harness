@@ -25,7 +25,8 @@ public sealed record FlowQuestionProblem(string Happened, string? Tried = null, 
 /// <param name="TextOptional">Whether the answer may be given a text it does not need.</param>
 /// <param name="Days">What it takes, in a person's working days, where it makes work and an estimate was made; null otherwise.</param>
 /// <param name="Leaves">What it leaves unsolved, where it is a workaround and no solution: set for a workaround alone, which is never recommended.</param>
-public sealed record FlowQuestionOption(string Answer, string Does, bool Text = false, bool TextOptional = false, decimal? Days = null, string? Leaves = null)
+/// <param name="Round">Whether it has the loop around the step that asks go round once more (<see cref="FlowQuestionEntry.Loop"/>); null where it does not.</param>
+public sealed record FlowQuestionOption(string Answer, string Does, bool Text = false, bool TextOptional = false, decimal? Days = null, string? Leaves = null, bool? Round = null)
 {
     /// <summary>What is wrong with it; null where nothing is.</summary>
     public string? Problem()
@@ -80,9 +81,31 @@ public sealed record FlowRecommendation(
     decimal? Days = null,
     FlowWorkaround? Workaround = null)
 {
+    /// <summary>The tests its advisor ran, by the harness's own records and not by its word: empty where it ran none; null where it could run none, or nobody's advisor gave it.</summary>
+    public IReadOnlyList<FlowAdviceTest>? Tests { get; init; }
+
+    /// <summary>What a person is to know of what its advisor read, by the harness's own look: that it read no file of the repository and why, or that what it read changed meanwhile. Null where there is nothing to say, or nobody's advisor gave it.</summary>
+    public string? Reading { get; init; }
+
     /// <summary>What is wrong with it; null where nothing is.</summary>
     public string? Problem()
         => FlowDays.Problem(Days) ?? Workaround?.Problem();
+
+    /// <summary>What its advisor looked at, by the harness's own records: the tests it ran, and what is to be known of what it read. Empty where nothing says it.</summary>
+    private string LookedAt()
+    {
+        var tested = Tests switch
+        {
+            null => string.Empty,
+            [] => "; it ran no tests",
+            _ => $"; it ran {string.Join("; ", Tests.Select(Said))}",
+        };
+
+        return $"{tested}{(Reading is { } said ? $"; {said.TrimEnd('.')}" : string.Empty)}";
+
+        static string Said(FlowAdviceTest test)
+            => $"{(test.Tests.Count == 0 ? "every test" : string.Join(", ", test.Tests))} on leg '{test.Leg}', {test.Result}{(test.Code is { } code ? $", of {code}" : string.Empty)}{(test.Why is { } unmeasured ? $" ({unmeasured.TrimEnd('.')})" : string.Empty)}";
+    }
 
     /// <summary>
     /// The recommendation in words, as every document says it: the answer recommended, why and its estimate, with who gave it
@@ -91,7 +114,7 @@ public sealed record FlowRecommendation(
     /// <param name="by">Whether who gave it is said.</param>
     public string Said(bool by = false)
         => State == "given" && Answer is { } answer
-            ? $"recommended: '{answer}'{(Text is { } text ? $" with \"{text}\"" : string.Empty)}{(Why is { } why ? $", {why}" : string.Empty)}{(Days is { } days ? $" ({FlowDays.Said(days)})" : string.Empty)}{(by && By is { } who ? $" (by {who})" : string.Empty)}"
+            ? $"recommended: '{answer}'{(Text is { } text ? $" with \"{text}\"" : string.Empty)}{(Why is { } why ? $", {why}" : string.Empty)}{(Days is { } days ? $" ({FlowDays.Said(days)})" : string.Empty)}{(by && By is { } who ? $" (by {who})" : string.Empty)}{LookedAt()}"
             : Why ?? "no recommendation was sought";
 
     /// <summary>The recommendation a question carries until one is sought - and for good where it was answered at once, by its configuration or the run's input, asking no person.</summary>
@@ -221,6 +244,7 @@ public sealed record FlowAnswerRecord(
 /// <param name="Plan">The name of the file, among the run's own plans, that holds the plan it was answered with (<see cref="OrchestratorLayout.FixPlanFile"/>); null until one is made.</param>
 /// <param name="Blocks">What the issue it asks about blocks, which its problem says first; null where it stops no step.</param>
 /// <param name="Withdrawn">Why it was withdrawn, where what it asked was settled another way; null otherwise.</param>
+/// <param name="Loop">The repeat, by its instance, that goes round once more where an option that says so is answered (<see cref="FlowQuestionOption.Round"/>); null where none does.</param>
 public sealed record FlowQuestionEntry(
     string Id,
     string State,
@@ -238,7 +262,8 @@ public sealed record FlowQuestionEntry(
     IReadOnlyList<FlowAsking>? Askings = null,
     string? Plan = null,
     FlowBlocker? Blocks = null,
-    string? Withdrawn = null) : IRecordEntry
+    string? Withdrawn = null,
+    string? Loop = null) : IRecordEntry
 {
     /// <summary>What an answer to the question <paramref name="id"/>, withdrawn for <paramref name="why"/> (<see cref="Withdrawn"/>), is refused with: by the engine, and by the command that finds it withdrawn already.</summary>
     internal static string WithdrawnSaid(string id, string why) => $"question '{id}' was withdrawn and takes no answer: {why}";
@@ -275,6 +300,7 @@ public sealed record FlowQuestionEntry(
             : Agents.AgentQuestion.ProblemIn(Questions ?? [], shown: Kind != "ask") is { } asked ? $"its {asked}"
             : Plan is not null && Plan != OrchestratorLayout.FixPlanNameOf(Id) ? $"its plan '{Plan}' is not a file of its own"
             : Blocks?.Problem() is { } blocks ? blocks
+            : Loop is null == Options.Any(option => option.Round == true) ? "an answer that gives a loop another round names the loop, and no other question does"
             : null;
 }
 
@@ -892,6 +918,8 @@ public static class FlowAnswerDoes
     /// <summary>What an option a <c>pause</c> step declares does: the step is done, and the steps after it read the answer, and its text where it takes one.</summary>
     /// <param name="option">The option.</param>
     /// <param name="text">Whether it takes a text.</param>
-    public static string OfAPause(string option, bool text)
-        => $"the run goes on, and the steps after this one go by the answer '{option}'{(text ? " and by the text you give with it" : string.Empty)}";
+    /// <param name="round">Whether it has the loop around the step go round once more.</param>
+    /// <param name="ends">Whether it ends the loop the step is in as it stands.</param>
+    public static string OfAPause(string option, bool text, bool round = false, bool ends = false)
+        => $"{(round ? "the work goes round once more, past its bound too" : ends ? "the loop ends as it stands, what it left said" : "the run goes on")}, and the steps after this one go by the answer '{option}'{(text ? " and by the text you give with it" : string.Empty)}";
 }

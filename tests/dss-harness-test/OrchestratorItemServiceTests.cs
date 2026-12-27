@@ -497,11 +497,7 @@ public sealed class OrchestratorItemServiceTests
 
         await EmitAsync(kit, Implement, "a1", new AssistantMessage(string.Empty, [new AgentToolCall("t", "measure")]));
 
-        while (Lines(kit).Count(line => line == "  now: measure: win-x64 test: 160 of 400 tests") < 2)
-        {
-            Assert.False(following.IsCompleted);
-            await Task.Delay(20, Token);
-        }
+        await TestWaits.UntilAsync(() => Lines(kit).Count(line => line == "  now: measure: win-x64 test: 160 of 400 tests") >= 2, Token, following);
 
         WriteFlow(kit, [steps[0] with { State = nameof(FlowInstanceState.Done) }, steps[1] with { State = nameof(FlowInstanceState.Done), FinishedAt = At(6) }]);
         _ = await following;
@@ -893,22 +889,8 @@ public sealed class OrchestratorItemServiceTests
         => [.. kit.Harness.StandardOutput.ToString().ReplaceLineEndings("\n").TrimEnd('\n').Split('\n').Where(line => !line.StartsWith("read-orchestrator-state:", StringComparison.Ordinal) && !line.StartsWith("create-agent", StringComparison.Ordinal))];
 
     /// <summary>Waits until the following told <paramref name="line"/>; one that ended without it fails the test.</summary>
-    private static async Task SaidAsync(OrchestrationKit kit, Task following, string line)
-    {
-        while (true)
-        {
-            // Whether it ended first, then its lines: what it told just before it ended is then seen.
-            var ended = following.IsCompleted;
-
-            if (Lines(kit).Contains(line, StringComparer.Ordinal))
-            {
-                return;
-            }
-
-            Assert.False(ended, $"the following ended before it told '{line}'");
-            await Task.Delay(20, Token);
-        }
-    }
+    private static Task SaidAsync(OrchestrationKit kit, Task following, string line)
+        => TestWaits.UntilAsync(() => Lines(kit).Contains(line, StringComparer.Ordinal), Token, following, () => $"the following never told '{line}'");
 
     private static string StepDirectory(OrchestrationKit kit, string instance, string agent) => kit.Layout.InstanceDirectory(kit.Harness.FileSystem, instance, agent);
 

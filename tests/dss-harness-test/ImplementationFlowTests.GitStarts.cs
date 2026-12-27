@@ -24,11 +24,11 @@ public sealed partial class ImplementationFlowTests
         [Fact]
         public async Task AWholeRun_StartsGitNoOftenerThanItsWorkNeeds_AndEachItemMoreCostsTheSame()
         {
-            var one = await CountedAsync(1);
-            var three = await CountedAsync(3);
+            var (one, answered) = await CountedAsync(1);
+            var (three, answeredOfThree) = await CountedAsync(3);
 
-            Assert.True(one.Count <= OfOneItem, $"a run of one item started git {Said(one)}");
-            Assert.True(three.Count - one.Count <= 2 * OfEachMore, $"a run of one item started git {Said(one)}\na run of three started it {Said(three)}");
+            Assert.True(one.Count <= OfOneItem, $"a run of one item started git {Said(one, answered)}");
+            Assert.True(three.Count - one.Count <= 2 * OfEachMore, $"a run of one item started git {Said(one, answered)}\na run of three started it {Said(three, answeredOfThree)}");
 
             // No tree of the run has a scratch as its agent starts, so none is asked what git tracks there.
             Assert.DoesNotContain(three, git => git.Arguments.Contains(".temp"));
@@ -39,12 +39,13 @@ public sealed partial class ImplementationFlowTests
                 Assert.Equal((1, 1), (tree.Count(git => git.Arguments.Contains("--absolute-git-dir")), tree.Count(git => git.Arguments.Contains("count-objects"))));
             }
 
-            static string Said(IReadOnlyList<ProcessRequest> gits)
-                => $"{gits.Count.ToString(CultureInfo.InvariantCulture)} times: {string.Join(", ", gits.GroupBy(CountingProcesses.Named, StringComparer.Ordinal).OrderByDescending(asked => asked.Count()).Select(asked => $"{asked.Key} {asked.Count().ToString(CultureInfo.InvariantCulture)}"))}\n{string.Join('\n', gits.Select(Line))}";
+            static string Said(IReadOnlyList<ProcessRequest> gits, CountingProcesses answered)
+                => $"{gits.Count.ToString(CultureInfo.InvariantCulture)} times: {string.Join(", ", gits.GroupBy(CountingProcesses.Named, StringComparer.Ordinal).OrderByDescending(asked => asked.Count()).Select(asked => $"{asked.Key} {asked.Count().ToString(CultureInfo.InvariantCulture)}"))}\n{string.Join('\n', gits.Select(git => Line(git, answered)))}";
 
-            // Each start in its order, by the tree it was asked in: a count that is over on one machine alone says there which question it was.
-            static string Line(ProcessRequest git)
-                => $"  {(git.WorkingDirectory is { } at && at.LastIndexOf(".worktrees", StringComparison.Ordinal) is > 0 and var from ? at[from..] : "main")}: {string.Join(' ', git.Arguments)}";
+            // Each start in its order, by the tree it was asked in: a count that is over on one machine alone says there which question it was - and what a status of
+            // the main tree found there, for what is found has more asked.
+            static string Line(ProcessRequest git, CountingProcesses answered)
+                => $"  {(git.WorkingDirectory is { } at && at.LastIndexOf(".worktrees", StringComparison.Ordinal) is > 0 and var from ? at[from..] : "main")}: {string.Join(' ', git.Arguments)}{(git.Arguments.Contains("status") && git.WorkingDirectory?.Contains(".worktrees", StringComparison.Ordinal) != true ? $" => '{answered.AnswerTo(git)?.StandardOutput.Replace('\0', '|')}'" : string.Empty)}";
         }
 
         /// <summary>
@@ -52,7 +53,7 @@ public sealed partial class ImplementationFlowTests
         /// commit's files, listed where the machine holds a path to a limit or finds a name in any case, and the index's names,
         /// where it finds one only as it is spelt.
         /// </summary>
-        private static async Task<IReadOnlyList<ProcessRequest>> CountedAsync(int count)
+        private static async Task<(IReadOnlyList<ProcessRequest> Gits, CountingProcesses Answered)> CountedAsync(int count)
         {
             using var temp = new TempDirectory();
             CountingProcesses counted = null!;
@@ -89,7 +90,7 @@ public sealed partial class ImplementationFlowTests
             Assert.All(items, item => Assert.True(File.Exists(Path.Combine(temp.Path, "src", item, "work.cs"))));
             Assert.Equal(count, gits.Count(git => CountingProcesses.Named(git) == "git commit"));
 
-            return [.. gits.Where(git => CountingProcesses.Named(git) != "git ls-tree" && !(git.Arguments.Contains("ls-files") && git.Arguments.Contains("--cached")))];
+            return ([.. gits.Where(git => CountingProcesses.Named(git) != "git ls-tree" && !(git.Arguments.Contains("ls-files") && git.Arguments.Contains("--cached")))], counted);
         }
     }
 }

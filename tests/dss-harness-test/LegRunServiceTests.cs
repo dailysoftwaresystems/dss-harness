@@ -3292,9 +3292,9 @@ public sealed partial class LegRunServiceTests
     /// </summary>
     private static void TakenByTheWatch(TimerClock clock, string directory)
     {
-        SpinWait.SpinUntil(() => File.Exists(RunStops.FileOf(directory)), TimeSpan.FromSeconds(30));
+        TestWaits.Until(() => File.Exists(RunStops.FileOf(directory)));
         clock.Advance(StopCadence.PollEvery);
-        SpinWait.SpinUntil(() => File.Exists(RunStops.TakenFileOf(directory)) && !File.Exists(RunStops.FileOf(directory)), TimeSpan.FromSeconds(30));
+        TestWaits.Until(() => File.Exists(RunStops.TakenFileOf(directory)) && !File.Exists(RunStops.FileOf(directory)));
     }
 
     /// <summary>
@@ -4280,13 +4280,8 @@ public sealed partial class LegRunServiceTests
         => PlacedLeg.BuildLock(HostId.Local, temp.Path, VariantKey.For(config, config.Legs["native"], harness.Platform.PlatformKey), RunId.New(), "test");
 
     /// <summary>Waits until <paramref name="watch"/> was told <paramref name="word"/>.</summary>
-    private static async Task SaidAsync(SaidWatch watch, string word)
-    {
-        while (!watch.Said.Contains(word))
-        {
-            await Task.Delay(20, TestContext.Current.CancellationToken);
-        }
-    }
+    private static Task SaidAsync(SaidWatch watch, string word)
+        => TestWaits.UntilAsync(() => watch.Said.Contains(word), TestContext.Current.CancellationToken, seen: () => $"it was told '{string.Join("', '", watch.Said)}', and never '{word}'");
 
     /// <summary>
     /// What a run holds of its tree - a side-task's leg tool call's hold of the main tree's write lock - is taken once its
@@ -5062,7 +5057,7 @@ public sealed partial class LegRunServiceTests
                 let = await host.AskAsync(asks, token);
                 during = Held();
                 host.Ended();
-            })).WaitAsync(TimeSpan.FromMinutes(1), token);
+            })).WaitAsync(TestBound.Hang, token);
 
         Assert.Equal((HarnessExit.Success, true, atOnce), (outcome.ExitCode, sent!.AsksForShards, sent.ShardsAtOnce));
         Assert.Empty(before!);
@@ -5138,7 +5133,7 @@ public sealed partial class LegRunServiceTests
 
                 taken.SetResult(first.Count + second.Count);
                 return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
-            }).WaitAsync(TimeSpan.FromMinutes(1), token);
+            }).WaitAsync(TestBound.Hang, token);
 
         Assert.Equal((HarnessExit.Success, new ShardsLet(1), 2), (outcome.ExitCode, await let.Task, await taken.Task));
         Assert.Empty(after!);
@@ -5182,7 +5177,7 @@ public sealed partial class LegRunServiceTests
             config,
             inspector,
             new LegRunRequest(temp.Path, null) { Workload = Heavy, Split = new ShardSplit(4) },
-            hosts: hosts).WaitAsync(TimeSpan.FromMinutes(1), token);
+            hosts: hosts).WaitAsync(TestBound.Hang, token);
 
         Assert.NotEqual(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal([(".dotnet/tools/dssharness", 3), ("sh", 3)], held);
@@ -5234,7 +5229,7 @@ public sealed partial class LegRunServiceTests
             inspector,
             new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, Split = new ShardSplit(4) },
             hosts: hosts,
-            output: output).WaitAsync(TimeSpan.FromMinutes(1), token);
+            output: output).WaitAsync(TestBound.Hang, token);
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
         var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
@@ -5271,7 +5266,7 @@ public sealed partial class LegRunServiceTests
                 let = await new AskingHost(command).AskAsync(4, token);
             }),
             admission: AdmissionKit.Admission(harness, AdmissionRecord(temp), new FailingGauge(() => asked), new ManualClock()))
-            .WaitAsync(TimeSpan.FromMinutes(1), token);
+            .WaitAsync(TestBound.Hang, token);
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
         var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
@@ -5318,7 +5313,7 @@ public sealed partial class LegRunServiceTests
                 new MachineDispatchQueue(disk, output, harness.Identity, record),
                 new FailingGauge(() => asked && (disk.Full = true)),
                 new ManualClock()))
-            .WaitAsync(TimeSpan.FromMinutes(1), token);
+            .WaitAsync(TestBound.Hang, token);
 
         using var document = JsonDocument.Parse(Assert.Single(outcome.Data));
         var leg = Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray());
@@ -5414,7 +5409,7 @@ public sealed partial class LegRunServiceTests
 
                 counted.SetResult(turns.Count);
                 return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
-            }).WaitAsync(TimeSpan.FromMinutes(1), token);
+            }).WaitAsync(TestBound.Hang, token);
 
         Assert.Equal((HarnessExit.Success, new ShardsLet(1), 3), (outcome.ExitCode, await let.Task, await counted.Task));
     }
@@ -5598,7 +5593,7 @@ public sealed partial class LegRunServiceTests
 
                 taken.SetResult();
                 return new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed };
-            }).WaitAsync(TimeSpan.FromMinutes(1), token);
+            }).WaitAsync(TestBound.Hang, token);
 
         return (outcome, let, waited);
     }
@@ -9197,11 +9192,8 @@ public sealed partial class LegRunServiceTests
         var watching = TestThread.Start(
             () =>
             {
-                var since = Stopwatch.GetTimestamp();
-
-                while (!File.Exists(upLog) && !ended.IsSet && Stopwatch.GetElapsedTime(since) < TimeSpan.FromMinutes(1))
+                while (!File.Exists(upLog) && !ended.Wait(TestWaits.Look))
                 {
-                    _ = ended.Wait(10);
                 }
 
                 stop.Cancel();
@@ -9295,13 +9287,11 @@ public sealed partial class LegRunServiceTests
             new LegRunRequest(temp.Path, ["native"], Json: true) { Workload = SetUpWorkload("b", "a") with { SetUp = true } },
             setUps: setUps);
 
-        var waited = Stopwatch.StartNew();
-
-        while (!(harness.StandardOutput.ToString() + harness.StandardError.ToString()).Contains("waiting for set-up 'a'", StringComparison.Ordinal))
-        {
-            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(30) && !running.IsCompleted, "the leg never waited for set-up 'a'");
-            await Task.Delay(50, token);
-        }
+        await TestWaits.UntilAsync(
+            () => (harness.StandardOutput.ToString() + harness.StandardError.ToString()).Contains("waiting for set-up 'a'", StringComparison.Ordinal),
+            token,
+            running,
+            () => "the leg never waited for set-up 'a'");
 
         Assert.Empty(SetUpScripts.Logged(temp.Path));
         Assert.Empty(holds.HeldOn("b", temp.Path));
@@ -10625,7 +10615,7 @@ public sealed partial class LegRunServiceTests
 
         var service = new LegRunService(
             loading,
-            new LegsService(loading, inspector, new KnownTrees(), harness.Platform, harness.Output),
+            new LegsService(loading, inspector, new KnownTrees(), harness.Platform, harness.Output, harness.FileSystem),
             new LegExecutor(harness.Platform, harness.Output),
             runLock ?? new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             claims,

@@ -51,4 +51,7 @@ public sealed record DetectedProject(string Type, string Path, string Marker, bo
 
     /// <summary>For dotnet, the <c>global.json</c> that decided <see cref="TestingPlatform"/>, whole, so the choice is auditable; null where there is none, and VSTest is the SDK's own.</summary>
     public string? TestSettings { get; init; }
+
+    /// <summary>For dart, whether its <c>pubspec.yaml</c> takes the Flutter SDK (<see cref="Pubspec.TakesFlutter"/>), so <c>flutter test</c> runs its tests, which <c>dart test</c> cannot.</summary>
+    public bool Flutter { get; init; }
 }

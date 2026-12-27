@@ -134,7 +134,7 @@ public sealed class InotifyOnLinuxTests
         Assert.Equal(2, sink.Heard.Count(heard => heard == (RecordingWatchSink.WasNamed, made)));
 
         File.Delete(renamed);
-        await WaitUntilAsync(() => sink.Heard.Count(heard => heard == (RecordingWatchSink.WasNamed, renamed)) == 2);
+        await TestWaits.UntilAsync(() => sink.Heard.Count(heard => heard == (RecordingWatchSink.WasNamed, renamed)) == 2, TestContext.Current.CancellationToken);
 
         Assert.DoesNotContain(sink.Heard, heard => heard.Path.StartsWith(beside, StringComparison.Ordinal));
         Assert.DoesNotContain(sink.Heard, heard => heard.What == RecordingWatchSink.WasLost);
@@ -168,7 +168,7 @@ public sealed class InotifyOnLinuxTests
         Directory.Move(temp.Combine("above"), temp.Combine("above.aside"));
         Directory.Move(temp.Combine("above.aside"), temp.Combine("above"));
 
-        await WaitUntilAsync(() => watch.Changed.Count == 4);
+        await TestWaits.UntilAsync(() => watch.Changed.Count == 4, TestContext.Current.CancellationToken);
 
         Assert.Equal(["above/d/v.cpp", "gone/b/z.cpp", "kept/a/x.cpp", "kept/a/y.cpp"], watch.Changed);
         Assert.Null(watch.Failure);
@@ -227,17 +227,6 @@ public sealed class InotifyOnLinuxTests
     /// <summary>How many watches the instance at <paramref name="instance"/> holds.</summary>
     private static int Watches(int instance)
         => File.ReadAllLines($"/proc/self/fdinfo/{instance}").Count(line => line.StartsWith(InotifyHolders.WatchLine, StringComparison.Ordinal));
-
-    private static async Task WaitUntilAsync(Func<bool> done)
-    {
-        var deadline = Stopwatch.StartNew();
-
-        while (!done())
-        {
-            Assert.True(deadline.Elapsed < TimeSpan.FromSeconds(30), "inotify never told it");
-            await Task.Delay(25, TestContext.Current.CancellationToken);
-        }
-    }
 }
 
 /// <summary>The tests that count this process's inotify instances, run alone so that no other test's watcher is counted.</summary>

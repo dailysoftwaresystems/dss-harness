@@ -672,7 +672,7 @@ public sealed class WebIndexesTests
         using var harness = new Harness(site) { HoldAt = 14 };
 
         harness.Indexes.Search(directory.Path, settings, "x", FirstFive, Open);
-        await harness.Holding.Task.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        await harness.Holding.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         var during = harness.Indexes.Search(directory.Path, settings, "guide", FirstFive, Open);
 
@@ -1177,7 +1177,7 @@ public sealed class WebIndexesTests
         using (var harness = new Harness(site) { HoldAt = 5 })
         {
             harness.Indexes.Search(directory.Path, settings, "x", FirstFive, Open);
-            await harness.Holding.Task.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            await harness.Holding.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
             var during = harness.Indexes.Search(directory.Path, settings, "tokenizer", FirstFive, Open);
 

@@ -138,6 +138,12 @@ public static partial class HelpTopics
             + "directory a launch, named by a hash of the launch's own directory - made by its client, its TMPDIR and its "
             + "CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; "
             + "taken away whole with the run's directory"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.AdvisorCopyName}[-<n>]/",
+            "ignored; the copy of the main tree's HEAD the run's advisor reads for a step that works in no agent's tree: a "
+            + "worktree of that commit, moved to each new one in place, a numbered one for an asking that reads another "
+            + "commit beside it, taken away after unless it was stopped; all taken away with the run"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.AdvisorTestsName}[-<n>]/",
+            "ignored; the worktree an advisor that asked for one runs tests in: gone once it ends, or with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.RerunCopyName}[-<agent>]/",
             "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work "
             + "item's changes: a worktree of the commit the tree stands on, moved to it in place where that moves - made again "
@@ -208,6 +214,9 @@ public static partial class HelpTopics
             + "for each key and model of each entry of a step's order or of a side-task's turn that ran, however it ended, a week's file "
             + "dropped whole once its week ended seven days before an entry is recorded, read where "
             + $"balanceKeyUsage chooses a key ('{ToolPackage.Command} help agent-clients')"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/{FlowStepWorks.FileName}",
+            $"ignored; how long each step of the workflows worked in the newest {FlowStepWorks.Kept} runs that ended, by its model and effort: written as a run "
+            + "ends, read as the next begins, which starts the longest of the steps it may start together first; removed, the workflow's order holds"),
         ($"{HarnessLayout.SideTasksDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the side-tasks' records, in the main checkout, "
             + $"and never sent to a host by sync ('{ToolPackage.Command} help side-tasks')"),

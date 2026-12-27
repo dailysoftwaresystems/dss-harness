@@ -1264,6 +1264,35 @@ public sealed class DartResolverTests
             => string.Join('\n', extract.References.Select(reference => $"{reference.From} {reference.Name}: {string.Join(' ', reference.Targets ?? [])}").Concat((extract.Edges ?? []).Select(edge => edge.ToString())).Concat(DartTree.Marks(extract)).Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// What Dart was bound from that a disk takes no more of costs no file its binding: the older record goes, the sync says why, and the next binds all of it again, as a whole build. Red where the
+    /// language is let go for it.
+    /// </summary>
+    [Fact]
+    public async Task ARecordTheDiskDoesNotTake_IsTakenOut_AndSaid()
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]).WithDart("shop");
+        graph.Write("lib/a.dart", "int one() => 1;\nint two() => one();\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var full = new FullDisk(graph.Harness.FileSystem, "files.json");
+        graph.WithFiles(full);
+        graph.Write("lib/a.dart", "int one() => 1;\nint two() => one();\nint three() => two();\n");
+        full.IsFull = true;
+
+        var synced = await graph.SyncAsync();
+
+        Assert.True(full.Refused > 0);
+        Assert.Contains($"what Dart was bound from could not be kept, so the next sync binds all of it again: {FullDisk.Why}", Assert.Single(synced.Notes), StringComparison.Ordinal);
+        Assert.Contains(graph.Symbols().Edges, edge => edge.From.EndsWith(".three", StringComparison.Ordinal) && edge.To.EndsWith(".two", StringComparison.Ordinal));
+        Assert.Empty(full.Standing(graph.Run.GraphDirectory));
+
+        full.IsFull = false;
+        Assert.Empty((await graph.SyncAsync()).Notes);
+        await TypeScriptEndsTests.AsAWholeBuildAsync(graph);
+    }
+
     /// <summary>A machine whose analyzer takes nothing more as it is asked of files together for the <see cref="At"/>th time.</summary>
     private sealed class BreaksOff(IProcessRunner machine) : IProcessRunner
     {

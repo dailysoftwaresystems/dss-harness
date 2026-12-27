@@ -46,7 +46,7 @@ public sealed class AgentRunnerTests
 
         var search = new AgentWebSearch([], 4, new Dictionary<string, DssHarness.Core.Web.Search.WebSearchKey>());
         var entries = new AgentEntries(new AgentProviderConfig { Name = "anthropic" }, new AgentModelConfig { Code = "model-x" }, new AgentClientConfig { MaxRetries = 2 });
-        var step = Step(temp, prompt: "do the login form") with { WebSearch = search, Withheld = ["DEPLOY_TOKEN"], Entries = entries };
+        var step = Step(temp, prompt: "do the login form") with { WebSearch = search, Withheld = ["DEPLOY_TOKEN"], Entries = entries, KeepsStanding = true };
 
         var result = await Runner(client).RunAsync(step, new Collecting(seen), TestContext.Current.CancellationToken);
 
@@ -54,6 +54,7 @@ public sealed class AgentRunnerTests
         Assert.Equal("do the login form", client.Run!.UserPrompt);
         Assert.Same(search, client.Run.WebSearch);
         Assert.Same(entries, client.Run.Entries);
+        Assert.True(client.Run.KeepsStanding);
         Assert.Equal(["DEPLOY_TOKEN"], client.Run.Withheld);
         Assert.Equal("be terse", client.Run.SystemPrompt);
         Assert.Equal(WorkDirectory(temp), client.Run.Workspace.WorkingDirectory);
@@ -821,7 +822,7 @@ public sealed class AgentRunnerTests
             {
                 if (@event.Seq == 1)
                 {
-                    gate.Task.Wait(TestBound.Hang);
+                    gate.Task.Wait(TestBound.Hang.Span);
                 }
 
                 seen.Add(@event);
@@ -907,22 +908,25 @@ public sealed class AgentRunnerTests
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var record = new CallbackSink(_ => gate.Task.Wait(TestBound.Hang));
+        var record = new CallbackSink(_ => gate.Task.Wait(TestBound.Hang.Span));
         var pump = new AgentEventPump(record, TimeProvider.System, stop.Token);
 
+        var taken = 0;
         var producing = Task.Run(
             async () =>
             {
                 for (var count = 0; count < AgentEventPump.Capacity + 10; count++)
                 {
                     await pump.EmitAsync(new Notice("n"));
+                    Interlocked.Increment(ref taken);
                 }
             },
             TestContext.Current.CancellationToken);
 
-        var sprint = await Task.WhenAny(producing, Task.Delay(TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken));
+        await TestWaits.UntilAsync(() => Volatile.Read(ref taken) > AgentEventPump.Capacity, TestContext.Current.CancellationToken, seen: () => $"{Volatile.Read(ref taken)} events were taken");
 
-        Assert.NotSame(producing, sprint);
+        Assert.False(producing.IsCompleted, "every event was taken while the sinks were held");
+        Assert.Equal(AgentEventPump.Capacity + 1, Volatile.Read(ref taken));
 
         await stop.CancelAsync();
 
@@ -1141,7 +1145,7 @@ public sealed class AgentRunnerTests
             Script = async (_, events, token) =>
             {
                 await events.EmitAsync(new MessageSent("one", AgentMessageKind.FirstPrompt));
-                await Until(() => Lines(temp).Count == 2);
+                await TestWaits.UntilAsync(() => Lines(temp).Count == 2, TestContext.Current.CancellationToken);
 
                 // The record has every line so far; the next is the one the full disk refuses.
                 disk.Full = true;
@@ -1192,7 +1196,7 @@ public sealed class AgentRunnerTests
             Script = async (_, events, token) =>
             {
                 await events.EmitAsync(new MessageSent("one", AgentMessageKind.FirstPrompt));
-                await Until(() => Lines(temp).Count == 2);
+                await TestWaits.UntilAsync(() => Lines(temp).Count == 2, TestContext.Current.CancellationToken);
 
                 // The record has every line so far; the next is the one the full disk refuses.
                 disk.Full = true;
@@ -1465,8 +1469,8 @@ public sealed class AgentRunnerTests
 
             gate.SetResult();
 
-            await Until(() => File.Exists(ResultFile(temp)));
-            await Until(() => ReadResult(temp).Status == AgentRunStatus.Failed);
+            await TestWaits.UntilAsync(() => File.Exists(ResultFile(temp)), TestContext.Current.CancellationToken);
+            await TestWaits.UntilAsync(() => ReadResult(temp).Status == AgentRunStatus.Failed, TestContext.Current.CancellationToken);
 
             for (var round = 0; round < 10; round++)
             {
@@ -2064,7 +2068,7 @@ public sealed class AgentRunnerTests
             {
                 if (@event.Seq == 1)
                 {
-                    gate.Task.Wait(TestBound.Hang);
+                    gate.Task.Wait(TestBound.Hang.Span);
                 }
 
                 seen.Add(@event.Seq);
@@ -2074,21 +2078,24 @@ public sealed class AgentRunnerTests
 
         var posted = AgentEventPump.Capacity + 100;
 
+        var taken = 0;
         var producing = Task.Run(
             async () =>
             {
                 for (var count = 0; count < posted; count++)
                 {
                     await pump.EmitAsync(new Notice(count.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                    Interlocked.Increment(ref taken);
                 }
             },
             TestContext.Current.CancellationToken);
 
         // The sinks hold the first event, so the producer fills the channel and waits: it cannot finish while the
         // gate is closed.
-        var sprint = await Task.WhenAny(producing, Task.Delay(TimeSpan.FromMilliseconds(300), TestContext.Current.CancellationToken));
+        await TestWaits.UntilAsync(() => Volatile.Read(ref taken) > AgentEventPump.Capacity, TestContext.Current.CancellationToken, seen: () => $"{Volatile.Read(ref taken)} events were taken");
 
-        Assert.NotSame(producing, sprint);
+        Assert.False(producing.IsCompleted, "every event was taken while the sinks were held");
+        Assert.Equal(AgentEventPump.Capacity + 1, Volatile.Read(ref taken));
 
         gate.SetResult();
 
@@ -2138,18 +2145,6 @@ public sealed class AgentRunnerTests
         }
 
         throw new InvalidOperationException("The stream yielded nothing.");
-    }
-
-    /// <summary>Waits until <paramref name="condition"/> holds, failing the test where it never does (<see cref="TestBound.Hang"/>).</summary>
-    private static async Task Until(Func<bool> condition)
-    {
-        var bound = DateTime.UtcNow + TestBound.Hang;
-
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < bound, "the condition never came to hold");
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
     }
 
     /// <summary>One step to work, on a repository of a temporary directory.</summary>

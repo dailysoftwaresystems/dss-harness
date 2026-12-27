@@ -417,7 +417,7 @@ public sealed class HtmlExtractorTests : CodeGraphExtractorContractTests<HtmlExt
         FileExtract? extract = null;
         var reading = TestThread.Start(() => extract = Read("deep.html", text), 256 * 1024);
 
-        Assert.True(reading.Join(TimeSpan.FromMinutes(2)), "the deep page was not read in two minutes");
+        Assert.True(reading.Join(TestBound.Hang.Span), "the deep page was not read in two minutes");
 
         Assert.Equal([("body", 1, 4), ("main", 1, 4), ("deep", 3, 3)], extract!.Nodes.Select(node => (node.Name, node.Start, node.End)));
     }

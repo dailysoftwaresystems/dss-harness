@@ -892,6 +892,24 @@ public sealed class OrchestratorServiceTests
         Assert.False(Directory.Exists(kit.Worktree("rd")));
     }
 
+    /// <summary>What hosts keep of the copies the orchestrator's steps ran in goes with it, asked by its own directory, each said among the deletion's lines.</summary>
+    [Fact]
+    public async Task WhatHostsKeepOfTheOrchestratorsCopies_GoesWithIt()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        const string Removed = "ssh pi: removed its copy";
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.RemoveCopiesUnderAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(Task.FromResult(new CopiesLeft([], null)));
+        _ = worktrees.RemoveCopiesOnHostsAsync(Arg.Any<HarnessContext>(), kit.Layout.Directory, Arg.Any<RemovalRecords>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<IReadOnlyList<string>>([Removed]));
+        var service = new OrchestratorService(kit.Harness.ContextLoader, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.Output, worktrees, kit.Harness.HostCopies, kit.Harness.OrchestrationStore, kit.Harness.OrchestrationLog, kit.Harness.ChildSessions, kit.Harness.Identity, TimeProvider.System);
+
+        var deleted = await service.DeleteAsync(kit.Main, "o1", deleteEvidence: true, Token);
+
+        Assert.Equal(HarnessExit.Success, deleted.ExitCode);
+        Assert.Contains(Removed, deleted.Details!);
+    }
+
     /// <summary>
     /// A copy left under the orchestrator's directory whose taking away a place the walk cannot see past stopped part way is
     /// said among the deletion's lines and the place beside the deletion, ending 13 with its facts kept - never a line of a

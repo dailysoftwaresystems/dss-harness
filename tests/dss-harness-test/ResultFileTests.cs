@@ -806,8 +806,8 @@ public sealed class ResultFileTests
         var (beside, alone) = (new ResultDigest.Gathering(), new ResultDigest.Gathering());
         string[] own = [Path.Combine(results, "doctest-report.xml"), Path.Combine(results, "gone.xml")];
 
-        Assert.True(Core.Testing.TestResults.Read(files, ["{resultsDir}/*.xml"], paths, results, [], beside, null, own, TestContext.Current.CancellationToken));
-        Assert.True(Core.Testing.TestResults.Read(files, null, paths, results, [], alone, null, own, TestContext.Current.CancellationToken));
+        Assert.True(Core.Testing.TestResults.Read(files, ["{resultsDir}/*.xml"], paths, results, [], beside, null, own, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.True(Core.Testing.TestResults.Read(files, null, paths, results, [], alone, null, own, cancellationToken: TestContext.Current.CancellationToken));
         Assert.False(Core.Testing.TestResults.Read(files, null, paths, results, [], new ResultDigest.Gathering(), null, cancellationToken: TestContext.Current.CancellationToken));
         var (both, only) = (beside.Digest(), alone.Digest());
 

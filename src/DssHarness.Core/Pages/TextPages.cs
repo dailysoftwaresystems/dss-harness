@@ -474,6 +474,46 @@ public static class TextPages
         return tab > 0 && entry.AsSpan(0, tab).IndexOfAnyExceptInRange('0', '9') < 0 ? entry[(tab + 1)..] : entry;
     }
 
+    /// <summary>The first and the last line of a file a numbered <paramref name="answer"/> gives, read of the numbers its lines are led with, from either end of it; null where it gives none whole.</summary>
+    /// <param name="answer">A page of a file, or lines of it, with whatever stands before and after them.</param>
+    public static (long First, long Last)? LinesOf(string answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+
+        var text = answer.AsSpan();
+        long? first = null;
+
+        for (var at = 0; first is null && at < text.Length;)
+        {
+            var end = text[at..].IndexOf('\n');
+            first = NumberOf(end < 0 ? text[at..] : text.Slice(at, end));
+            at = end < 0 ? text.Length : at + end + 1;
+        }
+
+        if (first is not { } from)
+        {
+            return null;
+        }
+
+        for (var end = text.Length; ;)
+        {
+            var before = text[..end].LastIndexOf('\n');
+
+            if (NumberOf(text[(before + 1)..end]) is { } last)
+            {
+                return (from, Math.Max(from, last));
+            }
+
+            end = before;
+        }
+
+        static long? NumberOf(ReadOnlySpan<char> line)
+            => line.IndexOf('\t') is > 0 and var tab && line[..tab].IndexOfAnyExceptInRange('0', '9') < 0
+                && long.TryParse(line[..tab], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var number)
+                    ? number
+                    : null;
+    }
+
     /// <summary>
     /// Lays the pages of the text at <paramref name="path"/> in one pass over its bytes - never holding the file, a line of
     /// it or a page of it whole - into where each page begins, with the digest of the bytes and the text's lines.

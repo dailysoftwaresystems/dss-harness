@@ -75,22 +75,22 @@ public sealed partial class CodebaseGraphServingTests
     {
         AssertPinned(
             [
-                ("web", "Print a cart's receipt with its total in money", 133.2),
-                ("web", "Add lines to a cart and count them", 275.1),
-                ("angular", "Show a cart's lines with a button that adds one and its total", 206.6),
-                ("angular", "Change what a line of the cart shows", 650.1),
+                ("web", "Print a cart's receipt with its total in money", 134.1),
+                ("web", "Add lines to a cart and count them", 275.7),
+                ("angular", "Show a cart's lines with a button that adds one and its total", 201),
+                ("angular", "Change what a line of the cart shows", 631.3),
             ],
             await TasksServedAsync(Scripts));
 
         AssertPinned(
             [
-                ("web", "money", 27.5),
-                ("web", "total", 26.5),
-                ("web", ".btn-primary", 28.3),
+                ("web", "money", 27.8),
+                ("web", "total", 26.8),
+                ("web", ".btn-primary", 28.5),
                 ("web", "\"Your receipt\"", 14.6),
-                ("angular", "total", 49.4),
-                ("angular", "app-line", 39.8),
-                ("angular", ".btn-primary", 74.5),
+                ("angular", "total", 49.5),
+                ("angular", "app-line", 40.2),
+                ("angular", ".btn-primary", 74.2),
                 ("angular", "lineText", 36.8),
             ],
             await SitesServedAsync(Scripts));
@@ -102,8 +102,8 @@ public sealed partial class CodebaseGraphServingTests
     {
         AssertPinned(
             [
-                ("vue", "Show a cart's lines with a button that adds one and its total", 153.6),
-                ("vue", "Change what a line of the cart shows", 775.5),
+                ("vue", "Show a cart's lines with a button that adds one and its total", 155.8),
+                ("vue", "Change what a line of the cart shows", 792.4),
             ],
             await TasksServedAsync(["vue"]));
         AssertPinned(
@@ -111,7 +111,7 @@ public sealed partial class CodebaseGraphServingTests
                 ("vue", "total", 28.9),
                 ("vue", "add", 54.9),
                 ("vue", ".btn-primary", 57.1),
-                ("vue", "lineText", 33.9),
+                ("vue", "lineText", 35.6),
             ],
             await SitesServedAsync(["vue"]));
     }

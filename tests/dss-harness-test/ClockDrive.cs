@@ -10,7 +10,7 @@ internal static class ClockDrive
     /// How long, in real time, a test waits for the code under test to arm its next timer or end: code that does neither
     /// within it is stuck, which is a fault of its own.
     /// </summary>
-    public static readonly TimeSpan Within = TimeSpan.FromSeconds(30);
+    public static readonly TestBound Within = TestBound.Hang;
 
     /// <summary>
     /// Moves <paramref name="clock"/> by <paramref name="step"/> whenever the code under test waits on it, until
@@ -24,12 +24,13 @@ internal static class ClockDrive
     /// <param name="step">How far the clock is moved each time.</param>
     /// <param name="mostSteps">The most steps the run may take before the test fails.</param>
     /// <param name="cancellationToken">The test's own token.</param>
-    public static async Task<T> UntilEndedAsync<T>(TimerClock clock, Task<T> run, TimeSpan step, int mostSteps, CancellationToken cancellationToken)
+    /// <param name="waits">How many waits the code has on the clock at once: it is moved only as all of them stand.</param>
+    public static async Task<T> UntilEndedAsync<T>(TimerClock clock, Task<T> run, TimeSpan step, int mostSteps, CancellationToken cancellationToken, int waits = 1)
     {
         for (var steps = 0; ; steps++)
         {
             // The run first: once it has ended, a timer it left armed is no reason to move the clock again.
-            var next = await Task.WhenAny(run, clock.WaitingAsync()).WaitAsync(Within, cancellationToken);
+            var next = await Task.WhenAny(run, clock.WaitingAsync(waits)).WaitAsync(Within, cancellationToken);
 
             if (ReferenceEquals(next, run))
             {

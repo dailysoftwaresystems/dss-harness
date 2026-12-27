@@ -105,6 +105,47 @@ public sealed class GraphTablesTests
         Assert.Throws<ArgumentException>(() => writer.Table("c", [Entry(GraphTablesForm.Key(2), "x"), Entry(GraphTablesForm.Key(1), "y")]));
     }
 
+    /// <summary>
+    /// A table made before its place is known (<see cref="GraphTableMaker"/>) is, put in the file, the very bytes its entries given to the writer are: of none, of one block, of
+    /// several levels, of entries longer than a block, after another table; and an entry out of order is refused, and a table's name taken once.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 10)]
+    [InlineData(1, 10)]
+    [InlineData(40, 10)]
+    [InlineData(300, 40_000)]
+    [InlineData(200_000, 60)]
+    public void ATableMadeApart_IsTheVeryBytesOfOneWrittenAsItsEntriesCome(int entries, int bytes)
+    {
+        KeyValuePair<byte[], byte[]>[] all = [.. Enumerable.Range(0, entries).Select(at => Entry(GraphTablesForm.Key(at), $"{at} {new string((char)('a' + (at % 26)), at % 7 == 0 ? bytes : bytes / 2)}"))];
+
+        Assert.Equal(Bytes(writer => writer.Table("table", all)), Bytes(writer => writer.Table("table", Made(all))));
+        Assert.Throws<ArgumentException>(() => Bytes(writer => writer.Table("before", Made(all))));
+        Assert.Throws<ArgumentException>(() => Made([Entry(GraphTablesForm.Key(1), "one"), Entry(GraphTablesForm.Key(1), "again")]));
+
+        static GraphTableMade Made(IEnumerable<KeyValuePair<byte[], byte[]>> given)
+        {
+            var maker = new GraphTableMaker("table");
+
+            foreach (var (key, value) in given)
+            {
+                maker.Put(key, value);
+            }
+
+            return maker.Made();
+        }
+
+        static byte[] Bytes(Action<GraphTablesWriter> table)
+        {
+            using var held = new MemoryStream();
+            var writer = new GraphTablesWriter(held);
+            writer.Table("before", [Entry(GraphTablesForm.Key(7), "seven")]);
+            table(writer);
+            writer.End("made of this");
+            return held.ToArray();
+        }
+    }
+
     private static KeyValuePair<byte[], byte[]> Entry(byte[] key, string value) => new(key, Encoding.UTF8.GetBytes(value));
 
     private static string? Text(ReadOnlyMemory<byte>? value) => value is { } held ? Encoding.UTF8.GetString(held.Span) : null;

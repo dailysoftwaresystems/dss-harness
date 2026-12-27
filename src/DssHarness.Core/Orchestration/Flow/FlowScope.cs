@@ -257,6 +257,7 @@ public static class FlowScope
             Parent = parent;
             Name = name;
             Index = index;
+            Turn = index;
             Last = index;
             IsRecovery = isRecovery;
             Same = this;
@@ -294,6 +295,14 @@ public static class FlowScope
 
         /// <summary>Its place in the walk of the tree, a group before its members (<see cref="Tree.All"/>): the number a run's records name it by.</summary>
         public int Index { get; }
+
+        /// <summary>
+        /// Where the step stands among the run's declared steps as they start (<see cref="FlowAdmissionOrder"/>): its place (<see cref="Index"/>), save
+        /// that siblings that wait on the same steps, so may start together, take the places they hold among them the longest first
+        /// (<see cref="WorkflowStep.Took"/>). Where no run says how long one of them takes, or two of them hold one tree against each other,
+        /// so that the second works on what the first left, they stand as the workflow declares them.
+        /// </summary>
+        public int Turn { get; internal set; }
 
         /// <summary>The place in the walk of the last step its own subtree holds: its own where it holds none.</summary>
         public int Last { get; internal set; }
@@ -570,6 +579,81 @@ public static class FlowScope
             _using = new(() => [.. Declared.Where(placed => placed.Step.Use is not null)]);
             _byName = new(() => Work.Each(_byPath).Where(placed => !placed.IsRecovery).GroupBy(placed => placed.Name, StringComparer.Ordinal).ToDictionary(named => named.Key, named => named.ToList(), StringComparer.Ordinal));
             Paths();
+            Turns(all);
+        }
+
+        /// <summary>
+        /// Gives the steps of <paramref name="all"/> their turns (<see cref="Placed.Turn"/>): each set of siblings of one group that wait on the same steps,
+        /// none a group, nor raised by another's ending. One order of all the steps, whichever two are compared: a rule told of two at a time, which
+        /// falls back to the workflow's order where one of them has no length, would go round in a ring. A set two of which cannot run at once
+        /// (<see cref="OneAfterAnother"/>) keeps the order declared, which says what each works on, and not only when.
+        /// </summary>
+        private void Turns(List<Placed> all)
+        {
+            // A run no earlier one tells of, as most definitions read are, costs no more than the look.
+            if (!all.Any(placed => placed.Step.Took is not null))
+            {
+                return;
+            }
+
+            foreach (var together in Work.Each(all).Where(placed => placed.Step is { Type: not null, On: null }).GroupBy(placed => (placed.Parent?.Index, string.Join('\n', placed.Step.DependsOn.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)))))
+            {
+                var siblings = together.ToList();
+
+                if (siblings.Count > 1 && siblings.All(placed => placed.Step.Took is not null) && !OneAfterAnother(siblings))
+                {
+                    foreach (var (longest, at) in siblings.OrderByDescending(placed => placed.Step.Took).Zip(siblings.Select(placed => placed.Index).ToList()))
+                    {
+                        longest.Turn = at;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether two of <paramref name="siblings"/> run one after the other whatever the run's limits: they hold one tree, or the remote, against each other
+        /// (<see cref="FlowClaims.Of"/>), or one runs with nothing beside it. What only a run knows is taken for what keeps them apart: a <c>run</c> step's runner writes its
+        /// tree, and two steps that work on targets, or go on with one step's work, share a tree. What each tree is held at is kept as they are met, so each step is looked at once.
+        /// </summary>
+        private bool OneAfterAnother(IReadOnlyList<Placed> siblings)
+        {
+            var held = new Dictionary<string, FlowTreeLevel>(StringComparer.Ordinal);
+
+            foreach (var placed in Work.Each(siblings))
+            {
+                var step = placed.Step;
+                var agent = step.WorksOnTargets ? nameof(step.WorksOnTargets)
+                    : step.Type == "reason" && ResumeChain.RootOf(this, placed) is var root && !ReferenceEquals(root, step) ? root.In ?? root.Name
+                    : null;
+
+                if (step.Alone == true || FlowClaims.Of(step, EveryRunnerWrites.Facts, agent).Any(Held))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+
+            bool Held(FlowClaim claim)
+            {
+                var level = held.GetValueOrDefault(claim.Tree);
+
+                if (FlowClaims.Meets(claim.Kind, level))
+                {
+                    return true;
+                }
+
+                held[claim.Tree] = (FlowTreeLevel)Math.Max((int)level, (int)FlowClaims.LevelOf(claim.Kind));
+                return false;
+            }
+        }
+
+        /// <summary>What a definition read with no configuration takes of its runners: that each writes the tree it works in.</summary>
+        private sealed class EveryRunnerWrites : IFlowRunnerFacts
+        {
+            public static EveryRunnerWrites Facts { get; } = new();
+
+            public bool WritesTree(string runner) => true;
         }
 
         /// <summary>The answers the workflow gives beforehand, by the kind of question.</summary>

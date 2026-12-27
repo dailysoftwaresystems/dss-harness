@@ -232,7 +232,7 @@ public sealed class ToolServerTests
 
             foreach (var _ in new[] { "under way", "after it" })
             {
-                var gone = await Assert.ThrowsAsync<ToolServerException>(() => server.AskAsync("echo", null, Token).WaitAsync(TimeSpan.FromMinutes(1), Token));
+                var gone = await Assert.ThrowsAsync<ToolServerException>(() => server.AskAsync("echo", null, Token).WaitAsync(TestBound.Hang, Token));
                 Assert.Contains("it takes nothing more: the pipe is closed", gone.Message, StringComparison.Ordinal);
                 Assert.Contains("pid 8 could not be ended", gone.Message, StringComparison.Ordinal);
             }
@@ -242,7 +242,7 @@ public sealed class ToolServerTests
         {
             _ = await server.AskAsync("echo", JsonValue.Create(3), Token);
             server.Tell("release", null);
-            _ = await Assert.ThrowsAsync<ToolServerException>(() => server.Ended.WaitAsync(TimeSpan.FromMinutes(1), Token));
+            _ = await Assert.ThrowsAsync<ToolServerException>(() => server.Ended.WaitAsync(TestBound.Hang, Token));
         }
 
         Assert.EndsWith("The run was stopped, and pid 8 could not be ended", Assert.Single(await bind.EndAsync()), StringComparison.Ordinal);

@@ -60,16 +60,17 @@ public sealed partial class ArchitectureTests
     /// <summary>
     /// The dots and spaces Windows drops from the end of a path's last name are dropped by their one owner
     /// (<see cref="PlatformPaths.WindowsEndless"/>), which drops what this Windows does: no other source of the tool's core
-    /// takes both off a text's end, but the two that read a sentence and a name of code, no path. Red where another spells
-    /// the rule, which a change of the first would leave behind.
+    /// takes both off a text's end, but the two that read a sentence and a name of code, no path. Each place is told, so one
+    /// more in the owner's own file is too. Red where another spells the rule, which a change of the first would leave behind.
     /// </summary>
     [Fact]
     public void WhatWindowsDropsFromANamesEnd_IsDroppedByItsOneOwner()
     {
         var core = Path.Combine(Prose.RepositoryRoot(), "src", "DssHarness.Core");
         var dropping = Directory.EnumerateFiles(core, "*.cs", SearchOption.AllDirectories)
-            .Where(file => File.ReadLines(file).Any(line => line.Contains("TrimEnd('.', ' ')", StringComparison.Ordinal) || line.Contains("TrimEnd(' ', '.')", StringComparison.Ordinal)))
-            .Select(file => Path.GetRelativePath(core, file).Replace('\\', '/'))
+            .SelectMany(file => File.ReadLines(file)
+                .Where(line => line.Contains("TrimEnd('.', ' ')", StringComparison.Ordinal) || line.Contains("TrimEnd(' ', '.')", StringComparison.Ordinal))
+                .Select(_ => Path.GetRelativePath(core, file).Replace('\\', '/')))
             .Order(StringComparer.Ordinal);
 
         Assert.Equal(["Anchors/IssueRows.cs", "Codebase/CodebaseGraphQueries.cs", "Platform/PlatformPaths.cs"], dropping);

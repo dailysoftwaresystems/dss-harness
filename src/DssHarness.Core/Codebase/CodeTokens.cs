@@ -16,6 +16,9 @@ public readonly record struct CodeToken(string Text, int Line)
     /// </summary>
     public bool Beside { get; init; }
 
+    /// <summary>Where it begins in the text, where its reader says it: what a declaration told by its place holds it by (<see cref="ExtractNode.Written"/>).</summary>
+    public long Place { get; init; }
+
     /// <summary>
     /// Whether it is of a statement that only binds names: no declaration's own code, for its references tell what it changes,
     /// and yet what the file writes (<see cref="FileExtract.CodeWritten"/>).
@@ -190,26 +193,26 @@ internal static class CodeTokens
                     // A region says nothing of the code; an include names what is.
                     if (name != "pragma")
                     {
-                        yield return new CodeToken($"#{name}", scan[at].Line) { Binds = true };
+                        yield return new CodeToken($"#{name}", scan[at].Line) { Place = scan[at].Start, Binds = true };
 
                         for (var inner = 0; inner < said.Count; inner++)
                         {
-                            yield return Token(said, inner) with { Line = scan[at].Line, Binds = true };
+                            yield return Token(said, inner) with { Line = scan[at].Line, Place = scan[at].Start, Binds = true };
                         }
                     }
 
                     continue;
                 }
 
-                yield return new CodeToken($"#{name}", scan[at].Line);
+                yield return new CodeToken($"#{name}", scan[at].Line) { Place = scan[at].Start };
 
                 for (var inner = 0; inner < said.Count; inner++)
                 {
-                    yield return Token(said, inner) with { Line = scan[at].Line };
+                    yield return Token(said, inner) with { Line = scan[at].Line, Place = scan[at].Start };
                 }
 
                 // Where the directive ends is code: the next line is none of it.
-                yield return new CodeToken("\n", scan[at].Line);
+                yield return new CodeToken("\n", scan[at].Line) { Place = scan[at].Start };
                 continue;
             }
 
@@ -540,7 +543,7 @@ internal static class CodeTokens
     internal static CodeToken Token(ScannedText scan, int at)
     {
         Work.Step();
-        return new CodeToken(Broken(scan.Text(at)), scan[at].Line);
+        return new CodeToken(Broken(scan.Text(at)), scan[at].Line) { Place = scan[at].Start };
     }
 
     /// <summary><paramref name="said"/> with one break for whatever ends a line in it.</summary>

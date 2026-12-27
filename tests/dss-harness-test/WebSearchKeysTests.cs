@@ -91,9 +91,13 @@ public sealed class WebSearchKeysTests
 
         Assert.NotNull(mask);
         Assert.Equal(
-            ["Key/One", "Key%2FOne", "Key%2fOne", "Key\\/One", "key/one", "key%2Fone", "key%2fone", "key\\/one"],
+            [
+                "Key/One", "Key%2FOne", "Key%2fOne", "Key\\/One", "S2V5L09uZ", "tleS9Pbm", "LZXkvT25l",
+                "key/one", "key%2Fone", "key%2fone", "key\\/one", "a2V5L29uZ", "tleS9vbm", "rZXkvb25l",
+            ],
             mask.RevealSecrets().Values);
         Assert.Equal("*** *** *** *** ***", mask.Redact("Key/One Key%2FOne Key\\/One key/one key\\/one"));
+        Assert.DoesNotContain("S2V5L09uZ", mask.Redact(Convert.ToBase64String("Key/One"u8)), StringComparison.Ordinal);
         Assert.Null(WebSearchKeys.Mask(Sources, new Dictionary<string, WebSearchKey>(StringComparer.Ordinal)));
     }
 

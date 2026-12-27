@@ -45,6 +45,7 @@
          release and the one it starts are here too: a test holds both to running no suite, and Deploy to starting a
          package run for exactly the commit it promoted, which stands on the one it pinned (see PackagePipelineTests). -->
     <EmbeddedResource Include="../../.github/workflows/test.yml" LogicalName="workflows/test.yml" />
+    <EmbeddedResource Include="../../.github/actions/hand-on-artifact/action.yml" LogicalName="workflows/hand-on-artifact.yml" />
     <EmbeddedResource Include="../../.github/actions/take-artifact/action.yml" LogicalName="workflows/take-artifact.yml" />
     <EmbeddedResource Include="../../.github/actions/take-test-build/action.yml" LogicalName="workflows/take-test-build.yml" />
     <EmbeddedResource Include="../../.github/workflows/pipeline-pkg.yml" LogicalName="workflows/pipeline-pkg.yml" />

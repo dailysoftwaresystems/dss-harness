@@ -281,7 +281,7 @@ internal sealed class LinkReads
 
         foreach (var (owner, read) in memory.Passes.Reads.Pairs)
         {
-            if (FilesOf(owner, memory).FirstOrDefault() is { } path)
+            if (FilesOf(owner, memory.Tables, memory.JoinReaders.GetValueOrDefault(owner.Of)).FirstOrDefault() is { } path)
             {
                 yield return (path, read, OutputOwner.IsOfJoins(owner.Pass));
             }
@@ -371,12 +371,15 @@ internal sealed class LinkReads
     /// The files a pass of <paramref name="owner"/> is made for, in their paths' order: the file it is of, each that declares its node, or each that holds a part of its name - and for the keys' join of
     /// a node, those of the files that declare it whose part of the files' join gave a read of it, for without one of them that join is not made.
     /// </summary>
-    public static IEnumerable<string> FilesOf(OutputOwner owner, CodeGraphLinker.LinkMemory memory)
+    /// <param name="owner">The owner of the pass.</param>
+    /// <param name="tables">The link's tables.</param>
+    /// <param name="readers">The files whose join gave a read of what it is of (<see cref="CodeGraphLinker.LinkMemory.JoinReaders"/>); null where none did.</param>
+    public static IEnumerable<string> FilesOf(OutputOwner owner, CodeGraphLinker.LinkTables tables, IEnumerable<string>? readers)
         => owner.Pass == OutputOwner.References || OutputOwner.FilePasses.Contains(owner.Pass) ? [owner.Of]
-            : owner.Pass == OutputOwner.Parts ? memory.Tables.Parted[QualifiedName.Of(owner.Of)].Select(part => part.File.Path).Distinct(StringComparer.Ordinal)
-            : owner.Pass == OutputOwner.Documents && memory.JoinReaders.TryGetValue(owner.Of, out var readers) ? readers
+            : owner.Pass == OutputOwner.Parts ? tables.Parted[QualifiedName.Of(owner.Of)].Select(part => part.File.Path).Distinct(StringComparer.Ordinal)
+            : owner.Pass == OutputOwner.Documents && readers is not null ? readers
             : CodeGraphIds.PathOf(owner.Of) is { } path ? [path]
-            : memory.Tables.Ids[QualifiedName.Of(owner.Of)].Select(part => part.File.Path).Distinct(StringComparer.Ordinal);
+            : tables.Ids[QualifiedName.Of(owner.Of)].Select(part => part.File.Path).Distinct(StringComparer.Ordinal);
 }
 
 /// <summary>What a whole link keeps beside its answer for a change of its tree to be linked from (<see cref="ILinkKept"/>).</summary>
@@ -389,14 +392,19 @@ internal sealed record LinkKeeping(IReadOnlyDictionary<string, HashSet<uint>> Ho
     public static LinkKeeping Of(CodeGraphLinked linked)
     {
         var memory = linked.Memory ?? throw new InvalidOperationException("what a link keeps is read of one the linker made");
-        var files = memory.Tree.Files.Values.ToList();
-        var held = CodeGraphLinker.PartsHeld(files, memory.Keys, memory.Root).Select(parts => parts.Keys.ToArray()).ToList();
-        var hashes = new LinkKeyHashes(memory.Keys, linked.Join!);
+        return Of([.. memory.Tree.Files.Values], memory.Keys, memory.Root, linked.Join!, LinkReads.Read(linked), memory.Output.GivenOften());
+    }
+
+    /// <summary>What a link of <paramref name="files"/>, a whole tree, keeps, <paramref name="reads"/> what its findings and passes read (<see cref="LinkReads.Read"/>) and <paramref name="given"/> how often what it gave more often than once was.</summary>
+    internal static LinkKeeping Of(IReadOnlyList<CodeGraphFile> files, CodeGraphLinker.LinkKeys keys, CodeGraphTreeRoot root, CodeFileJoin join, IEnumerable<(string Path, CodeGraphLinker.KeptReads Read, bool Joins)> reads, IEnumerable<(string Of, IReadOnlyList<int> Times)> given)
+    {
+        var held = CodeGraphLinker.KeysHeld(files, keys, root);
+        var hashes = new LinkKeyHashes(keys, join);
 
         return new(
-            files.Select((file, at) => (file.Path, Keys: HoldsOf(file, held[at], hashes, linked.Join!))).ToDictionary(file => file.Path, file => file.Keys, StringComparer.Ordinal),
-            LinkReads.Of(linked, hashes),
-            memory.Output.GivenOften());
+            files.Select((file, at) => (file.Path, Keys: HoldsOf(file, held[at], hashes, join))).ToDictionary(file => file.Path, file => file.Keys, StringComparer.Ordinal),
+            LinkReads.Of(reads, hashes),
+            given);
     }
 
     /// <summary>

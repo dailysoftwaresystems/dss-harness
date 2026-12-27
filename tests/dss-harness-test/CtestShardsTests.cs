@@ -8,6 +8,21 @@ namespace DssHarness.Tests;
 /// <summary>How ctest's tests are listed, given and reported, by what ctest 4.3.2 and 3.29.2 were measured to do.</summary>
 public sealed class CtestShardsTests : IDisposable
 {
+    /// <summary>
+    /// Nothing it defines tells a failure of its run by its red tests alone from one beside them, so each is left untold,
+    /// naming why, whatever the run ended with.
+    /// </summary>
+    [Theory]
+    [InlineData(8)]
+    [InlineData(1)]
+    public async Task ItsFailure_IsNeverToldItsRedTestsAlone_NamingWhy(int exitCode)
+    {
+        const string Untold = "ctest ends 8 where a test failed, as it does where every test passed and a command its CTestCustom.cmake has it run before or after them failed, or a file of its tests raised an error, so its code does not tell a run that failed by its red tests alone from one that failed beside them too";
+        ITestShardStrategy strategy = new CtestShards();
+
+        Assert.Equal((null, Untold, Untold), (strategy.Tells, strategy.Untold, await strategy.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
+    }
+
     private readonly TempDirectory _temp = new();
     private readonly CtestShards _strategy = new();
 

@@ -175,8 +175,10 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 (new User(new Mailer()))->notify('hi');
             }
 
-            private function helper(): void
+            private function helper($made): void
             {
+                $this->assertInstanceOf(User::class, $made);
+                $made->name();
             }
         }
         """;
@@ -469,6 +471,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 new("php:Tests.Unit.UserTest.testName", "php:App.Models.User.name", CodeEdgeKinds.Tests, 13, CodeConfidences.Exact),
                 new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Calls, 19, CodeConfidences.Exact),
                 new("php:Tests.Unit.UserTest.notifies", "php:App.Models.User.notify", CodeEdgeKinds.Tests, 19, CodeConfidences.Exact),
+                new("php:Tests.Unit.UserTest.helper", "php:App.Models.User.name", CodeEdgeKinds.Calls, 25, CodeConfidences.Exact),
             ],
         },
         new("tests/Feature/StrTest.php", Pest)

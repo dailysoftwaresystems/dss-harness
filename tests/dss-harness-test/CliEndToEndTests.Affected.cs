@@ -199,15 +199,20 @@ public sealed partial class CliEndToEndTests
         }
     }
 
-    /// <summary>A repository of one CMake project in C, made by Ninja with <paramref name="compiler"/>, its tests ctest's.</summary>
-    private static Task CalculatorAsync(HarnessFactory harness, string path, string compiler, CancellationToken token)
+    /// <summary>What generates makefiles for this system's own make, and that make.</summary>
+    private static string MakeGenerator => OperatingSystem.IsWindows() ? "MinGW Makefiles" : "Unix Makefiles";
+
+    private static string MakeProgram => OperatingSystem.IsWindows() ? "mingw32-make" : "make";
+
+    /// <summary>A repository of one CMake project in C, made by what <paramref name="generator"/> writes with <paramref name="compiler"/>, its tests ctest's.</summary>
+    private static Task CalculatorAsync(HarnessFactory harness, string path, string compiler, CancellationToken token, string generator = "Ninja")
     {
         var platform = harness.Platform;
 
         return harness.InitializeHarnessAsync(path, token, new HarnessConfig
         {
             DeveloperEnvironments = { ["vs"] = new DeveloperEnvironmentConfig { Kind = DeveloperEnvironmentKinds.VisualStudio } },
-            Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [platform.PlatformKey], Generator = "Ninja", Env = { ["CC"] = compiler }, DeveloperEnvironment = compiler == "cl" ? "vs" : null } },
+            Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [platform.PlatformKey], Generator = generator, Env = { ["CC"] = compiler }, DeveloperEnvironment = compiler == "cl" ? "vs" : null } },
             BuildConfigs = { ["debug"] = new BuildConfiguration { CmakeBuildType = "Debug" } },
             Projects =
             {
@@ -216,6 +221,9 @@ public sealed partial class CliEndToEndTests
                     Name = "calc",
                     Type = "cmake",
                     Path = ".",
+
+                    // What Ninja's own files say a build makes.
+                    BuildOutputs = generator == "Ninja" ? [] : ["libcalc.a"],
                     Test = new TestConfig { All = new TestInvocation { Runner = "ctest", Args = ["--test-dir", "{buildDir}", "--output-on-failure", "--no-tests=error"], SuccessPattern = "100% tests passed" } },
                 },
             },
@@ -224,13 +232,15 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
-    /// A change of how a build is made alone, in a real build by CMake and Ninja, chooses what the build itself says of it before and after: nothing where it makes nothing otherwise; a test it
+    /// A change of how a build is made alone, in a real build by CMake and by Ninja or make, chooses what the build itself says of it before and after: nothing where it makes nothing otherwise; a test it
     /// registers, or registers otherwise, itself or by its framework's code; the program whose compile, or whose own library's object's, it changes, and no other that links the library; what includes a header it
     /// configures or a command of its makes; and every
     /// test, saying why, where the tree does not configure as it was before.
     /// </summary>
-    [Fact]
-    public async Task TestAffected_OfHowABuildIsMade_RunsWhatTheBuildSaysItChanges()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TestAffected_OfHowABuildIsMade_RunsWhatTheBuildSaysItChanges(bool isMakes)
     {
         using var temp = new TempDirectory();
         using var clock = new ClockWatch();
@@ -239,8 +249,8 @@ public sealed partial class CliEndToEndTests
         var compiler = OperatingSystem.IsWindows() ? "gcc" : "cc";
         var token = TestContext.Current.CancellationToken;
 
-        BuildTools.Need(harness.ProcessRunner, "a real build of C test programs", "cmake", "ninja", "ctest", compiler);
-        await CalculatorAsync(harness, temp.Path, compiler, token);
+        BuildTools.Need(harness.ProcessRunner, "a real build of C test programs", "cmake", isMakes ? MakeProgram : "ninja", "ctest", compiler);
+        await CalculatorAsync(harness, temp.Path, compiler, token, isMakes ? MakeGenerator : "Ninja");
 
         const string Made = "cmake_minimum_required(VERSION 3.20)\nproject(calc C)\nenable_testing()\nconfigure_file(src/config.h.in config.h)\n"
             + "add_library(calc STATIC src/clamp.c src/divide.c)\n"
@@ -470,11 +480,13 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
-    /// A changed schema, in a real build, runs the tests of what the build's own step makes of it, told by the build after the change alone, and no other that links the same library: one the step names, one it
+    /// A changed schema, in a real build by Ninja or by make, runs the tests of what the build's own step makes of it, told by the build after the change alone, and no other that links the same library: one the step names, one it
     /// says it read only as it ran, and data a test's command names; both of two changed files count, so neither is said to reach no test. One whose step names no file it makes is said by name.
     /// </summary>
-    [Fact]
-    public async Task TestAffected_OfWhatAStepOfTheBuildTakesIn_RunsTheTestsOfWhatItMakes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TestAffected_OfWhatAStepOfTheBuildTakesIn_RunsTheTestsOfWhatItMakes(bool isMakes)
     {
         using var temp = new TempDirectory();
         using var clock = new ClockWatch();
@@ -483,8 +495,8 @@ public sealed partial class CliEndToEndTests
         var compiler = OperatingSystem.IsWindows() ? "gcc" : "cc";
         var token = TestContext.Current.CancellationToken;
 
-        BuildTools.Need(harness.ProcessRunner, "a real build of C test programs", "cmake", "ninja", "ctest", compiler);
-        await CalculatorAsync(harness, temp.Path, compiler, token);
+        BuildTools.Need(harness.ProcessRunner, "a real build of C test programs", "cmake", isMakes ? MakeProgram : "ninja", "ctest", compiler);
+        await CalculatorAsync(harness, temp.Path, compiler, token, isMakes ? MakeGenerator : "Ninja");
 
         temp.WriteFile(
             "CMakeLists.txt",

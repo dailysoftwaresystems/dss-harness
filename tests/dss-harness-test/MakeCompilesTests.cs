@@ -244,6 +244,52 @@ public sealed class MakeCompilesTests
     }
 
     /// <summary>
+    /// A step's command holds all its rule runs: what NMake is given in the makefile itself, and what runs after that. What a step makes in a directory whose name begins with a dot is made by a step as any
+    /// file is, what make is told of itself by none, and a link that says what it read is no compile.
+    /// </summary>
+    [Fact]
+    public void AStep_IsAllItsRuleRuns_WhateverItsFileIsNamed()
+    {
+        using var temp = new TempDirectory();
+
+        Target(
+            temp,
+            "CMakeFiles/app.dir",
+            "set(CMAKE_DEPENDS_DEPENDENCY_FILES\n  \"/src/app.c\" \"CMakeFiles/app.dir/app.c.obj\" \"gcc\" \"CMakeFiles/app.dir/app.c.obj.d\"\n  \"\" \"app.exe\" \"gcc\" \"CMakeFiles/app.dir/link.d\"\n  )\n",
+            """
+            .SUFFIXES: .hpux_make_needs_suffix_list
+            CMAKE_COMMAND = cmake
+            .gen/schema.h: /src/schema.in
+            	cmake -E copy /src/schema.in .gen/schema.h
+
+            CMakeFiles/app.dir/app.c.obj: /src/app.c
+            	cl.exe @<<
+             /nologo /FoCMakeFiles/app.dir/app.c.obj -c /src/app.c
+            <<
+
+            app.exe: CMakeFiles/app.dir/app.c.obj
+            app.exe: CMakeFiles/app.dir/build.make
+            app.exe: calc.lib
+            	link.exe /nologo @<<
+             /out:app.exe calc.lib
+            <<
+            	cmake -E copy /src/data.txt data.txt
+
+            CMakeFiles/app.dir/build: app.exe
+            .PHONY : CMakeFiles/app.dir/build
+            """);
+        Targets(temp, "CMakeFiles/app.dir");
+
+        var steps = MakeCompiles.EdgesIn(new HarnessFactory().FileSystem, temp.Combine(BuildName)).Where(edge => edge.Rule != NinjaManifest.PhonyRule)
+            .ToDictionary(edge => edge.Outputs[0], edge => (edge.Rule, Inputs: string.Join(' ', edge.Inputs), Words: string.Join(' ', edge.Command.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))), StringComparer.Ordinal);
+
+        Assert.Equal([".gen/schema.h", "CMakeFiles/app.dir/app.c.obj", "app.exe"], steps.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal((OwnSteps.Rule, "/src/schema.in", "cmake -E copy /src/schema.in .gen/schema.h"), steps[".gen/schema.h"]);
+        Assert.Equal(("CXX_COMPILER__app", "/src/app.c", "cl.exe @<< /nologo /FoCMakeFiles/app.dir/app.c.obj -c /src/app.c"), steps["CMakeFiles/app.dir/app.c.obj"]);
+        Assert.Equal(("CXX_EXECUTABLE_LINKER__app", "CMakeFiles/app.dir/app.c.obj calc.lib", "link.exe /nologo @<< /out:app.exe calc.lib cmake -E copy /src/data.txt data.txt"), steps["app.exe"]);
+    }
+
+    /// <summary>
     /// What makes a file is what its rule runs, after every line that says what it is made from and up to the next, in the
     /// target that has the name before the last hyphen: none of another's, nor of one that makes another file, though what
     /// that runs ends with the name; nor of one that has no rules.

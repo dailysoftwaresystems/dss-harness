@@ -255,9 +255,11 @@ internal sealed partial class MSBuildWitness
                 {
                     runs.Add(
                     [
-                        .. applications.Select(said => new HandedApplication(
+                        .. applications.Select((said, at) => new HandedApplication(
                             said.Path,
-                            begun.Reports!.Directory,
+
+                            // In a folder of its own none shares one: named here by its place, as dotnet test alone names it.
+                            begun.Reports! is { Apart: true, Directory: { } laidOut } ? Path.Combine(laidOut, at.ToString(System.Globalization.CultureInfo.InvariantCulture)) : begun.Reports!.Directory,
                             said.Base.Length > 0 ? said.Base : Path.GetDirectoryName(said.Project)!,
                             [
                                 .. PlatformArgumentProperties

@@ -55,7 +55,7 @@ The homes the run touched often enough to name, with how often:
 
 ## Found by the last audit, and not settled
 
-{rounds.self-audit.findings}
+{rounds.self-audit.latest.findings}
 
 ## Assumed without asking
 

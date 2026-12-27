@@ -137,6 +137,26 @@ public sealed class PreExistingIssuesTests
     }
 
     /// <summary>
+    /// What a proof must say to be one, each left out by itself and said: its kind, the commit it was made on, and - by its
+    /// kind - the file, the lines and what they say, or the call and what it answered. A member of the other kind is asked
+    /// for by neither.
+    /// </summary>
+    [Theory]
+    [InlineData("read", "c", "f", "1", "q", null, null, null)]
+    [InlineData("ran", "c", null, null, null, "cmd", "out", null)]
+    [InlineData("said", "c", "f", "1", "q", "cmd", "out", "'said' is not what a proof is")]
+    [InlineData("READ", "c", "f", "1", "q", null, null, "'READ' is not what a proof is")]
+    [InlineData("read", " ", "f", "1", "q", null, null, "it says no commit it was made on")]
+    [InlineData("ran", "", null, null, null, "cmd", "out", "it says no commit it was made on")]
+    [InlineData("read", "c", null, "1", "q", "cmd", "out", "a proof that reads names the file, the lines and what they say")]
+    [InlineData("read", "c", "f", " ", "q", "cmd", "out", "a proof that reads names the file, the lines and what they say")]
+    [InlineData("read", "c", "f", "1", "", "cmd", "out", "a proof that reads names the file, the lines and what they say")]
+    [InlineData("ran", "c", "f", "1", "q", null, "out", "a proof that runs names the call and what it answered")]
+    [InlineData("ran", "c", "f", "1", "q", "cmd", " ", "a proof that runs names the call and what it answered")]
+    public void AProofSaysAllItsKindNames_OrWhatItLacks(string kind, string at, string? file, string? lines, string? quote, string? command, string? output, string? problem)
+        => Assert.Equal(problem, new PreExistingProof(kind, at, file, lines, quote, command, output).Problem());
+
+    /// <summary>
     /// Every entry is proven: what the triage read or ran on the base commit, never what the reporting agent said. A proof
     /// that names nothing of its kind is refused, with nothing written; so is an entry out of its place, as it is written
     /// and as it is read.
@@ -155,7 +175,7 @@ public sealed class PreExistingIssuesTests
             var unproven = Issue(1, new PreExistingProof("read", "3e0b8f5", null, "1-2", "quote", null, null));
 
             Assert.Equal(
-                $"Refusing to write '{layout.PreExistingIssuesFile}', which would not read back: {unproven.Proof.Problem()}.",
+                $"Refusing to write '{layout.PreExistingIssuesFile}', which would not read back: a proof that reads names the file, the lines and what they say.",
                 Assert.Throws<InvalidOperationException>(() => store.WritePreExistingIssues(layout, Of(unproven))).Message);
             Assert.Equal(
                 $"Refusing to write '{layout.PreExistingIssuesFile}', which would not read back: ids are pe-<n>, in the order added.",

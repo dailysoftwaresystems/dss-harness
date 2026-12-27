@@ -82,6 +82,10 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
     public string Runner => "GoogleTest";
 
     /// <inheritdoc/>
+    /// <remarks>Read of GoogleTest 1.18.0's own code (<c>RUN_ALL_TESTS</c>, <c>gtest_main.cc</c>): its program ends as its <c>main</c> does, which GoogleTest writes or the tests' own code.</remarks>
+    public string? Untold => "a GoogleTest program ends 1 where a test failed, as any program does at whatever else fails it - a main of its own, what runs as it exits, a sanitizer's report - and its report says nothing of those, so neither tells a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.GoogleTest];
 
     /// <inheritdoc/>

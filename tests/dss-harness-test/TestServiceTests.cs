@@ -27,9 +27,6 @@ public sealed partial class TestServiceTests
     /// <summary>What a leg's detail says of ctest that had no test to run.</summary>
     private const string NoTestFound = "ctest found no test to run - what chose its tests chose none, or it looked where there are none";
 
-    /// <summary>How long a file system watch is given to deliver what it saw, before and after a restore.</summary>
-    private static readonly TimeSpan SettleDelay = TimeSpan.FromMilliseconds(250);
-
     [Fact]
     public async Task ASuiteThatRanAndSaidSo_PassesAndItsCountIsRead()
     {
@@ -723,6 +720,45 @@ public sealed partial class TestServiceTests
         Assert.Equal(["demo.brokenNow"], result.Entry.Red!.Tests.Select(test => test.Name));
         Assert.Null(result.Entry.Red.Unknown);
         Assert.Equal(beyond.Length == 0 ? null : beyond, result.Entry.Red.Beyond?.Describe());
+    }
+
+    /// <summary>
+    /// A leg whose tests ran in one process has its runner asked, once they ended, what its strategy asks to say whether its
+    /// failure is its red tests' alone, as each shard's is: Flutter's version, which no report of it names.
+    /// </summary>
+    /// <param name="version">The version Flutter says it is.</param>
+    /// <param name="beyond">What the leg's red says of it; none where its failure is its red tests' alone.</param>
+    [Theory]
+    [InlineData("3.47.2", null)]
+    [InlineData("3.41.0", "its run may have failed beyond the tests its reports name red: flutter test ends 1 where a test did not pass, and it is Flutter 3.41.0, a version whose rules are not read here: those of its final releases from 3.44.0 through 3.47 are")]
+    public async Task ARedLegOfOneProcess_HasItsRunnerAskedWhatItsStrategyAsks(string version, string? beyond)
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile(Fixture, "fixture");
+
+        var red = ShardFixtures.Text("flutter", "report.jsonl")
+            .Replace("{\"testID\":9,\"result\":\"success\"", "{\"testID\":9,\"result\":\"failure\"", StringComparison.Ordinal)
+            .Replace("{\"success\":true,\"type\":\"done\"", "{\"success\":false,\"type\":\"done\"", StringComparison.Ordinal);
+        var started = 0;
+        var runner = new ScriptedRunner(
+            () => File.WriteAllTextAsync(Path.Combine(ResultsDirectory(temp), "tests.jsonl"), red, TestContext.Current.CancellationToken),
+            1,
+            $"{{ \"frameworkVersion\": \"{version}\" }}")
+        {
+            // The tests fail, and what is asked after them is answered.
+            Exits = () => started++ == 0 ? 1 : 0,
+        };
+        var result = await Service(new HarnessFactory(), runner).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "flutter", Args = ["test", "--file-reporter=json:{resultsDir}/tests.jsonl"], SuccessPattern = "All tests passed!" }, results: ["{resultsDir}/tests.jsonl"]),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.Single(result.Entry.Red!.Tests);
+        Assert.Equal(beyond, result.Entry.Red.Beyond?.Describe());
+        Assert.Equal(["--version", "--machine"], runner.Started!.Arguments);
+        Assert.Equal(2, started);
     }
 
     /// <summary>
@@ -1689,18 +1725,18 @@ public sealed partial class TestServiceTests
 
         // Two snapshots cannot see this: the file is byte for byte what it was. Eight failures were
         // measured this way, all passing seconds later on the unchanged tree.
+        var watch = new HeardWatchKind(WatchKinds.For(factory.Platform, factory.Output));
         var runner = new ScriptedRunner(
             async () =>
             {
                 await File.WriteAllTextAsync(path, "rewritten while the suite ran", TestContext.Current.CancellationToken);
-                await Task.Delay(SettleDelay, TestContext.Current.CancellationToken);
+                await watch.ToldAsync(path, TestContext.Current.CancellationToken);
                 await File.WriteAllTextAsync(path, "fixture", TestContext.Current.CancellationToken);
-                await Task.Delay(SettleDelay, TestContext.Current.CancellationToken);
             },
             exitCode: 0,
             "All 42 tests passed");
 
-        var result = await Service(factory, runner).RunAsync(
+        var result = await Service(factory, runner, watch: watch).RunAsync(
             Config(),
             Request(temp, Child()),
             TestContext.Current.CancellationToken);
@@ -2566,7 +2602,7 @@ public sealed partial class TestServiceTests
             "The leg's dotnet test gives --max-parallel-test-modules '4' while its test applications write xUnit v3's own report "
                 + "('--report-xunit-trx'), which xUnit v3 names by the microsecond each application started in, in the one results "
                 + "directory they share: two started together write one file, and the report of one of them is lost. No test was "
-                + "run; give it 1, or leave it out, and they run one at a time.",
+                + "run; give it 1, or leave it out, and each report is kept.",
             refused.Message);
     }
 
@@ -2638,7 +2674,7 @@ public sealed partial class TestServiceTests
                 "The leg's dotnet test gives --max-parallel-test-modules '4' while its test applications write xUnit v3's own report "
                     + "('--report-xunit-trx' in 'a.rsp'), which xUnit v3 names by the microsecond each application started in, in the "
                     + "one results directory they share: two started together write one file, and the report of one of them is lost. "
-                    + "No test was run; give it 1, or leave it out, and they run one at a time."),
+                    + "No test was run; give it 1, or leave it out, and each report is kept."),
             (refused.ExitCode, refused.Message));
     }
 
@@ -2756,7 +2792,7 @@ public sealed partial class TestServiceTests
                 "The leg's dotnet test gives --max-parallel-test-modules '4' while its test applications write xUnit v3's own report "
                     + "('--report-xunit-trx' in 'commandLineOptions__report-xunit-trx'), which xUnit v3 names by the microsecond each "
                     + "application started in, in the one results directory they share: two started together write one file, and the "
-                    + "report of one of them is lost. No test was run; give it 1, or leave it out, and they run one at a time."),
+                    + "report of one of them is lost. No test was run; give it 1, or leave it out, and each report is kept."),
             (refused.ExitCode, refused.Message));
     }
 
@@ -2833,7 +2869,7 @@ public sealed partial class TestServiceTests
         "The leg's dotnet test gives --max-parallel-test-modules '2' while its test applications write xUnit v3's own report "
             + "('--report-xunit-trx' in '{file}'), which xUnit v3 names by the microsecond each application started in, in the one "
             + "results directory they share: two started together write one file, and the report of one of them is lost. No test "
-            + "was run; give it 1, or leave it out, and they run one at a time.")]
+            + "was run; give it 1, or leave it out, and each report is kept.")]
     [InlineData("[]", "'{file}', the configuration of the leg's test applications, could not be read: a test application's configuration is no object. No test was run: nothing could say what it has them write.")]
     public async Task ADotnetTestWhoseApplicationsConfigurationAsksForXunitsReport_GivenAnotherNumberAtOnce_IsRefusedBeforeItsTestsRun(string held, string why)
     {
@@ -3110,8 +3146,8 @@ public sealed partial class TestServiceTests
         Assert.Equal(
             (meets, named) switch
             {
-                ("refused", false) => (LegVerdict.Failed, $"test exited 1; and {asked}MSBuild refused it before any test started, as dotnet test runs them side by side: {DotnetTest.OneAtATime}"),
-                ("refused", true) => (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {asked}dotnet test ran them side by side, so the results the leg reads may lack one; {DotnetTest.OneAtATime}"),
+                ("refused", false) => (LegVerdict.Failed, $"test exited 1; and {asked}MSBuild refused it before any test started, as dotnet test runs them side by side: {DotnetTest.EachKept}"),
+                ("refused", true) => (LegVerdict.Unwitnessed, $"its tests passed, and prove nothing of this leg: {asked}dotnet test ran them side by side, so the results the leg reads may lack one; {DotnetTest.EachKept}"),
                 _ => (LegVerdict.Passed, string.Empty),
             },
             (result.Verdict.Verdict, result.Verdict.Detail));
@@ -3260,9 +3296,9 @@ public sealed partial class TestServiceTests
     {
         Assert.Equal(
             $"'alpha' asks the test applications for xUnit v3's own report, {DotnetTest.ReportsLost}; MSBuild refused it before any "
-                + $"test started, as dotnet test runs them side by side: {DotnetTest.OneAtATime}; and 'gamma' asks the test "
+                + $"test started, as dotnet test runs them side by side: {DotnetTest.EachKept}; and 'gamma' asks the test "
                 + $"applications for xUnit v3's own report, {DotnetTest.ReportsLost}; dotnet test ran them side by side, so the "
-                + $"results the leg reads may lack one; {DotnetTest.OneAtATime}",
+                + $"results the leg reads may lack one; {DotnetTest.EachKept}",
             DotnetTest.Lost([[("'alpha'", true), ("'beta'", false)], [("'gamma'", false)]], ReportsAtOnce.Refused));
     }
 
@@ -4422,6 +4458,15 @@ public sealed partial class TestServiceTests
         /// <summary>What it writes to stderr before what it prints, each a line.</summary>
         public IReadOnlyList<string> Errors { get; init; } = [];
 
+        /// <summary>How many processes of the leg's tests it started, the question of the SDK aside.</summary>
+        public int Began { get; private set; }
+
+        /// <summary>How many of them have not ended.</summary>
+        public int Running { get; private set; }
+
+        /// <summary>The version its <c>dotnet --version</c> names.</summary>
+        public string Sdk { get; init; } = "10.0.116";
+
         /// <summary>What each process it starts ends with, asked as it ends; the one code of every process where <see langword="null"/>.</summary>
         public Func<int>? Exits { get; init; }
 
@@ -4441,14 +4486,29 @@ public sealed partial class TestServiceTests
         {
             ArgumentNullException.ThrowIfNull(request);
 
-            Started = request;
-            await duringRun().ConfigureAwait(false);
-
-            if (Stalled)
+            if (request.Arguments is ["--version"])
             {
-                // Quiet after its first line until the silence bound, whose own source alone says it fired, stops it.
-                request.OnOutputLine?.Invoke("starting");
-                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return SaidSdk(request, Sdk);
+            }
+
+            Started = request;
+            Began++;
+            Running++;
+
+            try
+            {
+                await duringRun().ConfigureAwait(false);
+
+                if (Stalled)
+                {
+                    // Quiet after its first line until the silence bound, whose own source alone says it fired, stops it.
+                    request.OnOutputLine?.Invoke("starting");
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+            }
+            finally
+            {
+                Running--;
             }
 
             foreach (var line in Errors)

@@ -242,6 +242,34 @@ public sealed class DotnetFirstCommandTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// NuGet's configuration alone is made by any SDK of the machine, whichever the tree asks: one it lacks, or one the tree brings itself, of which nothing is said once the configuration is there.
+    /// Where none of the machine's could, both are said. Red where the tree's own version is asked: no command runs then.
+    /// </summary>
+    [Fact]
+    public async Task NuGetsConfigurationAlone_IsMadeByAnySdkOfTheMachine_WhereTheTreeAsksOneItLacks()
+    {
+        _ = Directory.CreateDirectory(_temp.Combine("tree", ".dotnet", "sdk", "9.9.999"));
+        File.WriteAllText(_temp.Combine("tree", "global.json"), """{ "sdk": { "version": "9.9.999", "rollForward": "disable", "paths": [ ".dotnet" ] } }""");
+        var account = new HomedPlatform(_temp.Combine("account"), roaming: _temp.Combine("account", ".nuget"));
+        _dotnet.Fails = "No room";
+
+        var said = await ReadyAsync();
+
+        Assert.Equal(2, said.Count);
+        Assert.StartsWith(".NET SDK 11.0.100 has run no command in this account, and its first could not be run outside the isolation (No room): ", said[0], StringComparison.Ordinal);
+        Assert.StartsWith(".NET SDK 9.9.999, which the tree's global.json has dotnet look for in ", said[1], StringComparison.Ordinal);
+
+        _dotnet.Fails = null;
+        _dotnet.Started.Clear();
+
+        Assert.Empty(await ReadyAsync());
+        Assert.Equal([["--version"], ["nuget", "list", "source"]], _dotnet.Started.Select(one => one.Arguments));
+        Assert.True(File.Exists(_temp.Combine("account", ".nuget", "NuGet", "NuGet.Config")));
+
+        Task<IReadOnlyList<string>> ReadyAsync() => Command(account).ReadyAsync([_temp.Combine("tree")], [_temp.Combine("tree")], _temp.Combine("empty"), Token, nuGetAlone: true);
+    }
+
     private AgentIsolation Isolated(OrchestrationKit kit, IsolationAvailability availability, HomedPlatform? account = null)
         => new(
             new FixedIsolationPlatform(availability),
@@ -323,6 +351,11 @@ public sealed class DotnetFirstCommandTests : IDisposable
             Meets?.Invoke();
             Asked.Add(File.ReadAllText(Path.Combine(request.WorkingDirectory!, "global.json")));
             var sdk = Asked[^1].Contains("10.0.100", StringComparison.Ordinal) ? "10.0.100" : "11.0.100";
+
+            if (Asked[^1].Contains("9.9.999", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new ProcessResult(155, string.Empty, "A compatible .NET SDK was not found.\n", TimeSpan.Zero, false));
+            }
 
             if (request.Arguments is ["--version"])
             {

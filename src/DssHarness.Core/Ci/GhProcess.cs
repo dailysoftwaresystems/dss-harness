@@ -207,14 +207,15 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
     /// <param name="limit">How long the call may take; <see cref="Limit"/> where null.</param>
     /// <param name="cancellationToken">Stops the call.</param>
     /// <param name="late">What a call that did not answer in time leaves (<see cref="RunAsync"/>).</param>
+    /// <param name="started">Called once <c>gh</c> runs (<see cref="RunAsync"/>).</param>
     /// <exception cref="HarnessException">As <see cref="RunAsync"/>'s.</exception>
-    public Task<string> RunApartAsync(string directory, IReadOnlyList<string> arguments, string notDone, TimeSpan? limit, CancellationToken cancellationToken, string? late = null)
+    public Task<string> RunApartAsync(string directory, IReadOnlyList<string> arguments, string notDone, TimeSpan? limit, CancellationToken cancellationToken, string? late = null, Action? started = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
         var whole = Path.GetFullPath(directory);
 
-        return RunAsync(whole, arguments, notDone, limit, cancellationToken, late, new Dictionary<string, string?>(StringComparer.Ordinal) { [Git.GitCeilings.Variable] = Path.GetDirectoryName(whole) ?? whole });
+        return RunAsync(whole, arguments, notDone, limit, cancellationToken, late, new Dictionary<string, string?>(StringComparer.Ordinal) { [Git.GitCeilings.Variable] = Path.GetDirectoryName(whole) ?? whole }, started);
     }
 
     /// <summary>Runs <c>gh</c> with <paramref name="arguments"/> in <paramref name="repositoryRoot"/> and answers what it printed.</summary>
@@ -233,6 +234,7 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
     /// tree would put in are cleared: a host's credential, handed to the call and written nowhere else. Null where
     /// none is given.
     /// </param>
+    /// <param name="started">Called once <c>gh</c> runs - never for git asked before it, nor where it could not be started; null for none.</param>
     /// <exception cref="HarnessException">
     /// <c>GH_REPO</c> is set (13); <c>gh</c> is not there, or a look could not place it and its start found none, or git,
     /// asked first of the variables cleared, found none by its start (14); it failed (20); or it passed its limit (21). Each
@@ -245,7 +247,8 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
         TimeSpan? limit,
         CancellationToken cancellationToken,
         string? late = null,
-        IReadOnlyDictionary<string, string?>? withEnvironment = null)
+        IReadOnlyDictionary<string, string?>? withEnvironment = null,
+        Action? started = null)
     {
         ArgumentNullException.ThrowIfNull(repositoryRoot);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -308,6 +311,7 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
                     WorkingDirectory = repositoryRoot,
                     Environment = environment,
                     Timeout = budget,
+                    OnStarted = started,
                 },
                 cancellationToken).SayingUnreached($"'{Executable} {string.Join(' ', arguments)}'", say),
             why => throw Missing(notDone, why)).ConfigureAwait(false);

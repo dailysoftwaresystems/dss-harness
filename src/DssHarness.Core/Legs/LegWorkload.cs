@@ -69,6 +69,12 @@ public sealed record LegWorkload(bool Build, bool Test, IReadOnlyList<string> Pr
     public bool SetUp { get; init; }
 
     /// <summary>
+    /// The projects, by their names, whose package takes the Flutter SDK, as the survey read them of the tree
+    /// (<see cref="DartAdapter.TakesFlutter"/>): which program builds one is not its configuration's to say.
+    /// </summary>
+    public IReadOnlyList<string> TakingFlutter { get; init; } = [];
+
+    /// <summary>
     /// The set-ups <paramref name="leg"/> brings up for this work, where the run is asked to set up; none otherwise. Its
     /// runner's and its run checks' (<see cref="SetUps"/>), then, where it tests, its test invocation's for its own
     /// system - each named as <c>setUp</c> declares it, in the order named, and once where two name it alike. Two naming

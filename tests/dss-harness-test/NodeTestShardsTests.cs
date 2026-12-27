@@ -11,6 +11,21 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTestShards>
 {
+    /// <summary>
+    /// Nothing it defines tells a failure of its run by its red tests alone from one beside them, so each is left untold,
+    /// naming why, whatever the run ended with.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    public async Task ItsFailure_IsNeverToldItsRedTestsAlone_NamingWhy(int exitCode)
+    {
+        const string Untold = "Node.js ends 1 wherever its test run failed - a test, a coverage threshold, an error outside its tests - and tells a test file whose own process failed beside a red test of it as that test's failure alone, so neither its code nor its events tell a run that failed by its red tests alone from one that failed beside them too";
+        ITestShardStrategy strategy = new NodeTestShards();
+
+        Assert.Equal((null, Untold, Untold), (strategy.Tells, strategy.Untold, await strategy.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
+    }
+
     private readonly TempDirectory _temp = new();
 
     private readonly NodeTestShards _strategy = new();

@@ -1824,6 +1824,43 @@ public sealed class AgentServiceTests
     }
 
     /// <summary>
+    /// A refresh only reads the main tree: it goes on beside a run that builds there, its dry run naming nobody, two of them
+    /// at once with it - and is refused, held off by a run that takes that tree whole, as its dry run says.
+    /// </summary>
+    [Fact]
+    public async Task ARefresh_GoesOnBesideARunThatBuildsInTheMainTree_AndIsHeldOffByOneThatTakesItWhole()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
+        var layout = new Core.Repository.HarnessLayout(kit.Main, kit.Main);
+        var request = new RefreshRequest { Paths = ["a.txt"] };
+        Task<CommandOutcome> RefreshAsync(bool apply) => kit.Harness.AgentService.RefreshAsync(kit.Main, OrchestrationKit.Orchestrator, "ag", request, apply, Token);
+        Core.Execution.LockRequest Building(string variant) => kit.Harness.RunLock.LocalTreesWhole("build", Core.Execution.RunId.New(), kit.Main)[0] with { Scope = Core.Execution.LockScope.TreeShared, Variant = variant };
+
+        await using (HeldLock.Of(await kit.Harness.RunLock.TryAcquireAsync(layout, kit.Harness.RunLock.LocalTreesWhole("sync", Core.Execution.RunId.New(), kit.Main)[0], Token)))
+        {
+            var held = await RefreshAsync(apply: true);
+            Assert.Equal((HarnessExit.Refused, OutcomeCause.LockHeld), (held.ExitCode, held.Cause));
+            Assert.Contains((await RefreshAsync(apply: false)).Details!, line => line.StartsWith("held now:", StringComparison.Ordinal));
+            Assert.Equal("one\n", OrchestrationKit.Read(worktree, "a.txt"));
+        }
+
+        await using (HeldLock.Of(await kit.Harness.RunLock.TryAcquireAsync(layout, Building("x64"), Token)))
+        await using (HeldLock.Of(await kit.Harness.RunLock.TryAcquireAsync(layout, Building("arm64"), Token)))
+        {
+            var dry = await RefreshAsync(apply: false);
+            Assert.Equal(HarnessExit.Success, dry.ExitCode);
+            Assert.DoesNotContain(dry.Details ?? [], line => line.StartsWith("held now:", StringComparison.Ordinal));
+
+            var refreshed = await RefreshAsync(apply: true);
+            Assert.True(refreshed.Succeeded, OrchestrationKit.Describe(refreshed));
+            Assert.Equal("one\nmain edit\n", OrchestrationKit.Read(worktree, "a.txt"));
+        }
+    }
+
+    /// <summary>
     /// A refresh that stops in its hand-over merges nothing, though every merge is clean and named: each merge is
     /// written only once everything else is handed, so nothing of the agent's is written over while paths it was to be
     /// handed still stand - and what stopped it is said with both counts.

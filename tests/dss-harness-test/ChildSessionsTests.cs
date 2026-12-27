@@ -29,7 +29,7 @@ namespace DssHarness.Tests;
 public sealed class ChildSessionsTests
 {
     /// <summary>The longest any run here is let take: a bound on a hang, never a measure of one.</summary>
-    private static readonly TimeSpan LongBound = TimeSpan.FromMinutes(2);
+    private static readonly TestBound LongBound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -238,7 +238,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            holder = await TestHost.SaidAsync(held.Task, run, LongBound, Token);
+            holder = await TestHost.SaidAsync(held.Task, run, LongBound.Span, Token);
 
             await stop.CancelAsync();
 
@@ -284,7 +284,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            handedOn = await TestHost.SaidAsync(orphan.Task, run, LongBound, Token);
+            handedOn = await TestHost.SaidAsync(orphan.Task, run, LongBound.Span, Token);
             Assert.True(handedOn.Running, $"the process {handedOn} the child's tree handed on had ended before the stop");
 
             await stop.CancelAsync();
@@ -322,7 +322,7 @@ public sealed class ChildSessionsTests
             var running = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram).RunAsync(
                 TestHost.ChildRequest("scoped-recorded-and-wait", CliRunner.CliProgram, step, "spawn-orphan", "300000") with
                 {
-                    Timeout = LongBound,
+                    Timeout = LongBound.Span,
                     OnOutputLine = line =>
                     {
                         var words = line.Split(' ').Select(word => word.Split('=')).ToDictionary(pair => pair[0], pair => int.Parse(pair[1], CultureInfo.InvariantCulture));
@@ -331,7 +331,7 @@ public sealed class ChildSessionsTests
                 },
                 Token);
 
-            ids = await TestHost.SaidAsync(said.Task, running, LongBound, Token);
+            ids = await TestHost.SaidAsync(said.Task, running, LongBound.Span, Token);
             var owner = await running.WaitAsync(LongBound, Token);
 
             Assert.True(owner.ExitCode == 0, $"the owner ended {owner.ExitCode}: {owner.StandardError}");
@@ -386,7 +386,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            holder = await TestHost.SaidAsync(held.Task, run, LongBound, Token);
+            holder = await TestHost.SaidAsync(held.Task, run, LongBound.Span, Token);
             leader = LearnedProcess.Of(int.Parse(heard[0].Split(' ')[1], CultureInfo.InvariantCulture));
 
             var ending = await new LeftSessions(harness.Platform, harness.ProcessTable).EndAsync(leader.Id, group: true).WaitAsync(LongBound, Token);
@@ -436,7 +436,7 @@ public sealed class ChildSessionsTests
                     OperatingSystem.IsWindows() ? "sleep" : "own-group-and-sleep",
                     "300000") with
                 {
-                    Timeout = LongBound,
+                    Timeout = LongBound.Span,
                     OnOutputLine = line =>
                     {
                         var words = line.Split(' ').Select(word => word.Split('=')).ToDictionary(pair => pair[0], pair => int.Parse(pair[1], CultureInfo.InvariantCulture));
@@ -445,7 +445,7 @@ public sealed class ChildSessionsTests
                 },
                 Token);
 
-            said = await TestHost.SaidAsync(ids.Task, owner, LongBound, Token);
+            said = await TestHost.SaidAsync(ids.Task, owner, LongBound.Span, Token);
 
             if (!OperatingSystem.IsWindows())
             {
@@ -746,7 +746,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            var leader = await TestHost.SaidAsync(said.Task, run, LongBound, Token);
+            var leader = await TestHost.SaidAsync(said.Task, run, LongBound.Span, Token);
 
             Assert.Equal(leader.Id, capturing.Leader);
             Assert.NotNull(capturing.Started);
@@ -831,7 +831,7 @@ public sealed class ChildSessionsTests
             var owner = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram).RunAsync(
                 TestHost.ChildRequest("contain-recorded-and-wait", CliRunner.CliProgram, step, "300000") with
                 {
-                    Timeout = LongBound,
+                    Timeout = LongBound.Span,
                     OnOutputLine = line =>
                     {
                         var words = line.Split(' ').Select(word => word.Split('=')).ToDictionary(pair => pair[0], pair => int.Parse(pair[1], CultureInfo.InvariantCulture));
@@ -840,7 +840,7 @@ public sealed class ChildSessionsTests
                 },
                 Token);
 
-            said = await TestHost.SaidAsync(ids.Task, owner, LongBound, Token);
+            said = await TestHost.SaidAsync(ids.Task, owner, LongBound.Span, Token);
             var record = OrchestratorLayout.ChildFile(step, said.Contained.Id);
 
             Assert.True(File.Exists(record), $"no record of session {said.Contained} at '{record}'");
@@ -2367,12 +2367,7 @@ public sealed class ChildSessionsTests
 
         try
         {
-            for (var since = Stopwatch.StartNew(); mine.Peak() is not >= Least;)
-            {
-                Assert.True(since.Elapsed < LongBound, $"counted {mine.Peak()} bytes");
-                Assert.False(run.IsCompleted);
-                await Task.Delay(20, Token);
-            }
+            await TestWaits.UntilAsync(() => mine.Peak() is >= Least, Token, run, () => $"counted {mine.Peak()} bytes");
         }
         finally
         {
@@ -2396,7 +2391,7 @@ public sealed class ChildSessionsTests
             Sleeper("300000") with { Contained = true, OnOutputLine = line => _ = LearnedProcess.In(line, "pid=") is { } id && said.TrySetResult(id) },
             stop);
 
-        return (run, await TestHost.SaidAsync(said.Task, run, LongBound, Token));
+        return (run, await TestHost.SaidAsync(said.Task, run, LongBound.Span, Token));
     }
 
     /// <summary>

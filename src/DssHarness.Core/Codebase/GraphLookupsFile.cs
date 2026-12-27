@@ -350,6 +350,9 @@ internal sealed class GraphLookupsFile : IGraphLookups
     public IReadOnlyList<string> FilesNaming(string name) => Asked<IReadOnlyList<string>>(() => InOrder(FilesBy(GraphLookupTables.Naming, name)), held => held.FilesNaming(name));
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> FilesLeavingOut(string name) => Asked<IReadOnlyList<string>>(() => InOrder(FilesBy(GraphLookupTables.LeavingOut, name)), held => held.FilesLeavingOut(name));
+
+    /// <inheritdoc/>
     public IEnumerable<(string Asked, string Name)> OutsideAsked(string last)
         => Asked<IEnumerable<(string Asked, string Name)>>(
             () => [.. _tables.Beginning(GraphLookupTables.OutsideAsked, GraphTablesForm.Key(GraphOutside.KeyOf(last))).Select(entry => GraphOutside.AskedBy(Encoding.UTF8.GetString(entry.Key)))
@@ -479,6 +482,9 @@ internal sealed class GraphLookupsFile : IGraphLookups
 
     /// <summary>The names the references of the file at <paramref name="path"/> name.</summary>
     internal IEnumerable<string> NamesIn(string path) => ReferencesIn(path).Select(named => named.Name);
+
+    /// <summary>The names the code of the file at <paramref name="path"/> no build compiles writes.</summary>
+    internal IReadOnlyList<string> LeftOutIn(string path) => _tables.Find(GraphLookupTables.LeftOut, GraphTablesForm.Key(path)) is { } value ? GraphBytes.Listed(value, reader => reader.ReadString()) : [];
 
     /// <summary>What the file at <paramref name="path"/> names that is declared outside the repository.</summary>
     internal IReadOnlyList<GraphOutside> OutsideIn(string path)
@@ -951,6 +957,12 @@ internal static class GraphLookupTables
     /// <summary>The files that make a reference of a name.</summary>
     public const string Naming = "naming";
 
+    /// <summary>The names the code of a file no build compiles writes.</summary>
+    public const string LeftOut = "leftOut";
+
+    /// <summary>The files whose code no build compiles writes a name.</summary>
+    public const string LeavingOut = "leavingOut";
+
     /// <summary>The edges a file gives.</summary>
     public const string EdgesOfFile = "edgesOfFile";
 
@@ -1009,14 +1021,14 @@ internal static class GraphLookupTables
     public static IReadOnlyList<string> All { get; } =
     [
         Handles, Nodes, Kinds, Names, Paths, Path, Qualified, Simple, Loose, Words, Weights, Declarations, Holding, Literals, Said,
-        Named, Naming, EdgesOfFile, EdgesOfNode, Reaching, Outside, OutsideNaming, OutsideAsked, Marks, Marking, Untold, Answers, Unsaid, Saying,
+        Named, Naming, LeftOut, LeavingOut, EdgesOfFile, EdgesOfNode, Reaching, Outside, OutsideNaming, OutsideAsked, Marks, Marking, Untold, Answers, Unsaid, Saying,
         Holds, Reads, Joins, Through, Given,
     ];
 
     /// <summary>How the entries of <paramref name="table"/> in the files that lie one over another make the one that is read.</summary>
     public static GraphLayered LayeredAs(string table) => table switch
     {
-        Handles or Kinds or Qualified or Simple or Loose or Words or Naming or Reaching or OutsideNaming or OutsideAsked or Marking or Saying or Holds or Reads or Joins or Through => GraphLayered.Numbers,
+        Handles or Kinds or Qualified or Simple or Loose or Words or Naming or LeavingOut or Reaching or OutsideNaming or OutsideAsked or Marking or Saying or Holds or Reads or Joins or Through => GraphLayered.Numbers,
         Weights => GraphLayered.Count,
         _ => GraphLayered.Newest,
     };

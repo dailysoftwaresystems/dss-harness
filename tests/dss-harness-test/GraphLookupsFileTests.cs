@@ -319,6 +319,39 @@ public sealed class GraphLookupsFileTests
     }
 
     /// <summary>
+    /// A name code no build compiles writes finds each file whose code does, by path, apart from those that name it in code a build compiles, and makes no edge; after a change it finds
+    /// those that do then, the names gone from a file finding it no more, and one of a file gone none. Red where a name that went is left, or it is held with the references.
+    /// </summary>
+    [Fact]
+    public void ANameOfCodeNoBuildCompiles_FindsTheFilesThatLeaveItOut_AsTheTreeStands()
+    {
+        using var kit = new Kit();
+        CodeGraphFile Leaving(string path, params string[] names) => new(path, "t", new FileExtract([new ExtractNode($"t:{path}", CodeNodeKinds.Type, path, path, 1, 1, string.Empty)]) { LeftOut = names.Length == 0 ? null : names });
+
+        // Beside a graph large enough that a change lies over it.
+        CodeGraphFile[] typed = Typed(400);
+        CodeGraphFile[] tree = [.. typed, Leaving("a.t", "Old", "Type0000"), Leaving("b.t", "Old"), Leaving("c.t")];
+        var linked = CodeGraphLinker.Link(tree, TreeRoots.Any);
+        var kept = kit.Write(tree, linked);
+
+        Assert.Equal(("a.t b.t", "a.t", string.Empty), (Of("Old"), Of("Type0000"), Of("c.t")));
+        Assert.DoesNotContain("a.t", Asked().FilesNaming("Type0000"));
+        Assert.DoesNotContain(linked.Edges, edge => edge.From is "t:a.t" or "f:a.t" && edge.To == "t:Type0000");
+        Assert.Empty(kit.Differences(ViewOf(tree, linked), kept));
+
+        var (after, relinked, over) = kit.Changed(tree, linked, kept, [.. typed, Leaving("a.t", "Type0000"), Leaving("c.t", "New", "Old")]);
+        kept = over;
+
+        Assert.True(over.Layers.Count > 1);
+        Assert.Equal(("c.t", "a.t", "c.t"), (Of("Old"), Of("Type0000"), Of("New")));
+        Assert.Empty(kit.Differences(ViewOf(after, relinked), over));
+
+        string Of(string name) => string.Join(' ', Asked().FilesLeavingOut(name));
+
+        GraphLookupsFile Asked() => new(kept, _ => null, () => throw new InvalidOperationException("the file does not read"), Assert.Fail);
+    }
+
+    /// <summary>
     /// The files whose extracts hold what a question of the whole tree looks for are kept with the graph, each kind of it by the files that
     /// hold it and by no other, as the tree stands after each change of it. Red where one is left out - a question then answers less - or a file
     /// that holds none of it any more is still named.

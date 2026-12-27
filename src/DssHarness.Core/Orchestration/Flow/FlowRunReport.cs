@@ -231,6 +231,7 @@ public static partial class FlowRunReport
             ["theRun"] = TheRun(source, at),
             ["totals"] = Totals(source),
             ["steps"] = new JsonArray([.. steps.Where(step => source.Steps is null || source.Steps.Contains(step.Instance)).Select(step => RowOf(step, source.Questions, ids))]),
+            ["conversations"] = new JsonArray([.. ConversationsOf(steps, ids)]),
             ["criticalPath"] = placed is null ? [] : CriticalPathOf(placed, ids, at),
             ["attempts"] = new JsonArray([.. AttemptsOf(steps, ids)]),
             ["shards"] = new JsonArray([.. ShardsOf(steps, ids)]),
@@ -401,6 +402,11 @@ public static partial class FlowRunReport
             yield return new("issues checked in another's visit", [.. together.Select(step => $"{step!["step"]!.GetValue<string>()}: in the visit of {step["checkedIn"]!.GetValue<string>()}, whose cost is its own")]);
         }
 
+        if (report["conversations"] is JsonArray held && held.Where(attempt => attempt!["conversations"]!.AsArray().Count > 1).ToList() is [_, ..] several)
+        {
+            yield return new("attempts that took more than one conversation", [.. several.Select(attempt => ConversationsSaid(attempt!))]);
+        }
+
         if (report["criticalPath"] is JsonArray { Count: > 0 } critical)
         {
             yield return new("critical path (what a faster run must shorten)", [.. critical.Select(link => $"{link!["step"]!.GetValue<string>()}: {SecondsSaid(link["seconds"]!.GetValue<double>())}" + (link["waited"] is { } waited ? $", waited {waited.GetValue<string>()}" : string.Empty))]);
@@ -452,26 +458,31 @@ public static partial class FlowRunReport
             foreach (var entry in affected["entries"]!.AsArray())
             {
                 told.Add(entry!["said"]!.GetValue<string>());
-                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, no change chose it, and it failed"));
-                told.AddRange(entry["besides"]!.AsArray().Select(unit => $"run besides '{unit!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': a check named it, no change chose it, and no run of the item named it red"));
+                told.AddRange(entry["missed"]!.AsArray().Select(unit => $"the graph missed '{unit!["unit"]!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': {FlowTestNames.Said(unit["by"]!.GetValue<string>())}, no change chose it, and it failed"));
+                told.AddRange(entry["unrun"]!.AsArray().Select(unit => $"not run '{unit!["unit"]!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': {FlowTestNames.Said(unit["by"]!.GetValue<string>())}, and no test step of the item and no gate ran it since"));
+                told.AddRange(entry["besides"]!.AsArray().Select(unit => $"run besides '{unit!["unit"]!.GetValue<string>()}' of '{entry["id"]!.GetValue<string>()}': {FlowTestNames.Said(unit["by"]!.GetValue<string>())}, no change chose it, and no run named it red"));
             }
 
             var all = affected["totals"]!;
             told.Add(
                 $"in all, {Said(all["entries"])} entr(ies): unit(s) chosen for the changes {Said(all["changes"])}, "
                 + $"named {Said(all["named"])}, listed under a filter as a person wrote it {Said(all["filter"])}; leg(s) run whole {Said(all["wholeLegs"])}; change(s) that reach no test {Said(all["untested"])}; "
-                + $"unit(s) named and run nowhere {Said(all["nowhere"])}; unit(s) the graph missed {Said(all["missed"])}; unit(s) run besides {Said(all["besides"])}");
+                + $"unit(s) named and run nowhere {Said(all["nowhere"])}; unit(s) the graph missed {ByNamer(all["missed"]!)}; unit(s) run besides {ByNamer(all["besides"]!)}");
 
             if (all["listed"]!.GetValue<int>() is > 0 and var listed)
             {
                 var ran = all["ran"]!.GetValue<int>();
-                var untimed = all["untimed"]!.GetValue<int>();
 
                 told.Add(
                     $"ran {ran.ToString(CultureInfo.InvariantCulture)} of {ReportText.Counted(listed, "listed unit")} ({PercentOf(100.0 * ran / listed)})"
                     + (all["wholeSeconds"] is { } whole
                         ? $": {SecondsSaid(all["ranSeconds"]!.GetValue<double>())} of an estimated {SecondsSaid(whole.GetValue<double>())}, each unit left out taken as long as its leg's that ran" : string.Empty)
-                    + (untimed == 0 ? string.Empty : $"; {ReportText.Counted(untimed, "choice")} of a leg not timed, so of no time told"));
+                    + (all["unestimated"]!.GetValue<int>() is > 0 and var unestimated ? $"; how long {ReportText.Counted(unestimated, "choice")} of none would have taken is not told, for no unit of the leg was timed" : string.Empty));
+            }
+
+            if (all["untimed"]!.GetValue<int>() is > 0 and var untimed)
+            {
+                told.Add($"{ReportText.Counted(untimed, "choice")} of units whose tests no step timed, so whether they ran is not told, and they are counted in none of what ran");
             }
 
             yield return new("affected tests", told);
@@ -518,15 +529,32 @@ public static partial class FlowRunReport
         }
     }
 
+    /// <summary>The units <paramref name="named"/>, each with who named it.</summary>
+    private static JsonArray NamedBy(IEnumerable<Testing.Affected.AffectedNamed> named)
+        => new([.. named.Select(one => (JsonNode)new JsonObject { ["unit"] = one.Unit, ["by"] = one.By })]);
+
+    /// <summary>How many of <paramref name="named"/> each check named: apart, for what the audit of a plan names is no fault of a change that was built.</summary>
+    private static JsonObject CountedBy(IEnumerable<Testing.Affected.AffectedNamed> named)
+    {
+        var counts = named.CountBy(one => one.By, StringComparer.Ordinal).ToDictionary(StringComparer.Ordinal);
+        return new([.. Testing.Affected.AffectedNamers.Checks.Select(by => KeyValuePair.Create(by, (JsonNode?)JsonValue.Create(counts.GetValueOrDefault(by))))]);
+    }
+
+    /// <summary>The counts of <see cref="CountedBy"/>, as a reader is told them.</summary>
+    private static string ByNamer(JsonNode counts)
+        => $"{Said(counts[Testing.Affected.AffectedNamers.Review])} by a review, {Said(counts[Testing.Affected.AffectedNamers.SelfAudit])} by the self-audit and {Said(counts[Testing.Affected.AffectedNamers.PlanAudit])} by the audit of a plan";
+
     /// <summary>
     /// What the run's record of affected tests holds (<see cref="FlowAffectedTestsFile"/>): each entry as it reads
     /// (<see cref="FlowAffectedTests.Told"/>), each of its legs' choice counted by what chose each unit, the units named and
-    /// run nowhere, what the graph missed (<see cref="FlowAffectedTests.Missed"/>) and what ran besides what it chose (<see cref="FlowAffectedTests.Besides"/>); and the run's totals of each. None
+    /// run nowhere, those named with no run after (<see cref="FlowAffectedTests.Unrun"/>) among them, what the graph missed (<see cref="FlowAffectedTests.Missed"/>) and what ran besides what it chose (<see cref="FlowAffectedTests.Besides"/>); and the run's totals of each. None
     /// where the run keeps no record, or one of no entry. And what the choice saved, of each leg and in all: how many of the
-    /// units it listed ran, how long its tests worked - each shard's time added, as the last attempt of the step that kept the
-    /// entry measured it - and how long all it listed would have, an estimate: each unit left out taken as long as a unit of
+    /// units it listed ran, how long its tests worked - each shard's time added, as the last attempt of the step whose choice
+    /// its legs are measured it - and how long all it listed would have, an estimate: each unit left out taken as long as a unit of
     /// that leg did, over all that the run timed. Of the run's records alone, never of what a machine remembers of its tests' times, so
-    /// the report of one run reads alike whenever it is read. A leg that listed nothing is counted in none of it.
+    /// the report of one run reads alike whenever it is read. A choice whose tests no attempt timed - its build failed, or it was
+    /// stopped before them - is counted by itself and in none of that; a leg that listed nothing nowhere. Of a step visited again, the
+    /// newest visit's units alone (<see cref="Testing.Affected.AffectedLeg.Run"/>), whose time it is.
     /// </summary>
     /// <param name="affected">The run's record of affected tests; null where it keeps none.</param>
     /// <param name="steps">The run's steps, whose measures time its legs.</param>
@@ -545,20 +573,19 @@ public static partial class FlowRunReport
             step => (step.Measure!.Attempts![^1].Legs ?? []).GroupBy(leg => leg.Leg, StringComparer.Ordinal).ToDictionary(leg => leg.Key, leg => TestSecondsOf(leg.Last()), StringComparer.Ordinal),
             StringComparer.Ordinal);
 
-        // Of each choice of a leg that was listed: how many of its units ran, and how long.
-        var runs = entries.SelectMany(entry => (entry.Legs ?? []).Where(leg => leg.Listed > 0).Select(leg => (
+        // Of each choice of a leg that was listed: how many of its units ran, and how long. One of units no step timed ran none that is known, nor does one its newest visit still owes: that visit's time is not of what earlier ones chose.
+        var listed = entries.SelectMany(entry => (entry.Legs ?? []).Where(leg => leg.Listed > 0).Select(leg => (
             Leg: leg,
-            Ran: RanOf(leg),
-            Seconds: RanOf(leg) == 0 ? 0 : timed.GetValueOrDefault(entry.By)?.GetValueOrDefault(leg.Leg)))).ToList();
-        var unitSeconds = runs.Where(run => run is { Ran: > 0, Seconds: not null }).GroupBy(run => run.Leg.Leg, StringComparer.Ordinal)
-            .ToDictionary(leg => leg.Key, leg => leg.Sum(run => run.Seconds!.Value) / leg.Sum(run => run.Ran), StringComparer.Ordinal);
-        var told = runs.ToDictionary<(Testing.Affected.AffectedLeg Leg, int Ran, double? Seconds), Testing.Affected.AffectedLeg, (double Ran, double Whole)?>(
+            Ran: leg.Run,
+            Seconds: leg.Owed ? null : leg.Run == 0 ? 0 : timed.GetValueOrDefault(entry.ChosenBy ?? entry.By)?.GetValueOrDefault(leg.Leg)))).ToList();
+        var runs = listed.Where(run => run.Seconds is not null).Select(run => (run.Leg, run.Ran, Seconds: run.Seconds!.Value)).ToList();
+        var unitSeconds = runs.Where(run => run.Ran > 0).GroupBy(run => run.Leg.Leg, StringComparer.Ordinal)
+            .ToDictionary(leg => leg.Key, leg => leg.Sum(run => run.Seconds) / leg.Sum(run => run.Ran), StringComparer.Ordinal);
+        var told = runs.ToDictionary<(Testing.Affected.AffectedLeg Leg, int Ran, double Seconds), Testing.Affected.AffectedLeg, (int Units, (double Ran, double Whole)? Time)>(
             run => run.Leg,
-            run => run.Seconds is { } seconds && unitSeconds.TryGetValue(run.Leg.Leg, out var each) ? (seconds, seconds + (each * (run.Leg.Listed - run.Ran))) : null,
+            run => (run.Ran, unitSeconds.TryGetValue(run.Leg.Leg, out var each) ? (run.Seconds, run.Seconds + (each * (run.Leg.Listed - run.Ran))) : null),
             ReferenceEqualityComparer.Instance);
-        var known = told.Values.OfType<(double Ran, double Whole)>().ToList();
-
-        static int RanOf(Testing.Affected.AffectedLeg leg) => leg.Whole ? leg.Listed : leg.Units.Count;
+        var known = told.Values.Select(one => one.Time).OfType<(double Ran, double Whole)>().ToList();
 
         static double? TestSecondsOf(FlowStepLeg leg)
             => leg.Shards is { Count: > 0 } shards ? shards.Sum(shard => shard.Seconds) : leg.Phases?.LastOrDefault(phase => phase.Phase == Testing.TestService.DefaultPhaseName)?.Seconds;
@@ -573,18 +600,19 @@ public static partial class FlowRunReport
                 {
                     ["id"] = leg.Leg,
                     ["listed"] = leg.Listed,
-                    ["ran"] = leg.Listed > 0 ? RanOf(leg) : null,
-                    ["ranSeconds"] = told.GetValueOrDefault(leg) is { } time ? Seconds(time.Ran) : null,
-                    ["wholeSeconds"] = told.GetValueOrDefault(leg) is { } all ? Seconds(all.Whole) : null,
+                    ["ran"] = told.TryGetValue(leg, out var one) ? one.Units : null,
+                    ["ranSeconds"] = told.GetValueOrDefault(leg).Time is { } time ? Seconds(time.Ran) : null,
+                    ["wholeSeconds"] = told.GetValueOrDefault(leg).Time is { } all ? Seconds(all.Whole) : null,
                     ["changes"] = Chosen(leg, Testing.Affected.AffectedSources.Changes),
                     ["named"] = Chosen(leg, Testing.Affected.AffectedSources.Named),
                     ["filter"] = Chosen(leg, Testing.Affected.AffectedSources.Filter),
                     ["whole"] = leg.WholeBecause,
                 })]),
                 ["untested"] = entry.Untested.Count,
-                ["nowhere"] = new JsonArray([.. entry.Nowhere.Select(unit => JsonValue.Create(unit))]),
-                ["missed"] = new JsonArray([.. entry.Missed.Select(unit => JsonValue.Create(unit))]),
-                ["besides"] = new JsonArray([.. entry.Besides.Select(unit => JsonValue.Create(unit))]),
+                ["nowhere"] = new JsonArray([.. entry.Nowhere.Concat(entry.Unrun.Select(named => named.Unit)).Distinct(StringComparer.Ordinal).Select(unit => JsonValue.Create(unit))]),
+                ["unrun"] = NamedBy(entry.Unrun),
+                ["missed"] = NamedBy(entry.Missed),
+                ["besides"] = NamedBy(entry.Besides),
             })]),
             ["totals"] = new JsonObject
             {
@@ -594,14 +622,15 @@ public static partial class FlowRunReport
                 ["filter"] = legs.Sum(leg => Chosen(leg, Testing.Affected.AffectedSources.Filter)),
                 ["wholeLegs"] = legs.Count(leg => leg.Whole),
                 ["untested"] = entries.Sum(entry => entry.Untested.Count),
-                ["nowhere"] = entries.Sum(entry => entry.Nowhere.Count),
-                ["missed"] = entries.Sum(entry => entry.Missed.Count),
-                ["besides"] = entries.Sum(entry => entry.Besides.Count),
+                ["nowhere"] = entries.Sum(entry => entry.Nowhere.Concat(entry.Unrun.Select(named => named.Unit)).Distinct(StringComparer.Ordinal).Count()),
+                ["missed"] = CountedBy(entries.SelectMany(entry => entry.Missed)),
+                ["besides"] = CountedBy(entries.SelectMany(entry => entry.Besides)),
                 ["listed"] = runs.Sum(run => run.Leg.Listed),
                 ["ran"] = runs.Sum(run => run.Ran),
                 ["ranSeconds"] = known.Count > 0 ? Seconds(known.Sum(time => time.Ran)) : null,
                 ["wholeSeconds"] = known.Count > 0 ? Seconds(known.Sum(time => time.Whole)) : null,
-                ["untimed"] = runs.Count - known.Count,
+                ["unestimated"] = runs.Count - known.Count,
+                ["untimed"] = listed.Count - runs.Count,
             },
         };
     }
@@ -1726,6 +1755,11 @@ public static partial class FlowRunReport
             var attempts = retried.Measure!.Attempts!;
             var ended = string.Join("; ", attempts.Take(attempts.Count - 1).Select(attempt => $"attempt {attempt.N.ToString(CultureInfo.InvariantCulture)} {EndedSaid(attempt.Outcome, attempt.Error ?? attempt.Cause)}"));
             yield return new("retriedStep", [ids.Spelt(retried.Instance)], $"{ids.Spelt(retried.Instance)} ran {attempts.Count.ToString(CultureInfo.InvariantCulture)} attempts: {ended}");
+        }
+
+        foreach (var grown in MoreThanOneConversation(steps, ids))
+        {
+            yield return grown;
         }
 
         foreach (var moved in steps.SelectMany(step => (step.Measure?.Attempts ?? []).Where(attempt => attempt.FallbackFrom is not null).Select(attempt => (step, attempt))).OrderBy(moved => ids.Spelt(moved.step.Instance), StringComparer.Ordinal).ThenBy(moved => moved.attempt.N))

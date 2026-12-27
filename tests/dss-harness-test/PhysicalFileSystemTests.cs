@@ -3603,7 +3603,7 @@ public sealed class PhysicalFileSystemTests
 
         var named = Task.Run(() => Create().FinalPathAt(temp.Combine("pipe")), TestContext.Current.CancellationToken);
 
-        Assert.Equal(Path.Combine(Create().FinalPathAt(temp.Path), "pipe"), await named.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(Path.Combine(Create().FinalPathAt(temp.Path), "pipe"), await named.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
     }
 
     /// <summary>
@@ -3823,7 +3823,7 @@ public sealed class PhysicalFileSystemTests
         }
 
         // Opened beside the test, so an open that waits fails the test rather than holding it.
-        var refused = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.OpenRead(pipe).Dispose(), TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        var refused = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.OpenRead(pipe).Dispose(), TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
 
         Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(refused).Message);
         Assert.Equal("text", fileSystem.ReadAllText(temp.WriteFile("plain.txt", "text")));
@@ -3867,8 +3867,8 @@ public sealed class PhysicalFileSystemTests
         }
 
         // Copied beside the test, so a copy that waits fails the test rather than holding it.
-        var copied = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.CopyFile(pipe, temp.Combine("copy")), cancellationToken).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken));
-        var kept = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.CopyToTemporaryFile(pipe), cancellationToken).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken));
+        var copied = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.CopyFile(pipe, temp.Combine("copy")), cancellationToken).WaitAsync(TestBound.Hang, cancellationToken));
+        var kept = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.CopyToTemporaryFile(pipe), cancellationToken).WaitAsync(TestBound.Hang, cancellationToken));
 
         Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(copied).Message);
         Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(kept).Message);
@@ -4872,7 +4872,7 @@ public sealed class PhysicalFileSystemTests
     {
         IReadOnlyList<HeldEntry> held = [];
 
-        SpinWait.SpinUntil(() => (held = Create().FindHeld(tree, TestContext.Current.CancellationToken)).Count == 0, TimeSpan.FromSeconds(10));
+        TestWaits.Until(() => (held = Create().FindHeld(tree, TestContext.Current.CancellationToken)).Count == 0, () => string.Join(", ", held));
 
         return held;
     }

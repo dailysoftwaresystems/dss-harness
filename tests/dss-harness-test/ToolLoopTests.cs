@@ -9,6 +9,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 using DssHarness.Core.Web;
 
 namespace DssHarness.Tests;
@@ -634,6 +635,37 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal("no price for 'claude-opus-5-5' (providers 'anthropic', model 'claude-opus-5-5': priceInputHit)", result.Usage.Cost.MissingPrice);
     }
 
+    /// <summary>
+    /// A tool call that waits for room on the disk takes none of the step's time and is no stall, however long it waits; the same time in a call that holds nothing ends the
+    /// step. Red where the wait is counted.
+    /// </summary>
+    /// <param name="holds">Whether the call holds the run's time.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACallThatWaitsForTheDisk_TakesNoneOfTheStepsTime_AndIsNoStall(bool holds)
+    {
+        var clock = new ManualClock();
+        var held = new HeldTime(clock);
+        var run = Run(limits: new AgentLimits(MaxTurns: null, MaxBudgetUsd: null, MaxDuration: TimeSpan.FromHours(1), StallSeconds: 60) { Held = held }) with
+        {
+            Legs = new AgentLegs
+            {
+                TestTree = _ =>
+                {
+                    using var waits = holds ? held.Begin() : null;
+                    clock.Advance(TimeSpan.FromHours(2));
+                    return Task.FromResult(new AgentTestTreeAnswer(Ready: true, "commit abc", Why: null, WaitedSeconds: 7200));
+                },
+            },
+        };
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RequestTestTree))).Answer(FakeChat.Said("done"));
+
+        var result = await Ran(run, loop: Loop(clock: clock));
+
+        Assert.Equal(holds ? AgentRunStatus.Completed : AgentRunStatus.TimedOut, result.Status);
+    }
+
     /// <summary>The hard stop abandons the request under way and stores nothing of it: the conversation ends at its last whole turn.</summary>
     [Fact]
     public async Task TheHardStop_AbandonsTheRequest_AndStoresNothingOfIt()
@@ -820,6 +852,141 @@ public sealed class ToolLoopTests : IDisposable
         var none = await Ran(again, chat: chat);
 
         Assert.Equal((AgentRunStatus.HandedOff, null, "the agent gave no handoff in 3 answers"), (none.Status, none.Handoff!.Answer, none.Handoff.WhyNone));
+    }
+
+    /// <summary>
+    /// An agent whose conversation is nearly full is asked for a handoff with its last calls' answers, not one answer earlier:
+    /// nothing is cut, the answer after the question may still run calls, each after it is refused, and the run ends on what it
+    /// left. The turns are the run's own, told and counted like any. Red where it is asked an answer earlier or later, or the
+    /// calls in hand are cut.
+    /// </summary>
+    [Fact]
+    public async Task AConversationNearlyFull_IsHandedOffByItsAgent_WithTheCallsInHandFinished()
+    {
+        Write("a.txt", "alpha");
+        var fill = new AgentContextFill();
+        _chat.Answer(Calling(100, "c1")).Answer(Calling(200, "c2")).Answer(Calling(290, "c3")).Answer(Calling(310, "c4")).Answer(Calling(320, "c5")).Answer(Calling(330, "c6"))
+            .Answer(FakeChat.Said("done: a; left: b", FakeChat.Used(340, 0)));
+
+        var result = await Ran(Run() with { Fill = fill }, sink: new Measuring(_events, fill, context: 500));
+
+        Assert.Equal((AgentRunStatus.ContextHandedOff, "done: a; left: b", 7), (result.Status, result.Handoff!.Answer, result.Turns));
+        Assert.Equal("the conversation held 310 of the 500 tokens its model's context holds, and one answer had added up to 100", result.Error);
+        Assert.Equal([false, false, false, false, true, false, false], _chat.Requests.Select(request => request.Messages[^1] == FakeChat.User(AgentHandoffSignal.FullPrompt)));
+        Assert.True(Answer(_chat.Requests[4].Messages, "c4").Ok);
+        Assert.True(Answer(_chat.Requests[5].Messages, "c5").Ok);
+        Assert.Equal((false, AgentHandoffSignal.ToolRefusal), (Answer(_chat.Requests[6].Messages, "c6").Ok, Answer(_chat.Requests[6].Messages, "c6").Text));
+        Assert.Equal(new HandoffAsked(result.Error!), Assert.Single(_events.All.OfType<HandoffAsked>()));
+        Assert.Equal(new HandoffAnswered(true, null, "done: a; left: b"), Assert.Single(_events.All.OfType<HandoffAnswered>()));
+    }
+
+    /// <summary>
+    /// A nearly full conversation whose last answer is the step's ends as it always did: nothing is asked, for nothing goes on.
+    /// One of a single answer is asked nothing however full it is. Where the context fills before the handoff is given, the run
+    /// ends <see cref="AgentRunStatus.ContextExhausted"/>, saying that none was. And a pause outranks it: the pause's own question
+    /// is asked, and the run ends handed off by it.
+    /// </summary>
+    [Fact]
+    public async Task ANearlyFullConversation_ThatEndsFillsOrIsPaused_EndsAsThatSays()
+    {
+        Write("a.txt", "alpha");
+        AgentRun Measured() => Run() with { Fill = new AgentContextFill() };
+        Task<AgentRunResult> Works(AgentRun run, FakeChat chat, RecordedEvents events, Action<AgentEvent>? told = null)
+            => Ran(run, chat: chat, sink: new Measuring(events, run.Fill!, context: 500, told));
+
+        var chat = new FakeChat().Answer(Calling(100, "c1")).Answer(FakeChat.Said("the answer", FakeChat.Used(390, 0)));
+        var events = new RecordedEvents();
+        Assert.Equal((AgentRunStatus.Completed, "the answer"), (await Works(Measured(), chat, events)) is var ended ? (ended.Status, ended.FinalText) : default);
+        Assert.Empty(events.All.OfType<HandoffAsked>());
+
+        chat = new FakeChat().Answer(Calling(490, "c1")).Answer(FakeChat.Said("the answer", FakeChat.Used(495, 0)));
+        Assert.Equal(AgentRunStatus.Completed, (await Works(Measured(), chat, events)).Status);
+        Assert.Empty(events.All.OfType<HandoffAsked>());
+
+        chat = new FakeChat().Answer(Calling(100, "c1")).Answer(Calling(390, "c2")).Answer(FakeChat.Said(string.Empty, FakeChat.Used(500, 0), stop: ChatStop.ContextFull));
+        Assert.Equal((AgentRunStatus.ContextExhausted, null), (await Works(Measured(), chat, events)) is var full ? (full.Status, full.Handoff) : default);
+        Assert.Equal((1, false), (events.All.OfType<HandoffAsked>().Count(), Assert.Single(events.All.OfType<HandoffAnswered>()).Answered));
+
+        chat = new FakeChat().Answer(Calling(100, "c1")).Answer(Calling(390, "c2")).Answer(Calling(395, "c3")).Answer(FakeChat.Said("paused here", FakeChat.Used(400, 0)));
+        var pausing = Measured();
+        var paused = await Works(pausing, chat, new RecordedEvents(), @event =>
+        {
+            if (@event is ToolCallFinished { Id: "c3" })
+            {
+                pausing.Handoff.Ask();
+            }
+        });
+        Assert.Equal((AgentRunStatus.HandedOff, "paused here"), (paused.Status, paused.Handoff!.Answer));
+        Assert.Equal(FakeChat.User(AgentHandoffSignal.Prompt), chat.Requests[^1].Messages[^1]);
+    }
+
+    /// <summary>
+    /// A nearly full conversation is asked for a handoff only after an answer whose calls were answered: a final answer sent
+    /// back to be mended, and one set aside for a message that waited, are gone on from as ever, and the step ends on the
+    /// answer that follows. Red where the question goes out wherever a turn begins.
+    /// </summary>
+    /// <param name="how">Whether the answer is sent back for its <c>repair</c>, or set <c>aside</c>.</param>
+    [Theory]
+    [InlineData("repair")]
+    [InlineData("aside")]
+    public async Task ANearlyFullConversation_IsNotAskedAfterAnAnswerThatMadeNoCall(string how)
+    {
+        Write("a.txt", "alpha");
+        var fill = new AgentContextFill();
+        var output = how == "repair" ? new AgentOutput("result", """{ "type": "object", "additionalProperties": false, "required": ["a"], "properties": { "a": { "type": "string" } } }""") : null;
+        var run = Run(output: output) with { Fill = fill };
+        var final = how == "repair" ? Envelopes.Text("""{ "a": "x" }""") : "the answer, told";
+        _ = _chat.Answer(Calling(100, "c1"));
+        _ = how == "aside"
+            ? _chat.Reply((_, _) => PostingThenAnswering(run, FakeChat.Said("my answer", FakeChat.Used(390, 0))))
+            : _chat.Answer(FakeChat.Said("not json", FakeChat.Used(390, 0)));
+        _ = _chat.Answer(FakeChat.Said(final, FakeChat.Used(400, 0)));
+
+        var result = await Ran(run, sink: new Measuring(_events, fill, context: 500));
+
+        Assert.True(fill.NearlyFull);
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        Assert.Equal(how == "repair" ? """{"a":"x"}""" : "the answer, told", how == "repair" ? result.StructuredOutput : result.FinalText);
+        Assert.Empty(_events.All.OfType<HandoffAsked>());
+        Assert.Equal(3, _chat.Requests.Count);
+    }
+
+    /// <summary>
+    /// The handoff of a nearly full conversation is waited for in three answers after the one that may still call, as a pause's
+    /// is: one given in the last of them is taken, and where that one calls again the run ends there, with none, no request
+    /// after it. Red where the run ends earlier or later.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ANearlyFullConversationsHandoff_IsWaitedForInThreeAnswers(bool late)
+    {
+        Write("a.txt", "alpha");
+        var fill = new AgentContextFill();
+        _chat.Answer(Calling(100, "c1")).Answer(Calling(390, "c2")).Answer(Calling(391, "c3")).Answer(Calling(392, "c4")).Answer(FakeChat.Said(" ", FakeChat.Used(393, 0)))
+            .Answer(late ? FakeChat.Said("at last", FakeChat.Used(394, 0)) : Calling(394, "c6"));
+
+        var result = await Ran(Run() with { Fill = fill }, sink: new Measuring(_events, fill, context: 500));
+
+        Assert.Equal(
+            (AgentRunStatus.ContextHandedOff, late ? "at last" : null, late ? null : "the agent gave no handoff in 3 answers"),
+            (result.Status, result.Handoff!.Answer, result.Handoff.WhyNone));
+        Assert.Equal(6, _chat.Requests.Count);
+        Assert.Equal((true, false), (Answer(_chat.Requests[3].Messages, "c3").Ok, Answer(_chat.Requests[4].Messages, "c4").Ok));
+    }
+
+    /// <summary>An answer that calls view_file, its request and it <paramref name="tokens"/> tokens in all.</summary>
+    private static ChatTurn Calling(long tokens, string id) => FakeChat.Calling(FakeChat.Used(tokens - 10, 10), View(id, "a.txt"));
+
+    /// <summary>A sink that measures the conversation of what it is told, as the runner does, against a context of its own.</summary>
+    private sealed class Measuring(RecordedEvents inner, AgentContextFill fill, long context, Action<AgentEvent>? told = null) : IAgentEventSink
+    {
+        public async ValueTask EmitAsync(AgentEvent @event)
+        {
+            await inner.EmitAsync(@event);
+            _ = fill.Read(@event, context);
+            told?.Invoke(@event);
+        }
     }
 
     /// <summary>A handoff not answered within its bound hands off with none, saying why.</summary>
@@ -1473,6 +1640,9 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal(AgentRunStatus.Completed, result.Status);
         Assert.Equal(new AgentUsage(1200, 70, 0, 0, 0, 1), result.Usage!.Total);
         Assert.Equal([new AgentModelUsage(FakeChat.Model, new AgentUsage(1200, 70, 0, 0, 0, 1), "WORK_KEY", new AgentCost(Counted: 0.01775m))], result.Usage.PerModel);
+
+        // What an answer of the conversation used is marked as that, and what the search did is not.
+        Assert.Equal([true, false, true], _events.All.OfType<UsageReported>().Select(used => used.OfAnswer));
 
         // Two requests of the chat at 100 in and 10 out each, and the search's 1,000 in, 50 out and one search: at 5 and
         // 25 a million tokens and 10 a thousand searches.

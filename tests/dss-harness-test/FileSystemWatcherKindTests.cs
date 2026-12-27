@@ -382,22 +382,8 @@ public sealed class FileSystemWatcherKindTests
         }
     }
 
-    private static async Task WaitForAsync(Func<bool> heard, string what)
-    {
-        var deadline = System.Diagnostics.Stopwatch.StartNew();
-
-        while (deadline.Elapsed < TimeSpan.FromSeconds(30))
-        {
-            if (heard())
-            {
-                return;
-            }
-
-            await Task.Delay(25, TestContext.Current.CancellationToken);
-        }
-
-        Assert.Fail($"The watch was never told of {what}.");
-    }
+    private static Task WaitForAsync(Func<bool> heard, string what)
+        => TestWaits.UntilAsync(heard, TestContext.Current.CancellationToken, seen: () => $"The watch was never told of {what}.");
 
     /// <summary>What stands for one of the runtime's watchers: it says what it was made for, and how often it was let go.</summary>
     private sealed class Watcher(WatchTarget target, Exception? raises = null) : IDisposable

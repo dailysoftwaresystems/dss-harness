@@ -308,6 +308,9 @@ directory every build writes to and git ignores.
   it takes them by asks again where GitHub answers with an error, and gives up at once where it finds no connection. An artifact the
   run does not hold fails at once, by its name. The two jobs of `pipeline-pkg.yml` that take the package check out nothing, so they
   have no action of this repository's and take it by GitHub's own; that pipeline started again goes on where it stopped.
+- **An upload that failed is tried once more.** Every job of `test.yml` hands an artifact on by one action,
+  `.github/actions/hand-on-artifact`, a minute later where the first try failed, for GitHub's own gives up at once where it finds
+  no connection, and the job's own work was done. Where both fail the job does: the `times` job needs every shard's report.
 
 ### How the suite is dealt
 

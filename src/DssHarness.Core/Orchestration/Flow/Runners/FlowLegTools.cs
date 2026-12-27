@@ -361,7 +361,7 @@ public sealed class FlowLegTools(
 
         return Recorded(
             tested.Unkept,
-            logs => tested.Line is { } line ? Of(line, logs) with { RunDirectory = tested.Result!.RunDirectory, Waited = WaitedIn(tested.Result), Built = AgentLegCalls.BuiltIn(at.Tree, [line]) }
+            logs => tested.Line?.ForAModel() is { } line ? Of(line, logs) with { RunDirectory = tested.Result!.RunDirectory, Waited = WaitedIn(tested.Result), Built = AgentLegCalls.BuiltIn(at.Tree, [line]) }
                 : Unmeasured(tested.Refusal!) with { RunDirectory = tested.Result?.RunDirectory, Waited = WaitedIn(tested.Result) },
             LogsFor(tested.Request, call.LogNamed, call.DigestRead),
             static answer => answer.Done);
@@ -531,7 +531,7 @@ public sealed class FlowLegTools(
 
         return Recorded(
             tested.Unkept,
-            logs => tested.Line is { } line ? Of(line, logs) : AgentTestListing.Refused(tested.Refusal!) with { RunDirectory = tested.Result?.RunDirectory, Waited = WaitedIn(tested.Result) },
+            logs => tested.Line?.ForAModel() is { } line ? Of(line, logs) : AgentTestListing.Refused(tested.Refusal!) with { RunDirectory = tested.Result?.RunDirectory, Waited = WaitedIn(tested.Result) },
             LogsFor(tested.Request, call.LogNamed, call.DigestRead),
             static listing => listing.Done);
 

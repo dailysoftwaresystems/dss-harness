@@ -581,7 +581,7 @@ public sealed class HarnessWebSearchTests
         using var rig = new Rig(_ => Json(new string('x', 190) + Key + " and more", HttpStatusCode.BadRequest));
         var source = Source("beta", Beta.Replace("\"items\"", "\"credential\": { \"from\": \"env\", \"name\": \"BETA_KEY\", \"query\": \"key\" }, \"items\"", StringComparison.Ordinal));
 
-        var searched = await rig.SearchAsync(rig.Step([source], keys: new Dictionary<string, WebSearchKey> { ["beta"] = new(Key, null) }, mask: new Secrets(Key)), "x");
+        var searched = await rig.SearchAsync(rig.Step([source], keys: new Dictionary<string, WebSearchKey> { ["beta"] = new(Key, null) }, mask: new Secrets([.. source.Credential!.Forms(Key)])), "x");
 
         Assert.Equal(WebBlocks.Search("x", "beta", $"beta: it answered 400: {new string('x', 190)}*** and more"), searched.Text);
     }
@@ -933,8 +933,8 @@ public sealed class HarnessWebSearchTests
         var unkeyed = new Dictionary<string, WebSearchKey> { ["alpha"] = new(null, "ALPHA_KEY is not in the slot") };
 
         var without = await rig.SearchAsync(rig.Step([source], keys: unkeyed), "x");
-        var with = await rig.SearchAsync(rig.Step([source], keys: keyed, mask: new Secrets("k-alpha")), "x");
-        var again = await rig.SearchAsync(rig.Step([source], keys: keyed, mask: new Secrets("k-alpha")), "x");
+        var with = await rig.SearchAsync(rig.Step([source], keys: keyed, mask: new Secrets([.. source.Credential!.Forms("k-alpha")])), "x");
+        var again = await rig.SearchAsync(rig.Step([source], keys: keyed, mask: new Secrets([.. source.Credential!.Forms("k-alpha")])), "x");
         var unkeyedAgain = await rig.SearchAsync(rig.Step([source], keys: unkeyed), "x");
 
         Assert.Equal((false, false, true, true), (without.Parts[0].Cached, with.Parts[0].Cached, again.Parts[0].Cached, unkeyedAgain.Parts[0].Cached));
@@ -1172,7 +1172,7 @@ public sealed class HarnessWebSearchTests
             : WebEndpoint.Page(Stored("atom.xml"), "application/atom+xml"));
         var described = Source("described", """{ "kind": "opensearch", "url": "https://alpha.example.test/opensearch.xml", "credential": { "from": "env", "name": "A_KEY", "header": "X-Api-Key" } }""");
 
-        var searched = await rig.SearchAsync(rig.Step([described], keys: new Dictionary<string, WebSearchKey> { ["described"] = new("k-alpha", null) }, mask: new Secrets("k-alpha")), "x");
+        var searched = await rig.SearchAsync(rig.Step([described], keys: new Dictionary<string, WebSearchKey> { ["described"] = new("k-alpha", null) }, mask: new Secrets([.. described.Credential!.Forms("k-alpha")])), "x");
 
         Assert.Equal(WebSearchOutcome.Ok, searched.Parts[0].Answer.Outcome);
         Assert.Equal(
@@ -1390,7 +1390,7 @@ public sealed class HarnessWebSearchTests
         var query = Source("beta", Beta.Replace("\"items\"", "\"credential\": { \"from\": \"env\", \"name\": \"BETA_KEY\", \"query\": \"key\" }, \"items\"", StringComparison.Ordinal));
         var keys = new Dictionary<string, WebSearchKey> { ["alpha"] = new("k-alpha", null), ["beta"] = new(Raw, null) };
 
-        var searched = await rig.SearchAsync(rig.Step([header, query], keys: keys, mask: new Secrets(["k-alpha", .. query.Credential!.Forms(Raw)])), "x");
+        var searched = await rig.SearchAsync(rig.Step([header, query], keys: keys, mask: new Secrets([.. header.Credential!.Forms("k-alpha"), .. query.Credential!.Forms(Raw)])), "x");
 
         var asked = rig.Endpoint.Asked.ToDictionary(sent => sent.Address.Host);
         Assert.Equal("Key {k-alpha}", asked["alpha.example.test"].Headers["X-Api-Key"]);
@@ -1408,9 +1408,9 @@ public sealed class HarnessWebSearchTests
         // A key the step's mask does not hold, in any form it is sent in, is refused before anything could write it: a key
         // in the query is held escaped too, as an answer echoing the address it was asked at holds it.
         Assert.Throws<ArgumentException>(() => rig.Step([header], keys: keys, mask: new Secrets("k-alpha")));
-        Assert.Throws<ArgumentException>(() => rig.Step([query], keys: keys, mask: new Secrets("k-alpha", Raw)));
+        Assert.Throws<ArgumentException>(() => rig.Step([query], keys: keys, mask: new Secrets([.. header.Credential!.Forms("k-alpha"), Raw])));
         Assert.Equal(["k"], query.Credential!.Forms("k"));
-        Assert.Equal(["k+1/2", "k%2B1%2F2", "k%2B1/2", "k%2b1%2f2", "k\\u002B1/2", "k+1\\/2"], query.Credential!.Forms("k+1/2"));
+        Assert.Equal(["k+1/2", "k%2B1%2F2", "k%2B1/2", "k%2b1%2f2", "k\\u002B1/2", "k+1\\/2", "aysxLz", "srMS8y", "rKzEvM"], query.Credential!.Forms("k+1/2"));
         Assert.Equal(["k+1", "k%2B1", "k%2b1", "k\\u002B1"], header.Credential!.Forms("k+1"));
 
         var missing = await rig.SearchAsync(rig.Step([header], keys: new Dictionary<string, WebSearchKey> { ["alpha"] = new(null, "ALPHA_KEY is not in the slot") }), "y");

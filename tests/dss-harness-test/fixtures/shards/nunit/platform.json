@@ -1,0 +1,815 @@
+{
+  "schemaVersion": 1,
+  "tests": [
+    {
+      "uid": "InNoNamespace.One",
+      "displayName": "One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "typeName": "InNoNamespace",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.A name of its own.One",
+      "displayName": "A name of its own.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Named",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.Both<String,List<Int32>>(\"eu\",2).One",
+      "displayName": "Both<String,List<Int32>>(\"eu\",2).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Both`2",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.Cases.Of(1,\"a.b(c)\")",
+      "displayName": "Of(1,\"a.b(c)\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Cases",
+        "methodName": "Of",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.Cases.Renamed.case",
+      "displayName": "Renamed.case",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Cases",
+        "methodName": "Of",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.Cases.Empty.Of",
+      "displayName": "Empty.Of",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Cases",
+        "methodName": "Of",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.Generic<Int32>.One",
+      "displayName": "Generic<Int32>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Generic`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.Generic<List<Int32>>.One",
+      "displayName": "Generic<List<Int32>>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Generic`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.Given(\"a(b\",3).One",
+      "displayName": "Given(\"a(b\",3).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Given",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.Given(\"eu\",2).One",
+      "displayName": "Given(\"eu\",2).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Given",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args('\"').One",
+      "displayName": "Args('\"').One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args('(').One",
+      "displayName": "Args('(').One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args('\\'').One",
+      "displayName": "Args('\\'').One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args(\") \\\"quoted\\\" \\\\ <.>\").One",
+      "displayName": "Args(\") \\\"quoted\\\" \\\\ <.>\").One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args(\"a text of a length that no one would ...\").One",
+      "displayName": "Args(\"a text of a length that no one would ...\").One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args(\"two\\nlines\").One",
+      "displayName": "Args(\"two\\nlines\").One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args([1, 2]).One",
+      "displayName": "Args([1, 2]).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args(1.5d).One",
+      "displayName": "Args(1.5d).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args(Large).One",
+      "displayName": "Args(Large).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args(Ns.More.Kind).One",
+      "displayName": "Args(Ns.More.Kind).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Args(null).One",
+      "displayName": "Args(null).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Args",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Around<Int32>+Both<String>.One",
+      "displayName": "Around<Int32>+Both<String>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Around`1+Both`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Around<Int32>+Given.One",
+      "displayName": "Around<Int32>+Given.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Around`1+Given",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Built.A case",
+      "displayName": "Built.A case",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Base",
+        "methodName": "Cased",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.Built.Renamed.kept",
+      "displayName": "Built.Renamed.kept",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Base",
+        "methodName": "Cased",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.Built.Cased(3)",
+      "displayName": "Built.Cased(3)",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Base",
+        "methodName": "Cased",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.Built.Kept",
+      "displayName": "Built.Kept",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Base",
+        "methodName": "Kept",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Built.One",
+      "displayName": "One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Built",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.BuiltGiven(\"q r\").A case",
+      "displayName": "BuiltGiven(\"q r\").A case",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Base",
+        "methodName": "Cased",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.BuiltGiven(\"q r\").Renamed.kept",
+      "displayName": "BuiltGiven(\"q r\").Renamed.kept",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Base",
+        "methodName": "Cased",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.BuiltGiven(\"q r\").Cased(3)",
+      "displayName": "BuiltGiven(\"q r\").Cased(3)",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Base",
+        "methodName": "Cased",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.BuiltGiven(\"q r\").Kept",
+      "displayName": "BuiltGiven(\"q r\").Kept",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Base",
+        "methodName": "Kept",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(1).Generic<Double>(1.5d)",
+      "displayName": "FromSource(1).Generic<Double>(1.5d)",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Generic",
+        "methodArity": 1,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "!!0"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(1).Many(1,\"a\")",
+      "displayName": "FromSource(1).Many(1,\"a\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Many",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(1).Many(1,\"b.c\")",
+      "displayName": "FromSource(1).Many(1,\"b.c\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Many",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(1).Many(2,\"a\")",
+      "displayName": "FromSource(1).Many(2,\"a\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Many",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(1).Many(2,\"b.c\")",
+      "displayName": "FromSource(1).Many(2,\"b.c\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Many",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(1).One",
+      "displayName": "FromSource(1).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(three).Generic<Double>(1.5d)",
+      "displayName": "FromSource(three).Generic<Double>(1.5d)",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Generic",
+        "methodArity": 1,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "!!0"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(three).Many(1,\"a\")",
+      "displayName": "FromSource(three).Many(1,\"a\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Many",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(three).Many(1,\"b.c\")",
+      "displayName": "FromSource(three).Many(1,\"b.c\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Many",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(three).Many(2,\"a\")",
+      "displayName": "FromSource(three).Many(2,\"a\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Many",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(three).Many(2,\"b.c\")",
+      "displayName": "FromSource(three).Many(2,\"b.c\")",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "Many",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Int32",
+          "System.String"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.FromSource(three).One",
+      "displayName": "FromSource(three).One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "FromSource",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Later.Held(True)",
+      "displayName": "Held(True)",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Later",
+        "methodName": "Held",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Boolean"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.Later.Held(False)",
+      "displayName": "Held(False)",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Later",
+        "methodName": "Held",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Boolean"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.Later.Held(True)",
+      "displayName": "Held(True)",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Later",
+        "methodName": "Held",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Boolean"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.Later.Held(False)",
+      "displayName": "Held(False)",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Later",
+        "methodName": "Held",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": [
+          "System.Boolean"
+        ]
+      }
+    },
+    {
+      "uid": "Ns.More.Later.Waits",
+      "displayName": "Waits",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Later",
+        "methodName": "Waits",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Of<Dictionary<Int32,String>>.One",
+      "displayName": "Of<Dictionary<Int32,String>>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Of`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Of<Int32[,]>.One",
+      "displayName": "Of<Int32[,]>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Of`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Of<Nullable<Int32>>.One",
+      "displayName": "Of<Nullable<Int32>>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Of`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Of<Outer+Held>.One",
+      "displayName": "Of<Outer+Held>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Of`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.More.Outer+Inner<Int32>.One",
+      "displayName": "Outer+Inner<Int32>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns.More",
+        "typeName": "Outer+Inner`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.Outer+Inner.One",
+      "displayName": "One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Outer+Inner",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.Outer+InnerGiven(\"x\").One",
+      "displayName": "Outer+InnerGiven(\"x\").One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Outer+InnerGiven",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.OuterOf<Int32>.One",
+      "displayName": "OuterOf<Int32>.One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "OuterOf`1",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    },
+    {
+      "uid": "Ns.Plain.One",
+      "displayName": "One",
+      "type": {
+        "assemblyFullName": "Listing, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Ns",
+        "typeName": "Plain",
+        "methodName": "One",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      }
+    }
+  ]
+}

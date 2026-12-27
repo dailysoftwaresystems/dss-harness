@@ -11,7 +11,7 @@ public sealed class FlowNoteCommandTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    private static readonly TimeSpan Bound = FlowServiceTests.Bound;
+    private static readonly TestBound Bound = FlowServiceTests.Bound;
 
     /// <summary>
     /// A note given while an engine runs the run is read at its poll and given to the agent at work, with the run's secrets

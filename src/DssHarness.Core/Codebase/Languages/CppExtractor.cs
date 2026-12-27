@@ -14,7 +14,7 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public string Language => "cpp";
 
     /// <inheritdoc/>
-    public int Version => 9;
+    public int Version => 10;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["c"];
@@ -40,6 +40,9 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public bool IncludesText => true;
 
     /// <inheritdoc/>
+    public bool SaysEachMaking => true;
+
+    /// <inheritdoc/>
     public bool IsListOfText(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -56,7 +59,7 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public CodeGraphExtractorHelp Help { get; } = new(
         "C++ (.cc, .cpp, .cxx, .c++, .hpp, .hh, .hxx, .h++, .ipp, .inl, .tpp, .tcc, .txx, .def but a linker's module definition, and .h with a mark of C++), through the structural scanner C is read by: every namespace, class, member, function, prototype, alias, variable and macro with its signature, summary and body; #includes and usings; each string literal the file holds - a prefixed one's and a raw one's too, a user-defined literal's suffix no name it reads, a character constant none - by its value as the compiler reads its escapes, its line and the node it is written in; the paths its code makes - texts side by side, a macro's name among them, or joined by +, the paths of std::filesystem and Boost joined by / and /= with what their members and calls give of them, __FILE__ and the folders above it, the folder a directory iterator, opendir, scandir, ftw or nftw lists, and the pattern glob, FindFirstFile or _findfirst looks for; what an #embed takes in; each test a macro of GoogleTest, Catch2, doctest or Boost.Test declares or registers, by the suites and the name its runner lists it by, with its body, its fixture and its suites, and what INSTANTIATE_TEST_SUITE_P and its like give it, by the suite clang says both are of; a class with a pure virtual member of its own, of which no value is made; what runs as a value is made or ends - a constructor, a destructor, what GoogleTest runs around a fixture's tests, and a field its type makes a value of, as a pointer's, a reference's, a smart pointer's, a std::function's and that of a container, an optional or a thread given nothing do not, or whose initializer calls or makes something; the main a program begins at; and what runs as it starts - a function an attribute says is run so, a fixture of the whole program, and a variable of its file's alone, made as such a field is, that nothing else in the file names, a macro's text among it",
         [
-            new CodeGraphLimit("macros", "the declarations a macro writes: none is a node, and a macro standing in the place of a declaration or between its specifiers and the rest of it is marked dynamic; what a macro writes calls and names is linked where the macro is used, as clang expands it there, and a macro's own text to the macros it names alone") { Signs = [CFamilyReading.UnexpandedMacro] },
+            new CodeGraphLimit("macros", "the declarations a macro writes: none is a node, and a macro standing in the place of a declaration or between its specifiers and the rest of it is marked dynamic; what a macro writes calls and names is linked where the macro is used, as clang expands it there, and a macro's own text to the macros it names alone") { Signs = [CFamilyReading.UnexpandedMacro], StandsAlone = true },
             new CodeGraphLimit("unbound-files", "a file no build under the tree compiles, and one clang finds an error in: bound to nothing, marked with why, and where a change comes to one clang refused, every test of each file that includes it runs. One this machine could not have read - an option this tool does not know to be safe to hand clang, headers made for another clang, a clang older than " + ClangLibrary.OldestText + ", a child that gave no answer - is what its project lacks, and every test of it runs") { Signs = [CodeGraphResolverMarks.Unbound] },
             new CodeGraphLimit("partly-bound-files", "a file some compile of which clang refuses while another binds it, and each file while a build does not say how it compiles its own: bound as those that are read bind it, marked with why") { Signs = [CodeGraphResolverMarks.PartlyBound] },
             new CodeGraphLimit("macro-uses", "a macro that may be used where nothing says: one a header outside the graph names, as a system's or a package's reads what a tree defines for it, and one whose name a macro may join of words (LEVEL_##name): marked at its line, linked to the uses that are told, and a change of it chooses every test of what includes its file, as one of a macro no compile uses does") { Signs = [CodeGraphResolverMarks.UsesUntold] },
@@ -78,7 +81,8 @@ public sealed class CppExtractor : ICodeGraphExtractor
             ("catch2-or-doctest", "whether a TEST_CASE or a SCENARIO is Catch2's or doctest's, in a file that includes the header of neither - one of its own may - that writes no name only one of them has, and that gives the test neither tags nor decorators: both are said, and no name of a SCENARIO, before whose text each prints one of its own"),
             ("made-test-names", "a test's name, a suite's or a tag that code makes - a macro's text, a constant: none is said, nor the suite code adds a test to that Boost registers (BOOST_TEST_CASE), but where that is the master suite, nor what names a case of a test that has several"),
             ("boost-master-suite", "the name of Boost's master suite (BOOST_TEST_MODULE), which its reports may print first: a test's suites begin with the first the code declares, as --run_test takes them"),
-            ("mains-given", "a program whose main a library or a macro gives (gtest_main, Catch2's, doctest's, Boost.Test's): it begins at no node of the repository; and a main of the repository's own that runs a framework's tests through a function of its own, or by a runner it names by no scope (using namespace doctest; Context run;): only one that calls RUN_ALL_TESTS, InitGoogleTest, InitGoogleMock or Boost's unit_test_main, or makes a doctest::Context or a Catch::Session, runs every test of its project"),
+            ("mains-given", "a program whose main a library or a macro gives (gtest_main, Catch2's, doctest's, Boost.Test's): it begins at no node of the repository; and a main of the repository's own that runs a framework's tests through a function of its own, or by a runner it names by no scope (using namespace doctest; Context run;): only one that calls RUN_ALL_TESTS, InitGoogleTest, InitGoogleMock or Boost's unit_test_main, or makes a doctest::Context or a Catch::Session, runs every test of its programs"),
+            ("whole-programs", "which tests a fixture of a whole program (GoogleTest's Environment, Boost's global fixture) and a main that runs a framework's tests run around, where CMake's file API does not say which programs their file is built into - a build that has a compile_commands.json alone, a file in a shared or a module library, one no program holds, a program with a source clang could not read -, and those of what runs as any program starts: every test of the tree is chosen. Told by it, those of the programs the file is built into are, with those of each file clang does not read"),
             ("made-values", "whether making a value of a type runs code, where the file does not show the type: any type but C++'s own, its standard library's, a template's own parameter and an enumeration the file defines is taken to run it - another file's enumeration, and an alias of a pointer's type, too; and what an initializer runs without a call or a type's name in it - an operator, a conversion - is not seen"),
             ("abstract-classes", "that a class is abstract, where a pure virtual member of a base makes it so, or one a macro writes or an #if holds: it is taken as one values may be made of"),
             ("made-at-start", "what making a variable does as a program starts, where other files may name the variable - one that is neither static nor in an anonymous namespace, a type's static member, a header's: it runs for what names it alone"),
@@ -101,6 +105,6 @@ public sealed class CppExtractor : ICodeGraphExtractor
             return new FileExtract([]) { Unread = "a module definition" };
         }
 
-        return new CFamilyReading(Language, input.Path, input.Text, cpp: true).Read();
+        return new CFamilyReading(Language, input.Path, input.Text, cpp: true) { Compared = input.Compared }.Read();
     }
 }

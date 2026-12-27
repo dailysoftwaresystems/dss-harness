@@ -92,7 +92,7 @@ public sealed class WorktreeServiceTests
             Assert.False(Directory.Exists(copy), $"'{copy}' is taken away");
             Assert.DoesNotContain((await harness.GitClient.ListWorktreesAsync(kit.Main, token)).Placed, worktree => Path.GetFileName(worktree.Path) == $"x{at}");
             Assert.Equal(
-                [new RepositoryTree(kit.Main, RepositoryTree.MainCheckout), new RepositoryTree(keptWhole, RepositoryTree.WorktreeAt(root, keptWhole, harness.Platform.PathComparison))],
+                [new RepositoryTree(kit.Main, RepositoryTree.MainCheckout), new RepositoryTree(keptWhole, RepositoryTree.WorktreeAt(new HarnessLayout(kit.Main, kit.Main), root, keptWhole, harness.Platform.PathComparison))],
                 trees.Trees);
             Assert.Equal(said.TrimEnd('.'), trees.Unlisted);
         }

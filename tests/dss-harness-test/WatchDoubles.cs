@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using DssHarness.Core.Execution;
 
 namespace DssHarness.Tests;
@@ -58,6 +57,42 @@ internal sealed class ScriptedWatchKind(InputsUnwatchedException? refusal = null
     }
 }
 
+/// <summary>This machine's own kind of watch, <paramref name="inner"/>, for a test to wait until what it watches for has been told of a path.</summary>
+internal sealed class HeardWatchKind(IWatchKind inner) : IWatchKind
+{
+    private readonly ConcurrentDictionary<string, bool> _told = new(StringComparer.Ordinal);
+
+    /// <inheritdoc/>
+    public bool WatchesTheRootWhole => inner.WatchesTheRootWhole;
+
+    /// <inheritdoc/>
+    public IDisposable Start(IReadOnlyList<WatchTarget> targets, IWatchSink sink) => inner.Start(targets, new Telling(sink, _told));
+
+    /// <summary>Waits until who started the watch has been told that <paramref name="path"/> was written to, arrived or went.</summary>
+    public Task ToldAsync(string path, CancellationToken cancellationToken)
+        => TestWaits.UntilAsync(() => _told.ContainsKey(Path.GetFullPath(path)), cancellationToken, seen: () => $"told of: {string.Join(", ", _told.Keys)}");
+
+    /// <summary>Tells <paramref name="to"/> first, and keeps what it was told of after.</summary>
+    private sealed class Telling(IWatchSink to, ConcurrentDictionary<string, bool> told) : IWatchSink
+    {
+        public void Written(string fullPath)
+        {
+            to.Written(fullPath);
+            told[Path.GetFullPath(fullPath)] = true;
+        }
+
+        public void Named(string fullPath)
+        {
+            to.Named(fullPath);
+            told[Path.GetFullPath(fullPath)] = true;
+        }
+
+        public void Lost(string why) => to.Lost(why);
+
+        public void Overflowed(string why) => to.Overflowed(why);
+    }
+}
+
 /// <summary>Keeps what a kind of watch tells, in the order it was told, for a test of a real one to wait on.</summary>
 internal sealed class RecordingWatchSink : IWatchSink
 {
@@ -90,20 +125,9 @@ internal sealed class RecordingWatchSink : IWatchSink
     /// Waits until the sink has been told <paramref name="what"/> of <paramref name="path"/>. File system notifications
     /// are delivered by the operating system when it gets to them, so the wait is generous and its failure is a real one.
     /// </summary>
-    public async Task WaitForAsync(string what, string path, CancellationToken cancellationToken)
-    {
-        var deadline = Stopwatch.StartNew();
-
-        while (deadline.Elapsed < TimeSpan.FromSeconds(30))
-        {
-            if (_heard.Contains((what, path)))
-            {
-                return;
-            }
-
-            await Task.Delay(25, cancellationToken);
-        }
-
-        Assert.Fail($"The watch was never told '{path}' was {what}. It was told: {string.Join("; ", _heard.Select(heard => $"{heard.What} {heard.Path}"))}");
-    }
+    public Task WaitForAsync(string what, string path, CancellationToken cancellationToken)
+        => TestWaits.UntilAsync(
+            () => _heard.Contains((what, path)),
+            cancellationToken,
+            seen: () => $"The watch was never told '{path}' was {what}. It was told: {string.Join("; ", _heard.Select(heard => $"{heard.What} {heard.Path}"))}");
 }

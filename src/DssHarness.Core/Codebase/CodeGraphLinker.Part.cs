@@ -82,6 +82,14 @@ public static partial class CodeGraphLinker
         return new Linking(memory: null, [], [], [], root, new LinkedPart(nothing, nothing, nothing, nothing, keys)).PartsOfEach(files);
     }
 
+    /// <summary>The number in <paramref name="keys"/> of each key each of <paramref name="files"/> holds a part of (<see cref="PartsHeld"/>): the parts of one file held at a time.</summary>
+    internal static List<int[]> KeysHeld(IEnumerable<CodeGraphFile> files, LinkKeys keys, CodeGraphTreeRoot root)
+    {
+        var nothing = new HashSet<string>();
+        var linking = new Linking(memory: null, [], [], [], root, new LinkedPart(nothing, nothing, nothing, nothing, keys));
+        return [.. files.Select(file => linking.PartsOfEach([file])[0].Keys.ToArray())];
+    }
+
     /// <summary>The part a file holds of the key of the ids of a qualified name (<see cref="Read.QualifiedIds"/>): that a type or scope of it every file sees has an id. Every file that says so of one holds an equal part.</summary>
     /// <param name="Qualified">The qualified name.</param>
     /// <param name="Id">The id.</param>

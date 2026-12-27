@@ -16,7 +16,7 @@ namespace DssHarness.Tests;
 public sealed class FlowAdviceTests
 {
     /// <summary>Every bound a test of a session waits for: a session that hangs fails the test rather than the run's minutes.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -710,6 +710,224 @@ public sealed class FlowAdviceTests
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["more"].State);
         Assert.Equal(coordinator.Instances["think"].Made, coordinator.Instances["more"].WorksIn);
+    }
+
+    /// <summary>
+    /// The advice of a commit step's question reads the live main checkout, and holds read on it until the loop has read its
+    /// end: a step that writes the main tree waits on the claim meanwhile, and starts once the advice has ended. Red where the
+    /// engine holds nothing for it.
+    /// </summary>
+    [Fact]
+    public async Task ACommitStepsAdvice_HoldsTheMainTree_SoAStepThatWritesItStartsOnceItHasEnded()
+    {
+        var definition = Parse("""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+              tier: best
+            steps:
+              - name: save
+                type: commit
+              - name: also
+                type: commit
+            """);
+        var gate = new StepStarts.Gate<FlowAdvice>(_starts);
+        var advisor = new Advisor(_ => gate.Hand());
+        var alsoStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new FakeRunner(_starts)
+            .On("save", FlowStepResult.AtLimit("turns", "12 turns") with { StoredConversation = true })
+            .On("also", _ =>
+            {
+                alsoStarted.TrySetResult();
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var heldBack = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        FlowCoordinator coordinator = null!;
+        coordinator = TestAdvice.Coordinator(
+            definition,
+            runner,
+            new RunnerFacts(),
+            new JumpingClock(),
+            advisor: advisor,
+            leftWaiting: (instance, waitsOn) =>
+            {
+                // Once save has asked, nothing but its advice can hold the main tree.
+                if (string.Equals(instance.Spelling, "also", StringComparison.Ordinal) && coordinator.Instances["save"].State is FlowInstanceState.Paused)
+                {
+                    _ = heldBack.TrySetResult(waitsOn);
+                }
+            });
+
+        var session = coordinator.RunAsync(Token);
+        await AskedAsync(advisor);
+
+        Assert.Equal([FlowWaits.Claim], await _starts.Until(heldBack.Task, "the step was never left waiting"));
+        Assert.False(alsoStarted.Task.IsCompleted);
+
+        gate.SetResult(new FlowAdvice("retry", "the hook was mended", null, Model: "claude-opus-5-5", Directory: "steps/save/advice/1"));
+        await Comes(alsoStarted);
+        _ = await coordinator.Ends(session);
+
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["also"].State);
+    }
+
+    /// <summary>
+    /// The advisor of a commit step that waits for room on the disk holds no fold back: one goes through and frees the room, and the advisor goes on and holds the main tree
+    /// again. Red where it keeps its hold, and the two wait for each other.
+    /// </summary>
+    [Fact]
+    public async Task ACommitStepsAdvisorThatWaitsForTheDisk_LetsAFoldThrough_WhichFreesIt()
+    {
+        var definition = Parse("""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+              tier: best
+            steps:
+              - name: save
+                type: commit
+              - name: also
+                type: commit
+              - name: then
+                type: commit
+                dependsOn: [also]
+            """);
+        var gate = new StepStarts.Gate<FlowAdvice>(_starts);
+        var advisor = new Advisor(_ => gate.Hand());
+        var heldBack = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var folded = false;
+        var runner = new FakeRunner(_starts)
+            .On("save", FlowStepResult.AtLimit("turns", "12 turns") with { StoredConversation = true })
+            .On("also", _ =>
+            {
+                // The fold frees the room, and the advisor goes on.
+                Volatile.Write(ref folded, true);
+                advisor.Asked.Single().Waits!(null);
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var coordinator = TestAdvice.Coordinator(
+            definition,
+            runner,
+            new RunnerFacts(),
+            new JumpingClock(),
+            advisor: advisor,
+            leftWaiting: (instance, waitsOn) =>
+            {
+                if (string.Equals(instance.Spelling, "then", StringComparison.Ordinal) && Volatile.Read(ref folded))
+                {
+                    _ = heldBack.TrySetResult(waitsOn);
+                }
+            });
+
+        var session = coordinator.RunAsync(Token);
+        await AskedAsync(advisor);
+        advisor.Asked.Single().Waits!("it waits for the disk");
+
+        Assert.Equal([FlowWaits.Claim], await _starts.Until(heldBack.Task, "the step after the fold was never left waiting"));
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["also"].State);
+
+        gate.SetResult(new FlowAdvice("retry", "the hook was mended", null, Model: "claude-opus-5-5", Directory: "steps/save/advice/1"));
+        _ = await coordinator.Ends(session);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["then"].State);
+    }
+
+    /// <summary>
+    /// An advisor that waits for room on the disk in an agent's tree keeps that tree alone, for it stands in it: the deletion of another agent, which frees the room, goes through
+    /// meanwhile. Red where the wait holds up what ends it.
+    /// </summary>
+    [Fact]
+    public async Task AnAdvisorThatWaitsInAnAgentsTree_LetsTheDeletionThatFreesRoomThrough()
+    {
+        var definition = Parse("""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+              tier: best
+            steps:
+              - name: make-x
+                type: create-agent
+                agent: worker.md
+              - name: make-y
+                type: create-agent
+                agent: worker.md
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                in: make-x
+              - name: work
+                type: build
+                in: make-y
+              - name: delete-y
+                type: delete-agent
+                of: make-y
+                dependsOn: [work]
+            """);
+        var gate = new StepStarts.Gate<FlowAdvice>(_starts);
+        var advisor = new Advisor(_ => gate.Hand());
+        var work = new StepStarts.Gate<FlowStepResult>(_starts);
+        var records = new Records();
+        var runner = new FakeRunner(_starts)
+            .On("think", FlowStepResult.AtLimit("turns", "12 turns") with { StoredConversation = true })
+            .OnAsync("work", _ => work.Hand())
+            .On("delete-y", _ =>
+            {
+                advisor.Asked[0].Waits!(null);
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, advisor: advisor);
+
+        // Its end is waited for, not its start: a stop between the two would leave it stopped.
+        var deleted = OnceAsync(records, () => coordinator.Instances.TryGetValue("delete-y", out var gone) && gone.State == FlowInstanceState.Done);
+
+        var session = coordinator.RunAsync(Token);
+        await AskedAsync(advisor);
+        advisor.Asked[0].Waits!("it waits for the disk");
+        work.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        await deleted;
+
+        gate.SetResult(new FlowAdvice("more", "nearly done", null, Model: "claude-opus-5-5", Directory: "steps/think/advice/1"));
+        coordinator.RequestStop();
+        _ = await coordinator.Ends(session);
+    }
+
+    /// <summary>
+    /// A question says what its advisor waits for while it waits, and that a recommendation is sought once it goes on; one said late, its asking over, comes over nothing.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnAdvisorWaitsFor_IsSaidInItsQuestion_UntilItGoesOn_AndNeverOverItsRecommendation()
+    {
+        var gate = new StepStarts.Gate<FlowAdvice>(_starts);
+        var advisor = new Advisor(_ => gate.Hand());
+        var records = new Records();
+        var coordinator = TestAdvice.Coordinator(Advised(), AtItsTurnsFirst(), new RunnerFacts(), new JumpingClock(), records: records, advisor: advisor);
+        string? Why() => coordinator.OpenQuestions.Single().Recommendation.Why;
+
+        var session = coordinator.RunAsync(Token);
+        await AskedAsync(advisor);
+        var waits = advisor.Asked.Single().Waits!;
+
+        var told = OnceAsync(records, () => Why() == "it waits for the disk");
+        waits("it waits for the disk");
+        await told;
+        Assert.Equal("sought", coordinator.OpenQuestions.Single().Recommendation.State);
+
+        var on = OnceAsync(records, () => Why() == "a recommendation is being sought from the advisor");
+        waits(null);
+        await on;
+
+        var given = OnceAsync(records, () => coordinator.OpenQuestions.Single().Recommendation.State == "given");
+        gate.SetResult(new FlowAdvice("more", "nearly done", null, Model: "claude-opus-5-5", Directory: "steps/think/advice/1") { Tests = [], Reading = "no room" });
+        await given;
+        waits("said late");
+        coordinator.RequestStop();
+        _ = await coordinator.Ends(session);
+
+        Assert.Equal(("given", "nearly done", "no room"), (coordinator.OpenQuestions.Single().Recommendation.State, Why(), coordinator.OpenQuestions.Single().Recommendation.Reading));
+        Assert.Empty(coordinator.OpenQuestions.Single().Recommendation.Tests!);
     }
 
     /// <summary>
@@ -3243,7 +3461,7 @@ public sealed class FlowAdviceTests
                     // What the session's end reads before its deletions it has read: the answer is posted here, and nowhere else.
                     var answering = coordinator!.Instances["late"].Runner!;
                     late.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-                    Assert.True(SpinWait.SpinUntil(() => answering.IsCompleted, Bound), "the step never answered");
+                    TestWaits.Until(() => answering.IsCompleted, () => "the step never answered");
                 }
             });
 

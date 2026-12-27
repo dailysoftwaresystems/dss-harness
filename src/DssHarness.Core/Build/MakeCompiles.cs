@@ -52,6 +52,18 @@ internal static class MakeCompiles
 
     private static readonly Regex Escaped = LinearRegex.Compile(@"\\(?<character>.)");
 
+    /// <summary>A variable a makefile takes the value of.</summary>
+    private static readonly Regex Variable = LinearRegex.Compile(@"\$\((?<name>[A-Za-z_][A-Za-z0-9_]*)\)");
+
+    /// <summary>A file of words a command is given, or that says the link it runs.</summary>
+    private static readonly Regex Worded = LinearRegex.Compile(@"(?:@|cmake_link_script )""?(?<file>[^\s""@]+\.(?:rsp|txt))""?");
+
+    /// <summary>What make is told by a target it knows itself, as <c>.PHONY</c>, and which makes nothing: a file whose name, or whose directory's, begins with a dot is one a step makes.</summary>
+    private static readonly Regex Special = LinearRegex.Compile(@"^\.[A-Z_]+$");
+
+    /// <summary>The library MinGW's makefiles put a program's own objects in to link it by, the whole of it taken in: what the program is made of, which the command lists too, and no library of the build's.</summary>
+    private static readonly Regex OwnObjects = LinearRegex.Compile(@"-Wl,--whole-archive ""?[^\s""]+\.dir[\\/]objects\.a""? -Wl,--no-whole-archive");
+
     private static readonly Regex LineJoins = LinearRegex.Compile(@"\\\r?\n");
 
     /// <summary>A name where a makefile lists them: a space in one has a backslash before it.</summary>
@@ -93,7 +105,9 @@ internal static class MakeCompiles
         var steps = TargetsIn(fileSystem, directory)
             .Select(target => Path.Combine(target, RulesFileName))
             .Where(fileSystem.IsFileOrUnlooked)
-            .SelectMany(rules => Rules(fileSystem.ReadAllText(rules)))
+            .SelectMany(rules => RulesIn(fileSystem.ReadAllText(rules)))
+            .Select(rule => new BuildStep(Whole(rule.Made), Whole(rule.From), Configures: false))
+            .Where(step => step.Makes.Count > 0)
             .ToList();
         var configured = Path.Combine(directory, CMakeBuilds.OwnDirectoryName, ConfiguredFileName);
 
@@ -107,16 +121,206 @@ internal static class MakeCompiles
 
         return steps;
 
-        // What names no file there is none of them, as what make itself is told; and so where a variable is set.
-        IEnumerable<BuildStep> Rules(string text)
-            => Lines(text)
-                .Where(line => line[0] is not ('\t' or ' ' or '#') && !line.Contains(" = ", StringComparison.Ordinal))
-                .Select(Split)
-                .GroupBy(rule => rule.Made, StringComparer.Ordinal)
-                .Select(rules => new BuildStep(Whole(NamesIn(rules.Key)), Whole(rules.SelectMany(rule => NamesIn(rule.From))), Configures: false))
-                .Where(step => step.Makes.Count > 0);
-
         IReadOnlyList<string> Whole(IEnumerable<string> names) => [.. names.Select(fromTop).OfType<string>()];
+    }
+
+    /// <summary>
+    /// Each step of the build in <paramref name="directory"/> that its makefiles run, as ninja's manifest would say it of the same project (<see cref="CMakeNinjaRule"/>): each path from the top of
+    /// the build or whole, and in its command each variable's value and what each file of words it is given holds. What says only how far the build has come is none of a command, nor is a file
+    /// CMake keeps beside a target one a step is made of.
+    /// </summary>
+    /// <param name="fileSystem">Reads what CMake generated.</param>
+    /// <param name="directory">A directory that CMake generated makefiles in, whole.</param>
+    /// <exception cref="IOException">What CMake generated could not be read, or is not as it is known to be.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    internal static IReadOnlyList<NinjaEdge> EdgesIn(IFileSystem fileSystem, string directory)
+    {
+        var top = Path.TrimEndingDirectorySeparator(SpeltPath.ByName(directory));
+        var fromTop = IncludeSearch.WholeFrom(top);
+        var edges = new List<NinjaEdge>();
+
+        // One command that several targets take what it makes of stands in the makefile of each.
+        var seen = new HashSet<(string, string)>();
+
+        foreach (var target in TargetsIn(fileSystem, directory))
+        {
+            var rules = Path.Combine(target, RulesFileName);
+
+            if (!fileSystem.IsFileOrUnlooked(rules))
+            {
+                continue;
+            }
+
+            var ranIn = RanIn(target);
+            var name = Path.GetFileNameWithoutExtension(target);
+            var own = PathContainment.Forward(Path.GetRelativePath(top, target));
+            var text = LineJoins.Replace(fileSystem.ReadAllText(rules), " ");
+            var flags = Path.Combine(target, "flags.make");
+            var variables = Lines(text).Concat(fileSystem.IsFileOrUnlooked(flags) ? Lines(fileSystem.ReadAllText(flags)) : [])
+                .Where(line => line[0] is not ('\t' or ' ' or '#'))
+                .Select(line => line.Split('=', 2))
+                .Where(set => set.Length == 2 && set[0].EndsWith(' '))
+                .GroupBy(set => set[0].TrimEnd(), StringComparer.Ordinal)
+                .ToDictionary(set => set.Key, set => set.Last()[1].Trim(), StringComparer.Ordinal);
+            var made = Made(Path.Combine(target, InfoFileName));
+            var linked = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var rule in RulesIn(text))
+            {
+                Work.Step();
+
+                if (rule.Made is not [var first, ..] || first[0] == '%' || Special.IsMatch(first) || rule.From is ["cmake_force"] || first == own + "/depend" || first == own + "/clean")
+                {
+                    continue;
+                }
+
+                var output = PathContainment.Forward(first);
+                List<string> inputs = [.. Work.Each(rule.From).Where(file => !IsKept(file))];
+                var command = CommandOf(rule);
+                var how = fromTop(output) is { } whole ? made.GetValueOrDefault(whole) : null;
+                var does = command.Length == 0 ? NinjaManifest.PhonyRule
+                    : how is { How: not "custom" } ? $"CXX_COMPILER__{name}"
+                    : rule.From.Contains($"{own}/{RulesFileName}", StringComparer.Ordinal)
+                        ? command.Contains("cmake_clean_target.cmake", StringComparison.Ordinal) ? $"CXX_STATIC_LIBRARY_LINKER__{name}"
+                            : rule.Recipe.Any(line => line.Contains(" shared library ", StringComparison.Ordinal) && IsProgress(line)) ? $"CXX_SHARED_LIBRARY_LINKER__{name}"
+                            : rule.Recipe.Any(line => line.Contains(" shared module ", StringComparison.Ordinal) && IsProgress(line)) ? $"CXX_MODULE_LIBRARY_LINKER__{name}"
+                            : $"CXX_EXECUTABLE_LINKER__{name}"
+                    : inputs is [var one] && linked.Contains(one) && command.Contains(" -E touch_nocreate ", StringComparison.Ordinal) ? "CMAKE_SYMLINK_LIBRARY"
+                    : OwnSteps.Rule;
+
+                if (CMakeNinjaRule.Links(new(does, [], [], null, null, string.Empty)))
+                {
+                    _ = linked.Add(output);
+                }
+
+                if (seen.Add((output, command)) || does == NinjaManifest.PhonyRule)
+                {
+                    edges.Add(new(does, [output], inputs, how is { How: not "custom" } ? how.Value.Source : null, how is { How: "custom" } ? "gcc" : null, command));
+                }
+            }
+
+            // Built where the whole of the target is.
+            edges.Add(new(NinjaManifest.PhonyRule, [own + "/all"], [own + "/build"], null, null, string.Empty));
+
+            // What CMake writes beside a target to build it by, whose content the command holds or that says nothing of what is made.
+            bool IsKept(string file)
+                => PathContainment.Forward(file) is var forward && forward.StartsWith(own + "/", StringComparison.Ordinal) && !forward[(own.Length + 1)..].Contains('/')
+                    && Path.GetExtension(forward) is ".make" or ".rsp" or ".ts" or ".txt";
+
+            string CommandOf(Rule rule)
+            {
+                var command = string.Join(" \n ", rule.Recipe.Where(line => !IsProgress(line)).Select(line => line.TrimStart('\t', ' ', '@')));
+                command = Variable.Replace(command, value => variables.GetValueOrDefault(value.Groups["name"].Value, string.Empty)).Replace("$$", "$", StringComparison.Ordinal);
+                var words = Worded.Matches(command).Select(file => file.Groups["file"].Value).ToList();
+
+                if (words.Count == 0)
+                {
+                    return command;
+                }
+
+                // Said from where the target's steps run, and each file it is made of as the rule names it: a library is told by them.
+                var named = rule.From.Where(file => fromTop(file) is not null).DistinctBy(file => fromTop(file)!, StringComparer.Ordinal).ToDictionary(file => fromTop(file)!, StringComparer.Ordinal);
+                var read = new HashSet<string>(StringComparer.Ordinal);
+                var left = new Queue<string>(words);
+
+                while (left.TryDequeue(out var file))
+                {
+                    Work.Step();
+
+                    if ((SpeltPath.Whole(file, ranIn) is { } beside && fileSystem.IsFileOrUnlooked(beside) ? beside : fromTop(file)) is { } at && read.Add(at) && fileSystem.IsFileOrUnlooked(at))
+                    {
+                        var held = fileSystem.ReadAllText(at);
+                        command += "\n" + string.Join(' ', OwnObjects.Replace(held, string.Empty).Split([' ', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                            .Select(word => SpeltPath.Whole(word.Trim('"'), ranIn) is { } place && named.TryGetValue(place, out var input) ? input : word));
+
+                        foreach (Match more in Worded.Matches(held))
+                        {
+                            left.Enqueue(more.Groups["file"].Value);
+                        }
+                    }
+                }
+
+                return command;
+            }
+        }
+
+        var targets = Path.Combine(directory, CMakeBuilds.OwnDirectoryName, "Makefile2");
+
+        // Which targets a build of all comes to: those of each directory, and what each waits on.
+        foreach (var rule in fileSystem.IsFileOrUnlooked(targets) ? RulesIn(LineJoins.Replace(fileSystem.ReadAllText(targets), " ")) : [])
+        {
+            if (rule.Made is [var whole] && (whole == "all" || whole.EndsWith("/all", StringComparison.Ordinal)))
+            {
+                edges.Add(new(NinjaManifest.PhonyRule, [whole], rule.From, null, null, string.Empty));
+            }
+        }
+
+        return edges;
+
+        // Of each file made, whole, what it is compiled of and by what kind of compiler, or that a command says what it read.
+        Dictionary<string, (string How, string Source)?> Made(string info)
+        {
+            var made = new Dictionary<string, (string, string)?>(StringComparer.Ordinal);
+
+            foreach (var set in fileSystem.IsFileOrUnlooked(info) ? Sets.Matches(fileSystem.ReadAllText(info)) : Enumerable.Empty<Match>())
+            {
+                foreach (var row in ValuesIn(set).Chunk(set.Groups["name"].Value == Told ? 4 : 2).Where(row => row.Length > 1))
+                {
+                    // One of no source is what a link says it read, which no compile makes.
+                    if (fromTop(row[1]) is { } whole && (row[0].Length > 0 || row is [_, _, "custom", _]))
+                    {
+                        _ = made.TryAdd(whole, (row.Length == 4 ? row[2] : string.Empty, row[0]));
+                    }
+                }
+            }
+
+            return made;
+        }
+    }
+
+    /// <summary>Whether a line of a recipe only says how far the build has come, which another step's coming moves.</summary>
+    private static bool IsProgress(string line)
+        => line.TrimStart('\t') is var said && (said.StartsWith("@$(CMAKE_COMMAND) -E cmake_echo_color ", StringComparison.Ordinal) || said.StartsWith("@$(CMAKE_COMMAND) -E cmake_progress_", StringComparison.Ordinal) || said.StartsWith("@echo ", StringComparison.Ordinal));
+
+    /// <summary>What a makefile says is made, what of, and the lines that make it.</summary>
+    private sealed record Rule(IReadOnlyList<string> Made, IReadOnlyList<string> From, IReadOnlyList<string> Recipe);
+
+    /// <summary>Each rule of <paramref name="text"/>, the lines that say what one thing is made of put together. What names no file there is none of them, as what make itself is told; and so where a variable is set.</summary>
+    private static IEnumerable<Rule> RulesIn(string text)
+    {
+        var rules = new Dictionary<string, (List<string> From, List<string> Recipe)>(StringComparer.Ordinal);
+        var order = new List<string>();
+        List<string>? recipe = null;
+        var isWithin = false;
+
+        foreach (var line in Work.Each(Lines(text)))
+        {
+            // NMake gives a command words of the makefile's own, from the line after "@<<" to one that begins with "<<": more of the recipe may follow them.
+            if (isWithin && line.StartsWith("<<", StringComparison.Ordinal))
+            {
+                isWithin = false;
+            }
+            else if (isWithin || line[0] is '\t' or ' ')
+            {
+                recipe?.Add(line);
+                isWithin |= line.EndsWith("<<", StringComparison.Ordinal);
+            }
+            else if (line[0] != '#' && !line.Contains(" = ", StringComparison.Ordinal))
+            {
+                var (made, from) = Split(line);
+
+                if (!rules.TryGetValue(made, out var rule))
+                {
+                    rules[made] = rule = ([], []);
+                    order.Add(made);
+                }
+
+                rule.From.AddRange(NamesIn(from));
+                recipe = rule.Recipe;
+            }
+        }
+
+        return order.Select(made => new Rule([.. NamesIn(made)], rules[made].From, rules[made].Recipe));
     }
 
     /// <summary>
@@ -264,13 +468,16 @@ internal static class MakeCompiles
         }
     }
 
+    /// <summary>The file CMake names each target's directory in, of the build in <paramref name="directory"/>.</summary>
+    internal static string TargetsOf(string directory) => Path.Combine(directory, CMakeBuilds.OwnDirectoryName, CMakeBuilds.TargetsFileName);
+
     /// <summary>The directory of each target of the build in <paramref name="directory"/>, whole: none, where nothing has been generated yet.</summary>
     private static IEnumerable<string> TargetsIn(IFileSystem fileSystem, string directory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
-        var targets = Path.Combine(directory, CMakeBuilds.OwnDirectoryName, CMakeBuilds.TargetsFileName);
+        var targets = TargetsOf(directory);
 
         return fileSystem.IsFileOrUnlooked(targets)
             ? Lines(fileSystem.ReadAllText(targets)).Select(target => SpeltPath.WholeOrThrow(target, directory))

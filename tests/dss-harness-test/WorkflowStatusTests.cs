@@ -456,7 +456,7 @@ public sealed class WorkflowStatusTests
             runner.Complete(mend);
             await runner.StartedAsync($"{failed}+2");
             runner.Complete($"{failed}+2");
-            await session.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await session.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
         }
 
         var (recovering, plan) = read.First(seen => seen.Status.Progress.Recovering > 0);

@@ -2210,7 +2210,7 @@ public sealed class MutationServiceTests
     /// and the registry and its texts where <paramref name="settings"/> says, by default with report arguments; the
     /// machine's admission where <paramref name="admission"/> declares one.
     /// </summary>
-    private static HarnessConfig Sweepable(MutationSettings? settings = null, WorktreeSettings? worktrees = null, AdmissionSettings? admission = null) => new()
+    internal static HarnessConfig Sweepable(MutationSettings? settings = null, WorktreeSettings? worktrees = null, AdmissionSettings? admission = null) => new()
     {
         Defaults = new HarnessDefaults { Admission = admission },
         BuildConfigs = { ["debug"] = new BuildConfiguration() },
@@ -2243,6 +2243,18 @@ public sealed class MutationServiceTests
     {
         harness ??= new HarnessFactory();
 
+        WriteRepository(temp, rows);
+
+        var loader = HostDoubles.Loader(config, temp.Path, temp.Path, syncedCopy);
+
+        return (
+            Service(harness, temp, loader, inspector ?? new RecordingInspector(host => new HostReport { Host = host }), files, hosts, git, trees, reading, clock: clock),
+            new HarnessContext(new HarnessLayout(temp.Path, temp.Path), config));
+    }
+
+    /// <summary>Makes <paramref name="temp"/> a repository holding the registry - <paramref name="rows"/>, or the two arms with their rows - and every text it cites.</summary>
+    internal static void WriteRepository(TempDirectory temp, string[]? rows = null)
+    {
         InitRepository(temp.Path);
         temp.WriteFile(Registry, string.Join("\n", rows ?? Arms) + "\n");
 
@@ -2250,12 +2262,6 @@ public sealed class MutationServiceTests
         {
             temp.WriteFile(Path.Combine("mutations", "texts", name), text);
         }
-
-        var loader = HostDoubles.Loader(config, temp.Path, temp.Path, syncedCopy);
-
-        return (
-            Service(harness, temp, loader, inspector ?? new RecordingInspector(host => new HostReport { Host = host }), files, hosts, git, trees, reading, clock: clock),
-            new HarnessContext(new HarnessLayout(temp.Path, temp.Path), config));
     }
 
     /// <summary>
@@ -2281,7 +2287,6 @@ public sealed class MutationServiceTests
     {
         var processes = runs ?? Substitute.For<IProcessRunner>();
         var builds = Substitute.For<IBuildService>();
-        var sync = SyncKit.ServiceDouble();
 
         builds.BuildAsync(Arg.Any<HarnessConfig>(), Arg.Any<BuildRequest>(), Arg.Any<CancellationToken>())
             .Returns(call =>
@@ -2291,9 +2296,51 @@ public sealed class MutationServiceTests
                 return new BuildResult(ReachedVerdict.Of(LegVerdict.Failed, Unbuilt), request.Variant.DirectoryUnder(request.TreeRoot), [], null, null);
             });
 
-        var legRuns = new LegRunService(
+        var legRuns = LegRuns(harness, temp, loader, inspector, SyncKit.ServiceDouble(), hosts, trees, gauge, processes, clock);
+
+        return new MutationService(
             loader,
-            new LegsService(loader, inspector, new KnownTrees(), harness.Platform, harness.Output),
+            git ?? harness.GitClient,
+            legRuns,
+            reading ?? SyncKit.Service(harness, loader, git: git),
+            new ArmListingReader(reading ?? SyncKit.Service(harness, loader, git: git), files ?? harness.FileSystem, harness.Platform),
+            SyncKit.Transport(harness),
+            builds,
+            processes,
+            new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
+            new PhaseRunner(processes, harness.FileSystem, harness.Output),
+            harness.PathBudget,
+            files ?? harness.FileSystem,
+            new MutationFixtureStore(harness.FileSystem, Fixture(temp)),
+            harness.Identity,
+            harness.Platform,
+            TimeProvider.System,
+            new HostNotes(CommandOrigin.Typed, harness.Output),
+            harness.Output);
+    }
+
+    /// <summary>
+    /// The machinery a leg command runs its legs through, its hosts measured by <paramref name="inspector"/> and reached
+    /// through <paramref name="hosts"/> - or nothing able to reach one -, their copies made by <paramref name="sync"/>, a
+    /// double, and the programs it starts itself by <paramref name="processes"/>.
+    /// </summary>
+    internal static LegRunService LegRuns(
+        HarnessFactory harness,
+        TempDirectory temp,
+        IHarnessContextLoader loader,
+        IHostInspector inspector,
+        ISyncService sync,
+        ScriptedHostCommands? hosts = null,
+        KnownTrees? trees = null,
+        IMemoryGauge? gauge = null,
+        IProcessRunner? processes = null,
+        TimeProvider? clock = null)
+    {
+        processes ??= Substitute.For<IProcessRunner>();
+
+        return new LegRunService(
+            loader,
+            new LegsService(loader, inspector, new KnownTrees(), harness.Platform, harness.Output, harness.FileSystem),
             new LegExecutor(harness.Platform, harness.Output),
             new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             new LogOwnership(harness.FileSystem, harness.Output, harness.Identity),
@@ -2317,26 +2364,6 @@ public sealed class MutationServiceTests
             harness.Output,
             new RunStops(harness.FileSystem, harness.Identity, harness.Output, new LogOwnership(harness.FileSystem, harness.Output, harness.Identity)),
             HostDoubles.MachineSettings(harness.FileSystem));
-
-        return new MutationService(
-            loader,
-            git ?? harness.GitClient,
-            legRuns,
-            reading ?? SyncKit.Service(harness, loader, git: git),
-            new ArmListingReader(reading ?? SyncKit.Service(harness, loader, git: git), files ?? harness.FileSystem, harness.Platform),
-            SyncKit.Transport(harness),
-            builds,
-            processes,
-            new BuildDirectoryGuard(harness.FileSystem, harness.Platform, harness.FilePermissions),
-            new PhaseRunner(processes, harness.FileSystem, harness.Output),
-            harness.PathBudget,
-            files ?? harness.FileSystem,
-            new MutationFixtureStore(harness.FileSystem, Fixture(temp)),
-            harness.Identity,
-            harness.Platform,
-            TimeProvider.System,
-            new HostNotes(CommandOrigin.Typed, harness.Output),
-            harness.Output);
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
@@ -276,7 +277,8 @@ public sealed class ShardReporterTests : IDisposable
     /// <summary>
     /// jasmine's reporter, run by Node over the events jasmine 7.0.0 was measured to tell it of a filtered run
     /// (<c>events-filter.jsonl</c>), writes a test of each spec the run ran or held pending, with its file, and names apart
-    /// each spec the filter left out, which is no test of the run: a shard's report holds what it was dealt and no more.
+    /// each spec the filter left out, which is no test of the run: a shard's report holds what it was dealt and no more. What
+    /// a suite or the whole run failed by outside a spec, which jasmine tells in their own events, is named apart too.
     /// </summary>
     [Fact]
     public async Task Jasmines_reporter_writes_what_ran_and_names_what_the_filter_left_out_apart()
@@ -286,7 +288,13 @@ public sealed class ShardReporterTests : IDisposable
         BuildTools.Need(harness.ProcessRunner, "a run of the reporter the harness gives jasmine", "node");
 
         _temp.WriteFile("reporter.cjs", ShardReporters.TextOf(ShardReporters.Jasmine));
-        _temp.WriteFile("events.jsonl", ShardFixtures.Text("jasmine", "events-filter.jsonl"));
+        var told = ShardFixtures.Text("jasmine", "events-filter.jsonl");
+        var suite = told.LastIndexOf("\"failedExpectations\":[]", told.LastIndexOf("{\"event\":\"jasmineDone\"", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        told = told[..suite] + "\"failedExpectations\":[{\"message\":\"the <store> did not close\"}]" + told[(suite + "\"failedExpectations\":[]".Length)..];
+        told = told[..told.LastIndexOf("\"failedExpectations\":[]", StringComparison.Ordinal)] + "\"failedExpectations\":[{\"message\":\"late\"}]"
+            + told[(told.LastIndexOf("\"failedExpectations\":[]", StringComparison.Ordinal) + "\"failedExpectations\":[]".Length)..];
+        _temp.WriteFile("events.jsonl", told);
         _temp.WriteFile(
             "driver.cjs",
             """
@@ -324,6 +332,9 @@ public sealed class ShardReporterTests : IDisposable
         Assert.Equal(4, tests.Count);
         Assert.Equal(2, tests.Count(test => test.Ran));
         Assert.All(tests, test => Assert.EndsWith("Spec.js", test.Source, StringComparison.Ordinal));
+        Assert.Equal(
+            ["pending: the <store> did not close", "the whole run: late"],
+            XDocument.Load(report).Descendants("property").Where(property => (string?)property.Attribute("name") == "outside").Select(property => (string?)property.Attribute("value")));
         Assert.Equal(13, LinearRegex.Compile("<property name=\"excluded\" value=\"").Matches(File.ReadAllText(report)).Count);
     }
 

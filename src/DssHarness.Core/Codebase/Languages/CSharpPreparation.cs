@@ -126,13 +126,14 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
 
     /// <summary>
     /// What a restore of <paramref name="project"/> writes whose content its readiness weighs: <paramref name="assets"/> and each
-    /// file it writes beside them (<see cref="Written"/>), in that order - the one list both what its readiness stands on
+    /// file it writes beside them (<see cref="Written"/>), in that order, an app's under each name an SDK gives its project (<see cref="CSharpApps.NamesOf"/>) - the one list both what its readiness stands on
     /// (<see cref="StandingAsync"/>) and the C# bind's hold of what its judgement read of a restore against disk
     /// (<c>CSharpResolver.RestoreMoved</c>) read.
     /// </summary>
     /// <param name="project">The project file's full path.</param>
     /// <param name="assets">The assets file its build names.</param>
-    internal static IReadOnlyList<string> Outputs(string project, string assets) => [assets, .. Written(project, assets).Files];
+    internal static IReadOnlyList<string> Outputs(string project, string assets)
+        => [assets, .. CSharpApps.NamesOf(project).SelectMany(named => Written(named, assets).Files).Distinct(StringComparer.Ordinal)];
 
     /// <summary>
     /// What a restore of <paramref name="project"/> writes beside <paramref name="assets"/> that the project's readiness weighs
@@ -305,14 +306,14 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     }
 
     /// <inheritdoc/>
-    /// <remarks>Those whose own restores are given the same and run by the same SDK - the <c>global.json</c> nearest each the same file -, as nearly always every project of a repository.</remarks>
+    /// <remarks>Those whose own restores are given the same and run by the same SDK - the <c>global.json</c> nearest each the same file -, as nearly always every project of a repository. A file-based app, whose project no file names, is restored by its own.</remarks>
     public Task<IReadOnlyList<IReadOnlyList<string>>> TogetherAsync(IReadOnlyList<string> projects, string root, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(projects);
 
         return Task.FromResult<IReadOnlyList<IReadOnlyList<string>>>([.. Work.Each(projects)
             .GroupBy(
-                project => Given(project, root) is { Arguments: { } given } ? string.Join('\0', [SdkFolder(project), .. given]) : $"alone\0{project}",
+                project => !CSharpApps.Is(project) && Given(project, root) is { Arguments: { } given } ? string.Join('\0', [SdkFolder(project), .. given]) : $"alone\0{project}",
                 StringComparer.Ordinal)
             .Select(part => (IReadOnlyList<string>)[.. part])]);
 
@@ -415,10 +416,17 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     /// <summary>
     /// The arguments of a restore of <paramref name="project"/> given <paramref name="given"/>: of what it names alone, the projects those refer to read and none of
     /// their restores written (<c>RestoreRecursive</c>), so one that holds is left as it is; each that needs one is restored for itself. A property is asked beside, so
-    /// <c>dotnet</c> does no first-run work before it (<see cref="Processes.DotnetFirstRun"/>).
+    /// <c>dotnet</c> does no first-run work before it (<see cref="Processes.DotnetFirstRun"/>). A file-based app is restored by <c>dotnet restore</c>, which alone is given its file, and which
+    /// reads no response file of it: it takes the file for an app only where it knows each other argument, a switch as it spells it, in small letters, where MSBuild's own take any.
     /// </summary>
     private static string[] Restore(string project, IReadOnlyList<string> given)
-        => ["msbuild", project, "-nologo", "-noAutoResponse", RestoreTarget, .. given, MSBuildResponseFiles.Set("RestoreRecursive", "false"), MSBuildResponseFiles.Set("RestoreRecursive", "false", restore: true), "-getProperty:MSBuildProjectFullPath"];
+    {
+        string[] asked = [.. given, MSBuildResponseFiles.Set("RestoreRecursive", "false"), MSBuildResponseFiles.Set("RestoreRecursive", "false", restore: true), "-getProperty:MSBuildProjectFullPath"];
+
+        return CSharpApps.Is(project)
+            ? ["restore", project, .. asked.Select(argument => $"-{char.ToLowerInvariant(argument[1])}{argument[2..]}")]
+            : ["msbuild", project, "-nologo", "-noAutoResponse", RestoreTarget, .. asked];
+    }
 
     /// <summary>The target a restore runs.</summary>
     internal const string RestoreTarget = "-t:Restore";
@@ -428,7 +436,7 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
     /// <param name="root">The tree's root.</param>
     private (IReadOnlyList<string>? Arguments, string? Why) Given(string project, string root)
     {
-        var responded = asker.Responded(project);
+        var responded = asker.Restoring(project);
 
         if (Configuration(project, root) is { } configuration)
         {
@@ -461,9 +469,15 @@ public sealed class CSharpPreparation(IFileSystem fileSystem, CSharpProjects ask
             : failed.Contains(Unaudited, StringComparison.Ordinal)
                 ? $" - a package source was not reached, or asks for a sign-in, so nothing told whether the packages have known vulnerabilities, a warning this project takes for an error: run '{Restoring(project)} --interactive' from the tree's root once, which signs in where the source asks for it, or name {Unaudited} in the project's WarningsNotAsErrors"
             : !Unfound.Any(code => failed.Contains(code, StringComparison.Ordinal)) ? string.Empty
-            : ready.Command.Contains("RestoreSources=", StringComparison.Ordinal)
+            : (ready.Command.Contains("RestoreSources=", StringComparison.Ordinal)
                 ? $" - the repository names no package source, so this restore asked none and looked in this machine's packages alone: run '{Restoring(project)}' from the tree's root once, where its packages can be had, which keeps what it lacks there"
-                : " - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it";
+                : " - this restore asked the sources the repository's NuGet configuration names, and no other: name one there that has it")
+                + (CSharpApps.Is(project) && failed.Contains(Ahead, StringComparison.Ordinal)
+                    ? $"; the SDK compiles a file-based app ahead of its run unless it says otherwise, which takes {Ahead}: one with the line '#:property PublishAot=false' is built without it"
+                    : string.Empty);
+
+    /// <summary>The package that compiles a program ahead of its run, which a file-based app is given by default.</summary>
+    private const string Ahead = "Microsoft.DotNet.ILCompiler";
 
     /// <summary>How MSBuild is given the value of a property, as <see cref="Restore"/> writes each.</summary>
     private static readonly ResolverValues MSBuilds = new(MSBuildArguments.Unescaped, MSBuildArguments.Switched);

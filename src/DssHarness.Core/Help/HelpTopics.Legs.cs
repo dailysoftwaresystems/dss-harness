@@ -496,7 +496,8 @@ public static partial class HelpTopics
         builder.AppendLine("A host keeps a copy of each tree whose legs it runs: the main checkout's at its");
         builder.AppendLine($"repositoryPath - or the {HostSecretsStore.RepositoryPathKey} its item's .env sets, which wins ('help");
         builder.AppendLine($"secrets') - and each worktree's beside it, at <repositoryPath>{HostCopies.WorktreeSuffix}<name>,");
-        builder.AppendLine("named for the worktree's directory. 'legs' names, for each host, where it keeps the");
+        builder.AppendLine("named for the worktree's directory - or, for a copy a run makes in its own temp, for the");
+        builder.AppendLine("run and that copy, and removed there once the run takes it away. 'legs' names, for each host, where it keeps the");
         builder.AppendLine("copy of the tree it was typed in, and what set that; a host running legs finds its");
         builder.AppendLine("main copy beside the copy it was sent, never from config.json. So worktrees do not");
         builder.AppendLine("share a copy on a host, or the lock on it, and their legs there run side by side;");
@@ -630,7 +631,7 @@ public static partial class HelpTopics
             + "of Playwright's, as its last try ended, so a pass on a retry is none; of Dart's, one an error names after it "
             + "ended in success too; of jest's and vitest's, a file that failed of itself, none of its tests red, by the file's "
             + "name. Tests in shards, or chosen by a work item's changes, name with each the unit of the leg's listing "
-            + "that holds it and the shard that ran it. They are listed beneath the table, and --json carries them on the leg "
+            + "that holds it and the shard that ran it, and a test a TRX names, the project whose program holds it. They are listed beneath the table, and --json carries them on the leg "
             + "as red: tests, each one's name, class, source and project as its report named it, its unit and its shard, and "
             + "unknown, which says why which tests are red is not known, "
             + $"or not all of it - '{Testing.LegRed.NoReport}', a report that could not be read whole, a unit a shard did not report "

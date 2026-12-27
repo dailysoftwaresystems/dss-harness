@@ -31,7 +31,7 @@ public sealed class RemovalRecords
         // Looked at before it is read, so one written between the two is read again the next time it is asked.
         var standing = record.Standing(layout);
 
-        if (_copies is { Standing: { } then } kept && then == standing)
+        if (_copies is { Standing: { } then } kept && then.StandsAs(standing))
         {
             return kept.Copies;
         }

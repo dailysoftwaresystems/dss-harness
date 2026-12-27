@@ -368,7 +368,7 @@ public sealed class OlderSideTests
     /// the project; one two projects took in from beside them to those two - by its path, or by a pattern none of whose files is left -, whose unchanged
     /// code calls another method without it, and to no other project's tests. So too where the graph is made only after the file is
     /// gone, as a fresh checkout's is, and nothing kept says who compiled it: the projects' own files do, or, naming code by a value
-    /// no text tells, or in other letter case, or importing a file git ignores, are none, which is said of the file; of a loose one, where each project file tells all it takes in, nothing is said. Nor is one that stood in a project's own folder told to that project alone.
+    /// no text tells, or in other letter case where the file system tells the two apart, or importing a file git ignores, are none, which is said of the file; of a loose one, where each project file tells all it takes in, nothing is said. Nor is one that stood in a project's own folder told to that project alone.
     /// </summary>
     [Theory]
     [InlineData("loose")]
@@ -473,9 +473,10 @@ public sealed class OlderSideTests
         Assert.Empty(answer.Unstated);
         Assert.DoesNotContain(answer.Doubts, doubt => doubt.Kind is GraphAffectedDoubts.Lacking or GraphAffectedDoubts.Untold);
         var said = answer.Doubts.Where(doubt => doubt.Why.Contains("no project file says it took it in", StringComparison.Ordinal)).ToList();
-        Assert.Equal(how is "shared by a value, fresh" or "shared by another case, fresh" or "shared by an ignored import, fresh", said.Count > 0);
+        var apart = how == "shared by another case, fresh" && !Core.FileSystem.PathCase.Nearest(CSharpTrees.Files, tree.Tree).Equals("a", "A");
+        Assert.Equal(apart || how is "shared by a value, fresh" or "shared by an ignored import, fresh", said.Count > 0);
         Assert.All(said, doubt => Assert.EndsWith(" - `dssharness test` without --affected runs every one", doubt.Why, StringComparison.Ordinal));
-        Assert.Equal(how switch { "loose" or "shared by a value, fresh" or "shared by another case, fresh" or "shared by an ignored import, fresh" => [], "moved" => ["TillTests"], _ => new[] { "Tests", "Tests" } }, answer.Tests.Select(reach => reach.Test.Types[^1]).Order(StringComparer.Ordinal));
+        Assert.Equal(how switch { _ when apart => [], "loose" or "shared by a value, fresh" or "shared by an ignored import, fresh" => [], "moved" => ["TillTests"], _ => new[] { "Tests", "Tests" } }, answer.Tests.Select(reach => reach.Test.Types[^1]).Order(StringComparer.Ordinal));
 
         void TakeOut(string path)
         {
@@ -574,6 +575,57 @@ public sealed class OlderSideTests
         TestLinks.RemoveDirectoryLink(Path.Combine(tree.Tree, "App", "Linked"));
 
         Assert.Empty((await AskAsync(tree, $"shared/{code}")).Answer.Tests);
+    }
+
+    /// <summary>
+    /// A C# file a link outside every project leads to is built by the projects of its own path alone, where no project file says it takes it in there, nor may: no leg runs whole for it. Where one names it by the link its tests run, or the leg whole, and where one takes in code by a
+    /// value no text tells, or references a project through the link, a leg may build it so, and runs whole: also where that project takes the file in from beside its own folder. Red where any path a link leads by is one a project may
+    /// build, or only one below the folder of a project referenced so.
+    /// </summary>
+    [Theory]
+    [InlineData("nothing", false)]
+    [InlineData("an item", false)]
+    [InlineData("a value", true)]
+    [InlineData("a reference", true)]
+    [InlineData("a reference", true, "src/Shared/Clock.cs")]
+    public async Task ALinkThatStandsInNoProject_RunsALegWholeOnlyWhereAProjectMayBuildByIt(string by, bool whole, string clock = "src/App/Clock.cs")
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        MsbuildProject Of() => new() { BuildWrites = false, Packages = ["xunit.v3"] };
+        var led = clock.Replace("src/", "current/", StringComparison.Ordinal);
+        tree.Project("src/App/App.csproj", Of() with { Included = clock.StartsWith("src/App/", StringComparison.Ordinal) ? [] : ["../Shared/Clock.cs"] });
+        tree.Write(clock, "public static class Clock { public static int Now() => 1; }\n");
+        tree.Write("src/App/AppTests.cs", "public class AppTests { [Xunit.Fact] public void Tells() { _ = Clock.Now(); } }\n");
+        var other = Of() with { Included = by is "an item" or "a value" ? ["../current/App/Clock.cs"] : [], References = by == "a reference" ? ["../current/App/App.csproj"] : [] };
+        tree.Project("Other/Other.csproj", other);
+        tree.Write("Other/OtherTests.cs", "public class OtherTests { [Xunit.Fact] public void Others() { } }\n");
+
+        if (by == "a value")
+        {
+            tree.Write("Other/Other.csproj", other.Text.Replace("../current/App/Clock.cs", "$([System.IO.Path]::Combine('..', 'current', 'App', 'Clock.cs'))", StringComparison.Ordinal));
+        }
+
+        await tree.CommitAsync();
+        TestLinks.DirectoryLink(Path.Combine(tree.Tree, "current"), Path.Combine(tree.Tree, "src"));
+
+        try
+        {
+            await tree.SyncAsync();
+            tree.Write(clock, "public static class Clock { public static int Now() => 2; }\n");
+
+            var answer = (await AskAsync(tree, clock)).Answer;
+
+            // git lists the files a junction leads to, so the graph holds the one Other names; of a link of its own it lists the link alone, and then the file Other names is one a leg may build, which runs whole.
+            var held = OperatingSystem.IsWindows();
+            Assert.Equal(by == "an item" && held ? ["AppTests.Tells", "OtherTests.Others"] : ["AppTests.Tells"], answer.Tests.Select(reach => reach.Test.Qualified).Order(StringComparer.Ordinal));
+            Assert.Contains(answer.Doubts, doubt => doubt.Path == led && doubt.Why == $"it leads to '{clock}', which changed, by a link the graph does not follow");
+            Assert.Equal(whole || (by == "an item" && !held) ? [led] : [], answer.Unstated.SelectMany(unstated => unstated.Files));
+        }
+        finally
+        {
+            TestLinks.RemoveDirectoryLink(Path.Combine(tree.Tree, "current"));
+        }
     }
 
     /// <summary>Generated code the graph is told to keep out is compiled by its project's build all the same: a change of it runs every test of the project, and says why.</summary>

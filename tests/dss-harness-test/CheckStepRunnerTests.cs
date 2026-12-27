@@ -2245,6 +2245,34 @@ public sealed class CheckStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// A planned class with no entry in the record is told that, and with it what the tree says of its planned home and sites - the home gone, a site planned deleted that stands, one that was to read its home and
+    /// was not changed -, so one answer puts all of it right; a site the plan says no end of is not judged, nor one outside the tree looked at. Red where they are told only once an entry is there.
+    /// </summary>
+    [Fact]
+    public void APlannedClassWithNoEntry_IsToldWhatTheTreeSaysOfItToo()
+    {
+        var planned = new PlannedClass("c-rate", "The rate", "src/Home.cs", "Home", [("src/Old.cs", "Rate", "deleted"), ("src/Gone.cs", "Rate", "deleted"), ("src/Reads.cs", "Rate", "reads-home"), ("src/Open.cs", "Rate", null), ("../out.cs", "Rate", "deleted")], []);
+        var asked = new List<string>();
+        var proof = RunProof(changed: [], calls: [], declares: (path, symbol) =>
+        {
+            asked.Add(path);
+            return path == "src/Old.cs" ? ClassClosureDeclares.Still : ClassClosureDeclares.No;
+        });
+
+        Assert.Equal(
+            [
+                "class 'c-rate' has no entry in the record",
+                "class 'c-rate': the planned home 'Home' in 'src/Home.cs' is not there: name the home as the tree declares it (home) and why it moved (homeMoved)",
+                "class 'c-rate': the site 'src/Old.cs' is deleted, but it still declares 'Rate'",
+                "class 'c-rate': the site 'src/Reads.cs' reads its home, but the agent changed nothing at it",
+                "class 'c-rate': the site '../out.cs' climbs out of the tree with '..': a site is a file of the tree, named by its path from the repository's root, and nothing of it was read",
+            ],
+            ClassClosureRules.Judge([planned], [], proof).Problems);
+        Assert.Equal(["src/Home.cs", "src/Old.cs", "src/Gone.cs"], asked);
+        Assert.Equal([("src/Old.cs", "Rate"), ("src/Gone.cs", "Rate"), ("src/Home.cs", "Home")], ClassClosureRules.DeclarationsAsked(ClassClosureRules.Unrecorded([planned], []), proof));
+    }
+
+    /// <summary>
     /// A site is a file of the tree, so one whose path is empty or blank is refused at the record's door - a problem that says
     /// so - and never asked of a file system, which would look at the tree's root and find no file there: red where such a
     /// deleted site passes as gone, or a changed one is held to what the agent changed.
@@ -4645,7 +4673,7 @@ public sealed class CheckStepRunnerTests : IDisposable
 
         Assert.True(routed.Passed);
         Assert.Equal(
-            [new AffectedNamed("FrameTests", AffectedNamers.Check), new AffectedNamed("ReportTests", AffectedNamers.Check), new AffectedNamed("RateTests", AffectedNamers.Check)],
+            [new AffectedNamed("FrameTests", AffectedNamers.Review), new AffectedNamed("ReportTests", AffectedNamers.Review), new AffectedNamed("RateTests", AffectedNamers.Review)],
             routed.Named);
 
         var none = await Route(kit).RunAsync(RouteRun(kit, "rounds#1.items[0].fix#2.route", Routed(text: "nothing to run")), Token);

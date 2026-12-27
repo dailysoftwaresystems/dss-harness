@@ -299,6 +299,14 @@ public sealed class ClaudeCodeProtocolTests
         Assert.Equal(["completed", "blocking_limit", "blocking_limit"], full.Select(end => end.TerminalReason));
         Assert.All(full.Skip(1), end => Assert.Equal(("success", "blocking_limit", true, true), Shape(end)));
 
+        // What Claude Code keeps back of a context, as its client says it: the largest prompt it sent into this window left that
+        // much, so a handoff is asked while it still sends.
+        var sent = Lines(channel, "full-context.jsonl")
+            .Select(line => line.Node["event"]?["message"]?["usage"] ?? line.Node["message"]?["usage"])
+            .OfType<JsonObject>()
+            .Max(usage => (usage["input_tokens"]?.GetValue<long>() ?? 0) + (usage["cache_read_input_tokens"]?.GetValue<long>() ?? 0) + (usage["cache_creation_input_tokens"]?.GetValue<long>() ?? 0));
+        Assert.InRange(sent, 50_000 - ClaudeCodeClient.Descriptor.ContextKeptBack, 50_000);
+
         var tooLong = Lines(channel, "full-context.jsonl").Where(line => line.Kind == "assistant" && line.Node["error"] is not null).ToList();
         Assert.Equal(2, tooLong.Count);
         Assert.All(tooLong, line =>
@@ -1075,11 +1083,11 @@ public sealed class ClaudeCodeProtocolTests
     private static async Task<string> UntilAsync(FakeClaude child, Func<string, bool> what)
     {
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        bound.CancelAfter(TimeSpan.FromSeconds(30));
+        bound.CancelAfter(TestBound.Hang.Span);
 
         while (true)
         {
-            var line = await child.Lines.Reader.ReadAsync(bound.Token);
+            var line = await ReadAsync();
 
             lock (child.Seen)
             {
@@ -1089,6 +1097,22 @@ public sealed class ClaudeCodeProtocolTests
             if (what(line))
             {
                 return line;
+            }
+        }
+
+        // What it said instead, where the line never comes.
+        async Task<string> ReadAsync()
+        {
+            try
+            {
+                return await child.Lines.Reader.ReadAsync(bound.Token);
+            }
+            catch (OperationCanceledException) when (bound.IsCancellationRequested && !TestContext.Current.CancellationToken.IsCancellationRequested)
+            {
+                lock (child.Seen)
+                {
+                    throw new TimeoutException($"the line waited for never came; what came:\n{string.Join("\n", child.Seen)}");
+                }
             }
         }
     }

@@ -19,7 +19,7 @@ public sealed class ConnectionLivenessTests
     private static readonly ConnectionLiveness Quick = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), 1);
 
     /// <summary>Past which a wait of these tests has hung.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromMinutes(2);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 

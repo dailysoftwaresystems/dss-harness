@@ -194,7 +194,7 @@ public sealed class ItemAffected(ItemChanges changes, ICodebaseGraphService grap
 
             affecting.Add(new GraphAffecting(path));
             affecting.AddRange(view.Affecting.DeclaredIn(path).Select(id => new GraphAffecting(path) { Id = id }));
-            untold.Add(new GraphAffectedDoubt(GraphAffectedDoubts.Untold, path, doubt.Why));
+            untold.Add(new GraphAffectedDoubt(GraphAffectedDoubts.Untold, path, doubt.Why) { Below = doubt.Below });
         }
 
         return (affecting, [.. own.Before.Select(part => part.Before).OfType<GraphBefore>()], untold);

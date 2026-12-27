@@ -515,6 +515,9 @@ public sealed partial class TestServiceTests
         /// <summary>The option each shard's command is given to choose its tests, which a record of the platform says its application was started with.</summary>
         public string? Selection { get; init; }
 
+        /// <summary>The version its <c>dotnet --version</c> names.</summary>
+        public string Sdk { get; set; } = "10.0.116";
+
         /// <summary>The tests each process reported, in the order they were given.</summary>
         public List<string> Reports { get; } = [];
 
@@ -532,6 +535,11 @@ public sealed partial class TestServiceTests
 
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
+            if (request.Arguments is ["--version"])
+            {
+                return SaidSdk(request, Sdk);
+            }
+
             // The last given is the one MSBuild obeys.
             var record = MSBuildWords.In(
                 TestServiceTests.Output(temp),

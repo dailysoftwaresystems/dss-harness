@@ -569,7 +569,7 @@ public sealed class RazorExtractorTests : CodeGraphExtractorContractTests<RazorE
         FileExtract? extract = null;
         var reading = TestThread.Start(() => extract = Read("Shared/Deep.razor", text), 256 * 1024);
 
-        Assert.True(reading.Join(TimeSpan.FromMinutes(2)), "the deep file was not read in two minutes");
+        Assert.True(reading.Join(TestBound.Hang.Span), "the deep file was not read in two minutes");
 
         Assert.Equal(
             [("shown", 1), ("deep", 4)],

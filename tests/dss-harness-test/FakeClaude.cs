@@ -27,12 +27,12 @@ namespace DssHarness.Tests;
 /// its <c>stderr</c> is a line it writes on its standard error as it begins, and its <c>exitAfter</c> ends the process by
 /// that code once its answer's text is written, before the turn's result; a message the next turn's <c>untaken</c> names is
 /// never taken - though, given <c>initAhead</c>, the launch says what it runs as once it was read, no turn of it begun -, one its <c>takenLate</c> names was taken for its turn as the interrupt came - the receipt names it in
-/// neither list, and its turn starts once the receipt is written, cut at once, as Claude Code 2.1.296 was seen to do -
+/// neither list, and its turn starts once the receipt is written, cut at once, as Claude Code 2.1.296 was seen to do, and 2.1.355 with every line it had taken (36 of 36: it tells a turn as the model begins to answer, about a second after the init) -
 /// and one its <c>takeOnceFile</c> names is taken only once that file is there. The interrupt's receipt names each waiting
 /// message it dropped by the id the host gave it - and, where a turn's <c>receiptAlsoNames</c> says, ids of messages no
 /// host wrote - and each echo carries that id; a turn's <c>waitForMessage</c> waits once its calls are done for a
 /// message written while it works, and takes it into the same turn - only once its <c>takeIntoOnceFile</c> is there, where it names one - as 2.1.296 was seen to take one written while a
-/// call was asked. A call can run <c>unasked</c> (or fail after running unasked, <c>unaskedFailed</c>, with Claude
+/// call was asked. A call's <c>thenTakes</c> has it take such a message once that call is done, before its next answer. A call can run <c>unasked</c> (or fail after running unasked, <c>unaskedFailed</c>, with Claude
 /// Code's input-error mark, <c>unaskedFailedMarked</c>, or with nothing stamped beside its result,
 /// <c>unaskedFailedBare</c>, which no version taken was seen to do), fail on its input before anything is asked (<c>invalidInput</c>), be refused by Claude Code itself
 /// (<c>refusedByClaude</c>), by its own deny rule as a file tool's call is - told by its result alone, the rejected
@@ -135,6 +135,7 @@ internal static class FakeClaude
         JsonObject? playing = null;
         var waitingForHeld = false;
         var callAt = 0;
+        var tookAfter = 0;
         string? waitingOn = null;
 
         // Calls allowed and not sent yet, sent with the next; and those sent and not answered, by the id each was sent as.
@@ -345,6 +346,20 @@ internal static class FakeClaude
         void Play()
         {
             var entry = playing!;
+
+            // A call done after which it takes a message written while it worked, into this turn: one waiting, else the next.
+            if (callAt > 0 && tookAfter != callAt && Flag(calls[callAt - 1], "thenTakes"))
+            {
+                tookAfter = callAt;
+
+                if (!queued.TryDequeue(out var written))
+                {
+                    awaiting = true;
+                    return;
+                }
+
+                Echo(written.Content, written.Id);
+            }
 
             if (callAt < calls.Count)
             {
@@ -615,6 +630,7 @@ internal static class FakeClaude
             playing = turn < turns.Count && turns[turn] is JsonObject entry ? entry : [];
             calls = playing["calls"] is JsonArray listed ? [.. listed.OfType<JsonObject>()] : [];
             callAt = 0;
+            tookAfter = 0;
             tookIn = false;
 
             while (Flag(playing, "echoesWaitingFirst") && queued.TryDequeue(out var waiting))

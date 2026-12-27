@@ -114,6 +114,102 @@ public sealed class AgentCompactionTests : IDisposable
         Assert.Contains("""  call c-1 (view_file): {"path":"a.txt"} (ok) [path: a.txt]""", read, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The record says where the work stands before what led there: the last standing the agent kept, whichever client named
+    /// the call and whichever run of the attempt it was kept in - never one that was refused, or one replaced - then the files
+    /// its tree says it changed, or that it changed none; and neither where neither is given. Red where the first of them is
+    /// taken, or a refused one is.
+    /// </summary>
+    [Fact]
+    public void TheRecord_SaysWhereTheWorkStands_ByTheLastKept_ThenByItsTree()
+    {
+        AgentEvent[] kept =
+        [
+            .. Stream(),
+            .. Keeping("k-1", 5, """{"done":"the old account","left":"x","next":"x"}"""),
+            new RunStarted(1),
+            .. Keeping("k-2", 1, """{"done":"the parser","left":"the printer\nand its row","next":"print one line","decided":" "}"""),
+            .. Keeping("k-3", 2, """{"done":"","left":"y","next":"y"}""", ok: false),
+            new TurnStarted(3),
+            new AssistantMessage("the last message", []),
+        ];
+
+        var record = AgentCompaction.Reduce(kept, new AgentCompactionBounds(), Reads, Kept, last: 1, changed: ["src/a.cs", "src/b.cs"]).Record;
+
+        Assert.Contains(
+            Lines(
+                "do the work",
+                string.Empty,
+                "Where your work stood, as you kept it at iteration 6:",
+                "- Done: the parser",
+                "- Left: the printer\nand its row",
+                "- Next: print one line",
+                string.Empty,
+                "The files your work has changed so far, as its tree says:",
+                "src/a.cs",
+                "src/b.cs",
+                string.Empty,
+                "Reduced, everything up to the last iterations:"),
+            record,
+            StringComparison.Ordinal);
+
+        var none = AgentCompaction.Reduce(Stream(), new AgentCompactionBounds(), Reads, Kept, last: 1, changed: []).Record;
+        Assert.Contains(Lines("do the work", string.Empty, "Your work has changed no file so far, as its tree says.", string.Empty, "Reduced,"), none, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What the agent left as its conversation came near its context stands first after the task, once: neither the question,
+    /// which told it to stop, nor the message that answered it is among the iterations. One an earlier run of the attempt left
+    /// is not the newest's. Red where the question stands in the record, or an earlier handoff does.
+    /// </summary>
+    [Fact]
+    public void TheRecord_GivesTheHandoffFirst_AndNeverItsQuestion()
+    {
+        AgentEvent[] handed =
+        [
+            .. Stream(),
+            new HandoffAsked("nearly full"),
+            new MessageSent(AgentHandoffSignal.FullPrompt, AgentMessageKind.HandoffQuestion),
+            new TurnStarted(5),
+            new AssistantMessage("Done: the parser.", []),
+            new HandoffAnswered(true, null, "Done: the parser."),
+            new RunFinished(AgentRunStatus.ContextHandedOff),
+        ];
+
+        var record = AgentCompaction.Reduce(handed, new AgentCompactionBounds(), Reads, Kept, last: 1).Record;
+
+        Assert.Contains(Lines("do the work", string.Empty, "What you left for yourself as the conversation before this one ended:", "Done: the parser.", string.Empty, "Reduced,"), record, StringComparison.Ordinal);
+        Assert.Equal(2, record.Split("Done: the parser.").Length);
+        Assert.Contains("the fourth message", record, StringComparison.Ordinal);
+        Assert.DoesNotContain("start nothing new", record, StringComparison.Ordinal);
+
+        AgentEvent[] later = [.. handed, new RunStarted(1), new TurnStarted(1), new AssistantMessage("the fifth message", [])];
+        Assert.DoesNotContain("What you left", AgentCompaction.Reduce(later, new AgentCompactionBounds(), Reads, Kept, last: 1).Record, StringComparison.Ordinal);
+    }
+
+    /// <summary>A list of changed files past the reduced part's bound is given by reference, whole by its id.</summary>
+    [Fact]
+    public async Task AListOfChangedFilesPastTheBound_IsGivenByReference_WholeByItsId()
+    {
+        Directory.CreateDirectory(_temp.Combine("step"));
+        var changed = Enumerable.Range(0, 20).Select(at => $"src/file-{at}.cs").ToList();
+        var whole = string.Join(Environment.NewLine, changed);
+
+        var record = AgentCompaction.Reduce(Stream(), new AgentCompactionBounds(ReducedChars: 100), Reads, Kept, last: 1, changed).Record;
+
+        Assert.DoesNotContain("src/file-3.cs", record, StringComparison.Ordinal);
+        Assert.Contains($"with id '{StoredStream.MessageId(whole)}'", record, StringComparison.Ordinal);
+        Assert.Contains("src/file-19.cs", (await Kept.ReadAsync(StoredStream.MessageId(whole), 1, Token))!.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>A turn that kept where the work stands, as Claude Code names the call, and what it was answered.</summary>
+    private static AgentEvent[] Keeping(string id, int turn, string input, bool ok = true) =>
+    [
+        new TurnStarted(turn),
+        new AssistantMessage(string.Empty, [new AgentToolCall(id, "mcp__dssharness__keep_standing")]),
+        new ToolCallFinished(id, ok, TimeSpan.Zero, input, ok ? "kept" : "'done' is blank"),
+    ];
+
     /// <summary>Lines joined as the records join theirs.</summary>
     private static string Lines(params string[] lines) => string.Join(Environment.NewLine, lines);
 

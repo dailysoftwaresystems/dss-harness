@@ -207,8 +207,8 @@ public sealed class ClaudeToolDeciderTests : IDisposable
             [
                 AgentTools.ViewFile, AgentTools.FindFiles, AgentTools.SearchFiles, AgentTools.ReadResult, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.CreateFile, AgentTools.ReplaceInFile,
                 AgentTools.InsertInFile, AgentTools.CreateDirectory, AgentTools.DeleteFile, AgentTools.DeleteDirectory, AgentTools.MovePath,
-                AgentTools.WebFetch, AgentTools.WebDownload, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
-                AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentProgramCalls.ToolName, AgentProgramCalls.ListToolName, AgentTools.SearchIssues, AgentTools.ListSlices, AgentTools.NoteSlice, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue,
+                AgentTools.WebFetch, AgentTools.WebDownload, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentTools.RequestTestTree, AgentMeasureSupport.ToolName,
+                AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentProgramCalls.ToolName, AgentProgramCalls.ListToolName, AgentTools.SearchIssues, AgentTools.ListSlices, AgentTools.NoteSlice, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue, AgentTools.KeepStanding,
             ],
             ClaudeCodeTools.ServerTools);
         Assert.DoesNotContain("run_command", ClaudeCodeTools.ServerTools);

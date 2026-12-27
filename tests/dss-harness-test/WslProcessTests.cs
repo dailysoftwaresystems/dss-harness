@@ -107,7 +107,7 @@ public sealed class WslProcessTests
         {
             RunningWslDistributions = () => HostResults.Failed(1, string.Empty),
             AtWork = async command => ran = await harness.ProcessRunner.RunAsync(
-                new ProcessRequest { FileName = command.Program, Arguments = command.Arguments, StandardInput = string.Empty, Timeout = TimeSpan.FromSeconds(60) },
+                new ProcessRequest { FileName = command.Program, Arguments = command.Arguments, StandardInput = string.Empty, Timeout = TestBound.Hang.Span },
                 Token),
         };
         var identity = new ProcessIdentity(new HostPlatform());

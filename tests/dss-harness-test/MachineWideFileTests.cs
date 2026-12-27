@@ -323,12 +323,12 @@ public sealed class MachineWideFileTests
         var holder = TestThread.Start(() => MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () =>
         {
             holding.Set();
-            asking.Wait(TimeSpan.FromMinutes(1));
+            asking.Wait(TestBound.Hang.Span);
             Thread.Sleep(TimeSpan.FromSeconds(12));
             return 0;
         }));
 
-        Assert.True(holding.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken), "the holder never took the file");
+        Assert.True(holding.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken), "the holder never took the file");
 
         var waited = System.Diagnostics.Stopwatch.StartNew();
         asking.Set();
@@ -336,7 +336,7 @@ public sealed class MachineWideFileTests
 
         Assert.True(changed);
         Assert.True(waited.Elapsed > TimeSpan.FromSeconds(10), $"the update waited {waited.Elapsed}, so the holder had let go before the old bound");
-        Assert.True(holder.Join(TimeSpan.FromMinutes(1)), "the holder never ended");
+        Assert.True(holder.Join(TestBound.Hang.Span), "the holder never ended");
     }
 
     /// <summary>
@@ -353,11 +353,11 @@ public sealed class MachineWideFileTests
         var holder = TestThread.Start(() => MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () =>
         {
             holding.Set();
-            release.Wait(TimeSpan.FromMinutes(1));
+            release.Wait(TestBound.Hang.Span);
             return 0;
         }));
 
-        Assert.True(holding.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken), "the holder never took the file");
+        Assert.True(holding.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken), "the holder never took the file");
 
         try
         {
@@ -372,7 +372,7 @@ public sealed class MachineWideFileTests
         finally
         {
             release.Set();
-            Assert.True(holder.Join(TimeSpan.FromMinutes(1)), "the holder never ended");
+            Assert.True(holder.Join(TestBound.Hang.Span), "the holder never ended");
         }
     }
 

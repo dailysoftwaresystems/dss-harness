@@ -383,7 +383,7 @@ public static class FlowStatus
         var least = left.Count + failures.Count + raises.Count;
 
         // A question open at a bound is a person's to answer, and its more grants past the bound, which no record holds yet.
-        var asking = (questions?.Open ?? []).Where(question => FlowGrants.Granting.Contains(question.Kind, StringComparer.Ordinal)).ToList();
+        var asking = (questions?.Open ?? []).Where(FlowGrants.CanGrant).ToList();
         var line = $"at least {Count(least, "step instance")}{(coming.Unbounded.Count == 0 ? $", {Most()}" : string.Empty)}";
 
         if (failures.Count > 0)

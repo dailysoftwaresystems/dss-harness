@@ -25,7 +25,8 @@ namespace DssHarness.Core.Agents;
 /// options no two alike, one of them recommended word for word. A text an <c>enum</c> or a <c>const</c> of the step's
 /// schema holds in another case reads as the schema spells it. An output that reads against the schema is held to the
 /// step's own rules too, where it has any (<see cref="AgentOutput.Holds"/>): each problem is sent back as a schema's is,
-/// under the same count of repairs.
+/// under the same count of repairs. The steps that judge the answer are asked of an output that does not read too, by the
+/// members that do, so what they find goes back in the same message and costs no answer of its own.
 /// </para>
 /// <para>
 /// An answer that reads ends the run: <see cref="AgentRunStatus.Asked"/> where it asks, with its questions, and
@@ -101,12 +102,14 @@ public sealed class StructuredOutputGate
     /// <param name="problems">What does not read, each one a path and what is wrong there.</param>
     /// <param name="keeps">Whether the agent gave an output, whose members its next answer may leave out.</param>
     /// <param name="kept">The members the answer left out, which kept their last values.</param>
-    public static string Repair(IReadOnlyList<string> problems, bool keeps = false, IReadOnlyList<string>? kept = null)
+    /// <param name="found">What the steps that judge the answer find wrong with the members that read; null for nothing.</param>
+    public static string Repair(IReadOnlyList<string> problems, bool keeps = false, IReadOnlyList<string>? kept = null, IReadOnlyList<string>? found = null)
     {
         ArgumentNullException.ThrowIfNull(problems);
 
         return "Your answer does not read against the schema it was asked for:\n"
             + string.Concat(problems.Select(problem => $"- {problem}\n"))
+            + (found is [_, ..] ? $"The check that reads it next finds this wrong with what does read:\n{string.Concat(found.Select(problem => $"- {problem}\n"))}" : string.Empty)
             + (keeps ? $"Answer again, as the schema says. {OnlyWhatChanges}{KeptSaid(kept)}" : "Answer again, whole, as the schema says.");
     }
 
@@ -135,6 +138,10 @@ public sealed class StructuredOutputGate
     /// <param name="answer">The answer, as the client received it; null where it gave none.</param>
     public IReadOnlyList<string> Problems(JsonNode? answer) => Read(answer, string.Empty).Problems;
 
+    /// <summary>Whether <paramref name="answer"/> reads, the members its output leaves out as the agent gave them last: asked alone, it sends nothing back and counts nothing.</summary>
+    /// <param name="answer">The answer, as the client received it; null where it gave none.</param>
+    public bool Reads(JsonNode? answer) => Problems(Whole(answer).Answer).Count == 0;
+
     /// <summary>
     /// The run's end on <paramref name="answer"/>: <see cref="AgentRunStatus.Completed"/> or
     /// <see cref="AgentRunStatus.Asked"/> where it reads - the person asked said by a <see cref="PersonAsked"/> - and
@@ -154,7 +161,7 @@ public sealed class StructuredOutputGate
 
         var asGiven = answer;
         (answer, var kept) = Whole(answer);
-        var (problems, ended) = Read(answer, text);
+        var (problems, ended, partly) = Read(answer, text);
 
         if (ended is not null)
         {
@@ -183,7 +190,7 @@ public sealed class StructuredOutputGate
 
                 if (_output.Corrections is { } corrections)
                 {
-                    wrong.AddRange(await corrections(output).ConfigureAwait(false));
+                    wrong.AddRange(await corrections(new(output)).ConfigureAwait(false));
                 }
 
                 if (wrong.Count == 0)
@@ -218,10 +225,62 @@ public sealed class StructuredOutputGate
             _output.Given.Output = (JsonObject)StoredStream.Masked(KeptOf(wanting, problems), _mask)!;
         }
 
-        await events.EmitAsync(new OutputRepair(_repairs, [.. problems.Select(_mask.Redact)], Given(asGiven)) { Output = Said() }).ConfigureAwait(false);
-        await sendBack(Repair(problems, keeps: _output.Given.Output is not null, kept)).ConfigureAwait(false);
+        var found = partly is null ? [] : await FoundOfAsync(partly, problems).ConfigureAwait(false);
+        await events.EmitAsync(new OutputRepair(_repairs, [.. problems.Concat(found).Select(_mask.Redact)], Given(asGiven)) { Output = Said() }).ConfigureAwait(false);
+        await sendBack(Repair(problems, keeps: _output.Given.Output is not null, kept, found)).ConfigureAwait(false);
 
         return null;
+    }
+
+    /// <summary>
+    /// What is wrong with the members of <paramref name="output"/> that read, where <paramref name="problems"/> say others do not: each citation of no such call, and what the steps that
+    /// judge the answer find by those members alone. Nothing where a problem is of the output whole, for then no member is known to stand.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> FoundOfAsync(JsonObject output, IReadOnlyList<string> problems)
+    {
+        if (_output.Calls is null && _output.Corrections is null)
+        {
+            return [];
+        }
+
+        // One the schema requires and the answer leaves out reads no more than one that is wrong: each is a problem of the output itself, and the only ones of it that say which member.
+        var absent = (_step["required"] as JsonArray ?? []).Select(name => name!.GetValue<string>()).Where(name => !output.ContainsKey(name)).ToList();
+        var unread = output.Select(member => member.Key).Where(name => problems.Any(problem => IsOf(problem, name))).Concat(absent).ToHashSet(StringComparer.Ordinal);
+
+        if (problems.Count(problem => problem.StartsWith($"$.{AgentEnvelope.Output}", StringComparison.Ordinal) && !unread.Any(name => IsOf(problem, name))) > absent.Count)
+        {
+            return [];
+        }
+
+        // Its own copy, masked as an output that reads is, less what does not read: a citation there is none to fill in.
+        var read = (JsonObject)DssHarness.Core.Json.JsonDepth.ParseNode(Masked(DssHarness.Core.Json.JsonWalk.Copy(output)!))!;
+
+        foreach (var name in unread)
+        {
+            read.Remove(name);
+        }
+
+        List<string> found = [];
+
+        if (_output.Calls is { } calls)
+        {
+            found.AddRange(AgentCitations.Fill(_step, read, calls, DssHarness.Core.Json.JsonPlace.Root.Member(AgentEnvelope.Output)));
+        }
+
+        if (_output.Corrections is { } corrections)
+        {
+            found.AddRange(await corrections(new(read) { Unread = unread }).ConfigureAwait(false));
+        }
+
+        return found;
+    }
+
+    /// <summary>Whether <paramref name="problem"/> is of the output's member <paramref name="name"/>, or of something in it: each says its place first.</summary>
+    private static bool IsOf(string problem, string name)
+    {
+        var at = $"$.{AgentEnvelope.Output}.{name}";
+
+        return problem.StartsWith(at, StringComparison.Ordinal) && problem.Length > at.Length && problem[at.Length] is ':' or '.' or '[';
     }
 
     /// <summary>
@@ -261,10 +320,7 @@ public sealed class StructuredOutputGate
 
         foreach (var (name, value) in output)
         {
-            var at = $"$.{AgentEnvelope.Output}.{name}";
-
-            if (named?.ContainsKey(name) == true
-                && (required.Contains(name) || !problems.Any(problem => problem.StartsWith(at, StringComparison.Ordinal) && problem.Length > at.Length && problem[at.Length] is ':' or '.' or '[')))
+            if (named?.ContainsKey(name) == true && (required.Contains(name) || !problems.Any(problem => IsOf(problem, name))))
             {
                 kept[name] = DssHarness.Core.Json.JsonWalk.Copy(value);
             }
@@ -297,12 +353,12 @@ public sealed class StructuredOutputGate
         }
     }
 
-    /// <summary>What does not read of <paramref name="answer"/>, or the run's end where it all does.</summary>
-    private (IReadOnlyList<string> Problems, AgentRunResult? Ended) Read(JsonNode? answer, string text)
+    /// <summary>What does not read of <paramref name="answer"/>, with the output it gave where it gave one, as the schema spells it; or the run's end where it all does.</summary>
+    private (IReadOnlyList<string> Problems, AgentRunResult? Ended, JsonObject? Output) Read(JsonNode? answer, string text)
     {
         if (answer is not JsonObject envelope)
         {
-            return ([NameTwice(text) ?? NoObject], null);
+            return ([NameTwice(text) ?? NoObject], null, null);
         }
 
         var problems = new List<string>();
@@ -365,7 +421,7 @@ public sealed class StructuredOutputGate
 
         if (problems.Count > 0)
         {
-            return (problems, null);
+            return (problems, null, output as JsonObject);
         }
 
         var said = _mask.Redact(envelope[AgentEnvelope.Notes]!.GetValue<string>());
@@ -380,7 +436,8 @@ public sealed class StructuredOutputGate
             : new AgentRunResult(AgentRunStatus.Completed, FinalText: _mask.Redact(text), StructuredOutput: Masked(output!), Notes: said)
             {
                 Assumptions = assumed,
-            });
+            },
+            null);
     }
 
     /// <summary>

@@ -48,6 +48,8 @@ public sealed class ClangOptionsTests
     [InlineData(false, "-fmodules")]
     [InlineData(false, "-resource-dir=evil")]
     [InlineData(false, "-specs=evil")]
+    [InlineData(false, "--specs=./nano.specs")]
+    [InlineData(true, "--specs=nano.specs")]
     [InlineData(false, "b.cpp")]
     [InlineData(false, "-I")]
     [InlineData(true, "/clang:-fplugin=evil.dll")]
@@ -56,7 +58,6 @@ public sealed class ClangOptionsTests
     [InlineData(true, "/winsysroot", "evil")]
     [InlineData(true, "@options.rsp")]
     [InlineData(true, "/clr")]
-    [InlineData(true, "/kernel")]
     [InlineData(true, "b.cpp")]
     public void AnOptionThatIsNotKnown_LeavesTheFileUnread_ByItsName(bool cl, params string[] words)
     {
@@ -109,6 +110,46 @@ public sealed class ClangOptionsTests
         Assert.Equal(["/clang:-O3", "/clang:-DB=1", "/constexpr:steps1000"], cl.Given);
     }
 
+    /// <summary>
+    /// A driver's compile is handed on, whose macro and whose want of exceptions and of types at run time clang knows by the same word; gcc's hardened one as what it stands for, before what the command
+    /// says of any of it itself, and the checks of the C library's calls only where the code is optimized.
+    /// </summary>
+    [Fact]
+    public void ADriversCompile_AndAHardenedOne_AreReadByWhatTheyStandFor()
+    {
+        Assert.Equal(["/kernel", "/DA"], Of(true, "/kernel", "/DA", "a.cpp").Given);
+        Assert.Equal(["-fPIE", "-D_GLIBCXX_ASSERTIONS", "-D_FORTIFY_SOURCE=3", "-O2", "-U_FORTIFY_SOURCE"], Of(false, "-O2", "-U_FORTIFY_SOURCE", "-fhardened", "a.cpp").Given);
+        Assert.Equal(["-fPIE", "-D_GLIBCXX_ASSERTIONS", "-DA"], Of(false, "-fhardened", "-DA", "a.cpp").Given);
+        Assert.Equal(["-fPIE", "-D_GLIBCXX_ASSERTIONS", "-O2", "-O0"], Of(false, "-O2", "-O0", "-fhardened", "a.cpp").Given);
+        Assert.Equal("-fhardened", Of(true, "/fhardened", "a.cpp").Refused?.Replace('/', '-'));
+    }
+
+    /// <summary>
+    /// The character set of the sources is told by a name .NET has, however cl or iconv names it, and handed to clang by none of its words; that of what the program holds says nothing of what is
+    /// read. One that is not known leaves the file unread.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "/source-charset:.1252", "windows-1252")]
+    [InlineData(true, "-source-charset:shift_jis", "shift_jis")]
+    [InlineData(true, "/source-charset:utf-8", null)]
+    [InlineData(true, "/execution-charset:.932", null)]
+    [InlineData(false, "-finput-charset=CP932", "shift_jis")]
+    [InlineData(false, "-finput-charset=SJIS", "shift_jis")]
+    [InlineData(false, "-finput-charset=ISO8859-15", "iso-8859-15")]
+    [InlineData(false, "-finput-charset=latin1", "iso-8859-1")]
+    [InlineData(false, "-finput-charset=UTF-8", null)]
+    [InlineData(false, "-fexec-charset=CP1252", null)]
+    [InlineData(false, "-finput-charset=none-such", null, true)]
+    [InlineData(true, "/source-charset:.1", null, true)]
+    [InlineData(true, "/source-charset:", null, true)]
+    public void ACharacterSet_IsToldByItsName(bool cl, string word, string? charset, bool isRefused = false)
+    {
+        var options = Of(cl, word, "a.cpp");
+
+        Assert.Empty(options.Given);
+        Assert.Equal((charset, isRefused ? word : null), (options.Charset, options.Refused));
+    }
+
     /// <summary>The directories the options let through have clang look in are told, however they are written.</summary>
     [Fact]
     public void TheDirectoriesClangLooksIn_AreToldFromItsOptions()
@@ -116,6 +157,25 @@ public sealed class ClangOptionsTests
         Assert.Equal(["a", "b", "c"], ClangOptions.IncludedBy(["-Ia", "-isystem", "b", "-DX", "-iquotec"], cl: false));
         Assert.Equal(["a", "b", "c"], ClangOptions.IncludedBy(["/Ia", "/external:I", "b", "/imsvcc"], cl: true));
         Assert.Equal(["a", "b", "c"], ClangOptions.IncludedBy(["/clang:-Ia", "/clang:-isystemb", "/clang:-DI", "-Ic"], cl: true));
+    }
+
+    /// <summary>
+    /// The files of an embedded gcc's own that say what a program is linked of say nothing of the code, and that of its C library's small build says one folder of headers: beside the gcc the
+    /// build names, else beside the program itself. Where neither says where that is, the word leaves the file unread.
+    /// </summary>
+    [Theory]
+    [InlineData("/opt/arm/bin/arm-none-eabi-g++", "--specs=nosys.specs", "-x|c++|-DA")]
+    [InlineData("/opt/arm/bin/arm-none-eabi-g++", "-specs=rdimon.specs", "-x|c++|-DA")]
+    [InlineData("/opt/arm/bin/arm-none-eabi-g++", "--specs=nano.specs", "-x|c++|-DA|-isystem|/opt/arm/arm-none-eabi/include/newlib-nano")]
+    [InlineData("arm-none-eabi-g++", "--specs=nano.specs", null)]
+    [InlineData("/usr/bin/g++", "--specs=nano.specs", null)]
+    public void AnEmbeddedGccsOwnSpecs_AreLetThrough_WithTheFolderOneSays(string program, string specs, string? options)
+    {
+        using var temp = new TempDirectory();
+
+        var (question, refused) = new ClangCompile(temp.Path, temp.Combine("a.cpp"), [program, specs, "-DA", "a.cpp"]).Question();
+
+        Assert.Equal((options, options is null ? specs : null), (question is null ? null : string.Join('|', question.Options), refused));
     }
 
     /// <summary>
@@ -259,14 +319,15 @@ public sealed class ClangOptionsTests
     [InlineData("MSVC", "C:/VS/VC/Tools/MSVC/14.52.1/bin/Hostx64/x64/cl.exe", "", "--target=x86_64-pc-windows-msvc|/vctoolsdir|C:/VS/VC/Tools/MSVC/14.52.1|/TP|/D|A=1")]
     [InlineData("MSVC", "C:/VS/VC/Tools/MSVC/14.52.1/bin/Hostx64/arm64/cl.exe", "", "--target=aarch64-pc-windows-msvc|/vctoolsdir|C:/VS/VC/Tools/MSVC/14.52.1|/TP|/D|A=1")]
     [InlineData("GNU", "C:/mingw/bin/g++.exe", "C:/mingw/lib/gcc/x86_64-w64-mingw32/13.2.0", "--target=x86_64-w64-mingw32|--sysroot=C:/mingw|-x|c++|-x|c++|-D|A=1")]
-    [InlineData("GNU", "/usr/bin/c++", "/usr/lib/gcc/x86_64-linux-gnu/13", "--target=x86_64-linux-gnu|--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13|-x|c++|-x|c++|-D|A=1")]
+    [InlineData("GNU", "/usr/bin/c++", "/usr/lib/gcc/x86_64-linux-gnu/13", "--target=x86_64-linux-gnu|--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13|-stdlib=libstdc++|-x|c++|-x|c++|-D|A=1")]
+    [InlineData("GNU", "arm-none-eabi-g++", "/opt/arm/lib/gcc/arm-none-eabi/13.2.1", "--target=arm-none-eabi|--gcc-install-dir=/opt/arm/lib/gcc/arm-none-eabi/13.2.1|-stdlib=libstdc++|-x|c++|-x|c++|-D|A=1|-isystem|/opt/arm/arm-none-eabi/include/newlib-nano", "--specs=nano.specs")]
     [InlineData("Clang", "/usr/bin/clang++", "/usr/lib/gcc/x86_64-linux-gnu/13", "-x|c++|-x|c++|-D|A=1")]
-    public void ACMakeCompile_IsReadWithTheHeadersOfItsOwnCompiler(string id, string path, string links, string options)
+    public void ACMakeCompile_IsReadWithTheHeadersOfItsOwnCompiler(string id, string path, string links, string options, params string[] more)
     {
         using var temp = new TempDirectory();
         var cl = id == "MSVC";
         var compile = ClangCompile.Of(
-            new CMakeCompile("lib", "Debug", temp.Combine("a.cpp"), "CXX", new(path, id, cl, links.Length == 0 ? [] : [links]), [cl ? "/D" : "-D", "A=1"]), temp.Path);
+            new CMakeCompile("lib", "Debug", temp.Combine("a.cpp"), "CXX", new(path, id, cl, links.Length == 0 ? [] : [links]), [cl ? "/D" : "-D", "A=1", .. more]), temp.Path);
 
         Assert.Equal(options.Split('|'), compile.Question().Question!.Options);
     }

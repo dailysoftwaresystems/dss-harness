@@ -248,7 +248,7 @@ public sealed partial class HelpTests
         const string corrected = "An answer that reads, but that a check the engine runs on it next finds wrong - a plan check over the items it "
             + "gives, a class closure over its record, each by that check's own rules - is sent back in the same conversation with what the "
             + "check found, no repair counted, for as long as each answer is new; one that gives again an output it was sent back with is "
-            + "taken as given, for the check to record what is still wrong.";
+            + "taken as given, for the check to record what is still wrong. An output that does not read whole is held to those checks by its members that do, and what they find goes back in that same message.";
 
         Assert.Contains(corrected, prose, StringComparison.Ordinal);
         Assert.Contains(corrected, readme, StringComparison.Ordinal);

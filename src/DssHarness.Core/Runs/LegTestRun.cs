@@ -40,6 +40,7 @@ internal static class LegTestRun
             Tests = asked.Tests,
             ListTests = asked.ListTests,
             EachTest = asked.EachTest,
+            Finds = asked.Finds,
         };
     }
 

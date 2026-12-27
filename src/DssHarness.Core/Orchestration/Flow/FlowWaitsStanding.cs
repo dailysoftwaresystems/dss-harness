@@ -353,7 +353,7 @@ internal sealed record FlowWaitTurn
 /// <param name="TookBack">A take-back's entry: the id of the step the run took back; null for every other entry.</param>
 /// <param name="Raised">A take-back's entry, where a plan update raised the step's visit: true (<see cref="FlowAdmissionOrder.RaisedByUpdate"/>); null otherwise.</param>
 /// <param name="DrawnIn">A take-back's entry, where a pass drew the step: that pass (<see cref="FlowAdmissionOrder.DrawnIn"/>); null otherwise.</param>
-/// <param name="Place">A take-back's entry: the number of the step's declared step in the run's definition (<see cref="FlowAdmissionOrder.Place"/>); null for every other entry.</param>
+/// <param name="Place">A take-back's entry: the turn of the step's declared step in the run's definition (<see cref="FlowAdmissionOrder.Turn"/>); null for every other entry.</param>
 /// <param name="Made">A take-back's entry: the place the step's record took in the run's records (<see cref="FlowTakenBack.Made"/>); null for every other entry.</param>
 /// <param name="Weighed">A weighing's entry: true, where an admission walk weighed the steps a class's word or the hold had let out; null for every other entry.</param>
 /// <param name="At">When it turned, where that is not the line's own moment; null where it is.</param>
@@ -1199,7 +1199,7 @@ internal sealed record FlowWaitsStanding
 
     /// <summary>The entry that says the step <paramref name="id"/> was taken back where <paramref name="gone"/> says it stood, at <paramref name="at"/> where that is not its line's moment.</summary>
     private static FlowWaitEntry TookBackEntry(string id, FlowTakenBack gone, DateTimeOffset? at)
-        => new(TookBack: id, Raised: gone.Order.RaisedByUpdate ? true : null, DrawnIn: gone.Order.DrawnIn == 0 ? null : gone.Order.DrawnIn, Place: gone.Order.Place, Made: gone.Made, At: at);
+        => new(TookBack: id, Raised: gone.Order.RaisedByUpdate ? true : null, DrawnIn: gone.Order.DrawnIn == 0 ? null : gone.Order.DrawnIn, Place: gone.Order.Turn, Made: gone.Made, At: at);
 
     /// <summary>The entry that says the word of <paramref name="kind"/> turned to <paramref name="word"/>, at <paramref name="at"/> where that is not its line's moment.</summary>
     private static FlowWaitEntry ClassEntry(FlowWaitClass kind, string? word, DateTimeOffset? at)

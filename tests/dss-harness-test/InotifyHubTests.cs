@@ -98,7 +98,7 @@ public sealed class InotifyHubTests
 
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken), "the first span was never told");
+            Assert.True(entered.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken), "the first span was never told");
             goneSpan.Dispose();
         }
         finally
@@ -119,7 +119,7 @@ public sealed class InotifyHubTests
         public void Written(string fullPath)
         {
             entered.Set();
-            _ = release.Wait(TimeSpan.FromSeconds(30));
+            _ = release.Wait(TestBound.Hang.Span);
         }
 
         public void Named(string fullPath)
@@ -358,7 +358,7 @@ public sealed class InotifyHubTests
 
         const string Overflowed = "this process's inotify queue overflowed (fs.inotify.max_queued_events), so events were lost";
 
-        await WaitUntilAsync(() => first.Heard.Count > 0 && second.Heard.Count > 0);
+        await TestWaits.UntilAsync(() => first.Heard.Count > 0 && second.Heard.Count > 0, TestContext.Current.CancellationToken);
         Assert.Equal([(RecordingWatchSink.WasOverflowed, Overflowed)], first.Heard);
         Assert.Equal([(RecordingWatchSink.WasOverflowed, Overflowed)], second.Heard);
     }
@@ -438,7 +438,7 @@ public sealed class InotifyHubTests
 
         calls.FailRead(ioError);
         await WaitLostAsync(lost);
-        await WaitUntilAsync(() => calls.InstancesClosed.Count == 1);
+        await TestWaits.UntilAsync(() => calls.InstancesClosed.Count == 1, TestContext.Current.CancellationToken);
 
         Assert.Equal([first], calls.InstancesClosed);
 
@@ -497,16 +497,5 @@ public sealed class InotifyHubTests
     private static WatchTarget[] In(params string[] directories) => [.. directories.Select(directory => WatchTarget.Entries(directory))];
 
     private static Task WaitLostAsync(RecordingWatchSink sink)
-        => WaitUntilAsync(() => sink.Heard.Any(heard => heard.What == RecordingWatchSink.WasLost));
-
-    private static async Task WaitUntilAsync(Func<bool> done)
-    {
-        var deadline = System.Diagnostics.Stopwatch.StartNew();
-
-        while (!done())
-        {
-            Assert.True(deadline.Elapsed < TimeSpan.FromSeconds(30), "the hub never got there");
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-    }
+        => TestWaits.UntilAsync(() => sink.Heard.Any(heard => heard.What == RecordingWatchSink.WasLost), TestContext.Current.CancellationToken);
 }

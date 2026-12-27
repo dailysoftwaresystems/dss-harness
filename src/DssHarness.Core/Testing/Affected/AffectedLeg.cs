@@ -20,7 +20,7 @@ namespace DssHarness.Core.Testing.Affected;
 /// <param name="Units">The units chosen, each once, in the listing's order.</param>
 /// <param name="Doubts">What the ask says could not be told, then what this leg's match does, each once with why.</param>
 /// <param name="Whole">Whether every test of the leg runs, saying why (<see cref="WholeBecause"/>): a whole leg is given no choice.</param>
-/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - each member must be there but <see cref="WholeBecause"/>, <see cref="Runner"/>, <see cref="ByItems"/>, <see cref="Given"/>, <see cref="ReachedNothing"/>, <see cref="Owed"/>, <see cref="Asked"/>, <see cref="AsRan"/>, <see cref="Unbuilt"/>, <see cref="Filters"/>, <see cref="Off"/>, <see cref="ListedTests"/> and <see cref="ChosenTests"/>, as every writer of one writes each of the rest; the first two and the last two are left out where they are null, the next six where they are false, and each is read so; the three between are always written, and read as none from a line that says nothing of them.</remarks>
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - each member must be there but <see cref="WholeBecause"/>, <see cref="Runner"/>, <see cref="ByItems"/>, <see cref="Given"/>, <see cref="ReachedNothing"/>, <see cref="Owed"/>, <see cref="Asked"/>, <see cref="AsRan"/>, <see cref="Unbuilt"/>, <see cref="Filters"/>, <see cref="Off"/>, <see cref="ListedTests"/>, <see cref="ChosenTests"/> and <see cref="Newest"/>, as every writer of one writes each of the rest; the first two and the last three are left out where they are null, the next six where they are false, and each is read so; the three between are always written, and read as none from a line that says nothing of them.</remarks>
 public sealed record AffectedLeg(
     [property: JsonRequired] string Leg,
     [property: JsonRequired] int Listed,
@@ -138,6 +138,15 @@ public sealed record AffectedLeg(
     public string? Runner { get; init; }
 
     /// <summary>
+    /// How a test a report names is found in the listing it was chosen of (<see cref="Shards.ShardedTests.FoundIn"/>), for who
+    /// holds a run's reports to what was chosen (<c>AffectedProof</c>): of the process that listed it, and no record's.
+    /// <see langword="null"/> where it was not listed, where the run was not asked for it (<see cref="TestRequest.Finds"/>), and
+    /// of one read back.
+    /// </summary>
+    [JsonIgnore]
+    internal Func<Results.ReportedTest, string?>? Found { get; init; }
+
+    /// <summary>
     /// Whether it was given what the run's work items kept on it (<see cref="AffectedTests.Kept"/>) rather than chosen for one
     /// item's changes: its line says which.
     /// </summary>
@@ -180,6 +189,16 @@ public sealed record AffectedLeg(
     /// <see langword="null"/> where that is not told of each of them, and where the leg runs whole.
     /// </summary>
     public long? ChosenTests => Whole || ListedTests is null || Units is null || Units.Any(unit => unit?.Holds is null) ? null : Units.Sum(unit => (long)unit.Holds!.Value);
+
+    /// <summary>
+    /// How many of <see cref="Listed"/> the newest of the visits joined in it was given, where that is not what the joined choice itself says: it holds what earlier visits chose too, which the newest did not run.
+    /// Said only in a run's record of affected tests (<c>FlowAffectedTests.Joined</c>), and read through <see cref="Run"/>.
+    /// </summary>
+    public int? Newest { get; init; }
+
+    /// <summary>How many of the units it listed its newest visit was given: every one where it ran whole, and each a name of several units stands for.</summary>
+    [JsonIgnore]
+    public int Run => Newest ?? (Whole ? Listed : Units.Sum(unit => unit.Alike ?? 1));
 
     /// <summary>The units the leg is given, each once: none where it runs whole, which is given no choice.</summary>
     [JsonIgnore]
@@ -316,6 +335,7 @@ public sealed record AffectedLeg(
             : Filters.Any(string.IsNullOrWhiteSpace) ? $"leg '{Leg}' says it listed under a filter as a person wrote it that is empty"
             : Units.Any(unit => unit?.Source == AffectedSources.Filter) && Filters.Count == 0 ? $"leg '{Leg}' chose units its runner listed under a filter as a person wrote it, and says no such filter"
             : Listed < 0 ? $"leg '{Leg}' says it listed {Number(Listed)} units"
+            : Newest is < 0 ? $"leg '{Leg}' says its newest visit was given {Number(Newest.Value)} units"
             : Whole != (WholeBecause is not null) ? $"leg '{Leg}' says it runs whole and not why, or why and not that it does"
             : Units.Select(one => one is null ? $"leg '{Leg}' chooses a unit it says nothing of" : one.Problem()).FirstOrDefault(problem => problem is not null) is { } unit ? unit
             : Units.GroupBy(one => one.Name, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } same ? $"leg '{Leg}' chooses the unit '{same.Key}' twice"
@@ -355,15 +375,19 @@ public sealed record AffectedLeg(
 /// they were asked of; none where neither is so - a unit named, or one chosen with another.
 /// </param>
 /// <param name="Path">One path that selected it: the best to the first test that chose it, or to the program it runs, or one it runs with; none for a unit named.</param>
-/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - each member must be there but <see cref="Holds"/>, as every writer of one writes each of the rest: it is left out where it is null, and read so.</remarks>
+/// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocument"/>) - each member must be there but <see cref="Holds"/> and <see cref="Alike"/>, as every writer of one writes each of the rest: it is left out where it is null, and read so.</remarks>
 public sealed record AffectedUnit([property: JsonRequired] string Name, [property: JsonRequired] string Source, [property: JsonRequired] IReadOnlyList<string> Tests, [property: JsonRequired] IReadOnlyList<AffectedChange> Changes, [property: JsonRequired] IReadOnlyList<AffectedStep> Path)
 {
     /// <summary>How many tests its runner listed in it, each of which runs with it; <see langword="null"/> where it lists none by name, and where that is not told.</summary>
     public int? Holds { get; init; }
 
+    /// <summary>How many units of its listing are of its name, each of which runs with it, where more than one is; <see langword="null"/> where it is the one.</summary>
+    public int? Alike { get; init; }
+
     /// <summary>What is wrong with it, read as it may be from another machine's ledger; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Name) ? "a chosen unit names nothing"
+            : Alike is < 2 ? $"the unit '{Name}' says {Alike} units are of its name, and it says so of two or more alone"
             : !AffectedSources.All.Contains(Source, StringComparer.Ordinal) ? $"the unit '{Name}' comes from '{Source}', which is none of {string.Join(", ", AffectedSources.All)}"
             : Tests is null || Changes is null || Path is null ? $"the unit '{Name}' says it was chosen and not every list of what chose it"
             : null;

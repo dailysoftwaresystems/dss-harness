@@ -44,7 +44,7 @@ public static partial class CSharpBinder
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrEmpty(why);
 
-        var read = CSharpRazor.Is(input.Path) ? RazorExtractor.Read(input, null).Whole : CSharpExtractor.Read(CSharpExtractor.Name, input);
+        var read = CSharpRazor.Is(input.Path) ? RazorExtractor.Read(input, null).Whole : CSharpApps.Projected(CSharpExtractor.Read(CSharpExtractor.Name, input), input.Path, input.Text);
         return (lack is null ? read.UnboundBy(why) : read.UnboundBy(lack)).WithDigests(input.Text);
     }
 
@@ -58,7 +58,7 @@ public static partial class CSharpBinder
     /// what it alone would compile or be given bound by none: each file of it a build binds is marked so, once such a build,
     /// with why (<see cref="CodeGraphResolverMarks.PartlyBound"/>); a build making items of a type whose name its build tool
     /// does not tell (<see cref="CSharpCompiled.Untold"/>) leaves the files they name watched by none, and marks each file of
-    /// its project alike, naming each such name and why; a build whose listing is never kept (<see cref="CSharpCompiled.Unkept"/>)
+    /// its project alike, naming each such name and why; one that compiles what no sync makes (<see cref="CSharpCompiled.Unmade"/>) alike, naming it and why; a build whose listing is never kept (<see cref="CSharpCompiled.Unkept"/>)
     /// marks each file of its project alike, said by its kind (<see cref="Unwatched"/>) - one that depends on what is at a path
     /// the tool cannot watch - what decides what its evaluation imports, what a list's function looks at - naming the path and
     /// why, one that depends on what a call answers that no state the tool keeps tells naming the call, and one read with what
@@ -98,7 +98,8 @@ public static partial class CSharpBinder
     /// <param name="cancellationToken">Stops the bind before its next file.</param>
     /// <param name="together">How many files are read or bound at once: as many as a sync reads where null (<see cref="CodebaseGraphService.ReadTogether"/>). What the bind gives is the same whatever it is.</param>
     /// <param name="read">Called once every file is read and its declarations added, before any reference is bound: what has the other compilers' shares add theirs; nothing where null.</param>
-    internal static CompilerBound Bind(IReadOnlyList<CSharpCompiled> compiled, string root, HashSet<string> repository, CSharpAssemblies assemblies, IReadOnlySet<string>? only = null, CompilerKnown? known = null, CompilerIds? shared = null, Action? read = null, IReadOnlySet<string>? files = null, CancellationToken cancellationToken = default, int? together = null)
+    /// <param name="taken">Given each file as it is bound, by several threads at once: true where it takes the extract, which the bind then holds no more and answers not. Null where the bind answers every one.</param>
+    internal static CompilerBound Bind(IReadOnlyList<CSharpCompiled> compiled, string root, HashSet<string> repository, CSharpAssemblies assemblies, IReadOnlySet<string>? only = null, CompilerKnown? known = null, CompilerIds? shared = null, Action? read = null, IReadOnlySet<string>? files = null, CancellationToken cancellationToken = default, int? together = null, Func<string, FileExtract, bool>? taken = null)
     {
         ArgumentNullException.ThrowIfNull(compiled);
         ArgumentException.ThrowIfNullOrEmpty(root);
@@ -144,6 +145,11 @@ public static partial class CSharpBinder
             if (build.Untold.Count > 0)
             {
                 Mark(build.Project, $"its build for {build.TargetFramework} makes items of a type its build tool tells no name of - {string.Join("; ", build.Untold)} - so no file they name is watched");
+            }
+
+            if (build.Unmade.Count > 0)
+            {
+                Mark(build.Project, $"its build for {build.TargetFramework} compiles what a sync does not make - {string.Join("; ", build.Unmade)} - so what names it is bound to nothing");
             }
 
             if (build.Unkept is { } unkept)
@@ -262,7 +268,7 @@ public static partial class CSharpBinder
         read?.Invoke();
 
         var across = AcrossOf(compiled);
-        var bound = new Dictionary<string, Made>(StringComparer.Ordinal);
+        var bound = new Dictionary<string, FileExtract>(StringComparer.Ordinal);
         var collections = new Dictionary<(Compilation Compilation, CollectionKey Key), List<string>>();
 
         // The fixtures each compilation defines a test framework's collection by, by the key each says it by - the name the
@@ -288,14 +294,18 @@ public static partial class CSharpBinder
         // and the lines of it, are held while that file is bound alone (CSharpReadSites.LetGo). The files are bound side by
         // side, and each the builds of one after another: the readings of one file are joined in the
         // builds' order, and a place in its code is known by the first build that declares there.
-        foreach (var (path, made) in SideBySide.Each(
+        foreach (var (path, extract) in SideBySide.Each(
             [.. written.Where(file => files?.Contains(file.Path) != false).GroupBy(file => file.Path, StringComparer.Ordinal)],
-            builds => (Path: builds.Key, Made: BoundIn(builds)),
+            builds => (Path: builds.Key, Extract: BoundIn(builds).Extract is var extract && taken?.Invoke(builds.Key, extract) == true ? null : extract),
             cancellationToken,
             together))
         {
             Work.Step();
-            bound[path] = made;
+
+            if (extract is not null)
+            {
+                bound[path] = extract;
+            }
         }
 
         // Each source that is no file of the repository's, once every written file is bound: what each says is kept as what its
@@ -307,7 +317,7 @@ public static partial class CSharpBinder
         }
 
         return new CompilerBound(
-            bound.ToDictionary(file => file.Key, file => file.Value.Extract, StringComparer.Ordinal),
+            bound,
             owns.ToDictionary(project => project.Key, project => project.Value.Built(), assemblies.Paths),
             builds.ToDictionary(project => project.Key, project => (IReadOnlyList<CompilerBuild>)project.Value, assemblies.Paths));
 

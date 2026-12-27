@@ -359,16 +359,25 @@ public sealed record FlowAnswer(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] int? Times,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Then)
 {
+    /// <summary>
+    /// What the answer is given as long as, in the place of a count: <see cref="StepProgress.Word"/>, a context's limit
+    /// compacted as long as each conversation came further than those before it; null for an answer that is counted, or that
+    /// ends the matter.
+    /// </summary>
+    public string? While { get; init; }
+
     /// <summary>How many times the answer is given and no more, where it lets the same thing go on (<see cref="WorkflowValidator.GoesOn"/>); none for one that ends the matter, which is given whenever the question comes.</summary>
     public int Counted() => WorkflowValidator.GoesOn.Contains(Answer, StringComparer.Ordinal) ? Times ?? 1 : 0;
 
     /// <summary>
     /// What is answered once <paramref name="given"/> of it were given, and whether that is one more of those counted: the
-    /// answer, then its <see cref="Then"/> once its times are spent; null where a person is asked.
+    /// answer, then its <see cref="Then"/> once its times are spent, or the work no more came further; null where a person is asked.
     /// </summary>
     /// <param name="given">How many times it was given before, where it is counted.</param>
-    public (string? Answer, bool Counted) After(int given)
-        => WorkflowValidator.GoesOn.Contains(Answer, StringComparer.Ordinal)
+    /// <param name="moved">Whether the work asked about came further since it was last asked (<see cref="StepProgress"/>).</param>
+    public (string? Answer, bool Counted) After(int given, bool moved)
+        => While is not null ? (moved ? Answer : Then, false)
+            : WorkflowValidator.GoesOn.Contains(Answer, StringComparer.Ordinal)
             ? given < Counted() ? (Answer, true) : (Then, false)
             : (Answer, false);
 }
@@ -795,6 +804,13 @@ public sealed record WorkflowStep
     /// <summary>The step's type, checked against <see cref="WorkflowStepTypes"/>; absent on a group.</summary>
     public string? Type { get; init; } = null;
 
+    /// <summary>
+    /// How long the step works, in seconds: the median of the repository's ended runs at the model and effort it begins with
+    /// (<see cref="FlowStepWorks"/>), given it as a run begins and frozen with its definition, so every session and every reader of the run
+    /// orders its steps alike (<see cref="FlowScope.Placed.Turn"/>). No key of a workflow's; null where no run says.
+    /// </summary>
+    public double? Took { get; init; } = null;
+
     /// <summary>The group's own steps; a group has these and no <see cref="Type"/>.</summary>
     public IReadOnlyList<WorkflowStep> Steps { get; init; } = [];
 
@@ -995,6 +1011,12 @@ public sealed record WorkflowStep
     /// repository keeps any. Said by the step that begins the work: one that goes on with it is given what it is given.
     /// </summary>
     public bool? FilesIssues { get; init; } = null;
+
+    /// <summary>
+    /// Which audit the step is, where the tests its answer names for the run's work items (<see cref="FlowTestNames"/>) are kept with them and run
+    /// (<see cref="Testing.Affected.AffectedNamers.Audits"/>); null where the engine reads none of its answer.
+    /// </summary>
+    public string? NamesTests { get; init; } = null;
 
     /// <summary>
     /// Whether a <c>create-agent</c> step waits until each issue met that was there before the run is decided and its fix has
@@ -1455,6 +1477,12 @@ public sealed record WorkflowStep
 
     /// <summary>Whether only a person may answer, and no configuration answers beforehand.</summary>
     public bool? Person { get; init; } = null;
+
+    /// <summary>The options of a pause step that have the loop around it go round once more, past its bound too.</summary>
+    public IReadOnlyList<string> AnotherRound { get; init; } = [];
+
+    /// <summary>The options of a pause step that end the loop it is directly in as it stands, its until still false.</summary>
+    public IReadOnlyList<string> EndsTheLoop { get; init; } = [];
 
     /// <summary>An expression yielding a list of questions to show under the step's own.</summary>
     public string? Questions { get; init; } = null;

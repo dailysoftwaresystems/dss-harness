@@ -98,6 +98,9 @@ internal sealed class FlowRounds
             : held;
     }
 
+    /// <summary>The names of the work items the rounds hold.</summary>
+    public IEnumerable<string> Names => _named.Keys;
+
     /// <summary>The newest instance of the work item named <paramref name="name"/>: the last of its name in the newest round that holds one; null where none does.</summary>
     /// <param name="name">The work item's name.</param>
     public Scope? ItemNamed(string name)

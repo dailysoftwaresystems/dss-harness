@@ -190,15 +190,24 @@ public static class FlowClaims
     /// The claims an asking of the run's advisor holds until the loop has read its end (<c>Advising.Ended</c>) or let it go: read on the tree of the agent the asking step
     /// works in, where the advice works and which it only reads - so no step's start brings that tree elsewhere, and no
     /// step writes it, under the advice, while every step that only shares it runs beside - and nothing where the asking
-    /// step works in no agent, the advice then working in a directory of its own. The asking step holds nothing while it
+    /// step works in no agent, the advice then reading a copy of the main tree's HEAD (<see cref="AdvisorCopies"/>) - but read on
+    /// the main tree where that step is a <c>commit</c> (<see cref="AdvisedOnMain"/>). The asking step holds nothing while it
     /// waits on its question, the advice's claim apart.
     /// </summary>
     /// <param name="tree">
     /// The tree of the agent the asking step works in, as the step's own claims name it - by the declaration, for a reading
     /// step that goes on with its own work; null where it works in none.
     /// </param>
-    public static IReadOnlyList<FlowClaim> OfAdvice(string? tree)
-        => tree is null ? [] : [new(tree, FlowClaimKind.Read)];
+    /// <param name="type">The asking step's type; null for the run's own question.</param>
+    public static IReadOnlyList<FlowClaim> OfAdvice(string? tree, string? type)
+        => tree is not null ? [new(tree, FlowClaimKind.Read)] : AdvisedOnMain(type) ? [new(Main, FlowClaimKind.Read)] : [];
+
+    /// <summary>
+    /// Whether the advisor asked by a step of <paramref name="type"/> that works in no agent's tree reads the live main
+    /// checkout: a <c>commit</c> step's question is about the very change that is in no commit yet, and no other's is.
+    /// </summary>
+    /// <param name="type">The step's type; null for the run's own question.</param>
+    internal static bool AdvisedOnMain(string? type) => type == "commit";
 
     /// <summary>The step's type, where it names one.</summary>
     private static WorkflowStepTypes.StepType? TypeOf(WorkflowStep step)

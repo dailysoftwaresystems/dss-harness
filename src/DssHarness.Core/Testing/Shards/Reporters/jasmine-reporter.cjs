@@ -8,13 +8,23 @@
 // the ones the filter left out with status 'excluded' - those are no test of the run, and are named apart, each a
 // <property name="excluded"> of the suite, so the harness holds every spec jasmine defined to its listing; specStarted
 // comes for excluded specs too and is not counted; jasmineDone comes before jasmine exits, so the file is written there
-// and not by a stream, which would lose its tail. A character XML cannot hold is written as U+FFFD, and a line's end or
+// and not by a stream, which would lose its tail. What failed outside a spec - what a suite, or the run, set up or took
+// down, or expected there - jasmine tells in suiteDone and jasmineDone alone, and it fails the run: each is named apart too,
+// a <property name="outside">, so a run that failed by it is never taken for one its specs alone failed. A character XML cannot hold is written as U+FFFD, and a line's end or
 // a tab by its number, which a reader keeps in an attribute.
 const fs = require('node:fs');
 
 const out = process.env.DSSHARNESS_REPORT;
 const specs = [];
 const excluded = [];
+const outside = [];
+
+function failedOutside(where, failures) {
+  for (const failure of failures || []) {
+    outside.push(`${where}: ${failure.message}`);
+    process.stdout.write(`failed outside a spec, in ${where}: ${failure.message}\n`);
+  }
+}
 
 function escaped(text) {
   return String(text)
@@ -42,7 +52,13 @@ module.exports = class HarnessReporter {
     }
   }
 
+  suiteDone(result) {
+    failedOutside(result.fullName, result.failedExpectations);
+  }
+
   jasmineDone(summary) {
+    failedOutside('the whole run', summary.failedExpectations);
+
     if (!out) {
       return;
     }
@@ -56,6 +72,7 @@ module.exports = class HarnessReporter {
       `<testsuite name="jasmine" ${counts}>`,
       '  <properties>',
       ...excluded.map((name) => `    <property name="excluded" value="${escaped(name)}"/>`),
+      ...outside.map((failure) => `    <property name="outside" value="${escaped(failure)}"/>`),
       '  </properties>',
     ];
 

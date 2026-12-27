@@ -30,11 +30,12 @@ public sealed class RunLockTests
 
         await using var held = await runLock.AcquireAsync(layout, Request(LockScope.TreeExclusive, "sync"), TestContext.Current.CancellationToken);
 
-        var watch = Stopwatch.StartNew();
+        // It never waits: held to the end of this row, a lock it waited for would never come, and blocking for hours is
+        // worse than a refusal somebody can act on.
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => runLock.AcquireAsync(
             layout,
             Request(LockScope.TreeExclusive, "build"),
-            TestContext.Current.CancellationToken));
+            TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
 
         Assert.Equal(HarnessExit.Refused, refusal.ExitCode);
 
@@ -45,9 +46,6 @@ public sealed class RunLockTests
             StringComparison.Ordinal);
         Assert.DoesNotContain(Environment.MachineName, refusal.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("running 'sync'", refusal.Message, StringComparison.Ordinal);
-
-        // It never waits: blocking for hours is worse than a refusal somebody can act on.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"the refusal took {watch.Elapsed}");
     }
 
     /// <summary>
@@ -746,7 +744,9 @@ public sealed class RunLockTests
         var forcing = LockForceKit.Now(LockForce.Given, runLock, layout);
 
         await first.DisposeAsync();
-        await Task.Delay(20, token);
+
+        // The hold taken since begins at a later time, however coarse this machine's clock is.
+        await TestWaits.UntilAsync(() => DateTimeOffset.UtcNow > first.Entry.Holder.TakenUtc.AddMilliseconds(1), token);
         await using var since = await runLock.AcquireAsync(layout, again ? other : Request(LockScope.TreeExclusive, "test"), token);
 
         var refused = await runLock.TryAcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), forcing, token);
@@ -2089,6 +2089,90 @@ public sealed class RunLockTests
         RunId = RunId.New(),
         Command = "test",
     };
+
+    /// <summary>
+    /// A run lock being written leaves nothing git lists: a status asked while each write of it is under way, as one is that
+    /// makes an agent beside a run, names no file. Red where the write's temporary is made beside the lock, which git
+    /// ignores by its name alone.
+    /// </summary>
+    [Fact]
+    public async Task TheLockBeingWritten_IsNoFileGitLists()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        await factory.InitializeHarnessAsync(temp.Path, token);
+        await factory.CommitAllAsync(temp.Path, "files", token);
+        var layout = Layout(temp);
+        var listed = new List<string>();
+        var writes = 0;
+        var files = new LookedAtAsWritten(factory.FileSystem, layout.LockFile, () =>
+        {
+            writes++;
+            listed.AddRange(factory.GitClient.GetStatusAsync(temp.Path, token).GetAwaiter().GetResult().Select(entry => entry.Path.Text));
+        });
+        var runLock = new RunLock(files, factory.Output, factory.Identity, factory.HostCopyRecord);
+
+        await using (await runLock.AcquireAsync(layout, Building("x86_64-gcc-debug"), token))
+        {
+        }
+
+        Assert.True(writes > 0, "the lock was never written");
+        Assert.Empty(listed);
+    }
+
+    /// <summary>
+    /// No file of a tree's harness directory itself that the file system writes whole by its path is listed by git while it
+    /// is written: its temporary lies in the sync pieces directory, whatever name git ignores or tracks. Red
+    /// where it is made beside the file.
+    /// </summary>
+    [Theory]
+    [InlineData(HarnessLayout.LockFileName)]
+    [InlineData(HarnessLayout.SyncedCopyMarkerName)]
+    [InlineData("config.json")]
+    public async Task AFileOfTheHarnessDirectoryBeingWritten_IsNoFileGitLists(string name)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        await factory.InitializeHarnessAsync(temp.Path, token);
+        await factory.CommitAllAsync(temp.Path, "files", token);
+        var file = temp.Combine(HarnessLayout.DirectoryName, name);
+        var held = File.Exists(file) ? await File.ReadAllBytesAsync(file, token) : "{}\n"u8.ToArray();
+        BesideRecord.MakeDirectoryOf(factory.FileSystem, file);
+        IReadOnlyList<string>? listed = null;
+
+        factory.FileSystem.WriteAtomic(
+            file,
+            stream =>
+            {
+                stream.Write(held);
+                listed = [.. factory.GitClient.GetStatusAsync(temp.Path, token).GetAwaiter().GetResult().Select(entry => entry.Path.Text)];
+            },
+            token);
+
+        Assert.Empty(listed!);
+        Assert.Equal(held, await File.ReadAllBytesAsync(file, token));
+        Assert.DoesNotContain(Directory.EnumerateFiles(temp.Combine(HarnessLayout.DirectoryName), "*", SearchOption.AllDirectories), made => made.Contains(".tmp-", StringComparison.Ordinal));
+    }
+
+    /// <summary>Calls <paramref name="look"/> while each whole write of <paramref name="file"/> is under way, its temporary made and not yet in place.</summary>
+    private sealed class LookedAtAsWritten(IFileSystem inner, string file, Action look) : PassThroughFileSystem(inner)
+    {
+        public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+            => base.WriteAtomic(
+                path,
+                stream =>
+                {
+                    write(stream);
+
+                    if (path == file)
+                    {
+                        look();
+                    }
+                },
+                cancellationToken);
+    }
 
     private static LockRequest Building(string variant) => new()
     {

@@ -31,22 +31,34 @@ public sealed class CodebaseAffectedLacks
     /// <summary>
     /// The changed files of code that were not read, whatever stopped it - a program that holds one, a reader or a compiler that failed -, by the graph (<see cref="CodebaseAffectedIndex.IsUnread"/>), as each path that leads to a changed file by a link is
     /// (<paramref name="led"/>), or as what changed of them was told (<paramref name="untold"/>), as one lack for the languages each may be code of: what such a file declares, or declared, is not known, nor what comes to it, so any test that may be built on it may be one
-    /// it changed. None of a file of no code, whose changes come to what reads it alone.
+    /// it changed. None of a file of no code, whose changes come to what reads it alone, nor of a path a link leads by that no project builds nor, by its language's implementation, may (<see cref="ICodeGraphExtractor.MayTakeIn"/>).
     /// </summary>
+    /// <param name="queries">The view.</param>
     /// <param name="index">The view's index.</param>
     /// <param name="changes">What changed.</param>
     /// <param name="led">Each other path that leads to a file of them.</param>
     /// <param name="untold">What of them could not be told.</param>
-    internal static IReadOnlyList<GraphLacking> Unread(CodebaseAffectedIndex index, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<string> led, IReadOnlyList<GraphAffectedDoubt> untold)
+    internal static IReadOnlyList<GraphLacking> Unread(CodebaseGraphQueries queries, CodebaseAffectedIndex index, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<string> led, IReadOnlyList<GraphAffectedDoubt> untold)
     {
-        // Of what is untold only a link the change took away is taken for what is below it: a repository of its own is no code of a project here.
-        var links = untold.Where(doubt => doubt.Link).Select(doubt => doubt.Path).ToHashSet(StringComparer.Ordinal);
+        // Of what is untold a link or a submodule the change moved or took away is taken for what is below it: a repository of its own that git does not track is no code of a project here.
+        var below = untold.Where(doubt => doubt.Below).Select(doubt => doubt.Path).ToHashSet(StringComparer.Ordinal);
+        var through = led.ToHashSet(StringComparer.Ordinal);
+        var takes = new Dictionary<string, Func<string, bool>>(StringComparer.Ordinal);
 
         return [.. Work.Each(changes).Where(change => !change.Rebound).Select(change => change.Path).Where(index.IsUnread).Concat(untold.Select(doubt => doubt.Path).Where(path => path.Length > 0)).Concat(led).Distinct(StringComparer.Ordinal)
-            .Select(path => (Path: path, Languages: index.LanguagesOf(path, links.Contains(path)))).Where(file => file.Languages.Count > 0)
+            .Select(path => (Path: path, Languages: Built(path, index.LanguagesOf(path, below.Contains(path))))).Where(file => file.Languages.Count > 0)
             .GroupBy(file => ReportText.Listed(file.Languages, "or"), file => file.Path, StringComparer.Ordinal).OrderBy(of => of.Key, StringComparer.Ordinal)
             .Select(of => new GraphLacking(new ExtractLack($"changed {of.Key} that could not be read", "what stopped it is said of each file"), [.. of.Order(StringComparer.Ordinal)]) { FilesAlone = true })];
+
+        IReadOnlyList<string> Built(string path, IReadOnlyList<string> languages)
+            => languages.Count == 0 || !through.Contains(path) || index.BuildersOf(path).Count > 0 ? languages : [.. languages.Where(language => Takes(language)(path))];
+
+        Func<string, bool> Takes(string language)
+            => takes.TryGetValue(language, out var known) ? known : takes[language] = CodeGraphExtractors.OfThisBuild.All.First(of => of.Language == language).MayTakeIn(Standing(queries));
     }
+
+    /// <summary>The files <paramref name="queries"/>' view holds, for what an implementation is asked of their project files.</summary>
+    internal static CodeFilesStanding Standing(CodebaseGraphQueries queries) => new([.. queries.Files.Where(file => file.Value.State != CodeFileStates.Link).Select(file => file.Key)], queries.ExtractOf, queries.Root.LinkOf, queries.Root.Paths);
 
     /// <summary>Each lack, in order.</summary>
     public IReadOnlyList<GraphLacking> Lacking { get; }

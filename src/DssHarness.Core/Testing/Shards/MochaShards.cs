@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -5,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -113,6 +115,94 @@ public sealed class MochaShards : ITestShardStrategy
     /// <inheritdoc/>
     /// <remarks>mocha has one reporter, the <c>json</c> one a shard's report is written by: its console holds no summary.</remarks>
     public bool PrintsItsSummary => false;
+
+    /// <summary>The releases of mocha whose own code was read for what a run of it ends with.</summary>
+    private static readonly RunnerReleases Releases = RunnerReleases.Lines("mocha", new Version(12, 0));
+
+    /// <summary>The most failures mocha says by its exit code, which it ends with for more too.</summary>
+    private const int Most = 255;
+
+    /// <summary>With it, mocha ends 1 however many failed.</summary>
+    private const string Posix = "--posix-exit-codes";
+
+    /// <summary>Takes back what a configuration file or <c>MOCHA_OPTIONS</c> says of <see cref="Posix"/>.</summary>
+    private const string NoPosix = "--no-posix-exit-codes";
+
+    /// <summary>The line Node.js ends its word of an error nothing caught with, on stderr (seen of 26.15.1).</summary>
+    private static readonly Regex Uncaught = LinearRegex.Compile(@"^Node\.js v[0-9]+\.[0-9]+\.[0-9]+\s*$");
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of mocha 12.0.3's own code (<c>run-helpers.cjs</c>, <c>mocha.cjs</c>, <c>runner.js</c>): it ends with how many
+    /// failures it counted, 255 at most, one more where what its global teardown runs threw; and its JSON report counts those
+    /// of its tests and of its hooks, a hook's named by no test (<see cref="LegRed.Unnamed"/>). An error nothing caught once its
+    /// tests ended leaves that code as it is, for mocha sets it as Node.js ends, and is said on stderr alone. A configuration
+    /// file or <c>MOCHA_OPTIONS</c> that asks for <see cref="Posix"/> has it only where mocha starts itself again for an option
+    /// of Node.js's (<c>bin/mocha.js</c>), and the command's <see cref="NoPosix"/>, which each shard is given, takes it back.
+    /// </remarks>
+    public string? Tells
+        => $"its exit code, how many failures it counted, where that is as many as its JSON report counts and under {Most}, the most it says, {Posix} is not given, with which it ends 1 however many "
+            + $"failed, and which a shard's {NoPosix} takes back where a configuration file asks for it, it says it is a final release {Releases.Said}, asked with --version, its report holds an outcome of each test it was dealt, and what it wrote to stderr, kept apart from its "
+            + "stdout, holds no line of Node.js's version alone, with which Node.js ends its word of an error nothing caught";
+
+    /// <inheritdoc/>
+    public async Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (ended.Unreported is { } unreported)
+        {
+            return unreported;
+        }
+
+        var start = StartOf(ended.Tests, ended.Command)!;
+
+        if (Options.Read(start.Own).Gives(Posix))
+        {
+            return $"it was given {Posix}, with which mocha ends 1 however many failed";
+        }
+
+        int? counted = null;
+
+        if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream => counted = Failures(stream)) is { } unread)
+        {
+            return unread;
+        }
+
+        if (counted is not { } failures)
+        {
+            return "its report does not count its failures";
+        }
+
+        if (ended.ExitCode != failures || failures >= Most)
+        {
+            return $"mocha ended {ended.Code}, and it ends with how many failures it counted, {Most} at most, where its report counts {failures.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        try
+        {
+            if (ended.Output.Errors is not { } errors)
+            {
+                return "what it wrote to stderr was not kept apart from what it wrote to stdout, so whether an error nothing caught came once its tests ended is not read";
+            }
+
+            if (errors.Lines().Any(line => Uncaught.IsMatch(line)))
+            {
+                return "it wrote to stderr what Node.js ends its word of an error nothing caught with, which mocha's exit code does not say";
+            }
+        }
+        catch (Execution.PhaseOutputUnreadException ex)
+        {
+            return $"what it wrote to stderr could not be read: {ex.Message.TrimEnd('.')}";
+        }
+
+        return await Releases.UnreadAsync(ended, start.Program, [.. start.Before, "--version"], answer => answer.Trim(), cancellationToken).ConfigureAwait(false);
+
+        static int? Failures(Stream report)
+            => JsonDepth.ParseDocument(report).RootElement is { ValueKind: JsonValueKind.Object } root
+                && root.TryGetProperty("stats", out var stats) && stats.ValueKind == JsonValueKind.Object
+                && stats.TryGetProperty("failures", out var failures) && failures.ValueKind == JsonValueKind.Number && failures.TryGetInt32(out var count) ? count : null;
+    }
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Mocha];
@@ -262,9 +352,12 @@ public sealed class MochaShards : ITestShardStrategy
         var words = Options.Read(StartOf(tests, run.Command)!.Own);
         var report = Path.Combine(run.Results, ReportName);
 
+        // The command's own word stands: mocha takes it whatever else it is given.
+        IReadOnlyList<string> counted = words.Gives(Posix, NoPosix) ? [] : [NoPosix];
+
         return run with
         {
-            Command = StartOf(tests, run.Command)!.Giving(run.Command, words.With([$"{Grep}=^(?:{string.Join('|', titles.Select(Regex.Escape))})$", Reporter, Json, ReporterOption, $"{Output}={report}"], null, Reporter, ReporterOption)),
+            Command = StartOf(tests, run.Command)!.Giving(run.Command, words.With([$"{Grep}=^(?:{string.Join('|', titles.Select(Regex.Escape))})$", .. counted, Reporter, Json, ReporterOption, $"{Output}={report}"], null, Reporter, ReporterOption)),
             Report = ShardReports.At(tests, report, tests.Start),
         };
     }

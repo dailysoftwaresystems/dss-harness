@@ -819,7 +819,7 @@ public sealed class FlowOthersTests
         var refresh = new WorkflowStep { Name = "refresh", Type = "refresh", Others = "one" };
 
         Assert.Equal([new FlowClaim("a2", FlowClaimKind.Write)], FlowClaims.Of(rebase, new Facts(), "a2"));
-        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Write), new FlowClaim("a3", FlowClaimKind.Write)], FlowClaims.Of(refresh, new Facts(), "a3"));
+        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Read), new FlowClaim("a3", FlowClaimKind.Write)], FlowClaims.Of(refresh, new Facts(), "a3"));
         Assert.Empty(FlowClaims.Of(rebase, new Facts(), agent: null));
     }
 
@@ -836,9 +836,9 @@ public sealed class FlowOthersTests
         Assert.True(rebase.WorksOnTargets);
         Assert.Null(rebase.AgentStep);
         Assert.Equal([new FlowClaim("a2", FlowClaimKind.Write)], FlowClaims.Of(rebase, new Facts(), "a2"));
-        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Write), new FlowClaim("a3", FlowClaimKind.Write)], FlowClaims.Of(refresh, new Facts(), "a3"));
+        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Read), new FlowClaim("a3", FlowClaimKind.Write)], FlowClaims.Of(refresh, new Facts(), "a3"));
         Assert.Empty(FlowClaims.Of(rebase, new Facts(), agent: null));
-        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Write)], FlowClaims.Of(refresh, new Facts(), agent: null));
+        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Read)], FlowClaims.Of(refresh, new Facts(), agent: null));
     }
 
     /// <summary>A run takes its agents in turn by the number each name carries - a2 before a10 - and every other name after them.</summary>

@@ -859,6 +859,9 @@ public static class AffectedTests
         // How many tests the units of a name hold, together: a name chosen is given every unit of it. None where one names none.
         private readonly Dictionary<string, int?> _holds = new(StringComparer.Ordinal);
 
+        // How many units each name has.
+        private readonly Dictionary<string, int> _alike = new(StringComparer.Ordinal);
+
         public Chooser(TestListing listing)
         {
             _units = listing.Units;
@@ -873,6 +876,7 @@ public static class AffectedTests
 
                 _holds[unit.Name] = _holds.TryGetValue(unit.Name, out var others) ? others + holds : holds;
                 Tests = at == 0 ? holds : Tests + holds;
+                _alike[unit.Name] = _alike.GetValueOrDefault(unit.Name) + 1;
 
                 if (_place.TryAdd(unit, at) && unit.Together is { } key)
                 {
@@ -951,7 +955,7 @@ public static class AffectedTests
         }
 
         /// <summary>Every unit chosen, each name once, in the listing's order.</summary>
-        public IReadOnlyList<AffectedUnit> Picked() => [.. _chosen.OfType<Choosing>().Distinct().Select(one => one.Unit()).Select(unit => unit with { Holds = _holds[unit.Name] })];
+        public IReadOnlyList<AffectedUnit> Picked() => [.. _chosen.OfType<Choosing>().Distinct().Select(one => one.Unit()).Select(unit => unit with { Holds = _holds[unit.Name], Alike = _alike[unit.Name] is > 1 and var alike ? alike : null })];
 
         private Choosing Named(int at, string source, IReadOnlyList<AffectedStep> path)
             => _byName.TryGetValue(_units[at].Name, out var same) ? same : _byName[_units[at].Name] = new Choosing(_units[at], source, path);

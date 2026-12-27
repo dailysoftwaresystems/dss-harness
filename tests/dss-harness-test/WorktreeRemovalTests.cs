@@ -1463,7 +1463,6 @@ public sealed class WorktreeRemovalTests
                 {
                     // The interruption arrives once the record is cleared, just before verification.
                     interruption.Cancel();
-                    Thread.Sleep(100);
                 }
 
                 return result;
@@ -2815,10 +2814,11 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         TimeSpan limit,
         ProcessIsolation? isolation,
         IReadOnlyDictionary<string, string>? values,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action? started = null)
     {
         BeforeEveryCall?.Invoke();
-        return inner.RunWithHooksAsync(directory, arguments, limit, isolation, values, cancellationToken);
+        return inner.RunWithHooksAsync(directory, arguments, limit, isolation, values, cancellationToken, started);
     }
 
     /// <summary>Every git command that reached a remote, with the values set in its environment, in order.</summary>

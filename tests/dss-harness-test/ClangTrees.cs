@@ -41,6 +41,23 @@ internal static class ClangTrees
         }));
 
     /// <summary>
+    /// Where the stand-ins of the frameworks' headers stand, one place for every tree this process binds, as a machine's
+    /// libraries stand still between two binds: clang names some of what a header declares by the header's whole path.
+    /// Below what is removed as the process ends (<see cref="TestHost.UserStateDirectory"/>).
+    /// </summary>
+    private static readonly Lazy<string> Frameworks = new(() =>
+    {
+        var folder = Path.Combine(TestHost.UserStateDirectory, "clang-frameworks");
+
+        foreach (var (path, text) in ClangFrameworks.Headers)
+        {
+            Write(folder, path, text);
+        }
+
+        return folder;
+    });
+
+    /// <summary>
     /// What the resolver makes of each C and C++ file of <paramref name="files"/>, by its path, each source compiled by one build
     /// with the stand-ins of the frameworks' headers (<see cref="ClangFrameworks"/>) on its include path, C++ as of 2017 whatever a clang takes by itself. Refused where clang
     /// cannot read one, with its words, as a fixture is what it is of alone; skipped where the machine's clang is too old for its own toolset's headers, and no other is named.
@@ -50,7 +67,6 @@ internal static class ClangTrees
         var token = TestContext.Current.CancellationToken;
         var clang = ClangReadersTests.ClangAsync().GetAwaiter().GetResult();
         using var temp = new TempDirectory();
-        using var frameworks = new TempDirectory();
         var entries = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal);
 
         foreach (var (path, text) in files)
@@ -62,12 +78,7 @@ internal static class ClangTrees
                 : new CodeGraphFileEntry(blob, CodeFileStates.Listed, text.Length);
         }
 
-        foreach (var (path, text) in ClangFrameworks.Headers)
-        {
-            Write(frameworks.Path, path, text);
-        }
-
-        Write(temp.Path, $"{Build}/{ClangCompiles.FileName}", CompilesOf(temp.Path, files.Where(file => IsCompiled(file.Path)).Select(file => (file.Path, (string[])[.. file.Path.EndsWith(".c", StringComparison.Ordinal) ? [] : (string[])["-std=c++17"], "-isystem", frameworks.Path]))));
+        Write(temp.Path, $"{Build}/{ClangCompiles.FileName}", CompilesOf(temp.Path, files.Where(file => IsCompiled(file.Path)).Select(file => (file.Path, (string[])[.. file.Path.EndsWith(".c", StringComparison.Ordinal) ? [] : (string[])[file.Text.Contains("co_return", StringComparison.Ordinal) ? "-std=c++20" : "-std=c++17"], "-isystem", Frameworks.Value]))));
 
         var runner = ClangReadersTests.Runner;
         var resolvers = new CodeGraphResolvers([Resolver(clang)], runner);
@@ -85,6 +96,43 @@ internal static class ClangTrees
         return refused.Count == 0
             ? bound.ToDictionary(file => file.Key, file => file.Value.Extract, StringComparer.Ordinal)
             : throw new InvalidOperationException($"A bound fixture does not compile: {string.Join("; ", refused)}");
+    }
+
+    /// <summary>
+    /// What CMake's file API answers of a build of the tree at <paramref name="root"/> that makes <paramref name="targets"/>, by the file each answer stands in, as CMake 4 writes it: the
+    /// <paramref name="configure"/>th configure of its build directory, compiling each source with <paramref name="options"/>.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> Answers(string root, int configure, string options, params (string Name, string Type, string[] Sources, string[] Links)[] targets)
+    {
+        const string Reply = ".cmake/api/v1/reply/";
+        string FileOf((string Name, string Type, string[] Sources, string[] Links) target) => target.Type == "EXECUTABLE" ? target.Name : $"lib{target.Name}.a";
+        var answers = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [$"{Reply}index-2026-01-01T00-00-0{configure}-0000.json"] = """{"cmake":{"version":{"string":"4.3.2"}},"reply":{"codemodel-v2":{"jsonFile":"codemodel.json"},"toolchains-v1":{"jsonFile":"toolchains.json"}}}""",
+            [Reply + "toolchains.json"] = """{"toolchains":[{"language":"CXX","compiler":{"id":"Clang","path":"/usr/bin/clang++","implicit":{}}}]}""",
+            [Reply + "codemodel.json"] = JsonSerializer.Serialize(new
+            {
+                paths = new { source = root, build = Path.Combine(root, Build) },
+                configurations = new[] { new { name = string.Empty, targets = targets.Select(target => new { jsonFile = $"{target.Name}.json" }) } },
+            }),
+        };
+
+        foreach (var target in targets)
+        {
+            answers[$"{Reply}{target.Name}.json"] = JsonSerializer.Serialize(new
+            {
+                id = target.Name,
+                name = target.Name,
+                type = target.Type,
+                nameOnDisk = FileOf(target),
+                artifacts = new[] { new { path = FileOf(target) } },
+                sources = target.Sources.Select(source => new { path = source }),
+                compileGroups = new[] { new { language = "CXX", sourceIndexes = Enumerable.Range(0, target.Sources.Length), compileCommandFragments = new[] { new { fragment = options } } } },
+                link = new { commandFragments = target.Links.Select(link => new { role = "libraries", fragment = FileOf(targets.Single(one => one.Name == link)) }) },
+            });
+        }
+
+        return answers;
     }
 
     private static void Write(string root, string path, string text)

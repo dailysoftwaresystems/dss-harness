@@ -15,7 +15,7 @@ public sealed class FlowSolutionsTests
 {
     private const string Told = "\n\nThis work was asked of a person, and the solution to carry out was chosen. It decides how you do it:\n\n";
 
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -263,6 +263,220 @@ public sealed class FlowSolutionsTests
         Assert.Equal([("rounds#1.think", "Do the work."), ("rounds#2.think", "Do the work." + Told + "split the file")], runner.Runs);
     }
 
+    /// <summary>
+    /// An answer of a pause step that gives another round (<c>anotherRound</c>) has the loop around it go round once more, past
+    /// its bound and with no question of the bound, though the workflow answers that one accept - one round for the question,
+    /// counted back by the session that takes the run up, before the answer is carried out or after; and an answer that gives
+    /// none leaves the loop to its until.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("before")]
+    [InlineData("after")]
+    public async Task APersonsAnswerThatGivesAnotherRound_GoesPastTheLoopsBound_OverAResumeToo(string? resumed)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: rounds
+                repeat:
+                  until: 'check.go'
+                  maxIterations: 1
+                  leftover: check.go
+                answers:
+                  loopBound: accept
+                steps:
+                  - name: check
+                    type: orient
+                  - name: asked
+                    type: pause
+                    person: true
+                    dependsOn: [check]
+                    question: '{run.name} is red'
+                    options: [on, enough]
+                    text: ['on']
+                    anotherRound: ['on']
+                    endsTheLoop: [enough]
+                  - name: way
+                    type: orient
+                    dependsOn: [asked]
+            """);
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        FlowRunRecords Records() => new(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition));
+        FlowResumeState Taken() => new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
+        var way = new TaskCompletionSource();
+        var runner = new Runner().On("check", _ => Goes(false)).After("way", way.Task);
+        FlowQuestion asked;
+
+        using (var records = Records())
+        {
+            var coordinator = Coordinator(definition, runner, records: records);
+            asked = await AskedAsync(coordinator);
+            Assert.Equal([("on", true), ("enough", null), ("abort", null), ("idea", (bool?)null)], asked.Held.Select(option => (option.Answer, option.Round)));
+            Assert.Equal(coordinator.Instances["rounds"].Id, asked.Loop);
+            Assert.Equal("the work goes round once more, past its bound too, and the steps after this one go by the answer 'on' and by the text you give with it", asked.Held[0].Does);
+            Assert.True(coordinator.TryAnswer(asked.Id, "on", "swap the parser", out var problem), problem);
+
+            if (resumed != "before")
+            {
+                var session = coordinator.RunAsync(Token);
+
+                if (resumed == "after")
+                {
+                    // The answer is carried out, and the round it gave not made: what follows it is at work as the session ends.
+                    while (coordinator.Instances.GetValueOrDefault("rounds#1.way")?.State != FlowInstanceState.Running)
+                    {
+                        await Task.Delay(5, Token);
+                    }
+
+                    coordinator.RequestPause("interrupt", all: true);
+                }
+                else
+                {
+                    way.SetResult();
+                }
+
+                Assert.Equal(FlowRunStatus.Paused, (await session.WaitAsync(Bound, Token)).Status);
+                asked = coordinator.OpenQuestions.SingleOrDefault() ?? asked;
+
+                if (resumed is null)
+                {
+                    await EndedAsync(coordinator);
+                }
+            }
+        }
+
+        if (resumed is not null)
+        {
+            _ = way.TrySetResult();
+            using var again = Records();
+            var next = Coordinator(definition, runner, records: again, resume: Taken());
+            Assert.Equal(FlowRunStatus.Paused, (await next.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+            asked = next.OpenQuestions.Single();
+            await EndedAsync(next);
+        }
+
+        async Task EndedAsync(FlowCoordinator coordinator)
+        {
+            Assert.Equal("rounds#2.asked", asked.AskedBy(coordinator));
+            Assert.True(coordinator.TryAnswer(asked.Id, "enough", null, out var problem), problem);
+            Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+
+            // Ended by the answer with its until false, so it says what it left.
+            Assert.Equal("false", coordinator.Instances["rounds"].Leftover?.ToJsonString());
+
+            // One round for the one answer that gave it, the bound never asked of.
+            Assert.False(coordinator.Instances.ContainsKey("rounds#3"));
+            Assert.DoesNotContain(coordinator.Questions, question => question.Kind == "loopBound");
+        }
+    }
+
+    /// <summary>
+    /// An answer that ended the loop is not changed to one that gives it another round, for nothing would make it: the change is
+    /// refused, naming what does. Changed while the loop's iteration goes on still, it gives the round.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAnswerChangedToAnotherRound_GivesIt_WhileTheLoopGoesOn_AndIsRefusedOnceItEnded(bool ended)
+    {
+        var beside = new TaskCompletionSource();
+        var last = new TaskCompletionSource();
+        var runner = new Runner().On("check", _ => Goes(false)).After("beside", beside.Task).After("last", last.Task);
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var definition = Parse("""
+                name: flow
+                amend:
+                  changedAnswerMinutes: 5
+                  step: planning.plan
+                  scope: 'plan.scope'
+                  whenAddScope: planning.settle
+                  whenChangeScope: planning.settle
+                  whenRemoveScope: planning.settle
+                steps:
+                  - name: rounds
+                    repeat:
+                      until: 'check.go'
+                      maxIterations: 1
+                    answers:
+                      loopBound: accept
+                    steps:
+                      - name: check
+                        type: orient
+                      - name: beside
+                        type: orient
+                      - name: asked
+                        type: pause
+                        person: true
+                        dependsOn: [check]
+                        question: how does it go on?
+                        options: [on, enough]
+                        anotherRound: ['on']
+                        endsTheLoop: [enough]
+                  - name: last
+                    type: orient
+                    dependsOn: [rounds]
+                  - name: planning
+                    dependsOn: [last]
+                    steps:
+                      - name: settle
+                        type: orient
+                      - name: plan
+                        type: orient
+                """);
+        using var records = new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1"), FlowRunContext.Of("r1", definition));
+        var coordinator = Coordinator(definition, runner, records: records);
+        var session = coordinator.RunAsync(Token);
+        FlowQuestion? asked = null;
+
+        await TestWaits.UntilAsync(() => (asked = coordinator.OpenQuestions.SingleOrDefault()) is not null, Token);
+        var weighed = await coordinator.Weighed(coordinator.OfferAnswerAsync(asked!.Id, "enough"));
+        Assert.Null(weighed.Problem);
+
+        if (ended)
+        {
+            beside.SetResult();
+            await TestWaits.UntilAsync(() => coordinator.Instances.GetValueOrDefault("last")?.State == FlowInstanceState.Running, Token);
+            weighed = await coordinator.Weighed(coordinator.OfferAnswerAsync(asked.Id, "on", again: true));
+            Assert.Contains("'on' gives 'rounds' another round, and it has ended by the answer 'enough', which stands.", weighed.Problem, StringComparison.Ordinal);
+            Assert.False(coordinator.Instances.ContainsKey("rounds#2"));
+            last.SetResult();
+            Assert.Equal(FlowRunStatus.Done, (await session.WaitAsync(Bound, Token)).Status);
+            return;
+        }
+
+        weighed = await coordinator.Weighed(coordinator.OfferAnswerAsync(asked.Id, "on", again: true));
+        Assert.Null(weighed.Problem);
+        beside.SetResult();
+        last.SetResult();
+        Assert.Equal(FlowRunStatus.Paused, (await session.WaitAsync(Bound, Token)).Status);
+        asked = coordinator.OpenQuestions.Single();
+        Assert.Equal("rounds#2.asked", asked.AskedBy(coordinator));
+        Assert.True(coordinator.TryAnswer(asked.Id, "enough", null, out var problem), problem);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
+        Assert.False(coordinator.Instances.ContainsKey("rounds#3"));
+    }
+
+    /// <summary>What a run's records say its loops were given counts a question's round once, whichever of its answers gave it and whatever that was changed to.</summary>
+    [Fact]
+    public void ARoundAnAnswerGives_IsCountedOnceForItsQuestion()
+    {
+        var at = DateTimeOffset.UnixEpoch;
+        var person = new FlowAnswerBy("person");
+        FlowQuestionEntry Asked(string id, params FlowAnswerRecord[] answers) => new(id, "answered", "pause", at, [], [new("on", "goes on", Round: true), new("enough", "ends")], answers, new FlowQuestionRaisedBy("step", "rounds#1.asked"), Loop: "rounds");
+        IReadOnlyList<string> Given(params FlowAnswerRecord[] answers) => [.. FlowGrants.In(new FlowQuestionsFile(1, "r1", at, [Asked("q1", answers)])).Select(granted => $"{granted.About} {granted.Grant}")];
+
+        Assert.Empty(Given(new FlowAnswerRecord("enough", at, By: person)));
+        Assert.Equal(["rounds Iteration"], Given(new FlowAnswerRecord("on", at, By: person)));
+        Assert.Equal(["rounds Iteration"], Given(new FlowAnswerRecord("on", at, By: person, ReplacedAt: at), new FlowAnswerRecord("enough", at, By: person, Update: "u1")));
+        Assert.Equal(["rounds Iteration"], Given(new FlowAnswerRecord("enough", at, By: person, ReplacedAt: at), new FlowAnswerRecord("on", at, By: person, Update: "u1")));
+        Assert.Equal(["rounds Iteration"], Given(new FlowAnswerRecord("on", at, By: person, ReplacedAt: at), new FlowAnswerRecord("on", at, By: person, Update: "u1")));
+        Assert.Equal("an answer that gives a loop another round names the loop, and no other question does", (Asked("q1") with { Loop = null }).Problem());
+    }
+
     /// <summary>A handler at its bound runs once more for the ending that waits on it, its agent told the solution, and no other visit of it is.</summary>
     [Fact]
     public async Task AHandlerAtItsBound_RunsOnceMore_ItsAgentToldTheSolution()
@@ -425,11 +639,11 @@ public sealed class FlowSolutionsTests
         {
             var session = coordinator.RunAsync(Token);
 
-            for (var looked = 0; coordinator.OpenQuestions is not [_] || advisor.Asked.Count == 0; looked++)
-            {
-                Assert.True(looked < 3_000 && !session.IsCompleted, string.Join("; ", coordinator.Instances.Values.Select(step => $"{step.Spelling} {step.State}")) + " | " + string.Join("; ", coordinator.OpenQuestions.Select(open => $"{open.Kind} {open.Recommendation.State}")));
-                await Task.Delay(TimeSpan.FromMilliseconds(5), Token);
-            }
+            await TestWaits.UntilAsync(
+                () => coordinator.OpenQuestions is [_] && advisor.Asked.Count > 0,
+                Token,
+                session,
+                () => string.Join("; ", coordinator.Instances.Values.Select(step => $"{step.Spelling} {step.State}")) + " | " + string.Join("; ", coordinator.OpenQuestions.Select(open => $"{open.Kind} {open.Recommendation.State}")));
 
             Assert.Equal(FlowHandedOver.Taken, (await coordinator.OfferAnswerAsync(coordinator.OpenQuestions.Single().Id, "fix", "keep both lists").WaitAsync(Bound, Token)).How);
             end = await session.WaitAsync(Bound, Token);

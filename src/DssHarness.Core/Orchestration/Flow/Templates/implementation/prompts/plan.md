@@ -78,6 +78,16 @@ is, which says where to look for the cause of a test that is red later.
 
 {orient.issueTools}
 
+## What items like these took before
+
+The measured sizes of the work items of the newest run that built any - the files and lines its folds changed, the tests
+its plan named, and how full its agents' conversations were of what their model's context holds:
+
+{orient.itemSizes}
+
+An item whose step took more than one conversation did not fit one agent. An empty list means no run of this repository
+built an item yet.
+
 ## What the recovery is fixing
 
 Every issue that was there before the run that the run has taken is looked up with search_issues, each with its id,
@@ -146,7 +156,8 @@ and says why in noClass.
    record each assumption.
 5. Design the work, then split it into items by sets of files, as many as it needs, as your instructions say. Size each item to
    one builder's cycle: as much work as one agent builds whole in a single sitting, with its tests - never more than
-   that. An item too small to fill a builder is merged only with work it shares a file or a class with, or needs the
+   that. Hold each against what the items above of its shape really took: one as large as an item that filled its agent's
+   conversation is split, by its classes and then its files. The figures are evidence, and no size is a limit by itself. An item too small to fill a builder is merged only with work it shares a file or a class with, or needs the
    result of: parts that share no file and no class, and need nothing of each other, are items of their own, however
    small. One change made alike at many places is one part, wherever it is made. Items are built at the same time: none may need another's result. Leave nothing inside an item that you
    already know only a person can give: ask it now, or, where you may not, leave it out and name it in the summary. A

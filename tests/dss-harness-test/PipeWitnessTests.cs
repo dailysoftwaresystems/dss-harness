@@ -37,10 +37,7 @@ public sealed class PipeWitnessTests
 
         try
         {
-            while (!File.Exists(read))
-            {
-                await Task.Delay(10, TestContext.Current.CancellationToken);
-            }
+            await TestWaits.UntilAsync(() => File.Exists(read), TestContext.Current.CancellationToken);
         }
         finally
         {

@@ -136,6 +136,34 @@ public sealed class NinjaManifest
         return manifest;
     }
 
+    /// <summary>What <paramref name="directory"/> is built by: ninja's manifest, or, where CMake generated makefiles there and none, what those say in its words (<see cref="MakeCompiles.EdgesIn"/>).</summary>
+    /// <param name="fileSystem">Reads it.</param>
+    /// <param name="directory">The build directory, whole.</param>
+    /// <param name="system">The system it is built on.</param>
+    /// <exception cref="IOException">What CMake generated for make could not be read, or is not as it is known to be.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    internal static NinjaManifest Of(IFileSystem fileSystem, string directory, PlatformId system)
+    {
+        if (fileSystem.IsFileOrUnlooked(Path.Combine(directory, NinjaDependencyCheck.ManifestFileName)) || !fileSystem.IsFileOrUnlooked(MakeCompiles.TargetsOf(directory)))
+        {
+            return Read(fileSystem, directory, system);
+        }
+
+        var manifest = new NinjaManifest();
+
+        foreach (var edge in Work.Each(MakeCompiles.EdgesIn(fileSystem, directory)))
+        {
+            manifest._lines.Add(edge);
+
+            foreach (var output in edge.Outputs)
+            {
+                manifest._edges[Normalize(output)] = edge;
+            }
+        }
+
+        return manifest;
+    }
+
     /// <summary>Each step it declares, but for one that only names others.</summary>
     /// <param name="buildDirectory">The directory ninja runs in, whole.</param>
     /// <exception cref="IOException">What it declares could not all be read.</exception>

@@ -1027,7 +1027,7 @@ public sealed class SideTaskServiceTests
 
             var before = stop.IsCancellationRequested;
             interrupts.Pressed();
-            pressed.Add((line, before, stop.WaitHandle.WaitOne(TimeSpan.FromMinutes(1))));
+            pressed.Add((line, before, stop.WaitHandle.WaitOne(TestBound.Hang.Span)));
         }
 
         var (_, temp, service, _, _) = await RepoAsync(graphs: harness => new AskedGraph(RealGraph(harness), Asked));
@@ -1281,7 +1281,7 @@ public sealed class SideTaskServiceTests
 
                     if (until is not null)
                     {
-                        await _heard.Task.WaitAsync(TimeSpan.FromMinutes(2), token);
+                        await _heard.Task.WaitAsync(TestBound.Hang, token);
                     }
 
                     return null;
@@ -2193,13 +2193,13 @@ public sealed class SideTaskServiceTests
                 {
                     if (line == "second")
                     {
-                        await once.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                        await once.Task.WaitAsync(TestBound.Hang, token);
                     }
 
                     return line;
                 }
 
-                await both.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await both.Task.WaitAsync(TestBound.Hang, token);
                 return null;
             },
             line =>
@@ -2234,7 +2234,7 @@ public sealed class SideTaskServiceTests
         using var tree = temp;
 
         // The launch's turn runs until its messages end, as the person's /model ends them.
-        rendered.WhileTurning = (run, _) => run.Messages.Ended.WaitAsync(TimeSpan.FromMinutes(1));
+        rendered.WhileTurning = (run, _) => run.Messages.Ended.WaitAsync(TestBound.Hang);
         var lines = new Queue<string>(["A", "/model narrow-1"]);
         var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var chat = new SideTaskChat(
@@ -2242,7 +2242,7 @@ public sealed class SideTaskServiceTests
             {
                 if (lines.Count == 1)
                 {
-                    await heard.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                    await heard.Task.WaitAsync(TestBound.Hang, token);
                 }
 
                 return lines.TryDequeue(out var line) ? line : null;
@@ -2276,7 +2276,7 @@ public sealed class SideTaskServiceTests
         var document = JsonNode.Parse(Assert.Single(outcome.Data))!.AsObject();
 
         Assert.Equal(
-            ["exitCode", "summary", "task", "records", "status", "client", "provider", "model", "served", "usage", "cost", "turns", "toolCalls", "filesWritten", "webRequests", "denials", "left", "finalText"],
+            ["exitCode", "summary", "task", "records", "status", "client", "provider", "model", "served", "usage", "cost", "turns", "toolCalls", "filesWritten", "webRequests", "denials", "left", "finalText", "handoff"],
             document.Select(member => member.Key));
         Assert.Equal(HarnessExit.Success, (int)document["exitCode"]!);
         Assert.Equal("side-task 'sized' answered on glm-5.4", (string)document["summary"]!);
@@ -3178,7 +3178,7 @@ public sealed class SideTaskServiceTests
         rendered.GoneBeforeTurn = 2;
         var posted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rendered.WhileTurning = (_, _) => posted.Task.WaitAsync(TimeSpan.FromMinutes(1));
+        rendered.WhileTurning = (_, _) => posted.Task.WaitAsync(TestBound.Hang);
         var lines = new Queue<string>(["first", "second"]);
         var said = new List<string>();
         var chat = new SideTaskChat(
@@ -3191,7 +3191,7 @@ public sealed class SideTaskServiceTests
 
                 // The second line is written while the first turn runs; the person waits for its answer, then leaves.
                 posted.TrySetResult();
-                await heard.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await heard.Task.WaitAsync(TestBound.Hang, token);
                 return null;
             },
             line =>
@@ -3255,7 +3255,7 @@ public sealed class SideTaskServiceTests
                         terminal.Interrupted();
                         return "first";
                     default:
-                        Assert.True(answered.Wait(TimeSpan.FromMinutes(1), token), "the line typed after the interrupt was never answered");
+                        Assert.True(answered.Wait(TestBound.Hang.Span, token), "the line typed after the interrupt was never answered");
                         return null;
                 }
             },
@@ -3298,7 +3298,7 @@ public sealed class SideTaskServiceTests
         var directory = LayoutOf(temp, "pressed").Directory;
 
         // In a turn: pressed as the turn's text comes, the turn held until it was.
-        rendered.WhileTurning = (_, _) => inATurn ? pressed.Task.WaitAsync(TimeSpan.FromMinutes(1)) : Task.CompletedTask;
+        rendered.WhileTurning = (_, _) => inATurn ? pressed.Task.WaitAsync(TestBound.Hang) : Task.CompletedTask;
 
         var chat = new SideTaskChat(
             async token =>
@@ -3309,12 +3309,7 @@ public sealed class SideTaskServiceTests
                 }
 
                 // The turn recorded - so ended - the launch is idle between turns: pressed there, and the person leaves.
-                var until = DateTimeOffset.UtcNow.AddMinutes(1);
-
-                while (Recorded() < 1 && DateTimeOffset.UtcNow < until)
-                {
-                    await Task.Delay(20, token);
-                }
+                await TestWaits.UntilAsync(() => Recorded() >= 1, token);
 
                 if (!inATurn)
                 {
@@ -3369,7 +3364,7 @@ public sealed class SideTaskServiceTests
         rendered.FailsWithoutAResult = true;
         var posted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        rendered.WhileTurning = (_, _) => posted.Task.WaitAsync(TimeSpan.FromMinutes(1));
+        rendered.WhileTurning = (_, _) => posted.Task.WaitAsync(TestBound.Hang);
         var lines = new Queue<string>(["first", "second", "third"]);
         var said = new List<string>();
         var chat = new SideTaskChat(
@@ -3383,7 +3378,7 @@ public sealed class SideTaskServiceTests
                 // Every line is written to the launch while its first turn runs; the person waits for the last one's
                 // answer, then leaves.
                 posted.TrySetResult();
-                await heard.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await heard.Task.WaitAsync(TestBound.Hang, token);
                 return null;
             },
             line =>
@@ -3981,7 +3976,7 @@ public sealed class SideTaskServiceTests
                 }
 
                 // The next launch waits at the gate: the person presses Ctrl+C twice.
-                await waiting.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await waiting.Task.WaitAsync(TestBound.Hang, token);
                 interrupts.Pressed();
                 interrupts.Pressed();
                 await Task.Delay(Timeout.Infinite, token);
@@ -4029,7 +4024,7 @@ public sealed class SideTaskServiceTests
             lane,
             async (wait, token) =>
             {
-                await pressed.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await pressed.Task.WaitAsync(TestBound.Hang, token);
                 lane.Advance(wait);
             });
         var (harness, temp, service, _, rendered) = await RepoAsync(gates: gates, runnerClock: wall);
@@ -4051,10 +4046,10 @@ public sealed class SideTaskServiceTests
                 }
 
                 // The next launch waits at the gate: the person presses Ctrl+C once, and leaves once the line is answered.
-                await waiting.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await waiting.Task.WaitAsync(TestBound.Hang, token);
                 terminal.Interrupted();
                 pressed.TrySetResult();
-                await answered.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await answered.Task.WaitAsync(TestBound.Hang, token);
                 return null;
             },
             line =>
@@ -4091,12 +4086,14 @@ public sealed class SideTaskServiceTests
     public async Task AOneShotsInterruptWhileItsLaunchWaitsAtTheGate_BeginsNoLaunch()
     {
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Its cool-down is counted by a clock that stands still, so it holds however late the launch comes to it.
         var gates = new ClientGates(
-            TimeProvider.System,
-            (wait, token) =>
+            new ManualClock(DateTimeOffset.UtcNow),
+            (_, token) =>
             {
                 waiting.TrySetResult();
-                return Task.Delay(wait, TimeProvider.System, token);
+                return Task.Delay(Timeout.InfiniteTimeSpan, token);
             });
         var (harness, temp, service, _, rendered) = await RepoAsync(gates: gates);
         using var tree = temp;
@@ -4372,7 +4369,7 @@ public sealed class SideTaskServiceTests
                     return line;
                 }
 
-                await broke.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await broke.Task.WaitAsync(TestBound.Hang, token);
                 return null;
             },
             line =>
@@ -4410,7 +4407,7 @@ public sealed class SideTaskServiceTests
         using var tree = temp;
 
         // The first launch's turn runs until its messages end, as the person's /model ends them.
-        rendered.WhileTurning = (run, _) => run.Model == "claude-sonnet-5-6" ? run.Messages.Ended.WaitAsync(TimeSpan.FromMinutes(1)) : Task.CompletedTask;
+        rendered.WhileTurning = (run, _) => run.Model == "claude-sonnet-5-6" ? run.Messages.Ended.WaitAsync(TestBound.Hang) : Task.CompletedTask;
         var lines = new Queue<string>(["A", "B", "/model claude-opus-5-6"]);
         var heard = new Dictionary<string, TaskCompletionSource>
         {
@@ -4425,7 +4422,7 @@ public sealed class SideTaskServiceTests
                 // is answered, the person leaves.
                 if (lines.Count < 3)
                 {
-                    await heard[lines.Count == 0 ? "about: B" : "about: A"].Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                    await heard[lines.Count == 0 ? "about: B" : "about: A"].Task.WaitAsync(TestBound.Hang, token);
                 }
 
                 return lines.TryDequeue(out var line) ? line : null;
@@ -4482,13 +4479,13 @@ public sealed class SideTaskServiceTests
                 {
                     if (line == "second")
                     {
-                        await once.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                        await once.Task.WaitAsync(TestBound.Hang, token);
                     }
 
                     return line;
                 }
 
-                await both.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await both.Task.WaitAsync(TestBound.Hang, token);
                 return null;
             },
             line =>
@@ -4543,13 +4540,13 @@ public sealed class SideTaskServiceTests
                 {
                     if (line == "second")
                     {
-                        await told.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                        await told.Task.WaitAsync(TestBound.Hang, token);
                     }
 
                     return line;
                 }
 
-                await heard.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await heard.Task.WaitAsync(TestBound.Hang, token);
                 return null;
             },
             line =>
@@ -4625,7 +4622,7 @@ public sealed class SideTaskServiceTests
                 }
 
                 // The answer in, the person presses Ctrl+C twice and types nothing more.
-                await answered.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await answered.Task.WaitAsync(TestBound.Hang, token);
                 interrupts.Pressed();
                 interrupts.Pressed();
                 await Task.Delay(Timeout.Infinite, token);
@@ -4696,14 +4693,8 @@ public sealed class SideTaskServiceTests
                 return;
             }
 
-            // The second turn answers once the first is in the record - or, where it never is, after a while.
-            var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-
-            while ((RecordOf(harness, temp, directory)?.Turns.Count ?? 0) == 0 && DateTime.UtcNow < until)
-            {
-                await Task.Delay(20, Token);
-            }
-
+            // The second turn answers once the first is in the record.
+            await TestWaits.UntilAsync(() => RecordOf(harness, temp, directory)?.Turns.Count > 0, Token);
             recordedBeforeTheSecond = RecordOf(harness, temp, directory)?.Turns.Count ?? 0;
         };
 
@@ -5033,7 +5024,7 @@ public sealed class SideTaskServiceTests
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(20), cancellationToken);
+                await Task.Delay(TestBound.Hang.Span, cancellationToken);
             }
             catch (OperationCanceledException stopped)
             {
@@ -5390,7 +5381,7 @@ public sealed class SideTaskServiceTests
             endpoint.Then(api.Cut(() => interrupts.Pressed()));
 
             // Bounded, so a cut the client does not honour fails here rather than waiting on the silent request for good.
-            var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: api.Model, Client: client, Name: "cut-api") { Interrupts = interrupts }, Token).WaitAsync(TimeSpan.FromMinutes(1), Token);
+            var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "slow", Model: api.Model, Client: client, Name: "cut-api") { Interrupts = interrupts }, Token).WaitAsync(TestBound.Hang, Token);
 
             Assert.Equal((HarnessExit.Cancelled, $"side-task 'cut-api' ended Cancelled: {AgentTurnInterrupt.Cut}"), (outcome.ExitCode, outcome.Message));
             Assert.Single(endpoint.Asked);
@@ -5430,7 +5421,7 @@ public sealed class SideTaskServiceTests
             var api = Api.Of(client);
             endpoint.Then(api.Cut(() => interrupts.Pressed())).Then(api.Answer("quickly done"));
 
-            var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: api.Model, Client: client, Name: "cut-chat", Chat: typed.Chat()) { Interrupts = interrupts }, Token).WaitAsync(TimeSpan.FromMinutes(1), Token);
+            var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Model: api.Model, Client: client, Name: "cut-chat", Chat: typed.Chat()) { Interrupts = interrupts }, Token).WaitAsync(TestBound.Hang, Token);
 
             Assert.Equal(HarnessExit.Success, outcome.ExitCode);
             Assert.Equal(
@@ -5687,6 +5678,19 @@ public sealed class SideTaskServiceTests
         Assert.True(stream.FindLastIndex(one => one is RunStarted) < stream.IndexOf(said), "said by the third message's run, which began the conversation");
     }
 
+    /// <summary>A side-task's agent may keep where its work stands, a one shot's and a chat's alike: either may be gone on with from its compaction.</summary>
+    [Fact]
+    public async Task ASideTasksAgent_MayKeepWhereItsWorkStands()
+    {
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+
+        await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "begin", Model: "glm-5.4", Name: "shot"), Token);
+        await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "talk", Chat: new Typed(["hello"]).Chat()), Token);
+
+        Assert.Equal([true, true], stored.Runs.Select(run => run.KeepsStanding));
+    }
+
     /// <summary>
     /// A side-task's compaction that gives its oldest message by reference keeps it among the results of the side-task's
     /// own directory, where its read_result reads it: read back by its id with the stored stream gone, never opened again.
@@ -5713,6 +5717,48 @@ public sealed class SideTaskServiceTests
         File.Delete(Path.Combine(directory, StoredStream.FileName));
 
         Assert.Contains(analysis[..100], (await KeptResults.Of(new PhysicalFileSystem(FilePermissionsFactory.Create()), directory).ReadAsync(id, 1, Token))!.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A one shot's agent is measured, to be asked for a handoff before its conversation is full, and a chat's turn is not, for
+    /// its person waits for the answer. A conversation handed off so is gone on with in a new one, from its compaction, which
+    /// gives what the agent left. Red where a handed-off conversation is handed on as it is stored.
+    /// </summary>
+    [Fact]
+    public async Task AOneShotNearlyFull_IsHandedOff_AndItsNextMessageGoesOnFromWhatItLeft()
+    {
+        var (_, temp, service, stored, _) = await RepoAsync();
+        using var tree = temp;
+        stored.Script = async (run, events, token) =>
+        {
+            if (run.UserPrompt != "begin")
+            {
+                return await StoredClient.Answered(run, events, "fresh");
+            }
+
+            await StoredClient.SpeakAsync(run, events, "at work");
+            await events.EmitAsync(new HandoffAnswered(true, null, "Left: the printer."));
+            return AgentEndings.ContextHandedOff("Left: the printer.", null, "nearly full", run.Mask) with { Model = run.Model, Turns = 1 };
+        };
+
+        var handed = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "begin", Model: "glm-5.4", Name: "full"), Token);
+
+        // What it left is printed, and the line says how it is gone on with: nothing goes on by itself.
+        Assert.Equal(
+            (HarnessExit.CommandFailed, "side-task 'full' ended ContextHandedOff: nearly full; --resume full --prompt \"...\" goes on with it in a new conversation"),
+            (handed.ExitCode, handed.Message));
+        Assert.Equal(["Left: the printer."], handed.Data);
+
+        var document = JsonNode.Parse(Assert.Single((await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "begin", Model: "glm-5.4", Name: "told", Json: true), Token)).Data))!;
+        Assert.Equal(("ContextHandedOff", null, "Left: the printer."), ((string?)document["status"], (string?)document["finalText"], (string?)document["handoff"]));
+        stored.Runs.RemoveAt(1);
+
+        await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "go on", Resume: "full"), Token);
+        await service.RunAsync(new SideTaskCall(temp.Path, Model: "glm-5.4", Name: "talk", Chat: new Typed(["hello"]).Chat()), Token);
+
+        Assert.Equal([true, true, false], stored.Runs.Select(run => run.Fill is not null));
+        Assert.Null(stored.Runs[1].Conversation);
+        Assert.Contains("What you left for yourself as the conversation before this one ended:" + Environment.NewLine + "Left: the printer.", stored.Runs[1].Continuation!.Text!, StringComparison.Ordinal);
     }
 
     /// <summary>A stored client's script whose turn on <paramref name="prompt"/> outgrows the model's context, every other answered.</summary>

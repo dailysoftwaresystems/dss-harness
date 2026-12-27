@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Text;
+using System.Xml;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
@@ -153,6 +156,96 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     /// <inheritdoc/>
     /// <remarks>Its console prints no summary of a shard's: the report it is given is written where its results reporter would print it.</remarks>
     public bool PrintsItsSummary => false;
+
+    /// <summary>What Boost.Test ends with where a check failed (<c>boost::exit_test_failure</c>).</summary>
+    private const int Failed = 201;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of 1.92.0's own code (<c>unit_test_main</c>, <c>test_results::result_code</c>, <c>results_collector_t</c>), and no
+    /// report of its says which Boost wrote it: it ends 201 where more checks failed than were expected to, or a test ran out
+    /// of its time, and 200 at any other failure, an error of its own among them. A check that fails, or an exception thrown,
+    /// as a suite or the whole program is set up or taken down is counted on that suite and on no test of it, so each suite's
+    /// own count is held to those of what stands in it. No other end of a program is 201.
+    /// </remarks>
+    public string? Tells
+        => $"its exit code {Failed}, which it ends with where a check failed or a test ran out of its time - and with neither of its other codes: 200 at any other failure, an error of its own among "
+            + "them, 0 where none was - where its XML report holds an outcome of each test it was dealt, counts no failed check on a suite beyond those of what stands in it, as one of what a suite or the "
+            + "whole program set up or took down is, and says no suite ran out of its time";
+
+    /// <inheritdoc/>
+    public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
+
+    /// <summary>Why a run that failed, as <paramref name="ended"/> says, may have failed beyond its red tests; <see langword="null"/> where it did not (<see cref="Tells"/>).</summary>
+    private static string? Beyond(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (ended.ExitCode != Failed)
+        {
+            return $"Boost.Test ended {ended.Code}, and it ends {Failed} where a check of a test failed";
+        }
+
+        string? suite = null;
+        var why = ended.Unreported
+            ?? ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream =>
+            {
+                using var reader = JUnitReport.ReaderOf(new StreamReader(stream, Encoding.UTF8));
+
+                suite = FailedOfItself(reader);
+            })
+            ?? suite;
+
+        return why is null ? null : $"Boost.Test ends {Failed} where a check of a test failed, and {why}";
+    }
+
+    /// <summary>
+    /// The first suite <paramref name="report"/> says failed of itself, as a clause: it counts more failed checks than what
+    /// stands in it, or says it ran out of its time; <see langword="null"/> where none did. Each element is read once.
+    /// </summary>
+    private static string? FailedOfItself(XmlReader report)
+    {
+        // Each suite around what is read: its name, the failed checks it counts, and those what stands in it counts.
+        var around = new Stack<(string Name, long Counted, long Within)>();
+
+        while (report.Read())
+        {
+            if (report.NodeType == XmlNodeType.Element && report.LocalName is "TestSuite" or "TestCase")
+            {
+                var name = report.GetAttribute("name") ?? string.Empty;
+                var failed = Count(report, "assertions_failed");
+
+                if (report.LocalName == "TestSuite" && Count(report, "test_suites_timed_out") > 0)
+                {
+                    return $"a suite in '{name}' ran out of its time";
+                }
+
+                if (around.TryPop(out var suite))
+                {
+                    around.Push(suite with { Within = suite.Within + failed });
+                }
+
+                if (report.LocalName == "TestSuite" && !report.IsEmptyElement)
+                {
+                    around.Push((name, failed, 0));
+                }
+                else if (report.LocalName == "TestSuite" && failed > 0)
+                {
+                    return Said(name);
+                }
+            }
+            else if (report.NodeType == XmlNodeType.EndElement && report.LocalName == "TestSuite" && around.TryPop(out var ended) && ended.Counted > ended.Within)
+            {
+                return Said(ended.Name);
+            }
+        }
+
+        return null;
+
+        static string Said(string name) => $"a check failed in the suite '{name}' and in no test of it, as in what it set up or took down";
+
+        static long Count(XmlReader at, string name) => long.TryParse(at.GetAttribute(name), NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : 0;
+    }
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Boost];

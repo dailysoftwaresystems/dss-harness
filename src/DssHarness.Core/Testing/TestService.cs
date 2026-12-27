@@ -231,6 +231,13 @@ public sealed record TestRequest
     public bool EachTest { get; init; }
 
     /// <summary>
+    /// Whether what <see cref="Affected"/> chose keeps how a reported test is found in the leg's listing
+    /// (<see cref="AffectedLeg.Found"/>), which holds the listing as long as the choice is held: set by the proof of the
+    /// choice, which holds each for one arm; never by a run, which keeps every item's till it ends.
+    /// </summary>
+    public bool Finds { get; init; }
+
+    /// <summary>
     /// Keeps what <see cref="Affected"/> chose of the leg's tests, what <see cref="Together"/> found of them, or what a run
     /// again of its red tests chose (<see cref="Again"/>), as it is chosen, before any of them runs
     /// (<see cref="LegWork.Chose"/>): its line says it whatever ends the leg.
@@ -544,6 +551,12 @@ public sealed class TestService(
         IReadOnlyList<LegListedUnit>? listedUnits = null;
         TestListing? listing = null;
 
+        // Whether its dotnet test gives each test application a folder of its own, asked once and only where several may write a
+        // report the moment alone names on more cores than one; anywhere else they run one at a time.
+        var laysOut = cores.Value > 1 && DotnetTest.KeepsReports(command, invocation, _fileSystem, working, applicationsStart, request.TreeRoot, applications, Variables(request.LegEnvironment.Whole), inShards)
+            && await DotnetTest.LaysOutAsync(command, (asked, token) => sharding.AnswerAsync($"{request.PhaseName}.sdk", Starts, asked, "said which .NET SDK runs the leg's tests", token), cancellationToken).ConfigureAwait(false);
+        Func<string, string?>? folder = laysOut ? DotnetTest.FromItsFolder : null;
+
         if ((request.Affected is not null || ByName(request) is { Whole: false }) && sharded is { } choosing)
         {
             (affected, chosen, unchosen, unrun) = await ChooseAsync(sharding, request, choosing, under, Sharded, own => listing = own, cancellationToken).ConfigureAwait(false);
@@ -582,7 +595,7 @@ public sealed class TestService(
 
         if (plain)
         {
-            command = DotnetTest.Started(command, invocation, _fileSystem, working, applicationsStart, request.TreeRoot, applications, Variables(request.LegEnvironment.Whole), HarnessExit.CommandFailed);
+            command = DotnetTest.Started(command, invocation, _fileSystem, working, applicationsStart, request.TreeRoot, applications, Variables(request.LegEnvironment.Whole), HarnessExit.CommandFailed, laysOut ? cores.Value : null);
 
             // A report each application would write over the one before it: refused where the results are read from it, said
             // on the leg's line where nothing of the harness reads it.
@@ -669,6 +682,7 @@ public sealed class TestService(
             Strategy = strategy,
             Tests = tests,
             Applications = applications,
+            LaysOut = laysOut,
             Variables = Variables(request.LegEnvironment.Whole),
             Started = witness is null ? _ => null : witness.Applications,
             Results = paths.ResultsDirectory!,
@@ -800,7 +814,7 @@ public sealed class TestService(
         {
             IReadOnlyList<string> declared = [.. invocation.Results ?? [], .. shardReports is { } reports ? [$"**/{reports}"] : Array.Empty<string>()];
 
-            return [.. DeclaredFiles.Find(_fileSystem, declared, paths, paths.ResultsDirectory!, paths.ResultsDirectory!, "test.results").Files
+            return [.. DeclaredFiles.Find(_fileSystem, declared, paths, paths.ResultsDirectory!, paths.ResultsDirectory!, "test.results", folder).Files
                 .Select(file => Path.GetFullPath(file, paths.ResultsDirectory!))];
         }
 
@@ -903,6 +917,7 @@ public sealed class TestService(
                         into,
                         mask: null,
                         own: process.Report is { } report ? [report] : null,
+                        folder: folder,
                         cancellationToken: cancellationToken),
                     process.Shard,
                     process.Phase == failing)),
@@ -931,13 +946,18 @@ public sealed class TestService(
                 listing,
                 Filtered(request).Count > 0,
                 affected is not { Whole: false },
-                () => new RedRunEnded(processes[0].Phase.ProgramExit, processes[0].Phase.Output, command, listed())
+                () => new RedRunEnded(processes[0].Phase.ProgramExit, processes[0].Phase.Output, command, Asked(listed()))
                 {
                     Variables = Variables(request.LegEnvironment.Whole)(command),
                     Started = witness?.Applications(request.PhaseName),
                 },
                 cancellationToken).ConfigureAwait(false)
             : ((LegRed Red, IReadOnlyDictionary<string, string> Came, LegReported Reported)?)null;
+
+        // The leg's tests for what its strategy says of how they ended: its runner asked, where it is, as each shard's is.
+        SplitTests Asked(SplitTests tests)
+            => TestShardStrategies.Serving(_strategies, tests) is [var strategy] ? sharding.Asking(Sharded(tests, strategy, new ShardSplit(1)), tests) : tests;
+
         // A leg that failed because what it was asked could not be done ran none of its tests, and names none red.
         var redTests = reached.Verdict != LegVerdict.Failed || undone ? null
             : split is null ? read?.Red ?? new LegRed([], LegRed.NoReport)
@@ -1735,7 +1755,10 @@ public sealed class TestService(
             var narrowed = request.Excludes.Count > 0 || request.Labels.Count > 0 || (request.InCopy && tests.Invocation.RemoteExcludes is { Count: > 0 });
             var affected = ask is null
                 ? AffectedTests.Kept(request.Leg, kept!, strategy, listing!, asRan, filtered)
-                : AffectedTests.Units(request.Leg, ask, strategy, listing, narrowed, collectsBy, filtered);
+                : AffectedTests.Units(request.Leg, ask, strategy, listing, narrowed, collectsBy, filtered) with
+                {
+                    Found = listing is null || !request.Finds ? null : ShardedTests.FoundIn(listing, strategy, new SourceFiles(tests.Files, tests.Start)),
+                };
 
             if (affected.Whole)
             {
@@ -1879,8 +1902,8 @@ public sealed class TestService(
 
         // A process whose results go to a directory of their own - a listing's, a shard's, of the whole command's - says what
         // dotnet test ran in a record of its own too (MSBuildWitness), named for where they go. Each as it is started: on
-        // Microsoft.Testing.Platform, one test application at a time where xUnit v3 writes its own report - another number
-        // refused before the build.
+        // Microsoft.Testing.Platform, a number of test applications at once but 1 is refused before the build where xUnit v3
+        // writes its own report; how many do run is decided as each process is started, by the SDK that runs it.
         TestCommand Given(IReadOnlyList<string> excludes, int? on = null, string? results = null, IReadOnlyList<string>? filters = null, IReadOnlyList<string>? labels = null)
         {
             var made = TestInvocationResolver.CommandFor(
@@ -1903,7 +1926,7 @@ public sealed class TestService(
 
             var start = TestInvocationResolver.StartDirectory(made.WorkingDirectory, request.TreeRoot);
 
-            return DotnetTest.Started(
+            _ = DotnetTest.Started(
                 made,
                 invocation,
                 _fileSystem,
@@ -1913,6 +1936,8 @@ public sealed class TestService(
                 [],
                 Variables(request.LegEnvironment.Whole),
                 HarnessExit.UsageError);
+
+            return made;
         }
 
         // The leg's command as its tests run - with the step's filters, or those given, and with what the leg's settings leave

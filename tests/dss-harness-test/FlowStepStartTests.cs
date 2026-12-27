@@ -2000,6 +2000,11 @@ public sealed class FlowStepStartTests
         // An answer that holds nothing where the judged key reads decides nothing: the check's own start says so.
         Assert.Null(planCheck.ReadOf(JsonNode.Parse("""{"scope":[]}""")!));
 
+        // Nor does one member of which, or of one it reads beside it, does not read; one it reads nothing of takes nothing from it.
+        Assert.Null(planCheck.ReadOf(JsonNode.Parse("""{"scope":[]}""")!, new HashSet<string> { "items" }));
+        Assert.Null(planCheck.ReadOf(JsonNode.Parse("""{"items":[{"name":"one"}]}""")!, new HashSet<string> { "scope" }));
+        Assert.Equal("""[{"name":"one"}]""", planCheck.ReadOf(JsonNode.Parse("""{"items":[{"name":"one"}]}""")!, new HashSet<string> { "notes" })!["items"].ToNode()!.ToJsonString());
+
         Assert.Empty(runner.Runs.Single(run => run.Spelling == "other").AnswerChecks);
     }
 

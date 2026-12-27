@@ -1535,7 +1535,7 @@ public sealed partial class CliEndToEndTests
         // keepAwake writes the file while this reads it, and a read caught part way saw it held, or half written.
         string? started = null;
 
-        await EventuallyAsync(
+        await TestWaits.UntilAsync(
             () => (started = TestFiles.Written(watched)) is { } text && text.StartsWith("started ", StringComparison.Ordinal) && text.EndsWith('\n'),
             token);
 
@@ -1548,7 +1548,7 @@ public sealed partial class CliEndToEndTests
         Assert.True(File.Exists(holds), "the hold was not kept in the state directory the CLI was given");
         new HoldAwakeStore(new PhysicalFileSystem(FilePermissionsFactory.Create()), holds).End();
 
-        await EventuallyAsync(() => !Running(holder), token);
+        await TestWaits.UntilAsync(() => !Running(holder), token);
 
         static bool Running(int id)
         {
@@ -1813,7 +1813,7 @@ public sealed partial class CliEndToEndTests
 
         // In line behind the slot, and given a few of its looks there - each past the second it may wait - before the slot
         // is given back.
-        await EventuallyAsync(() => TestFiles.Written(record)?.Contains("\"sent-here\"", StringComparison.Ordinal) == true, token);
+        await TestWaits.UntilAsync(() => TestFiles.Written(record)?.Contains("\"sent-here\"", StringComparison.Ordinal) == true, token);
         await Task.Delay(TimeSpan.FromSeconds(3), token);
         held.Dispose();
 
@@ -1914,17 +1914,6 @@ public sealed partial class CliEndToEndTests
             tool.Kill(entireProcessTree: true);
             await tool.WaitForExitAsync(CancellationToken.None);
         }
-    }
-
-    /// <summary>Waits, a little at a time, for <paramref name="done"/>, and fails the test when it never comes.</summary>
-    private static async Task EventuallyAsync(Func<bool> done, CancellationToken cancellationToken)
-    {
-        for (var waited = 0; waited < 600 && !done(); waited++)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
-        }
-
-        Assert.True(done(), "what was waited for did not happen within a minute");
     }
 
     /// <summary>

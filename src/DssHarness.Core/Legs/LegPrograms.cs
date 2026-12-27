@@ -119,6 +119,7 @@ public static class LegPrograms
             OnlyOn = workload.OnlyOn,
             SetUp = workload.SetUp,
             SetUps = workload.SetUps,
+            TakingFlutter = workload.TakingFlutter,
         };
 
         return [.. config.Legs.Values
@@ -188,7 +189,7 @@ public static class LegPrograms
 
         if (workload.Build)
         {
-            starts.AddRange(BuildPrograms(config, leg, project, hostEnvironment));
+            starts.AddRange(BuildPrograms(config, leg, project, workload, hostEnvironment));
         }
 
         if (workload.Test
@@ -245,6 +246,7 @@ public static class LegPrograms
         HarnessConfig config,
         LegConfig leg,
         ProjectConfig? project,
+        LegWorkload workload,
         IReadOnlyDictionary<string, string> hostEnvironment)
     {
         var variant = VariantKey.For(config, leg, leg.Os);
@@ -257,7 +259,9 @@ public static class LegPrograms
         var overlay = variant.Overlay(config, project);
         var ownPath = ProcessRunner.SetsPath(overlay.Env.Keys);
 
-        yield return (adapter.Program, ownPath);
+        yield return (
+            adapter is DartAdapter ? DartAdapter.ProgramOf(project, workload.TakingFlutter.Contains(project.Name, StringComparer.OrdinalIgnoreCase), leg.Os) : adapter.Program,
+            ownPath);
 
         if (adapter is CMakeAdapter
             && config.Toolchains.TryGetValue(variant.Toolchain, out var toolchain)

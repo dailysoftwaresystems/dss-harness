@@ -94,6 +94,10 @@ public sealed partial class CtestShards : ITestShardStrategy
     public string Runner => Ctest.Program;
 
     /// <inheritdoc/>
+    /// <remarks>Measured of ctest 4.3.2: it ends 8 where a test failed, where none was found and it is to fail for that, and where every test passed and a command it runs before or after them, or a file of its tests, failed.</remarks>
+    public string? Untold => "ctest ends 8 where a test failed, as it does where every test passed and a command its CTestCustom.cmake has it run before or after them failed, or a file of its tests raised an error, so its code does not tell a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <inheritdoc/>
     public bool StartsPrograms => true;
 
     /// <inheritdoc/>

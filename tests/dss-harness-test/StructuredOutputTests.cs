@@ -348,18 +348,18 @@ public sealed class StructuredOutputTests
     /// <summary>
     /// An output that reads, which a step that judges it finds wrong - a plan its check refuses - is handed back to be put
     /// right in the same conversation, said by an <see cref="OutputCorrection"/>, and counted with no repair: an output with
-    /// no repair left to it is corrected all the same, and a corrected one completes the run. What the step finds is asked
-    /// only of an output that reads; one the schema refuses is repaired as ever, and the step is not asked of it.
+    /// no repair left to it is corrected all the same, and a corrected one completes the run. One the schema refuses is repaired
+    /// as ever, the step asked of the members that read (<see cref="AnOutputThatDoesNotReadWhole_IsJudgedByTheMembersThatDo"/>).
     /// </summary>
     [Fact]
     public async Task AnOutputAStepThatJudgesItFindsWrong_IsHandedBackToBePutRight_AndCountsNoRepair()
     {
         var asked = new List<JsonNode>();
         var gate = new StructuredOutputGate(
-            new AgentOutput("o", Step, MaxRepairs: 1) { Corrections = output => { asked.Add(output.DeepClone()); return Task.FromResult<IReadOnlyList<string>>(output["findings"]![1]!["at"]!.GetValue<string>() == "b.cs" ? ["work item 'one' owns 'b.cs' and must not touch it"] : []); } },
+            new AgentOutput("o", Step, MaxRepairs: 1) { Corrections = given => { if (given.Unread.Count > 0) { return Task.FromResult<IReadOnlyList<string>>([]); } asked.Add(given.Output.DeepClone()); return Task.FromResult<IReadOnlyList<string>>(given.Output["findings"]![1]!["at"]!.GetValue<string>() == "b.cs" ? ["work item 'one' owns 'b.cs' and must not touch it"] : []); } },
             new Masking());
 
-        // The schema refuses the first answer: repaired, its one repair spent, and the check not asked of it.
+        // The schema refuses the first answer: repaired, its one repair spent, and the check asked of none of its findings.
         Assert.Null(await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"severity":"high","findings":[{"at":"b.cs"}]}""")), "t"));
         Assert.Empty(asked);
 
@@ -384,6 +384,52 @@ public sealed class StructuredOutputTests
         Assert.Equal((AgentRunStatus.Completed, """{"severity":"high","findings":[{"at":"a.cs"},{"at":"c.cs"}]}"""), (ended!.Status, ended.StructuredOutput));
         Assert.Equal(2, asked.Count);
         Assert.Equal(2, _events.Count);
+    }
+
+    /// <summary>
+    /// An output that does not read whole is judged by its members that do, and what is found is told in the message that sends it back, so it costs no answer of its own: a member that is wrong, one that is
+    /// wanting and none are named to who judges it, never handed over. Nothing is judged where a problem is of no one member, nor once the repairs are spent. Red where a finding waits for the next answer, and
+    /// where a member that does not read is judged.
+    /// </summary>
+    [Fact]
+    public async Task AnOutputThatDoesNotReadWhole_IsJudgedByTheMembersThatDo()
+    {
+        var asked = new List<(string Output, string Unread)>();
+        var gate = new StructuredOutputGate(
+            new AgentOutput("o", Step, MaxRepairs: 4)
+            {
+                Corrections = given =>
+                {
+                    asked.Add((given.Output.ToJsonString(), string.Join(',', given.Unread)));
+                    return Task.FromResult<IReadOnlyList<string>>(["too high"]);
+                },
+            },
+            new Masking("sk-1"));
+
+        Assert.Null(await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"severity":"high","findings":[{"at":"b.cs"}]}""")), "t"));
+        Assert.Equal([("""{"severity":"high"}""", "findings")], asked);
+        Assert.Equal(
+            "Your answer does not read against the schema it was asked for:\n- $.output.findings: holds 1 item and at least 2 are asked\nThe check that reads it next finds this wrong with what does read:\n- too high\n"
+                + "Answer again, as the schema says. Under output, give only the members that change, each whole: one you leave out keeps its last value.",
+            Assert.Single(_sentBack));
+        Assert.Equal(["$.output.findings: holds 1 item and at least 2 are asked", "too high"], Assert.IsType<OutputRepair>(Assert.Single(_events)).Problems);
+
+        // Its output reads, and what else the answer says does not: judged whole, a secret of it masked.
+        var noNotes = Envelopes.Of(JsonNode.Parse("""{"severity":"high","findings":[{"at":"sk-1"},{"at":"b.cs"}]}"""));
+        noNotes["notes"] = " ";
+        Assert.Null(await Checked(gate, noNotes, "t"));
+        Assert.Equal(("""{"severity":"high","findings":[{"at":"***"},{"at":"b.cs"}]}""", string.Empty), asked[^1]);
+
+        // One wanting, of a run no answer came before.
+        var first = new StructuredOutputGate(
+            new AgentOutput("o", Step, MaxRepairs: 1) { Corrections = given => { asked.Add((given.Output.ToJsonString(), string.Join(',', given.Unread))); return Task.FromResult<IReadOnlyList<string>>([]); } }, new Masking());
+        Assert.Null(await Checked(first, Envelopes.Of(JsonNode.Parse("""{"severity":"high"}""")), "t"));
+        Assert.Equal((3, ("""{"severity":"high"}""", "findings")), (asked.Count, asked[^1]));
+        Assert.Equal(StructuredOutputGate.Repair(["$.output: 'findings' is required and missing"], keeps: true), _sentBack[^1]);
+
+        // The repairs spent, the run ends and nobody is asked.
+        Assert.Equal(AgentRunStatus.InvalidOutput, (await Checked(first, Envelopes.Of(JsonNode.Parse("""{"severity":"none"}""")), "t"))!.Status);
+        Assert.Equal(3, asked.Count);
     }
 
     /// <summary>
@@ -425,7 +471,7 @@ public sealed class StructuredOutputTests
     {
         var read = new List<string>();
         var gate = new StructuredOutputGate(
-            new AgentOutput("o", Step) { Corrections = output => { read.Add(output.ToJsonString()); return Task.FromResult<IReadOnlyList<string>>(output["severity"]!.GetValue<string>() == "high" ? ["too high"] : []); } },
+            new AgentOutput("o", Step) { Corrections = given => { if (given.Unread.Count > 0) { return Task.FromResult<IReadOnlyList<string>>([]); } read.Add(given.Output.ToJsonString()); return Task.FromResult<IReadOnlyList<string>>(given.Output["severity"]!.GetValue<string>() == "high" ? ["too high"] : []); } },
             new Masking("sk-1"));
 
         Assert.Null(await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"severity":"high","kind":"other","findings":[{"at":"sk-1"}],"extra":1}""")), "t"));
@@ -464,7 +510,7 @@ public sealed class StructuredOutputTests
         var held = new AgentAnswerGiven();
         var correct = 0;
         var gate = new StructuredOutputGate(
-            new AgentOutput("o", Step) { Given = held, Corrections = _ => Task.FromResult<IReadOnlyList<string>>(correct++ == 0 ? ["again"] : []) },
+            new AgentOutput("o", Step) { Given = held, Corrections = given => Task.FromResult<IReadOnlyList<string>>(given.Unread.Count == 0 && correct++ == 0 ? ["again"] : []) },
             new Masking("sk-1"));
         const string Kept = """{"severity":"low","findings":[{"at":"***"},{"at":"b"}]}""";
 

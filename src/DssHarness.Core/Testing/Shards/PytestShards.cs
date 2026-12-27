@@ -156,7 +156,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// <remarks>
     /// The options that have pytest read another configuration or root than the one above each file (<c>-c</c>,
     /// <c>--config-file</c> - but where the file it names is read, and names tests as one above them does, by which the graph
-    /// reads them (<see cref="IsNamedAlike"/>) - <c>--rootdir</c>), load a plugin (<c>-p</c>), or name its tests by a rule of its own
+    /// reads them (<see cref="IsNamedAlike"/>) - <c>--rootdir</c>), load a plugin (<c>-p</c>, but of <c>no:</c>, which unloads one), or name its tests by a rule of its own
     /// (<c>-o</c>, <c>--override-ini</c> of <c>python_files</c>, <c>python_classes</c> or <c>python_functions</c>).
     /// </remarks>
     public IReadOnlyList<string> CollectsBy(SplitTests tests)
@@ -178,21 +178,30 @@ public sealed class PytestShards : ITestShardStrategy
         var alike = words.Values(Configures).LastOrDefault() is { } file && IsNamedAlike(tests, words, file);
 
         return [.. words.Options
-            .Where(option => (Configures.Contains(option.Name, StringComparer.Ordinal) && !alike) || option.Name is "--rootdir" or "-p"
-                || (Overrides.Contains(option.Name, StringComparer.Ordinal) && option.Values.Any(value => OverriddenKey(value) is "python_files" or "python_classes" or "python_functions")))
+            .Where(option => ChangesWhatIsCollected(option) && !(alike && Configures.Contains(option.Name, StringComparer.Ordinal)))
             .Select(option => string.Join(' ', option.Arguments))];
     }
+
+    /// <summary>Whether <paramref name="option"/> may have pytest collect as tests what the graph does not read (<see cref="CollectsBy"/>).</summary>
+    private static bool ChangesWhatIsCollected(RunnerWord option)
+        => Configures.Contains(option.Name, StringComparer.Ordinal) || option.Name is "--rootdir" || PluginsOf(option).Any()
+            || (Overrides.Contains(option.Name, StringComparer.Ordinal) && option.Values.Any(value => Codebase.Pytest.PytestNaming.Settings.Contains(OverriddenKey(value), StringComparer.Ordinal)));
+
+    /// <summary>The plugins <paramref name="option"/> loads: none where it is no <see cref="Loads"/>, nor where it unloads the one it names (<see cref="Unloads"/>), by which pytest collects nothing more.</summary>
+    private static IEnumerable<string> PluginsOf(RunnerWord option)
+        => option.Name == Loads ? option.Values.Where(plugin => !plugin.StartsWith(Unloads, StringComparison.Ordinal)) : [];
 
     /// <summary>The options that hand pytest its configuration file.</summary>
     private static readonly string[] Configures = ["-c", "--config-file"];
 
     /// <summary>
     /// Whether <paramref name="file"/>, the configuration pytest is handed, names tests as a configuration pytest finds above each path it is given does, or, where the tree's root holds none, as pytest does by itself:
-    /// the graph reads a file by each of those. Not where one of them cannot be read, nor where what it is given is not told by its path.
+    /// the graph reads a file by each of those. Not where one of them cannot be read, nor where what it is given is not told by its path, nor where its <see cref="ConfiguredOptions"/> change what pytest collects
+    /// (<see cref="ChangesWhatIsCollected"/>), name a file of arguments or cannot be read.
     /// </summary>
     private static bool IsNamedAlike(SplitTests tests, RunnerWords words, string file)
     {
-        if (words.Options.Any(option => option.Name == Modules) || Naming(Path.GetFullPath(Path.Combine(tests.Start, file))).Naming is not { } named)
+        if (words.Options.Any(option => option.Name == Modules) || Naming(Path.GetFullPath(Path.Combine(tests.Start, file)), handed: true).Naming is not { } named)
         {
             return false;
         }
@@ -221,7 +230,7 @@ public sealed class PytestShards : ITestShardStrategy
 
                 passed.Add(at);
 
-                var found = Codebase.Pytest.PytestConfiguration.Ranked.Select(name => Path.Combine(at, name)).Where(tests.Files.IsFileOrUnlooked).Select(Naming).FirstOrDefault(one => one.Holds);
+                var found = Codebase.Pytest.PytestConfiguration.Ranked.Select(name => Path.Combine(at, name)).Where(tests.Files.IsFileOrUnlooked).Select(found => Naming(found, handed: false)).FirstOrDefault(one => one.Holds);
                 var isRoot = string.Equals(at, tree, comparison);
 
                 alike = found.Holds ? found.Naming is { } naming && IsSame(naming) : isRoot && IsSame(Codebase.Pytest.PytestNaming.Defaults);
@@ -242,19 +251,23 @@ public sealed class PytestShards : ITestShardStrategy
 
         bool IsSame(IReadOnlyList<IReadOnlyList<string>> naming) => naming.Zip(named).All(each => each.First.ToHashSet(StringComparer.Ordinal).SetEquals(each.Second));
 
-        (bool Holds, IReadOnlyList<IReadOnlyList<string>>? Naming) Naming(string whole)
+        (bool Holds, IReadOnlyList<IReadOnlyList<string>>? Naming) Naming(string whole, bool handed)
         {
             try
             {
                 using var code = Codebase.CodeText.Of(tests.Files.ReadAllText(whole));
 
-                return (Codebase.Pytest.PytestConfiguration.NamingOf(whole, code.Lines, out var holds) is var naming && holds, naming);
+                var naming = Codebase.Pytest.PytestConfiguration.NamingOf(whole, code.Lines, out var holds);
+
+                return (holds, handed && !IsPlain(Codebase.Pytest.PytestConfiguration.PytestArgs(whole, code.Lines, ConfiguredOptions, out _)) ? null : naming);
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
                 return (true, null);
             }
         }
+
+        static bool IsPlain(List<string>? given) => given is not null && !given.Exists(word => word.StartsWith('@')) && !Options.Read(given).Options.Any(ChangesWhatIsCollected);
     }
 
     /// <inheritdoc/>
@@ -389,7 +402,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         foreach (var (place, words) in places)
         {
-            if (words.Values(Loads).Where(plugin => !plugin.StartsWith(Unloads, StringComparison.Ordinal)).ToList() is { Count: > 0 } loaded)
+            if (words.Options.SelectMany(PluginsOf).ToList() is { Count: > 0 } loaded)
             {
                 why.Add($"{place} loads {(loaded.Count == 1 ? "the plugin" : "the plugins")} {string.Join(", ", loaded)} with {Loads}");
             }

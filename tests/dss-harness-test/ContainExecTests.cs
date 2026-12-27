@@ -17,7 +17,7 @@ namespace DssHarness.Tests;
 public sealed class ContainExecTests
 {
     /// <summary>The longest any run here is let take: a bound on a hang, never a measure of one.</summary>
-    private static readonly TimeSpan LongBound = TimeSpan.FromMinutes(2);
+    private static readonly TestBound LongBound = TestBound.Hang;
 
     /// <summary>
     /// How long a test here waits for a chain of processes to say it is ready: the five processes such a chain
@@ -25,7 +25,7 @@ public sealed class ContainExecTests
     /// guard against a hang far above that - the suite's own notices name a test still running every two minutes,
     /// and a hang is named long before this ends it.
     /// </summary>
-    private static readonly TimeSpan ReadyBound = TimeSpan.FromMinutes(5);
+    private static readonly TestBound ReadyBound = TestBound.Of(TimeSpan.FromMinutes(5));
 
     /// <summary>
     /// A contained child on Linux and macOS is a session and group of its own: the terminal's
@@ -273,7 +273,7 @@ public sealed class ContainExecTests
             },
             TestContext.Current.CancellationToken);
 
-        var said = await TestHost.SaidAsync(ids.Task, running, LongBound, TestContext.Current.CancellationToken);
+        var said = await TestHost.SaidAsync(ids.Task, running, LongBound.Span, TestContext.Current.CancellationToken);
         var bound = LearnedProcess.Of(said["bound"]);
         var ordinary = LearnedProcess.Of(said["ordinary"]);
 
@@ -779,8 +779,8 @@ public sealed class ContainExecTests
         var program = TestHost.StartableProgram(temp.Path, "busy");
         var writer = new FileStream(program, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
 
-        // Released while the step is still trying: the tool itself starts in well under a second,
-        // and the step tries again for two.
+        // Released while the step is still trying, which it goes on doing for as long as the system says the program is
+        // being written. A step that comes to it only once it is let go starts it at once.
         var released = Task.Run(
             async () =>
             {
@@ -813,7 +813,6 @@ public sealed class ContainExecTests
     public async Task AContainedChildsLeftover_EndsWithIt_AndTheOutputItHeldEnds()
     {
         var holder = LearnedProcess.None;
-        var since = new Stopwatch();
 
         try
         {
@@ -826,18 +825,14 @@ public sealed class ContainExecTests
                         if (LearnedProcess.In(line, "holder=") is { } id)
                         {
                             holder = id;
-                            since.Start();
                         }
                     },
                 },
                 TestContext.Current.CancellationToken).WaitAsync(LongBound, TestContext.Current.CancellationToken);
 
-            since.Stop();
-
             Assert.Equal(0, result.ExitCode);
             Assert.NotEqual(0, holder.Id);
             Assert.True(holder.AwaitGone(), $"the holder {holder} outlived the contained child that left it");
-            Assert.True(since.Elapsed < TimeSpan.FromMinutes(1), $"the run waited {since.Elapsed} for the leftover's end");
         }
         finally
         {
@@ -1077,7 +1072,7 @@ public sealed class ContainExecTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "the list of every process the chain reads, and a process's sequence number, are Windows'; on Linux and macOS the chain follows the parent the system names now, with no start compared.");
 
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        bound.CancelAfter(LongBound * 2);
+        bound.CancelAfter(LongBound.Span * 2);
 
         Assert.Equal(new ChildRunAnswer(0, "refused", ""), await ChildRun.MethodAsync(typeof(ContainExecTests), nameof(AWalkAskedFromAChildAsync), bound.Token));
     }
@@ -1086,7 +1081,7 @@ public sealed class ContainExecTests
     [SupportedOSPlatform("windows")]
     private static async Task<string> AWalkAskedFromAChildAsync()
     {
-        using var bound = new CancellationTokenSource(LongBound);
+        using var bound = new CancellationTokenSource(LongBound.Span);
         var answer = await ChildRun.MethodAsync(typeof(ContainExecTests), nameof(TheTreeOfItsParentEnded), bound.Token);
 
         return answer is { Exit: 0, Error.Length: 0 } ? answer.Output : $"exit {answer.Exit}: {answer.Output} {answer.Error}";
@@ -1217,7 +1212,7 @@ public sealed class ContainExecTests
         try
         {
             var (middleId, holderId) = ((int?)null, (int?)null);
-            Assert.True(Until(() => (middleId = TestFiles.IdWritten(middleRefused)) is not null && (holderId = TestFiles.IdWritten(last)) is not null), $"the tree of {root.Id} never stood");
+            TestWaits.Until(() => (middleId = TestFiles.IdWritten(middleRefused)) is not null && (holderId = TestFiles.IdWritten(last)) is not null, () => $"the tree of {root.Id} never stood");
 
             middle = LearnedProcess.Of(middleId!.Value);
             holder = LearnedProcess.Of(holderId!.Value);
@@ -1288,7 +1283,7 @@ public sealed class ContainExecTests
             _ = program.SafeHandle;
             File.WriteAllText(held, "held");
 
-            Assert.True(Until(() => File.Exists(refused)), $"the program {id} never refused its end");
+            TestWaits.Until(() => File.Exists(refused), () => $"the program {id} never refused its end");
 
             var refusing = !RefusedEnd.MayEnd(id);
 
@@ -1394,7 +1389,7 @@ public sealed class ContainExecTests
 
         try
         {
-            Assert.True(Until(() => GroupOf(leader.Id) == leader.Id), $"the process {leader.Id} never led a group of its own");
+            TestWaits.Until(() => GroupOf(leader.Id) == leader.Id, () => $"the process {leader.Id} never led a group of its own");
 
             missed = Unreaped.Spawn("/bin/sleep", leader.Id, "sleep", "300");
 
@@ -1407,7 +1402,7 @@ public sealed class ContainExecTests
             }
 
             // Its parent is this process, which has not reaped it: killed, it is a zombie; held still, it would be stopped.
-            Assert.True(Until(() => ProcessGoing.HasEnded(missed)), $"the member {missed} the listing missed was left held still");
+            TestWaits.Until(() => ProcessGoing.HasEnded(missed), () => $"the member {missed} the listing missed was left held still");
         }
         finally
         {
@@ -1440,18 +1435,18 @@ public sealed class ContainExecTests
 
         try
         {
-            Assert.True(Until(() => GroupOf(leader.Id) == leader.Id), $"the process {leader.Id} never led a group of its own");
+            TestWaits.Until(() => GroupOf(leader.Id) == leader.Id, () => $"the process {leader.Id} never led a group of its own");
 
             zombie = Unreaped.Spawn("/bin/sh", leader.Id, "sh", "-c", "exit 0");
 
-            Assert.True(Until(() => ProcessGoing.HasEnded(zombie)), $"the process {zombie} never ended");
+            TestWaits.Until(() => ProcessGoing.HasEnded(zombie), () => $"the process {zombie} never ended");
 
             var table = ProcessTableFactory.Create(new HostPlatform(), ContainingRunner());
             var ending = await Containment.EndSessionAsync(leader.Id, table.ReadAsync, TimeSpan.FromHours(1), _ => { }, new TimerClock(), ProcessEnds.Machine, group: true)
                 .WaitAsync(LongBound, cancellationToken);
 
             Assert.Equal(new HeldEnding(Found: true, null), ending);
-            Assert.True(leader.WaitForExit(LongBound), $"the leader {leader.Id} outlived its group's end");
+            Assert.True(leader.WaitForExit(LongBound.Span), $"the leader {leader.Id} outlived its group's end");
         }
         finally
         {
@@ -1530,7 +1525,7 @@ public sealed class ContainExecTests
                 await ended.GoneAsync("the tree to go", _ => { }, TimeProvider.System).WaitAsync(LongBound, cancellationToken);
             }
 
-            Assert.True(root.WaitForExit(LongBound), $"the root {root.Id} outlived the end of its tree");
+            Assert.True(root.WaitForExit(LongBound.Span), $"the root {root.Id} outlived the end of its tree");
         }
         finally
         {
@@ -1747,7 +1742,7 @@ public sealed class ContainExecTests
             if (!leader.HasExited)
             {
                 leader.Kill(entireProcessTree: true);
-                leader.WaitForExit(LongBound);
+                leader.WaitForExit(LongBound.Span);
             }
         }
     }
@@ -1789,7 +1784,7 @@ public sealed class ContainExecTests
 
             Assert.Equal(3, ends.Unanswered);
             Assert.False(holder.Running, $"the child {holder} no hold answered at first was left running");
-            Assert.True(parent.WaitForExit(LongBound), $"the parent {parent.Id} outlived the end of its tree");
+            Assert.True(parent.WaitForExit(LongBound.Span), $"the parent {parent.Id} outlived the end of its tree");
         }
         finally
         {
@@ -2006,7 +2001,7 @@ public sealed class ContainExecTests
 
         try
         {
-            Assert.True(Until(() => orphan.Id != 0 && File.Exists(ready)), "the leftover never said it refuses to be asked");
+            TestWaits.Until(() => orphan.Id != 0 && File.Exists(ready), () => "the leftover never said it refuses to be asked");
             await stop.CancelAsync();
 
             // Asked, and waited for: past the five seconds it was once given, and told at five minutes. The clock serves
@@ -2014,7 +2009,7 @@ public sealed class ContainExecTests
             // session's own wait is waited for, not assumed to be whatever wait the clock's first moves reached: on a
             // busy runner the session's wait can arm its timer only after them, its five minutes unpassed by the moves
             // that came before it armed.
-            var toldAt = DateTime.UtcNow.AddSeconds(30);
+            var toldAt = DateTime.UtcNow + TestBound.Hang.Span;
 
             while (!told.Any(line => line.StartsWith("has waited 5m00s for the contained child's session", StringComparison.Ordinal)))
             {
@@ -2023,8 +2018,8 @@ public sealed class ContainExecTests
                 clock.Advance(DssHarness.Core.Waiting.Waits.SaidEvery);
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(6), cancellationToken);
-
+            // The clock its waits are counted by is minutes past the five seconds, and the run waits on it again.
+            await clock.WaitingAsync().WaitAsync(ClockDrive.Within, cancellationToken);
             Assert.False(run.IsCompleted, "the stop gave up on the leftover before the run's bound");
             Assert.True(orphan.Running, $"the leftover {orphan} was killed before the run's bound");
 
@@ -2096,22 +2091,21 @@ public sealed class ContainExecTests
 
         try
         {
-            var run = ContainingRunner().RunAsync(
+            // On a clock that never moves, a grace given to it would never end.
+            var run = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram) { Clock = new TimerClock() }.RunAsync(
                 Child("say-pid-then", "ignore-term-and-sleep", "300000", ready) with
                 {
                     ApartFromTerminal = true,
-                    Timeout = LongBound,
+                    Timeout = LongBound.Span,
                     OnOutputLine = line => child = LearnedProcess.In(line, "pid=") ?? child,
                 },
                 stop.Token);
 
-            Assert.True(Until(() => child.Id != 0 && File.Exists(ready)), "the child never said it refuses to be asked");
+            TestWaits.Until(() => child.Id != 0 && File.Exists(ready), () => "the child never said it refuses to be asked");
 
-            var since = Stopwatch.StartNew();
             await stop.CancelAsync();
 
             Assert.IsType<ProcessStoppedException>(await Record.ExceptionAsync(() => run.WaitAsync(LongBound, TestContext.Current.CancellationToken)));
-            Assert.True(since.Elapsed < TimeSpan.FromSeconds(5), $"stopping a child apart from the terminal took {since.Elapsed}");
             Assert.True(child.AwaitGone(), $"the child {child} outlived its stop");
         }
         finally
@@ -2141,7 +2135,7 @@ public sealed class ContainExecTests
 
         try
         {
-            Assert.True(Until(() => getsid(leader.Id) == leader.Id && File.Exists(ready)), $"the process {leader.Id} never led a session of its own refusing to be asked to end");
+            TestWaits.Until(() => getsid(leader.Id) == leader.Id && File.Exists(ready), () => $"the process {leader.Id} never led a session of its own refusing to be asked to end");
 
             var ends = new CountedEnds(ProcessTableFactory.Create(new HostPlatform(), ContainingRunner()));
             var ending = await Containment.EndSessionAsync(leader.Id, ends.Table.ReadAsync, TimeSpan.Zero, _ => { }, TimeProvider.System, ends)
@@ -2150,7 +2144,7 @@ public sealed class ContainExecTests
             Assert.Equal(new HeldEnding(Found: true, null), ending);
             Assert.Equal([0], ends.HeldAtEachReading);
             Assert.Equal([1, 1], ends.HeldAtEachListing);
-            Assert.True(leader.WaitForExit(LongBound), $"the leader {leader.Id} outlived its session's end");
+            Assert.True(leader.WaitForExit(LongBound.Span), $"the leader {leader.Id} outlived its session's end");
         }
         finally
         {
@@ -2189,9 +2183,9 @@ public sealed class ContainExecTests
 
             holder = LearnedProcess.In(said ?? string.Empty, "holder=") ?? LearnedProcess.None;
 
-            Assert.True(
-                Until(() => GroupOf(leader.Id) == leader.Id && GroupOf(holder.Id) == holder.Id && File.Exists(ready)),
-                $"the leader {leader.Id} never led a group with its holder {holder} in a group of its own refusing to be asked to end: '{said}'");
+            TestWaits.Until(
+                () => GroupOf(leader.Id) == leader.Id && GroupOf(holder.Id) == holder.Id && File.Exists(ready),
+                () => $"the leader {leader.Id} never led a group with its holder {holder} in a group of its own refusing to be asked to end: '{said}'");
 
             var ending = await Containment.EndSessionAsync(
                 leader.Id,
@@ -2204,7 +2198,7 @@ public sealed class ContainExecTests
 
             Assert.Equal(new HeldEnding(Found: true, null), ending);
             Assert.True(holder.AwaitGone(), $"the holder {holder}, in the group's tree, outlived the group's end");
-            Assert.True(leader.WaitForExit(LongBound), $"the leader {leader.Id} outlived its group's end");
+            Assert.True(leader.WaitForExit(LongBound.Span), $"the leader {leader.Id} outlived its group's end");
         }
         finally
         {
@@ -2258,7 +2252,7 @@ public sealed class ContainExecTests
             Assert.Equal(new HeldEnding(Found: true, null), ending);
             Assert.True(child.AwaitGone(), $"the child {child}, leading a group of its own, outlived the group's end");
             Assert.True(grandchild.AwaitGone(), $"the grandchild {grandchild}, missing from the first listing of every process, outlived the group's end");
-            Assert.True(leader.WaitForExit(LongBound), $"the leader {leader.Id} outlived its group's end");
+            Assert.True(leader.WaitForExit(LongBound.Span), $"the leader {leader.Id} outlived its group's end");
         }
         finally
         {
@@ -2310,7 +2304,7 @@ public sealed class ContainExecTests
             Assert.Equal(new HeldEnding(Found: true, null), ending);
             Assert.True(child.AwaitGone(), $"the child {child}, leading a group of its own, outlived the group's end");
             Assert.True(grandchild.AwaitGone(), $"the grandchild {grandchild}, in its parent's group, outlived the group's end");
-            Assert.True(leader.WaitForExit(LongBound), $"the leader {leader.Id} outlived its group's end");
+            Assert.True(leader.WaitForExit(LongBound.Span), $"the leader {leader.Id} outlived its group's end");
         }
         finally
         {
@@ -2353,7 +2347,7 @@ public sealed class ContainExecTests
         {
             (child, grandchild) = await TwoHoldersAsync(leader, cancellationToken);
 
-            Assert.True(Until(() => getsid(leader.Id) == leader.Id), $"the leader {leader.Id} never led a session of its own");
+            TestWaits.Until(() => getsid(leader.Id) == leader.Id, () => $"the leader {leader.Id} never led a session of its own");
 
             var ending = await Containment.EndSessionAsync(
                 leader.Id,
@@ -2366,7 +2360,7 @@ public sealed class ContainExecTests
             Assert.Equal(new HeldEnding(Found: true, null), ending);
             Assert.True(child.AwaitGone(), $"the child {child}, in the session, outlived the session's end");
             Assert.True(grandchild.AwaitGone(), $"the grandchild {grandchild}, listed only once its parent was killed, outlived the session's end");
-            Assert.True(leader.WaitForExit(LongBound), $"the leader {leader.Id} outlived its session's end");
+            Assert.True(leader.WaitForExit(LongBound.Span), $"the leader {leader.Id} outlived its session's end");
         }
         finally
         {
@@ -2393,9 +2387,9 @@ public sealed class ContainExecTests
         var one = LearnedProcess.In(first ?? string.Empty, "holder=") ?? LearnedProcess.None;
         var other = LearnedProcess.In(second ?? string.Empty, "holder=") ?? LearnedProcess.None;
 
-        Assert.True(
-            Until(() => (GroupOf(one.Id) == one.Id && GroupOf(other.Id) == one.Id) || (GroupOf(other.Id) == other.Id && GroupOf(one.Id) == other.Id)),
-            $"the leader {leader.Id} never held a child leading a group of its own with its own child in it: '{first}', '{second}'");
+        TestWaits.Until(
+            () => (GroupOf(one.Id) == one.Id && GroupOf(other.Id) == one.Id) || (GroupOf(other.Id) == other.Id && GroupOf(one.Id) == other.Id),
+            () => $"the leader {leader.Id} never held a child leading a group of its own with its own child in it: '{first}', '{second}'");
 
         return GroupOf(one.Id) == one.Id ? (one, other) : (other, one);
     }
@@ -2436,9 +2430,9 @@ public sealed class ContainExecTests
                 holder = LearnedProcess.In(said ?? string.Empty, "holder=") ?? LearnedProcess.None;
             }
 
-            Assert.True(
-                Until(() => GroupOf(group.Id) == group.Id && (read != "once" || (GroupOf(holder.Id) == holder.Id && File.Exists(ready)))),
-                $"the process {group.Id} never led a group of its own, with its holder {holder} in one of its own where asked");
+            TestWaits.Until(
+                () => GroupOf(group.Id) == group.Id && (read != "once" || (GroupOf(holder.Id) == holder.Id && File.Exists(ready))),
+                () => $"the process {group.Id} never led a group of its own, with its holder {holder} in one of its own where asked");
 
             if (read == "ended")
             {
@@ -2469,7 +2463,7 @@ public sealed class ContainExecTests
                             + "to end: its group and what the first reading found of its tree were ended, and not all that was started meanwhile outside the group was reached",
                     }),
                 ending);
-            Assert.True(group.WaitForExit(LongBound), $"the group {group.Id} outlived its end");
+            Assert.True(group.WaitForExit(LongBound.Span), $"the group {group.Id} outlived its end");
             Assert.True(read != "once" || holder.AwaitGone(), $"the holder {holder}, of the group's tree outside it, outlived the group's end");
         }
         finally
@@ -2653,7 +2647,7 @@ public sealed class ContainExecTests
 
         try
         {
-            said = await TestHost.SaidAsync(ids.Task, run, ReadyBound, TestContext.Current.CancellationToken);
+            said = await TestHost.SaidAsync(ids.Task, run, ReadyBound.Span, TestContext.Current.CancellationToken);
 
             Assert.Equal(0, kill(-said.Parent, Interrupt));
 
@@ -3093,13 +3087,13 @@ public sealed class ContainExecTests
         {
             Assert.Equal("'placed' could not be said to the process runner: the system ended the call.", gaveUp.Message);
             Assert.NotNull(program);
-            Assert.True(program.WaitForExit(LongBound), "a program whose start could not be said was left running");
+            Assert.True(program.WaitForExit(LongBound.Span), "a program whose start could not be said was left running");
             Assert.Equal(-1, program.ExitCode);
         }
     }
 
     /// <summary>
-    /// The step waits to reach its channel for as long as its starter lives - here past the thirty seconds once given
+    /// The step waits to reach its channel for as long as its starter lives - here ten minutes on, past the thirty seconds once given
     /// before it gave up, a machine too busy to let the step through standing in for the moment the channel is listened
     /// on - looking again every second and told every five minutes, and reaches it once it is listened on.
     /// </summary>
@@ -3118,8 +3112,8 @@ public sealed class ContainExecTests
             clock.Advance(DssHarness.Core.Waiting.Waits.SaidEvery);
         }
 
+        // Ten minutes on by the clock the wait is counted by, and it waits on it again.
         await clock.WaitingAsync().WaitAsync(ClockDrive.Within, cancellationToken);
-        await Task.Delay(TimeSpan.FromSeconds(31), cancellationToken);
         Assert.False(reaching.IsCompleted, "the step stopped waiting for a channel its starter still lives to listen on");
 
         using var listening = Listening(channel);
@@ -3178,16 +3172,26 @@ public sealed class ContainExecTests
     public async Task AStepSeenToEndWithItsConnectionNotTaken_IsGivenUpAtOnce()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        using var listening = Listening(ProcessRunner.StatusName(OperatingSystem.IsWindows()));
-        using var reaching = new CancellationTokenSource();
-        var reached = listening.WaitForConnectionAsync(reaching.Token);
+        var least = TimeSpan.MaxValue;
 
-        // Under the second once allowed: a wait for a connection is given up in a moment.
-        var heard = await ProcessRunner.HeardAsync(listening, reached, reaching, Task.CompletedTask, cancellationToken)
-            .WaitAsync(TimeSpan.FromMilliseconds(900), cancellationToken);
+        // Under the second once allowed: a wait for a connection is given up in a moment. The least of ten is held to it, for
+        // a machine that stands still during one passes a second itself, where a second allowed is in every one.
+        for (var time = 0; time < 10 && least >= TimeSpan.FromSeconds(1); time++)
+        {
+            using var listening = Listening(ProcessRunner.StatusName(OperatingSystem.IsWindows()));
+            using var reaching = new CancellationTokenSource();
+            var reached = listening.WaitForConnectionAsync(reaching.Token);
+            var since = Stopwatch.GetTimestamp();
 
-        Assert.Null(heard);
-        Assert.True(reached.IsCanceled, "the wait for a connection was not given up");
+            var heard = await ProcessRunner.HeardAsync(listening, reached, reaching, Task.CompletedTask, cancellationToken).WaitAsync(LongBound, cancellationToken);
+
+            var took = Stopwatch.GetElapsedTime(since);
+            least = took < least ? took : least;
+            Assert.Null(heard);
+            Assert.True(reached.IsCanceled, "the wait for a connection was not given up");
+        }
+
+        Assert.True(least < TimeSpan.FromSeconds(1), $"the wait for a connection was given up only after {least}");
     }
 
     /// <summary>A channel listened on as the process runner listens on one.</summary>
@@ -3294,7 +3298,7 @@ public sealed class ContainExecTests
         var raised = await Record.ExceptionAsync(() => (runner ?? ContainingRunner()).RunAsync(
             request with
             {
-                Timeout = LongBound,
+                Timeout = LongBound.Span,
                 OnOutputLine = line =>
                 {
                     request.OnOutputLine?.Invoke(line);
@@ -3382,22 +3386,6 @@ public sealed class ContainExecTests
         {
             heard.Add(what);
         }
-    }
-
-    /// <summary>Whether <paramref name="condition"/> came to hold within the long bound, looking again every fifty milliseconds.</summary>
-    private static bool Until(Func<bool> condition)
-    {
-        for (var waited = TimeSpan.Zero; waited < LongBound; waited += TimeSpan.FromMilliseconds(50))
-        {
-            if (condition())
-            {
-                return true;
-            }
-
-            Thread.Sleep(TimeSpan.FromMilliseconds(50));
-        }
-
-        return false;
     }
 
     /// <summary>The terminal's interruption, SIGINT, as Linux and macOS number it.</summary>

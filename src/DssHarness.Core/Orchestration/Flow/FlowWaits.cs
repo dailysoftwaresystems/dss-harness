@@ -165,9 +165,29 @@ public static class FlowWaits
     public const string MachineRoom = "the machine's room";
 
     /// <summary>Room on the disk for the worktree the step makes for its agent: the step has none of <c>maxOpenAgents</c> meanwhile, and is asked again as anything of the run ends, and every little while beside.</summary>
-    /// <param name="shortOf">What the worktree needs and what is free, as it was read when the wait began.</param>
-    public static string Disk(string shortOf)
-        => $"{OnTheDisk}{shortOf}; an agent of a run deleted, a build ended or anything removed there frees it ('dssharness clean' says what can go)";
+    /// <param name="shortOf">What the worktree needs and what is free, as it was read when the wait began: who holds the rest of it said last, for <see cref="ForAModel"/> to leave out.</param>
+    public static string Disk(Worktrees.TreeRoomShort shortOf)
+    {
+        ArgumentNullException.ThrowIfNull(shortOf);
+
+        return $"{OnTheDisk}{shortOf.Unnamed}; an agent of a run deleted, a build ended or anything removed there frees it ('dssharness clean' says what can go)"
+            + (shortOf.Unnamed == shortOf.Said ? string.Empty : $"{HeldBy}{string.Join("; ", shortOf.Holders)}");
+    }
+
+    /// <summary>
+    /// <paramref name="wait"/> as a model is told it: a wait for room on the disk without the names of those that hold it, which are other trees' and may be
+    /// other repositories'; every other as it stands.
+    /// </summary>
+    /// <param name="wait">What a step waits on, as its record says it.</param>
+    public static string ForAModel(string wait)
+    {
+        ArgumentNullException.ThrowIfNull(wait);
+
+        return wait.StartsWith(OnTheDisk, StringComparison.Ordinal) && wait.IndexOf(HeldBy, StringComparison.Ordinal) is >= 0 and var at ? wait[..at] : wait;
+    }
+
+    /// <summary>The words who holds the room is said after, last in a wait for it (<see cref="Disk"/>).</summary>
+    private const string HeldBy = "; held by ";
 
     /// <summary>The words that begin a wait for room on the disk (<see cref="Disk"/>).</summary>
     private const string OnTheDisk = "room on the disk: ";

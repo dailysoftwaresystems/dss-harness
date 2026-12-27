@@ -412,7 +412,9 @@ public static partial class HelpTopics
             + "configurations in one build directory, or targets that make no program or library. A .NET project that declares none is held "
             + "to the assembly each project its build made put in place, for each framework, as the SDK says it while it builds; one is "
             + "undeclared still where MSBuild said nothing of its build, as with a repository that sets CustomAfterDirectoryBuildTargets for "
-            + "itself, or no project put one in place. A Dart project's is the file its own command writes. A list that is declared is held to as "
+            + "itself, or no project put one in place. A Dart project's is the file its own command writes; "
+            + "one that names no targets has no program to compile, so its build is dart pub get alone - flutter pub get where its pubspec.yaml takes the "
+            + "Flutter SDK - and a leg that passes says that its build compiled nothing. A list that is declared is held to as "
             + "it is, whatever the build tool names.");
         builder.AppendLine();
         AppendWrapped(
@@ -503,7 +505,7 @@ public static partial class HelpTopics
             + $"earlier version, '{Ctest.CountPatternBefore}', reads no count there until it is changed to it, which its leg "
             + "warns of once a run, its verdict standing. dart test and flutter test, given no reporter, choose one by where they "
             + "run, and end in other words where GITHUB_ACTIONS is true or a coding agent runs them: name it in args, as init does "
-            + $"for dart test, '{DartTest.ReporterArg}', and one pattern reads them everywhere.");
+            + $"for both, '{DartTest.ReporterArg}', and one pattern reads them everywhere.");
         builder.AppendLine();
         builder.AppendLine("A test count countPattern reads that differs from the other legs of the same project");
         builder.AppendLine("and test set is marked on its own - 'test count differs', and testCountDiffers and");
@@ -619,7 +621,7 @@ public static partial class HelpTopics
             + "beside it. A pass reads nothing, as it keeps nothing. "
             + "init seeds the arguments the "
             + "shipped runners take for these files - ctest --output-junit, dotnet test --logger trx with --results-directory, "
-            + $"dart test --file-reporter - each writing into {{{LegPathNames.ResultsDirectory}}}, and names the files under results "
+            + $"dart test --file-reporter, or flutter test for a package whose pubspec.yaml takes the Flutter SDK - each writing into {{{LegPathNames.ResultsDirectory}}}, and names the files under results "
             + "to match; where the global.json dotnet reads - the nearest at the root or above it, which init names - puts dotnet test on Microsoft.Testing.Platform (test.runner), which "
             + "refuses VSTest's --logger before a test runs, dotnet test is seeded --results-directory alone and no file, for "
             + "a report there is each test framework's own option and every test application of the solution is given the "
@@ -634,10 +636,13 @@ public static partial class HelpTopics
             + $"configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each application the "
             + "leg's build made - which xUnit v3 names by "
             + "the user, the machine and the microsecond each application started in - never by the application - in the one "
-            + "results directory they all write to, dotnet test there is started to run them one at a time - "
-            + $"{DotnetTest.ParallelApplicationsOption} 1, last of its own arguments, before the -- or the response file that ends "
-            + "them, in a run as in each of its shards - so two never write one file and lose a report; another value of that "
-            + "option, or none, is refused, naming it. A report they are given one file's name for - an option that begins "
+            + "results directory they all write to, dotnet test there keeps each report, in a run as in each of its shards: on "
+            + $"the .NET SDK {DotnetTest.LaysOutFrom} and later, by the version dotnet names, it gives each application a folder of its own "
+            + $"({DotnetTest.LayoutOption} {DotnetTest.OwnFolders}) and runs as many beside each other as the leg, or the shard, has cores, "
+            + "and a report the leg's results name by its file's name, or by a pattern of such names, is read in each folder; on SDK 10, which has no such folders, it "
+            + $"runs them one at a time ({DotnetTest.ParallelApplicationsOption} 1), so an SDK {DotnetTest.LaysOutFrom} is what makes them run beside "
+            + "each other. Each is given last of its own arguments, before the -- or the response file that ends them. Another number "
+            + "than 1 the args give for that option, or none, is refused, naming it. A report they are given one file's name for - an option that begins "
             + "--report- and ends -filename, in any spelling the platform reads, or a VSTest logger's "
             + $"{DotnetTest.LoggerFileName} - each application writes over the one before it, where they share a results "
             + "directory: refused before the tests run where the run's results are read from that file, and said on the leg's "
@@ -652,7 +657,7 @@ public static partial class HelpTopics
             + "leg fails naming it and the property - what a file or a variable asks, which MSBuild does not read, leaves the "
             + "tests unwitnessed, unless MSBuild refused that project - and it is said on the leg's line where they are not. What "
             + "the args give before the build - one of those properties after -p:, or a variable after -e - is read with them, "
-            + "and has the applications run one at a time first. A response file, a results directory, a configuration file or "
+            + "and has each report kept first. A response file, a results directory, a configuration file or "
             + "run settings the args hand the applications, each reads from where dotnet test starts it - its project's "
             + "RunWorkingDirectory, as the build said it - and the harness reads it there; where the projects of the leg's build "
             + "said different ones, it is not read, and the tests prove nothing. So too where the run's own records say they "

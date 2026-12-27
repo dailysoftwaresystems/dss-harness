@@ -149,6 +149,50 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     /// <inheritdoc/>
     public string Runner => "Catch2";
 
+    /// <summary>The releases of Catch2 whose own code was read for what a run of it ends with.</summary>
+    private static readonly RunnerReleases Releases = RunnerReleases.Lines("Catch2", new Version(3, 16));
+
+    /// <summary>What Catch2 ends with where a test failed (<c>TestFailureExitCode</c>).</summary>
+    private const int Failed = 42;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of 3.16.1's own code (<c>Session::runInternal</c>): it ends 42 only where an assertion failed in a test, or a test
+    /// was failed for asserting nothing or for passing against its tag, each of which its XML report says of that test - and
+    /// its JUnit report does not - and with codes of their own otherwise: 1 at an error, 2 where it ran no test, 3 where a spec
+    /// matched none, 4 where each was skipped, 5 and 6 for a spec or a reporter it cannot read. No other end of a program is
+    /// 42: what fails it once its tests ended, a sanitizer's report of a leak among them, ends it otherwise.
+    /// </remarks>
+    public string? Tells
+        => $"its exit code {Failed}, which it ends with where a test failed - and with none of its other codes: 1 at an error, 2 where it ran no test, 3 where a spec matched none, 4 where each "
+            + $"test was skipped, 5 and 6 for a spec or a reporter it cannot read - where its own XML report was written by a final release {Releases.Said} and holds an outcome of each test it was dealt";
+
+    /// <inheritdoc/>
+    public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
+
+    /// <summary>Why a run that failed, as <paramref name="ended"/> says, may have failed beyond its red tests; <see langword="null"/> where it did not (<see cref="Tells"/>).</summary>
+    private static string? Beyond(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (ended.ExitCode != Failed)
+        {
+            return $"Catch2 ended {ended.Code}, and it ends {Failed} where a test failed";
+        }
+
+        string? version = null;
+        var why = ended.Unreported
+            ?? ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream =>
+            {
+                using var reader = JUnitReport.ReaderOf(new StreamReader(stream, Encoding.UTF8));
+
+                version = reader.MoveToContent() == XmlNodeType.Element ? reader.GetAttribute("catch2-version") : null;
+            })
+            ?? (version is null ? "its report names no version of Catch2" : Releases.Unknown(version) is { } unknown ? $"its report was written by {unknown}" : null);
+
+        return why is null ? null : $"Catch2 ends {Failed} where a test failed, and {why}";
+    }
+
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Catch2];
 
@@ -368,7 +412,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
     {
         ArgumentNullException.ThrowIfNull(test);
 
-        return [test.Name];
+        return test.Names;
     }
 
     /// <summary>Whether a line of the file it reads can choose <paramref name="name"/> and no other.</summary>

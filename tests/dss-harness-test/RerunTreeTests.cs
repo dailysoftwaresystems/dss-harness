@@ -354,6 +354,39 @@ public sealed class RerunTreeTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// Once the copy is taken away, what the legs run in it left on hosts goes: asked by the copy's place, the copy gone and
+    /// the main tree's lock let go by then, each copy there said - and of no host while the copy is left here.
+    /// </summary>
+    [Fact]
+    public async Task TakingTheCopyAway_TakesWhatItLeftOnHosts_OnceItIsGone()
+    {
+        using var kit = await Kit.MakeAsync();
+        var view = await kit.ViewAsync(await kit.HeadAsync(), Kit.Without());
+        var context = new HarnessContext(new HarnessLayout(kit.Main, kit.Main), new Core.Configuration.HarnessConfig());
+        var asked = new List<(string Directory, bool Stands)>();
+        var left = true;
+        var worktrees = Substitute.For<Core.Worktrees.IWorktreeService>();
+        _ = worktrees.RemoveCopyAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(call => left
+            ? Task.FromResult(Core.Worktrees.WorktreeOutcome.Failed(Core.Results.CommandOutcome.Failed(Core.Results.HarnessExit.CommandFailed, "a file is held")))
+            : kit.Harness.WorktreeService.RemoveCopyAsync(call.ArgAt<string>(0), call.ArgAt<string>(1)));
+        _ = worktrees.RemoveCopiesOnHostsAsync(Arg.Any<HarnessContext>(), Arg.Any<string>(), Arg.Any<RemovalRecords>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            asked.Add((call.ArgAt<string>(1), Directory.Exists(view.Copy)));
+            using var _ = await MainTreeWriteLock.TakeAsync(kit.Main, Token);
+            return (IReadOnlyList<string>)["ssh pi: removed its copy"];
+        });
+        var rerun = new RerunTree(worktrees, kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform, kit.Harness.Output, kit.Harness.OwnTakeOut);
+
+        Assert.NotNull(await rerun.TakeAwayAsync(kit.Layout, context, null, Token));
+        Assert.Empty(asked);
+
+        left = false;
+        Assert.Null(await rerun.TakeAwayAsync(kit.Layout, context, null, Token));
+        Assert.Equal([(view.Copy, false)], asked);
+        Assert.Contains("rerun: ssh pi: removed its copy", kit.Harness.StandardError.ToString() + kit.Harness.StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A link to nothing that stands where the copy is kept, git recording none there, is taken away as the copy is. Red where
     /// the place is asked by where a link leads, which says the copy is gone and leaves the link.
     /// </summary>

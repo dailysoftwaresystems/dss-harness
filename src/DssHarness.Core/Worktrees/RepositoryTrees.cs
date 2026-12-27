@@ -29,11 +29,12 @@ public sealed record RepositoryTree(string Root, string Name)
     public static string Worktree(string copyName) => $"worktree {WorktreeAddress.OfCopyName(copyName)}";
 
     /// <summary>What a line calls the worktree at <paramref name="treeRoot"/>, by the name its copies are kept under.</summary>
+    /// <param name="layout">The repository the worktree belongs to.</param>
     /// <param name="worktreesDirectory">The worktrees root, as configured.</param>
     /// <param name="treeRoot">The worktree, as written or with its links resolved, as git names one.</param>
     /// <param name="comparison">How this machine compares paths.</param>
-    public static string WorktreeAt(string worktreesDirectory, string treeRoot, StringComparison comparison)
-        => Worktree(HostCopies.NameOf(worktreesDirectory, treeRoot, comparison));
+    public static string WorktreeAt(HarnessLayout layout, string worktreesDirectory, string treeRoot, StringComparison comparison)
+        => Worktree(HostCopies.NameOf(layout, worktreesDirectory, treeRoot, comparison));
 
     /// <summary>
     /// What a line calls <paramref name="treeRoot"/>, a tree of <paramref name="context"/>'s repository on this machine:
@@ -49,7 +50,7 @@ public sealed record RepositoryTree(string Root, string Name)
 
         return string.Equals(Whole(treeRoot), Whole(context.Layout.MainCheckoutRoot), comparison)
             ? MainCheckout
-            : WorktreeAt(context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root), treeRoot, comparison);
+            : WorktreeAt(context.Layout, context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root), treeRoot, comparison);
     }
 
     /// <summary>
@@ -192,7 +193,7 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
             .Select(worktree => worktree.Path)
             .Select(path => new RepositoryTree(
                 HostCopies.AddressOf(worktreesDirectory, path, comparison)?.PathUnder(worktreesDirectory) ?? path,
-                RepositoryTree.WorktreeAt(worktreesDirectory, path, comparison)))
+                RepositoryTree.WorktreeAt(context.Layout, worktreesDirectory, path, comparison)))
             .Concat(agents.Select(agent => new RepositoryTree(agent.Address.PathUnder(worktreesDirectory), RepositoryTree.Worktree(agent.Address.CopyName))))
             .Prepend(mainCheckout)
             .ToList();

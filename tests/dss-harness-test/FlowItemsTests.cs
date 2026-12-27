@@ -1367,7 +1367,7 @@ public sealed class FlowItemsTests
             around: false,
             repeat: 0);
         var (harness, layout) = RunIn(temp.Path);
-        DssHarness.Core.Testing.Affected.AffectedNamed[] check = [new("Check.1", DssHarness.Core.Testing.Affected.AffectedNamers.Check)];
+        DssHarness.Core.Testing.Affected.AffectedNamed[] check = [new("Check.1", DssHarness.Core.Testing.Affected.AffectedNamers.Review)];
         var handed = new System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyList<DssHarness.Core.Testing.Affected.AffectedNamed>>(StringComparer.Ordinal);
         using var counting = new SessionSteps(
             AgainRunner([[Item("one", "1"), Item("two", "2")], [Item("two", "new")]])

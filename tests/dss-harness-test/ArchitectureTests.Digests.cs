@@ -247,6 +247,9 @@ public sealed partial class ArchitectureTests
                 @"DssHarness.Core\Testing\Shards\ShardDealer.cs|Most: = 64",
                 // A filter's numbered character references.
                 @"DssHarness.Core\Testing\Shards\XunitFilter.cs|Numbered: char.IsAsciiHexDigit",
+                // xUnit's: the id its runner gives a test, a SHA-256 of its own, by which a command is told to be xUnit's.
+                @"DssHarness.Core\Testing\Shards\XunitShards.cs|IsId: char.IsAsciiHexDigitLower",
+                @"DssHarness.Core\Testing\Shards\XunitShards.cs|IsId: value.Length == 64",
                 // A URL's percent-escapes.
                 @"DssHarness.Core\Web\Index\RobotsTxt.cs|Normalized: Uri.IsHexDigit",
                 @"DssHarness.Core\Web\Index\RobotsTxt.cs|Normalized: Uri.IsHexDigit",

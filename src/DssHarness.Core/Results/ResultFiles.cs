@@ -141,7 +141,7 @@ public static partial class ResultFiles
             JUnitReport.CasesOf(reader, @case =>
             {
                 var (_, name, owner) = Named(@case);
-                var test = new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.Source, Red = @case.RanRed };
+                var test = new ReportedTest(name, owner, @case.Time, !@case.Skipped) { Source = @case.Source, Red = @case.RanRed, Within = @case.Within };
 
                 if (@case.Sectioned && whole is { } held && held.Class == owner && name.Length > held.Name.Length && name[held.Name.Length] == '/' && name.StartsWith(held.Name, StringComparison.Ordinal))
                 {
@@ -345,7 +345,8 @@ public static partial class ResultFiles
     /// <summary>
     /// Every result of a TRX, named by the class and the method its test's definition says. The definitions stand after the
     /// results, and a result's own name is only how the test is shown - a name of its own, a theory's row - so each is held
-    /// by its test's id until its definition is met; one whose definition never is, in a file cut short, is told by the
+    /// by its test's id until its definition is met, which says the program that holds it too (<c>codeBase</c>), by whose name,
+    /// its project's, it is told apart from another program's of one name; one whose definition never is, in a file cut short, is told by the
     /// name it is shown by. One not run is <c>NotExecuted</c> - skipped - or <c>NotRunnable</c>, as Microsoft.Testing.Platform
     /// writes one left for a run that asks for it.
     /// </summary>
@@ -378,9 +379,13 @@ public static partial class ResultFiles
                     && (string?)method.Attribute("name") is { Length: > 0 } name
                     && waiting.Remove((string?)element.Attribute("id") ?? string.Empty, out var defined))
                 {
+                    // Its file's name without the ending: written by the system the tests ran on, whichever reads it.
+                    var program = ((string?)method.Attribute("codeBase"))?.Split('/', '\\')[^1];
+                    var project = program is { Length: > 0 } ? Path.GetFileNameWithoutExtension(program) : null;
+
                     foreach (var result in defined)
                     {
-                        each(result with { Name = name, Class = (string?)method.Attribute("className") });
+                        each(result with { Name = name, Class = (string?)method.Attribute("className"), Project = project });
                     }
                 }
             });

@@ -117,6 +117,18 @@ public static partial class CodeGraphLinker
     }
 
     /// <summary>
+    /// What <see cref="Link"/> answers of <paramref name="files"/>, with what is kept for a change of them to be linked from (<see cref="LinkKeeping"/>), as it
+    /// is written: made by the same passes, but none of what a link made from it in this process would ask is held - what a reference found is let go of as
+    /// its file is done, and each edge is a record (<see cref="EdgeRecord"/>).
+    /// </summary>
+    internal static LinkWritten Written(IReadOnlyList<CodeGraphFile> files, CodeGraphTreeRoot root, IReadOnlyList<string>? keyNaming)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(root);
+        return new Linking(memory: null, files, [], CodebaseGraphShape.NamingOf(keyNaming), root, indexed: false, written: true).Write();
+    }
+
+    /// <summary>
     /// Links <paramref name="files"/> again from what linking gave <paramref name="previous"/>: a file given as the very
     /// object that link was given is unchanged, and only the references a change could have changed are found again -
     /// those of the files that changed, and those whose finding read something a change altered. What it gives is what
@@ -999,6 +1011,9 @@ public static partial class CodeGraphLinker
 
         /// <summary>The reads read through, each whole.</summary>
         public IReadOnlyList<KeptReads> Through { get; } = through;
+
+        /// <summary>Whether nothing was read.</summary>
+        public bool IsNone => Keys.Length == 0 && Through.Count == 0;
     }
 
     /// <summary>
@@ -1857,10 +1872,11 @@ public static partial class CodeGraphLinker
     /// each set of files the output holds, then each set of candidates, then each declaration only generated code declares, by id;
     /// then each declared id's (<see cref="KeptSymbols"/>). Never a list made again of every node a link.
     /// </summary>
-    internal sealed class LinkedSymbols(ImmutableSortedDictionary<string, CodeGraphFile> files, LinkTables tables, CodeFileJoin join, KeptOutput output, KeptSymbols declared) : IReadOnlyCollection<CodeGraphSymbol>
+    internal sealed class LinkedSymbols(ImmutableSortedDictionary<string, CodeGraphFile> files, LinkTables tables, CodeFileJoin join, ILinkSets output, KeptSymbols declared) : IReadOnlyCollection<CodeGraphSymbol>
     {
-        /// <summary>What the link answered beside its nodes.</summary>
-        public KeptOutput Output => output;
+        /// <summary>What the link answered beside its nodes, where it is kept in memory.</summary>
+        /// <exception cref="InvalidOperationException">It is a link that is written alone.</exception>
+        public KeptOutput Output => output as KeptOutput ?? throw new InvalidOperationException("a link that is written keeps no output");
 
         /// <inheritdoc/>
         public int Count => files.Count + output.Files.Count + output.Sets.Count + output.Generated.Count + declared.Declared.Count;
@@ -2838,6 +2854,12 @@ public static partial class CodeGraphLinker
         /// </summary>
         private KeptOutput.Builder _output;
 
+        /// <summary>What the link gathers in place of what one made from it would ask, where it is written and never linked from (<see cref="Written(IReadOnlyList{CodeGraphFile}, CodeGraphTreeRoot, IReadOnlyList{string}?)"/>); null of every other link.</summary>
+        private readonly Writing? _writing;
+
+        /// <summary>What the link gives, as its passes ask it and give to it: the one kept, or the one written.</summary>
+        private ILinkOutput Output => _writing is null ? _output : _writing.Output;
+
         /// <summary>The part of the output under way (<see cref="OwnedOutput"/>): what the owner being made gives as it gives it; none outside one.</summary>
         private OwnedOutput.Builder? _making;
 
@@ -3038,8 +3060,14 @@ public static partial class CodeGraphLinker
         /// <summary>The build units each file read under them sees (<see cref="FileExtract.Sees"/>), as a set, made as its first name is looked for.</summary>
         private readonly Dictionary<CodeGraphFile, HashSet<string>> _unitsSeen = new(ReferenceEqualityComparer.Instance);
 
-        /// <summary>Every reference found in this link, by its file and its place among the file's references, once.</summary>
+        /// <summary>Each reference found in this link, by its file and its place among the file's references, once: but those a whole link counts alone (<see cref="_others"/>).</summary>
         private readonly HashSet<(CodeGraphFile File, int At)> _resolved = [];
+
+        /// <summary>How many references a whole link found that name no base: each once, so none is among <see cref="_resolved"/>.</summary>
+        private int _others;
+
+        /// <summary>How many references the link found (<see cref="CodeGraphLinked.References"/>).</summary>
+        private int References => _resolved.Count + _others;
 
         /// <summary>
         /// Each type's bases, by id, that a finding looks through now - none in the first round of the bases - as
@@ -3097,9 +3125,10 @@ public static partial class CodeGraphLinker
         /// <paramref name="keyNaming"/> (<see cref="LinkMemory.KeyNaming"/>).
         /// </summary>
         /// <exception cref="ArgumentException">Two of <paramref name="changed"/> have one path; a path of <paramref name="gone"/> is one of them too, or one the tree does not hold.</exception>
-        public Linking(LinkMemory? memory, IReadOnlyCollection<CodeGraphFile> changed, IReadOnlyCollection<string> gone, IReadOnlyList<string> keyNaming, CodeGraphTreeRoot root, LinkedPart? part = null, bool indexed = true)
+        public Linking(LinkMemory? memory, IReadOnlyCollection<CodeGraphFile> changed, IReadOnlyCollection<string> gone, IReadOnlyList<string> keyNaming, CodeGraphTreeRoot root, LinkedPart? part = null, bool indexed = true, bool written = false)
         {
             _part = part;
+            _writing = written ? new Writing() : null;
             // A memory made under other naming policies (CodebaseGraphShape.SameNaming, the one rule a manifest is held to
             // too) joined every bound document's keys by those, wherever the change reaches or not: nothing of it is kept but
             // the tree it read, which the change is read against, and the link is made whole.
@@ -3132,6 +3161,13 @@ public static partial class CodeGraphLinker
             _passReaders = _readers is null ? null : (previous?.Passes ?? PassesRead.None).Readers.ToBuilder(_grown?.Keys);
             _output.Replaced = _grown?.Owners;
             (_built, _macros) = ((previous?.Passes ?? PassesRead.None).Built, (previous?.Passes ?? PassesRead.None).Macros);
+
+            // A link of every file holds the extract of each until it is made: they are read back here together, for asked one
+            // after another as the tables are made each would be waited for.
+            if (previous is null && part is null)
+            {
+                _ = SideBySide.Each([.. _files], static file => file.Extract is not null);
+            }
 
             // The memory's tables changed by the files a change touched alone - each placed again, what it gave before taken
             // out - so a file no change touched is never placed again; made whole, of every file, for a link made from none.
@@ -3532,7 +3568,7 @@ public static partial class CodeGraphLinker
         /// The set of candidates of id <paramref name="id"/> the link holds as it stands: one the part under way holds, else one
         /// an owner's part the output holds does; none where neither does.
         /// </summary>
-        private CodeCandidateSet? HeldSet(string id) => _making?.Set(id) ?? _output.Set(id);
+        private CodeCandidateSet? HeldSet(string id) => _making?.Set(id) ?? Output.Set(id);
 
         /// <summary>
         /// Holds <paramref name="set"/> among the sets of candidates of the part under way, once however many edges name it: the
@@ -3559,10 +3595,27 @@ public static partial class CodeGraphLinker
         private IEnumerable<CodeEdge> Members(CodeEdge edge)
             => HeldSet(edge.To) is { } set ? set.Members.Select(member => edge with { To = member }) : [edge];
 
+        /// <summary>What a link that is written gathers as it goes (<see cref="Write"/>).</summary>
+        private sealed class Writing
+        {
+            /// <summary>What it gives.</summary>
+            public WrittenOutput Output { get; } = new();
+
+            /// <summary>What each file's findings, and each pass, read, by the file it is kept as read by, and whether it is a join of files (<see cref="LinkReads.Read"/>).</summary>
+            public List<(string Path, KeptReads Read, bool Joins)> Reads { get; } = [];
+
+            /// <summary>What each reference a read binds what it reads by found, by its file and its place.</summary>
+            public Dictionary<(string Path, int At), Finding> Bound { get; } = [];
+        }
+
         /// <summary>One round of the bases (<see cref="Link"/>): which it is, and what it found.</summary>
         private sealed record BaseRound(int Round, BasesFound Found);
 
-        public CodeGraphLinked Link()
+        /// <summary>The rounds of the bases the link ran, whether they came back to one before, and what it keeps of its findings: nothing of one that is written.</summary>
+        private sealed record PassesMade(List<BasesFound> Rounds, bool Cycled, KeptTable<string, FileFound> Found, KeptTable<int, ImmutableHashSet<(string Path, int At)>> Lasting);
+
+        /// <summary>Finds every reference and makes every pass: what the link answers is in its output then, whichever keeps it.</summary>
+        private PassesMade Make()
         {
             var changed = Changed();
             _grown?.Files.AddRange(_previous is null ? _files : _touched.Select(touched => touched.Now).OfType<CodeGraphFile>().Concat(_again));
@@ -3598,10 +3651,21 @@ public static partial class CodeGraphLinker
             Forget();
 
             var moved = OthersMoved(rounds);
-            Others(changed, moved);
+            KeptTable<string, FileFound> found;
+            KeptTable<int, ImmutableHashSet<(string Path, int At)>> lasting;
 
-            var (found, lasting) = KeptFindings(rounds);
-            TakeReferences(rounds.Count - 1);
+            if (_writing is null)
+            {
+                Others(changed, moved);
+                (found, lasting) = KeptFindings(rounds);
+                TakeReferences(rounds.Count - 1);
+            }
+            else
+            {
+                (found, lasting) = KeptFindings(rounds);
+                _histories.Clear();
+                WriteReferences(rounds.Count - 1);
+            }
 
             // The passes made of each file alone are made again where the change reaches them (PassFiles). The dispatches of
             // each type come after both the references and the files' passes, whose base edges they read, and before the
@@ -3633,13 +3697,31 @@ public static partial class CodeGraphLinker
             Tests(reached, edgesMoved);
             Parts(reached);
             Documents(reached);
+            return new(rounds, end.Cycled, found, lasting);
+        }
+
+        /// <summary>The link as it is written (<see cref="CodeGraphLinker.Written"/>).</summary>
+        public LinkWritten Write()
+        {
+            Make();
+
+            var declared = DeclaredSymbols();
+            var output = _writing!.Output.ToAnswer();
+            var symbols = new LinkedSymbols(_byPath, _tables, _join!, output, declared);
+
+            return new(symbols, output, Merged(output.Schemes, declared.Schemes), References, _root, _keyNaming, LinkKeeping.Of([.. _files], _keys, _root, _join!, _writing.Reads, output.GivenOften));
+        }
+
+        public CodeGraphLinked Link()
+        {
+            var (rounds, cycled, found, lasting) = Make();
 
             // Every edge once, in the one order of edges, as sure as its surest finding (KeptOutput).
             var output = _output.ToImmutable();
 
             // Each declared id once, where its first declaration stands: the files in their paths' order, each file's nodes in theirs.
             var declared = _part is null ? DeclaredSymbols() : KeptSymbols.Empty;
-            var join = _join;
+            var join = _join!;
 
             // What a link made again changed of the one it was made from, by key: of each file the change touched and each whose
             // names the join moved, each set held or let go, each declared id a touched file held or holds, and each edge, count
@@ -3656,21 +3738,21 @@ public static partial class CodeGraphLinker
                 _previous,
                 symbols,
                 output,
-                [.. _touched.Select(file => CodeGraphIds.FileId(file.Path)), .. _join.Altered.Where(altered => altered.Lookup == CodeFileJoin.Lookup.Names).Select(altered => CodeGraphIds.FileId(altered.Key)), .. touched.Sets, .. _idsTouched],
+                [.. _touched.Select(file => CodeGraphIds.FileId(file.Path)), .. join.Altered.Where(altered => altered.Lookup == CodeFileJoin.Lookup.Names).Select(altered => CodeGraphIds.FileId(altered.Key)), .. touched.Sets, .. _idsTouched],
                 touched.Edges,
                 touched.External,
                 touched.Signs);
 
-            return new CodeGraphLinked(symbols, output.Edges, output.External, _resolved.Count)
+            return new CodeGraphLinked(symbols, output.Edges, output.External, References)
             {
                 Signs = output.Signs,
                 Change = change,
                 Kinds = output.Kinds,
                 Schemes = Merged(output.Schemes, declared.Schemes),
-                Memory = new LinkMemory(_keys, _read, found, rounds, output, _tables, _readers?.ToImmutable(), lasting, new PassesRead(_passReads.ToImmutable(), _passReaders?.ToImmutable(), _built, _macros), join, _joinBound.ToImmutable(), _joinReaders.ToImmutable(), declared, _keyNaming, _root),
+                Memory = new LinkMemory(_keys, _read, found, rounds, output, _tables, _readers?.ToImmutable(), lasting, new PassesRead(_passReads.ToImmutable(), _passReaders?.ToImmutable(), _built, _macros), join, _joinBound!.ToImmutable(), _joinReaders!.ToImmutable(), declared, _keyNaming, _root),
                 Tabled = _tabled,
                 Looked = _looked,
-                Cycled = end.Cycled,
+                Cycled = cycled,
                 Placed = _placed,
                 Taken = _taken,
                 Passed = _passed,
@@ -4066,6 +4148,11 @@ public static partial class CodeGraphLinker
                 : _previous is null || _touchedPaths.Contains(path) ? null
                 : _previous.Found.GetValueOrDefault(path);
 
+        /// <summary>What the reference at <paramref name="at"/> of the file at <paramref name="path"/>, one that names no base, found; none where the file holds none there. Of a link that is written, of those a read binds what it reads by alone.</summary>
+        private Finding? FindingAt(string path, int at)
+            => _writing is { } writing ? writing.Bound.GetValueOrDefault((path, at))
+                : FoundOf(path) is { } found && at < found.Count ? found.Other(at) : null;
+
         /// <summary>The findings of the file at <paramref name="path"/> this link changes: its own, made a copy of the memory's the first time it changes one.</summary>
         private FileFound Owned(string path)
             => _foundMade.TryGetValue(path, out var made) ? made : _foundMade[path] = _previous!.Found[path].Copy();
@@ -4168,6 +4255,16 @@ public static partial class CodeGraphLinker
         /// </summary>
         private void Others(HashSet<int> changed, HashSet<int> moved)
         {
+            if (_previous is null)
+            {
+                foreach (var file in ToFind(bases: false))
+                {
+                    OthersOf(file);
+                }
+
+                return;
+            }
+
             var hits = new ReadHits(key => changed.Contains(key) || moved.Contains(key));
             var looked = new SortedSet<(string Path, int At)>(BySlot);
 
@@ -4182,10 +4279,7 @@ public static partial class CodeGraphLinker
                 }
             }
 
-            if (_previous is not null)
-            {
-                looked.UnionWith(ReadersOf([.. changed, .. moved], bases: false));
-            }
+            looked.UnionWith(ReadersOf([.. changed, .. moved], bases: false));
 
             foreach (var slot in looked)
             {
@@ -4210,6 +4304,73 @@ public static partial class CodeGraphLinker
                 {
                     _readers!.Release(slot, kept.Reads);
                 }
+            }
+        }
+
+        /// <summary>Finds, for a whole link, each reference of <paramref name="file"/> that names no base, in their order.</summary>
+        private void OthersOf(CodeGraphFile file)
+        {
+            if (file.Extract is not { } extract)
+            {
+                return;
+            }
+
+            var (found, owners) = (_foundMade[file.Path], TablesOf(file).Owners);
+
+            for (var at = 0; at < extract.References.Count; at++)
+            {
+                if (extract.References[at] is not { } reference || IsBase(reference.Kind))
+                {
+                    continue;
+                }
+
+                _looked++;
+                _others++;
+                var finding = Find(owners[reference.From], reference, file, at);
+                found.SetOther(at, finding);
+                _readers?.Hold((file.Path, at), finding.Reads);
+            }
+        }
+
+        /// <summary>
+        /// Finds and takes the references of each file in turn, for a link that is written: once a file's are taken (<see cref="TakenOf"/>) what they read is
+        /// gathered as the file's, and what they found is let go of - but what a read of it binds is found by (<see cref="BoundTypes"/>).
+        /// </summary>
+        /// <param name="round">The last round of the bases.</param>
+        private void WriteReferences(int round)
+        {
+            foreach (var file in ToFind(bases: true))
+            {
+                if (file.Extract is not { } extract)
+                {
+                    continue;
+                }
+
+                OthersOf(file);
+                Output.Replace(OutputOwner.ReferencesOf(file.Path), TakenOf(file, round));
+
+                var found = _foundMade[file.Path];
+                var reading = new Reading();
+
+                for (var at = 0; at < found.Count; at++)
+                {
+                    foreach (var finding in found.Held(at))
+                    {
+                        reading.Keys.UnionWith(finding.Reads.Keys);
+                        reading.Through.UnionWith(finding.Reads.Through);
+                    }
+                }
+
+                foreach (var at in Work.Each(extract.Binds))
+                {
+                    if (found.Other(at) is { } bound)
+                    {
+                        _writing!.Bound[(file.Path, at)] = bound;
+                    }
+                }
+
+                _writing!.Reads.Add((file.Path, reading.Kept(), false));
+                _foundMade.Remove(file.Path);
             }
         }
 
@@ -4593,8 +4754,18 @@ public static partial class CodeGraphLinker
 
             var reads = _reads.Kept();
             _reads = outer;
-            _output.Replace(owner, _making.ToOwned());
+            Output.Replace(owner, _making.ToOwned());
             _making = null;
+
+            if (_writing is not null)
+            {
+                if (!reads.IsNone && LinkReads.FilesOf(owner, _tables, _joinReaders!.TryGetValue(owner.Of, out var given) ? given : null).FirstOrDefault() is { } path)
+                {
+                    _writing.Reads.Add((path, reads, OutputOwner.IsOfJoins(owner.Pass)));
+                }
+
+                return;
+            }
 
             if (_passReads.TryGetValue(owner, out var was))
             {
@@ -4602,7 +4773,7 @@ public static partial class CodeGraphLinker
                 _passReads.Remove(owner);
             }
 
-            if (reads.Keys.Length > 0 || reads.Through.Count > 0)
+            if (!reads.IsNone)
             {
                 _passReaders?.Hold(owner, reads);
                 _passReads.Set(owner, reads);
@@ -4945,7 +5116,7 @@ public static partial class CodeGraphLinker
             }
 
             // What the code proves of the value beside what it was, or says of it on a condition of what other files hold.
-            if (reference.Qualifier is { } said && (said.Or is not null || said.Unless is not null))
+            if (reference.Qualifier is { } said && (said.Or is not null || said.IsOnCondition))
             {
                 return Proved(from, reference, place).Found;
             }
@@ -5026,7 +5197,8 @@ public static partial class CodeGraphLinker
         /// <summary>
         /// What <paramref name="reference"/>, whose qualifier says what a value is on a condition (<see cref="ExtractQualifier.Unless"/>) or
         /// beside what a test proves it to be (<see cref="ExtractQualifier.Or"/>), names, and the reference as the one thing that found it
-        /// qualifies it: nothing said where the condition does not hold; else the member of the type proved and the one of what the value
+        /// qualifies it: nothing said where the condition does not hold, and what the value was alone where the one it is proved on does
+        /// not (<see cref="ExtractQualifier.Proven"/>); else the member of the type proved and the one of what the value
         /// was, the more derived of the two that declare one, a class's before an interface's, and either before what a type outside the
         /// tree may be answered by.
         /// </summary>
@@ -5039,14 +5211,22 @@ public static partial class CodeGraphLinker
                 return Of(new ExtractQualifier(CodeQualifierKinds.Value));
             }
 
-            var proved = Of(qualifier with { Or = null, Unless = null });
+            var holds = qualifier.Proven is not { } proven || !Broken(place.File)[proven];
 
             if (qualifier.Or is not { } or)
             {
-                return proved;
+                return Of(holds ? qualifier with { Unless = null, Proven = null } : new ExtractQualifier(CodeQualifierKinds.Value));
             }
 
-            var given = or.Unless is null ? Of(or) : Proved(from, reference with { Qualifier = or }, place);
+            var given = or.IsOnCondition ? Proved(from, reference with { Qualifier = or }, place) : Of(or);
+
+            // What was to prove more of it proves nothing: it is what it was.
+            if (!holds)
+            {
+                return given;
+            }
+
+            var proved = Of(qualifier with { Or = null, Unless = null, Proven = null });
 
             return Rank(given.Found) is var second && Rank(proved.Found) is var first && first != second ? (first > second ? proved : given)
                 : first > 0 && Derives(given.Found, proved.Found) ? given
@@ -5079,7 +5259,7 @@ public static partial class CodeGraphLinker
         {
             var changes = file.Extract?.Changes ?? [];
             var unless = file.Extract?.Unless ?? [];
-            var made = new Dictionary<(string Kind, string Name, int? Argument, bool Closure), bool>();
+            var made = new Dictionary<ExtractChange, bool>();
             var first = new int[changes.Count];
             var broken = new bool[unless.Count];
 
@@ -5087,7 +5267,7 @@ public static partial class CodeGraphLinker
             {
                 Work.Step();
                 var change = changes[at];
-                var key = (change.Kind, change.Name, change.Argument, change.Closure);
+                var key = change with { Next = null };
 
                 if (!made.TryGetValue(key, out var may))
                 {
@@ -5121,6 +5301,11 @@ public static partial class CodeGraphLinker
                 return _tables.TopVariables[change.Name].Count > 0 || _tables.TopVariables["*"].Count > 0;
             }
 
+            if (change.Kind == CodeChangeKinds.Assertion)
+            {
+                return !Asserts(file, change);
+            }
+
             var name = SimpleName(change.Name);
             var named = FoldedNamed(name).Where(declared => declared.File.Language == file.Language);
 
@@ -5140,6 +5325,29 @@ public static partial class CodeGraphLinker
                 : change.Argument is { } argument
                 ? declared.Node.ByReference?.Contains(argument) == true || declared.Node.ByReferenceFrom <= argument
                 : declared.Node.ByReference is not null || declared.Node.ByReferenceFrom is not null;
+        }
+
+        /// <summary>
+        /// Whether the method <paramref name="call"/> calls (<see cref="CodeChangeKinds.Assertion"/>) is the one that asserts: what the class it is called on declares or
+        /// inherits of the name, the nearest first, is that class's; or none of the repository's does, and what it is built on outside the repository is
+        /// that class, or the one known to inherit it. Of several classes of the name called on, each. A base outside the repository of another name says nothing.
+        /// </summary>
+        private bool Asserts(CodeGraphFile file, ExtractChange call)
+        {
+            var types = TypesNamed(call.On!).DistinctBy(type => type.Id).ToList();
+
+            return types.Count == 0 ? IsAsserting(call.On!)
+                : types.TrueForAll(type => InType(type.Id, call.Name, member => member.Node.SubKind == "method", withSelf: true, climbs: true) is { Count: > 0 } found
+                    ? found.All(member => member.Node.Parent is { } holder && PartsOf(holder).Any(part => Same(part.Node.Qualified.Whole(), call.Of!)))
+                    : Unshown(type.Id).Outside.Any(IsAsserting));
+
+            IEnumerable<Declaration> TypesNamed(string whole)
+                => FoldedNamed(SimpleName(whole)).Where(type => type.File.Language == file.Language && type.Node.Kind == CodeNodeKinds.Type && Same(type.Node.Qualified.Whole(), whole));
+
+            bool IsAsserting(string whole) => Same(whole, call.Of!) || Same(whole, call.Through!);
+
+            // A language that compares no name by a fold has each as it is written.
+            bool Same(string one, string other) => Folding(file) is { } names ? names.Same(one, other) : string.Equals(one, other, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -5481,7 +5689,7 @@ public static partial class CodeGraphLinker
         /// does not see (<see cref="OfUnitsUnseen"/>). The one filter of both, so a rule either keeps the other keeps too.
         /// </summary>
         private IReadOnlyList<Declaration> Candidates(Declaration from, string name, Func<Declaration, bool> accepts, bool unitsSeen)
-            => Distinct(RepositoryNamed(from.File, name).Where(target => SharesNames(from.File, target.File) && accepts(target)
+            => Distinct(RepositoryNamed(from.File, name).Where(target => (SharesNames(from.File, target.File) || AreOfOneKind(from, target)) && accepts(target)
                 && (unitsSeen ? InProject(from, target) : !InUnits(from.File, target) && InProjects(from, target))
                 && Accessible(from, target)));
 
@@ -6508,7 +6716,7 @@ public static partial class CodeGraphLinker
             try
             {
                 _chainLinks++;
-                var (alone, found) = reference.Qualifier is { } said && (said.Or is not null || said.Unless is not null)
+                var (alone, found) = reference.Qualifier is { } said && (said.Or is not null || said.IsOnCondition)
                     ? Proved(LookedFrom(from, reference), reference, place)
                     : (reference, Found(LookedFrom(from, reference), reference, place));
                 var types = found.Unbound ? [] : found.Found.Select(target => IsFunction(target) ? target.Node.Returns : target.Node.ValueType).Distinct(StringComparer.Ordinal).ToList();
@@ -8513,7 +8721,7 @@ public static partial class CodeGraphLinker
             {
                 if (_previous is null)
                 {
-                    foreach (var type in _output.Leaving.Where(id => IsOfPart(id) && HasDispatches(id)).ToList())
+                    foreach (var type in Output.Leaving.Where(id => IsOfPart(id) && HasDispatches(id)).ToList())
                     {
                         Pass(new OutputOwner(OutputOwner.Dispatches, type));
                     }
@@ -8648,7 +8856,7 @@ public static partial class CodeGraphLinker
         /// generated code declares, whose own compiler says what answers for it - that leaves an edge of a
         /// base's kind, as the link holds them so far. A type's own base edges moved make its dispatches again, so this reads none.
         /// </summary>
-        private bool HasDispatches(string id) => HeldSet(id) is null && !CodeGraphGeneratedMember.Is(id) && _output.From(id).Any(edge => IsBase(edge.Kind));
+        private bool HasDispatches(string id) => HeldSet(id) is null && !CodeGraphGeneratedMember.Is(id) && Output.From(id).Any(edge => IsBase(edge.Kind));
 
         /// <summary>
         /// The edges of a base's kind leaving the node <paramref name="id"/>, as the link holds them so far (<see cref="KeptOutput.From"/>)
@@ -8657,7 +8865,7 @@ public static partial class CodeGraphLinker
         private IEnumerable<CodeEdge> BasesLeaving(string id)
         {
             Touch(Read.Edges, id);
-            return _output.From(id).Where(edge => IsBase(edge.Kind)).SelectMany(Members);
+            return Output.From(id).Where(edge => IsBase(edge.Kind)).SelectMany(Members);
         }
 
         /// <summary>The file of <paramref name="declaration"/>: what the pass under way reads of the declaration beyond its keys - its line, its file's binding - read under the file's own key.</summary>
@@ -9048,7 +9256,7 @@ public static partial class CodeGraphLinker
             _built = _built.Update(
                 moved.Where(edge => IsBuilt(edge.Kind)).Select(edge => edge.From).Concat(touched.Where(declaration => declaration.Node.Kind == CodeNodeKinds.Type).Select(declaration => declaration.Text)),
                 id => DeclarationsOf(id).Any(declaration => IsTestBase(declaration.Node)),
-                id => _output.From(id).Where(edge => IsBuilt(edge.Kind)).Select(edge => edge.To),
+                id => Output.From(id).Where(edge => IsBuilt(edge.Kind)).Select(edge => edge.To),
                 DerivedOf,
                 built);
 
@@ -9057,7 +9265,7 @@ public static partial class CodeGraphLinker
             _macros = _macros.Update(
                 moved.Where(edge => edge.Kind == CodeEdgeKinds.Calls).Select(edge => edge.From)
                     .Concat(macros)
-                    .Concat(macros.SelectMany(id => _output.To(id).Where(edge => edge.Kind == CodeEdgeKinds.Calls).Select(edge => edge.From))),
+                    .Concat(macros.SelectMany(id => Output.To(id).Where(edge => edge.Kind == CodeEdgeKinds.Calls).Select(edge => edge.From))),
                 id => DeclarationsOf(id).Any(declaration => IsTestMacro(declaration.Node)),
                 MacrosCalled,
                 CalledBy,
@@ -9147,7 +9355,7 @@ public static partial class CodeGraphLinker
         private IEnumerable<CodeEdge> CallsLeaving(string id)
         {
             Touch(Read.Edges, id);
-            return _output.From(id).Where(edge => edge.Kind == CodeEdgeKinds.Calls);
+            return Output.From(id).Where(edge => edge.Kind == CodeEdgeKinds.Calls);
         }
 
         /// <summary>Whether a declaration of the id <paramref name="id"/> may be a test (<see cref="MayBeTest"/>): what its owner stands for. Reads nothing, for a file come, gone or changed that declares one makes its owner again.</summary>
@@ -9157,15 +9365,15 @@ public static partial class CodeGraphLinker
         private IReadOnlyList<Declaration> DeclarationsOf(string id) => _tables.Ids[QualifiedName.Of(id)];
 
         /// <summary>The nodes built on the node <paramref name="id"/>: each an edge that builds a type on another (<see cref="IsBuilt"/>) reaching it leaves.</summary>
-        private IEnumerable<string> DerivedOf(string id) => _output.To(id).Where(edge => IsBuilt(edge.Kind)).Select(edge => edge.From);
+        private IEnumerable<string> DerivedOf(string id) => Output.To(id).Where(edge => IsBuilt(edge.Kind)).Select(edge => edge.From);
 
         /// <summary>The nodes in the walk of the macros that call the node <paramref name="id"/>, where it is in it (<see cref="InMacroWalk"/>).</summary>
         private IEnumerable<string> CalledBy(string id)
-            => InMacroWalk(id, IsMacroId) ? _output.To(id).Where(edge => edge.Kind == CodeEdgeKinds.Calls && InMacroWalk(edge.From, IsMacroId)).Select(edge => edge.From) : [];
+            => InMacroWalk(id, IsMacroId) ? Output.To(id).Where(edge => edge.Kind == CodeEdgeKinds.Calls && InMacroWalk(edge.From, IsMacroId)).Select(edge => edge.From) : [];
 
         /// <summary>The nodes in the walk of the macros the node <paramref name="id"/> calls, where it is in it (<see cref="InMacroWalk"/>).</summary>
         private IEnumerable<string> MacrosCalled(string id)
-            => InMacroWalk(id, IsMacroId) ? _output.From(id).Where(edge => edge.Kind == CodeEdgeKinds.Calls && InMacroWalk(edge.To, IsMacroId)).Select(edge => edge.To) : [];
+            => InMacroWalk(id, IsMacroId) ? Output.From(id).Where(edge => edge.Kind == CodeEdgeKinds.Calls && InMacroWalk(edge.To, IsMacroId)).Select(edge => edge.To) : [];
 
         /// <summary>Whether a declaration of the id <paramref name="id"/> is a macro (<see cref="IsMacro"/>).</summary>
         private bool IsMacroId(string id) => DeclarationsOf(id).Any(declaration => IsMacro(declaration.Node));
@@ -9336,7 +9544,7 @@ public static partial class CodeGraphLinker
             // The documents of what a read names: those of the set it names, else the file it names where that is one.
             IReadOnlyList<(string Path, IReadOnlyList<Declaration> Keys)> DocumentsRead(string id)
             {
-                if (_output.FileSet(id) is { } set)
+                if (Output.FileSet(id) is { } set)
                 {
                     return Cached(_setDocuments, id, () => DocumentsAmong(_join!.FilesOf(set, (lookup, key) => Touch(ReadOf(lookup), key))));
                 }
@@ -9536,7 +9744,7 @@ public static partial class CodeGraphLinker
         /// </summary>
         private (IReadOnlyList<Declaration> Types, string Sure) BoundTypes(CodeGraphFile file, int at)
         {
-            if (FoundOf(file.Path) is not { } found || at >= found.Count || found.Other(at) is not { } finding)
+            if (FindingAt(file.Path, at) is not { } finding)
             {
                 return ([], CodeConfidences.Exact);
             }
@@ -9759,6 +9967,10 @@ public static partial class CodeGraphLinker
         /// </summary>
         private static bool SharesNames(CodeGraphFile from, CodeGraphFile to)
             => from.Language == to.Language || (from.Language is { } language && to.Language is { } other && NamingLanguages(language).Contains(other, StringComparer.Ordinal));
+
+        /// <summary>Whether both are projects of one kind, by their ids: one a file of code declares of itself, as a file-based app's does, names a project file's as another project file names it.</summary>
+        private static bool AreOfOneKind(Declaration from, Declaration to)
+            => from.Node.Kind == CodeNodeKinds.Project && to.Node.Kind == CodeNodeKinds.Project && CodebaseAffectedIndex.LanguageOf(from.Id.Whole()) == CodebaseAffectedIndex.LanguageOf(to.Id.Whole());
 
         /// <summary>The declarations named <paramref name="name"/> that any file can see, and those <paramref name="file"/>'s closed scopes keep to it.</summary>
         private IEnumerable<Declaration> RepositoryNamed(CodeGraphFile file, string name)

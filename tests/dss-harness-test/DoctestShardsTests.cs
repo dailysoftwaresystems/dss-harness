@@ -12,6 +12,21 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestShards>
 {
+    /// <summary>
+    /// Nothing it defines tells a failure of its run by its red tests alone from one beside them, so each is left untold,
+    /// naming why, whatever the run ended with.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task ItsFailure_IsNeverToldItsRedTestsAlone_NamingWhy(int exitCode)
+    {
+        const string Untold = "a doctest program ends 1 where a test failed, as any program does at whatever else fails it - a main of its own, which may run more than its tests, what runs as it exits, a sanitizer's report - and its report says nothing of those, so neither tells a run that failed by its red tests alone from one that failed beside them too";
+        ITestShardStrategy strategy = new DoctestShards();
+
+        Assert.Equal((null, Untold, Untold), (strategy.Tells, strategy.Untold, await strategy.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
+    }
+
     private const string List = "doctest-list.xml";
 
     /// <summary>The names doctest's listing gives its test cases, in their order; <c>twice</c> is in two suites and is one unit.</summary>
@@ -37,6 +52,8 @@ public sealed class DoctestShardsTests : IDisposable, IListsItsFixture<DoctestSh
     /// </summary>
     [Theory]
     [InlineData("units|--test-case=in*", true)]
+    [InlineData("units|--no-path-filenames=true", true)]
+    [InlineData("units|--no-skip=true", false)]
     [InlineData("units|--dt-list-test-cases", true)]
     [InlineData("units|-tc=in*", true)]
     [InlineData("units|-tce=slow", true)]

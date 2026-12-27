@@ -86,8 +86,8 @@ public sealed record GraphToolAnswer(string Text, GraphToolOutcome Outcome, stri
     /// </summary>
     public GraphPageAnswer? Paging { get; init; }
 
-    /// <summary>What the answer may miss, a line each, as its text says it: code that may name what was asked of and is not bound, with why and what to do. None where it is whole, and on a page read of what an earlier one kept, whose text says it.</summary>
-    public IReadOnlyList<string> NotBound { get; init; } = [];
+    /// <summary>What the answer may miss, a line each, as its text says it: code that may name what was asked of and is not bound, with why and what to do. None where it is whole, and on a page read of what an earlier one kept, whose text says it; null where nothing was answered - a misuse, a page past the last, a symbol no node is.</summary>
+    public IReadOnlyList<string>? NotBound { get; init; }
 
     /// <summary>
     /// The page past the first of an answer this answer gave, by the key of the ask the tool keeps the answer under, made by
@@ -2103,7 +2103,7 @@ public sealed partial class CodebaseGraphTool(
             case GraphResolve.Candidates candidates:
                 var (kept, left) = Readable(candidates.Cards);
                 var many = $"'{printed}' is not one name: {ReportText.Counted(kept.Count, "node")} carry it - ask again by a handle";
-                var named = new GraphAnswer([many], [Section(null, [.. kept.Select(card => new GraphEntry(GraphLines.Of(card)))], FindLines)], Notes(left), [], []);
+                var named = new GraphAnswer([many], [Section(null, [.. kept.Select(card => new GraphEntry(GraphLines.Of(card)))], FindLines)], Notes(left), [], []) { IsNoAnswer = true };
 
                 return op == GraphOp.Edit
                     ? OnePage(named, asked) ?? Said([$"{many}; node '{printed}' gives them"])
@@ -2124,7 +2124,7 @@ public sealed partial class CodebaseGraphTool(
                         await searched.AddAsync(name, token).ConfigureAwait(false);
                     }
 
-                    return new GraphAnswer([none], searched.Sections, searched.Notes, [], []).Partly(on.NotBound.Of(new(null) { Declarations = true, MayRead = MayRead }), 0);
+                    return (new GraphAnswer([none], searched.Sections, searched.Notes, [], []) { IsNoAnswer = true }).Partly(on.NotBound.Of(new(null) { Declarations = true, MayRead = MayRead }), 0);
                 }
 
                 return op == GraphOp.Edit
@@ -2213,11 +2213,14 @@ public sealed partial class CodebaseGraphTool(
     /// read, for the search decides again where each file it opened stands, and a link put on its way since may lead out of
     /// the tree, where no relative path reads.
     /// </summary>
-    private Task<AgentSearch> TextSearchAsync(CodebaseGraphQueries view, Func<string, Func<string, bool>> holdsIn, Func<string, bool>? take, Action<AgentSearchHit> found, Action<string>? read, CancellationToken cancellationToken)
-        => _files.SearchAsync(
+    private async Task<AgentSearch> TextSearchAsync(CodebaseGraphQueries view, Func<string, Func<string, bool>> holdsIn, Func<string, bool>? take, Action<AgentSearchHit> found, Action<string>? read, CancellationToken cancellationToken)
+    {
+        bool PassedOver(string path) => _places.PassedOver?.Invoke(Path.Combine(view.Tree, path.Replace('/', Path.DirectorySeparatorChar))) == true;
+
+        var search = await _files.SearchAsync(
             view.Tree,
             holdsIn,
-            path => _places.PassedOver?.Invoke(Path.Combine(view.Tree, path.Replace('/', Path.DirectorySeparatorChar))) != true && (take is null || take(path)),
+            path => !PassedOver(path) && (take is null || take(path)),
             0,
             file => _places.Read(file).Denied is null,
             opened => _places.Opened(opened, write: false).Denied is null,
@@ -2227,7 +2230,10 @@ public sealed partial class CodebaseGraphTool(
                 return ValueTask.CompletedTask;
             },
             read,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+
+        return search with { Listing = search.Listing.Without(PassedOver) };
+    }
 
     /// <summary>
     /// Of the file <paramref name="listed"/>, whether a line holds what <paramref name="searched"/> asks, the search read by the
@@ -2416,6 +2422,9 @@ public sealed partial class CodebaseGraphTool(
         /// <summary>What the answer may miss, a line each (<see cref="CodebaseGraphNotBound"/>); none where all that could be of it was bound and read.</summary>
         public IReadOnlyList<string> NotBound { get; init; } = [];
 
+        /// <summary>Whether it only says that the symbol asked of is no one node: then nothing was answered that could be whole.</summary>
+        public bool IsNoAnswer { get; init; }
+
         /// <summary>
         /// This answer, saying before anything it gives, or says there is none of, that it may miss what <paramref name="notBound"/> tells: after its first
         /// <paramref name="after"/> lines, which say what is asked of. One line is said there, on every page; several are counted there, and are its first section.
@@ -2514,7 +2523,7 @@ public sealed partial class CodebaseGraphTool(
                 Hits: paged.Entries.Count(entry => entry.Hit)),
             Viewed = [.. served.Select(entry => entry.File!).Distinct(StringComparer.Ordinal).Where(read.ContainsKey).Select(path => new GraphFileRead(path, read[path]))],
             Paging = paged,
-            NotBound = answer.NotBound,
+            NotBound = answer.IsNoAnswer && answer.NotBound.Count == 0 ? null : answer.NotBound,
         };
 
         return PageOfAsk(given, op, key, page);

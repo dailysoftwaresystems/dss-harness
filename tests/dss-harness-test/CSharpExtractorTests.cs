@@ -330,6 +330,10 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
+        new("tools/app.cs", "#!/usr/bin/env dotnet\n#:project ../src/Shapes/Shapes.csproj\n#:package Some.Package@1.0.0\n\nusing Shapes;\n\nConsole.WriteLine(new Circle(1).Area());\n")
+        {
+            Nodes = [new("msbuild:tools/app.cs", CodeNodeKinds.Project, (1, 7)), new("csharp:tools/app.cs:Program.<Main>$(string[])", CodeNodeKinds.Member, (7, 7))],
+        },
         new("src/Reads.cs", Reads)
         {
             Nodes =
@@ -537,20 +541,20 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
     ];
 
     /// <summary>
-    /// 0.7.2 read C# at 4; every reading since, unreleased, is held in 26 (<see cref="CSharpExtractor.Version"/>), its extracts
-    /// named by it: a graph a build of 0.7.2 stored names extracts no sync takes for this reading's, so each of its C# files is
+    /// 0.7.2 read C# at 4 and 0.8.1 at 26; every reading since, unreleased, is held in 28 (<see cref="CSharpExtractor.Version"/>), its extracts
+    /// named by it: a graph a build of either stored names extracts no sync takes for this reading's, so each of its C# files is
     /// read and bound again, as a raised version reads its files again
-    /// (<see cref="CodebaseGraphServiceTests.ARaisedVersion_ReadsItsFilesAgain_AndNoOther"/>). Red with the version left at 4,
-    /// or at any version but 26.
+    /// (<see cref="CodebaseGraphServiceTests.ARaisedVersion_ReadsItsFilesAgain_AndNoOther"/>). Red with the version left at 26,
+    /// or at any version but 28.
     /// </summary>
     [Fact]
-    public void ItsReadingSinceTheLastRelease_IsTwentySix_SoWhatFourStoredIsReadAgain()
+    public void ItsReadingSinceTheLastRelease_IsTwentyEight_SoWhatAReleaseStoredIsReadAgain()
     {
         const string Blob = "0123456789abcdef0123456789abcdef01234567";
         var version = new CSharpExtractor().Version;
 
-        Assert.Equal(26, version);
-        Assert.NotEqual(CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, 4), CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, version));
+        Assert.Equal(28, version);
+        Assert.All((int[])[4, 26], released => Assert.NotEqual(CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, released), CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, version)));
     }
 
     /// <summary>
@@ -1455,6 +1459,113 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
         var extract = Extractor.Extract(new CodeFileInput("A.cs", "class A\r{\n    string s = @\"one\u2028two\u2029three\u0085four\f\";\n    void M() { }\r\n}\n"));
 
         Assert.Equal([("csharp:A", 1, 5), ("csharp:A.s", 3, 3), ("csharp:A.M()", 4, 4)], extract.Nodes.Select(node => (node.Id.Whole(), node.Start, node.End)));
+    }
+
+    /// <summary>
+    /// The names code under a preprocessor branch the parse does not take writes are kept, those of what a string holds and of a branch within it among them, and no word of the language, and of the parts of one file, those of each.
+    /// </summary>
+    [Fact]
+    public void CodeUnderABranchNotTaken_IsToldByTheNamesItWrites()
+    {
+        var extract = Extractor.Extract(new CodeFileInput("A.cs", """
+            class A
+            {
+            #if DEBUG
+                /// <summary>Said.</summary>
+                void Hidden(Shop shop) { shop.Open("Text", $"held {shop.Name:N0} {(shop.Closed ? $"{Deep}" : "")}"); } // Comment
+            #if TRACE
+                partial int Second(@value held) => value.Third(nameof(Shop));
+            #endif
+            #else
+                void Shown() { Seen(); }
+            #endif
+            }
+            """));
+
+        Assert.Equal(["Closed", "Deep", "Hidden", "Name", "Open", "Second", "Shop", "Third", "held", "shop", "value"], extract.LeftOut);
+        CodeGraphContract.Signed(Extractor, extract, "A.cs");
+
+        // Of the parts of one file, those of each.
+        FileExtract Of(params string[] names) => new([]) { LeftOut = names.Length == 0 ? null : names };
+        Assert.Equal(["Close", "Open"], EmbeddedCode.Merged(Of("Open"), [Of("Close", "Open"), Of()]).LeftOut);
+    }
+
+    /// <summary>
+    /// Of a file two builds compile, each of which takes another branch, a name is left out only where a place that writes it is taken by neither, however many branches write it and wherever each reading's
+    /// left-out code begins; one that a build reads whole leaves out nothing.
+    /// </summary>
+    [Fact]
+    public void ANameOfABranchAnyBuildTakes_IsNotLeftOut()
+    {
+        const string Text = """
+            class A
+            {
+                void M(Shop shop)
+                {
+            #if FIRST
+                    shop.Open(1);
+            #if NEVER
+                    shop.Lost();
+            #endif
+            #else
+                    shop.Open(2);
+            #if NEVER
+                    shop.Gone();
+            #endif
+            #endif
+            #if THIRD
+                    shop.Third();
+            #endif
+                }
+            }
+            """;
+
+        FileExtract Read(params string[] defines) => Extractor.Extract(new CodeFileInput("A.cs", string.Concat(defines.Select(define => $"#define {define}\n")) + new string('\n', 3 - defines.Length) + Text));
+
+        Assert.Equal(["Gone", "Open", "Third", "shop"], Read("FIRST").LeftOut!.Where(name => name != "Lost"));
+        Assert.Equal(["Gone", "Lost", "Third", "shop"], Read("FIRST").Joined(Read("OTHER")).LeftOut);
+        Assert.Equal(["Gone", "Lost", "shop"], Read("FIRST").Joined(Read("OTHER")).Joined(Read("OTHER", "THIRD")).LeftOut);
+        Assert.Null(Read("FIRST", "THIRD", "NEVER").Joined(Read("NEVER", "THIRD")).LeftOut);
+    }
+
+    /// <summary>A name in square brackets may be an attribute's, which is written without its ending; and what a string's holes hold is read however deep it nests, in parentheses and in strings within one another.</summary>
+    [Fact]
+    public void AnAttributeAndADeepString_OfABranchNotTaken_AreToldByTheirNames()
+    {
+        const int Deep = 20_000;
+        var extract = Extractor.Extract(new CodeFileInput("A.cs", $"#if NEVER\n[Old(\"no\"), Other.Kept, WholeAttribute] class B {{ string s = $\"{{{new string('(', Deep)}Deep{new string(')', Deep)}}}\"; }}\n#endif\nclass A {{ }}\n"));
+
+        Assert.Equal(["B", "Deep", "Kept", "KeptAttribute", "Old", "OldAttribute", "Other", "OtherAttribute", "WholeAttribute", "s"], extract.LeftOut);
+        Assert.Equal("code under a preprocessor branch the parse does not take", Assert.Single(extract.Dynamic).Why);
+
+        var within = string.Concat(Enumerable.Repeat("$\"{", Deep)) + "Within" + string.Concat(Enumerable.Repeat("}\"", Deep));
+        Assert.Equal(["Within"], Extractor.Extract(new CodeFileInput("A.cs", $"#if NEVER\n{within}\n#endif\nclass A {{ }}\n")).LeftOut);
+    }
+
+    /// <summary>Of every form of a string the names its holes hold are told, each at its own line, and no word of its text, its escapes or a hole's format.</summary>
+    [Fact]
+    public void AStringOfABranchNotTaken_IsToldByWhatItsHolesHold()
+    {
+        const string Text = """"
+            #if NEVER
+            var a = $"text {{escaped}} {One:format} \"quoted\" {Two,Width:N0}{{{Three}}}";
+            var b = $@"text ""quoted"" \{Four}
+              more {Five
+                .Six:yyyy
+            MM}" + @$"{(Seven ? "plain {no}" : 'c')}";
+            var c = $$"""
+              { text } {{Eight}} {{{Nine:x}}} "text" #text
+              {{$"{Ten}{{no}}"}}
+              # {{Heading}} no
+              """;
+            var d = """raw {no}"""; var e = "plain {no}"; // {no} $"{no}"
+            var f = $"left open {Eleven:x
+            Twelve();
+            #endif
+            class A { }
+            """";
+
+        Assert.Equal(["Eight", "Eleven", "Five", "Four", "Heading", "Nine", "One", "Seven", "Six", "Ten", "Three", "Twelve", "Two", "Width", "a", "b", "c", "d", "e", "f"], Extractor.Extract(new CodeFileInput("A.cs", Text)).LeftOut);
     }
 
     /// <summary>

@@ -643,7 +643,7 @@ public sealed class DispatchedShardsTests
         Assert.Equal(("first", new ShardsLet(2)), await kit.AnswerAsync());
 
         kit.Ended("first");
-        Assert.True(SpinWait.SpinUntil(() => kit.Shards.Unheard is not null, Kit.Within), "What giving back the first ask's slots met was never kept.");
+        TestWaits.Until(() => kit.Shards.Unheard is not null, () => "What giving back the first ask's slots met was never kept.");
         kit.Ask(3, "second");
 
         // Let as many as it holds slots, whatever it asked for.
@@ -859,7 +859,7 @@ public sealed class DispatchedShardsTests
     private sealed class Kit
     {
         /// <summary>How long a test waits for what is to come at once: one that never does fails there, rather than hang the suite.</summary>
-        public static readonly TimeSpan Within = TimeSpan.FromMinutes(1);
+        public static readonly TestBound Within = TestBound.Hang;
 
         private readonly Channel<(string Ask, ShardsLet Let)> _answers = Channel.CreateUnbounded<(string, ShardsLet)>();
         private readonly Channel<int> _holds = Channel.CreateUnbounded<int>();

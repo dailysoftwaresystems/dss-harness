@@ -131,11 +131,28 @@ public sealed partial class FlowCoordinator
     /// <summary>What the run's events say of the record the loop writes before it waits where a walk weighed a step put since the walk before (<see cref="_weighedUntold"/>).</summary>
     internal const string WeighedDetail = "the admission walk weighed the steps put in their queues since the walk before";
 
-    /// <summary>The trees the walk that asked the places of trees last marked (<see cref="QueueWalk.Marked"/>): the next asks them again, for what that walk held of them holds no more.</summary>
-    private readonly HashSet<string> _barsMarked = new(StringComparer.Ordinal);
+    /// <summary>What the last walk over every ready step told of the places of trees.</summary>
+    private readonly PlacesTold _placesTold = new();
 
-    /// <summary>Where the main tree was written in the walk that asked the places of trees last (<see cref="QueueWalk.WrittenFrom"/>).</summary>
-    private Bar _writtenTold;
+    /// <summary>What the last walk over the steps the hold of a plan update covers told of the places of trees (<see cref="HeldQueued"/>).</summary>
+    private readonly PlacesTold _heldPlacesTold = new();
+
+    /// <summary>
+    /// What the last walk over one of the two stores of ready steps (<see cref="WalkedQueues"/>) told of the places of trees, for
+    /// the next walk over that store to ask again what may have turned since (<see cref="PlacesTurned"/>). Each store its own: a
+    /// walk over the steps a hold covers finds no tree of the others, so what turned of those is asked as the hold lifts.
+    /// </summary>
+    private sealed class PlacesTold
+    {
+        /// <summary>The trees that walk marked (<see cref="QueueWalk.Marked"/>): what it held of them holds no more.</summary>
+        public HashSet<string> Marked { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The trees a walk over the other store asked since: their places are told of that one's steps.</summary>
+        public HashSet<string> OfTheOther { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Where the main tree was written in that walk (<see cref="QueueWalk.WrittenFrom"/>).</summary>
+        public Bar Written { get; set; }
+    }
 
     /// <summary>What admission decides of one step that has not started: it starts now, with the claims it takes, or what it waits on.</summary>
     /// <param name="Instance">The step.</param>
@@ -392,25 +409,31 @@ public sealed partial class FlowCoordinator
     /// it turns, for every step past it (<see cref="FlowWaitsStanding.Walked"/>), and every reader tells each step's word of it
     /// by where the step stands (<see cref="FlowWaitsStanding.LooseWordOf"/>) - so no step is told as a place turns, however
     /// many stand past it. Only the trees whose place may have turned are asked again - those the walk marked, or the one
-    /// before it, those whose steps or level changed, and those of a step that keeps its tree by the main tree between where
+    /// before it over the same steps, those a walk over the other store of steps asked since (<see cref="PlacesTold"/>), those whose steps or level changed, and those of a step that keeps its tree by the main tree between where
     /// the main tree was written then and now - each costing its queues; a kind no step of the tree claims any more is lifted.
     /// Costs what turned, never the steps that wait.
     /// </summary>
     private List<(FlowStepOwnTree Own, bool Holds, string? From)> PlacesTurned(QueueWalk walk)
     {
         var queued = walk.Queues;
-        var trees = new HashSet<string>(_barsMarked, StringComparer.Ordinal);
+        var (told, other) = HoldStanding is null ? (_placesTold, _heldPlacesTold) : (_heldPlacesTold, _placesTold);
+        var trees = new HashSet<string>(told.Marked, StringComparer.Ordinal);
+
+        // A tree none of the steps a hold covers claims keeps the place it was told: the steps it is of are held by the hold.
+        trees.UnionWith(Work.Each(told.OfTheOther).Where(tree => HoldStanding is null || queued.Claims(tree)));
         trees.UnionWith(queued.TakeTreesTurned());
         trees.UnionWith(walk.Marked);
 
-        foreach (var keeping in Between(_writtenTold, walk.WrittenFrom, queued.KeepingAfter))
+        foreach (var keeping in Between(told.Written, walk.WrittenFrom, queued.KeepingAfter))
         {
             _ = trees.Add(queued.WantOf(keeping)!.Tree!);
         }
 
-        _writtenTold = walk.WrittenFrom;
-        _barsMarked.Clear();
-        _barsMarked.UnionWith(walk.Marked);
+        told.Written = walk.WrittenFrom;
+        told.Marked.Clear();
+        told.Marked.UnionWith(walk.Marked);
+        told.OfTheOther.Clear();
+        other.OfTheOther.UnionWith(trees);
         var turned = new List<(FlowStepOwnTree Own, bool Holds, string? From)>();
 
         foreach (var tree in Work.Each(trees))

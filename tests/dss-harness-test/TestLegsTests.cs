@@ -142,6 +142,9 @@ public sealed class TestLegsTests
         Assert.Empty(TestLegs.HostArgumentsFor(whole with { EachTest = false }, "native"));
         Assert.True(DssHarness.Core.Runs.LegTestRun.Asked(here, whole, "native").EachTest);
         Assert.False(DssHarness.Core.Runs.LegTestRun.Asked(here, whole with { EachTest = false }, "native").EachTest);
+
+        // Only the proof of what changes choose has the choice keep the leg's listing.
+        Assert.Equal((false, true), (DssHarness.Core.Runs.LegTestRun.Asked(here, whole, "native").Finds, DssHarness.Core.Runs.LegTestRun.Asked(here, whole with { Finds = true }, "native").Finds));
     }
 
     /// <summary>

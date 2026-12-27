@@ -221,8 +221,23 @@ public sealed class BuildToolsTests
         Assert.Contains("if: matrix.os == 'ubuntu-latest'", WorkflowFiles.StepNamed("test.yml", "Python"));
         Assert.Contains("\"$runners/python/bin/python\" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt", step);
         Assert.Contains("echo \"DSSHARNESS_TESTS_PYTHON=$runners/python/bin/python\" >> \"$GITHUB_ENV\"", step);
+        Assert.All(new[] { ShardProjects.DoctestVariable, ShardProjects.BoostVariable }, name => Assert.Contains($"echo \"{name}=$runners/headers\" >> \"$GITHUB_ENV\"", step));
         Assert.All(packages, line => Assert.Matches("^[a-z_]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$", line));
         Assert.Equal(["mypy", "pytest"], packages.Select(line => line.Split('=')[0]).Where(name => name is "mypy" or "pytest"));
+    }
+
+    /// <summary>
+    /// The runner of the test runners fetches Pest's packages by the lock its test installs them from, into Composer's cache, in a step that alone holds the job's token: no script and no plugin of theirs runs.
+    /// </summary>
+    [Fact]
+    public void TheRunnerOfTheTestRunners_FetchesPestsPackages_ByTheTestsOwnLock()
+    {
+        var step = WorkflowFiles.StepNamed("test.yml", "Pest's packages");
+
+        Assert.Contains("if: matrix.os == 'ubuntu-latest'", step);
+        Assert.Contains("cp tests/*/fixtures/shards/pest/composer.json tests/*/fixtures/shards/pest/composer.lock \"$RUNNER_TEMP/pest\"", step);
+        Assert.Contains("composer install --working-dir \"$RUNNER_TEMP/pest\" --no-scripts --no-plugins --no-interaction --no-progress", step);
+        Assert.Single(WorkflowFiles.Job("test.yml", "test"), line => line.Contains("COMPOSER_AUTH", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -283,7 +298,7 @@ public sealed class BuildToolsTests
 
         // A download of several lines is one that names its file, then its address, then the check of its checksum.
         var downloads = Enumerable.Range(0, test.Count).Where(line => test[line].StartsWith("curl ", StringComparison.Ordinal)).ToList();
-        Assert.Equal(4, downloads.Count);
+        Assert.Equal(6, downloads.Count);
         Assert.All(downloads, line => Assert.Matches(@"\| sha(256|512)sum --check$", test[test[line].EndsWith('\\') ? line + 2 : line + 1]));
     }
 

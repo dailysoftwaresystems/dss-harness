@@ -15,30 +15,31 @@ internal sealed partial class KeptOutput
     /// an edge as sure as it is answered - is not said, for the answer says it. By what it is of (<see cref="OutputGiven"/>).
     /// </summary>
     internal IEnumerable<(string Of, IReadOnlyList<int> Times)> GivenOften()
-    {
-        foreach (var (place, counts) in _given.Pairs)
-        {
-            if (!OutputGiven.Once(counts))
-            {
-                yield return (OutputGiven.Edge(place), counts);
-            }
-        }
-
-        foreach (var (sign, count) in _signsGiven.Pairs.Where(sign => sign.Value > 1))
-        {
-            yield return (OutputGiven.Sign(sign.Id, sign.Sign), [count]);
-        }
-
-        foreach (var (id, count) in _setsHeld.Pairs.Concat(_filesHeld.Pairs).Concat(GeneratedHeld.Pairs).Where(held => held.Value > 1))
-        {
-            yield return (OutputGiven.Held(id), [count]);
-        }
-    }
+        => OutputGiven.Often(_given.Pairs.Where(place => !OutputGiven.Once(place.Value)).Select(place => (place.Key, (IReadOnlyList<int>)place.Value)), _signsGiven.Pairs, _setsHeld.Pairs.Concat(_filesHeld.Pairs).Concat(GeneratedHeld.Pairs));
 }
 
 /// <summary>What one thing an output answers is named by where it is said how often it was given (<see cref="KeptOutput.GivenOften"/>).</summary>
 internal static class OutputGiven
 {
+    /// <summary>What is said of <paramref name="edges"/>, each given more often than once, and of each of <paramref name="signs"/> and of <paramref name="held"/>, the nodes held, that was.</summary>
+    public static IEnumerable<(string Of, IReadOnlyList<int> Times)> Often(IEnumerable<((string From, string To, string Kind, int Line) Place, IReadOnlyList<int> Times)> edges, IEnumerable<KeyValuePair<(string Id, string Sign), int>> signs, IEnumerable<KeyValuePair<string, int>> held)
+    {
+        foreach (var (place, times) in edges)
+        {
+            yield return (Edge(place), times);
+        }
+
+        foreach (var (sign, count) in signs.Where(sign => sign.Value > 1))
+        {
+            yield return (Sign(sign.Id, sign.Sign), [count]);
+        }
+
+        foreach (var (id, count) in held.Where(held => held.Value > 1))
+        {
+            yield return (Held(id), [count]);
+        }
+    }
+
     /// <summary>The edge at <paramref name="place"/>.</summary>
     public static string Edge((string From, string To, string Kind, int Line) place)
         => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"edge\0{place.From}\0{place.To}\0{place.Kind}\0{place.Line}");

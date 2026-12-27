@@ -37,10 +37,13 @@ internal sealed class XunitFilter
     /// <summary>The segments of a query, in order, and what each matches.</summary>
     private static readonly Field[] Segments = [Field.Assembly, Field.Namespace, Field.SimpleClass, Field.SimpleMethod];
 
-    /// <summary>The options it reads that are no filter here but choose tests otherwise: by their ids, and by a VSTest filter.</summary>
-    private static readonly string[] Unread = ["id", "run", "filterVSTest"];
+    /// <summary>
+    /// The options it reads that choose tests by what is not read here: a test as xUnit serialized it, which only the program that did makes a test of again - and one it cannot, it passes over, running every test
+    /// where nothing else is given -, and a VSTest filter.
+    /// </summary>
+    private static readonly string[] Unread = ["run", "filterVSTest"];
 
-    /// <summary>Its file of arguments, which it reads alone.</summary>
+    /// <summary>Its file of arguments, which it reads alone; beside anything else, it is an argument its runner refuses.</summary>
     private const string File = "@@";
 
     /// <summary>What a filter of whole names is looked up by, in the order they are asked.</summary>
@@ -58,10 +61,11 @@ internal sealed class XunitFilter
         List<(Pattern Name, Pattern Value)> traits,
         List<(Pattern Name, Pattern Value)> notTraits,
         List<Choice> queries,
+        IReadOnlySet<string>? ids,
         bool ascii)
     {
         (_included, _excluded, _traits, _notTraits, _queries) = (included, excluded, traits, notTraits, queries);
-        Ascii = ascii;
+        (Ids, Ascii) = (ids, ascii);
     }
 
     /// <summary>What a test's name is matched by: the parts of it its filters read.</summary>
@@ -90,7 +94,10 @@ internal sealed class XunitFilter
     }
 
     /// <summary>Whether it chooses every test: no filter is given.</summary>
-    public bool Empty => _included.Count == 0 && _excluded.Count == 0 && _traits.Count == 0 && _notTraits.Count == 0 && _queries.Count == 0;
+    public bool Empty => Ids is null && _included.Count == 0 && _excluded.Count == 0 && _traits.Count == 0 && _notTraits.Count == 0 && _queries.Count == 0;
+
+    /// <summary>The ids it gives tests by, of which it runs those its other filters choose too; null where it gives none. One no test has runs none.</summary>
+    public IReadOnlySet<string>? Ids { get; }
 
     /// <summary>Whether each of its patterns is within ASCII, which every runtime folds alike.</summary>
     public bool Ascii { get; }
@@ -122,9 +129,9 @@ internal sealed class XunitFilter
 
     /// <summary>
     /// <paramref name="own"/>, the runner's own arguments, without its filters and their values; null where they give it its
-    /// tests otherwise - by their ids, in its file of arguments, or by a VSTest filter - which is not read here.
+    /// tests otherwise - as xUnit serialized them, or by a VSTest filter - which is not read here, and where its file of arguments stands beside others, which it refuses.
     /// </summary>
-    /// <param name="own">Its own arguments.</param>
+    /// <param name="own">Its own arguments, those of its file of them in its place.</param>
     public static IReadOnlyList<string>? Unfiltered(IReadOnlyList<string> own)
     {
         ArgumentNullException.ThrowIfNull(own);
@@ -177,6 +184,7 @@ internal sealed class XunitFilter
 
         var (included, excluded) = (new Dictionary<Field, List<Pattern>>(), new Dictionary<Field, List<Pattern>>());
         var (traits, notTraits, queries) = (new List<(Pattern, Pattern)>(), new List<(Pattern, Pattern)>(), new List<Choice>());
+        HashSet<string>? ids = null;
         var ascii = true;
 
         try
@@ -200,6 +208,7 @@ internal sealed class XunitFilter
                     case "DISPLAYNAME-": Add(excluded, Field.DisplayName, value); break;
                     case "TRAIT": traits.Add(Trait(value)); break;
                     case "TRAIT-" or "NOTRAIT": notTraits.Add(Trait(value)); break;
+                    case "ID": (ids ??= new(StringComparer.Ordinal)).Add(value); break;
                     case "FILTER": queries.Add(QueryOf(value, pattern => Kept(pattern))); break;
                     default: return null;
                 }
@@ -213,7 +222,7 @@ internal sealed class XunitFilter
         // Queries and the other filters together are refused.
         return queries.Count > 0 && (included.Count > 0 || excluded.Count > 0 || traits.Count > 0 || notTraits.Count > 0)
             ? null
-            : new XunitFilter(included, excluded, traits, notTraits, queries, ascii);
+            : new XunitFilter(included, excluded, traits, notTraits, queries, ids, ascii);
 
         void Add(Dictionary<Field, List<Pattern>> into, Field field, string value)
         {
@@ -243,6 +252,11 @@ internal sealed class XunitFilter
     {
         ArgumentNullException.ThrowIfNull(test);
 
+        if (Ids?.Contains(test.Id) == false)
+        {
+            return false;
+        }
+
         if (_queries.Count > 0)
         {
             return _queries.Exists(query => query.Chooses(test));
@@ -257,7 +271,7 @@ internal sealed class XunitFilter
     /// <summary>Whether <paramref name="name"/>, an option's name without its dash, is one of its filters, as it reads names: ignoring case.</summary>
     private static bool IsFilter(string name)
         => name.ToUpperInvariant() is "CLASS" or "CLASS-" or "NOCLASS" or "METHOD" or "METHOD-" or "NOMETHOD" or "NAMESPACE" or "NAMESPACE-"
-            or "NONAMESPACE" or "TRAIT" or "TRAIT-" or "NOTRAIT" or "DISPLAYNAME" or "DISPLAYNAME-" or "FILTER";
+            or "NONAMESPACE" or "TRAIT" or "TRAIT-" or "NOTRAIT" or "DISPLAYNAME" or "DISPLAYNAME-" or "FILTER" or "ID";
 
     /// <summary>
     /// Where the runner's options begin in <paramref name="own"/> - past a seed and a file of configuration - and each option,
@@ -754,7 +768,8 @@ internal sealed class XunitFilter
 /// <param name="Method">The method's name.</param>
 /// <param name="DisplayName">The name it is shown by.</param>
 /// <param name="Traits">Its traits, each name with its values.</param>
-internal sealed record XunitCase(string Assembly, string Class, string Method, string DisplayName, IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> Traits)
+/// <param name="Id">What the program knows it by.</param>
+internal sealed record XunitCase(string Assembly, string Class, string Method, string DisplayName, IReadOnlyList<KeyValuePair<string, IReadOnlyList<string>>> Traits, string Id)
 {
     /// <summary>Where the class's own name and those of the types around it begin: after the last dot.</summary>
     private int Named => Class.LastIndexOf('.') + 1;
@@ -797,6 +812,7 @@ internal sealed class XunitCases
     private readonly IReadOnlyList<XunitCase> _cases;
     private readonly IReadOnlySet<string> _classes;
     private readonly Dictionary<XunitFilter.Field, Dictionary<string, List<int>>> _named;
+    private readonly ILookup<string, int> _byId;
 
     /// <summary>
     /// Whether every test's name is read here alike on every runtime: it says its assembly, and no part of its name holds a
@@ -809,6 +825,7 @@ internal sealed class XunitCases
         _cases = cases;
         _read = read;
         _classes = cases.Select(test => test.Class).ToHashSet(StringComparer.Ordinal);
+        _byId = Enumerable.Range(0, cases.Count).ToLookup(at => cases[at].Id, StringComparer.Ordinal);
         _named = new[] { XunitFilter.Field.Class, XunitFilter.Field.Method, XunitFilter.Field.DisplayName, XunitFilter.Field.Namespace }
             .ToDictionary(field => field, _ => new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase));
 
@@ -850,7 +867,7 @@ internal sealed class XunitCases
         {
             var file = test.Assembly is { } assembly ? assembly[(assembly.LastIndexOfAny(separators) + 1)..] : string.Empty;
             var named = file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file;
-            var made = new XunitCase(named, test.Class!, test.Method!, test.Shown, test.Traits);
+            var made = new XunitCase(named, test.Class!, test.Method!, test.Shown, test.Traits, test.Id);
 
             read &= test.Assembly is not null
                 && !new[] { named, made.Class, made.Method, made.DisplayName }
@@ -881,7 +898,8 @@ internal sealed class XunitCases
             return null;
         }
 
-        var asked = filter.Lookup is { } lookup
+        var asked = filter.Ids is { } ids ? ids.SelectMany(id => _byId[id])
+            : filter.Lookup is { } lookup
             ? lookup.Names.SelectMany(name => _named[lookup.Field].GetValueOrDefault(name) ?? [])
             : Enumerable.Range(0, _cases.Count);
         var chosen = new HashSet<string>(StringComparer.Ordinal);

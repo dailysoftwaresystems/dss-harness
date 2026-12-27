@@ -6,7 +6,9 @@ the graph could not read or bind is said and chooses none, and so is a unit whos
 tell. So name each test that comes to the change another way: one that starts the program or a script, one
 that reads a file by its path - a document, a fixture, a workflow -, one whose code finds the change by reflection or by a
 name in a text, and one of a kind the graph does not read. named: the units the item names in tests and those its
-builder's answer adds, with every test a review's finding names for the item. both: the two together. Under changes the
+builder's answer adds, with every test a review's finding names for the item. both: the two together. A test an audit
+of the plan names for an item runs with the item's whatever the choice, and one the self-audit names runs at the next
+round's gate. Under changes the
 plan's tests run in the baseline, before any item is built; a later round's items, which the self-audit gives, a remedy's
 and a way to split tests' are in no baseline, and run both. An item whose changes reach no test and that is named no unit
 runs none - nor does one that names none under named - its verify skipped, saying so; its review's tests aspect judges

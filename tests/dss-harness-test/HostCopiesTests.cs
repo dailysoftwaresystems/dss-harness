@@ -6,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
@@ -203,10 +204,128 @@ public sealed class HostCopiesTests
         var layout = new HarnessLayout(temp.Path, temp.Path);
         var root = temp.Combine(".worktrees");
 
-        Assert.Equal("o1--api", HostCopies.NameOf(root, Path.Combine(root, "o1", "api"), StringComparison.OrdinalIgnoreCase));
-        Assert.Equal("o2--api", HostCopies.NameOf(root, Path.Combine(root, "o2", "api"), StringComparison.OrdinalIgnoreCase));
-        Assert.Equal("api", HostCopies.NameOf(root, Path.Combine(root, "api"), StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("o1--api", HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), root, Path.Combine(root, "o1", "api"), StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("o2--api", HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), root, Path.Combine(root, "o2", "api"), StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("api", HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), root, Path.Combine(root, "api"), StringComparison.OrdinalIgnoreCase));
         Assert.Equal("/home/dev/repo.worktree-o1--api", HostCopies.For("/home/dev/repo", layout, Path.Combine(root, "o1", "api"), root, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The trees two runs make in their own temps - the copies red tests are run again in, a sweep's - keep copies apart on a
+    /// host, though every run names them alike: each under its run's name, the temp's and its own. And one of an agent's tree
+    /// is never the worktree's of an agent that bears its name.
+    /// </summary>
+    [Fact]
+    public void ATreeInARunsTemp_KeepsItsCopyUnderTheRunsName_NeverUnderAnothersOrAnAgents()
+    {
+        using var temp = new TempDirectory();
+        var layout = new HarnessLayout(temp.Path, temp.Path);
+        var root = temp.Combine(".worktrees");
+        string NameOf(string tree) => HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), root, tree, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal("o1--temp--rerun", NameOf(OrchestratorLayout.Of(layout, "o1").RerunCopy(null)));
+        Assert.Equal("o2--temp--rerun", NameOf(OrchestratorLayout.Of(layout, "o2").RerunCopy(null) + Path.DirectorySeparatorChar));
+        Assert.Equal("o1--temp--rerun-xa", NameOf(OrchestratorLayout.Of(layout, "o1").RerunCopy("xa")));
+        Assert.Equal("o1--rerun-xa", NameOf(Path.Combine(root, "o1", "rerun-xa")));
+        Assert.Equal("o1--temp--sweep-0a1b", NameOf(Path.Combine(OrchestratorLayout.Of(layout, "o1").TempDirectory, "sweep-0a1b")));
+        Assert.True(HostCopies.IsCopyName("o1--temp--rerun-xa"));
+
+        // A directory of the name outside the runs' is no run's.
+        Assert.Equal("rerun", NameOf(temp.Combine("elsewhere", "o1", "temp", "rerun")));
+    }
+
+    /// <summary>
+    /// A runs' directory kept on another disk through a link names a run's trees alike, whether spelt through the link, as the
+    /// run spells them, or where it leads, as git names them and their copies are recorded - and what hosts keep of them is
+    /// found by either.
+    /// </summary>
+    [Fact]
+    public async Task ATreeInARunsTemp_IsNamedAndFoundAlike_ThroughALinkedRunsDirectoryAndWhereItLeads()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        using var hosts = new TempDirectory();
+        using var disk = new TempDirectory();
+        var harness = await PrepareAsync(temp, hosts.Path);
+        var context = await harness.ContextLoader.LoadAsync(temp.Path, token);
+        var runs = context.Layout.OrchestratorsDirectory;
+        var target = disk.Combine("runs");
+
+        // What init wrote there goes with it.
+        Directory.Move(runs, target);
+        Directory.CreateDirectory(Path.Combine(target, "o1", "temp"));
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(runs, target));
+
+        var spelt = OrchestratorLayout.Of(context.Layout, "o1").RerunCopy(null);
+        var root = temp.Combine(".worktrees");
+        var recorded = harness.FileSystem.ResolveLinks(spelt);
+        var record = Record(harness);
+        var copy = hosts.Combine("pi", "repo") + ".worktree-o1--temp--rerun";
+
+        Assert.Equal("o1--temp--rerun", HostCopies.NameOf(context.Layout, root, spelt, harness.Platform.PathComparison));
+        Assert.Equal("o1--temp--rerun", HostCopies.NameOf(context.Layout, root, recorded, harness.Platform.PathComparison));
+
+        await Local(harness).CreateRootAsync(copy, CopyMark.Complete, token);
+        record.Claim(context.Layout, new HostCopyEntry("o1--temp--rerun", Pi.ToString(), copy, recorded));
+
+        var remover = new HostCopyRemover(new RecordingInspector(Answering), new LocalHosts(harness, harness.FileSystem), Lock(harness), harness.FileSystem, harness.Platform);
+        _ = Assert.Single((await remover.RemoveUnderAsync(context, spelt, new RemovalRecords(), token)).Lines);
+
+        Assert.Empty(record.All(context.Layout));
+        Assert.False(Directory.Exists(copy));
+    }
+
+    /// <summary>
+    /// What hosts keep of the trees that were in a directory - or at it - is removed by those trees, and forgotten; a copy of
+    /// a tree beside it stays, and so does one of a tree still there, said; and where none is recorded of one there, no host
+    /// is asked.
+    /// </summary>
+    [Fact]
+    public async Task TheCopiesOfTreesThatWereInADirectory_AreRemoved_AndNoOthers()
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var temp = new TempDirectory();
+        using var hosts = new TempDirectory();
+        var harness = await PrepareAsync(temp, hosts.Path);
+        var context = await harness.ContextLoader.LoadAsync(temp.Path, token);
+        var record = Record(harness);
+        var onPi = hosts.Combine("pi", "repo");
+        var run = OrchestratorLayout.Of(context.Layout, "o1");
+        var beside = OrchestratorLayout.Of(context.Layout, "o10").RerunCopy(null);
+        var standing = Directory.CreateDirectory(run.RerunCopy("there")).FullName;
+
+        Directory.CreateDirectory(Path.GetDirectoryName(beside)!);
+
+        foreach (var (name, tree) in new[] { ("rerun", run.RerunCopy(null)), ("xa", run.RerunCopy("xa")), ("there", standing), ("beside", beside) })
+        {
+            var entry = new HostCopyEntry(name, Pi.ToString(), onPi + HostCopies.WorktreeSuffix + name, tree);
+            await Local(harness).CreateRootAsync(entry.Path, CopyMark.Complete, token);
+            record.Claim(context.Layout, entry);
+        }
+
+        var inspector = new RecordingInspector(Answering);
+        var remover = new HostCopyRemover(inspector, new LocalHosts(harness, harness.FileSystem), Lock(harness), harness.FileSystem, harness.Platform);
+
+        Assert.Empty((await remover.RemoveUnderAsync(context, OrchestratorLayout.Of(context.Layout, "o2").Directory, new RemovalRecords(), token)).Lines);
+        Assert.Empty(inspector.Inspected);
+
+        // One tree by its own place, as what made it takes it away.
+        Assert.Single((await remover.RemoveUnderAsync(context, run.RerunCopy("xa"), new RemovalRecords(), token)).Lines);
+        Assert.Equal(["beside", "rerun", "there"], record.All(context.Layout).Select(entry => entry.Worktree).Order(StringComparer.Ordinal));
+
+        // Interrupted before any was asked about, how many are left is said, and what removes them; each stays recorded.
+        Assert.Equal(
+            ["the interruption came before 2 copy(ies) on hosts could be asked about, still recorded: 'dssharness clean --gone-copies' removes what is left"],
+            await Service(harness, new HashSet<HostId> { Pi }).RemoveCopiesOnHostsAsync(context, run.Directory, new RemovalRecords(), new CancellationToken(canceled: true)));
+        Assert.Equal(["beside", "rerun", "there"], record.All(context.Layout).Select(entry => entry.Worktree).Order(StringComparer.Ordinal));
+
+        var removed = await remover.RemoveUnderAsync(context, run.Directory, new RemovalRecords(), token);
+
+        Assert.Equal(HarnessExit.Success, removed.ExitCode);
+        Assert.Contains($"ssh pi: left '{onPi}.worktree-there' in place: the worktree at '{standing}' is there again", removed.Lines);
+        Assert.Equal(["beside", "there"], record.All(context.Layout).Select(entry => entry.Worktree).Order(StringComparer.Ordinal));
+        Assert.False(Directory.Exists(onPi + ".worktree-rerun"));
+        Assert.True(Directory.Exists(onPi + ".worktree-beside"));
     }
 
     /// <summary>
@@ -222,8 +341,8 @@ public sealed class HostCopiesTests
 
         TestLinks.OrSkip(() => Directory.CreateSymbolicLink(root, target));
 
-        Assert.Equal("o1--api", HostCopies.NameOf(root, Path.Combine(root, "o1", "api"), StringComparison.OrdinalIgnoreCase));
-        Assert.Equal("o1--api", HostCopies.NameOf(root, Path.Combine(target, "o1", "api"), StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("o1--api", HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), root, Path.Combine(root, "o1", "api"), StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("o1--api", HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), root, Path.Combine(target, "o1", "api"), StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>A root reached through a link above it - not itself one - names an agent's copies by the agent's address all the same.</summary>
@@ -237,7 +356,7 @@ public sealed class HostCopiesTests
         TestLinks.OrSkip(() => TestLinks.DirectoryLink(linked, target));
 
         var root = Path.Combine(linked, "wt");
-        Assert.Equal("o1--api", HostCopies.NameOf(root, Path.Combine(target, "wt", "o1", "api"), StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("o1--api", HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), root, Path.Combine(target, "wt", "o1", "api"), StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -266,7 +385,7 @@ public sealed class HostCopiesTests
             Assert.SkipWhen(Directory.Exists(root), "This user reads past a directory's permissions.");
             Assert.Equal(
                 $"Where '{root}' leads cannot be told past '{Path.Combine(real, "locked")}', which is a directory this process may not look up 'trees' in, so whether a link is there cannot be told.",
-                Assert.Throws<UntoldPathException>(() => HostCopies.NameOf(root, tree, StringComparison.Ordinal)).Message);
+                Assert.Throws<UntoldPathException>(() => HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), root, tree, StringComparison.Ordinal)).Message);
         }
         finally
         {
@@ -6052,6 +6171,9 @@ public sealed class HostCopiesTests
 
         public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
             => inner.RemoveGoneAsync(context, host, measureOnly, cancellationToken);
+
+        public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
+            => inner.RemoveUnderAsync(context, directory, records, cancellationToken);
     }
 
     /// <summary>
@@ -7083,7 +7205,7 @@ public sealed class HostCopiesTests
             new ManifestBuilder(harness.FileSystem, harness.Platform),
             Local(harness),
             Substitute.For<ISyncTransportFactory>(),
-            new LegsService(harness.ContextLoader, Substitute.For<IHostInspector>(), new KnownTrees(), harness.Platform, harness.Output),
+            new LegsService(harness.ContextLoader, Substitute.For<IHostInspector>(), new KnownTrees(), harness.Platform, harness.Output, harness.FileSystem),
             harness.GitClient,
             harness.FileSystem,
             harness.Platform,

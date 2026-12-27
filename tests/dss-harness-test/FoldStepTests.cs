@@ -74,7 +74,7 @@ public sealed class FoldStepTests : AsTheEngineRuns
 
         Assert.True(folded.Passed, folded.Error);
         Assert.Equal(
-            $$"""{"written":["b.txt"],"deleted":["docs/x.md"],"registries":["{{AnchorSettings.DefaultPendingAnchorsPath}}"],"rows":["{{RowId}}"]}""",
+            $$$"""{"written":["b.txt"],"deleted":["docs/x.md"],"registries":["{{{AnchorSettings.DefaultPendingAnchorsPath}}}"],"rows":["{{{RowId}}}"],"lines":{"added":1,"removed":1}}""",
             folded.Output!.ToJsonString());
 
         var ledger = kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!;
@@ -214,7 +214,7 @@ public sealed class FoldStepTests : AsTheEngineRuns
         Assert.Equal(["b.txt"], Texts(deleted.Output!["written"]));
         Assert.Equal(AgentStates.Deleted, kit.Record(Agent).State);
         Assert.True(discarded.Passed, discarded.Error);
-        Assert.Equal("""{"written":[],"deleted":[],"registries":[],"rows":[]}""", discarded.Output!.ToJsonString());
+        Assert.Equal("""{"written":[],"deleted":[],"registries":[],"rows":[],"lines":null}""", discarded.Output!.ToJsonString());
 
         var entry = Assert.Single(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Folds);
 
@@ -714,6 +714,120 @@ public sealed class FoldStepTests : AsTheEngineRuns
         => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);
 
     /// <summary>
+    /// A machine with no room for any one git a step of the fold family starts before its verb applies - each question of the
+    /// repository, of its dry run and of what it takes - costs the step a retry: it ends unmeasured, neither tree touched, and
+    /// run again it does what it was asked, a fold's ledger holding each intent it settled and the one it applied.
+    /// </summary>
+    [Theory]
+    [InlineData("fold")]
+    [InlineData("delete-agent")]
+    [InlineData("refresh")]
+    [InlineData("rebase")]
+    public async Task AStepTheMachineDidNotAnswer_IsRunAgain_UntilItsVerbApplies(string type)
+    {
+        using var temp = new TempDirectory();
+        NoRoomAt machine = null!;
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => machine = new NoRoomAt(inner));
+        var worktree = await kit.CreateAgentAsync(Agent);
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+
+        if (type is "refresh" or "rebase")
+        {
+            OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
+        }
+
+        if (type == "rebase")
+        {
+            await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        }
+
+        var (step, runner) = type switch
+        {
+            "fold" => (Fold(), (IFlowStepTypeRunner)Runner(kit)),
+            "delete-agent" => (Delete(), Deleting(kit)),
+            "refresh" => (Refresh("a.txt"), Refreshing(kit)),
+            _ => (Rebase(), Rebasing(kit)),
+        };
+        var watched = new Watched(runner);
+        var steps = new FlowStepRunners([watched], kit.Harness.GraphSyncs);
+        var (mains, agents) = (OrchestrationKit.Read(kit.Main, "b.txt"), OrchestrationKit.Read(worktree, "a.txt"));
+        FlowStepResult? ended = null;
+        var at = 0;
+
+        while (ended is null)
+        {
+            machine.Fails(++at);
+
+            try
+            {
+                ended = await steps.RunAsync(Run(kit, step, attempt: at), Token);
+            }
+            catch (DssHarness.Core.Processes.ProgramStartException) when (watched.Write!.Begun)
+            {
+                // Its verb was asked to apply: what the machine did not answer then ends the step, as it was raised.
+                break;
+            }
+            catch (HarnessException unmeasured)
+            {
+                Assert.Equal((LegExit.InputsMoved, true, false), (unmeasured.ExitCode, unmeasured.NotAnswered, watched.Write!.Begun));
+                Assert.Equal((mains, agents), (OrchestrationKit.Read(kit.Main, "b.txt"), OrchestrationKit.Read(worktree, "a.txt")));
+            }
+        }
+
+        // Every start before the verb applied was met, the first questions of the repository and the dry run's among them.
+        Assert.True(at > 5, $"the verb applied at the start {at}");
+        machine.Fails(0);
+        ended ??= await steps.RunAsync(Run(kit, step, attempt: at + 1), Token);
+
+        Assert.True(ended.Passed, ended.Error);
+
+        if (type is "fold" or "delete-agent")
+        {
+            Assert.Equal("two\nagent edit\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+            Assert.Equal("applied", kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Folds[^1].State);
+        }
+        else
+        {
+            Assert.Equal("one\nmain edit\n", OrchestrationKit.Read(worktree, "a.txt"));
+        }
+    }
+
+    /// <summary>
+    /// A dry run that answers that git did not answer it - it raises nothing - ends its step unmeasured, to be run again, its
+    /// words kept; one after an apply its trees moved under ends the step as it answered, for that apply was asked.
+    /// </summary>
+    [Fact]
+    public async Task ADryRunGitDidNotAnswer_IsUnmeasured_UntilAnApplyWasAsked()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var unanswered = UseCaseResult<AgentVerbFacts>.From(Answer(DssHarness.Core.Git.GitFailure.Exit, "git gave no answer", null, [], []).Outcome with { GitFailed = true });
+        var moved = Answer(HarnessExit.Refused, "the trees moved", RequestStanding.Refused, [], [RefusalKind.Other]);
+
+        var before = await Folding(kit, Scripted(unanswered)).RunAsync(Run(kit, Fold()), Token);
+        var after = await Folding(kit, Moving([Sound("b.txt"), unanswered], moved)).RunAsync(Run(kit, Fold(), attempt: 2), Token);
+
+        Assert.Equal((LegExit.InputsMoved, true, "git gave no answer. It says nothing of the work."), (before.Exit, before.NotAnswered, before.Error));
+        Assert.Equal((DssHarness.Core.Git.GitFailure.Exit, false, "git gave no answer"), (after.Exit, after.NotAnswered, after.Error));
+    }
+
+    /// <summary>Runs a step by <paramref name="inner"/>, keeping whether each attempt began to write.</summary>
+    private sealed class Watched(IFlowStepTypeRunner inner) : IFlowStepTypeRunner
+    {
+        public string Type => inner.Type;
+
+        public bool TellsItsWrite => inner.TellsItsWrite;
+
+        public FlowStepWrite? Write { get; private set; }
+
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+        {
+            Write = run.Write;
+            return inner.RunAsync(run, cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// The ledger settles each fold as it ended: an apply that stopped (21) stopped, with what it recorded it left - each
     /// path as it found it where it never began to write; one that threw after its intent was written interrupted, before
     /// the exception goes on; and an intent a crash left - nothing written after it - interrupted where the next attempt
@@ -1185,7 +1299,7 @@ public sealed class FoldStepTests : AsTheEngineRuns
         // Beside the wait, the fold's own output, as a fold that waited for nothing answers it.
         var output = folded.Output!.AsObject();
         output.Remove(MainTreeWriteLock.WaitedMember);
-        Assert.Equal("""{"written":["b.txt"],"deleted":[],"registries":[],"rows":[]}""", output.ToJsonString());
+        Assert.Equal("""{"written":["b.txt"],"deleted":[],"registries":[],"rows":[],"lines":{"added":1,"removed":0}}""", output.ToJsonString());
     }
 
     /// <summary>
@@ -1344,7 +1458,7 @@ public sealed class FoldStepTests : AsTheEngineRuns
         await stop.CancelAsync();
 
         // Bounded, so a wait the stop does not end fails here rather than holding the suite.
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromMinutes(2), Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TestBound.Hang, Token));
 
         Assert.Equal(("one\nby hand\n", "two\n"), (OrchestrationKit.Read(kit.Main, "a.txt"), OrchestrationKit.Read(kit.Main, "b.txt")));
         Assert.Equal(("one\n", "two\nagent edit\n"), (OrchestrationKit.Read(worktree, "a.txt"), OrchestrationKit.Read(worktree, "b.txt")));
@@ -1387,7 +1501,7 @@ public sealed class FoldStepTests : AsTheEngineRuns
             await stop.CancelAsync();
 
             // Bounded, so a wait the stop does not end fails here rather than holding the suite.
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TimeSpan.FromMinutes(2), Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running.WaitAsync(TestBound.Hang, Token));
         }
 
         var entry = Assert.Single(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Folds);

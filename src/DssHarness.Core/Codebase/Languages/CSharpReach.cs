@@ -431,8 +431,10 @@ internal sealed class CSharpReach
                 || (collects && (listing.Contains(string.Empty) || Puts(surface, CSharpQuestions.Params, listing)))
                 || (walk.Answered.HasFlag(CSharpQuestions.New)
                     && ((collects && surface.Puts.HasFlag(CSharpQuestions.Collection) && Shares(surface.Written, walk.Given))
-                        || (Puts(surface, CSharpQuestions.New, inferring) && Shares(surface.Written, walk.Given))
                         || (Puts(surface, CSharpQuestions.NewOfWritten, written) && Shares(surface.Written, walk.Kin))));
+
+        // Whether it may put the question of a type inferred of a value of one had so: the names say it of most files where a method of a common name puts it, so the compiler is asked of each (Inferring).
+        bool MayInfer(CSharpSurface surface) => walk.Answered.HasFlag(CSharpQuestions.New) && Puts(surface, CSharpQuestions.New, inferring) && Shares(surface.Written, walk.Given);
 
         // By a call of what it alone declares, or by a name of one any file may call.
         static bool Puts(CSharpSurface surface, CSharpQuestions question, HashSet<string> putters) => surface.Puts.HasFlag(question) || Shares(surface.Written, putters);
@@ -458,6 +460,7 @@ internal sealed class CSharpReach
             }
         }
 
+        asked.UnionWith(Inferring());
         asked.UnionWith(Touched());
 
         if (walk.Compared.Count > 0)
@@ -503,6 +506,25 @@ internal sealed class CSharpReach
             return Shares(surface.Texts, words.Value.Any) || (walk.Says(surface) && Shares(surface.Texts, words.Value.Told));
         }
 
+        // The files that may put the question of a type inferred, and are not proven to put it of none of those had so (CSharpUninferred), each read side by side: one that has a method of its own that puts it, whose name is told
+        // of no file, and one that may call one with no word of it, among them.
+        IEnumerable<string> Inferring()
+        {
+            var untold = inferring.Where(name => !CSharpUninferred.IsTold(name)).ToHashSet(StringComparer.Ordinal);
+            var may = seen.Where(one => one.Path is not null && !asked.Contains(one.Path) && MayInfer(one.Surface)).ToList();
+            var open = may.Where(one => one.Surface.Puts.HasFlag(CSharpQuestions.New) || Shares(one.Surface.Written, untold)).Select(one => one.Path!).ToHashSet(StringComparer.Ordinal);
+            return open.Concat(Unproven([.. may.Select(one => one.Path!).Where(path => !open.Contains(path))], new CSharpUninferred(inferring, walk.Kin, walk.Given).Is));
+        }
+
+        // Those of the files of which some build's reading is not proven, or no build has one.
+        IEnumerable<string> Unproven(HashSet<string> paths, Func<CSharpCompilation, SyntaxTree, CancellationToken, bool> proves)
+        {
+            List<(CSharpCompilation Compilation, SyntaxTree Tree, string Path)> trees = [.. compiled.Select(build => build.Compilation).OfType<CSharpCompilation>()
+                .SelectMany(compilation => compilation.SyntaxTrees.Select(tree => (compilation, tree, Path: pathOf(tree)))).Where(one => one.Path is not null && paths.Contains(one.Path)).Select(one => (one.compilation, one.tree, one.Path!))];
+            var proven = SideBySide.Each(trees, one => proves(one.Compilation, one.Tree, cancellationToken), cancellationToken);
+            return paths.Except(trees.Select(one => one.Path), StringComparer.Ordinal).Concat(trees.Where((_, at) => !proven[at]).Select(one => one.Path));
+        }
+
         // The files that write one of those names and are not proven to be bound as they were (CSharpUntouched), each read side by side.
         IEnumerable<string> Touched()
         {
@@ -514,12 +536,7 @@ internal sealed class CSharpReach
             var names = walk.Looked.Keys.ToHashSet(StringComparer.Ordinal);
             var worded = walk.Worded.Keys.ToHashSet(StringComparer.Ordinal);
             var writing = seen.Where(one => one.Path is not null && !asked.Contains(one.Path) && (one.Surface.Cites || Shares(one.Surface.Written, worded))).Select(one => one.Path!).ToHashSet(StringComparer.Ordinal);
-            List<(CSharpCompilation Compilation, SyntaxTree Tree, string Path)> trees = [.. compiled.Select(build => build.Compilation).OfType<CSharpCompilation>()
-                .SelectMany(compilation => compilation.SyntaxTrees.Select(tree => (compilation, tree, Path: pathOf(tree)))).Where(one => one.Path is not null && writing.Contains(one.Path)).Select(one => (one.compilation, one.tree, one.Path!))];
-            var untouched = Untouched(names, worded, kin.Below(walk.Looked.Values.SelectMany(on => on)), types);
-            var proven = SideBySide.Each(trees, one => untouched.Is(one.Compilation, one.Tree, cancellationToken), cancellationToken);
-            writing.ExceptWith(trees.Select(one => one.Path));
-            return writing.Concat(trees.Where((_, at) => !proven[at]).Select(one => one.Path));
+            return Unproven(writing, Untouched(names, worded, kin.Below(walk.Looked.Values.SelectMany(on => on)), types).Is);
         }
 
         // The names a file writes to say a member, or a type, of the type by it: its own, and that of each type built on it. Only those not told before are answered, for the walk holds the names of every type it comes to as one set, and so

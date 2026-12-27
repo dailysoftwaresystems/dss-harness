@@ -216,7 +216,7 @@ public sealed class HoldAwakeTests
         Assert.Empty(processes.Started);
 
         var holding = service.RunAsync("abc", TestContext.Current.CancellationToken);
-        await Until(() => processes.Started.Count == 1);
+        await TestWaits.UntilAsync(() => processes.Started.Count == 1, TestContext.Current.CancellationToken);
 
         var (request, stopping) = Assert.Single(processes.Started);
         Assert.Equal(["-dimsu", "-w", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture)], request.Arguments);
@@ -540,15 +540,5 @@ public sealed class HoldAwakeTests
             store,
             launcher,
             HomeShorthand.Of(platform, fileSystem), new RecordingLastResort(), HostDoubles.MachineSettings(fileSystem));
-    }
-
-    private static async Task Until(Func<bool> done)
-    {
-        for (var waited = System.Diagnostics.Stopwatch.StartNew(); waited.Elapsed < TestBound.Hang && !done();)
-        {
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-
-        Assert.True(done(), "what was waited for did not happen");
     }
 }

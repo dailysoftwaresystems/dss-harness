@@ -1062,8 +1062,8 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
     /// <summary>
     /// What has pytest collect its tests by what the codebase graph does not read is reported as the command gives it: another
-    /// configuration or root, a plugin in either spelling, and an override of the options that name its tests - never an
-    /// override of anything else, nor an option that chooses among what it collects.
+    /// configuration or root, a plugin loaded in either spelling, and an override of the options that name its tests - never a
+    /// plugin unloaded, an override of anything else, nor an option that chooses among what it collects.
     /// </summary>
     [Theory]
     [InlineData("pytest|-c|other.ini|tests", "-c other.ini")]
@@ -1071,13 +1071,14 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData("pytest|--rootdir|sub|tests", "--rootdir sub")]
     [InlineData("pytest|-p|xdist.plugin|-pcustom|tests", "-p xdist.plugin,-pcustom")]
     [InlineData("python|-m|pytest|-o|python_files=check_*.py|--override-ini=python_classes=Check|-o|python_functions = check_*|tests", "-o python_files=check_*.py,--override-ini=python_classes=Check,-o python_functions = check_*")]
+    [InlineData("pytest|-p|no:cacheprovider|-pno:doctest|-p|custom|tests", "-p custom")]
     [InlineData("pytest|-o|junit_family=xunit2|-k|adds|-m|slow|tests", "")]
     public void What_has_pytest_collect_by_what_the_graph_does_not_read_is_reported_as_given(string command, string collects)
         => Assert.Equal(collects.Length == 0 ? [] : collects.Split(','), _strategy.CollectsBy(Tests(command)));
 
     /// <summary>
     /// A configuration file pytest is handed is read: where it names tests as one above each path pytest is given does, or as pytest does by itself where the tree's root holds none, the graph reads them so, and the
-    /// option is not said; else it is, and so is one that cannot be read.
+    /// option is not said; else it is, and so is one that cannot be read, or whose own options change what pytest collects.
     /// </summary>
     /// <param name="handed">What the file handed holds; none where it is not there.</param>
     /// <param name="root">What the tree's pytest.ini holds; none where there is none.</param>
@@ -1096,6 +1097,12 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData("addopts = -q", "python_files = check_*.py", null, "tests", true)]
     [InlineData("python_classes = Check", "python_functions = check", null, "tests", true)]
     [InlineData("python_files = 'check_*.py", "python_files = 'check_*.py", null, "tests", true)]
+    [InlineData("addopts = -q -o junit_family=xunit2", null, null, "tests", false)]
+    [InlineData("addopts = -o python_files=check_*.py", null, null, "tests", true)]
+    [InlineData("addopts = -p no:cacheprovider -pno:doctest", null, null, "tests", false)]
+    [InlineData("addopts = -q -p collects.more", null, null, "tests", true)]
+    [InlineData("addopts = @args.txt", null, null, "tests", true)]
+    [InlineData("addopts = 'open", null, null, "tests", true)]
     [InlineData(null, null, null, "tests", true)]
     [InlineData("addopts = -q", null, null, "--pyargs|tests", true)]
     public void TheConfigurationPytestIsHanded_IsSaid_OnlyWhereItNamesTestsOtherwiseThanTheGraph(string? handed, string? root, string? below, string? args, bool said)

@@ -12,7 +12,7 @@ namespace DssHarness.Tests;
 public sealed class FlowStepsSaidTests
 {
     /// <summary>How long a row waits for what its run is to do before it fails.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     /// <summary>
     /// A runner that does each step as asked, at once - but a held one (<see cref="Holds"/>), which ends only once the step
@@ -315,7 +315,7 @@ public sealed class FlowStepsSaidTests
         var taken = new List<long>();
 
         // The bound read once before any count, so what this class sets up as it is first read is counted in neither run.
-        var bound = Bound;
+        var bound = Bound.Span;
 
         foreach (var first in new[] { "h", "s" })
         {

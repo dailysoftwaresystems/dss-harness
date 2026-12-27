@@ -59,11 +59,27 @@ public static class AffectedNamers
     /// <summary>Its plan, or its builder, through the step's own filter.</summary>
     public const string Plan = "plan";
 
-    /// <summary>A check that judged a change that reached no test: the review's tests aspect, the self-audit.</summary>
-    public const string Check = "check";
+    /// <summary>A review of its change, by a finding.</summary>
+    public const string Review = "review";
+
+    /// <summary>The audit of the run's work, once it was built.</summary>
+    public const string SelfAudit = "self-audit";
+
+    /// <summary>The audit of its plan, before anything of it was built: what it names says nothing of the change that was.</summary>
+    public const string PlanAudit = "plan-audit";
+
+    /// <summary>The checks: each names a test the item's own choice was to hold.</summary>
+    public static IReadOnlyList<string> Checks { get; } = [Review, SelfAudit, PlanAudit];
+
+    /// <summary>The audits, whose answers name tests by the work item (<c>namesTests</c>).</summary>
+    public static IReadOnlyList<string> Audits { get; } = [SelfAudit, PlanAudit];
 
     /// <summary>Every namer.</summary>
-    public static IReadOnlyList<string> All { get; } = [Plan, Check];
+    public static IReadOnlyList<string> All { get; } = [Plan, .. Checks];
+
+    /// <summary>Whether <paramref name="by"/> is one of the checks.</summary>
+    /// <param name="by">Who named a unit.</param>
+    public static bool IsCheck(string by) => Checks.Contains(by, StringComparer.Ordinal);
 }
 
 /// <summary>A unit named for a work item: a unit's or a test's name as the legs' runners list it, found as it is written and never read as a pattern.</summary>
@@ -71,6 +87,23 @@ public static class AffectedNamers
 /// <param name="By">Who named it (<see cref="AffectedNamers"/>).</param>
 public sealed record AffectedNamed(string Unit, string By)
 {
+    /// <summary>
+    /// <paramref name="named"/>, each once in the order first named: one unit by one namer, but one several checks name by each of them, so what a review named is
+    /// never read as the plan's audit's alone.
+    /// </summary>
+    /// <param name="named">The units, as they were named.</param>
+    public static IReadOnlyList<AffectedNamed> Each(IEnumerable<AffectedNamed> named)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+
+        var held = new HashSet<AffectedNamed>();
+        var first = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        return [.. Work.Each(named).Where(one => first.TryAdd(one.Unit, one.By)
+            ? held.Add(one)
+            : AffectedNamers.IsCheck(first[one.Unit]) && AffectedNamers.IsCheck(one.By) && held.Add(one))];
+    }
+
     /// <summary>What is wrong with it; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => string.IsNullOrWhiteSpace(Unit) ? "a named unit is empty, or spaces alone"

@@ -19,7 +19,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// The <c>orient</c> step: what the run's repository is and has, read once at the start of the flow, so later steps
 /// decide by its output - the branch and the one its pull request goes to, the commit the run started on, a remote and
 /// whether it is on a forge, legs and how each tests, those whose tests the run's workflow runs in shards and nothing says
-/// how to split, anchors and how the run's agents change them, CI, mutation arms - with what is dirty, which agents are open and who holds the main tree now. Its checkout is read by the probe the run's start reads (<see cref="FlowCheckout"/>), and each fact by
+/// how to split, anchors and how the run's agents change them, CI, mutation arms - with what is dirty, which agents are open, who holds the main tree now, and what the work items of the newest run before it that built any really took. Its checkout is read by the probe the run's start reads (<see cref="FlowCheckout"/>), and each fact by
 /// the owner of its rule.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
@@ -117,9 +117,57 @@ public sealed class OrientRunner(
             ["dirtyPaths"] = new JsonArray([.. checkout.Dirty.Select(path => (JsonNode)path)]),
             ["openAgents"] = new JsonArray([.. OpenAgents(store, context.Layout, trees)]),
             ["inFlight"] = new JsonArray([.. held.Holders.Select(holder => (JsonNode)holder.Said)]),
+            ["itemSizes"] = new JsonArray([.. EarlierSizes(store, context.Layout, place.Run).Select(line => (JsonNode)line)]),
         };
 
         return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: output);
+    }
+
+    /// <summary>
+    /// The measured sizes (<see cref="FlowItemSizes"/>) of the work items of the newest run before <paramref name="run"/> that
+    /// built any, a line each, after a line for each newer run that does not read, for its items' are not known; none where no
+    /// run built one. The runs' states are read, and of each run looked at, the newest first, its steps until one built an item.
+    /// </summary>
+    /// <param name="store">The repository's runs.</param>
+    /// <param name="layout">The repository.</param>
+    /// <param name="run">The run that asks.</param>
+    private static IReadOnlyList<string> EarlierSizes(OrchestrationStore store, HarnessLayout layout, string run)
+    {
+        var lines = new List<string>();
+        var earlier = new List<(OrchestratorLayout Run, DateTimeOffset StartedAt)>();
+
+        foreach (var orchestrator in store.Orchestrators(layout).Where(one => !string.Equals(one.Name, run, StringComparison.Ordinal)))
+        {
+            if (Read(orchestrator, () => store.ReadFlowState(orchestrator)) is { } state)
+            {
+                earlier.Add((orchestrator, state.StartedAt));
+            }
+        }
+
+        foreach (var (orchestrator, _) in earlier.OrderByDescending(one => one.StartedAt).ThenBy(one => one.Run.Name, StringComparer.Ordinal))
+        {
+            if (Read(orchestrator, () => store.ReadFlow(orchestrator)) is { } flow && FlowItemSizes.Of(flow) is [_, ..] sizes)
+            {
+                return [.. lines, .. sizes];
+            }
+        }
+
+        return lines;
+
+        // A run deleted as it is read is none, as for its agents; one that does not read says so.
+        T? Read<T>(OrchestratorLayout orchestrator, Func<T?> read)
+            where T : class
+        {
+            try
+            {
+                return store.RecordsOfTheRun(orchestrator, read).Read;
+            }
+            catch (Exception met) when (KnownCauses.UnplacedOrPlace(met))
+            {
+                lines.Add($"what run '{orchestrator.Name}' built is not known: {KnownCauses.Words(met)}");
+                return null;
+            }
+        }
     }
 
     /// <summary>

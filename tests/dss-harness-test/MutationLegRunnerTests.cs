@@ -38,7 +38,7 @@ public sealed partial class MutationLegRunnerTests
     private const string StoppedUndriven = "the sweep was stopped before a worker drove it";
 
     /// <summary>How long a test waits for a sweep that should have ended, before it fails rather than hangs.</summary>
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
+    private static readonly TestBound Patience = TestBound.Hang;
 
     private static readonly VariantKey Variant = new("x86_64", "gcc", "debug", null);
 
@@ -1997,10 +1997,7 @@ public sealed partial class MutationLegRunnerTests
                             // Told only once the second refusal has landed too: its arm's record is written after it.
                             var second = Path.Combine(made!.Records("charge-floor"), MutationRecords.ArmRecordFileName);
 
-                            while (!File.Exists(second))
-                            {
-                                await Task.Delay(10, TestContext.Current.CancellationToken);
-                            }
+                            await TestWaits.UntilAsync(() => File.Exists(second), TestContext.Current.CancellationToken);
 
                             throw;
                         }

@@ -9,7 +9,7 @@ namespace DssHarness.Tests;
 internal sealed record ShardProject
 {
     /// <summary>What their runners and their package managers write, which no commit of them holds.</summary>
-    public const string Ignored = "node_modules/\ntest-results/\nwhole.json\n.dart_tool/\nbuild/\n.phpunit.cache/\n.phpunit.result.cache\n";
+    public const string Ignored = "node_modules/\nvendor/\ntest-results/\nwhole.json\n.dart_tool/\nbuild/\n.phpunit.cache/\n.phpunit.result.cache\nwhole.xml\n.pytest_cache/\n__pycache__/\n";
 
     /// <summary>Its files, each by its path from the project's directory.</summary>
     public required IReadOnlyList<(string Path, string Text)> Files { get; init; }
@@ -22,7 +22,7 @@ internal sealed record ShardProject
 
     /// <summary>
     /// The lock its package manager installs it from - its captures' directory (<see cref="ShardFixtures"/>), which it is
-    /// committed in, and its name, <c>package-lock.json</c> or <c>pubspec.lock</c> - as a project's own is committed with
+    /// committed in, and its name, <c>package-lock.json</c>, <c>pubspec.lock</c> or <c>composer.lock</c> - as a project's own is committed with
     /// it: every machine runs its tests on one tree of packages, the one its captures were made on, and a cache of the
     /// test's own holds what the lock names alone (<see cref="ToolCaches"/>). None where it needs no package.
     /// </summary>
@@ -64,6 +64,25 @@ internal static class ShardProjects
           set_target_properties(units PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${config} ${CMAKE_BINARY_DIR})
         endforeach()
         """;
+
+    /// <summary>What the two test frameworks of C++ that are headers alone are built by: the headers of the directory a variable names (<see cref="DoctestVariable"/>, <see cref="BoostVariable"/>), else those the machine has installed.</summary>
+    private const string CMakeOfHeaders = """
+        cmake_minimum_required(VERSION 3.20)
+        project(units CXX)
+        set(CMAKE_CXX_STANDARD 17)
+        find_path(headers @header@ HINTS "$ENV{@variable@}" REQUIRED)
+        add_executable(units units.cpp)
+        target_include_directories(units SYSTEM PRIVATE ${headers})
+        foreach(config DEBUG RELEASE)
+          set_target_properties(units PROPERTIES RUNTIME_OUTPUT_DIRECTORY_${config} ${CMAKE_BINARY_DIR})
+        endforeach()
+        """;
+
+    /// <summary>The environment variable that names the directory whose <c>doctest</c> directory holds doctest's header, where the machine has it not installed.</summary>
+    public const string DoctestVariable = "DSSHARNESS_TESTS_DOCTEST";
+
+    /// <summary>The environment variable that names the directory whose <c>boost</c> directory holds Boost's headers, where the machine has them not installed.</summary>
+    public const string BoostVariable = "DSSHARNESS_TESTS_BOOST";
 
     private const string JavaScriptAdds = """
         test('adds', () => { expect(1 + 1).toBe(2); });
@@ -322,6 +341,76 @@ internal static class ShardProjects
         ],
     };
 
+    /// <summary>doctest's: names that differ in their case alone, one of what its filter reads as its own, a test of subcases, one in a suite, a template's, one that is skipped by its decorator, which no run of it runs, and one that fails.</summary>
+    public static ShardProject Doctest { get; } = new()
+    {
+        Files =
+        [
+            ("CMakeLists.txt", OfHeaders("doctest/doctest.h", DoctestVariable)),
+            ("units.cpp", """
+                #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+                #include <doctest/doctest.h>
+
+                TEST_CASE("adds") {
+                    SUBCASE("small") { CHECK(1 + 1 == 2); }
+                    SUBCASE("large") { CHECK(1000 + 1000 == 2000); }
+                }
+
+                TEST_CASE("Adds") { CHECK(2 + 2 == 4); }
+
+                TEST_SUITE("odd") {
+                    TEST_CASE("a \"quoted\", name\\with *stars* in it") { CHECK(true); }
+                    TEST_CASE("asserts nothing") {}
+                }
+
+                TEST_CASE_TEMPLATE("sizes", T, int, char) { CHECK(sizeof(T) > 0); }
+
+                TEST_CASE("is skipped" * doctest::skip()) { FAIL("it ran"); }
+
+                TEST_CASE("fails") { CHECK(1 == 2); }
+                """),
+        ],
+        Units = ["Adds", "a \"quoted\", name\\with *stars* in it", "adds", "asserts nothing", "fails", "sizes<char>", "sizes<int>"],
+        Reports = ["Adds", "a \"quoted\", name\\with *stars* in it", "adds", "asserts nothing", "fails", "sizes<char>", "sizes<int>"],
+    };
+
+    /// <summary>Boost.Test's: a case of the master suite and one of the same name in a suite, a name Boost changes, a data test, a template's, a case that is disabled, which no run of it runs, and one that fails.</summary>
+    public static ShardProject Boost { get; } = new()
+    {
+        Files =
+        [
+            ("CMakeLists.txt", OfHeaders("boost/test/included/unit_test.hpp", BoostVariable)),
+            ("units.cpp", """
+                #define BOOST_TEST_MODULE units
+                #include <boost/test/included/unit_test.hpp>
+                #include <boost/test/data/monomorphic.hpp>
+                #include <boost/test/data/test_case.hpp>
+
+                #include <tuple>
+
+                BOOST_AUTO_TEST_CASE(adds) { BOOST_TEST(1 + 1 == 2); }
+
+                BOOST_AUTO_TEST_SUITE(cart)
+
+                BOOST_AUTO_TEST_CASE(adds) { BOOST_TEST(2 + 2 == 4); }
+
+                BOOST_DATA_TEST_CASE(prices, boost::unit_test::data::make({ 3, 5 }), price) { BOOST_TEST(price > 0); }
+
+                using Sizes = std::tuple<int, char>;
+
+                BOOST_AUTO_TEST_CASE_TEMPLATE(sizes, T, Sizes) { BOOST_TEST(sizeof(T) > 0u); }
+
+                BOOST_AUTO_TEST_CASE(is_disabled, *boost::unit_test::disabled()) { BOOST_FAIL("it ran"); }
+
+                BOOST_AUTO_TEST_SUITE_END()
+
+                BOOST_AUTO_TEST_CASE(fails) { BOOST_TEST(1 == 2); }
+                """),
+        ],
+        Units = ["adds", "cart/adds", "cart/prices/_0", "cart/prices/_1", "cart/sizes<char>", "cart/sizes<int>", "fails"],
+        Reports = ["adds", "cart/adds", "cart/prices/_0", "cart/prices/_1", "cart/sizes<char>", "cart/sizes<int>", "fails"],
+    };
+
     /// <summary>jest's: five files, two named alike in two directories, one of tests of rows, and one whose only test is skipped.</summary>
     public static ShardProject Jest { get; } = JavaScript("jest", """{ "name": "units", "private": true, "devDependencies": { "jest": "30.5.2" } }""");
 
@@ -459,6 +548,262 @@ internal static class ShardProjects
             "OrderTest.testKeeps", "StoreTest.testKeeps", "StoreTestMoreTest.testKeeps",
         ],
     };
+
+    /// <summary>
+    /// pytest's: functions, classes of its own and of unittest's, parameters whose ids hold what a node id reads, two tests named alike in two directories, one skipped, one expected to fail and one that fails.
+    /// Its whole run's report is asked for by its configuration, over which each shard's own is read.
+    /// </summary>
+    public static ShardProject Pytest { get; } = new()
+    {
+        Files =
+        [
+            ("pytest.ini", "[pytest]\naddopts = --junitxml=whole.xml"),
+            ("tests/test_cart.py", """
+                import unittest
+
+                import pytest
+
+
+                def test_adds():
+                    assert 1 + 1 == 2
+
+
+                @pytest.mark.parametrize("text", ["a b", "c[d]", "e:f", "g,h"])
+                def test_holds(text):
+                    assert text
+
+
+                @pytest.mark.skip(reason="not today")
+                def test_waits():
+                    pass
+
+
+                @pytest.mark.xfail
+                def test_is_expected_to_fail():
+                    assert False
+
+
+                def test_fails():
+                    assert 1 == 2
+
+
+                class TestCart:
+                    def test_adds(self):
+                        assert 2 + 2 == 4
+
+
+                class Kept(unittest.TestCase):
+                    def test_is_kept(self):
+                        self.assertTrue(True)
+                """),
+            ("tests/sub/test_more.py", """
+                def test_adds():
+                    assert 3 + 3 == 6
+                """),
+        ],
+        Units =
+        [
+            "tests/sub/test_more.py::test_adds", "tests/test_cart.py::Kept::test_is_kept", "tests/test_cart.py::TestCart::test_adds", "tests/test_cart.py::test_adds",
+            "tests/test_cart.py::test_fails", "tests/test_cart.py::test_holds[a b]", "tests/test_cart.py::test_holds[c[d]]", "tests/test_cart.py::test_holds[e:f]",
+            "tests/test_cart.py::test_holds[g,h]", "tests/test_cart.py::test_is_expected_to_fail", "tests/test_cart.py::test_waits",
+        ],
+        Reports =
+        [
+            "tests.sub.test_more.test_adds", "tests.test_cart.Kept.test_is_kept", "tests.test_cart.TestCart.test_adds", "tests.test_cart.test_adds",
+            "tests.test_cart.test_fails", "tests.test_cart.test_holds[a b]", "tests.test_cart.test_holds[c[d]]", "tests.test_cart.test_holds[e:f]",
+            "tests.test_cart.test_holds[g,h]", "tests.test_cart.test_is_expected_to_fail", "tests.test_cart.test_waits",
+        ],
+    };
+
+    /// <summary>unittest's: a class another of another module is built on, one whose fixture skips it, a test of subtests, one skipped, one expected to fail and one that fails.</summary>
+    public static ShardProject Unittest { get; } = new()
+    {
+        Files =
+        [
+            ("tests/__init__.py", string.Empty),
+            ("tests/test_cart.py", """
+                import unittest
+
+
+                class CartTest(unittest.TestCase):
+                    def test_adds(self):
+                        self.assertEqual(2, 1 + 1)
+
+                    def test_holds(self):
+                        for text in ["a b", "c.d"]:
+                            with self.subTest(text=text):
+                                self.assertTrue(text)
+
+                    @unittest.skip("not today")
+                    def test_waits(self):
+                        pass
+
+                    @unittest.expectedFailure
+                    def test_is_expected_to_fail(self):
+                        self.assertEqual(1, 2)
+
+
+                class Fails(unittest.TestCase):
+                    def test_fails(self):
+                        self.assertEqual(1, 2)
+
+
+                class Closed(unittest.TestCase):
+                    @classmethod
+                    def setUpClass(cls):
+                        raise unittest.SkipTest("closed")
+
+                    def test_opens(self):
+                        pass
+                """),
+            ("tests/sub/__init__.py", string.Empty),
+            ("tests/sub/test_more.py", """
+                from tests import test_cart
+
+
+                class MoreTest(test_cart.CartTest):
+                    def test_keeps(self):
+                        self.assertTrue(True)
+                """),
+        ],
+        Units = UnittestIds,
+        Reports = UnittestIds,
+    };
+
+    /// <summary>What <see cref="Unittest"/>'s tests are named, listed and reported alike.</summary>
+    private static IReadOnlyList<string> UnittestIds =>
+    [
+        "tests.sub.test_more.MoreTest.test_adds", "tests.sub.test_more.MoreTest.test_holds", "tests.sub.test_more.MoreTest.test_is_expected_to_fail",
+        "tests.sub.test_more.MoreTest.test_keeps", "tests.sub.test_more.MoreTest.test_waits", "tests.test_cart.CartTest.test_adds", "tests.test_cart.CartTest.test_holds",
+        "tests.test_cart.CartTest.test_is_expected_to_fail", "tests.test_cart.CartTest.test_waits", "tests.test_cart.Closed.test_opens", "tests.test_cart.Fails.test_fails",
+    ];
+
+    /// <summary>
+    /// Mocha's: suites in one another, a title that holds what a regular expression reads as its own, one full title two files share, a test marked to be skipped, one that skips itself, and one that fails.
+    /// </summary>
+    public static ShardProject Mocha { get; } = new()
+    {
+        Lock = ("mocha", NpmLock),
+        Files =
+        [
+            ("package.json", """{ "name": "units", "private": true, "devDependencies": { "mocha": "12.0.3" } }"""),
+            ("test/cart.test.js", """
+                const assert = require('node:assert');
+
+                describe('cart', () => {
+                  it('adds', () => { assert.equal(1 + 1, 2); });
+                  it('holds a|b (c) $', () => {});
+                  it.skip('waits', () => {});
+                  it('skips itself', function () { this.skip(); });
+                  it('fails', () => { assert.equal(1, 2); });
+                  describe('when empty', () => { it('adds', () => {}); });
+                });
+                """),
+            ("test/sub/more.test.js", """
+                it('adds', () => {});
+
+                describe('cart', () => { it('adds', () => {}); });
+                """),
+        ],
+        Units = ["adds", "cart adds", "cart fails", "cart holds a|b (c) $", "cart skips itself", "cart waits", "cart when empty adds"],
+        Reports = ["adds", "cart adds", "cart adds", "cart fails", "cart holds a|b (c) $", "cart skips itself", "cart waits", "cart when empty adds"],
+    };
+
+    /// <summary>Jasmine's, of the same tests as Mocha's, one of the suite cart named as one of no suite is, for Jasmine takes no two suites of one name: its configuration names its files.</summary>
+    public static ShardProject Jasmine { get; } = new()
+    {
+        Lock = ("jasmine", NpmLock),
+        Files =
+        [
+            ("package.json", """{ "name": "units", "private": true, "devDependencies": { "jasmine": "7.0.0" } }"""),
+            ("spec/support/jasmine.json", """{ "spec_dir": "spec", "spec_files": ["**/*.spec.js"], "random": true }"""),
+            ("spec/cart.spec.js", """
+                describe('cart', () => {
+                  it('adds', () => { expect(1 + 1).toBe(2); });
+                  it('holds a|b (c) $', () => { expect(1).toBe(1); });
+                  xit('waits', () => {});
+                  it('skips itself', () => { pending('not today'); });
+                  it('fails', () => { expect(1).toBe(2); });
+                  describe('when empty', () => { it('adds', () => { expect(0).toBe(0); }); });
+                });
+                """),
+            ("spec/sub/more.spec.js", """
+                it('adds', () => { expect(3 + 3).toBe(6); });
+
+                it('cart adds', () => { expect(4 + 4).toBe(8); });
+                """),
+        ],
+        Units = ["adds", "cart adds", "cart fails", "cart holds a|b (c) $", "cart skips itself", "cart waits", "cart when empty adds"],
+        Reports = ["adds", "cart adds", "cart adds", "cart fails", "cart holds a|b (c) $", "cart skips itself", "cart waits", "cart when empty adds"],
+    };
+
+    /// <summary>
+    /// The tests of Node's own runner, which needs no package: files it finds by their names and by a directory's, one whose name its patterns would read as more than itself, one whose only test is skipped, and one
+    /// with a test that fails.
+    /// </summary>
+    public static ShardProject Node { get; } = new()
+    {
+        Files =
+        [
+            ("a.test.js", """
+                const { test, describe, it } = require('node:test');
+                const assert = require('node:assert');
+
+                test('adds', () => { assert.equal(1 + 1, 2); });
+                describe('rows', () => {
+                  for (const row of ['a|b', 'c & d']) { it(`holds ${row}`, () => {}); }
+                });
+                """),
+            ("b.test.mjs", "import { test } from 'node:test';\n\ntest('waits', { skip: 'not today' }, () => {});"),
+            ("sub/[c].test.js", "require('node:test').test('multiplies', () => {});"),
+            ("sub/a.test.js", "require('node:test').test('adds', () => {});"),
+            ("test/fails.js", "require('node:test').test('fails', () => { throw new Error('it failed'); });"),
+            ("helper.js", "throw new Error('no test of Node\'s');"),
+        ],
+        Units = ["a.test.js", "b.test.mjs", "sub/[c].test.js", "sub/a.test.js", "test/fails.js"],
+        Reports = ["adds", "adds", "fails", "multiplies", "rows > holds a|b", "rows > holds c & d", "waits"],
+    };
+
+    /// <summary>Pest's: files of closures in two directories, one of them of tests of data sets and of a suite, one whose only test is skipped, one with a test that fails, and a class of PHPUnit's beside them.</summary>
+    public static ShardProject Pest { get; } = new()
+    {
+        Lock = ("pest", "composer.lock"),
+        Files =
+        [
+            ("composer.json", ShardFixtures.Text("pest", "composer.json").TrimEnd()),
+            ("phpunit.xml", """
+                <?xml version="1.0"?>
+                <phpunit bootstrap="vendor/autoload.php">
+                  <testsuites>
+                    <testsuite name="unit"><directory>tests</directory></testsuite>
+                  </testsuites>
+                  <logging><junit outputFile="whole.xml"/></logging>
+                </phpunit>
+                """),
+            ("tests/CartTest.php", """
+                <?php
+
+                it('adds', function () { expect(1 + 1)->toBe(2); });
+
+                it('holds a|b (c)', function (string $text) { expect($text)->not->toBeEmpty(); })->with(['one' => 'a', 'c & d' => 'b']);
+
+                describe('when empty', function () { it('adds', function () { expect(0)->toBe(0); }); });
+                """),
+            ("tests/FailsTest.php", "<?php\n\ntest('fails', function () { expect(1)->toBe(2); });"),
+            ("tests/Unit/CartTest.php", "<?php\n\nit('adds', function () { expect(2 + 2)->toBe(4); });"),
+            ("tests/WaitsTest.php", "<?php\n\nit('waits', function () {})->skip('not today');"),
+            ("tests/StoreTest.php", PhpClass("StoreTest")),
+        ],
+        Units = ["P\\Tests\\CartTest", "P\\Tests\\FailsTest", "P\\Tests\\Unit\\CartTest", "P\\Tests\\WaitsTest", "StoreTest"],
+        Reports =
+        [
+            "StoreTest.Keeps", "Tests.CartTest.`when empty` → it adds", "Tests.CartTest.it adds", "Tests.CartTest.it holds a|b (c) with data set \"dataset \"c & d\"\"",
+            "Tests.CartTest.it holds a|b (c) with data set \"dataset \"one\"\"", "Tests.FailsTest.fails", "Tests.Unit.CartTest.it adds", "Tests.WaitsTest.it waits",
+        ],
+    };
+
+    private static string OfHeaders(string header, string variable)
+        => CMakeOfHeaders.Replace("@header@", header, StringComparison.Ordinal).Replace("@variable@", variable, StringComparison.Ordinal);
 
     private static string Linking(string package, string target)
         => CMake.Replace("@package@", package, StringComparison.Ordinal).Replace("@target@", target, StringComparison.Ordinal);

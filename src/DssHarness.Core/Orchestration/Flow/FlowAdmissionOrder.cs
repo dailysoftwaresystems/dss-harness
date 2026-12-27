@@ -3,14 +3,15 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <summary>
 /// Where a step that has not started stands among those the run could start, the least first: the visit a plan update raised
 /// before every other; then by the pass that drew it, the earliest first, one not drawn yet after every one that is; then by
-/// the place its definition declares it in, one whose record says none after those that say it. Steps that stand alike go in
+/// its turn among the steps the definition declares (<see cref="FlowScope.Placed.Turn"/>): the place it is declared in, and of siblings that may
+/// start together the one that took longest in earlier runs first; one whose record says none after those that say it. Steps that stand alike go in
 /// the order the run made them. The one owner of the order, which the engine's admission walks the steps in and a reader of
 /// the run's records works out what starts next by.
 /// </summary>
 /// <param name="RaisedByUpdate">Whether a plan update raised the visit.</param>
 /// <param name="DrawnIn">The pass that drew it, in the run's own order; 0 where none did yet.</param>
-/// <param name="Place">The number of its declared step in the run's definition.</param>
-internal readonly record struct FlowAdmissionOrder(bool RaisedByUpdate, long DrawnIn, int Place) : IComparable<FlowAdmissionOrder>
+/// <param name="Turn">The turn of its declared step in the run's definition.</param>
+internal readonly record struct FlowAdmissionOrder(bool RaisedByUpdate, long DrawnIn, int Turn) : IComparable<FlowAdmissionOrder>
 {
     /// <summary>The order itself, of a run's steps: steps that stand alike in the order the run made them (<see cref="FlowInstance.MadeAt"/>), so no two are alike.</summary>
     public static IComparer<FlowInstance> Steps { get; } = Comparer<FlowInstance>.Create(static (one, other) =>
@@ -25,7 +26,7 @@ internal readonly record struct FlowAdmissionOrder(bool RaisedByUpdate, long Dra
     {
         ArgumentNullException.ThrowIfNull(instance);
 
-        return new(instance.RaisedByUpdate is not null, instance.DrawnIn, instance.Place.Index);
+        return new(instance.RaisedByUpdate is not null, instance.DrawnIn, instance.Place.Turn);
     }
 
     /// <summary>Where the step of <paramref name="record"/> stands.</summary>
@@ -34,7 +35,7 @@ internal readonly record struct FlowAdmissionOrder(bool RaisedByUpdate, long Dra
     {
         ArgumentNullException.ThrowIfNull(record);
 
-        return new(record.RaisedByUpdate is not null, record.DrawnIn ?? 0, record.Place ?? int.MaxValue);
+        return new(record.RaisedByUpdate is not null, record.DrawnIn ?? 0, record.Turn ?? record.Place ?? int.MaxValue);
     }
 
     /// <summary>Where the step of <paramref name="step"/> stands.</summary>
@@ -43,7 +44,7 @@ internal readonly record struct FlowAdmissionOrder(bool RaisedByUpdate, long Dra
     {
         ArgumentNullException.ThrowIfNull(step);
 
-        return new(step.RaisedByUpdate is not null, step.DrawnIn ?? 0, step.Place.Index);
+        return new(step.RaisedByUpdate is not null, step.DrawnIn ?? 0, step.Place.Turn);
     }
 
     /// <summary>
@@ -98,7 +99,7 @@ internal readonly record struct FlowAdmissionOrder(bool RaisedByUpdate, long Dra
         }
 
         var drawn = Drawn(DrawnIn).CompareTo(Drawn(other.DrawnIn));
-        return drawn != 0 ? drawn : Place.CompareTo(other.Place);
+        return drawn != 0 ? drawn : Turn.CompareTo(other.Turn);
 
         static long Drawn(long pass) => pass == 0 ? long.MaxValue : pass;
     }

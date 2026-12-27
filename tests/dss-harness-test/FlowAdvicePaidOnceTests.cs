@@ -26,7 +26,7 @@ public sealed class FlowAdvicePaidOnceTests
 
     private const string DoesNotHold = """{"outcome":"doesNotHold","why":"there is no cache","shown":["src/a.cs:12"]}""";
 
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 

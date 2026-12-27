@@ -179,6 +179,7 @@ public static class SideTaskReports
             ["denials"] = new JsonArray([.. (seen?.Denials ?? []).Select(denial => (JsonNode?)denial)]),
             ["left"] = seen?.Left,
             ["finalText"] = finalText,
+            ["handoff"] = result?.Handoff?.Answer,
         };
 
     /// <summary>

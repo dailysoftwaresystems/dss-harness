@@ -80,6 +80,32 @@ public sealed class UnittestShards : ITestShardStrategy
     public string Runner => "unittest";
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Read of unittest's own code in Python 3.11.15, 3.12.13 and 3.14.3 (<c>TestProgram.runTests</c>, <c>TestResult.wasSuccessful</c>):
+    /// it ends 1 where a test failed, errored or passed unexpectedly, or a class's or a module's fixture failed, each of which
+    /// the program a shard is started as records as a test's (<see cref="ShardReporters.Unittest"/>), and 5 where it ran none.
+    /// An error nothing caught ends Python 1 too, but before that program wrote its report, which it does once the run is over.
+    /// </remarks>
+    public string? Tells
+        => $"its exit code {Failed}, which it ends with where a test failed, errored or passed unexpectedly, or a class's or a module's fixture failed, which is told of each of its tests - "
+            + "and with neither of its other codes: 5 where it ran no test, 2 at a usage error - where the report of the program it is started as, written once its run is over, holds an outcome of "
+            + "each test it was dealt";
+
+    /// <inheritdoc/>
+    public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        return Task.FromResult(
+            ended.ExitCode != Failed ? $"unittest ended {ended.Code}, and it ends {Failed} where a test failed"
+            : ended.Unreported is { } unreported ? $"unittest ends {Failed} where a test failed, and {unreported}"
+            : null);
+    }
+
+    /// <summary>What unittest ends with where a test failed.</summary>
+    private const int Failed = 1;
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Unittest];
 
     /// <inheritdoc/>

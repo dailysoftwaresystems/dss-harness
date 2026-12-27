@@ -6291,7 +6291,7 @@ public sealed partial class FlowPreExistingTests
         var coordinator = TestAdvice.Coordinator(definition, first, new RunnerFacts(), clock, records: records);
         var session = coordinator.RunAsync(cancel);
 
-        await again.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await again.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestPause("interrupt", all: true);
         Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
         records.Dispose();
@@ -6746,10 +6746,10 @@ public sealed partial class FlowPreExistingTests
         });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, workflowFile: (_, _) => "Work.");
 
-        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await coordinator.EndsAsync(ending.Token)).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await coordinator.EndsAsync(ending.Token)).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.NotNull(look);
-        Assert.Equal([], await look.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal([], await look.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
         Assert.Equal(FlowInstanceState.Running, coordinator.Instances["think"].State);
         _ = holding.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
     }
@@ -10527,7 +10527,7 @@ public sealed partial class FlowPreExistingTests
                     // keeps the second waiting behind it ends all the same, and its asserts say so.
                     if (run.Spelling == "recover.diagnose")
                     {
-                        await Task.WhenAny(secondStarted.Task, Task.Delay(TestBound.Hang, TestContext.Current.CancellationToken));
+                        await Task.WhenAny(secondStarted.Task, Task.Delay(TestBound.Hang.Span, TestContext.Current.CancellationToken));
                     }
                     else
                     {
@@ -15651,7 +15651,7 @@ public sealed partial class FlowPreExistingTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
         var cancel = TestContext.Current.CancellationToken;
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(60), cancel);
+        var end = await coordinator.RunAsync(cancel).WaitAsync(TestBound.Hang, cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         var triages = coordinator.Instances.Values.Where(instance => instance.Step.Name == "triage").ToList();
@@ -15722,7 +15722,7 @@ public sealed partial class FlowPreExistingTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), fixPartMade: at => made.AddOrUpdate(at, 1, (_, count) => count + 1));
         var cancel = TestContext.Current.CancellationToken;
 
-        var end = await coordinator.RunAsync(cancel).WaitAsync(TimeSpan.FromSeconds(60), cancel);
+        var end = await coordinator.RunAsync(cancel).WaitAsync(TestBound.Hang, cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(size * steps, coordinator.Instances.Values.Count(instance => instance.Step.Name.StartsWith("mend", StringComparison.Ordinal) && instance.State == FlowInstanceState.Done));
@@ -18845,7 +18845,7 @@ public sealed partial class FlowPreExistingTests
             var coordinator = TestAdvice.Coordinator(definition, second, new RunnerFacts(), clock, records: records, resume: new FlowResume(store, layout, harness.FileSystem).Load(definition, store.ReadDefinition(layout)!), workflowFile: (_, named) => OneCausePrompt(named));
             var session = coordinator.RunAsync(cancel);
 
-            await runAgain.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await runAgain.Task.WaitAsync(TestBound.Hang, cancel);
             coordinator.RequestPause("interrupt", all: true);
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
             Assert.Equal([("recover.diagnose", null)], second.Started);
@@ -19669,7 +19669,7 @@ public sealed partial class FlowPreExistingTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: watched);
             var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
 
-            await later.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await later.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
             coordinator.RequestPause("interrupt", all: true);
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
 

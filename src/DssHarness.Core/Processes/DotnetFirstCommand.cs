@@ -58,7 +58,8 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
     /// <param name="cancellationToken">Stops it.</param>
     /// <param name="nuGetAlone">
     /// Whether the work writes no mark and needs NuGet's configuration alone, as the graph's does (<see cref="DotnetFirstRun"/>): nothing is run where that is there, nor where a home of the
-    /// harness's own gives the work one (<see cref="DotnetHome.StandIn"/>), which on Windows none does.
+    /// harness's own gives the work one (<see cref="DotnetHome.StandIn"/>), which on Windows none does. The configuration is one for every SDK, so whichever the trees ask, any of the
+    /// machine's makes it, and what a tree brings itself is said only where none did.
     /// </param>
     public async Task<IReadOnlyList<string>> ReadyAsync(IReadOnlyList<string> trees, IReadOnlyList<string> written, string empty, CancellationToken cancellationToken, bool nuGetAlone = false)
     {
@@ -80,7 +81,7 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
                 return [];
             }
 
-            await ReadyAsync(path, [.. trees.Select(AskedIn)], written, empty, said, cancellationToken).ConfigureAwait(false);
+            await ReadyAsync(path, [.. trees.Select(AskedIn)], written, empty, said, nuGetAlone, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -93,13 +94,25 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
     }
 
     /// <summary>What <see cref="ReadyAsync(IReadOnlyList{string}, IReadOnlyList{string}, string, CancellationToken, bool)"/> does with the <c>dotnet</c> at <paramref name="path"/>, each thing said added to <paramref name="said"/> as it is met.</summary>
-    private async Task ReadyAsync(string path, IReadOnlyList<(string Asked, IReadOnlyList<string> Folders)> trees, IReadOnlyList<string> written, string empty, List<string> said, CancellationToken cancellationToken)
+    private async Task ReadyAsync(string path, IReadOnlyList<(string Asked, IReadOnlyList<string> Folders)> trees, IReadOnlyList<string> written, string empty, List<string> said, bool nuGetAlone, CancellationToken cancellationToken)
     {
         var stands = fileSystem.ResolveLinks(path);
 
         if (written.Any(place => IsolationProfile.Covers(fileSystem.ResolveLinks(place), stands)))
         {
             return;
+        }
+
+        var installed = SdksIn(Path.GetDirectoryName(stands)!);
+
+        if (nuGetAlone)
+        {
+            await RunAsync(stands, installed, [Asking([])], empty, said, cancellationToken).ConfigureAwait(false);
+
+            if (fileSystem.IsFileOrUnlooked(NuGetConfiguration))
+            {
+                return;
+            }
         }
 
         foreach (var folder in trees.SelectMany(tree => tree.Folders).Distinct(PathCase.Comparer))
@@ -112,14 +125,16 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
             }
         }
 
-        var installed = SdksIn(Path.GetDirectoryName(stands)!);
-
-        if (installed.Count > 0 && installed.All(Ran))
+        if (!nuGetAlone && !(installed.Count > 0 && installed.All(Ran)))
         {
-            return;
+            await RunAsync(stands, installed, trees.Select(tree => tree.Asked).Distinct(StringComparer.Ordinal), empty, said, cancellationToken).ConfigureAwait(false);
         }
+    }
 
-        foreach (var asked in trees.Select(tree => tree.Asked).Distinct(StringComparer.Ordinal))
+    /// <summary>Runs the first command of the SDK the <c>dotnet</c> at <paramref name="stands"/> chooses for each of <paramref name="asks"/>, a <c>global.json</c>'s text, where that has run none.</summary>
+    private async Task RunAsync(string stands, IReadOnlyList<string> installed, IEnumerable<string> asks, string empty, List<string> said, CancellationToken cancellationToken)
+    {
+        foreach (var asked in asks)
         {
             fileSystem.CreateDirectory(empty);
             fileSystem.WriteAllTextAtomic(Path.Combine(empty, UpwardLookups.GlobalJson), asked, cancellationToken);
@@ -246,8 +261,11 @@ public sealed class DotnetFirstCommand(IProcessRunner runner, IFileSystem fileSy
             folders = [];
         }
 
-        return (new JsonObject { ["sdk"] = asked }.ToText(), folders);
+        return (Asking(asked), folders);
     }
+
+    /// <summary>A <c>global.json</c> that asks <paramref name="sdk"/>; any SDK of the machine where that says nothing, whatever a file above it asks.</summary>
+    private static string Asking(JsonObject sdk) => new JsonObject { ["sdk"] = sdk }.ToText();
 
     private async Task<(string? Output, string? Failed)> AskAsync(IReadOnlyList<string> arguments, string folder, CancellationToken cancellationToken)
     {

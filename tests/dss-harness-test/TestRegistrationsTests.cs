@@ -30,7 +30,7 @@ public sealed class TestRegistrationsTests
 
         var ran = await services.GetRequiredService<IProcessRunner>()
             .RunAsync(TestHost.ChildRequest("echo-args", "a") with { Contained = true }, Token)
-            .WaitAsync(TimeSpan.FromMinutes(2), Token);
+            .WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((0, "[a]\n"), (ran.ExitCode, ran.StandardOutput.ReplaceLineEndings("\n")));
     }

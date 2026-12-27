@@ -134,7 +134,13 @@ public sealed class ClaudeCodeClient(
         ReportsCost: true,
         EffortLevels: Kind.Efforts,
         ProviderType: Kind.ProviderType,
-        ToldModelBy: "--model with the id");
+        ToldModelBy: "--model with the id")
+    {
+        // Claude Code sends no prompt that would leave less than this of the window: in the probe's recording full-context.jsonl,
+        // its window 50,000 tokens, it sent one of 22,351 and refused the next, about 11,000 longer. How much it keeps exactly it
+        // does not say; what the recording shows it sends leaves this much, and a handoff asked that little earlier costs nothing.
+        ContextKeptBack = 28_000,
+    };
 
     /// <summary>The client's kind, as the tool builds it in.</summary>
     private static AgentClientKind Kind => AgentProviders.ClientKinds.First(kind => kind.Name == ClientName);
@@ -439,6 +445,7 @@ public sealed class ClaudeCodeClient(
         // hold it to (NoTurnLeft).
         private int _answers;
         private long _began;
+        private TimeSpan _heldBefore;
         private readonly Channel<string> _input = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
         private readonly Dictionary<string, (string Tool, string Input, JsonNode? Asked, long Started)> _calls = new(StringComparer.Ordinal);
         private readonly Dictionary<int, string> _callAt = [];
@@ -522,6 +529,16 @@ public sealed class ClaudeCodeClient(
         private DateTimeOffset? _resets;
         private readonly StructuredOutputGate? _gate = run.Output is { } output ? new(output, run.Mask) : null;
         private int _handoffAnswers;
+
+        // The handoff asked in the turn under way as the conversation is nearly full, the id of the last question written, and
+        // whether one was taken.
+        private readonly AgentFullHandoff _full = new(run.Fill, run.Handoff.MaxAnswers);
+        private string? _fullQuestion;
+        private bool _fullTaken;
+
+        // Whether a turn gave the step's answer before one took that question: the agent had done its work, and the turn that takes
+        // the question may take with it what sent that answer back.
+        private bool _answeredUntaken;
         private Handing _handing;
         private string? _interruptId;
         private string? _held;
@@ -536,6 +553,12 @@ public sealed class ClaudeCodeClient(
         // turn ends on an error of its own, and the chat goes on; a one shot ends at its own interrupt's result, on the
         // person's cut or the bound's.
         private bool _chatCut;
+
+        // The messages waiting as that interrupt was written, by id: one its receipt does not drop was taken as it came.
+        private HashSet<string> _writtenBeforeTheCut = [];
+
+        // Whether the turn under way began with such a message: an error it ends on is the cut's, not the launch's.
+        private bool _turnTakenAsCut;
 
         // How the launch ends where an answer was begun past a bound it is held to (NoTurnLeft): its turn cut, and the
         // launch ended on that bound at the cut turn's result.
@@ -646,6 +669,7 @@ public sealed class ClaudeCodeClient(
                 Isolation = whole,
                 SessionRecord = client._sessions.For(directory),
                 Timeout = run.Limits.MaxDuration,
+                Held = run.Limits.Held,
                 OnStarted = run.ProcessStarted,
             };
 
@@ -663,6 +687,7 @@ public sealed class ClaudeCodeClient(
             await SayAsync(await UserPromptAsync(ending.Token).ConfigureAwait(false), AgentMessageKind.FirstPrompt).ConfigureAwait(false);
 
             _began = client._clock.GetTimestamp();
+            _heldBefore = run.Limits.Held?.SoFar ?? TimeSpan.Zero;
             var process = client._processes.RunAsync(request, ending.Token);
             _ = process.ContinueWith(
                 ended => _arrivals.Writer.TryWrite(new Arrival.Ended(ended)),
@@ -715,7 +740,7 @@ public sealed class ClaudeCodeClient(
                 {
                     await Emit(HandoffAnswered.Of(handoff)).ConfigureAwait(false);
                 }
-                else if (_handing != Handing.No)
+                else if (_handing != Handing.No || _full.Why is not null)
                 {
                     // A launch that ended another way while it was asked for its handoff answered none, and says so.
                     await Emit(new HandoffAnswered(false, outcome.Result.Error ?? $"the launch ended {outcome.Result.Status}")).ConfigureAwait(false);
@@ -914,7 +939,12 @@ public sealed class ClaudeCodeClient(
 
                 case ClaudeLine.Piece piece:
                     await OnPieceAsync(piece).ConfigureAwait(false);
-                    return null;
+
+                    // The answers a nearly full conversation's handoff is waited for in are over with one that called again: the
+                    // turn would go on past them, so the launch is ended here.
+                    return piece.Kind == "stop" && _handing == Handing.No && _pastItsBound is null && _calls.Count > 0 && _full.NoneIn(calls: true) is { } none
+                        ? new LaunchOutcome(AgentEndings.ContextHandedOff(null, none, _full.Why!, run.Mask), KillNow: true)
+                        : null;
 
                 case ClaudeLine.Assistant assistant:
                     return await OnAssistantAsync(assistant).ConfigureAwait(false);
@@ -1046,6 +1076,14 @@ public sealed class ClaudeCodeClient(
                 // the engine's, where it was one, reached the agent.
                 if (_pending.Count > 0)
                 {
+                    if (_pending[0] == _fullQuestion)
+                    {
+                        _fullTaken = true;
+                        _full.Taken();
+                    }
+
+                    _turnTakenAsCut |= _writtenBeforeTheCut.Remove(_pending[0]) && !_inTurn;
+
                     var given = _taking.Given(_pending[0]);
                     _pending.RemoveAt(0);
 
@@ -1221,6 +1259,7 @@ public sealed class ClaudeCodeClient(
                 totals.Answers++;
                 _turnAnswers++;
                 _answers++;
+                _full.Began();
 
                 // The agent answers the messages told after an answer set aside: that answer is not the step's.
                 _aside.Drop();
@@ -1506,7 +1545,8 @@ public sealed class ClaudeCodeClient(
         /// <param name="input">The call's input, as asked.</param>
         private AgentPolicyAnswer Decide(string tool, JsonNode? input)
         {
-            if (_handing != Handing.No)
+            // The answer after the question of a nearly full conversation may still finish what it is in; each after it is for the handoff alone.
+            if (_handing != Handing.No || _full.RefusesCalls)
             {
                 return new AgentPolicyAnswer.Denied(AgentHandoffSignal.TurnRule, AgentPolicySource.Builtin, AgentHandoffSignal.ToolRefusal);
             }
@@ -1620,6 +1660,7 @@ public sealed class ClaudeCodeClient(
                 if (!answered.Succeeded)
                 {
                     _chatCut = false;
+                    _writtenBeforeTheCut.Clear();
                     await Emit(new Notice($"Claude Code refused the turn's interrupt: {Masked(answered.Error ?? "no reason given")}")).ConfigureAwait(false);
 
                     // A turn past a bound that cannot be cut is ended with the launch, at once - on an answer set aside, where
@@ -1638,7 +1679,10 @@ public sealed class ClaudeCodeClient(
                     await Emit(new MessagesDropped(dropped, _pending.Count)).ConfigureAwait(false);
                 }
 
-                // An interrupt that found no turn to cut - it dropped the lines waiting - leaves no result to come for it.
+                // An interrupt that found no turn to cut - it dropped the lines waiting - leaves no result to come for it, but that
+                // of a turn told only now, of a line it did not drop (_turnTakenAsCut).
+                _writtenBeforeTheCut.IntersectWith(_pending);
+
                 if (!_inTurn)
                 {
                     _chatCut = false;
@@ -1707,7 +1751,8 @@ public sealed class ClaudeCodeClient(
                     if (Said(piece, _answerUsed)?.Used() is { } used)
                     {
                         _turnUsed = _turnUsed.Plus(used);
-                        await Emit(new UsageReported(used, totals.Used.Total.Plus(_turnUsed), piece.Usage is null ? Unsaid : null)).ConfigureAwait(false);
+                        await Emit(new UsageReported(used, totals.Used.Total.Plus(_turnUsed), piece.Usage is null ? Unsaid : null) { OfAnswer = piece.Usage is not null }).ConfigureAwait(false);
+                        await AskWhereNearlyFullAsync().ConfigureAwait(false);
                     }
 
                     (_answerUsed, _requestAtWork) = (null, false);
@@ -1725,6 +1770,52 @@ public sealed class ClaudeCodeClient(
                 said.Take(JsonDepth.ParseDocument(usage.ToText(ClaudeLine.Written)).RootElement);
                 return said;
             }
+        }
+
+        /// <summary>
+        /// Asks the agent whose conversation is nearly full for its handoff (<see cref="AgentContextFill.NearlyFull"/>), once,
+        /// after an answer that made calls: written while they run, the question is taken with their answers, and nothing is
+        /// cut. An answer that made none is the turn's last, and the run ends on it.
+        /// </summary>
+        private async Task AskWhereNearlyFullAsync()
+        {
+            if (_full.Due && _calls.Count > 0 && _handing == Handing.No && _pastItsBound is null && !_leaving)
+            {
+                await Emit(new HandoffAsked(_full.Asked())).ConfigureAwait(false);
+                await AskFullAsync().ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Writes the question a nearly full conversation is handed off by (<see cref="AgentHandoffSignal.FullPrompt"/>).</summary>
+        private async Task AskFullAsync()
+        {
+            await SayAsync(AgentHandoffSignal.FullPrompt, AgentMessageKind.HandoffQuestion).ConfigureAwait(false);
+            _fullQuestion = _pending[^1];
+        }
+
+        /// <summary>
+        /// The end of a turn that took the question of a nearly full conversation: the run ends on the handoff it gives, or as the
+        /// turn ended where that was no answer - its context full first among the ways -, and is asked again where it said nothing.
+        /// Never asked of the step's own answer put right, given by a turn that took the question with what sent that answer back
+        /// (<see cref="_answeredUntaken"/>): one that reads stands.
+        /// </summary>
+        private async Task<LaunchOutcome?> FullAnsweredAsync(ClaudeLine.Result result)
+        {
+            if (Ending(result) is { } ended)
+            {
+                return new LaunchOutcome(ended, KillNow: _pending.Count > 0);
+            }
+
+            var answer = AgentHandoffSignal.AnswerOf(result.Structured, result.Text);
+            var none = answer is null ? _full.NoneIn(calls: false) : null;
+
+            if (answer is null && none is null)
+            {
+                await AskFullAsync().ConfigureAwait(false);
+                return null;
+            }
+
+            return new LaunchOutcome(AgentEndings.ContextHandedOff(answer, none, _full.Why!, run.Mask), KillNow: _pending.Count > 0);
         }
 
         /// <summary>Tells what the answer being written used as far as it said, that more was used than that, where one is.</summary>
@@ -1890,8 +1981,8 @@ public sealed class ClaudeCodeClient(
 
             // The first result after a chat's interrupt is the turn it cut - or one that ended before the interrupt
             // reached it - however it ended.
-            var cut = _chatCut;
-            _chatCut = false;
+            var cut = _chatCut || _turnTakenAsCut;
+            _chatCut = _turnTakenAsCut = false;
 
             // Every message a turn took is answered by its end - a turn that ended well, or one the chat's interrupt cut;
             // one taken by a turn that ended on an error is not, nor one taken by a turn that began once the person had
@@ -1923,7 +2014,15 @@ public sealed class ClaudeCodeClient(
             // the turn Claude Code would begin for the message, which the step's bound leaves no room for, never runs;
             // what it wrote and no turn took is given back as it ends (GiveBackUnsaid). A chat's lines are the person's,
             // each a turn of its own.
-            var queued = _pending.Count > 0;
+            if (_fullTaken && !(_answeredUntaken && Ending(result) is null && _gate?.Reads(result.Structured) == true))
+            {
+                return await FullAnsweredAsync(result).ConfigureAwait(false);
+            }
+
+            // The question of a nearly full conversation is no message a turn is waited for: a turn that ended before it took it
+            // gave the step's answer.
+            var queued = _pending.Any(id => id != _fullQuestion);
+            _answeredUntaken |= Ending(result) is null && _fullQuestion is { } untaken && _pending.Contains(untaken);
             var answer = Answer(result);
 
             if (queued && (run.Chat || NoTurnLeft() is null))
@@ -1953,7 +2052,7 @@ public sealed class ClaudeCodeClient(
 
             if (Ending(result) is { } ended)
             {
-                return new LaunchOutcome(ended, KillNow: queued);
+                return new LaunchOutcome(ended, KillNow: _pending.Count > 0);
             }
 
             // The envelope Claude Code held the answer to, read by the gate: what its own retries passed, the harness's
@@ -1973,7 +2072,7 @@ public sealed class ClaudeCodeClient(
                 return null;
             }
 
-            return new LaunchOutcome(answered, KillNow: queued);
+            return new LaunchOutcome(answered, KillNow: _pending.Count > 0);
         }
 
         /// <summary>
@@ -2474,7 +2573,7 @@ public sealed class ClaudeCodeClient(
             => run.Interrupt?.Asked.IsCompleted == true ? Failed(AgentRunStatus.Cancelled, TurnCut)
                 : AgentEndings.TurnsTaken(_answers, run.Limits, run.Mask) is { } taken ? taken
                 : AgentEndings.BudgetSpent(_cost, run.Limits, run.Mask) is { } spent ? spent
-                : run.Limits.MaxDuration is { } duration && client._clock.GetElapsedTime(_began) >= duration ? AgentEndings.PastItsTime(duration, run.Mask)
+                : run.Limits.MaxDuration is { } duration && client._clock.GetElapsedTime(_began) - ((run.Limits.Held?.SoFar ?? TimeSpan.Zero) - _heldBefore) >= duration ? AgentEndings.PastItsTime(duration, run.Mask)
                 : null;
 
         /// <summary>
@@ -2597,7 +2696,7 @@ public sealed class ClaudeCodeClient(
             _chatCut = true;
             _chatInterruptId = "chat-interrupt";
             var said = Emit(new Notice(why));
-            Interrupt(_chatInterruptId);
+            Interrupt(_chatInterruptId, () => _writtenBeforeTheCut = [.. _pending]);
 
             return said;
         }

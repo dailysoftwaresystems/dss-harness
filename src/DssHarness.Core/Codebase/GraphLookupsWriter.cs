@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
 
@@ -57,6 +58,21 @@ internal sealed class GraphLookupsSource
         Kept = LinkKeptEntries.Whole(LinkKeeping.Of(linked)),
     };
 
+    /// <summary>What <paramref name="linked"/>, the link of <paramref name="files"/> that is written, holds, so too.</summary>
+    public static GraphLookupsSource Of(LinkWritten linked, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, IReadOnlyDictionary<string, CodeGraphFile> files, Func<CodeGraphFile, bool> generates) => new()
+    {
+        Owners = linked.Symbols.Owners(),
+        Files = entries.Keys,
+        Entries = entries,
+        Extract = path => files.GetValueOrDefault(path)?.Extract,
+        Generates = generates,
+        Node = linked.Symbols.Of,
+        Edges = owner => [.. linked.Symbols.NodesOf(owner).SelectMany(node => linked.Output.Edges.From(node.Id))],
+        External = id => linked.Output.External.GetValueOrDefault(id),
+        Signs = id => linked.Output.Signs.GetValueOrDefault(id) ?? [],
+        Kept = LinkKeptEntries.Whole(linked.Keeping),
+    };
+
     /// <summary>
     /// What the link of <paramref name="beneath"/> holds with <paramref name="patch"/> made of it, of what that moved and of the files of
     /// <paramref name="moved"/>: each edge an owner gives read beneath, but those that moved. <paramref name="generates"/> says of a file whether a telling of generators reads it.
@@ -101,7 +117,9 @@ internal sealed class GraphLookupsSource
 /// What it reads and writes grows with the owners and the files given: an owner's edges, a file's declarations, literals and
 /// references are entries of its own, and a name, a word or a node reached names what came and what went of its numbers. A file
 /// written over others is folded into those that are not over twice as large, so they are never more than the size of the graph
-/// counted in twos, and what is written of a change is written again as often at most.
+/// counted in twos, and what is written of a change is written again as often at most. Each table is made of the link and of what the files
+/// say alone, never of another table, so they are made side by side (<see cref="SideBySide"/>), each let go of all it was made of as it is, and put
+/// in the file in their order: the file is the same whichever ends first.
 /// </remarks>
 /// <param name="source">What they are written from.</param>
 /// <param name="beneath">The lookups beneath; null where there are none.</param>
@@ -109,12 +127,12 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
 {
     private readonly Dictionary<string, int> _numbers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _files = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Dictionary<byte[], NumbersMoved>> _sets = new(StringComparer.Ordinal);
-    private readonly Dictionary<byte[], int> _weights = new(SameBytes.Are);
 
     /// <summary>What the files name outside the repository, each name once: thousands name the framework's.</summary>
     private readonly SharedTexts _texts = new();
-    private readonly Dictionary<string, IReadOnlyList<KeyValuePair<byte[], Func<byte[]>>>> _entries = new(StringComparer.Ordinal);
+
+    /// <summary>What makes each table's entries, in the order of their keys: asked once, by one thread, and let go of then.</summary>
+    private readonly Dictionary<string, Func<bool, IEnumerable<KeyValuePair<byte[], byte[]>>>> _making = new(StringComparer.Ordinal);
     private int _nextNode = beneath?.Made.NextNode ?? 0;
     private int _nextFile = beneath?.Made.NextFile ?? 0;
     private int _nodes = beneath?.Made.Nodes ?? 0;
@@ -215,27 +233,56 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
     private void Write(Stream to, bool over)
     {
         var writer = new GraphTablesWriter(to);
+        var tables = GraphLookupTables.All;
+        var making = tables.Select(table => _making.GetValueOrDefault(table)).ToArray();
+        _making.Clear();
+        var made = SideBySide.Each([.. Enumerable.Range(0, tables.Count)], Made);
 
-        foreach (var table in GraphLookupTables.All)
+        for (var at = 0; at < made.Length; at++)
         {
-            writer.Table(table, GraphLookupTables.IsKept(table) ? source.Kept?.Of(table, NumberOfFile) ?? [] : GraphLookupTables.LayeredAs(table) switch
-            {
-                GraphLayered.Count => _weights.Where(word => word.Value != 0).OrderBy(word => word.Key, ByBytes).Select(word => KeyValuePair.Create(word.Key, GraphNumbers.CountWritten(word.Value))),
-                GraphLayered.Numbers => _sets.TryGetValue(table, out var sets)
-                    ? sets.OrderBy(set => set.Key, ByBytes).Select(set => (set.Key, Moved: set.Value.Told())).Where(set => set.Moved.Gone.Count > 0 || set.Moved.Come.Count > 0)
-                        .Select(set => KeyValuePair.Create(set.Key, GraphNumbers.Written(set.Moved.Gone, set.Moved.Come)))
-                    : [],
-                _ => _entries.TryGetValue(table, out var entries) ? Moved(table, entries, over) : [],
-            });
+            writer.Table(tables[at], made[at]);
+            made[at] = null!;
         }
 
         writer.End(over ? GraphTables.Over : string.Empty);
+
+        GraphTableMade Made(int at)
+        {
+            var maker = new GraphTableMaker(tables[at]);
+            var entries = making[at];
+            making[at] = null;
+
+            foreach (var (key, value) in entries?.Invoke(over) ?? [])
+            {
+                maker.Put(key, value);
+            }
+
+            return maker.Made();
+        }
     }
 
-    /// <summary>Those of <paramref name="entries"/> that are not what the files beneath hold: one of no bytes is of a key that is gone, and is none where nothing beneath held it.</summary>
-    private IEnumerable<KeyValuePair<byte[], byte[]>> Moved(string table, IReadOnlyList<KeyValuePair<byte[], Func<byte[]>>> entries, bool over)
-        => entries.Select(entry => KeyValuePair.Create(entry.Key, entry.Value()))
+    /// <summary>
+    /// <paramref name="table"/> is made of <paramref name="entries"/>, each as <paramref name="value"/> gives it: those that are not what the files beneath hold,
+    /// one of no bytes being of a key that is gone, and none where nothing beneath held it.
+    /// </summary>
+    private void Entries<T>(string table, IEnumerable<T> entries, Func<T, byte[]> key, Func<T, byte[]> value)
+        => _making[table] = over => entries.Select(entry => (Key: key(entry), Of: entry)).OrderBy(entry => entry.Key, ByBytes).Select(entry => KeyValuePair.Create(entry.Key, value(entry.Of)))
             .Where(entry => over ? !(beneath!.Kept.Read.Find(table, entry.Key) ?? ReadOnlyMemory<byte>.Empty).Span.SequenceEqual(entry.Value) : entry.Value.Length > 0);
+
+    /// <summary><paramref name="table"/> is made of the numbers <paramref name="moved"/> says came to and went of each key.</summary>
+    private void Numbers(string table, Func<IEnumerable<(byte[] Key, int Number, bool Come)>> moved)
+        => _making[table] = _ =>
+        {
+            var sets = new Dictionary<byte[], NumbersMoved>(SameBytes.Are);
+
+            foreach (var (key, number, come) in Work.Each(moved()))
+            {
+                (sets.TryGetValue(key, out var set) ? set : sets[key] = new()).Add(number, come);
+            }
+
+            return sets.OrderBy(set => set.Key, ByBytes).Select(set => (set.Key, Moved: set.Value.Told())).Where(set => set.Moved.Gone.Count > 0 || set.Moved.Come.Count > 0)
+                .Select(set => KeyValuePair.Create(set.Key, GraphNumbers.Written(set.Moved.Gone, set.Moved.Come)));
+        };
 
     /// <summary>Makes every entry; false where an extract an entry names is not held.</summary>
     private bool Make()
@@ -243,21 +290,22 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
         var owners = source.Owners.Distinct().ToList();
         List<string> touched = [.. source.Files.Concat(owners.Where(owner => owner.OfFile).Select(owner => owner.Name)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
         var now = new Dictionary<string, FileNow>(StringComparer.Ordinal);
-        var ids = new SortedSet<string>(owners.Where(owner => !owner.OfFile).Select(owner => owner.Name), StringComparer.Ordinal);
+        var all = new HashSet<string>(owners.Where(owner => !owner.OfFile).Select(owner => owner.Name), StringComparer.Ordinal);
 
-        if (!touched.All(Taken))
+        if (!Taken(touched))
         {
             return false;
         }
 
         // A node that was of one file alone, and is of another too now or of that one alone, may hold what others there are written
         // against (GraphLookupsNode.Container): they are written again with it.
-        foreach (var path in Work.Each(ids).Select(id => source.Node(id) is null ? null : beneath?.NodeOf(id)).Select(was => was is { Paths: [var only] } ? beneath!.PathAt(only) : null)
-            .OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Where(path => !now.ContainsKey(path)).ToList())
+        if (beneath is not null)
         {
-            touched.Add(path);
+            string[] with = [.. Work.Each(all).Select(id => source.Node(id) is null ? null : beneath.NodeOf(id)).Select(was => was is { Paths: [var only] } ? beneath.PathAt(only) : null)
+                .OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Where(path => !now.ContainsKey(path))];
+            touched.AddRange(with);
 
-            if (!Taken(path))
+            if (!Taken(with))
             {
                 return false;
             }
@@ -268,6 +316,9 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
         {
             _files[path] = beneath?.FileNumberOf(path) ?? _nextFile++;
         }
+
+        string[] ids = [.. all];
+        Array.Sort(ids, StringComparer.Ordinal);
 
         foreach (var id in ids)
         {
@@ -281,10 +332,35 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
 
         Files(touched, now);
         Edges(owners);
+
+        foreach (var table in GraphLookupTables.All.Where(GraphLookupTables.IsKept))
+        {
+            _making[table] = _ => source.Kept?.Of(table, NumberOfFile) ?? [];
+        }
+
         return true;
 
-        // What the file at a path holds now, and the nodes it held; false where its extract is not held.
-        bool Taken(string path)
+        // What each file holds now, and the nodes it held; false where the extract of one is not held.
+        bool Taken(IReadOnlyList<string> paths)
+        {
+            var taken = SideBySide.Each(paths, Holding);
+
+            for (var at = 0; at < taken.Length; at++)
+            {
+                if (taken[at] is not { } file)
+                {
+                    return false;
+                }
+
+                now[paths[at]] = file.Now;
+                all.UnionWith(file.Now.Holding);
+                all.UnionWith(file.Held);
+            }
+
+            return true;
+        }
+
+        (FileNow Now, IReadOnlyList<string> Held)? Holding(string path)
         {
             Work.Step();
             var entry = source.Entries.GetValueOrDefault(path);
@@ -294,85 +370,122 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
             // Generated code the graph keeps out is linked by none of its extract, which its entry names (CodebaseGraphService.Linked).
             if (held && extract is null && entry is { Extract: not null, State: not CodeFileStates.Generated })
             {
-                return false;
+                return null;
             }
 
             string[] holding = !held ? []
                 : [.. (extract?.Nodes ?? []).Select(node => node.Id.Whole()).Append(CodeGraphIds.FileId(path)).Select(source.Node).OfType<CodeGraphSymbol>()
                     .Where(node => node.Paths.Contains(path, StringComparer.Ordinal)).Select(node => node.Id).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
-            now[path] = new(held ? entry : null, extract, holding, new(() => (extract?.Nodes ?? []).ToLookup(node => node.Id.Whole() is var id && source.Node(id) is { } known ? known.Id : id, StringComparer.Ordinal)));
-            ids.UnionWith(holding);
-            ids.UnionWith(beneath?.HeldIn(path) ?? []);
-            return true;
+            var file = new FileNow(held ? entry : null, extract, holding, new(() => (extract?.Nodes ?? []).ToLookup(node => node.Id.Whole() is var id && source.Node(id) is { } known ? known.Id : id, StringComparer.Ordinal)));
+            return (file, [.. beneath?.HeldIn(path) ?? []]);
         }
     }
 
-    private bool Nodes(SortedSet<string> ids, Dictionary<string, FileNow> now)
+    private bool Nodes(string[] ids, Dictionary<string, FileNow> now)
     {
-        var nodes = new List<KeyValuePair<byte[], Func<byte[]>>>();
-        var names = new List<KeyValuePair<byte[], Func<byte[]>>>();
         var qualified = new Dictionary<int, string>();
-        var containers = Containers(now.Keys);
+        var containers = Containers([.. now.Keys]);
+        var nodes = SideBySide.Each(ids, Told);
 
-        foreach (var id in Work.Each(ids))
+        if (nodes.Contains(null))
         {
+            return false;
+        }
+
+        foreach (var node in Work.Each(nodes).OfType<NodeTold>())
+        {
+            if (node.Named is not null)
+            {
+                qualified[node.Number] = node.Named.Named.Qualified;
+            }
+
+            _nodes += (node.Record is null ? 0 : 1) - (node.Was is null ? 0 : 1);
+            _named += (node.Named is null ? 0 : 1) - (node.WasNamed is null ? 0 : 1);
+        }
+
+        Entries(GraphLookupTables.Nodes, nodes, Key, node => node!.Record?.Written(containers.GetValueOrDefault(node.Id)) ?? []);
+        Entries(GraphLookupTables.Names, nodes, Key, node => node!.Named?.Written(NumberOfFile(node.Named.Named.Path), node.Record!.Container is { } within ? qualified.GetValueOrDefault(within) : null) ?? []);
+        By(GraphLookupTables.Kinds, static (record, _) => [record.Kind]);
+        Numbers(GraphLookupTables.Handles, () => Said<byte[]>(static (record, _) => [GraphLookupsNode.HashOf(record.Id)], static key => key));
+        By(GraphLookupTables.Qualified, static (_, named) => named is null ? [] : [named.Named.Qualified]);
+
+        // A component is named by each of its element selectors too, as markup writes them: app-cart reaches its component.
+        By(GraphLookupTables.Simple, static (_, named) => named is null ? [] : named.Selectors.Prepend(named.Named.Name).Distinct(StringComparer.Ordinal));
+        By(GraphLookupTables.Loose, static (_, named) => named is { IsKey: true } && CodeKeyPaths.Unescaped(named.Named.Qualified) is var loose && loose != named.Named.Qualified ? [loose] : []);
+        By(GraphLookupTables.Words, static (_, named) => named is null ? [] : GraphLookupsHeld.WordsOf(named.Named).Distinct(StringComparer.Ordinal));
+        _making[GraphLookupTables.Weights] = _ =>
+        {
+            var weights = new Dictionary<byte[], int>(SameBytes.Are);
+
+            foreach (var (key, _, come) in Work.Each(Said(static (_, named) => named is null ? [] : GraphLookupsHeld.WordsOf(named.Named.Qualified).Distinct(StringComparer.Ordinal), GraphTablesForm.Key)))
+            {
+                weights[key] = weights.GetValueOrDefault(key) + (come ? 1 : -1);
+            }
+
+            return weights.Where(word => word.Value != 0).OrderBy(word => word.Key, ByBytes).Select(word => KeyValuePair.Create(word.Key, GraphNumbers.CountWritten(word.Value)));
+        };
+        return true;
+
+        static byte[] Key(NodeTold? node) => GraphTablesForm.Key(node!.Number);
+
+        void By(string table, Func<GraphLookupsNode, GraphLookupsName?, IEnumerable<string>> keys) => Numbers(table, () => Said(keys, GraphTablesForm.NameKey));
+
+        // What each node is looked up by, as it was - taken out - and as it is.
+        IEnumerable<(byte[] Key, int Number, bool Come)> Said<T>(Func<GraphLookupsNode, GraphLookupsName?, IEnumerable<T>> keys, Func<T, byte[]> key)
+        {
+            foreach (var node in nodes)
+            {
+                foreach (var said in node!.Was is { } was ? keys(was, node.WasNamed) : [])
+                {
+                    yield return (key(said), node.Number, false);
+                }
+
+                foreach (var said in node.Record is { } record ? keys(record, node.Named) : [])
+                {
+                    yield return (key(said), node.Number, true);
+                }
+            }
+        }
+
+        // The node of an id as it was and as it is; null where no file holds a declaration the link says it has.
+        NodeTold? Told(string id)
+        {
+            Work.Step();
             var number = _numbers[id];
             var was = beneath?.NodeOf(id);
             var wasNamed = was is { Held: true } ? beneath!.NameOf(number) : null;
-            var node = source.Node(id);
-            GraphLookupsNode? record = null;
-            GraphLookupsName? named = null;
 
-            if (node is not null)
+            if (source.Node(id) is not { } node)
             {
-                if (Recorded(node, was, now) is not { } made)
-                {
-                    return false;
-                }
-
-                (record, named) = (made.Record with { Container = containers.TryGetValue(id, out var within) ? _numbers[within] : null }, made.Named ?? wasNamed);
+                return new(id, number, was, wasNamed, null, null);
             }
 
-            if (named is not null)
-            {
-                qualified[number] = named.Named.Qualified;
-            }
-
-            nodes.Add(new(GraphTablesForm.Key(number), () => record?.Written(containers.GetValueOrDefault(id)) ?? []));
-            names.Add(new(GraphTablesForm.Key(number), () => named?.Written(NumberOfFile(named.Named.Path), record!.Container is { } within ? qualified.GetValueOrDefault(within) : null) ?? []));
-
-            _nodes += (record is null ? 0 : 1) - (was is null ? 0 : 1);
-            _named += (named is null ? 0 : 1) - (wasNamed is null ? 0 : 1);
-            Said(number, was, wasNamed, come: false);
-            Said(number, record, named, come: true);
+            return Recorded(node, was, now) is { } made
+                ? new(id, number, was, wasNamed, made.Record with { Container = containers.TryGetValue(id, out var within) ? _numbers[within] : null }, made.Named ?? wasNamed)
+                : null;
         }
-
-        _entries[GraphLookupTables.Nodes] = InOrder(nodes);
-        _entries[GraphLookupTables.Names] = InOrder(names);
-        return true;
     }
 
     /// <summary>
     /// The node each node of the files at <paramref name="paths"/> has its id written against (<see cref="GraphLookupsNode.Container"/>): the first that
     /// contains it, where both are of that file alone, its id is the shorter - so none is written, through others, against itself - and they begin alike.
     /// </summary>
-    private Dictionary<string, string> Containers(IEnumerable<string> paths)
+    private Dictionary<string, string> Containers(IReadOnlyList<string> paths)
     {
         var containers = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        foreach (var path in paths)
+        foreach (var (node, within) in SideBySide.Each(paths, Within).SelectMany(static file => file))
         {
-            foreach (var edge in Work.Each(source.Edges(new(OfFile: true, path))))
-            {
-                if (edge.Kind == CodeEdgeKinds.Contains && edge.From.Length < edge.To.Length && edge.From[0] == edge.To[0]
-                    && source.Node(edge.From) is { Set: null, Paths: [var from] } && source.Node(edge.To) is { Set: null, Paths: [var to] } && from == path && to == path)
-                {
-                    containers.TryAdd(edge.To, edge.From);
-                }
-            }
+            containers.TryAdd(node, within);
         }
 
         return containers;
+
+        List<(string Node, string Within)> Within(string path)
+            => [.. Work.Each(source.Edges(new(OfFile: true, path)))
+                .Where(edge => edge.Kind == CodeEdgeKinds.Contains && edge.From.Length < edge.To.Length && edge.From[0] == edge.To[0]
+                    && source.Node(edge.From) is { Set: null, Paths: [var from] } && source.Node(edge.To) is { Set: null, Paths: [var to] } && from == path && to == path)
+                .Select(edge => (edge.To, edge.From))];
     }
 
     /// <summary>
@@ -443,51 +556,12 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
             => new(new GraphNamed(node.Id, node.Kind, by.Name, by.Qualified.Whole(), path, by.Summary), by.SubKind == CodeSubKinds.Key, by.Selectors ?? []);
     }
 
-    /// <summary>What the node of <paramref name="number"/> is looked up by, as <paramref name="record"/> and <paramref name="named"/> say it: put in where it is so now, taken out where it was.</summary>
-    private void Said(int number, GraphLookupsNode? record, GraphLookupsName? named, bool come)
-    {
-        if (record is null)
-        {
-            return;
-        }
-
-        Put(GraphLookupTables.Kinds, record.Kind, number, come);
-        Put(GraphLookupTables.Handles, GraphLookupsNode.HashOf(record.Id), number, come);
-
-        if (named is null)
-        {
-            return;
-        }
-
-        var qualified = named.Named.Qualified;
-        Put(GraphLookupTables.Qualified, qualified, number, come);
-
-        // A component is named by each of its element selectors too, as markup writes them: app-cart reaches its component.
-        foreach (var name in named.Selectors.Prepend(named.Named.Name).Distinct(StringComparer.Ordinal))
-        {
-            Put(GraphLookupTables.Simple, name, number, come);
-        }
-
-        if (named.IsKey && CodeKeyPaths.Unescaped(qualified) is var loose && loose != qualified)
-        {
-            Put(GraphLookupTables.Loose, loose, number, come);
-        }
-
-        foreach (var word in GraphLookupsHeld.WordsOf(named.Named).Distinct(StringComparer.Ordinal))
-        {
-            Put(GraphLookupTables.Words, word, number, come);
-        }
-
-        foreach (var word in GraphLookupsHeld.WordsOf(qualified).Distinct(StringComparer.Ordinal))
-        {
-            var key = GraphTablesForm.Key(word);
-            _weights[key] = _weights.GetValueOrDefault(key) + (come ? 1 : -1);
-        }
-    }
-
     private void Files(List<string> touched, Dictionary<string, FileNow> now)
     {
-        _entries[GraphLookupTables.Path] = InOrder(touched.Select(path => new KeyValuePair<byte[], Func<byte[]>>(GraphTablesForm.Key(_files[path]), () => now[path].Entry is null ? [] : GraphTablesForm.Key(path))));
+        // What each file says beside its declarations: what it names, inside the repository and out of it, what no compiler could bind, and what it leaves unsaid.
+        var said = touched.Zip(SideBySide.Each(touched, Said)).ToDictionary(file => file.First, file => file.Second, StringComparer.Ordinal);
+
+        Entries(GraphLookupTables.Path, touched, path => GraphTablesForm.Key(_files[path]), path => now[path].Entry is null ? [] : GraphTablesForm.Key(path));
         Each(GraphLookupTables.Paths, (path, _) => GraphTablesForm.Key(_files[path]));
         Each(GraphLookupTables.Declarations, (_, file) => file.Extract is null ? [] : JsonSerializer.SerializeToUtf8Bytes(new FileExtract(file.Extract.Nodes), JsonStateFile.LineOptions));
         Each(GraphLookupTables.Holding, (_, file) => GraphBytes.Written(value =>
@@ -519,33 +593,18 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
                 | (source.Generates(new CodeGraphFile(path, file.Entry!.Language, file.Extract)) ? GraphFileAnswers.Generators : GraphFileAnswers.None);
             return answers == GraphFileAnswers.None ? [] : [(byte)answers, (byte)((int)answers >> 8)];
         });
-        var unsaid = new Dictionary<string, GraphFileUnsaid>(StringComparer.Ordinal);
-        Each(GraphLookupTables.Unsaid, (path, _) => unsaid[path].Written());
+        Each(GraphLookupTables.Unsaid, (path, _) => said[path].Unsaid.Written());
         Each(GraphLookupTables.Untold, (path, file) => CodeFileStates.Untold(file.Entry!.State) ? [1] : []);
 
         // What a file names is its own entry, and each name says which files name it.
-        var naming = new Dictionary<string, List<(string Name, List<ExtractReference> Made)>>(StringComparer.Ordinal);
-        var outside = new Dictionary<string, List<GraphOutside>>(StringComparer.Ordinal);
-        var marks = new Dictionary<string, List<ExtractDynamic>>(StringComparer.Ordinal);
+        Turned(GraphLookupTables.Saying, path => beneath?.UnsaidIn(path).Foreign, static file => file.Unsaid.Foreign);
+        Turned(GraphLookupTables.Naming, path => beneath?.NamesIn(path), static file => file.Naming.Select(name => name.Name));
+        Turned(GraphLookupTables.LeavingOut, path => beneath?.LeftOutIn(path), static file => file.LeftOut);
+        Turned(GraphLookupTables.OutsideNaming, path => beneath?.OutsideIn(path).Select(one => one.Name), static file => file.Outside.Select(one => one.Name));
+        Turned(GraphLookupTables.OutsideAsked, path => beneath?.OutsideIn(path).SelectMany(one => one.Keys), static file => file.Outside.SelectMany(one => one.Keys));
+        Turned(GraphLookupTables.Marking, path => beneath?.MarksIn(path).Select(mark => mark.Node!.Whole()), static file => file.Marks.Select(mark => mark.Node!.Whole()));
 
-        foreach (var path in Work.Each(touched))
-        {
-            var (file, number) = (now[path], _files[path]);
-            naming[path] = [.. (file.Extract?.References ?? []).Where(reference => !reference.Probe).GroupBy(reference => reference.Name, StringComparer.Ordinal)
-                .OrderBy(name => name.Key, StringComparer.Ordinal).Select(name => (name.Key, name.ToList()))];
-            outside[path] = [.. OutsideOf(path, file)];
-            marks[path] = [.. (file.Extract?.Built?.Dynamic ?? []).Where(mark => mark.Node is not null && CodeGraphResolverMarks.IsOne(mark.Kind))];
-
-            unsaid[path] = GraphFileUnsaid.Of(path, file.Extract);
-
-            Turned(GraphLookupTables.Saying, number, beneath?.UnsaidIn(path).Foreign, unsaid[path].Foreign);
-            Turned(GraphLookupTables.Naming, number, beneath?.NamesIn(path), naming[path].Select(name => name.Name));
-            Turned(GraphLookupTables.OutsideNaming, number, beneath?.OutsideIn(path).Select(one => one.Name), outside[path].Select(one => one.Name));
-            Turned(GraphLookupTables.OutsideAsked, number, beneath?.OutsideIn(path).SelectMany(one => one.Keys), outside[path].SelectMany(one => one.Keys));
-            Turned(GraphLookupTables.Marking, number, beneath?.MarksIn(path).Select(mark => mark.Node!.Whole()), marks[path].Select(mark => mark.Node!.Whole()));
-        }
-
-        Each(GraphLookupTables.Named, (path, _) => naming[path].Count == 0 ? [] : GraphBytes.Listing(naming[path], (value, name) =>
+        Each(GraphLookupTables.Named, (path, _) => said[path].Naming.Count == 0 ? [] : GraphBytes.Listing(said[path].Naming, (value, name) =>
         {
             value.Write(name.Name);
             GraphBytes.List(value, name.Made, (made, reference) =>
@@ -554,7 +613,8 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
                 made.Write7BitEncodedInt(reference.Line);
             });
         }));
-        Each(GraphLookupTables.Outside, (path, _) => outside[path].Count == 0 ? [] : GraphBytes.Listing(outside[path], (value, one) =>
+        Each(GraphLookupTables.LeftOut, (path, _) => said[path].LeftOut.Count == 0 ? [] : GraphBytes.Listing(said[path].LeftOut, static (value, name) => value.Write(name)));
+        Each(GraphLookupTables.Outside, (path, _) => said[path].Outside.Count == 0 ? [] : GraphBytes.Listing(said[path].Outside, (value, one) =>
         {
             value.Write(one.Name);
             GraphBytes.Optional(value, one.On, static (on, name) => on.Write(name));
@@ -562,22 +622,29 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
             value.Write7BitEncodedInt(one.Line);
             value.Write(one.Kind);
         }));
-        Each(GraphLookupTables.Marks, (path, _) => marks[path].Count == 0 ? [] : GraphBytes.Listing(marks[path], GraphLookupsFile.MarkWritten));
+        Each(GraphLookupTables.Marks, (path, _) => said[path].Marks.Count == 0 ? [] : GraphBytes.Listing(said[path].Marks, GraphLookupsFile.MarkWritten));
 
-        void Each(string table, Func<string, FileNow, byte[]> value)
-            => _entries[table] = InOrder(touched.Select(path => new KeyValuePair<byte[], Func<byte[]>>(GraphTablesForm.Key(path), () => now[path].Entry is null ? [] : value(path, now[path]))));
-
-        void Turned(string table, int number, IEnumerable<string>? was, IEnumerable<string> now)
+        FileSaid Said(string path)
         {
-            foreach (var key in (was ?? []).Distinct(StringComparer.Ordinal))
-            {
-                Put(table, key, number, come: false);
-            }
+            Work.Step();
+            var file = now[path];
 
-            foreach (var key in now.Distinct(StringComparer.Ordinal))
-            {
-                Put(table, key, number, come: true);
-            }
+            return new(
+                [.. (file.Extract?.References ?? []).Where(reference => !reference.Probe).GroupBy(reference => reference.Name, StringComparer.Ordinal)
+                    .OrderBy(name => name.Key, StringComparer.Ordinal).Select(name => (name.Key, name.ToList()))],
+                [.. OutsideOf(path, file)],
+                [.. (file.Extract?.Built?.Dynamic ?? []).Where(mark => mark.Node is not null && CodeGraphResolverMarks.IsOne(mark.Kind))],
+                GraphFileUnsaid.Of(path, file.Extract),
+                file.Extract?.LeftOut ?? []);
+        }
+
+        void Each(string table, Func<string, FileNow, byte[]> value) => Entries(table, touched, GraphTablesForm.Key, path => now[path].Entry is null ? [] : value(path, now[path]));
+
+        void Turned(string table, Func<string, IEnumerable<string>?> was, Func<FileSaid, IEnumerable<string>> now)
+        {
+            Func<string, byte[]> key = table == GraphLookupTables.OutsideAsked ? GraphTablesForm.Key : GraphTablesForm.NameKey;
+            Numbers(table, () => touched.SelectMany(path => (was(path) ?? []).Distinct(StringComparer.Ordinal).Select(name => (key(name), _files[path], false))
+                .Concat(now(said[path]).Distinct(StringComparer.Ordinal).Select(name => (key(name), _files[path], true)))));
         }
 
         // A node by its number, or by its id where the graph holds none of it.
@@ -602,37 +669,28 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
 
     private void Edges(List<LinkOwner> owners)
     {
-        var (ofFile, ofNode) = (new List<KeyValuePair<byte[], Func<byte[]>>>(), new List<KeyValuePair<byte[], Func<byte[]>>>());
+        Of(GraphLookupTables.EdgesOfFile, [.. owners.Where(owner => owner.OfFile)]);
+        Of(GraphLookupTables.EdgesOfNode, [.. owners.Where(owner => !owner.OfFile)]);
 
-        foreach (var owner in Work.Each(owners))
+        // What reaches a node names the owners that give an edge to it, never an edge: a line that moves moves none of them.
+        Numbers(GraphLookupTables.Reaching, () => owners.SelectMany(owner =>
         {
-            var edges = source.Edges(owner);
-            var number = owner.OfFile ? _files[owner.Name] : _numbers[owner.Name];
-            (owner.OfFile ? ofFile : ofNode).Add(new(GraphTablesForm.Key(number), () => edges.Count == 0 ? [] : GraphBytes.Listing(edges, (value, edge) =>
-            {
-                value.Write7BitEncodedInt(NumberOf(edge.From));
-                value.Write7BitEncodedInt(NumberOf(edge.To));
-                value.Write((byte)Kinds[edge.Kind]);
-                value.Write((byte)Confidences[edge.Confidence]);
-                value.Write7BitEncodedInt(edge.Line);
-            })));
+            var by = GraphLookupsFile.OwnerNumber(owner.OfFile, Number(owner));
+            return (beneath?.ReachedBy(owner.OfFile, Number(owner)) ?? []).Select(to => (GraphTablesForm.Key(to), by, false))
+                .Concat(source.Edges(owner).Select(edge => edge.To).Distinct(StringComparer.Ordinal).Select(to => (GraphTablesForm.Key(NumberOf(to)), by, true)));
+        }));
 
-            // What reaches a node names the owners that give an edge to it, never an edge: a line that moves moves none of them.
-            var by = GraphLookupsFile.OwnerNumber(owner.OfFile, number);
+        // An owner's edges are asked where they are written, never held for all of them.
+        void Of(string table, List<LinkOwner> of) => Entries(table, of, owner => GraphTablesForm.Key(Number(owner)), owner => source.Edges(owner) is { Count: > 0 } edges ? GraphBytes.Listing(edges, (value, edge) =>
+        {
+            value.Write7BitEncodedInt(NumberOf(edge.From));
+            value.Write7BitEncodedInt(NumberOf(edge.To));
+            value.Write((byte)Kinds[edge.Kind]);
+            value.Write((byte)Confidences[edge.Confidence]);
+            value.Write7BitEncodedInt(edge.Line);
+        }) : []);
 
-            foreach (var to in beneath?.ReachedBy(owner.OfFile, number) ?? [])
-            {
-                Put(GraphLookupTables.Reaching, GraphTablesForm.Key(to), by, come: false);
-            }
-
-            foreach (var to in edges.Select(edge => edge.To).Distinct(StringComparer.Ordinal))
-            {
-                Put(GraphLookupTables.Reaching, GraphTablesForm.Key(NumberOf(to)), by, come: true);
-            }
-        }
-
-        _entries[GraphLookupTables.EdgesOfFile] = InOrder(ofFile);
-        _entries[GraphLookupTables.EdgesOfNode] = InOrder(ofNode);
+        int Number(LinkOwner owner) => owner.OfFile ? _files[owner.Name] : _numbers[owner.Name];
     }
 
     private static Dictionary<string, int> Kinds { get; } = CodeEdgeKinds.All.Select((kind, at) => (kind, at)).ToDictionary(one => one.kind, one => one.at, StringComparer.Ordinal);
@@ -642,17 +700,6 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
     private int NumberOf(string id) => _numbers.TryGetValue(id, out var number) ? number : beneath?.NumberOf(id) ?? throw new InvalidOperationException($"the link names the node '{id}', which it says no part of moved, and the graph's lookups hold none");
 
     private int NumberOfFile(string path) => _files.TryGetValue(path, out var number) ? number : beneath?.FileNumberOf(path) ?? throw new InvalidOperationException($"the link names the file '{path}', which it says did not move, and the graph's lookups hold none");
-
-    private void Put(string table, string key, int number, bool come) => Put(table, table == GraphLookupTables.OutsideAsked ? GraphTablesForm.Key(key) : GraphTablesForm.NameKey(key), number, come);
-
-    /// <summary>Puts <paramref name="number"/> in what <paramref name="table"/> holds at <paramref name="key"/>, or takes it out: taken out and put in again, it is neither. Each once at most.</summary>
-    private void Put(string table, byte[] key, int number, bool come)
-    {
-        var sets = _sets.TryGetValue(table, out var known) ? known : _sets[table] = new(SameBytes.Are);
-        (sets.TryGetValue(key, out var set) ? set : sets[key] = new()).Add(number, come);
-    }
-
-    private static List<KeyValuePair<byte[], Func<byte[]>>> InOrder(IEnumerable<KeyValuePair<byte[], Func<byte[]>>> entries) => [.. entries.OrderBy(entry => entry.Key, ByBytes)];
 
     /// <summary>
     /// What came to and went of one key's numbers, held as it is said and told once: most keys of a graph are one node's alone, and
@@ -723,6 +770,12 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
             return hash.ToHashCode();
         }
     }
+
+    /// <summary>One node as it was, and as it is: of each, what is recorded and what it is found by; null where the graph held none, or holds none, or finds it by nothing.</summary>
+    private sealed record NodeTold(string Id, int Number, GraphLookupsNode? Was, GraphLookupsName? WasNamed, GraphLookupsNode? Record, GraphLookupsName? Named);
+
+    /// <summary>What one file says beside its declarations: the references it makes by the name, what it names outside the repository, what no compiler could bind of declarations of generated code alone, what it leaves unsaid, and the names of its code no build compiles.</summary>
+    private sealed record FileSaid(IReadOnlyList<(string Name, List<ExtractReference> Made)> Naming, IReadOnlyList<GraphOutside> Outside, IReadOnlyList<ExtractDynamic> Marks, GraphFileUnsaid Unsaid, IReadOnlyList<string> LeftOut);
 
     /// <summary>One file as it is now: its entry - null where it is gone -, its extract, the nodes it holds a part of, by id, and its declarations by theirs.</summary>
     private sealed record FileNow(CodeGraphFileEntry? Entry, FileExtract? Extract, IReadOnlyList<string> Holding, Lazy<ILookup<string, ExtractNode>> ById);

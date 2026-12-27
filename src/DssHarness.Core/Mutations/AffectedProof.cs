@@ -50,7 +50,13 @@ public sealed record AffectedProofRequest : LegCommandRequest
 /// </para>
 /// <para>
 /// Which tests reddened, and which ran, is read from every report each run wrote (<see cref="ResultFiles.ReadTests"/>,
-/// <see cref="ReportedTest.Red"/>), never from a digest's first failures. A leg another machine runs is refused there.
+/// <see cref="ReportedTest.Red"/>), never from a digest's first failures.
+/// </para>
+/// <para>
+/// A leg another machine runs is proved there, as <c>check-mutations</c> sweeps one there (<see cref="Workload"/>,
+/// <see cref="MutationService.RemoteArguments"/>): the host's own tool proves the same arms in a copy of the leg's own that
+/// a sync made there from this machine's tree, by the graph it makes of that copy, and answers with the leg's line, each
+/// arm's proof beneath it. What the host kept stays there, each arm's line naming where.
 /// </para>
 /// </remarks>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
@@ -101,6 +107,13 @@ public sealed class AffectedProof(
     public const string WholeRun = "whole";
 
     /// <summary>
+    /// What the proof has each leg do: build and test, as <c>test</c> does - and, on another machine, in a copy of its own
+    /// there (<see cref="LegWorkload.CopyOnHosts"/>), as a sweep's leg works: an arm is made in that copy, and one made in
+    /// the host's copy of the tree would be built by whatever other variant is built there meanwhile.
+    /// </summary>
+    public static LegWorkload Workload { get; } = LegWorkload.BuildAndTest with { CopyOnHosts = true };
+
+    /// <summary>
     /// Proves every selected leg over every selected arm, and answers what the run reached: each leg's line carries each
     /// arm's <see cref="ProofEntry"/>, and the leg's verdict is the worst of them - failed where an arm was missed,
     /// unwitnessed where one could not be judged.
@@ -108,41 +121,31 @@ public sealed class AffectedProof(
     /// <param name="request">What was asked.</param>
     /// <param name="runId">The run, begun before anything could refuse it.</param>
     /// <param name="cancellationToken">Stops the proof, each arm's files put back.</param>
-    /// <exception cref="HarnessException">
-    /// The command was sent here for a leg another machine dispatched (<see cref="HarnessExit.Refused"/>), or the registry
-    /// cannot be read as every reader of it is refused.
-    /// </exception>
+    /// <exception cref="HarnessException">The registry cannot be read, as every reader of it is refused.</exception>
     public async Task<LegRunResult> ExecuteAsync(AffectedProofRequest request, RunId runId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(runId);
 
-        if (request.Here is { } host)
-        {
-            throw new HarnessException(
-                HarnessExit.Refused,
-                $"{CommandName} proves the legs the machine it is typed on runs itself, in their own copies there; this leg was "
-                + $"sent here as host '{host}', and is not proved here.");
-        }
-
         var forcing = await _legRuns.ForcingAsync(request.Directory, request.ForceLock, runId, cancellationToken).ConfigureAwait(false);
         var context = await _contextLoader.LoadAsync(request.Directory, cancellationToken).ConfigureAwait(false);
         var arms = await _listings.ReadAsync(context, request.ArmNames, CommandName, cancellationToken, sweeps: false).ConfigureAwait(false);
         var records = Path.Combine(context.Layout.RunDirectory(runId.Value), RecordsDirectoryName);
-        var proof = new Proving(this, context, arms, records, runId, request.Isolation is not null ? new GraphAgentsWork(context.Config, context.Layout) : GraphAgentsWork.OfCheckout(context, platform));
+        var proof = new Proving(this, context, arms, records, runId, request.Isolation is not null ? new GraphAgentsWork(context.Config, context.Layout) : GraphAgentsWork.OfCheckout(context, platform), platform.PathComparison);
 
-        _output.Info(CommandName, $"records: '{records}'");
+        // A host proving a leg for another machine is heard on that machine, beside its own line of this: it says whose they are.
+        _output.Info(CommandName, request.Here is { } host ? $"records on {host}: '{records}'" : $"records: '{records}'");
 
         return await _legRuns
             .ExecuteAsync(
                 CommandName,
                 runId,
-                new LegRunRequest(request.Directory, request.LegNames, forcing, request.Json, UseStaged: false, Time: false, Here: null)
+                new LegRunRequest(request.Directory, request.LegNames, forcing, request.Json, UseStaged: false, Time: false, request.Here, MutationService.RemoteArguments(request.ArmNames, selfTest: false))
                 {
-                    // Built and tested, as test builds and tests a leg.
-                    Workload = new LegWorkload(Build: true, Test: true, []),
+                    Workload = Workload,
 
-                    // In the leg's own copy, which the arms are made in one at a time: the tree is only ever read.
+                    // In the leg's own copy, which the arms are made in one at a time: the tree is only ever read. On a host a
+                    // leg was sent to, the tree it was sent to is that copy.
                     LocalTrees = LocalTrees.Copy,
                     Watch = request.Watch,
                     Isolation = request.Isolation,
@@ -177,33 +180,34 @@ public sealed class AffectedProof(
 
     /// <summary>
     /// The tests <paramref name="whole"/> says reddened that <paramref name="selected"/> did not run, each once, in the order
-    /// the whole run named them; and those it says reddened that name no unit their runner lists them by: the judge of an
-    /// arm. A test is held to what ran through the one mapping of a reported test to the names its runner lists it by
-    /// (<see cref="ITestShardStrategy.ListedAs"/>: its source file, its project and its name, as its runner's listing keys
-    /// it) - never by its name alone, which two files or two projects may share. It counts as run where a test, or a source
-    /// file's loading, the selected run reported as run is listed by the same names: a unit chosen runs every test of it. A
-    /// red one listed by no name - a hook's failure, a test no listing holds - is placed nowhere, and nothing of the arm can
-    /// be judged by it. Names are held with a nested class's '+' read as the '.' the graph writes. Linear: each test once.
+    /// the whole run named them; and those it says reddened that the listing holds by no name: the judge of an
+    /// arm. A test is held to what ran by the name it is found by in the listing the selection was chosen of
+    /// (<see cref="AffectedLeg.Found"/>: by its source file, its project and its name, as its runner's listing keys
+    /// it) - never by its name alone, which two files or two projects may share, nor by the name one report's form gives it,
+    /// for the whole run writes the report the leg's command asks for and the selected one the harness's own. It counts as run
+    /// where a test, or a source file's loading, the selected run reported as run is found by the same name: a unit chosen runs
+    /// every test of it. A red one found by none - a hook's failure, a test no listing holds, a name its report's form writes
+    /// otherwise than the runner lists it - is placed nowhere, and nothing of the arm can be judged by it. Linear: each test once.
     /// </summary>
     /// <param name="whole">Every test and loaded file the reports of the leg's whole run named.</param>
     /// <param name="selected">Every test and loaded file the reports of the run of what the arm selected named.</param>
-    /// <param name="listedAs">The names the leg's runner lists a reported test by, as the strategy that chose its units reads them.</param>
+    /// <param name="found">The name a reported test is found by in the listing the units were chosen of; none where it holds none.</param>
     public static (IReadOnlyList<ReportedTest> Outside, IReadOnlyList<ReportedTest> Unplaced) RedOutside(
         IEnumerable<ReportedTest> whole,
         IEnumerable<ReportedTest> selected,
-        Func<ReportedTest, IEnumerable<string>> listedAs)
+        Func<ReportedTest, string?> found)
     {
         ArgumentNullException.ThrowIfNull(whole);
         ArgumentNullException.ThrowIfNull(selected);
-        ArgumentNullException.ThrowIfNull(listedAs);
+        ArgumentNullException.ThrowIfNull(found);
 
         var ran = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var test in selected)
         {
-            if ((test.Ran || test.Loaded) && Listed(test, listedAs) is { } names)
+            if ((test.Ran || test.Loaded) && found(test) is { } name)
             {
-                ran.Add(names);
+                ran.Add(name);
             }
         }
 
@@ -218,14 +222,14 @@ public sealed class AffectedProof(
                 continue;
             }
 
-            if (Listed(test, listedAs) is not { } names)
+            if (found(test) is not { } name)
             {
                 if (seen.Add($"\0{Said(test)}"))
                 {
                     unplaced.Add(test);
                 }
             }
-            else if (!ran.Contains(names) && seen.Add(names))
+            else if (!ran.Contains(name) && seen.Add(name))
             {
                 outside.Add(test);
             }
@@ -244,10 +248,6 @@ public sealed class AffectedProof(
             + (test.Source is { } source && source != test.Joined ? $" in '{source}'" : string.Empty)
             + (test.Project is { } project ? $" of project '{project}'" : string.Empty);
     }
-
-    /// <summary>Every name <paramref name="test"/> is listed by, held as one; <see langword="null"/> where it is listed by none.</summary>
-    private static string? Listed(ReportedTest test, Func<ReportedTest, IEnumerable<string>> listedAs)
-        => listedAs(test).Select(Comparable).ToList() is [_, ..] names ? string.Join('\n', names) : null;
 
     /// <summary>
     /// What the proof finds of an arm on a leg, from both its runs: the one judge of an arm. Only a run of what the changes
@@ -345,9 +345,9 @@ public sealed class AffectedProof(
         }
         else
         {
-            if (TestShardStrategies.All.Where(strategy => strategy.Runner == chose.Runner).ToList() is not [var strategy])
+            if (chose.Found is not { } found)
             {
-                return Unjudged($"no one shard strategy of this build is named '{chose.Runner}', the runner that chose, so which unit a reported test is of is not known");
+                return Unjudged($"no listing says which unit of {chose.Runner ?? "its runner"} a reported test is of, so what ran is not known");
             }
 
             if (ran.Count == 0 && ranUnread is { } unreadSelected && chose.Names.Count > 0)
@@ -355,13 +355,13 @@ public sealed class AffectedProof(
                 return Unjudged($"the run of what it selects wrote no report the proof reads, so which tests it ran is not known: {unreadSelected}");
             }
 
-            (outside, var unplaced) = RedOutside(reported, ran, strategy.ListedAs);
+            (outside, var unplaced) = RedOutside(reported, ran, found);
 
             if (unplaced.Count > 0)
             {
                 return Unjudged(
-                    $"the leg's whole run says {string.Join(", ", unplaced.Select(test => $"'{Said(test)}'"))} did not pass, and names no unit {strategy.Runner} "
-                    + "lists it by - a hook's failure, or a test no listing holds - so which tests the arm reddens is not wholly known");
+                    $"the leg's whole run says {string.Join(", ", unplaced.Select(test => $"'{Said(test)}'"))} did not pass, and names no unit {chose.Runner} "
+                    + "lists it by - a hook's failure, a test no listing holds, or a name its report's form writes otherwise - so which tests the arm reddens is not wholly known");
             }
         }
 
@@ -397,9 +397,9 @@ public sealed class AffectedProof(
     private static string Seconds(double seconds) => $"{seconds.ToString("0.0", CultureInfo.InvariantCulture)} s";
 
     /// <summary>One proof, from its context and registry to each leg's line; of a tree whose legs run isolated, or one below the worktrees root, as one that may hold agents' work.</summary>
-    private sealed class Proving(AffectedProof owner, HarnessContext context, SweepArms arms, string records, RunId runId, GraphAgentsWork? agentsWork)
+    private sealed class Proving(AffectedProof owner, HarnessContext context, SweepArms arms, string records, RunId runId, GraphAgentsWork? agentsWork, StringComparison comparison)
     {
-        /// <summary>The proof's own graph, under its records: the tree's base, and a view of each leg's copy.</summary>
+        /// <summary>The proof's own graph, under its records: the tree's base, and a view of each leg's copy beside it.</summary>
         private readonly OrchestratorLayout _proofGraph = OrchestratorLayout.RecordLessGraph($"{CommandName}-{runId.Value}", records);
 
         /// <summary>Proves one leg: each arm its scope gives it, in the registry's order.</summary>
@@ -549,7 +549,8 @@ public sealed class AffectedProof(
             var leg = work.Leg;
 
             // The copy's view of the proof's graph, the arm made in it, asked of as a work item's test step asks of its
-            // item's: what is proved is what a run chooses.
+            // item's: what is proved is what a run chooses. A leg proved in the tree itself - the copy a host was sent it
+            // in - is asked of the graph's base, which is that tree's: a view of it would be a second graph of one tree.
             var ask = await ArmChange.AskAsync(
                 owner._graphs,
                 owner._fileSystem,
@@ -561,7 +562,9 @@ public sealed class AffectedProof(
                     Rebuild: false,
                     $"{CommandName}: arm '{arm.Id}' on leg '{leg.Name}'")
                 {
-                    Worktree = new CodebaseGraphWorktree($"leg-{leg.Name}", leg.HostTreeRoot),
+                    Worktree = string.Equals(leg.HostTreeRoot, context.Layout.MainCheckoutRoot, comparison)
+                        ? null
+                        : new CodebaseGraphWorktree($"leg-{leg.Name}", leg.HostTreeRoot),
                     AgentsWork = agentsWork,
                 },
                 arm.Id,
@@ -581,7 +584,7 @@ public sealed class AffectedProof(
                 owner._toolchains,
                 work with { RunDirectory = selectedRun },
                 [],
-                new TestLegsRequest { Directory = leg.HostTreeRoot, LegNames = [leg.Name], Affected = ask },
+                new TestLegsRequest { Directory = leg.HostTreeRoot, LegNames = [leg.Name], Affected = ask, Finds = true },
                 cancellationToken).ConfigureAwait(false);
 
             if (selected.Affected is not { } chose)

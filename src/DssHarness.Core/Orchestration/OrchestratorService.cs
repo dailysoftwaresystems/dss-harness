@@ -616,6 +616,9 @@ public sealed class OrchestratorService(
 
             tidied.AddRange(copies.Lines);
             met = copies.Untold;
+
+            // And what the legs its steps ran in such a copy left of it on hosts.
+            tidied.AddRange(await _worktrees.RemoveCopiesOnHostsAsync(context, orchestrator.Directory, records, cancellationToken).ConfigureAwait(false));
             tidied.AddRange(RemoveEmptyGroup(group));
 
             // What the run's agents downloaded is left where it is, and named: a person may want it.

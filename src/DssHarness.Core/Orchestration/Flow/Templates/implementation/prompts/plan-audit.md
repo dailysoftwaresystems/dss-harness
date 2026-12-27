@@ -138,7 +138,9 @@ The work of this run: {update.work}
 
 ## What to return
 
-The findings; what you could not check; and, for each class you audited, what your closure part found - the sites you
+The findings; what you could not check; in `tests`, each test you met that comes to an item's change by a way the
+choice above does not see and that the item does not name, by the item - it runs with the item's own, and is no
+finding by itself; and, for each class you audited, what your closure part found - the sites you
 searched out that the plan's site list lacks, and the cells of its universe it leaves out. An empty list of findings
 has the plan built as it stands; each of these is a finding that holds it back: a site the plan missed, an axis said not to apply
 that the decision ranges over, an axis whose values leave out a cell, an item that patches one site of several, a short

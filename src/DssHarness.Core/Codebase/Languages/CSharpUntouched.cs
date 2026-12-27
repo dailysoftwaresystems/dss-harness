@@ -31,7 +31,7 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
     public bool Is(CSharpCompilation compilation, SyntaxTree tree, CancellationToken cancellationToken)
     {
         var model = compilation.GetSemanticModel(tree);
-        var given = new Dictionary<(SyntaxNode At, bool Function), bool>();
+        var settled = new CSharpSettled(model, cancellationToken);
 
         foreach (var node in tree.GetRoot(cancellationToken).DescendantNodes(descendIntoTrivia: true))
         {
@@ -60,6 +60,8 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
         }
 
         return true;
+
+        bool Settled(SyntaxNode place) => settled.Is(place);
 
         bool IsText(ExpressionSyntax put) => model.GetTypeInfo(put, cancellationToken).Type is not { SpecialType: not SpecialType.System_String, TypeKind: not (TypeKind.Error or TypeKind.Dynamic) };
 
@@ -230,51 +232,6 @@ internal sealed class CSharpUntouched(IReadOnlySet<string> names, IReadOnlySet<s
             }
 
             return Settled(place);
-        }
-
-        // Whether each call the place's code is given to, as a function or a part of one, is bound to one thing, and gives it one type whichever overload it is (CSharpGivenFunctions): the compiler reads such code once for each type it may be given, and a place it reads for one it did not take is said by no binding, nor is one it took before and does not now.
-        bool Settled(SyntaxNode place)
-        {
-            var climbed = new List<(SyntaxNode At, bool Function)>();
-            var (at, function, settled) = (place, false, true);
-
-            // Up to the member, or to where another place climbed from already.
-            while (at is not null and not MemberDeclarationSyntax)
-            {
-                Work.Step();
-
-                if (given.TryGetValue((at, function), out var known))
-                {
-                    settled = known;
-                    break;
-                }
-
-                climbed.Add((at, function));
-                function |= at is AnonymousFunctionExpressionSyntax or QueryExpressionSyntax;
-                at = at.Parent;
-            }
-
-            for (var back = climbed.Count - 1; back >= 0; back--)
-            {
-                var (step, within) = climbed[back];
-
-                if (settled && step is QueryExpressionSyntax)
-                {
-                    settled = false;
-                }
-                else if (settled && within && step is InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax or PrimaryConstructorBaseTypeSyntax or ElementAccessExpressionSyntax)
-                {
-                    settled = model.GetSymbolInfo(step, cancellationToken).Symbol is not null;
-                }
-                else if (settled && within && step is ArgumentSyntax argument)
-                {
-                    settled = CSharpGivenFunctions.IsReadOnce(model, argument, cancellationToken);
-                }
-
-                given[climbed[back]] = settled;
-            }
-
-            return settled;
         }
     }
 

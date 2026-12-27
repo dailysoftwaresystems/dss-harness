@@ -339,15 +339,28 @@ public sealed class ToolLoop(
         private readonly TimeProvider _clock;
         private readonly DateTimeOffset? _due;
         private readonly CancellationTokenSource _source;
+        private readonly HeldTime? _held;
+        private readonly TimeSpan _heldBefore;
+        private readonly IDisposable? _standsStill;
 
-        /// <summary>A limit of <paramref name="limit"/> from now; none where it is null or infinite.</summary>
-        public ClockLimit(TimeSpan? limit, TimeProvider clock)
+        /// <summary>A limit of <paramref name="limit"/> from now; none where it is null or infinite. It stands still while <paramref name="held"/> is held, where one is given.</summary>
+        public ClockLimit(TimeSpan? limit, TimeProvider clock, HeldTime? held = null)
         {
             _clock = clock;
-            var held = limit is { } most && most != Timeout.InfiniteTimeSpan ? most : (TimeSpan?)null;
-            _due = held is { } span ? clock.GetUtcNow() + span : null;
-            _source = held is { } after ? new CancellationTokenSource(after, clock) : new CancellationTokenSource();
+            var most = limit is { } given && given != Timeout.InfiniteTimeSpan ? given : (TimeSpan?)null;
+            _due = most is { } span ? clock.GetUtcNow() + span : null;
+            _source = most is { } after ? new CancellationTokenSource(after, clock) : new CancellationTokenSource();
+
+            if (_due is not null && held is not null)
+            {
+                _held = held;
+                _heldBefore = held.SoFar;
+                _standsStill = held.Holds(_source, () => Due!.Value - _clock.GetUtcNow());
+            }
         }
+
+        /// <summary>When it is spent, what was held since it began added; null for no limit.</summary>
+        private DateTimeOffset? Due => _held is null ? _due : _due + (_held.SoFar - _heldBefore);
 
         /// <summary>Cancelled once the time is spent.</summary>
         public CancellationToken Token => _source.Token;
@@ -355,7 +368,7 @@ public sealed class ToolLoop(
         /// <summary>Whether the time is spent: its token cancelled, or the clock past it - which cancels the token.</summary>
         public bool HasPassed()
         {
-            if (!_source.IsCancellationRequested && _due is { } due && _clock.GetUtcNow() >= due)
+            if (!_source.IsCancellationRequested && _held?.Now != true && Due is { } due && _clock.GetUtcNow() >= due)
             {
                 _source.Cancel();
             }
@@ -363,7 +376,11 @@ public sealed class ToolLoop(
             return _source.IsCancellationRequested;
         }
 
-        public void Dispose() => _source.Dispose();
+        public void Dispose()
+        {
+            _standsStill?.Dispose();
+            _source.Dispose();
+        }
     }
 
     /// <summary>One run of the loop: its conversation, its counts and its bounds.</summary>
@@ -474,6 +491,11 @@ public sealed class ToolLoop(
         private string? _unknown;
         private bool _handing;
 
+        // The handoff asked as the conversation is nearly full, and whether the turn before the next one ran calls: turns of the
+        // run like any other, held to the same bounds, so nothing of them is the pause's handoff turn.
+        private readonly AgentFullHandoff _full = new(run.Fill, run.Handoff.MaxAnswers);
+        private bool _callsAnswered;
+
         // The provider's own searches a turn's calls ask together are counted one at a time; one whose cost could not be
         // counted against the step's budget ends the run at the loop's next top, as a request's does at once.
         private readonly SemaphoreSlim _searchCounting = new(1, 1);
@@ -540,7 +562,7 @@ public sealed class ToolLoop(
                 OrchestratorLayout.SessionDirectoryIn(run.SessionsDirectory!, _session),
                 system,
                 tools);
-            using var deadline = _deadline = new ClockLimit(run.Limits.MaxDuration, loop._clock);
+            using var deadline = _deadline = new ClockLimit(run.Limits.MaxDuration, loop._clock, run.Limits.Held);
             using var pause = _pause;
             using var interrupted = _cut;
 
@@ -616,6 +638,13 @@ public sealed class ToolLoop(
 
             var result = await LoopAsync(stop).ConfigureAwait(false);
 
+            // A run asked for a handoff as its conversation came near its context says what it gave: its handoff, or how it
+            // ended before it gave one. A pause's own turn said its own.
+            if (_full.Why is not null && !_handing)
+            {
+                await Emit(result.Handoff is { } handed ? HandoffAnswered.Of(handed) : new HandoffAnswered(false, result.Error ?? $"the run ended {result.Status}")).ConfigureAwait(false);
+            }
+
             // A turn the run ended in the middle of ends with it.
             await LeaveTurnAsync($"the run ended {result.Status}").ConfigureAwait(false);
 
@@ -642,6 +671,15 @@ public sealed class ToolLoop(
 
                 if (!_inTurn)
                 {
+                    // Between two answers, the calls of the last one answered: a conversation nearly full is handed off by its
+                    // own agent, asked with those answers.
+                    if (_callsAnswered && _full.Due)
+                    {
+                        await Emit(new HandoffAsked(_full.Asked())).ConfigureAwait(false);
+                        await AskFullAsync().ConfigureAwait(false);
+                    }
+
+                    _callsAnswered = false;
                     _counted++;
                     await BeginTurnAsync().ConfigureAwait(false);
                 }
@@ -675,8 +713,45 @@ public sealed class ToolLoop(
                     continue;
                 }
 
+                _full.Began();
+
                 switch (turn.Stop)
                 {
+                    case ChatStop.Done when _full.Why is not null:
+                    {
+                        // The handoff asked as the conversation came near its context, given: the run ends on it.
+                        await AnsweredAsync(turn).ConfigureAwait(false);
+                        Store(Kept(turn));
+                        var handoff = Said(turn);
+                        _jsonAlone = false;
+
+                        if (AgentHandoffSignal.AnswerOf(run.Output is null ? null : Parsed(handoff), handoff) is { } left)
+                        {
+                            return AgentEndings.ContextHandedOff(left, null, _full.Why, run.Mask);
+                        }
+
+                        if (_full.NoneIn(calls: false) is { } none)
+                        {
+                            return AgentEndings.ContextHandedOff(null, none, _full.Why, run.Mask);
+                        }
+
+                        await AskFullAsync().ConfigureAwait(false);
+                        continue;
+                    }
+
+                    // The answer after the question may still finish what it is in; each after it is for the handoff alone.
+                    case ChatStop.Tools when _full.RefusesCalls:
+                    {
+                        if (_full.NoneIn(calls: true) is { } none)
+                        {
+                            await AnsweredAsync(turn).ConfigureAwait(false);
+                            return AgentEndings.ContextHandedOff(null, none, _full.Why!, run.Mask);
+                        }
+
+                        await RefusedAsync(turn).ConfigureAwait(false);
+                        continue;
+                    }
+
                     case ChatStop.Done:
                     {
                         await AnsweredAsync(turn).ConfigureAwait(false);
@@ -727,6 +802,7 @@ public sealed class ToolLoop(
                         // in that order.
                         var spent = !PauseAsked() && Spent() is not null;
                         await RunCallsAsync(turn, stop, spent ? BudgetSpent : null).ConfigureAwait(false);
+                        _callsAnswered = true;
                         continue;
                     }
 
@@ -832,24 +908,8 @@ public sealed class ToolLoop(
                 switch (turn.Stop)
                 {
                     case ChatStop.Tools:
-                    {
-                        // No tool runs in a handoff turn: each call is refused, as every denial is, and the agent asked again.
-                        await AnsweredAsync(turn).ConfigureAwait(false);
-                        Forget();
-
-                        var refused = new List<ChatAnswer>();
-
-                        foreach (var call in turn.Calls)
-                        {
-                            var answer = await Runtime.RefuseAsync(
-                                new AgentToolCallRequest(call.Id, call.Name, call.Input),
-                                new AgentPolicyAnswer.Denied(AgentHandoffSignal.TurnRule, AgentPolicySource.Builtin, AgentHandoffSignal.ToolRefusal)).ConfigureAwait(false);
-                            refused.Add(new ChatAnswer(answer.Id, answer.Ok, answer.Text));
-                        }
-
-                        Store([turn.Message, .. provider.Answers(turn, refused, [])]);
+                        await RefusedAsync(turn).ConfigureAwait(false);
                         continue;
-                    }
 
                     case ChatStop.Done:
                     {
@@ -875,6 +935,32 @@ public sealed class ToolLoop(
                     }
                 }
             }
+        }
+
+        /// <summary>No tool runs in a handoff turn: each call of <paramref name="turn"/> is refused, as every denial is, for the agent to answer again.</summary>
+        private async Task RefusedAsync(ChatTurn turn)
+        {
+            await AnsweredAsync(turn).ConfigureAwait(false);
+            Forget();
+
+            var refused = new List<ChatAnswer>();
+
+            foreach (var call in turn.Calls)
+            {
+                var answer = await Runtime.RefuseAsync(
+                    new AgentToolCallRequest(call.Id, call.Name, call.Input),
+                    new AgentPolicyAnswer.Denied(AgentHandoffSignal.TurnRule, AgentPolicySource.Builtin, AgentHandoffSignal.ToolRefusal)).ConfigureAwait(false);
+                refused.Add(new ChatAnswer(answer.Id, answer.Ok, answer.Text));
+            }
+
+            Store([turn.Message, .. provider.Answers(turn, refused, [])]);
+        }
+
+        /// <summary>Asks the agent whose conversation is nearly full for its handoff, with the next request (<see cref="AgentHandoffSignal.FullPrompt"/>).</summary>
+        private async Task AskFullAsync()
+        {
+            await SayAsync(AgentHandoffSignal.FullPrompt, AgentMessageKind.HandoffQuestion).ConfigureAwait(false);
+            _full.Taken();
         }
 
         /// <summary>The run handed off: the agent's answer, or why there is none, said by the event that ends the handoff turn.</summary>
@@ -1991,12 +2077,12 @@ public sealed class ToolLoop(
         {
             if (!AgentModelIds.Same(Now.Model, turn.Model))
             {
-                await TalliedAsync(turn.Model, turn.Usage).ConfigureAwait(false);
+                await TalliedAsync(turn.Model, turn.Usage, ofAnswer: true).ConfigureAwait(false);
                 await FinishTurnAsync(turn).ConfigureAwait(false);
                 return WrongModel(turn.Model);
             }
 
-            if (await CountedAsync(turn.Usage).ConfigureAwait(false) is not { } uncounted)
+            if (await CountedAsync(turn.Usage, ofAnswer: true).ConfigureAwait(false) is not { } uncounted)
             {
                 return null;
             }
@@ -2009,7 +2095,7 @@ public sealed class ToolLoop(
         /// Counts what a request of the model asked for used - the run's totals, the model's part, the cost at the model's
         /// prices - and the run's end where a budget's cost cannot be counted outside the handoff turn.
         /// </summary>
-        private async Task<AgentRunResult?> CountedAsync(AgentUsage usage)
+        private async Task<AgentRunResult?> CountedAsync(AgentUsage usage, bool ofAnswer = false)
         {
             if (AgentPrices.CostOf(Now.Terms!.Provider, Now.Terms.Model, usage) is { } cost)
             {
@@ -2019,13 +2105,13 @@ public sealed class ToolLoop(
                 var counted = AgentPrices.InDecimal(cost, "a request's cost", PricedAt);
                 var total = AgentPrices.Plus(_cost, counted, "what the run spent", PricedAt);
 
-                await TalliedAsync(Now.Model, usage, new AgentCost(Counted: counted)).ConfigureAwait(false);
+                await TalliedAsync(Now.Model, usage, new AgentCost(Counted: counted), ofAnswer: ofAnswer).ConfigureAwait(false);
                 _cost = total;
                 return null;
             }
 
             var unknown = AgentPrices.UnknownOf(Now.Terms.Provider, Now.Terms.Model, usage);
-            await TalliedAsync(Now.Model, usage, new AgentCost(MissingPrice: unknown)).ConfigureAwait(false);
+            await TalliedAsync(Now.Model, usage, new AgentCost(MissingPrice: unknown), ofAnswer: ofAnswer).ConfigureAwait(false);
             _unknown ??= unknown;
 
             return run.Limits.MaxBudgetUsd is null || _handing ? null : Ended(AgentRunStatus.Failed, $"the step's cost cannot be counted against its budget: {unknown}");
@@ -2034,13 +2120,13 @@ public sealed class ToolLoop(
         /// <summary>
         /// Adds what a request used to the turn's, the run's and <paramref name="model"/>'s part on the key it was signed
         /// with, with what it cost - null where nothing counted it - and says it, with why more was used than that where
-        /// <paramref name="unsaid"/> says so.
+        /// <paramref name="unsaid"/> says so, and whether it was an answer of the conversation (<paramref name="ofAnswer"/>).
         /// </summary>
-        private async Task TalliedAsync(string model, AgentUsage usage, AgentCost? cost = null, string? unsaid = null)
+        private async Task TalliedAsync(string model, AgentUsage usage, AgentCost? cost = null, string? unsaid = null, bool ofAnswer = false)
         {
             _turnUsage = _turnUsage.Plus(usage);
             _used.Add(model, usage, _turns, Now.Key?.Name, cost);
-            await Emit(new UsageReported(usage, _used.Total, unsaid)).ConfigureAwait(false);
+            await Emit(new UsageReported(usage, _used.Total, unsaid) { OfAnswer = ofAnswer }).ConfigureAwait(false);
         }
 
         /// <summary>

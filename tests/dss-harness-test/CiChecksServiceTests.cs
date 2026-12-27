@@ -264,6 +264,68 @@ public sealed class CiChecksServiceTests : IDisposable
     }
 
     /// <summary>
+    /// A machine with no room to start the forge's tool, or the git asked before it, passes by itself as a network that dropped
+    /// does: the read is made again within the same wait, which goes on from where it was and never begins anew. A git that
+    /// gives no answer for another cause ends the reads where it fails the same again, a wait that reads once among them.
+    /// </summary>
+    [Fact]
+    public async Task AMachineThatDidNotAnswerARead_IsReadAgain_WithinTheSameWait()
+    {
+        var full = new StubCiJobSource([])
+        {
+            Readings = [([Check("build", "in_progress", null)], [])],
+            FailedReadings = new Dictionary<int, Exception> { [1] = NoRoom.For("gh"), [2] = NoRoom.For("gh"), [3] = DssHarness.Core.Git.GitFailure.Of("git gave no answer", NoRoom.For("git")) },
+        };
+        var (service, clock) = await ServiceAsync(full);
+
+        var pending = await service.WaitAsync(_repository.Path, new CiChecksRequest(Commit, Waiting) { Wait = TimeSpan.FromMinutes(5), Poll = TimeSpan.FromSeconds(30) }, Token);
+
+        Assert.Equal(CiChecksFound.Pending, pending.Found);
+        Assert.Equal(TimeSpan.FromMinutes(5), clock.Waits.Aggregate(TimeSpan.Zero, (sum, wait) => sum + wait));
+        Assert.Contains($"for a read of the checks of {Commit}: 'gh' could not be started: no process is left; tries again in", _harness!.StandardError.ToString(), StringComparison.Ordinal);
+
+        foreach (var once in new[] { false, true })
+        {
+            var broken = new StubCiJobSource([])
+            {
+                Readings = [([Check("build")], [])],
+                FailedReadings = Enumerable.Range(0, 5).ToDictionary(at => at, _ => (Exception)DssHarness.Core.Git.GitFailure.Of("git gave no answer")),
+            };
+            var ended = await Assert.ThrowsAsync<HarnessException>(async () => await (await ServiceAsync(broken)).Service.WaitAsync(_repository.Path, new CiChecksRequest(Commit, Waiting) { Once = once }, Token));
+
+            Assert.Equal((DssHarness.Core.Git.GitFailure.Exit, "git gave no answer", 2), (ended.ExitCode, ended.Message, broken.ChecksRead));
+        }
+    }
+
+    /// <summary>
+    /// A wait whose time is spent while the machine has no room for a read makes that one read once there is room, a poll at a
+    /// time, and ends by what the checks are then: never by an end that would have its step wait the whole time again. Any other
+    /// failure of that read ends the wait as it came.
+    /// </summary>
+    [Fact]
+    public async Task AWaitSpentWithNoRoomForItsRead_EndsByTheReadOnceThereIsRoom()
+    {
+        StubCiJobSource Full(int without, Exception? then = null) => new([])
+        {
+            Readings = [([Check("build", "in_progress", null)], [])],
+            FailedReadings = Enumerable.Range(0, without).Select(at => (At: at, Failed: (Exception)NoRoom.For("gh")))
+                .Concat(then is null ? [] : [(At: without, Failed: then)])
+                .ToDictionary(each => each.At, each => each.Failed),
+        };
+        var request = new CiChecksRequest(Commit, Waiting) { Wait = TimeSpan.FromMinutes(1), Poll = TimeSpan.FromSeconds(30) };
+        var full = Full(6);
+        var (service, clock) = await ServiceAsync(full);
+
+        var pending = await service.WaitAsync(_repository.Path, request, Token);
+        var refused = await Assert.ThrowsAsync<HarnessException>(async () => await (await ServiceAsync(Full(6, new HarnessException(HarnessExit.CommandFailed, "gh: Bad credentials (HTTP 401)")))).Service.WaitAsync(_repository.Path, request, Token));
+
+        // Two reads within the minute, the one at its end and three more before there is room: five polls, the wait's two among them.
+        Assert.Equal((CiChecksFound.Pending, 7), (pending.Found, full.ChecksRead));
+        Assert.Equal(TimeSpan.FromSeconds(180), clock.Waits.Aggregate(TimeSpan.Zero, (sum, wait) => sum + wait));
+        Assert.Equal((HarnessExit.CommandFailed, "gh: Bad credentials (HTTP 401)"), (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
     /// A red check whose run or log cannot be read is red all the same: what could not be read is left out and said - the
     /// run's failure once for each of its jobs, read once - and a log that was read is kept.
     /// </summary>

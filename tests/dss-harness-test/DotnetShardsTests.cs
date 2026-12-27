@@ -14,6 +14,21 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class DotnetShardsTests : IDisposable
 {
+    /// <summary>
+    /// Nothing it defines tells a failure of its run by its red tests alone from one beside them, so each is left untold,
+    /// naming why, whatever the run ended with.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ItsFailure_IsNeverToldItsRedTestsAlone_NamingWhy(int exitCode)
+    {
+        const string Untold = "xUnit v3's own runner ends 1 where a test failed, as it does where an error came outside its tests - what a class, a collection or the assembly took down - and Microsoft.Testing.Platform's, which ends 2 where a test failed, is started here with no build that says which extensions its program registers, so neither code tells a run that failed by its red tests alone from one that failed beside them too";
+        ITestShardStrategy strategy = new XunitShards();
+
+        Assert.Equal((null, Untold, Untold), (strategy.Tells, strategy.Untold, await strategy.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
+    }
+
     private const string Work = @"C:\work\build\leg\bin";
 
     /// <summary>The 15 tests the captures' first project declares, as its results name them; a theory once for all its rows.</summary>
@@ -506,7 +521,74 @@ public sealed class DotnetShardsTests : IDisposable
     [InlineData("A.B(\"p.q\").C(2.5)", "A.B(\"p.q\")")]
     [InlineData("A.B<System.Int32>.C", "A.B<System.Int32>")]
     [InlineData("Alone", "Alone")]
+    [InlineData("A.B('(').C", "A.B('(')")]
+    [InlineData("A.B('\"',1.5d).C(')')", "A.B('\"',1.5d)")]
+    [InlineData("A.B('\\'').C", "A.B('\\'')")]
+    [InlineData("A.B(it's).C", "A.B(it's)")]
+    [InlineData("A.B(it's 'so').C", "A.B(it's 'so')")]
     public void A_class_is_read_from_a_name_that_holds_arguments(string name, string expected) => Assert.Equal(expected, VstestShards.ClassOf(name));
+
+    /// <summary>
+    /// What NUnit 5.0.0 lists of one project (<c>fixtures/shards/nunit</c>), through VSTest and as an application of the platform: both name each test alike, and of each name the class read is the type NUnit says the test is of, but where
+    /// the name gives a name of its source's own, or the class runs a test it inherits, which the type said does not tell. A
+    /// unit of the platform's is of the class its report names (<c>platform.trx.txt</c>): each fixture as it is given its
+    /// arguments. Red where a bracket or a quotation mark given as a character opens what nothing closes.
+    /// </summary>
+    [Fact]
+    public void Each_name_NUnit_lists_is_read_as_the_class_that_runs_it()
+    {
+        var names = ShardFixtures.Text("nunit", "names.txt").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var platform = ShardFixtures.Text("nunit", "platform.json");
+        using var listed = System.Text.Json.JsonDocument.Parse(platform);
+
+        // A theory's cases are listed twice there, once by its values and once by its data points.
+        var types = listed.RootElement.GetProperty("tests").EnumerateArray().DistinctBy(test => test.GetProperty("uid").GetString(), StringComparer.Ordinal).ToDictionary(
+            test => test.GetProperty("uid").GetString()!,
+            test => (test.GetProperty("type").TryGetProperty("namespace", out var space) ? $"{space.GetString()}." : string.Empty) + test.GetProperty("type").GetProperty("typeName").GetString(),
+            StringComparer.Ordinal);
+
+        Assert.Equal(56, names.Length);
+        Assert.Equal(types.Keys.Order(StringComparer.Ordinal), names.Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["Ns.A name of its own of Ns.Named", "Ns.Cases.Empty of Ns.Cases", "Ns.Cases.Renamed of Ns.Cases", .. Enumerable.Repeat("Ns.More.Built of Ns.More.Base", 3), "Ns.More.Built.Renamed of Ns.More.Base", .. Enumerable.Repeat("Ns.More.BuiltGiven of Ns.More.Base", 4)],
+            names.Select(name => (Read: DotnetClasses.Declared(VstestShards.ClassOf(name)), Type: types[name])).Where(name => name.Read != name.Type).Select(name => $"{name.Read} of {name.Type}").Order(StringComparer.Ordinal));
+
+        var units = TestApplications.UnitsOf(TestApplications.ReadPlatform(platform, "Listing.dll").Listed!, TestApplications.ById);
+        Assert.Equal(["Ns.More.Built.A case", "Ns.More.Built.Cased(3)", "Ns.More.Built.Kept", "Ns.More.Built.One", "Ns.More.Built.Renamed.kept"], Assert.Single(units, unit => unit.Name == "Ns.More.Built").Tests.Select(test => test.Given).Order(StringComparer.Ordinal));
+        Assert.Equal(["Ns.Cases.Empty.Of", "Ns.Cases.Of(1,\"a.b(c)\")", "Ns.Cases.Renamed.case"], Assert.Single(units, unit => unit.Name == "Ns.Cases").Tests.Select(test => test.Given).Order(StringComparer.Ordinal));
+
+        // Every class and method the platform's own report names a test by, as the TRX of a run of them all says it.
+        Assert.Equal(
+            ShardFixtures.Text("nunit", "platform.trx.txt").Split('\n', StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
+            units.SelectMany(unit => unit.Tests).Select(test => test.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A quotation mark after a <c>\</c>, as NUnit writes one of a fixture's text, reaches VSTest: each <c>\</c> before it,
+    /// two as a filter's value holds it, is written so that what writes VSTest's command line leaves them and the mark. Red
+    /// where they are written as the filter alone reads them.
+    /// </summary>
+    [Theory]
+    [InlineData("N.A(\"\\\"q\\\"\").One", @"N.A\(%22\\\%22q\\\%22%22\).One")]
+    [InlineData("N.A(\"\\\\\").One", @"N.A\(%22\\\\\\\%22\).One")]
+    [InlineData("N.A(\"\\ b\").One", @"N.A\(%22\\ b%22\).One")]
+    public void A_quotation_mark_after_a_backslash_reaches_vstest(string name, string expected)
+        => Assert.Equal($"FullyQualifiedName={expected}", Filter(Assert.Single(Give(new VstestShards(), Shards.Tests(_temp.Path, "dotnet", _ => ["test", "x.sln", "--no-build"], Unasked), Unit("N.A", name)))));
+
+    /// <summary>
+    /// A filter whose last name ends in a <c>\</c>, as a name an NUnit case is given may, stands in brackets, for no argument
+    /// of VSTest's command line may end in one; beside a filter of the command's it does already. Red where it ends the filter.
+    /// </summary>
+    [Theory]
+    [InlineData(null, @"(FullyQualifiedName=N.A.a|FullyQualifiedName=N.A.b\\)")]
+    [InlineData("X", @"(X)&(FullyQualifiedName=N.A.a|FullyQualifiedName=N.A.b\\)")]
+    public void A_filter_that_ends_in_a_backslash_stands_in_brackets(string? own, string expected)
+        => Assert.Equal(
+            expected,
+            Filter(Assert.Single(Give(
+                new VstestShards(),
+                Shards.Tests(_temp.Path, "dotnet", _ => ["test", "x.sln", "--no-build", .. own is null ? Array.Empty<string>() : ["--filter", own]], Unasked),
+                Unit("N.A", "N.A.a", "N.A.b\\")))));
 
     /// <summary>What would have shards build, or write over each other's results, is refused by name before anything is built.</summary>
     [Theory]
@@ -1098,20 +1180,24 @@ public sealed class DotnetShardsTests : IDisposable
     }
 
     /// <summary>
-    /// Given by id, a test whose id the platform would read on a line of a shard's file of arguments as something else - an
-    /// option, another file of arguments, a comment, two words, a quoted one, nothing - is refused as its tests are listed,
-    /// by its id quoted; an id that only holds one of those signs after its first character is given as it is.
+    /// Given by id, a test whose id the platform would read as something else however it is given - an option, another file of
+    /// arguments, nothing, one without the blanks or the quotation marks at its ends - is refused as its tests are listed,
+    /// by its id quoted; any other is given (<see cref="A_test_is_given_by_an_id_the_platform_reads_as_itself"/>).
     /// </summary>
     [Theory]
     [InlineData("-x", "\"-x\"")]
     [InlineData("@x", "\"@x\"")]
-    [InlineData("#x", "\"#x\"")]
-    [InlineData("a b", "\"a b\"")]
-    [InlineData("a\\tb", "\"a\\tb\"")]
-    [InlineData("a\\\"b", "\"a\\\"b\"")]
+    [InlineData(" a", "\" a\"")]
+    [InlineData("a\\t", "\"a\\t\"")]
+    [InlineData("'a'", "\"'a'\"")]
+    [InlineData("\\\"a\\\"", "\"\\\"a\\\"\"")]
     [InlineData("", "\"\"")]
+    [InlineData("a\\u0000b", "\"a\\u0000b\"")]
     [InlineData("0-1001@#", null)]
-    public async Task A_test_whose_id_a_file_of_arguments_reads_as_another_is_refused_where_ids_are_given(string id, string? quoted)
+    [InlineData("#x", null)]
+    [InlineData("a b", null)]
+    [InlineData("a\\\"b", null)]
+    public async Task A_test_whose_id_the_platform_reads_as_another_is_refused_where_ids_are_given(string id, string? quoted)
     {
         var answers = new Answers((command, _) => new ShardAnswer(
             0,
@@ -1131,10 +1217,42 @@ public sealed class DotnetShardsTests : IDisposable
 
         Assert.Equal(
             (HarnessExit.CommandFailed,
-                $"'{Work}\\T\\release\\T.dll' takes its tests by their ids, and lists some that the file of arguments a shard is given them "
-                + "in would give as no id - one that is empty, begins with '-', '@' or '#', or holds a blank or '\"', is read there as "
+                $"'{Work}\\T\\release\\T.dll' takes its tests by their ids, and lists some that it would read as no id - one that is "
+                + "empty, begins with '-' or '@', begins or ends with a blank, stands between two quotation marks or two apostrophes, or holds a null character, is read as "
                 + $"something else: {quoted}. No test was run."),
             (refused.ExitCode, refused.Message));
+    }
+
+    /// <summary>
+    /// An id is given in the shard's file, quoted where it holds a blank or begins as a comment does, and on the command line
+    /// where it holds a quotation mark or the end of a line, which no line of that file holds: as many as one command line
+    /// takes, and the rest in a run of their own, each once. Red where every id is written in the file as it is.
+    /// </summary>
+    [Fact]
+    public async Task A_test_is_given_by_an_id_the_platform_reads_as_itself()
+    {
+        string[] long_ = [.. Enumerable.Range(0, 3).Select(at => $"N.Long(\"{at}{new string('x', 10_000)}\")")];
+        string[] ids = ["N.A.M", "N.a name.M", "#M", "N.A(\"eu\",2).M", "N.A('\"').M", "N.A(\n).M", .. long_];
+        var answers = new Answers((command, _) => new ShardAnswer(
+            0,
+            command.Arguments[0] == "test" ? Discovered(ids.Length)
+                : command.Arguments.Contains("--help") ? "    --report-trx\n"
+                : $$"""{"tests":[{{string.Join(',', ids.Select(id => Test(System.Text.Json.JsonEncodedText.Encode(id).ToString(), "A", "M")))}}]}""",
+            string.Empty));
+        var tests = PlatformTests(answers, ["--no-build"]);
+        var listing = (await new TestingPlatformShards().ListAsync(tests, TestContext.Current.CancellationToken))!;
+
+        var runs = new TestingPlatformShards().Give(tests, listing, listing.Units, Shards.Next(tests));
+
+        // The words each run's applications read of the platform's option for ids.
+        var given = runs.Select(run => run.Command.Arguments.SkipWhile(argument => argument != "--").Skip(1).ToList()).ToList();
+        Assert.Equal(2, given.Count);
+        Assert.StartsWith("@", given[0][0], StringComparison.Ordinal);
+        Assert.Equal(["\"#M\"", "\"N.a name.M\"", "--filter-uid", "N.A.M"], tests.Files.ReadAllText(given[0][0][1..]).Split('\n', StringSplitOptions.RemoveEmptyEntries).Order(StringComparer.Ordinal));
+
+        string[][] beside = [[.. given[0].Skip(1)], [.. given[1]]];
+        Assert.All(beside, words => Assert.Equal(("--filter-uid", "--report-trx"), (words[0], words[^1])));
+        Assert.Equal(ids[3..].Order(StringComparer.Ordinal), beside.SelectMany(words => words[1..^1]).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

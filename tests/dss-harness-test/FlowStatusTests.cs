@@ -167,7 +167,7 @@ public sealed class FlowStatusTests
         {
             var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records)
                 .RunAsync(TestContext.Current.CancellationToken)
-                .WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+                .WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
             Assert.Equal(FlowRunStatus.Done, end.Status);
         }
@@ -2520,7 +2520,7 @@ public sealed class FlowStatusTests
         {
             var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records)
                 .RunAsync(TestContext.Current.CancellationToken)
-                .WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+                .WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
             Assert.Equal(FlowRunStatus.Done, end.Status);
         }

@@ -199,6 +199,10 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
     public string Runner => "doctest";
 
     /// <inheritdoc/>
+    /// <remarks>Read of doctest 2.5.3's own code (<c>Context::run</c>): it answers <c>EXIT_FAILURE</c>, 1, where a test failed, to a <c>main</c> that doctest writes or the tests' own code, which goes on as it says.</remarks>
+    public string? Untold => "a doctest program ends 1 where a test failed, as any program does at whatever else fails it - a main of its own, which may run more than its tests, what runs as it exits, a sanitizer's report - and its report says nothing of those, so neither tells a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <inheritdoc/>
     /// <remarks>doctest has one output, which a shard's report takes: its console holds only what its tests print.</remarks>
     public bool PrintsItsSummary => false;
 
@@ -715,7 +719,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
             return [];
         }
 
-        return [test.Name];
+        return test.Names;
     }
 
     /// <inheritdoc/>
@@ -944,7 +948,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
 
     /// <summary>
     /// Whether <paramref name="argument"/> gives an option only doctest's programs take: any with its <c>dt-</c> prefix, a filter
-    /// of its own with its <c>=</c>, or a flag of its own by its long name.
+    /// of its own with its <c>=</c>, or a flag of its own by its long name, alone or with the value doctest reads after its <c>=</c>.
     /// </summary>
     /// <param name="argument">The argument.</param>
     private static bool IsOwnOption(string argument)
@@ -959,7 +963,8 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
         var spelled = option.TrimStart('-');
 
         return spelled.StartsWith(Prefix, StringComparison.Ordinal)
-            || (equals > 0 ? OwnFilters.Contains(Named(option)) : OwnFlags.Contains(spelled));
+            || OwnFlags.Contains(spelled)
+            || (equals > 0 && OwnFilters.Contains(Named(option)));
     }
 
     /// <summary>An option by its whole name: its dashes, its <c>dt-</c> prefix and its short spelling taken off.</summary>

@@ -899,6 +899,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             AgentTools.WebDownload => await DownloadAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.WebSearch => await WebSearchAsync(input, cancellationToken).ConfigureAwait(false),
             AgentGraphSupport.ToolName => await GraphAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.RequestTestTree => await RequestTestTreeAsync(cancellationToken).ConfigureAwait(false),
             AgentMeasureSupport.ToolName => await MeasureAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentLegCalls.ListTestsToolName => await ListTestsAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentLegCalls.BuildToolName => await BuildLegAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
@@ -911,6 +912,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             AgentTools.AmendIssue => await AmendIssueAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.CloseIssue => await CloseIssueAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.NoteSlice => await NoteSliceAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.KeepStanding => KeepStanding(input),
             _ => throw new InvalidOperationException($"the runtime offers '{tool.Name}' and runs no such tool"),
         };
     }

@@ -257,7 +257,9 @@ public sealed partial class ItemChanges(
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
         using var contents = ContentsOf(layout, context);
 
-        return await TellAsync(layout, place, context, instance, items, agent, planned, reach: true, keep: true, compare: true, contents, cancellationToken).ConfigureAwait(false);
+        var told = await TellAsync(layout, place, context, instance, items, agent, planned, reach: true, keep: true, compare: true, contents, cancellationToken).ConfigureAwait(false);
+
+        return told with { Lines = await LinesAsync(told, contents, cancellationToken).ConfigureAwait(false) };
     }
 
     /// <summary>
@@ -740,6 +742,73 @@ public sealed partial class ItemChanges(
         return Told(before, unheld);
     }
 
+    /// <summary>The lines <paramref name="told"/> adds and takes out (<see cref="FlowOwnChanges.Lines"/>), each side read as it was kept.</summary>
+    /// <param name="told">The change, its sides kept.</param>
+    /// <param name="contents">Where they are kept.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private async Task<FlowChangedLines?> LinesAsync(FlowOwnChanges told, OwnContents contents, CancellationToken cancellationToken)
+    {
+        var sides = told.Sides.Where(side => side.Rows is null).ToList();
+
+        if (told.Paths.Select(path => path.Path).Except(sides.Select(side => side.Path), StringComparer.Ordinal).Any())
+        {
+            return null;
+        }
+
+        var (added, removed) = (0L, 0L);
+
+        foreach (var side in sides)
+        {
+            var (before, beforeRead) = await LinesOf(side.Before).ConfigureAwait(false);
+            var (after, afterRead) = await LinesOf(side.After).ConfigureAwait(false);
+
+            if (!beforeRead || !afterRead)
+            {
+                return null;
+            }
+
+            if (before is null || after is null)
+            {
+                continue;
+            }
+
+            var (more, less) = FlowChangedLines.Between(before, after);
+            added += more;
+            removed += less;
+        }
+
+        return new FlowChangedLines(added, removed);
+
+        // A side's lines, and whether it was read: none where there was no file, null where it is no text in lines, or a link.
+        async Task<(IReadOnlyList<UInt128>? Lines, bool Read)> LinesOf(FlowOwnSide? side)
+        {
+            if (side is null)
+            {
+                return ([], true);
+            }
+
+            if (side.Link == true)
+            {
+                return (null, true);
+            }
+
+            if ((await contents.FindAsync(side, cancellationToken).ConfigureAwait(false)).Side is not { } kept)
+            {
+                return (null, false);
+            }
+
+            try
+            {
+                using var read = fileSystem.OpenRead(kept.File);
+                return (ContentLines.Of(read, cancellationToken).Lines, true);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return (null, false);
+            }
+        }
+    }
+
     /// <summary>
     /// Where the record of <paramref name="agent"/> places its worktree, as a step finds it (<see cref="AgentWorktrees.WorkedIn"/>);
     /// or why that is not known, to follow a path: its record unread, or the tree reached through a link, which is never read.
@@ -989,7 +1058,14 @@ public sealed record ItemOwnChanges(
                 }),
             ],
             [.. parts.Where(part => part.Told.Before is not null || part.Told.Unheld is not null).Select(part => new ItemBefore(part.Told.Before, part.Told.Unheld, part.Fold))],
-            [.. doubts, .. parts.SelectMany(part => part.Told.Doubts.Select(doubt => new ItemDoubt(doubt.Path, doubt.Why, part.Fold, part.Agent)))]);
+            [.. doubts, .. parts.SelectMany(DoubtsOf)]);
+
+        // One of a link that stood there says so by what the part weighed: what it led to went with it.
+        static IEnumerable<ItemDoubt> DoubtsOf(ItemPart part)
+        {
+            var links = part.Told.Paths.Where(path => path.Before is { Link: true }).Select(path => path.Path).ToHashSet(StringComparer.Ordinal);
+            return part.Told.Doubts.Select(doubt => new ItemDoubt(doubt.Path, doubt.Why, part.Fold, part.Agent) { Below = doubt.Below || (doubt.Path is { } path && links.Contains(path)) });
+        }
     }
 
     /// <summary>
@@ -1173,4 +1249,8 @@ public sealed record ItemBefore(GraphBefore? Before, string? Unheld, string? Fol
 /// agent's record that could not tell what it took into other trees - and so of every tree's view
 /// (<see cref="ItemOwnChanges.InTreeOf"/>).
 /// </param>
-public sealed record ItemDoubt(string? Path, string Why, string? Fold, string? Agent);
+public sealed record ItemDoubt(string? Path, string Why, string? Fold, string? Agent)
+{
+    /// <summary>Whether what the item moved or took away there stood for what is below it: a link, or a submodule (<see cref="GraphAffectedDoubt.Below"/>).</summary>
+    public bool Below { get; init; }
+}

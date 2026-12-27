@@ -2,6 +2,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Worktrees;
 using NSubstitute;
@@ -144,6 +145,14 @@ public sealed class AgentTreeRoomsTests
         Assert.Contains("r2", told, StringComparison.Ordinal);
         Assert.Equal(told, one.Short()?.Said);
         Assert.Contains(shortOf.Holders, holder => holder.Contains("r2", StringComparison.Ordinal));
+
+        // A step that waits for it says who holds it, to a person; what a model is told of the run counts them.
+        var waits = FlowWaits.Disk(shortOf);
+        Assert.Contains("r2", waits, StringComparison.Ordinal);
+        Assert.DoesNotContain("r2", FlowWaits.ForAModel(waits), StringComparison.Ordinal);
+        Assert.StartsWith("room on the disk: an agent's worktree needs ", FlowWaits.ForAModel(waits), StringComparison.Ordinal);
+        var flow = new FlowFile(2, "r1", "flow", "sha256:0", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [new FlowStepRecord("i2", "make", false, "NotStarted", 1, 1, [], [waits, "think"])], [], DateTimeOffset.UnixEpoch);
+        Assert.Equal([FlowWaits.ForAModel(waits), "think"], Assert.Single(FlowPlaced.ForAModel(flow).Steps).WaitsOn);
 
         var place = kit.Queue.Ask("r3", "build", "linux", HostId.Local.ToString(), kit.Path, variant: null, slots: 1);
         Assert.False(kit.Queue.Claim(place, new RoomNeed(kit.Bytes, "as the test says", kit.Path, string.Empty), takeUnread: false).Fits);

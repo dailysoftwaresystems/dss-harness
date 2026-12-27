@@ -30,14 +30,15 @@ public sealed partial class AgentToolRuntimeTests
             issues: (_, _) => Task.FromResult<IReadOnlyList<string>>([]),
             slices: _ => Task.FromResult<IReadOnlyList<string>>([]),
             notes: Substitute.For<IAgentNotes>(),
-            keptIssues: Substitute.For<IAgentIssues>());
+            keptIssues: Substitute.For<IAgentIssues>(),
+            standing: true);
 
         Assert.Equal(
             [
                 AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles,
                 AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile,
                 AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebDownload, AgentTools.WebFetch, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
-                AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentProgramCalls.ToolName, AgentProgramCalls.ListToolName, AgentTools.SearchIssues, AgentTools.ListSlices, AgentTools.NoteSlice, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue,
+                AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentProgramCalls.ToolName, AgentProgramCalls.ListToolName, AgentTools.SearchIssues, AgentTools.ListSlices, AgentTools.NoteSlice, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue, AgentTools.KeepStanding,
             ],
             runtime.Tools.Select(tool => tool.Name));
         Assert.All(

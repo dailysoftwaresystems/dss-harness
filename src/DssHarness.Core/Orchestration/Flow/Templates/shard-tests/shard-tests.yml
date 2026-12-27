@@ -55,7 +55,7 @@ answers:
     times: 2
   contextLimit:
     answer: compact
-    times: 3
+    while: progress
 inputs:
   - name: leg
     description: The leg whose tests are to run in shards. The form is kept for it and for every other leg that would use it, and shown to hold on each.

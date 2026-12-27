@@ -145,7 +145,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// file shows of its generics, and a <c>nameof</c> names what it does by an edge of its own (<see cref="CodeEdgeKinds.Spells"/>).
     /// 24: what a library or a test framework makes of what it is given is told by its signature or by the one table of those that say nothing.
     /// 25: what is given one is filled only by what fills it, and what gives one that stood makes none.
-    /// 26: two more libraries' deserializers fill what they give.
+    /// 26: two more libraries' deserializers fill what they give. 27: a file-based app declares the project it is of its own (<see cref="CSharpApps.Projected"/>).
+    /// 28: the names the branches no build takes write (<see cref="FileExtract.LeftOut"/>). 0.8.1 read it at 26.
     /// </remarks>
     public int Version => Current;
 
@@ -154,7 +155,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// (<see cref="Read(string, CodeFileInput)"/>) and carries what it reads in its extracts holds in its own - Razor's
     /// (<see cref="RazorExtractor.Version"/>), as <see cref="ReadingVersions"/> holds it - so a raise of it reaches theirs.
     /// </summary>
-    internal const int Current = 26;
+    internal const int Current = 28;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["razor"];
@@ -201,7 +202,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// </summary>
     internal static IReadOnlyList<CodeGraphLimit> CodeUnseen { get; } =
     [
-        new CodeGraphLimit("preprocessor-branches", "code under a preprocessor branch the parse does not take - it defines no symbol but those the file does, so code under #if DEBUG is out: each such branch marked where its code begins") { Signs = [LeftOutBranch] },
+        new CodeGraphLimit("preprocessor-branches", "code under a preprocessor branch the parse does not take - it defines no symbol but those the file does, so code under #if DEBUG is out: each such branch marked where its code begins, and the names it writes kept, for an answer to say which files may name a declaration there, but one that is a word of the language in some places (value, type, from), which no parse says is a name") { Signs = [LeftOutBranch], StandsAlone = true },
         new CodeGraphLimit("untyped-values", "the type of a value no declaration says - a var given a call's result, a lambda's parameter: a call on it may be, as a doubt at its site, each member of its name - an instance's of what its project compiles against, never a constructor, one private to a type only from inside it; but a value a call gives where nothing it is written with can make it the repository's - no type arguments, on a type written with none, given nothing but literals, a typeof and variables of the language's own types - is of a type of none of the repository's files where the call is a member of one, so a call on it reaches nothing but an extension of such a type; one given a value of any other expression - another call's, a member's - is a value of no said type") { Signs = [CodeGraphLimit.Candidates] },
         ("local-functions", "where a delegate runs: a lambda, a local function and a method named as a value belong to the member that writes them, so what one reaches is reached from that member, and what is done with the value - given a call, held in a field, given back, invoked elsewhere - is not followed; a lambda and a local function are nodes of their own, and a call of a local function is a call of it"),
         new CodeGraphLimit("dynamic-calls", "a call on a dynamic value: marked dynamic, and not linked; a delegate's invocation: marked dynamic too, though a field's, a property's or an event's value invoked by its name is a call of that member (local-functions)") { Signs = [DynamicCall] },
@@ -209,6 +210,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         new CodeGraphLimit("generic-extensions", "a generic extension method on a type parameter with no constraint, or on an array or a tuple, which is read as one on object: a doubt at its site on a value of no said type, found by its name on a value of a type of none of the repository's files, never on one of a type it declares; a constructor's base(...) in a part of a partial class whose base list is in another file") { Signs = [CodeGraphLimit.Candidates] },
         ("untyped-reads", "a read of a member through a value no declaration types: no link but a doubt at its site, naming each instance's member it may be by its name; a read of another file's field or property whose name its type's members also carry, linked to each of them"),
         new CodeGraphLimit("generated-sources", "code a source generator writes while the project builds, which is in no file of the tree: .NET's own generators are taken by what each is documented to write, from one table - parts of partial types, partial members marked for them, and helper types in namespaces of their own no code names; any other is unknown - one a package, an Analyzer or a project built as one declares, read from the assemblies the project's restore brings, and one of .NET's own no table names - and where what a project takes in cannot be read, that is said as one. A member none of the parts of a partial type a generator writes declares - one a part or a member of which bears an attribute the table says a generator of .NET's own keys on, or any where an unknown generator runs - and, where a project the code compiles against runs an unknown generator, a member of a type no file declares and any name bound to nothing, are signed and never linked by the name alone, so they choose no test; and a member a csproj's static using makes visible by its name alone is not seen") { Signs = [CodeGraphLimit.Generator] },
+        ("build-steps", "a source a target of the repository's or of a package's adds before the build compiles, but outside what a compile alone runs - BeforeBuild, a pre-build event, a target before PrepareResources - and the class of a resource written into the tree: a sync runs no such step, and says each target or resource of the project's by its name, so what names what it makes is bound to nothing; the class of a resource made in the intermediate folder is made at a sync too, but where making it would run a target of the project's or a package's, or another resource's is written into the tree"),
         ("project-code", "which project builds a file where several of them stand above it: it is taken for the code of each, and a name it writes reaches what each of them, and each project they reference, declares; where a project names one by a file name two projects have, both; where one names a project no file of the tree is, takes an assembly in by its path, or takes in an SDK of no one's but Microsoft's, or a file projects import references a project, a name reaches every project's code"),
         ("same-named-types", "two types of one name in two projects - a Program in each - of a file no build binds, which are one node, as a partial type's parts are (what a file its compiler binds declares is named under the unit its build compiles it into - its assembly, and its project where two of the repository's projects build one assembly name - so each is a node of its own); a record's positional property as an override of its base's"),
         ("computed-paths", "a path the code computes: a variable, a constant, a parameter such as [CallerFilePath]'s, a number a sum or a cast makes or that is not whole, where the program runs from and what any other call gives are values not seen, so a path is the names its one expression writes around them, and one with no name written whole is none; a string given to a helper - Document(\"docs\", \"a.md\") - is read by itself, and a directory's name written as one bare word names nothing"),
@@ -236,7 +238,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         ArgumentNullException.ThrowIfNull(taken);
         var sources = taken.Files.Where(path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)).ToList();
 
-        if (sources.Count == 0 || !Work.Each(taken.Standing).Any(IsProject))
+        if (sources.Count == 0 || !Work.Each(taken.Tree.Files).Any(IsProject))
         {
             return [];
         }
@@ -249,23 +251,8 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             return [];
         }
 
-        // Asked of the project files themselves: the graph holds no set of a folder the file was the last of. Where each tells all it takes in and none names it, nothing of the tree compiled it, and nothing is said; one named in other
-        // letter case only is named where the file system tells no case apart.
-        var files = Work.Each(taken.Standing).Where(path => MsbuildExtractor.Reads(path) || XmlExtractor.IsBuild(path)).Select(path => (Path: path, Extract: taken.ExtractOf(path))).ToList();
-        var named = files.Where(file => file.Extract is not null).SelectMany(file => CodeFileSet.Named(file.Path, file.Extract!)).DistinctBy(set => set.Id, StringComparer.Ordinal).ToList();
-        var sets = new CodeFileSets(named);
-        var standing = new Lazy<HashSet<string>>(() => taken.Standing.ToHashSet(StringComparer.Ordinal));
-        var unseen = files.Exists(file => file.Extract is null or { TakesUnseenCode: true } || file.Extract.Imports.Any(import => IsUnheld(file.Path, import)));
-        var inAnyCase = new CodeFileSets(named.Select(set => new CodeFileSet(set.Pattern.ToLowerInvariant())).DistinctBy(set => set.Id, StringComparer.Ordinal));
-
-        return [.. sources.Where(path => sets.Holding(path, null).Count == 0 && (unseen || inAnyCase.Holding(path.ToLowerInvariant(), null).Count > 0)).Select(path => (path, TakenInByNone))];
-
-        static bool IsProject(string path) => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
-
-        // An import of a file projects import that the tree does not hold, as one git ignores: what it takes in, nothing read. One of the nearest file above, or of every level's, names one that need not be there.
-        bool IsUnheld(string path, ExtractImport import)
-            => import is { Form: CodeImportForms.Relative, From: null, EveryLevel: false } && XmlExtractor.IsBuild(import.Target)
-                && !(CodeGraphIds.Normalize(CodeGraphIds.In(CodeGraphIds.DirectoryOf(path), import.Target)) is { } named && standing.Value.Contains(named));
+        var takers = TakersOf(taken.Tree);
+        return [.. sources.Where(path => !takers.Saying(path).Any() && takers.MayBeTaken(path)).Select(path => (path, TakenInByNone))];
 
         bool Below(string path)
         {
@@ -282,12 +269,40 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// A C# file may be built there where a project file says it takes it in, or may by what is not seen (<see cref="CSharpTakers"/>), and where a project's build references one through the link the file is met by
+    /// (<see cref="ExtractBuilt.Elsewhere"/>, or a reference the tree holds as a link), whose build may take in any file by it, beside its own folder too, or was not read, which may. A project's own file is one any may name.
+    /// </remarks>
+    public Func<string, bool> MayTakeIn(CodeFilesStanding tree)
+    {
+        ArgumentNullException.ThrowIfNull(tree);
+        var takers = new Lazy<CSharpTakers>(() => TakersOf(tree));
+        var links = new Lazy<HashSet<string>?>(() =>
+        {
+            var builds = Work.Each(tree.Files).Where(IsProject).Select(path => tree.ExtractOf(path)?.Built).ToList();
+            return builds.Exists(built => built?.References is null) ? null : builds.SelectMany(built => (built!.Elsewhere ?? []).Concat(built.References!.Where(path => tree.ExtractOf(path) is null))).Select(tree.LinkOf).OfType<string>().ToHashSet(tree.Paths);
+        });
+
+        return path => !path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || takers.Value.Saying(path).Any() || takers.Value.MayBeTaken(path)
+            || links.Value is not { } through || (tree.LinkOf(path) is { } link && through.Contains(link));
+    }
+
+    /// <summary>What the project files of <paramref name="tree"/> say they take in.</summary>
+    private static CSharpTakers TakersOf(CodeFilesStanding tree)
+    {
+        var standing = new Lazy<HashSet<string>>(() => tree.Files.ToHashSet(StringComparer.Ordinal));
+        return new CSharpTakers(tree.Files.Where(path => MsbuildExtractor.Reads(path) || XmlExtractor.IsBuild(path)), path => standing.Value.Contains(path), tree.ExtractOf, tree.Paths);
+    }
+
+    private static bool IsProject(string path) => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+
+    /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "C# (.cs), bound by its compiler: each project's compilation made, for each target framework, from the compiler command line its build tool gives - its restore run first where it has not run (the resolver's preparation) - with the sources its generators write, from the build's own compiler run in a child - every generator its build references run there, each deciding itself what it writes by what the compiler binds, never by a text of the code, after each project it references, given the metadata of the graph's own compilation of each, and run again only where what it reads moved - read as files, no code of the repository run in this tool - and only a project whose key moved since the last sync compiled again, with the projects it references, its key what its command line compiles and why a build does not, its sources' blobs, what its generators wrote, the ids of the files outside the tree its compilation reads, the keys of what it references and of the repository's projects whose output it runs as an analyzer, and the repository's assemblies its code loads, so a tree nothing moved in asks its build tool nothing and reads no source, and a build file of the tree moved asks again only the projects whose build may read it - binding again only those whose answer moved; every reference linked to what the compiler binds it to and nothing by a name, a member that implements an interface's or overrides a base's linked as the dispatch it is; what code runs that no word of it names linked as the compiler binds it - an operator, a conversion, a deconstruction, a foreach's enumerator, an await's awaiter, a using's Dispose, a with's clone, a collection expression's builder, a constructor's chain to its base's and its type's initializers, a type's static constructor and static initializers from any use of it, each type of the repository's handed as a type argument to code outside it (a container's registration) made there, and a member only what a generator wrote declares reached through to what it runs of the repository's; a handler an event's += stores is named by the member that writes it; and, read from each file: every namespace, type and member with its signature, summary and body; usings, base lists and overrides; xUnit's, NUnit's and MSTest's tests, with the name, title, cases and categories a runner lists each by, the types no runner runs the tests of, the fixtures, collections and data sources tests name - each bound as its framework finds it as it runs, by the compiler's types and the constants it reads, never a name the file writes - and what is run around them; the attributes of the assembly and the module; each call with what its receiver is where the file says; each member a member reads or writes without calling it - a field, a property, a constant, an enum member, and any name a nameof names; each string literal the file holds, an interpolated string's constant parts each one of its own, by its value as the compiler reads it, its line and the node it is written in; and each path its code makes of them: joined by +, in an interpolated string, by string.Concat and by Path's calls, through FileInfo and DirectoryInfo, the directories Directory and DirectoryInfo list with their patterns, the globs a FileSystemGlobbing Matcher includes, and one that begins at ~/ - none that begins at a folder of the machine's own (Path.GetTempPath, Path.GetTempFileName, Directory.CreateTempSubdirectory, Environment.GetFolderPath), nor the path File's writes, File.Create, File.Delete and Directory.Delete write or delete by, which the code reads nothing of; and the type a generic deserialize call - Deserialize<T>, DeserializeAsync<T>, DeserializeObject<T>, a configuration's Get<T> - reads into: the file a path the code makes, or a string, names is bound to T where the call is given what reads it in the same member - through a variable it is given to, an await, a call's arguments and what it is called on, a new's arguments - below the section a GetSection or a GetRequiredSection of one string names, and the keys of a bound file are the members of T their paths come to (codebaseGraph.keyNaming)",
+        "C# (.cs), bound by its compiler: each project's compilation - of a file-based app, a .cs with a #: line or that begins with #!, as of a project file - made, for each target framework, from the compiler command line its build tool gives - its restore run first where it has not run (the resolver's preparation) - with the sources its generators write, from the build's own compiler run in a child - every generator its build references run there, each deciding itself what it writes by what the compiler binds, never by a text of the code, after each project it references, given the metadata of the graph's own compilation of each, and run again only where what it reads moved - read as files, no code of the repository run in this tool - and only a project whose key moved since the last sync compiled again, with the projects it references, its key what its command line compiles and why a build does not, its sources' blobs, what its generators wrote, the ids of the files outside the tree its compilation reads, the keys of what it references and of the repository's projects whose output it runs as an analyzer, and the repository's assemblies its code loads, so a tree nothing moved in asks its build tool nothing and reads no source, and a build file of the tree moved asks again only the projects whose build may read it - binding again only those whose answer moved; every reference linked to what the compiler binds it to and nothing by a name, a member that implements an interface's or overrides a base's linked as the dispatch it is; what code runs that no word of it names linked as the compiler binds it - an operator, a conversion, a deconstruction, a foreach's enumerator, an await's awaiter, a using's Dispose, a with's clone, a collection expression's builder, a constructor's chain to its base's and its type's initializers, a type's static constructor and static initializers from any use of it, each type of the repository's handed as a type argument to code outside it (a container's registration) made there, and a member only what a generator wrote declares reached through to what it runs of the repository's; a handler an event's += stores is named by the member that writes it; and, read from each file: every namespace, type and member with its signature, summary and body; usings, base lists and overrides; xUnit's, NUnit's and MSTest's tests, with the name, title, cases and categories a runner lists each by, the types no runner runs the tests of, the fixtures, collections and data sources tests name - each bound as its framework finds it as it runs, by the compiler's types and the constants it reads, never a name the file writes - and what is run around them; the attributes of the assembly and the module; each call with what its receiver is where the file says; each member a member reads or writes without calling it - a field, a property, a constant, an enum member, and any name a nameof names; each string literal the file holds, an interpolated string's constant parts each one of its own, by its value as the compiler reads it, its line and the node it is written in; and each path its code makes of them: joined by +, in an interpolated string, by string.Concat and by Path's calls, through FileInfo and DirectoryInfo, the directories Directory and DirectoryInfo list with their patterns, the globs a FileSystemGlobbing Matcher includes, and one that begins at ~/ - none that begins at a folder of the machine's own (Path.GetTempPath, Path.GetTempFileName, Directory.CreateTempSubdirectory, Environment.GetFolderPath), nor the path File's writes, File.Create, File.Delete and Directory.Delete write or delete by, which the code reads nothing of; and the type a generic deserialize call - Deserialize<T>, DeserializeAsync<T>, DeserializeObject<T>, a configuration's Get<T> - reads into: the file a path the code makes, or a string, names is bound to T where the call is given what reads it in the same member - through a variable it is given to, an await, a call's arguments and what it is called on, a new's arguments - below the section a GetSection or a GetRequiredSection of one string names, and the keys of a bound file are the members of T their paths come to (codebaseGraph.keyNaming)",
         [
             .. CodeUnseen.Where(limit => !BoundAway.Contains(limit.Name, StringComparer.Ordinal)),
-            new CodeGraphLimit("preprocessor-branches", "code under a preprocessor branch the defines of no build that compiles the file take, as each build's compiler command line gives them: each such branch marked where its code begins") { Signs = [LeftOutBranch] },
-            new CodeGraphLimit("unbound-files", "a file no project's build compiles, and each file of a project whose build tool gives no compiler command line of it, whose restore failed, or whose compilation fails once it is planned - a source of it gone meanwhile - while no build of it compiles: no reference of it linked, the file marked at its first line with why - the build tool's or the restore's own words -, and named once by every ask of what changes affect (unbound), choosing no test") { Signs = [CodeGraphResolverMarks.Unbound] },
+            new CodeGraphLimit("preprocessor-branches", "code under a preprocessor branch the defines of no build that compiles the file take, as each build's compiler command line gives them: each such branch marked where its code begins, and the names it writes kept, for an answer to say which files may name a declaration there, but one that is a word of the language in some places (value, type, from), which no parse says is a name") { Signs = [LeftOutBranch], StandsAlone = true },
+            new CodeGraphLimit("unbound-files", "a file no project's build compiles, one that is no file-based app of its own, and each file of a project whose build tool gives no compiler command line of it, whose restore failed, or whose compilation fails once it is planned - a source of it gone meanwhile - while no build of it compiles: no reference of it linked, the file marked at its first line with why - the build tool's or the restore's own words -, and named once by every ask of what changes affect (unbound), choosing no test") { Signs = [CodeGraphResolverMarks.Unbound] },
             new CodeGraphLimit("partly-bound-files", "each file of a project one of whose target frameworks' builds does not compile, or its build tool gives no command line of, while another's does: bound as the builds that compile bind it, code only that framework's defines take bound by none, the file marked at its first line with why that build does not compile, said (unbound) where a change is of the file, what is not bound choosing no test; and each file of a build whose generators may not have written all they write as its build runs them - a generator of their run failed or was not run, as its compiler says (CS8784, CS8785, an analyzer it took none of: CS8032, CS8034, CS8040, CS8850, CS9057), the run failed otherwise than at errors, it stopped before them at errors of its command line, of a file it reads first or of a source's syntax, or it ran without a project the build references that no compilation stands for or an assembly that is not there, or an analyzer it runs cannot be read - no file, no assembly, or not readable: bound with what they wrote, marked at its first line with why - what the run said, each it ran without and why, or why the analyzer is not read - and said alike; and each file of a build that references a project whose own build runs another SDK's compiler, which binds it and gives the metadata of it: what the file names of that project linked, the file marked at its first line naming the project, and said alike; a run whose errors are the build's own, after its generators ran, says nothing of theirs, and is kept while what it read holds; and each file of a project one of whose builds makes items of a type whose name its build tool does not tell - a task's Output naming it through a property function, an item list or an item's metadata of no type: bound as its builds bind it, no file those items name watched, marked at its first line naming each such name and why, and said alike; and each file of a project whose build depends on what is at a path the tool cannot watch, on what a call answers that no state the tool keeps tells, or on what a run of its build tool did not tell this sync - a path its evaluation decides what it imports by, made through a property function or an item, or a time or the attributes of what is there, written in a file of the repository, reading a property one sets, one of the project's place or one made of such before it, or built on the project's folder or a rooted value below the repository's root, whatever set it (each path the evaluation looks at - what it imports, an Exists, a file it reads or lists, one it searches for above the project - made of each property as it held where the evaluation looked, an item's of each as the property pass left it, never as the evaluation's end or a target sets it after; each path a list's Exists asks of its own items - each item the list held, each path a Remove of it after names - watched by what is there, the editorconfig discovery's among them, a file coming there asking its project again; what a file of the toolset looks at otherwise, the toolset's key covers, and what its evaluation reads that no file set before - an environment variable, one a property function gets by its name or all of them, what the registry holds - its listing's key by its value, none apart from an empty one; what the machine answers - its platform, its culture, where an SDK is installed, an environment variable kept for a user or for the machine - by what the build tool answers of the whole value it is asked in, each property it reads as it held where the call is made - a copy of the evaluation's property pass the build tool evaluates telling it, a call an item makes reading the final value, a call that pass never makes asked never -, a call that throws by what the build tool says of it, once a sync, each call on its own, and where a member whose answer is made of the culture is called - a string's casing, comparing or searching, a number's or a date's reading or writing, a regular expression's matching, of a type, a value or a list, or a comparison by the current culture's rules - by the culture's name, so asked; a call of a function whose answer no state the tool keeps tells - a time, a random id -, a value of the registry that cannot be read - a hive or a view it does not hold, a key it may not open -, a call of the machine the build tool does not answer, or whose properties where it is made that copy does not tell, a time of what is at an item's path, an Exists of what a list's functions made of its items, a Remove after one that names no paths the answer tells, and a call of the machine made of items or their metadata are never kept, naming the call or where and why - a value of the registry, a time of what is at an item's path, an Exists or a Remove so made said as a path the tool cannot watch, a call of a function no state tells or of the machine made of items as a call whose answer no state the tool keeps tells, and a call of the machine the build tool does not answer or whose properties that copy does not tell as what a run of the build tool did not tell this sync; what the build tool's response files give the evaluation - the nearest Directory.Build.rsp above the project and the MSBuild.rsp beside it, read as the build tool reads them, each run of it the graph starts, its restore too, told to read none itself and given each global property, toolset and interactive switch they set, a graph build as the property it evaluates each project of one with but to the restore, each restore property they set to the restore alone, and no other switch of them, so none runs a target or writes a log they name, each property a run gives of its own after them - by what they give, a file of them outside the tree among them): bound as its builds bind it, what comes or goes there - what the call answers, what the run did not tell - not watched, its listing never kept for any reason never cached - its project asked again at the next sync, whatever moved, its item types listed again -, marked at its first line naming the path, the call or the run and why, and said alike; and each file of a project whose build tool refuses what its response files give - a switch it does not know there, a file of them named again or not there, or any other it refuses: read without it, as no build of it is, since a build of it stops there before it begins, its listing never kept and never cached - its project asked again at the next sync, whatever moved, its item types listed again -, marked at its first line naming the first it refuses and where, and said alike") { Signs = [CodeGraphResolverMarks.PartlyBound] },
             new CodeGraphLimit("compile-errors", "a reference the compiler finds in error - one into a project of the repository whose build that writes the assembly referenced does not compile, or that is not read, among them: never bound to that assembly's old bytes as code outside - not linked, marked at its line with the compiler's diagnostic, its id and its words, and each project of the repository its build is compiled without with why, and choosing no test") { Signs = [CodeGraphResolverMarks.InError] },
             new CodeGraphLimit("unplaced-declarations", "a reference the compiler binds to a declaration of a file of the repository the graph holds no node of - a file of a project not read again whose record holds none: not linked, never counted external, marked at its line naming the file (the link's sign where only the declaration's id says it), and choosing no test; a source no file of the listing is - what a build or a generator wrote, below the root or not - declares no node a file holds: each declaration of it a reference names, or that runs code of the repository's, is a node of its own (kind generated, in no file, named by its assembly and the id its compiler gives what a generic declares), which a reference to it and a written override of it (overrides) name wherever bound, and from which its own project says, once, what its own code names - a body, an accessor's, an initializer, an attribute's arguments, of a type its members and what it derives from or implements, of a constructor its compiler makes what making one runs - and each type that answers it, wherever declared, an edge to what answers - dispatches to a written member, calls to one only generated code declares -; a part of its code the compiler gives none of marked so at the declaration, naming that part; one of a project another SDK's compiler binds that the graph holds no node of - what a generator or a build wrote there among them - never read through: so marked, naming that project") { Signs = [CodeGraphResolverMarks.Unplaced] },
@@ -313,7 +328,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        return Read(Language, input);
+        return CSharpApps.Projected(Read(Language, input), input.Path, input.Text);
     }
 
     /// <summary>
@@ -495,6 +510,40 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             if (!root.ContainsDiagnostics || !root.GetDiagnostics().Any(diagnostic => diagnostic.Id == ShortOfStack))
             {
                 return (root, null);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Each name that <paramref name="code"/>, a piece of a file no parse reads, writes, with its line in it: every identifier, one in what a string holds among them, spelt as a reference's name is, and
+    /// one within square brackets as an attribute's whole name too, for no parse says which it is there. None of a word that is the language's in some places, but where an <c>@</c> makes it a name. Its
+    /// tokens alone are read, once, with no tree made of them: what its strings hold is code beside the rest of it (<see cref="Nesting.Flat"/>), so the lexer recurses into none.
+    /// </summary>
+    private static IEnumerable<(int Line, string Name)> NamesIn(string code)
+    {
+        const string Suffix = "Attribute";
+        var lines = CodeText.Of(code).LineIndex;
+        var open = new Stack<SyntaxKind>();
+
+        foreach (var token in Work.Each(SyntaxFactory.ParseTokens(Nesting.Flat(code), options: Tokens)))
+        {
+            if (token.Kind() is SyntaxKind.OpenBracketToken or SyntaxKind.OpenParenToken or SyntaxKind.OpenBraceToken)
+            {
+                open.Push(token.Kind());
+            }
+            else if (token.Kind() is SyntaxKind.CloseBracketToken or SyntaxKind.CloseParenToken or SyntaxKind.CloseBraceToken)
+            {
+                _ = open.TryPop(out _);
+            }
+            else if (token.IsKind(SyntaxKind.IdentifierToken) && token.ValueText.Length > 0 && (token.Text[0] == '@' || SyntaxFacts.GetContextualKeywordKind(token.ValueText) == SyntaxKind.None))
+            {
+                var line = lines.LineAt(token.SpanStart);
+                yield return (line, token.ValueText);
+
+                if (open.TryPeek(out var around) && around == SyntaxKind.OpenBracketToken && !token.ValueText.EndsWith(Suffix, StringComparison.Ordinal))
+                {
+                    yield return (line, token.ValueText + Suffix);
+                }
             }
         }
     }
@@ -712,6 +761,14 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         return name.StartsWith(GeneratedStart, StringComparison.OrdinalIgnoreCase)
             || GeneratedEndings.Any(ending => name.EndsWith(ending, StringComparison.OrdinalIgnoreCase))
             || Work.Each(text.Lines).Any(line => line.Contains("<auto", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>A file-based app's, <c>dotnet run app.cs</c>'s: by its <c>#:</c> lines (<see cref="CSharpApps.DirectivesOf"/>).</remarks>
+    public string? AppOf(string path, CodeText text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return CSharpApps.DirectivesOf(text);
     }
 
     /// <summary>Why the file at <paramref name="path"/>, parsed as <paramref name="root"/>, is generated code: its name, or the marker a generator writes in the comments it begins with; <see langword="null"/> where it is none.</summary>
@@ -1628,9 +1685,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 References = _references,
                 Generated = Generated(),
                 Dynamic = _dynamic,
-                Literals = _literals.Kept(),
+                                Literals = _literals.Kept(),
                 Paths = paths.Made,
-            };
+            }.LeavingOut(_leftOut);
         }
 
         /// <summary><paramref name="node"/> with what only the whole file says: a type's with what all its parts say of it, a test with its type's tags.</summary>
@@ -1641,21 +1698,48 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
         /// <summary>
         /// Each branch of a directive the parse leaves out that holds more than white space, marked where that begins: code
-        /// that is no part of the extract. What is read of the tree is what holds a directive alone.
+        /// that is no part of the extract, but for the names it writes (<see cref="FileExtract.LeftOut"/>). What is read of the tree is what holds a directive alone.
         /// </summary>
         private void LeftOut()
         {
-            foreach (var trivia in root.DescendantTrivia(node => node.ContainsDirectives).Where(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia)))
-            {
-                var text = trivia.ToFullString();
-                var blank = text.AsSpan().IndexOfAnyExcept(" \t\r\n");
+            // The parser begins another piece at each line a # begins, one of a string's own among them: the names are read of the whole, to the directive that ends the branch.
+            var (branch, first) = (new StringBuilder(), 0);
 
-                if (blank >= 0)
+            foreach (var trivia in root.DescendantTrivia(node => node.ContainsDirectives))
+            {
+                if (trivia.IsDirective && trivia.GetStructure() is DirectiveTriviaSyntax { IsActive: true })
                 {
-                    _dynamic.Add(new ExtractDynamic(Line(trivia.FullSpan.Start + blank), "code under a preprocessor branch the parse does not take", LeftOutBranch) { Unread = true });
+                    Told();
+                }
+                else if (trivia.IsKind(SyntaxKind.DisabledTextTrivia))
+                {
+                    first = branch.Length == 0 ? Line(trivia.FullSpan.Start) : first;
+                    var text = trivia.ToFullString();
+                    var blank = text.AsSpan().IndexOfAnyExcept(" \t\r\n");
+                    _ = branch.Append(text);
+
+                    if (blank >= 0)
+                    {
+                        _dynamic.Add(new ExtractDynamic(Line(trivia.FullSpan.Start + blank), "code under a preprocessor branch the parse does not take", LeftOutBranch) { Unread = true });
+                    }
+                }
+                else if (branch.Length > 0)
+                {
+                    _ = branch.Append(trivia.ToFullString());
                 }
             }
+
+            Told();
+
+            void Told()
+            {
+                _leftOut.AddRange(NamesIn(branch.ToString()).Select(name => (first + name.Line - 1, name.Name)));
+                _ = branch.Clear();
+            }
         }
+
+        /// <summary>The names the branches left out write, each with the line it stands on.</summary>
+        private readonly List<(int Line, string Name)> _leftOut = [];
 
         /// <summary>
         /// The attributes of the assembly and the module, as a member of the file's own over their lines, by a name no code
@@ -5498,6 +5582,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         private XmlPart _xml;
         private char _xmlQuote;
 
+        /// <summary>The text as <see cref="Flat"/> gives it, as far as it is read; null where only its depth is asked.</summary>
+        private char[]? _flat;
+
         private Nesting(CodeText text) => _text = text;
 
         private enum XmlPart
@@ -5517,6 +5604,17 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             var nesting = new Nesting(text);
             nesting.Read();
             return (nesting._most, nesting._mostAt);
+        }
+
+        /// <summary>
+        /// <paramref name="code"/> with each interpolated string of it as the code its holes hold, each hole between braces: what else the string writes - its quotes, its text, a hole's format - is spaces, so
+        /// every character of code, and every line, stands where it stood; a directive's line is spaces too, for it is no code and would have a lexer leave some of the rest out. A lexer reads the whole of it on one level.
+        /// </summary>
+        public static string Flat(string code)
+        {
+            var nesting = new Nesting(CodeText.Of(code)) { _flat = code.ToCharArray() };
+            nesting.Read();
+            return new string(nesting._flat);
         }
 
         /// <summary>
@@ -5550,6 +5648,15 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
             return new StrongBox<long>((dollars > 0 ? dollars + brackets : 0) + Math.Max(directive, line));
         }).Value;
 
+        /// <summary>What stands from <paramref name="from"/> to the read is no code: spaces, but for its line breaks, and <paramref name="brace"/> last where it opens or closes a hole.</summary>
+        private void Blank(long from, char? brace = null)
+        {
+            for (var at = from; _flat is not null && at < _at; at++)
+            {
+                _flat[at] = brace is { } last && at == _at - 1 ? last : _flat[at] is '\r' or '\n' ? _flat[at] : ' ';
+            }
+        }
+
         private long Depth => _levels + _held + _expression + _statement + _angles;
 
         private bool Active => !_branches.TryPeek(out var branch) || branch.Active;
@@ -5564,7 +5671,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 }
                 else if (_frames.TryPeek(out var top) && top.Kind == Frame.Interpolated)
                 {
+                    var (from, frames) = (_at, _frames.Count);
                     StringPart(top);
+                    Blank(from, _frames.Count > frames ? '{' : null);
                 }
                 else
                 {
@@ -5653,6 +5762,14 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
             if (character == '#' && _lineStart && _holes == 0)
             {
+                if (_flat is not null)
+                {
+                    var from = _at;
+                    _at = LineEnd(from);
+                    Blank(from);
+                    return;
+                }
+
                 Directive();
                 return;
             }
@@ -6088,6 +6205,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
                 if (run >= top.Dollars)
                 {
+                    Blank(_at - run, '}');
                     Pop(top);
                     _holes--;
                 }
@@ -6109,7 +6227,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// <summary>A hole's format, after its colon: no code, to the hole's end - or the string's, where a line ends a regular one.</summary>
         private void Format(Frame hole)
         {
-            _at++;
+            var from = _at++;
 
             while (_at < _text.Length)
             {
@@ -6122,6 +6240,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                     if (run >= hole.Dollars)
                     {
                         _at += hole.Dollars;
+                        Blank(from, '}');
                         Pop(hole);
                         _holes--;
                         return;
@@ -6133,6 +6252,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
                 if ((character is '\r' or '\n' || character == '"') && hole.Quotes == 1 && !hole.Verbatim)
                 {
+                    Blank(from, '}');
                     Pop(hole);
                     _holes--;
                     return;
@@ -6149,6 +6269,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// </summary>
         private void OpenString()
         {
+            var from = _at;
             var verbatim = Peek(0) == '@';
             _at += verbatim ? 1 : 0;
 
@@ -6183,6 +6304,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                 return;
             }
 
+            Blank(from);
             Push(new Frame(Frame.Interpolated, _expression, _statement, _initializes, false) { Quotes = quotes, Dollars = quotes >= 3 ? dollars : 1, Verbatim = verbatim });
         }
 

@@ -169,6 +169,30 @@ public sealed class CodeGraphTreeRoot
         }
     }
 
+    /// <summary>
+    /// The first link <paramref name="path"/> goes through, from the tree's root: the path itself, or the folder it stands below, that leads elsewhere (<see cref="LeadsTo"/>); null where it goes through none. One look for each folder
+    /// of the path, up to that one.
+    /// </summary>
+    /// <param name="path">A path from the tree's root, with forward separators.</param>
+    internal string? LinkOf(string path)
+    {
+        for (var end = path.IndexOf('/', StringComparison.Ordinal); ; end = path.IndexOf('/', end + 1))
+        {
+            Work.Step();
+            var at = end < 0 ? path : path[..end];
+
+            if (at.Length > 0 && !Paths.Equals(LeadsTo(at), at))
+            {
+                return at;
+            }
+
+            if (end < 0)
+            {
+                return null;
+            }
+        }
+    }
+
     /// <summary>How the tree's paths compare where it stands.</summary>
     internal StringComparer Paths => _paths.Value;
 

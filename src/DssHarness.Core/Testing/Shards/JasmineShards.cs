@@ -86,6 +86,12 @@ public sealed class JasmineShards : ITestShardStrategy
     /// <summary>What the reporter names a spec its run left out by, apart from the specs it ran.</summary>
     private const string Excluded = "excluded";
 
+    /// <summary>What the reporter names each failure of the run by that is no spec's.</summary>
+    private const string Outside = "outside";
+
+    /// <summary>What jasmine ends with where its run failed (<c>exitCodeForStatus</c>).</summary>
+    private const int Failed = 3;
+
     private const string Chosen = "with which it chooses its specs again in each shard, and only the last given is read";
     private const string Workers = "with which it runs its spec files in workers of its own, and a shard's report is one process's";
     private const string Stops = "with which it stops at its first failure, and a shard would report fewer than it was dealt";
@@ -96,6 +102,81 @@ public sealed class JasmineShards : ITestShardStrategy
     /// <inheritdoc/>
     /// <remarks>The reporter of ours is jasmine's only one, and prints a line a spec and no summary of jasmine's.</remarks>
     public bool PrintsItsSummary => false;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of jasmine 7.0.0's own code and jasmine-core 7.0.2's: a run is <c>failed</c>, and ends 3, where a spec failed, or
+    /// where a suite's own expectations or the run's did - what an <c>afterAll</c> threw, say - which jasmine tells its reporter
+    /// apart and the reporter given it names apart. It ends 1 at an error of its own, what its global teardown threw among them,
+    /// 2 where the run was not complete, and 4 where Node.js ended before it did. Its report names no version, so jasmine is
+    /// asked its own once nothing else leaves the run untold; jasmine-core's is of the same line, for jasmine takes no other.
+    /// </remarks>
+    public string? Tells
+        => $"its exit code {Failed}, which it ends with where its run failed - and with none of its other codes: 1 at an error of its own, 2 where its run was not complete, "
+            + "4 where Node.js ended before it did - where the report the reporter it is given wrote holds an outcome of each spec it was dealt and names no failure outside a spec, as "
+            + $"what a suite or the run set up or took down is, and jasmine says it is a final release {Releases.Said}, asked by its version command";
+
+    /// <summary>The releases of jasmine whose own code was read for what a run of it ends with.</summary>
+    private static readonly RunnerReleases Releases = RunnerReleases.Lines("jasmine", new Version(7, 0));
+
+    /// <summary>What the line jasmine says its own version on begins with, before jasmine-core's.</summary>
+    private const string VersionLine = "jasmine v";
+
+    /// <inheritdoc/>
+    public async Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (Beyond(ended) is { } beyond)
+        {
+            return beyond;
+        }
+
+        var start = StartOf(ended.Tests, ended.Command)!;
+
+        return await Releases.UnreadAsync(ended, start.Program, [.. start.Before, "version"], Version, cancellationToken).ConfigureAwait(false);
+
+        static string? Version(string answer)
+            => answer.Split('\n').FirstOrDefault(line => line.StartsWith(VersionLine, StringComparison.Ordinal)) is { } line ? line[VersionLine.Length..].Trim() : null;
+    }
+
+    /// <summary>Why a run that failed, as <paramref name="ended"/> says of itself, may have failed beyond its red specs; <see langword="null"/> where it says nothing of it.</summary>
+    private static string? Beyond(RedRunEnded ended)
+    {
+        if (ended.ExitCode != Failed)
+        {
+            return $"jasmine ended {ended.Code}, and it ends {Failed} where a spec failed";
+        }
+
+        if (ended.Unreported is { } unreported)
+        {
+            return $"jasmine ends {Failed} where a spec failed, and {unreported}";
+        }
+
+        var outside = new List<string>();
+        var unread = ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream => outside.AddRange(Named(stream, Outside)));
+
+        return (unread ?? (outside.Count > 0 ? $"its run failed outside its specs too, in {ReportText.Apart(outside)}" : null)) is { } why ? $"jasmine ends {Failed} where a spec failed, and {why}" : null;
+    }
+
+    /// <summary>What the reporter's report names by <paramref name="property"/>, each by its value, in its order.</summary>
+    private static IEnumerable<string> Named(Stream report, string property)
+    {
+        var values = new List<string>();
+
+        using var text = new StreamReader(report, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        using var reader = JUnitReport.ReaderOf(text);
+
+        JUnitReport.ElementsOf(reader, () => reader.LocalName == "property", element =>
+        {
+            if ((string?)element.Attribute("name") == property && (string?)element.Attribute("value") is { } value)
+            {
+                values.Add(value);
+            }
+        });
+
+        return values;
+    }
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jasmine];
@@ -204,16 +285,7 @@ public sealed class JasmineShards : ITestShardStrategy
 
         try
         {
-            using var text = new StreamReader(UnfollowedFiles.OpenRead(tests.Files, run.Results, report), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            using var reader = JUnitReport.ReaderOf(text);
-
-            JUnitReport.ElementsOf(reader, () => reader.LocalName == "property", property =>
-            {
-                if ((string?)property.Attribute("name") == Excluded && (string?)property.Attribute("value") is { } name && !listed.Contains(name))
-                {
-                    unlisted.Add(name);
-                }
-            });
+            unlisted.UnionWith(Named(UnfollowedFiles.OpenRead(tests.Files, run.Results, report), Excluded).Where(name => !listed.Contains(name)));
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is XmlException or LinkOnTheWayException or NotSupportedException)
         {

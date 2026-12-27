@@ -514,6 +514,7 @@ public sealed class StepStartsTests
     [InlineData(true, "await begun[at].Task.WaitAsync(cancel);")]
     [InlineData(false, "await begun.Task.WaitAsync(Bound, Token);")]
     [InlineData(false, "await begun.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);")]
+    [InlineData(false, "await begun.Task.WaitAsync(TestBound.Hang, cancel);")]
     [InlineData(true, "await new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;")]
     [InlineData(true, "var before = failed[at].Task;", "await before.ConfigureAwait(false);")]
     [InlineData(false, "var before = failed[at].Task;", "await before.WaitAsync(Bound, Token);")]
@@ -732,7 +733,7 @@ public sealed class StepStartsTests
     /// </summary>
     private static IEnumerable<string> Unheld(IEnumerable<string> lines)
     {
-        const string Unbounded = @"(?!\.WaitAsync\((?:[Bb]ound|TimeSpan))";
+        const string Unbounded = @"(?!\.WaitAsync\((?:[Bb]ound|TestBound|TimeSpan))";
         string[] raw =
         [
             $"{nameof(TaskCompletionSource)}<{nameof(FlowStepResult)}>",

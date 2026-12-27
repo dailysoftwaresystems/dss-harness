@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.RegularExpressions;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
@@ -5,6 +7,7 @@ using DssHarness.Core.Legs;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Execution;
 
@@ -47,6 +50,50 @@ public sealed record SlotEntry(
     /// <summary>The entry as a waiting leg names who holds a slot: its tree, as a lock names it, then the process.</summary>
     public string Describe()
         => $"{RunLock.TreeNamed(Host, Tree, Variant)} (leg '{Leg}', {Command}, {ProcessHolders.Describe(ProcessId, RunId, AskedUtc)})";
+
+    /// <summary>
+    /// <paramref name="text"/> as a model is told it: no holder named in it, as <see cref="Describe"/> names one, for its tree and its run may be another repository's. The one owner
+    /// of it, read of the words themselves: whichever refusal they are of - a leg's, a phase's, an arm's, one a host sent back - and whatever they were put into since.
+    /// </summary>
+    /// <param name="text">The words, which a person reads whole.</param>
+    internal static string Unnamed(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        var told = new StringBuilder();
+        var from = 0;
+
+        foreach (var after in AfterTheTree.Matches(text).Cast<Match>())
+        {
+            _ = told.Append(text, from, Opening(text, from, after.Index) - from).Append("another leg or run of this machine");
+            from = after.Index + after.Length;
+        }
+
+        return from == 0 ? text : told.Append(text, from, text.Length - from).ToString();
+    }
+
+    /// <summary>All <see cref="Describe"/> says after its tree, from the quote that ends it to the time that ends a holder.</summary>
+    private static readonly Regex AfterTheTree = LinearRegex.Compile(
+        @"'( variant '[^'\n]*')? on [^('\n]+ \(leg '[^'\n]*', [^,\n]+, pid [0-9]+, [^,\n]+, since [0-9-]+ [0-9:]+Z\)");
+
+    /// <summary>
+    /// Where the tree that ends at <paramref name="end"/> is opened: at the last quote before it, none before <paramref name="from"/>, that begins a rooted path, which one
+    /// within a path does not. Where none does, at <paramref name="end"/>.
+    /// </summary>
+    private static int Opening(string text, int from, int end)
+    {
+        for (var at = end - 1; at >= from; at--)
+        {
+            if (text[at] == '\''
+                && (at == 0 || char.IsWhiteSpace(text[at - 1]))
+                && (text[at + 1] is '/' or '~' or '\\' || (char.IsAsciiLetter(text[at + 1]) && text[at + 2] == ':')))
+            {
+                return at;
+            }
+        }
+
+        return end;
+    }
 }
 
 /// <summary>
@@ -209,15 +256,16 @@ internal sealed record RoomStanding(bool Fits, DiskSpace? Disk, long Claimed, IR
     /// </summary>
     /// <param name="room">What is needed.</param>
     /// <param name="who">What needs it, as the line names it.</param>
+    /// <param name="names">Whether those that claim the rest are named, as a person is told them, or counted, as a model is.</param>
     /// <exception cref="InvalidOperationException">The room was not read.</exception>
-    public string Describe(RoomNeed room, string who = "this leg")
+    public string Describe(RoomNeed room, string who = "this leg", bool names = true)
     {
         ArgumentNullException.ThrowIfNull(room);
 
         var disk = Disk ?? throw new InvalidOperationException("A room that was not read says nothing of what it holds.");
         var beside = Claimants.Count == 0
             ? string.Empty
-            : $", beside ~{DiskSpace.Size(Claimed)} claimed by {string.Join("; ", Claimants.Select(claimant => claimant.Describe()))}";
+            : $", beside ~{DiskSpace.Size(Claimed)} claimed by {(names ? string.Join("; ", Claimants.Select(claimant => claimant.Describe())) : $"{ReportText.Counted(Claimants.Count, "other")} on this machine")}";
 
         return disk.Against(DiskSpace.Needs(who, room.Bytes, room.Source), room.Where, beside);
     }

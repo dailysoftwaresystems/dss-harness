@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Xml.Linq;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Mutations;
@@ -20,6 +21,123 @@ public sealed class AffectedProofJudgeTests
     private const string Arm = "arm-1";
 
     private static readonly AffectedAsk Ask = new("item-1", "cart", [], AffectedAnswer.None);
+
+    /// <summary>
+    /// What each runner really reported of a whole run is judged by the listing its strategy makes of the same project:
+    /// reddened one at a time, each test is outside a selection that ran every unit's tests but those found by its name, alone;
+    /// outside none that ran them too; and placed nowhere, never outside, where the report's form writes it otherwise than the
+    /// runner lists it. Red where a strategy reads its runner's report by a name its listing does not hold, or a form's own
+    /// name of a part of a test - a section, a subcase - is taken for a test that did not run.
+    /// </summary>
+    /// <param name="strategy">The strategy, by its type's name.</param>
+    /// <param name="report">The report, below <c>fixtures/shards</c>.</param>
+    /// <param name="found">How many names of the listing the report's tests are found by.</param>
+    /// <param name="nowhere">Each test of the report the listing holds by no name.</param>
+    [Theory]
+    [InlineData(nameof(BoostTestShards), "boost/whole-report.xml", 28)]
+    [InlineData(nameof(BoostTestShards), "boost/whole-junit.xml", 26, "shop.cart.sells", "adds_two", "a__b___c___d___e___f___g__h")]
+    [InlineData(nameof(Catch2Shards), "catch2/report.xml", 22, "over two lines")]
+    [InlineData(nameof(Catch2Shards), "catch2/whole-junit.xml", 21, "units.exe.global.over two lines")]
+    [InlineData(nameof(CtestShards), "ctest/results.xml", 5)]
+    [InlineData(nameof(DartShards), "dart/report.jsonl", 4)]
+    [InlineData(nameof(DoctestShards), "doctest/whole-report.xml", 24)]
+    [InlineData(nameof(DoctestShards), "doctest/whole-junit.xml", 24)]
+    [InlineData(nameof(FlutterShards), "flutter/report.jsonl", 4)]
+    [InlineData(nameof(GoogleTestShards), "googletest/report.xml", 21)]
+    [InlineData(nameof(JestShards), "jest/report.json", 5)]
+    [InlineData(nameof(MochaShards), "mocha/whole.json", 18)]
+    [InlineData(
+        nameof(NodeTestShards),
+        "node/junit.xml",
+        0,
+        "cart > adds",
+        "cart > removes",
+        "cart > when empty > counts nothing",
+        "cart > when empty > is pending by option",
+        "cart > when empty > is a todo",
+        "cart > waits",
+        "cart > fails",
+        "cart > skips itself",
+        "special (chars) [here] + * ? ^ $ | \\ / > a.b|c (d) [e] f+ g* h? i$ j^ k\\l /m",
+        "special (chars) [here] + * ? ^ $ | \\ / > adds",
+        "special (chars) [here] + * ? ^ $ | \\ / > café ✓",
+        "counts",
+        "test\\helper.js",
+        "order > holds rows > a|b",
+        "order > holds rows > c & d",
+        "order > multiplies")]
+    [InlineData(nameof(PestShards), "pest/whole-junit.xml", 5)]
+    [InlineData(nameof(PhpUnitShards), "phpunit/report.xml", 5)]
+    [InlineData(nameof(PlaywrightShards), "playwright/report.json", 11)]
+    [InlineData(nameof(PytestShards), "pytest/whole-junit.xml", 35)]
+    [InlineData(nameof(PytestShards), "pytest/whole-xunit2.xml", 35)]
+    [InlineData(nameof(TestingPlatformShards), "testing-platform/T.trx", 15)]
+    [InlineData(nameof(VitestShards), "vitest/report.json", 5)]
+    [InlineData(nameof(VstestShards), "vstest/T.trx", 15)]
+    [InlineData(nameof(XunitShards), "xunit-v3/T.trx", 15)]
+    public async Task EachRunnersOwnReport_IsJudgedByTheListingOfItsProject(string strategy, string report, int found, params string[] nowhere)
+    {
+        const string Root = @"D:\a\app\app";
+        var serving = TestShardStrategies.All.Single(one => one.GetType().Name == strategy);
+        var place = ShardedTests.FoundIn(await ListedAsync(serving), serving, new SourceFiles(new HarnessFactory().FileSystem, Root));
+        var tests = new List<ReportedTest>();
+
+        Assert.Null(ResultFiles.ReadTests(() => File.OpenRead(ShardFixtures.PathOf(report)), test => tests.Add(test with { Red = false, Ran = true })));
+        tests.RemoveAll(test => test.Loaded);
+
+        var told = tests.ToLookup(place, StringComparer.Ordinal);
+
+        foreach (var name in told)
+        {
+            var red = name.First() with { Red = true };
+            List<ReportedTest> whole = [.. tests.Where(test => test != name.First()), red];
+            var (outside, unplaced) = AffectedProof.RedOutside(whole, tests.Except(name), place);
+
+            Assert.Equal(name.Key is null ? [] : [red], outside);
+            Assert.Equal(name.Key is null ? [red] : [], unplaced);
+            Assert.Empty(AffectedProof.RedOutside(whole, tests, place).Outside);
+        }
+
+        Assert.Equal((found, string.Join('\n', nowhere)), (told.Count(name => name.Key is not null), string.Join('\n', told[null!].Select(test => test.Joined).Distinct())));
+    }
+
+    /// <summary>
+    /// What <paramref name="strategy"/> lists of the project its captured reports are of: its fixture's, but where that is of
+    /// another project than the captures, what was captured of its listing.
+    /// </summary>
+    private static async Task<TestListing> ListedAsync(ITestShardStrategy strategy)
+    {
+        if (strategy is CtestShards)
+        {
+            using var listed = JsonDocument.Parse(ShardFixtures.Text("ctest", "show-only.json"));
+
+            return new TestListing([.. listed.RootElement.GetProperty("tests").EnumerateArray().Select(test => new TestUnit(test.GetProperty("name").GetString()!, []))]);
+        }
+
+        if (strategy is Catch2Shards)
+        {
+            // It refuses to list this program, which has a name of two lines, and an attribute, as its reports write it in, holds no line break.
+            return new TestListing([.. XDocument.Parse(ShardFixtures.Text("catch2", "list.xml")).Descendants("Name").Select(name => new TestUnit(name.Value, []))]);
+        }
+
+        if (strategy is VitestShards)
+        {
+            using var captures = new ShardCaptures();
+
+            return await captures.ListedAsync("vitest", TestContext.Current.CancellationToken);
+        }
+
+        var lister = typeof(AffectedProofJudgeTests).Assembly.GetTypes().Single(type => !type.IsAbstract && type.IsAssignableTo(typeof(IListsItsFixture<>).MakeGenericType(strategy.GetType())));
+        var fixture = (IListsItsFixture)Activator.CreateInstance(lister)!;
+
+        using (fixture as IDisposable)
+        {
+            return await fixture.ListedAsync(TestContext.Current.CancellationToken);
+        }
+    }
+
+    /// <summary>A test's place where every name <paramref name="strategy"/> lists one by is a unit's.</summary>
+    private static Func<ReportedTest, string?> Placing(ITestShardStrategy strategy) => test => strategy.ListedAs(test).FirstOrDefault();
 
     /// <summary>
     /// A report of a run that the system ends the reading of - fails, denies or aborts - is a report that could not be read,
@@ -72,7 +190,7 @@ public sealed class AffectedProofJudgeTests
         IReadOnlyList<ReportedTest> selected =
         [
             new ReportedTest("Ran", "Shop.Cart", 0.1) { Red = true },
-            new ReportedTest("Ran", "Shop.Outer.Inner", 0.1) { Red = true },
+            new ReportedTest("Ran", "Shop.Outer+Inner", 0.1) { Red = true },
             new ReportedTest("Skipped", "Shop.Price", 0, Ran: false),
             new ReportedTest("test/a_test.dart", null, 0, Ran: false) { Loaded = true, Red = true },
         ];
@@ -98,7 +216,7 @@ public sealed class AffectedProofJudgeTests
         ];
         IReadOnlyList<ReportedTest> selected = [new ReportedTest("adds", "cart", 0.1) { Source = "src/a.test.js", Red = true }];
 
-        var (outside, unplaced) = AffectedProof.RedOutside(whole, selected, new JestShards().ListedAs);
+        var (outside, unplaced) = AffectedProof.RedOutside(whole, selected, Placing(new JestShards()));
 
         Assert.Equal(["cart.adds in 'src/b.test.js'"], outside.Select(test => AffectedProof.Said(test)));
         Assert.Empty(unplaced);
@@ -114,7 +232,7 @@ public sealed class AffectedProofJudgeTests
             new ReportedTest("cart adds", null, 0.1) { Red = true },
         ];
 
-        var (outside, unplaced) = AffectedProof.RedOutside(whole, [new ReportedTest("cart adds", null, 0.1) { Red = true }], new MochaShards().ListedAs);
+        var (outside, unplaced) = AffectedProof.RedOutside(whole, [new ReportedTest("cart adds", null, 0.1) { Red = true }], Placing(new MochaShards()));
 
         Assert.Empty(outside);
         Assert.Equal(["cart \"before all\" hook in 'b.spec.js'"], unplaced.Select(test => AffectedProof.Said(test)));
@@ -152,7 +270,7 @@ public sealed class AffectedProofJudgeTests
                 (ProofVerdicts.Unjudged, $"the leg's whole run came to {Verdicts.Display(LegVerdict.Unwitnessed)}, not to a pass or a failure its reports say whole: its build proves nothing"),
                 (ProofVerdicts.Unjudged, "1 test(s) of the leg's whole run crashed, and what a crashed process ran may be on no report"),
                 (ProofVerdicts.Unjudged, "the leg's whole run failed, and its reports name no test that did not pass, so what reddened is on none of them: exited 1"),
-                (ProofVerdicts.Unjudged, "the leg's whole run says 'cart \"before all\" hook in 'b.spec.js'' did not pass, and names no unit mocha lists it by - a hook's failure, or a test no listing holds - so which tests the arm reddens is not wholly known"),
+                (ProofVerdicts.Unjudged, "the leg's whole run says 'cart \"before all\" hook in 'b.spec.js'' did not pass, and names no unit mocha lists it by - a hook's failure, a test no listing holds, or a name its report's form writes otherwise - so which tests the arm reddens is not wholly known"),
             ],
             new[] { whole, unrun, torn, unwitnessed, crashed, unread, hook }.Select(entry => (entry.Verdict, entry.Detail)));
     }
@@ -187,12 +305,12 @@ public sealed class AffectedProofJudgeTests
         Assert.Equal(["cart.adds in 'src/a.test.js'", "order.pays in 'src/b.test.js'"], nothing.Missed.Select(miss => miss.Test));
     }
 
-    /// <summary>The names a runner keyed by a test's whole name alone lists a reported test by.</summary>
-    private static IEnumerable<string> ByName(ReportedTest test) => [test.Full];
+    /// <summary>The name a runner keyed by a test's whole name alone lists a reported test by.</summary>
+    private static string? ByName(ReportedTest test) => test.Full;
 
     /// <summary>What <paramref name="runner"/> chose of the leg: <paramref name="units"/> of its three, for the changes.</summary>
     private static AffectedLeg Chose(string runner, params string[] units)
-        => new("native", 3, [.. units.Select(unit => new AffectedUnit(unit, AffectedSources.Changes, [], [], []))], [], Whole: false) { Runner = runner };
+        => new("native", 3, [.. units.Select(unit => new AffectedUnit(unit, AffectedSources.Changes, [], [], []))], [], Whole: false) { Runner = runner, Found = TestShardStrategies.All.SingleOrDefault(one => one.Runner == runner) is { } strategy ? Placing(strategy) : null };
 
     /// <summary>The leg's line of a run that came to <paramref name="verdict"/>.</summary>
     private static LegEntry Line(LegVerdict verdict, string detail = "", ResultDigest? digest = null)

@@ -83,7 +83,7 @@ public static class HostCopies
 
         return string.Equals(Whole(treeRoot), Whole(layout.MainCheckoutRoot), comparison)
             ? repositoryPath
-            : ForWorktree(repositoryPath, NameOf(worktreesDirectory, treeRoot, comparison));
+            : ForWorktree(repositoryPath, NameOf(layout, worktreesDirectory, treeRoot, comparison));
     }
 
     /// <summary>The copy a worktree kept under <paramref name="name"/> has beside the main copy at <paramref name="repositoryPath"/>.</summary>
@@ -110,9 +110,11 @@ public static class HostCopies
     /// <summary>
     /// The name a tree's copies are kept under. A worktree under the root keeps its address's
     /// (<see cref="WorktreeAddress.CopyName"/>): its own name, or its orchestrator's and its own joined by two hyphens, so
-    /// two orchestrators' agents of one name keep copies apart. Any other tree keeps its directory's, spelt as a
-    /// worktree's name is - lower-case letters and digits, and a hyphen for each run of anything else.
+    /// two orchestrators' agents of one name keep copies apart. A tree a run made in its own temp keeps the run's before its
+    /// own (<see cref="InARunsTemp"/>). Any other tree keeps its directory's, spelt as a worktree's name is
+    /// (<see cref="Spelt"/>).
     /// </summary>
+    /// <param name="layout">The repository the tree belongs to.</param>
     /// <param name="worktreesDirectory">The worktrees root, as configured.</param>
     /// <param name="treeRoot">The tree, as written or with its links resolved, as git names one.</param>
     /// <param name="comparison">How this machine compares paths.</param>
@@ -121,15 +123,66 @@ public static class HostCopies
     /// where it leads: git names a tree by where it resolved, and a leg by the path it was configured with, and the two
     /// must name one copy alike.
     /// </remarks>
-    public static string NameOf(string worktreesDirectory, string treeRoot, StringComparison comparison)
+    public static string NameOf(HarnessLayout layout, string worktreesDirectory, string treeRoot, StringComparison comparison)
     {
+        ArgumentNullException.ThrowIfNull(layout);
+
         if (AddressOf(worktreesDirectory, treeRoot, comparison) is { } address)
         {
             return address.CopyName;
         }
 
-        var leaf = Path.GetFileName(Path.TrimEndingDirectorySeparator(treeRoot));
-        var name = NotANameCharacter.Replace(leaf.ToLowerInvariant(), "-").Trim('-');
+        return InARunsTemp(layout.OrchestratorsDirectory, treeRoot, comparison) ?? Spelt(Path.GetFileName(Path.TrimEndingDirectorySeparator(treeRoot)));
+    }
+
+    /// <summary>
+    /// The name the copies of a tree a run made in its own temp are kept under - the copy its red tests are run again in, one
+    /// a sweep runs on - or <see langword="null"/> where the tree is none: the run's, <c>temp</c> and the tree's own, joined
+    /// by two hyphens. Every run names those trees alike, so named by the tree alone two runs under way would claim one copy
+    /// on a host, and the second be refused it; and three names are no worktree's address, which holds two at most, so an
+    /// agent's name never makes one its worktree's.
+    /// </summary>
+    /// <param name="runs">The directory the runs are kept in, which may be a link.</param>
+    /// <param name="treeRoot">The tree, as written or with its links resolved, as git names one.</param>
+    /// <param name="comparison">How this machine compares paths.</param>
+    private static string? InARunsTemp(string runs, string treeRoot, StringComparison comparison)
+    {
+        var tree = Path.TrimEndingDirectorySeparator(treeRoot);
+
+        if (Path.GetDirectoryName(tree) is not { } temp
+            || !string.Equals(Path.GetFileName(temp), HarnessLayout.OrchestratorTempDirectoryName, comparison)
+            || Path.GetDirectoryName(temp) is not { } run
+            || Path.GetDirectoryName(run) is not { } above)
+        {
+            return null;
+        }
+
+        return string.Equals(Whole(above), Whole(runs), comparison) || LeadsTo(runs, above, comparison)
+            ? string.Join(WorktreeAddress.CopySeparator, Spelt(Path.GetFileName(run)), HarnessLayout.OrchestratorTempDirectoryName, Spelt(Path.GetFileName(tree)))
+            : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="directory"/> is where <paramref name="spelt"/> leads, every link along either followed; no
+    /// where the links lead round to themselves - but never where either leads past a place the walk could not see past, which
+    /// is raised, naming the place (<see cref="UntoldPathException"/>).
+    /// </summary>
+    private static bool LeadsTo(string spelt, string directory, StringComparison comparison)
+    {
+        try
+        {
+            return string.Equals(LinkPaths.Resolve(spelt), LinkPaths.Resolve(directory), comparison);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return false;
+        }
+    }
+
+    /// <summary>A directory's name as a copy's name spells it: lower-case letters and digits, and a hyphen for each run of anything else.</summary>
+    private static string Spelt(string directory)
+    {
+        var name = NotANameCharacter.Replace(directory.ToLowerInvariant(), "-").Trim('-');
 
         return name.Length > 0 ? name : "worktree";
     }
@@ -1085,6 +1138,32 @@ public sealed class HostCopyRecord(IFileSystem fileSystem, StringComparison path
     }
 
     /// <summary>
+    /// Every copy recorded of a tree at <paramref name="directory"/>, or inside it: as it is spelt, or where it leads, for a
+    /// tree is recorded as git names it, its links resolved, and a directory on the way may be a link.
+    /// </summary>
+    /// <param name="layout">The repository.</param>
+    /// <param name="directory">The directory, a whole path of this machine, whether or not it is there still.</param>
+    /// <param name="records">What the deletion this is asked for has read already.</param>
+    /// <exception cref="HarnessException">As <see cref="All"/> says.</exception>
+    /// <exception cref="UntoldPathException">Where the directory leads cannot be told past a place.</exception>
+    public IReadOnlyList<HostCopyEntry> Under(HarnessLayout layout, string directory, RemovalRecords records)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentNullException.ThrowIfNull(records);
+
+        var all = records.CopiesOf(this, layout).All;
+
+        if (all.Count == 0)
+        {
+            return all;
+        }
+
+        var leadsTo = _fileSystem.ResolveLinks(directory);
+
+        return [.. all.Where(entry => PathContainment.IsInsideOrSame(directory, entry.Tree, _pathComparison) || PathContainment.IsInsideOrSame(leadsTo, entry.Tree, _pathComparison))];
+    }
+
+    /// <summary>
     /// How the record's file stands now, or <see langword="null"/> where none does or it cannot be looked at: what a reader that
     /// keeps what it read asks before it takes the record for what it was (<see cref="Worktrees.RemovalRecords"/>). Every change
     /// of the record writes its file anew, one of an entry's place beside it among them.
@@ -1237,6 +1316,7 @@ public sealed class RecordedCopies
     public RecordedCopies(IReadOnlyList<HostCopyEntry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
+        All = entries;
 
         foreach (var entry in entries)
         {
@@ -1245,6 +1325,9 @@ public sealed class RecordedCopies
 
         _byName = entries.ToLookup(entry => entry.Worktree, StringComparer.Ordinal);
     }
+
+    /// <summary>Every copy recorded, in the order they were recorded.</summary>
+    public IReadOnlyList<HostCopyEntry> All { get; }
 
     /// <summary>Every copy recorded under the name <paramref name="worktree"/>, of whichever tree, in the order they were recorded.</summary>
     /// <param name="worktree">The name the copies are kept under.</param>

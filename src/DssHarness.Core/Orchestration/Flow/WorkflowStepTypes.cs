@@ -216,6 +216,7 @@ public static class WorkflowStepTypes
                 new("backoffSeconds", $"seconds the step waits before it is tried again after its agent failed, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, the workflow's backoffSeconds"),
                 new("onPreExisting", $"the step of the flow's top level that triages each issue this step reports as there before the run; one that says raised: {WorkflowStep.RaisedByPreExisting}"),
                 new("filesIssues", "the step's agent files, changes and closes the issues the repository keeps for later, with file_issue, amend_issue and close_issue, and search_issues gives it those too; it takes access: write, a step that goes on with this one's work is given the same and names it not, and where the repository keeps no anchor registry with citationRoots nothing is given"),
+                new("namesTests", $"which audit the step is, whose answer names tests for the run's work items in a list, {FlowTestNames.TestsMember}, of {{ {FlowTestNames.ItemMember}, {FlowTestNames.TestsMember} }}, that its schema requires: {Testing.Affected.AffectedNamers.PlanAudit}, before an item is built, whose names run in the item's test steps and at the gate; or {Testing.Affected.AffectedNamers.SelfAudit}, of what was built, whose names run at the next gate. One no change chose and that fails is told as one the code graph missed, with who named it"),
                 new("raised", $"{WorkflowStep.RaisedByPreExisting}: the step is raised once for each issue a step reports as there before the run, and never scheduled; {WorkflowStep.RaisedByPlan}: it is raised once for each question answered {FlowQuestions.Plan}, and its answer - a title, days and a plan - is written to a file the person is given"),
                 new("onAddress", $"{WorkflowStep.Recover}: an issue the step decides to fix is given to the workflow's recover, which fixes it at its root; required beside raised: {WorkflowStep.RaisedByPreExisting}"),
             ],
@@ -288,7 +289,7 @@ public static class WorkflowStepTypes
             [],
             null,
             "RefreshStepRunner: IAgentService.RefreshAsync, ItemChanges",
-            ["write main", "write its target"],
+            ["read main", "write its target"],
             null),
         new(
             "rebase",
@@ -442,6 +443,8 @@ public static class WorkflowStepTypes
                 new("options", "the answers it offers"),
                 new("text", "the options that need a text with them"),
                 new("person", "only a person may answer, and no configuration answers beforehand"),
+                new("anotherRound", "the options that have the loop around the step go round once more, past its bound too; only with person: true"),
+                new("endsTheLoop", "the options that end the loop the step is directly in as it stands, though its until reads false: what its leftover names is what it left"),
                 new("questions", "an expression yielding a list of questions to show under the step's own") { Reading = KeyReading.Expression },
                 new("preAnswer", "answers the person gave beforehand with the run's input") { Keys = PreAnswerKeys },
             ],
@@ -721,7 +724,8 @@ public static class WorkflowStepTypes
         ("unsharded", ListOf(ObjectOf(("leg", Text), ("legs", ListOf(Text)), ("program", Text), ("shards", WholeNumber)))),
         ("dirtyPaths", ListOf(Text)),
         ("openAgents", UntypedList),
-        ("inFlight", UntypedList));
+        ("inFlight", UntypedList),
+        ("itemSizes", ListOf(Text)));
 
     /// <summary>
     /// What a step that runs legs answers - <c>build</c>, <c>test</c>, <c>run</c>, <c>shard-form</c> and, naming each red
@@ -787,8 +791,8 @@ public static class WorkflowStepTypes
     /// </summary>
     private static string IsolationOutput => ObjectOf(("mode", Text), ("mechanism", Text), ("version", Text), ("leaves", Text), ("anchorCost", Text), ("none", Text), ("readable", ListOf(Text)));
 
-    /// <summary>What a fold and a deletion answer: the paths written and deleted, the registries changed, and the ids of the rows applied.</summary>
-    private static string FoldOutput => ObjectOf(("written", ListOf(Text)), ("deleted", ListOf(Text)), ("registries", ListOf(Text)), ("rows", ListOf(Text)));
+    /// <summary>What a fold and a deletion answer: the paths written and deleted, the registries changed, the ids of the rows applied, and the lines the agent's own change added and took out, a line only moved counting for none - null where a side of it could not be read.</summary>
+    private static string FoldOutput => ObjectOf(("written", ListOf(Text)), ("deleted", ListOf(Text)), ("registries", ListOf(Text)), ("rows", ListOf(Text)), ("lines", ObjectOrNullOf(("added", WholeNumber), ("removed", WholeNumber))));
 
     /// <summary>
     /// What a sync of the codebase graph answers: the graph's directory, the view it synced and the commit and dirtiness
@@ -964,6 +968,7 @@ public static class WorkflowStepTypes
     [
         new("answer", "the answer, spelled as the question's options spell it") { Required = true },
         new("times", $"how often {string.Join(", ", WorkflowValidator.GoesOn.SkipLast(1))} or {WorkflowValidator.GoesOn[^1]} is given at one bound, from 1 to 20, before the question is asked of a person - or answered then; a handler's is counted over all its visits, whatever instance of its source asks"),
-        new("then", "the answer given once times are spent, one that ends the matter: accept, allow, merge, no, skip, fail or abort"),
+        new("while", $"{StepProgress.Word}, on contextLimit answered compact, in the place of times: the conversation is compacted as long as the last one came further than those before it - its tree is one none of them began on, or it read lines of a file or a symbol none before it had - and the first that did not is asked of a person, or answered then"),
+        new("then", "the answer given once times are spent, or the work comes no further, one that ends the matter: accept, allow, merge, no, skip, fail or abort"),
     ];
 }

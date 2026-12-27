@@ -92,7 +92,7 @@ public sealed class TestingPlatformShards : ITestShardStrategy
 
         if (ended.ExitCode != TestFailed)
         {
-            return $"dotnet test ended {(ended.ExitCode is { } code ? code.ToString(CultureInfo.InvariantCulture) : "otherwise than with a code of its own")}, "
+            return $"dotnet test ended {ended.Code}, "
                 + $"and it ends {TestFailed} only where each test application that failed ended {TestFailed}, as one does where a test failed";
         }
 
@@ -318,22 +318,25 @@ public sealed class TestingPlatformShards : ITestShardStrategy
         ArgumentNullException.ThrowIfNull(next);
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
 
-        var run = next();
-        var arguments = run.Command.Arguments;
-        var handed = DotnetTest.ApplicationsRead(arguments, tests.Files, tests.Start, tests.ApplicationsStart);
+        return TestApplications.Given(tests, listing, units, next, Before, DotnetTest.ApplicationsRead(tests.Command.Arguments, tests.Files, tests.Start, tests.ApplicationsStart));
 
-        // Where neither dotnet test's own arguments nor what the applications read give one - a property's, what follows
-        // --, a response file's, in any spelling they read it by - as the one owner of where they write reads it.
-        if (DotnetTest.ResultsDirectoryGiven(arguments, tests.Files, tests.Start, tests.ApplicationsStart) is null)
+        IReadOnlyList<string> Before(ShardRun run)
         {
-            arguments = DotnetTest.Added(arguments, tests.Files, tests.Start, DotnetOptions.ResultsDirectory, run.Results);
+            var arguments = run.Command.Arguments;
+
+            // Where neither dotnet test's own arguments nor what the applications read give one - a property's, what follows
+            // --, a response file's, in any spelling they read it by - as the one owner of where they write reads it.
+            if (DotnetTest.ResultsDirectoryGiven(arguments, tests.Files, tests.Start, tests.ApplicationsStart) is null)
+            {
+                arguments = DotnetTest.Added(arguments, tests.Files, tests.Start, DotnetOptions.ResultsDirectory, run.Results);
+            }
+
+            // What the applications are given follows where dotnet's own arguments end: at a '--' of the command's, or of a
+            // response file it names, as dotnet reads them (DotnetTest.Given).
+            IReadOnlyList<string> ends = DotnetTest.Given(arguments, tests.Files, tests.Start, applicationsStart: null).All(word => word.Own) ? [DotnetOptions.Ends] : [];
+
+            return [.. arguments, .. ends];
         }
-
-        // What the applications are given follows where dotnet's own arguments end: at a '--' of the command's, or of a
-        // response file it names, as dotnet reads them (DotnetTest.Given).
-        IReadOnlyList<string> ends = DotnetTest.Given(arguments, tests.Files, tests.Start, applicationsStart: null).All(word => word.Own) ? [DotnetOptions.Ends] : [];
-
-        return [TestApplications.Given(tests, listing, units, run, [.. arguments, .. ends], handed)];
     }
 
     /// <inheritdoc/>

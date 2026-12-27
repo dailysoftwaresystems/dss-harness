@@ -107,7 +107,7 @@ public static class WorkflowTemplates
     [
         "priority", "triage", "plan", "replan", "plan-update", "plan-audit", "item-audit",
         "anchors", "deferrals", "handoff",
-        "self-audit", "pr-body",
+        "self-audit", "way-on", "pr-body",
         "diagnose", "rediagnose", "redirect", "pre-existing", "fix-plan",
         "recommend", "status", "ask",
     ];

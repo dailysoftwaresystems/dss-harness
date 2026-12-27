@@ -5044,15 +5044,22 @@ internal sealed class CountingProcesses(IProcessRunner inner) : IProcessRunner
         }
     }
 
-    public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+    public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
     {
         lock (_started)
         {
             _started.Add(request);
         }
 
-        return inner.RunAsync(request, cancellationToken);
+        var result = await inner.RunAsync(request, cancellationToken);
+        _answered[request] = result;
+        return result;
     }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ProcessRequest, ProcessResult> _answered = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What <paramref name="request"/>, one of <see cref="Started"/>, was answered; null where it did not end with an answer.</summary>
+    public ProcessResult? AnswerTo(ProcessRequest request) => _answered.GetValueOrDefault(request);
 
     public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
 

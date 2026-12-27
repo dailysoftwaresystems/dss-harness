@@ -166,7 +166,7 @@ public static class AgentAttempt
             }
         }
 
-        return new AgentAttemptGoneOn(new AgentAttemptItems(reader.First ?? string.Empty, items, answers), reader.Reading, began);
+        return new AgentAttemptGoneOn(new AgentAttemptItems(reader.First ?? string.Empty, items, answers) { Handoff = reader.Handoff }, reader.Reading, began);
     }
 }
 
@@ -210,6 +210,12 @@ internal sealed class AgentAttemptReader(AgentAttemptReading reading, bool anew)
     /// <summary>The attempt's first prompt as it was sent; whole where its agent shares its task (<see cref="AgentPromptParts.WholeOf"/>); null where none was read yet.</summary>
     public string? First { get; private set; } = reading.First;
 
+    /// <summary>What the agent answered the handoff the newest run of the attempt asked of it; null where that run asked none, or was answered none.</summary>
+    public string? Handoff { get; private set; }
+
+    /// <summary>Another run of the attempt begins: what the one before it left is no longer the newest's.</summary>
+    public void NextRun() => Handoff = null;
+
     /// <summary>Where the reading stands after the events read so far.</summary>
     public AgentAttemptReading Reading
         => new(_attempt, _runs, First, _task, _envelopes.ToImmutable(), _turn, _before, _counted, _messages, _lastTurn);
@@ -227,6 +233,7 @@ internal sealed class AgentAttemptReader(AgentAttemptReading reading, bool anew)
         {
             case RunStarted run:
                 var began = false;
+                NextRun();
 
                 // A run of another attempt - or the first run the stream records - begins the newest attempt again.
                 if (anew && (!_runs || run.Attempt != _attempt))
@@ -271,6 +278,10 @@ internal sealed class AgentAttemptReader(AgentAttemptReading reading, bool anew)
 
             case ToolCallFinished finished:
                 return (null, finished, false);
+
+            case HandoffAnswered handed:
+                Handoff = handed.Answer;
+                return (null, null, false);
 
             case AssistantMessage message:
                 _messages++;
@@ -320,4 +331,8 @@ public sealed record AgentAttemptItem(int Turn, AssistantMessage? Agent = null, 
 /// <param name="First">The attempt's first prompt as it was sent: the run context and the task; empty where none was recorded.</param>
 /// <param name="Items">Its items, in the stream's order.</param>
 /// <param name="Answers">Each call's answer, by the call's id, as the stream holds it.</param>
-public sealed record AgentAttemptItems(string First, IReadOnlyList<AgentAttemptItem> Items, IReadOnlyDictionary<string, ToolCallFinished> Answers);
+public sealed record AgentAttemptItems(string First, IReadOnlyList<AgentAttemptItem> Items, IReadOnlyDictionary<string, ToolCallFinished> Answers)
+{
+    /// <summary>The handoff the agent left as the attempt's newest run ended; null where it left none.</summary>
+    public string? Handoff { get; init; }
+}

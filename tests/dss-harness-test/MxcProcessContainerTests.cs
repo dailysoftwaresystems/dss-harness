@@ -497,7 +497,7 @@ public sealed class MxcProcessContainerTests
                 Arguments = ["/d", "/c", "cd", "&", "echo", "%DSS_MXC_GIVEN%&", "exit", "/b", "7"],
                 WorkingDirectory = temp.Path,
                 Environment = new Dictionary<string, string?>(StringComparer.Ordinal) { ["DSS_MXC_GIVEN"] = "given" },
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
                 Contained = true,
                 Isolation = isolation,
             },
@@ -508,7 +508,7 @@ public sealed class MxcProcessContainerTests
                 FileName = Path.Combine(Environment.SystemDirectory, "sort.exe"),
                 StandardInput = ChildInput.Of("b\r\na\r\n"),
                 WorkingDirectory = temp.Path,
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
                 Contained = true,
                 Isolation = isolation,
             },
@@ -534,7 +534,7 @@ public sealed class MxcProcessContainerTests
             TestHost.ChildRequest("print-code-page") with
             {
                 WorkingDirectory = temp.Path,
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
                 Contained = true,
                 Utf8Console = true,
                 Isolation = new ProcessIsolation(new MxcProcessContainer(version, (CliRunner.CliProgram, [])), IsolationProfile.Nothing),
@@ -567,7 +567,7 @@ public sealed class MxcProcessContainerTests
         foreach (var (name, program, arguments) in found.Where(tool => tool.Program is not null))
         {
             var ran = await RealIsolation.Runner().RunAsync(
-                new ProcessRequest { FileName = program!, Arguments = arguments, Timeout = TimeSpan.FromSeconds(60), Contained = true, Isolation = new ProcessIsolation(container, IsolationProfile.Nothing) },
+                new ProcessRequest { FileName = program!, Arguments = arguments, Timeout = TestBound.Hang.Span, Contained = true, Isolation = new ProcessIsolation(container, IsolationProfile.Nothing) },
                 Token);
 
             if (ran.ExitCode != 0 || ran.StandardOutput.Trim().Length == 0)

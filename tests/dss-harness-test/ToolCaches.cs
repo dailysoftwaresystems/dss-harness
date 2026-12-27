@@ -39,6 +39,9 @@ internal sealed class ToolCaches(string root)
     /// <summary>npm's cache of the test's own (<see cref="Npm"/>).</summary>
     public string NpmCache => Path.Combine(root, "npm");
 
+    /// <summary>What Composer keeps for its user, of the test's own; the packages it reads from the user's cache, which it is told to write nothing to.</summary>
+    public string ComposerHome => Path.Combine(root, "composer");
+
     /// <summary>jest's cache of the test's own: its transforms and its maps, which it keeps between its runs.</summary>
     public string Jest => Path.Combine(root, "jest");
 
@@ -231,16 +234,36 @@ internal sealed class ToolCaches(string root)
         ];
     }
 
+    /// <summary>Each package a <c>composer.lock</c> names, by its name, with whether its archive is GitHub's of the commit it names.</summary>
+    /// <param name="lockFile">The lock, whole.</param>
+    public static IReadOnlyList<(string Name, bool OfGitHub)> ComposerLocked(string lockFile)
+    {
+        using var read = JsonDocument.Parse(File.ReadAllText(lockFile));
+
+        return
+        [
+            .. new[] { "packages", "packages-dev" }
+                .SelectMany(list => read.RootElement.GetProperty(list).EnumerateArray())
+                .Select(package => (package.GetProperty("name").GetString()!, IsGitHubs(package))),
+        ];
+
+        static bool IsGitHubs(JsonElement package)
+            => package.TryGetProperty("dist", out var dist) && dist.GetProperty("type").GetString() == "zip"
+                && dist.GetProperty("reference").GetString() is { Length: 40 } commit && commit.All(char.IsAsciiHexDigitLower)
+                && dist.GetProperty("url").GetString() is { } url && url.StartsWith("https://api.github.com/repos/", StringComparison.Ordinal) && url.EndsWith($"/zipball/{commit}", StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// Each package a project's lock names that is not one of a public registry's, by its key there: of a
     /// <c>package-lock.json</c>, every entry below <c>packages</c> but the project's own (the empty key) that has no
     /// <c>resolved</c> address of npm's registry, or no <c>integrity</c> - a git, a <c>file:</c>, a path or a linked
     /// dependency, which names a place of the machine the lock was made on, or another registry's; of a
     /// <c>pubspec.lock</c>, every package whose <c>source</c> is neither <c>hosted</c> at pub.dev nor an SDK's - a path or
-    /// a git one, or another host's. Every entry is read, none left out before it is asked; none where every package is a
+    /// a git one, or another host's; of a <c>composer.lock</c>, every package whose archive is not GitHub's of the one commit the
+    /// lock names, as Packagist gives it, which names no checksum of its own. Every entry is read, none left out before it is asked; none where every package is a
     /// public registry's.
     /// </summary>
-    /// <param name="lockFile">The lock, whole: a <c>package-lock.json</c> or a <c>pubspec.lock</c>.</param>
+    /// <param name="lockFile">The lock, whole: a <c>package-lock.json</c>, a <c>pubspec.lock</c> or a <c>composer.lock</c>.</param>
     public static IReadOnlyList<string> NotOfAPublicRegistry(string lockFile)
     {
         if (Path.GetFileName(lockFile) == "package-lock.json")
@@ -253,6 +276,11 @@ internal sealed class ToolCaches(string root)
                     .Where(package => package.Name.Length > 0 && !OfNpmsRegistry(package.Value))
                     .Select(package => package.Name),
             ];
+        }
+
+        if (Path.GetFileName(lockFile) == "composer.lock")
+        {
+            return [.. ComposerLocked(lockFile).Where(package => !package.OfGitHub).Select(package => package.Name)];
         }
 
         var yaml = new YamlStream();

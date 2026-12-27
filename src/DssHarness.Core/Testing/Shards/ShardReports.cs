@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Xml;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 
@@ -99,6 +101,48 @@ internal static class ShardReports
         }
 
         return unread ?? (read == 0 ? "it wrote no report of the tests it ran" : null);
+    }
+
+    /// <summary>
+    /// Why what the report at <paramref name="path"/> says of its run, beside its tests, is not read, as a clause, where it is
+    /// not of the form its runner writes; <see langword="null"/> where <paramref name="read"/> read it. Read as
+    /// <see cref="Read"/> reads one: never through a link in its place.
+    /// </summary>
+    /// <param name="files">The file system it is on.</param>
+    /// <param name="path">The report, whole; <see langword="null"/> where the run names no one file.</param>
+    /// <param name="read">Reads it.</param>
+    /// <exception cref="HarnessException">It could not be looked at or read (<see cref="Unread"/>).</exception>
+    internal static string? SaysOfItsRun(IFileSystem files, string? path, Action<Stream> read)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(read);
+
+        if (path is null)
+        {
+            return "no one file is its report, so what that says of its run is not read";
+        }
+
+        try
+        {
+            using var stream = UnfollowedFiles.OpenRead(files, Path.GetDirectoryName(path)!, path);
+
+            read(stream);
+
+            return null;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Not the harness's failure: the run, or its tests, took it away or never wrote it.
+            return "its report is not there, so what that says of its run is not read";
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw Unread(ex, path);
+        }
+        catch (Exception ex) when (ex is XmlException or JsonException)
+        {
+            return $"what its report says of its run could not be read: {ex.Message.TrimEnd('.')}";
+        }
     }
 
     /// <summary>

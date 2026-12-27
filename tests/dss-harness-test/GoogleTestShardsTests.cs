@@ -13,6 +13,21 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class GoogleTestShardsTests : IDisposable
 {
+    /// <summary>
+    /// Nothing it defines tells a failure of its run by its red tests alone from one beside them, so each is left untold,
+    /// naming why, whatever the run ended with.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task ItsFailure_IsNeverToldItsRedTestsAlone_NamingWhy(int exitCode)
+    {
+        const string Untold = "a GoogleTest program ends 1 where a test failed, as any program does at whatever else fails it - a main of its own, what runs as it exits, a sanitizer's report - and its report says nothing of those, so neither tells a run that failed by its red tests alone from one that failed beside them too";
+        ITestShardStrategy strategy = new GoogleTestShards();
+
+        Assert.Equal((null, Untold, Untold), (strategy.Tells, strategy.Untold, await strategy.BeyondAsync(Shards.Ended(exitCode), TestContext.Current.CancellationToken)));
+    }
+
     private readonly TempDirectory _temp = new();
     private readonly GoogleTestShards _strategy = new();
 

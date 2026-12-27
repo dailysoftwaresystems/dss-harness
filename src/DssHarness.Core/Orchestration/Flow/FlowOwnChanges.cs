@@ -52,6 +52,14 @@ public sealed record FlowOwnChanges(
     public string? Unheld { get; init; }
 
     /// <summary>
+    /// The lines the agent's own change added and took out, counted of the sides kept as its fold told it: none of a file that
+    /// is no text in lines, nor of the registries its rows change. Kept in no record of this: the fold's step keeps it. Null
+    /// where a file's sides could not be kept, or read again, and where nobody counted.
+    /// </summary>
+    [JsonIgnore]
+    public FlowChangedLines? Lines { get; init; }
+
+    /// <summary>
     /// Each path of it with what both sides were weighed to hold, whatever was kept of them: none of one that was not
     /// read. What a later telling of the same agent is held to, where its fold is cut off (<see cref="ToldAgain"/>).
     /// </summary>
@@ -299,6 +307,10 @@ public sealed record FlowOwnHeld(string Content, bool? Executable = null, bool? 
 /// <param name="Why">Why it could not be told.</param>
 public sealed record FlowOwnDoubt([property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Path, string Why)
 {
+    /// <summary>Whether what was moved or taken away there stood for what is below it, as a submodule does (<see cref="GraphAffectedDoubt.Below"/>). Never kept: what an agent changed says it of a link by what it weighed (<see cref="FlowOwnHeld.Link"/>).</summary>
+    [JsonIgnore]
+    public bool Below { get; init; }
+
     /// <summary>What is wrong with this doubt; null when nothing is.</summary>
     public string? Problem()
         => Path is not null && OrchestrationRules.RelativePathProblem(Path, "a path in doubt") is { } path ? path

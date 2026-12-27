@@ -238,7 +238,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
         var taken = new Dictionary<FlowInstance, int>(ReferenceEqualityComparer.Instance);
         var held = running.SelectMany(step => step.HeldClaims)
             .Concat(run.Kept.Lingering.SelectMany(step => step.Lingering.SelectMany(lingering => lingering.Claims)))
-            .Concat(Advising.Where(asked => !asked.Ended).SelectMany(asked => FlowClaims.OfAdvice(run.AdvisedTreeOf(asked.Instance))))
+            .Concat(Advising.Where(asked => !asked.Ended && !asked.LetsFoldsGoOn).SelectMany(asked => FlowClaims.OfAdvice(run.AdvisedTreeOf(asked.Instance), asked.Instance?.Step.Type)))
             .ToList();
         var said = new List<FlowWalked>();
         var alone = barrier is { State: FlowInstanceState.NotStarted } && HoldOf(barrier).Count == 0 ? barrier : null;
@@ -247,7 +247,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             .Where(step => !step.Step.IsGroup)
             .OrderBy(step => step.RaisedByUpdate is null)
             .ThenBy(step => step.DrawnIn == 0 ? long.MaxValue : step.DrawnIn)
-            .ThenBy(step => step.Place.Index))
+            .ThenBy(step => step.Place.Turn))
         {
             if (HoldOf(step) is { Count: > 0 } holds)
             {
@@ -1016,7 +1016,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
     private IReadOnlyList<FlowCoordinator.Redirect> Redirects => _reads.Redirects ??= run.Redirects;
 
     /// <summary>The askings of the run's advisor, as they stood when first read: one may end at any moment.</summary>
-    private IReadOnlyList<(FlowInstance? Instance, bool Ended)> Advising => _reads.Advising ??= run.Advising;
+    private IReadOnlyList<(FlowInstance? Instance, bool Ended, bool LetsFoldsGoOn)> Advising => _reads.Advising ??= run.Advising;
 
     /// <summary>
     /// The first of <paramref name="scope"/> and those around it which <paramref name="has"/> holds of; null where it holds of
@@ -1118,7 +1118,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
         public IReadOnlyList<FlowCoordinator.Redirect>? Redirects { get; set; }
 
         /// <summary>The askings of the run's advisor.</summary>
-        public IReadOnlyList<(FlowInstance? Instance, bool Ended)>? Advising { get; set; }
+        public IReadOnlyList<(FlowInstance? Instance, bool Ended, bool LetsFoldsGoOn)>? Advising { get; set; }
 
         /// <summary>The scope the plan update under way is planned in, with each around it.</summary>
         public HashSet<Scope>? Held { get; set; }

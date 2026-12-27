@@ -18,6 +18,11 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
 {
     private const string Gone = "";
 
+    /// <summary>Whether a tree that holds this holds what one that held <paramref name="other"/> did.</summary>
+    /// <param name="other">What it held at another time; null where that could not be told, which nothing is the same as.</param>
+    internal bool HoldsAs(LegTreeStand? other)
+        => other is not null && Head == other.Head && Files.Count == other.Files.Count && Files.All(file => other.Files.TryGetValue(file.Key, out var held) && held == file.Value);
+
     /// <summary>Why what they stood on is no one tree, as a clause; null where it is one.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Untold { get; init; }

@@ -80,7 +80,7 @@ public sealed partial class FlowCoordinator
             return false;
         }
 
-        var words = shortOf is null ? null : FlowWaits.Disk(shortOf.Said);
+        var words = shortOf is null ? null : FlowWaits.Disk(shortOf);
         _diskHolders = shortOf?.Holders ?? [];
 
         if (words == _diskShort)

@@ -22,7 +22,7 @@ namespace DssHarness.Tests;
 public sealed class FlowPlanToldTests
 {
     /// <summary>Every bound a test of a session waits for: a session that hangs fails the test rather than the run's minutes.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -497,37 +497,14 @@ public sealed class FlowPlanToldTests
     /// <summary>Waits until <paramref name="holds"/> holds of the run's records as they are read again, bounded as a session is.</summary>
     /// <param name="holds">What is waited for.</param>
     /// <param name="never">What is said where it never holds.</param>
-    private static async Task UntilAsync(Func<bool> holds, string never = "what was waited for never held")
-    {
-        for (var at = 0; !holds(); at++)
-        {
-            if (at > 3000)
-            {
-                throw new TimeoutException(never);
-            }
-
-            await Task.Delay(10, Token);
-        }
-    }
+    private static Task UntilAsync(Func<bool> holds, string never = "what was waited for never held")
+        => TestWaits.UntilAsync(holds, Token, seen: () => never);
 
     /// <summary>Waits until the run's records hold <paramref name="instance"/> standing in <paramref name="state"/>, bounded as a session is.</summary>
-    private static async Task UntilStepAsync(HarnessFactory harness, OrchestratorLayout layout, string instance, string state)
-    {
-        for (var at = 0; ; at++)
-        {
-            if (harness.OrchestrationStore.ReadSpeltFlow(layout)?.Steps.Any(step => step.Instance == instance && step.State == state) == true)
-            {
-                return;
-            }
-
-            if (at > 3000)
-            {
-                throw new TimeoutException($"'{instance}' never stood {state}");
-            }
-
-            await Task.Delay(10, Token);
-        }
-    }
+    private static Task UntilStepAsync(HarnessFactory harness, OrchestratorLayout layout, string instance, string state)
+        => UntilAsync(
+            () => harness.OrchestrationStore.ReadSpeltFlow(layout)?.Steps.Any(step => step.Instance == instance && step.State == state) == true,
+            $"'{instance}' never stood {state}");
 
     /// <summary>Drives the run on, answering every question it reaches but the one of its kind <paramref name="held"/>, until it is done or only that one is left.</summary>
     private static async Task<FlowSessionEnd> DriveAsync(FlowCoordinator coordinator, string? held = null)
@@ -2787,7 +2764,7 @@ public sealed class FlowPlanToldTests
     private static readonly DssHarness.Core.Agents.AgentAssumption Assumed = new("the order", "the watcher answers first", "nothing says otherwise");
 
     /// <summary>The test the answer of <see cref="AnsweredAsTheSessionEndsAsync"/> named.</summary>
-    private static readonly DssHarness.Core.Testing.Affected.AffectedNamed Named = new("The.Unit", DssHarness.Core.Testing.Affected.AffectedNamers.Check);
+    private static readonly DssHarness.Core.Testing.Affected.AffectedNamed Named = new("The.Unit", DssHarness.Core.Testing.Affected.AffectedNamers.Review);
 
     /// <summary>
     /// Runs the flow to a session its token ends with one answer left unread, that of <c>planning.beside</c>, handed off by a
@@ -3982,7 +3959,7 @@ public sealed class FlowPlanToldTests
         var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
         var full = new IOException("There is not enough space on the disk.");
         var runner = new FakeRunner().On("route", run => FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "it was cut short")
-            with { Named = [new DssHarness.Core.Testing.Affected.AffectedNamed("Check.9", DssHarness.Core.Testing.Affected.AffectedNamers.Check)] });
+            with { Named = [new DssHarness.Core.Testing.Affected.AffectedNamed("Check.9", DssHarness.Core.Testing.Affected.AffectedNamers.Review)] });
 
         using (var records = WriteFailsOnce.Records(harness, layout, definition, OrchestratorLayout.AffectedTestsFileName, "Check.9", full))
         {
@@ -9350,15 +9327,7 @@ public sealed class FlowPlanToldTests
 
             var driving = coordinator.RunAsync(Token);
 
-            for (var at = 0; Volatile.Read(ref planned) < 2; at++)
-            {
-                if (at > 3000)
-                {
-                    throw new TimeoutException("the settle of the raised update never began");
-                }
-
-                await Task.Delay(10, Token);
-            }
+            await UntilAsync(() => Volatile.Read(ref planned) >= 2, "the settle of the raised update never began");
 
             // While the raised update is under way - the round's check has run, and waits for it - a second amendment
             // is refused, by the engine and by the command's gates alike, saying it joins the round once it has opened.
@@ -9460,23 +9429,10 @@ public sealed class FlowPlanToldTests
             });
 
     /// <summary>Waits, bounded as a session is, until the instance <paramref name="instance"/> stands ended in <paramref name="state"/> in the run's records.</summary>
-    private static async Task EndedAsync(HarnessFactory harness, OrchestratorLayout layout, string instance, string state)
-    {
-        for (var at = 0; ; at++)
-        {
-            if (harness.OrchestrationStore.ReadSpeltFlow(layout)?.Steps.FirstOrDefault(step => step.Instance == instance) is { State: var held } && held == state)
-            {
-                return;
-            }
-
-            if (at > 3000)
-            {
-                throw new TimeoutException($"'{instance}' never ended {state}");
-            }
-
-            await Task.Delay(10, Token);
-        }
-    }
+    private static Task EndedAsync(HarnessFactory harness, OrchestratorLayout layout, string instance, string state)
+        => UntilAsync(
+            () => harness.OrchestrationStore.ReadSpeltFlow(layout)?.Steps.FirstOrDefault(step => step.Instance == instance) is { State: var held } && held == state,
+            $"'{instance}' never ended {state}");
 
     /// <summary>
     /// A planner declared in the same repeat iteration as the work-item group it plans: the group the update holds open

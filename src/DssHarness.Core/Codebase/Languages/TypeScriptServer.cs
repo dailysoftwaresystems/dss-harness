@@ -296,21 +296,33 @@ internal sealed class TypeScriptServer : IAsyncDisposable
     /// <summary>
     /// The files the compiler compiles by the configuration at <paramref name="configuration"/>, the ones they import among
     /// them, as its own command line lists them (<c>--listFilesOnly</c>): full paths, as it writes them. It is asked as one that writes nothing (<see cref="WritingNothing"/>).
+    /// Where it finds an error in what it reads - code that does not parse, an option it takes no more - it says so before them and ends as failed, and lists them all the same.
     /// </summary>
     /// <param name="configuration">The configuration's full path.</param>
     /// <param name="cancellationToken">Stops it.</param>
     /// <exception cref="ToolServerException">It lists none, with why.</exception>
-    public async Task<IReadOnlyList<string>> FilesOfAsync(string configuration, CancellationToken cancellationToken = default)
-        => [.. (await RunAsync(configuration, ["--listFilesOnly", .. WritingNothing], cancellationToken).ConfigureAwait(false)).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(Path.IsPathFullyQualified)];
+    public async Task<TypeScriptListing> FilesOfAsync(string configuration, CancellationToken cancellationToken = default)
+    {
+        var (result, failed) = await RanAsync(configuration, ["--listFilesOnly", .. WritingNothing], cancellationToken).ConfigureAwait(false);
+
+        // It ends 1 or 2 with an error to tell; any other end cut it off, whatever it wrote before.
+        IReadOnlyList<string> listed = result is { TimedOut: false, ExitCode: 0 or 1 or 2 } ? [.. result.StandardOutput.Split('\n').Select(line => line.TrimEnd()).Where(IsFile)] : [];
+
+        return failed is null || listed.Count > 0 ? new(listed, failed) : throw Unread(configuration, failed);
+
+        // An error names its file first too, whole where the compiler ran from another drive.
+        static bool IsFile(string line) => Path.IsPathFullyQualified(line) && !line.Contains(": error TS", StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// The files compiled with <paramref name="file"/> by the configuration at <paramref name="configuration"/>, whatever git ignores, as the compiler writes them: <c>tsserver</c> holds them already, and
-    /// version 7's command line listed them where it wrote the declarations. None where it lists none.
+    /// version 7's command line listed them where it wrote the declarations.
     /// </summary>
     /// <param name="configuration">The configuration's full path.</param>
     /// <param name="file">A file it compiles, as the compiler is shown it.</param>
     /// <param name="cancellationToken">Stops it.</param>
-    public async Task<IReadOnlyList<string>> ProgramOfAsync(string configuration, string file, CancellationToken cancellationToken = default)
+    /// <exception cref="ToolServerException">It lists none, with why: refused where it answers of other files all the same.</exception>
+    public async Task<TypeScriptListing> ProgramOfAsync(string configuration, string file, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -320,16 +332,17 @@ internal sealed class TypeScriptServer : IAsyncDisposable
             }
 
             return await AskAsync("projectInfo", Projected(file, new JsonObject { ["file"] = Written(file), ["needFileNameList"] = true }), cancellationToken).ConfigureAwait(false) is { ValueKind: JsonValueKind.Object } body
-                && body.TryGetProperty("fileNames", out var names) && names.ValueKind == JsonValueKind.Array ? [.. names.EnumerateArray().Select(name => name.GetString()).OfType<string>()] : [];
+                && body.TryGetProperty("fileNames", out var names) && names.ValueKind == JsonValueKind.Array ? new([.. names.EnumerateArray().Select(name => name.GetString()).OfType<string>()], null) : new([], null);
         }
-        catch (ToolServerException ex) when (SpeaksProtocol || ex.Refused is not null)
+        catch (ToolServerException ex) when (SpeaksProtocol && ex.Refused is null)
         {
-            return [];
+            // A run of the command line of its own: the server, which others are asked of, stands.
+            throw new ToolServerException(ex.Message, ex) { Refused = ex.Message };
         }
     }
 
     /// <summary>The files version 7 listed for each configuration.</summary>
-    private readonly Dictionary<string, IReadOnlyList<string>> _listed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TypeScriptListing> _listed = new(StringComparer.Ordinal);
 
     /// <summary>The configuration at <paramref name="configuration"/> as the compiler reads it, all it extends worked in (<c>--showConfig</c>).</summary>
     /// <param name="configuration">The configuration's full path.</param>
@@ -582,7 +595,14 @@ internal sealed class TypeScriptServer : IAsyncDisposable
                 ["paths"] = PathsOf(configuration, shown, root, named),
             };
             _fileSystem.WriteAtomic(ours, stream => stream.Write(Encoding.UTF8.GetBytes(TypeScriptConfigurations.StandingFor(configuration, shown, _fileSystem.IsDirectoryOrRaise, settings))), cancellationToken);
-            var sources = _listed[configuration] = await FilesOfAsync(ours, cancellationToken).ConfigureAwait(false);
+            var listing = await FilesOfAsync(ours, cancellationToken).ConfigureAwait(false);
+            var sources = listing.Files;
+
+            // One with an error to tell is asked by the project's own configuration, which that is of, where it is asked for the files alone.
+            if (listing.Said is null)
+            {
+                _listed[configuration] = listing;
+            }
 
             if (sources.Any(file => !file.Contains("/node_modules/", StringComparison.Ordinal) && !IsDeclaration(file) && Path.GetRelativePath(root, file) is var path && (path.StartsWith("..", StringComparison.Ordinal) || Path.IsPathFullyQualified(path))))
             {
@@ -716,14 +736,23 @@ internal sealed class TypeScriptServer : IAsyncDisposable
     /// <summary>What the project's own command line writes of <paramref name="configuration"/>, asked <paramref name="question"/>: it compiles nothing and writes no file.</summary>
     private async Task<string> RunAsync(string configuration, IReadOnlyList<string> question, CancellationToken cancellationToken)
     {
+        var (result, failed) = await RanAsync(configuration, question, cancellationToken).ConfigureAwait(false);
+
+        return result is not null && failed is null ? result.StandardOutput : throw Unread(configuration, failed);
+    }
+
+    /// <summary>The run of that question, and what it said where it failed.</summary>
+    private Task<(ProcessResult? Result, string? Failed)> RanAsync(string configuration, IReadOnlyList<string> question, CancellationToken cancellationToken)
+    {
         IReadOnlyList<string> asked = ["-p", configuration, .. question];
-        var (result, failed) = await ResolverChildren.RunAsync(
+        return ResolverChildren.RunAsync(
             _runner,
             _started with { Arguments = _copy is null ? asked : [Path.Combine(_copy.Path, "typescript", "lib", "tsc.js"), .. asked] },
-            cancellationToken).ConfigureAwait(false);
-
-        return result is not null && failed is null ? result.StandardOutput : throw new ToolServerException($"TypeScript does not read '{configuration}': {failed}");
+            cancellationToken);
     }
+
+    /// <summary>What says that the compiler does not read <paramref name="configuration"/>, with <paramref name="failed"/>, the error it told.</summary>
+    internal static ToolServerException Unread(string configuration, string? failed) => new($"TypeScript does not read '{configuration}': {failed}");
 
     private async Task<string> ReadAsync(string path, CancellationToken cancellationToken)
     {
@@ -886,3 +915,8 @@ internal sealed class TypeScriptServer : IAsyncDisposable
         }
     }
 }
+
+/// <summary>The files a compiler lists of a configuration (<see cref="TypeScriptServer.FilesOfAsync"/>).</summary>
+/// <param name="Files">Them, full, as it writes them.</param>
+/// <param name="Said">The error it told beside them; null for none.</param>
+internal sealed record TypeScriptListing(IReadOnlyList<string> Files, string? Said);

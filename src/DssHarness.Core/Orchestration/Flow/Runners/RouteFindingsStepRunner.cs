@@ -126,7 +126,7 @@ public sealed class RouteFindingsStepRunner(IHarnessContextLoader contextLoader,
                     [FindingRoutes.ClassMember] = entry.Class,
                     [FindingRoutes.RoundsMember] = entry.Reopens,
                 })]),
-            }) with { Named = [.. FindingRoutes.TestsOf(findings).Select(unit => new Testing.Affected.AffectedNamed(unit, Testing.Affected.AffectedNamers.Check))] };
+            }) with { Named = FlowTestNames.OfReview(findings) };
     }
 
     /// <summary>What the engine read for <paramref name="key"/> where the step started; null where it read nothing.</summary>
@@ -237,34 +237,13 @@ public static class FindingRoutes
 
             // Each test it names is found as it is written in each leg's listing and run for the item, never given to a runner
             // as its filter: a unit that is no text, or empty, names nothing a listing could hold.
-            if (finding[TestsMember] is { } tests
-                && (tests is not JsonArray units || units.Any(unit => TextOf(unit) is not { } text || string.IsNullOrWhiteSpace(text))))
+            if (finding[FlowTestNames.TestsMember] is { } tests && !FlowTestNames.AreUnits(tests))
             {
-                problems.Add($"{place}.{TestsMember}: holds what is no test unit: each is one unit's or one test's name, exactly as a leg's runner lists it");
+                problems.Add($"{place}.{FlowTestNames.TestsMember}: {FlowTestNames.NoUnit}");
             }
         }
 
         return problems;
-    }
-
-    /// <summary>The member of a finding that names the tests the item should run: each a unit's or a test's name, exactly as a leg's runner lists it, never read as a pattern.</summary>
-    public const string TestsMember = "tests";
-
-    /// <summary>
-    /// The tests <paramref name="findings"/> name for the item, each once in the order named, whatever each finding's aspect:
-    /// every test a check names runs, for the item and at the gate - more tests, never fewer. Findings
-    /// <see cref="Problems"/> refuses are never routed, so each unit here is one.
-    /// </summary>
-    /// <param name="findings">The findings, as the review gave them.</param>
-    public static IReadOnlyList<string> TestsOf(JsonArray findings)
-    {
-        ArgumentNullException.ThrowIfNull(findings);
-
-        return [.. findings.OfType<JsonObject>()
-            .SelectMany(finding => finding[TestsMember] as JsonArray ?? [])
-            .Select(TextOf)
-            .OfType<string>()
-            .Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary>

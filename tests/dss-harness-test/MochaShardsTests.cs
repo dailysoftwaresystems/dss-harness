@@ -75,7 +75,7 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
         var run = Assert.Single(_strategy.Give(tests, new TestListing([]), [Unit("cart adds"), Unit("order adds")], Shards.Next(tests)));
 
         Assert.Equal(Path.Combine(run.Results, MochaShards.ReportName), run.Report);
-        Assert.Equal($"mocha --recursive --grep=^(?:cart\\ adds|order\\ adds)$ --reporter json --reporter-option output={run.Report}", Line(run.Command));
+        Assert.Equal($"mocha --recursive --grep=^(?:cart\\ adds|order\\ adds)$ --no-posix-exit-codes --reporter json --reporter-option output={run.Report}", Line(run.Command));
     }
 
     /// <summary>
@@ -242,6 +242,69 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
 
             return new ShardAnswer(0, string.Empty, string.Empty);
         });
+
+    /// <summary>
+    /// A failed run's failure is its red tests' alone where mocha ended with as many failures as its JSON report counts, each
+    /// test it was dealt was reported, nothing on stderr says an error nothing caught, and it says it is a release whose code
+    /// was read; anything else leaves it untold, naming what, and asks it nothing.
+    /// </summary>
+    /// <param name="exitCode">What it ended with.</param>
+    /// <param name="command">What started it.</param>
+    /// <param name="counted">How many failures its report counts.</param>
+    /// <param name="errors">What it wrote to stderr.</param>
+    /// <param name="version">What it answers asked its version; none where it is not asked.</param>
+    /// <param name="beyond">Why it may have failed beyond its red tests; none where it did not.</param>
+    [Theory]
+    [InlineData(2, "mocha", 2, "a test's own word", "12.0.3", null)]
+    [InlineData(2, "npx|mocha", 2, "", "11.7.5", "it is mocha 11.7.5, a version whose rules are not read here: those of its final releases of 12.0 are")]
+    [InlineData(2, "mocha", 2, "", "", "mocha did not say its version, asked: it exited 0 and said nothing")]
+    [InlineData(3, "mocha", 2, "", null, "mocha ended 3, and it ends with how many failures it counted, 255 at most, where its report counts 2")]
+    [InlineData(255, "mocha", 255, "", null, "mocha ended 255, and it ends with how many failures it counted, 255 at most, where its report counts 255")]
+    [InlineData(1, "mocha|--posix-exit-codes", 1, "", null, "it was given --posix-exit-codes, with which mocha ends 1 however many failed")]
+    [InlineData(2, "mocha", 2, "Error: late\n    at x.js:1\n\nNode.js v26.15.1", null, "it wrote to stderr what Node.js ends its word of an error nothing caught with, which mocha's exit code does not say")]
+    public async Task ARunsFailure_IsItsRedTestsAlone_WhereItEndedWithAsManyAsItReports(int exitCode, string command, int counted, string errors, string? version, string? beyond)
+    {
+        var asked = new List<string>();
+        var tests = Tests(command, new Answers((question, _) =>
+        {
+            asked.Add(string.Join(' ', [question.Program, .. question.Arguments]));
+
+            return new ShardAnswer(0, $"{version}\n", string.Empty);
+        }));
+        var report = _temp.WriteFile("red.json", ShardFixtures.Text("mocha", "whole.json").Replace("\"failures\": 2,", $"\"failures\": {counted},", StringComparison.Ordinal));
+        var ended = Shards.Ended(exitCode, "printed", tests, errors) with { Reported = true, Report = report };
+
+        Assert.Equal(beyond, await new MochaShards().BeyondAsync(ended, TestContext.Current.CancellationToken));
+        Assert.Equal(version is null ? [] : [$"{command.Replace('|', ' ')} --version"], asked);
+    }
+
+    /// <summary>
+    /// A shard's mocha is told to end with how many failed, whatever a configuration file asks: with one red test and a
+    /// global teardown that threw it would end 1 beside a report that counts 1, where that file asks for it and mocha starts
+    /// itself again for an option of Node.js's (seen of 12.0.3). What the command itself says of it stands, said once.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="given">What each shard's says of it.</param>
+    [Theory]
+    [InlineData("mocha|--expose-gc", "--no-posix-exit-codes")]
+    [InlineData("mocha|--no-posix-exit-codes", "--no-posix-exit-codes")]
+    [InlineData("mocha|--posix-exit-codes", "--posix-exit-codes")]
+    public void AShard_IsToldToEndWithHowManyFailed_WhereItsCommandSaysNothingOfIt(string command, string given)
+    {
+        var tests = Tests(command);
+        var run = Assert.Single(new MochaShards().Give(tests, new TestListing([Unit("cart adds")]), [Unit("cart adds")], Shards.Next(tests)));
+
+        Assert.Equal([given], run.Command.Arguments.Where(argument => argument.Contains("posix", StringComparison.Ordinal)));
+    }
+
+    /// <summary>How help says mocha tells it, whole.</summary>
+    [Fact]
+    public void Mocha_says_what_tells_that_its_red_tests_alone_failed_it()
+        => Assert.Equal(
+            "its exit code, how many failures it counted, where that is as many as its JSON report counts and under 255, the most it says, --posix-exit-codes is not given, with which it ends 1 "
+                + "however many failed, and which a shard's --no-posix-exit-codes takes back where a configuration file asks for it, it says it is a final release of 12.0, asked with --version, its report holds an outcome of each test it was dealt, and what it wrote to stderr, kept apart "
+                + "from its stdout, holds no line of Node.js's version alone, with which Node.js ends its word of an error nothing caught",
+            new MochaShards().Tells);
 
     private SplitTests Tests(string command, Answers? answers = null)
     {

@@ -483,7 +483,7 @@ public sealed partial class AgentToolRuntime
             await lines.LineAsync(AgentListing.Refused(refused), cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var note in listing.LeftOut(SaidIn(directory)))
+        foreach (var note in listing.Without(own.LeavesOut).HeldTo(path => MayRead(Path.Combine(directory, path.Replace('/', Path.DirectorySeparatorChar)))).LeftOut(SaidIn(directory)))
         {
             await lines.LineAsync(note, cancellationToken).ConfigureAwait(false);
         }
@@ -655,7 +655,7 @@ public sealed partial class AgentToolRuntime
                     cancellationToken).ConfigureAwait(false);
             }
 
-            foreach (var note in search.LeftOut(SaidIn(directory)))
+            foreach (var note in (search with { Listing = search.Listing.Without(own.LeavesOut) }).LeftOut(SaidIn(directory)))
             {
                 await lines.LineAsync(note, cancellationToken).ConfigureAwait(false);
             }

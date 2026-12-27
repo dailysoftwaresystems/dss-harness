@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace DssHarness.Core.Execution;
 
 /// <summary>
@@ -11,21 +9,22 @@ namespace DssHarness.Core.Execution;
 /// The phase runner bounds a child by it. A reader that has to bound a silent exchange of its own
 /// bounds it by this same clock rather than writing a second one.
 /// </remarks>
-internal sealed class StallClock
+/// <param name="clock">Whose timestamps it counts by: the system's, unless a test needs one it moves itself.</param>
+internal sealed class StallClock(TimeProvider clock)
 {
-    private readonly Stopwatch _elapsed = Stopwatch.StartNew();
+    private readonly long _since = clock.GetTimestamp();
 
     /// <summary>When the child was last seen: its launch, its start, or a line on either stream.</summary>
-    private long _lastOutputMs;
+    private long _lastOutputTicks;
 
     /// <summary>How long the child has run.</summary>
-    public TimeSpan Elapsed => _elapsed.Elapsed;
+    public TimeSpan Elapsed => clock.GetElapsedTime(_since);
 
     /// <summary>
     /// How long since the child was last seen - its launch, its start, or the last line on either stream: a child still
     /// starting is as quiet as one that says nothing, under the one bound its user set.
     /// </summary>
-    public TimeSpan Quiet => TimeSpan.FromMilliseconds(_elapsed.ElapsedMilliseconds - Interlocked.Read(ref _lastOutputMs));
+    public TimeSpan Quiet => TimeSpan.FromTicks(Elapsed.Ticks - Interlocked.Read(ref _lastOutputTicks));
 
     /// <summary>
     /// Whether the child has been quiet for <paramref name="quiet"/>: from its launch until it starts, and from its last
@@ -42,5 +41,5 @@ internal sealed class StallClock
     /// Records that the child started, or said something. Called from the thread that starts the
     /// child and from the reader threads of both streams, so it is interlocked.
     /// </summary>
-    public void Saw() => Interlocked.Exchange(ref _lastOutputMs, _elapsed.ElapsedMilliseconds);
+    public void Saw() => Interlocked.Exchange(ref _lastOutputTicks, Elapsed.Ticks);
 }

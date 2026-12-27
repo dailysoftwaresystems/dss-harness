@@ -383,7 +383,8 @@ public sealed class AgentRunnerSpendTests
         await started.Task.WaitAsync(TestBound.Hang, Token);
         var second = lane.EnterAsync(inputTokens: 0, Token);
 
-        await Assert.ThrowsAsync<TimeoutException>(() => second.WaitAsync(TimeSpan.FromMilliseconds(200), Token));
+        // An asker is let in, or made to wait, before its asking returns: one let in is so already.
+        Assert.False(second.IsCompleted, "a second request was let into the lane while the run worked");
         Assert.Empty(waits);
 
         working.SetResult();
@@ -430,7 +431,7 @@ public sealed class AgentRunnerSpendTests
         var later = lane.EnterAsync(inputTokens: 0, stopping.Token);
 
         // Two minutes from the run's end, one of them passed: the minute left is what the later request waits.
-        await Assert.ThrowsAsync<TimeoutException>(() => later.WaitAsync(TimeSpan.FromMilliseconds(200), Token));
+        Assert.False(later.IsCompleted, "the later request was let into the lane in its cool-down");
         Assert.Equal([TimeSpan.FromMinutes(1)], waits);
 
         // Its wait is ended, so nothing of it is left waiting to take the lane after the test.

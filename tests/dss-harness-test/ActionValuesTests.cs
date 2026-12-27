@@ -45,13 +45,16 @@ public sealed class ActionValuesTests
     }
 
     /// <summary>
-    /// A secret is masked however what holds it was written - in JSON by either encoder, by one that escapes a '/', in an address, in XML, in a word
+    /// A secret is masked however what holds it was written - in JSON by either encoder, by one that escapes a '/', as Go, Python and PHP write it, in an address, in XML, in a word
     /// quoted for a shell -, the text around it as it was, and in a file read byte for byte of any encoding too; and no cut parts a form of it.
     /// </summary>
     [Theory]
     [InlineData("json")]
     [InlineData("json, relaxed")]
     [InlineData("json, slashes")]
+    [InlineData("json, Go")]
+    [InlineData("json, Python")]
+    [InlineData("json, PHP")]
     [InlineData("address")]
     [InlineData("address, slashes kept")]
     [InlineData("address, small hex")]
@@ -59,14 +62,20 @@ public sealed class ActionValuesTests
     [InlineData("shell")]
     public void ASecret_IsMaskedHoweverItWasWritten(string by)
     {
-        const string Secret = "a+b/c&d\"e\\f'g\u00e9\nh";
+        const string Secret = "a+b/c&d\"e\\f'g\u00e9\nh<i>\u0001";
         var values = new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["AWKWARD"] = Secret });
+
+        static string Numbered(string text) => text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal)
+            .Replace("\u0001", "\\u0001", StringComparison.Ordinal).Replace("\u00e9", "\\u00e9", StringComparison.Ordinal);
 
         string Written(string text) => by switch
         {
             "json" => System.Text.Json.JsonSerializer.Serialize(new { said = text }),
             "json, relaxed" => System.Text.Json.JsonSerializer.Serialize(new { said = text }, new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }),
             "json, slashes" => $"\"{text.Replace("/", "\\/", StringComparison.Ordinal)}\"",
+            "json, Go" => $"\"{text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal).Replace("\u0001", "\\u0001", StringComparison.Ordinal).Replace("&", "\\u0026", StringComparison.Ordinal).Replace("<", "\\u003c", StringComparison.Ordinal).Replace(">", "\\u003e", StringComparison.Ordinal)}\"",
+            "json, Python" => $"\"{Numbered(text)}\"",
+            "json, PHP" => $"\"{Numbered(text).Replace("/", "\\/", StringComparison.Ordinal)}\"",
             "address" => $"https://example.com/?q={Uri.EscapeDataString(text)}&r=1",
             "address, slashes kept" => $"https://example.com/{Uri.EscapeDataString(text).Replace("%2F", "/", StringComparison.Ordinal)}/of",
             "address, small hex" => $"https://example.com/?q={System.Web.HttpUtility.UrlEncode(text)}&r=1",
@@ -88,6 +97,39 @@ public sealed class ActionValuesTests
             var cut = values.Cut(written[..at]);
             Assert.Equal(masked, values.Redact(written[..cut]) + values.Redact(written[cut..]));
         }
+    }
+
+    /// <summary>
+    /// A secret is masked in what was written in Base64, as a client prints the header of a name and a password, wherever in it the secret begins and
+    /// whatever stands behind it: all but the letters at its two ends that hold a part of a neighbour. One of fewer than four bytes is not looked for
+    /// so, for its three letters stand in many a word.
+    /// </summary>
+    [Theory]
+    [InlineData("abc", "YWJj***s=")]
+    [InlineData("user:", "dXNlcjp***w==")]
+    [InlineData("me:x", "bWU6eG***")]
+    public void ASecret_IsMaskedInBase64_WhereverItBegins(string before, string masked)
+    {
+        var values = new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["PASSWORD"] = "hunter2+", ["PIN"] = "abc" });
+
+        Assert.Equal($"Authorization: Basic {masked}", values.Redact("Authorization: Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(before + "hunter2+"))));
+
+        // What follows it changes no letter that is the secret's own.
+        var (longer, ahead) = (Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(before + "hunter2+\u00ff")), masked[..masked.IndexOf('*')]);
+        Assert.Equal($"{ahead}***{longer[(ahead.Length + 10)..]}", values.Redact(longer));
+        Assert.Equal("YWJj and WJj", values.Redact("YWJj and WJj"));
+    }
+
+    /// <summary>A secret is masked in Base64 of the alphabet an address takes too, a token's, whose <c>-</c> and <c>_</c> stand for <c>+</c> and <c>/</c>. Red where only the plain one is known.</summary>
+    [Theory]
+    [InlineData("a~~~b", "YX5-fm")]
+    [InlineData("a\u007f\u007f?b", "YX9_P2")]
+    public void ASecret_IsMaskedInTheBase64OfAnAddress(string secret, string written)
+    {
+        var values = new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["PASSWORD"] = secret });
+
+        Assert.Equal("token ***I.x", values.Redact($"token {written}I.x"));
+        Assert.Equal("token ***I.x", values.Redact($"token {written.Replace('-', '+').Replace('_', '/')}I.x"));
     }
 
     /// <summary>
@@ -129,8 +171,10 @@ public sealed class ActionValuesTests
         // A form of one byte order a byte off inside text of the other is replaced with the very bytes the other's would be.
         Assert.Equal(Bytes(System.Text.Encoding.Unicode, "x *** y"), read.Redact(Bytes(System.Text.Encoding.Unicode, "x TOPSECRET y")));
 
-        // The wide one's, and its forms' in an address and in JSON, which are ASCII, each once.
-        Assert.Equal(["PLAIN", "PLAIN#bytes", "PLAIN#bytes2", "WIDE", "WIDE#bytes", .. Enumerable.Range(2, 8).Select(at => $"WIDE#bytes{at}")], read.SecretNames.Order(StringComparer.Ordinal));
+        // Each and its three in Base64, in both of UTF-16; the wide one's two in an address and two in JSON too, which are ASCII, and itself in UTF-8.
+        Assert.Equal(
+            new[] { "PLAIN", "PLAIN#bytes", "WIDE", "WIDE#bytes" }.Concat(Enumerable.Range(2, 7).Select(at => $"PLAIN#bytes{at}")).Concat(Enumerable.Range(2, 16).Select(at => $"WIDE#bytes{at}")).Order(StringComparer.Ordinal),
+            read.SecretNames.Order(StringComparer.Ordinal));
     }
 
     [Fact]

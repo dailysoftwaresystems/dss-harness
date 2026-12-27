@@ -5,6 +5,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Projects;
 
 namespace DssHarness.Tests;
 
@@ -58,7 +59,7 @@ internal sealed class DartTree : IDisposable
         Resolver = new DartResolver(_runner, fileSystem, new HarnessFactory().OrchestrationStore, TestHost.System);
         _resolvers = new CodeGraphResolvers([Resolver], _runner);
         _test = WriteTestPackage(_beside.Path);
-        Write((DartPackages.Pubspec, $"name: {Name}\nenvironment: {{sdk: ^3.5.0}}\n"));
+        Write((Pubspec.FileName, $"name: {Name}\nenvironment: {{sdk: ^3.5.0}}\n"));
         Resolved(string.Empty, Name);
         Write([.. files]);
     }

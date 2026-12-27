@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using DssHarness.Core.Output;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
 
@@ -35,7 +36,7 @@ internal sealed record GraphNotBoundAsk(string? Language)
 /// it could change that answer. Told always, of the languages that may name the node and of the files the answer may give: what hides a use that no file writes the name of - each lack of a
 /// language's resolver (<see cref="CodebaseAffectedIndex.Lacking"/>), and each reason files are bound in part (<see cref="CodeGraphResolverMarks.PartlyBound"/>), as a build without what its
 /// generators write -; each file given to no implementation (<see cref="CodebaseGraphQueries.Untold"/>); and what writes the very name and is bound to nothing
-/// (<see cref="CodeGraphResolverMarks.Unbound"/>) or in error there; and a member of a type a class meets by its shape, through which a node asked of may be reached. Files bound to nothing that write it nowhere are told where the answer is none, in one line. Each reason is said once,
+/// (<see cref="CodeGraphResolverMarks.Unbound"/>) or in error there; and a member of a type a class meets by its shape, through which a node asked of may be reached. What an <c>#if</c> no build takes writes the name in is told too (<see cref="FileExtract.LeftOut"/>). A macro's name counts as that of what its text names. Files bound to nothing that write none are told where the answer is none, in one line. Each reason is said once,
 /// with how many files and the first of them. The one owner of what every answer says of it. The files are read of the view once; an ask reads those not bound, and those that write its names.
 /// </summary>
 internal sealed class CodebaseGraphNotBound
@@ -71,6 +72,7 @@ internal sealed class CodebaseGraphNotBound
             return Marked(GraphFileAnswers.Unbound, CodeGraphResolverMarks.Unbound, path => !lacking.Contains(path));
         });
         _alonePaths = new(() => _alone.Value.Select(file => file.Path).ToHashSet(StringComparer.Ordinal));
+        _macros = new(Macros);
         _partly = new(() => Marked(GraphFileAnswers.PartlyBound, CodeGraphResolverMarks.PartlyBound, _ => true));
     }
 
@@ -99,7 +101,7 @@ internal sealed class CodebaseGraphNotBound
         => [.. _lacks.Value.Where(lack => Reads(lack, mayRead)).Select(lack => ReportText.Printable(lack.Lacking.Lack.Of)).Distinct(StringComparer.Ordinal)];
 
     /// <summary>
-    /// Whether a node no caller is known of may yet have one: something hides a use of its language without its name, or a file bound to nothing writes it. No file is read for it, for each
+    /// Whether a node no caller is known of may yet have one: something hides a use of its language without its name, or a file bound to nothing, or code no build compiles, writes it. No file is read for it, for each
     /// card of a node with no caller asks it.
     /// </summary>
     public bool MayHide(string id, string kind, string? subKind, string path, string name)
@@ -111,11 +113,11 @@ internal sealed class CodebaseGraphNotBound
             return _lacks.Value.Any(lack => IsOf(family, lack)) || _partly.Value.Any(file => IsOf(family, file.Path)) || _queries.Untold.Any(file => IsOf(family, file));
         });
 
-        return hiding || _queries.Affecting.ShapesOf(id) is not null || _queries.UntoldUses(id).Count > 0 || (_alone.Value.Count > 0 && _written.GetOrAdd($"{language}\n{name}", _ =>
+        return hiding || _queries.Affecting.ShapesOf(id) is not null || _queries.UntoldUses(id).Count > 0 || _written.GetOrAdd($"{language}\n{name}", _ =>
         {
             var family = FamilyOf(language);
-            return _queries.FilesNaming(name).Any(file => _alonePaths.Value.Contains(file) && IsOf(family, file));
-        }));
+            return (_alone.Value.Count > 0 && _queries.FilesNaming(name).Any(file => _alonePaths.Value.Contains(file) && IsOf(family, file))) || _queries.FilesLeavingOut(name).Any(file => IsOf(family, file));
+        });
     }
 
     /// <summary>What <paramref name="ask"/>'s answer may miss, a line each reason, with what to do about it; none where nothing could add to it.</summary>
@@ -143,7 +145,7 @@ internal sealed class CodebaseGraphNotBound
         if (!ask.Declarations)
         {
             said.AddRange(Grouped(_partly.Value.Where(file => MayName(file.Path)), CodeGraphResolverMarks.Said(CodeGraphResolverMarks.PartlyBound), ask.MayRead));
-            said.AddRange(Writing(ask, MayName));
+            said.AddRange(Writing(ask with { Names = [.. WithMacros(ask.Names.Concat(ask.Walked.Select(one => one.Name)))], IsNone = ask.IsNone || ask.Reached.Any(IsRunUnnamed) }, MayName));
             said.AddRange(ByShape(ask));
             said.AddRange(Untold(ask));
         }
@@ -193,6 +195,31 @@ internal sealed class CodebaseGraphNotBound
         (string Path, string Name) Declared(string id) => _queries.PartsOf(id).Select(part => (part.Path, part.Node.Qualified.Whole())).First();
     }
 
+    /// <summary>
+    /// <paramref name="names"/>, and the name of each macro of what a file bound to nothing includes whose text writes one of them, or another such macro's: such a file may use the node and write no
+    /// name of its. By the names alone, for no compiler says what a macro's text means but where it is used.
+    /// </summary>
+    private IEnumerable<string> WithMacros(IEnumerable<string> names) => Walk.Visit(names, name => name, name => _macros.Value[name], comparer: StringComparer.Ordinal);
+
+    /// <summary>The macros, by each name their text writes, of the files bound to nothing whose includes are text and of each file those include, any number of them down: each file read once a view.</summary>
+    private ILookup<string, string> Macros()
+        => Walk.Visit(_alone.Value.Select(file => file.Path).Where(IncludesText), path => path,
+                path => _queries.Steps(CodeGraphIds.FileId(path), [(GraphSide.Out, CodeEdgeKinds.Imports)]).Select(step => CodeGraphIds.PathOf(step.To)).OfType<string>().Where(IncludesText), comparer: StringComparer.Ordinal)
+            .SelectMany(path =>
+            {
+                var extract = _queries.ExtractOf(path);
+                var macros = Work.Each(extract?.Nodes ?? []).Where(node => node.Textual).DistinctBy(node => node.Id).ToDictionary(node => node.Id, node => node.Name);
+                return macros.Count == 0 ? [] : Work.Each(extract!.References).Where(reference => macros.ContainsKey(reference.From)).Select(reference => (Written: reference.Name, Macro: macros[reference.From]));
+            })
+            .Distinct().ToLookup(macro => macro.Written, macro => macro.Macro, StringComparer.Ordinal);
+
+    private bool IncludesText(string path) => _queries.FileAt(path)?.Language is { } language && CodeGraphExtractors.OfThisBuild.Find(language)?.IncludesText == true;
+
+    private readonly Lazy<ILookup<string, string>> _macros;
+
+    /// <summary>Whether code that runs <paramref name="id"/> writes no name of it: an operator, or what ends a value.</summary>
+    private bool IsRunUnnamed(string id) => _queries.PartsOf(id).Any(part => part.Node.SubKind is "operator" or "destructor");
+
     /// <summary>What writes a name asked of and is bound to nothing, or in error there, each reason once; and, where the answer is none, how many files bound to nothing write none.</summary>
     private IEnumerable<string> Writing(GraphNotBoundAsk ask, Func<string, bool> mayName)
     {
@@ -224,7 +251,13 @@ internal sealed class CodebaseGraphNotBound
             }
         }
 
-        // One that writes no name may yet run the node - by a macro, an operator, a base -, which an answer that gives some is no better known for.
+        // Never what a build runs, so no test of it is chosen; but it is there, and a change of the node breaks it for whoever builds it.
+        foreach (var line in Grouped(names.SelectMany(_queries.FilesLeavingOut).Where(mayName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(path => (path, Why: "an #if leaves it out")), $"hold code no build compiles, writing {name}", ask.MayRead))
+        {
+            yield return line;
+        }
+
+        // One that writes no name may yet run the node in a way nothing here tells: said where the answer is none, or the node is one code runs with no name.
         if (ask.IsNone && alone.Where(file => !writing.Contains(file.Path)).Select(file => file.Path).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } others)
         {
             var first = others.FirstOrDefault(ask.MayRead);

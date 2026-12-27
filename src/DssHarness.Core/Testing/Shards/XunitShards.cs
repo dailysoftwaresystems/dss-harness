@@ -24,7 +24,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// <c>-result-trx</c>, which one before 4 does not know: such a program is refused, naming the least. It exits 0 where it ran no test, which is caught by what it reported.
 /// A ctest entry's own filter is read here as the other frameworks' are (<see cref="IReadsItsFilter"/>), as its own runner
 /// reads and matches it (<see cref="XunitFilter"/>, ported from 4.0.2): <c>-class</c>, <c>-method</c>, <c>-namespace</c>,
-/// <c>-trait</c>, <c>-displayName</c>, their exclusions and a query. Not read, so such an entry lists itself by its own
+/// <c>-trait</c>, <c>-displayName</c>, their exclusions and a query, and the tests given by their ids (<c>-id</c>), all of it in its file of arguments too. Not read, so such an entry lists itself by its own
 /// command: a VSTest filter, the testing platform's filter options, each of which takes several values, a pattern beyond
 /// ASCII, and a filter of a program one of whose names holds a dotless i or a long s, which runtimes fold differently.
 /// </remarks>
@@ -63,6 +63,10 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     public string Runner => "xUnit v3's own executable";
 
     /// <inheritdoc/>
+    /// <remarks>Read of the runner's own code, 4.0.2 (<c>ConsoleRunner.EntryPoint</c>, <c>ProjectAssemblyRunner.Run</c>): what it ends 1 for is its failed tests and its errors, added.</remarks>
+    public string? Untold => "xUnit v3's own runner ends 1 where a test failed, as it does where an error came outside its tests - what a class, a collection or the assembly took down - and Microsoft.Testing.Platform's, which ends 2 where a test failed, is started here with no build that says which extensions its program registers, so neither code tells a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.XUnit];
 
     /// <inheritdoc/>
@@ -84,7 +88,37 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        return OwnProgram.Takes(tests, this);
+        return OwnProgram.Takes(tests, this, () => Words(tests));
+    }
+
+    /// <inheritdoc/>
+    bool IOwnOptions.AreOwn(IReadOnlyList<string> arguments)
+        => arguments.Any(((IOwnOptions)this).IsOwn) || arguments.Zip(arguments.Skip(1)).Any(pair => pair.First.Equals(ById, StringComparison.OrdinalIgnoreCase) && IsId(pair.Second));
+
+    /// <summary>Whether <paramref name="value"/> is written as xUnit writes a test's id: a SHA-256 in lower case, which no other program's <c>-id</c> is taken for.</summary>
+    private static bool IsId(string value) => value.Length == 64 && value.All(char.IsAsciiHexDigitLower);
+
+    /// <summary>
+    /// The runner's own arguments as it reads them (<c>GetArguments</c>): each line of its file of arguments, its blanks cut, that is not empty, where <c>@@</c> and that file are all it is given, read from where it
+    /// starts; else what it is given. Null where the file cannot be read: the runner then prints its help, and runs no test.
+    /// </summary>
+    private static IReadOnlyList<string>? Words(SplitTests tests)
+    {
+        var own = Parts(tests.Command).Own;
+
+        if (own is not [File, var file])
+        {
+            return own;
+        }
+
+        try
+        {
+            return [.. tests.Files.ReadAllText(Path.GetFullPath(file, tests.Start)).ReplaceLineEndings("\n").Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)];
+        }
+        catch (Exception unread) when (KnownCauses.FileFailure(unread) || unread is ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     /// <inheritdoc/>
@@ -141,14 +175,12 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     }
 
     /// <inheritdoc/>
-    /// <remarks>Its own runner's report, by either name of it, taken off with its file; on the testing platform, the command itself.</remarks>
+    /// <remarks>Its own runner's report, by either name of it, taken off with its file, its file of arguments read in its place; on the testing platform, the command itself.</remarks>
     public TestCommand Unreported(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var (before, own) = Parts(tests.Command);
-
-        return OnPlatform(tests) ? tests.Command : tests.Command with { Arguments = [.. before, .. DotnetOptions.Without(own, OwnReports)] };
+        return OnPlatform(tests) ? tests.Command : tests.Command with { Arguments = [.. Parts(tests.Command).Before, .. DotnetOptions.Without(Words(tests) ?? Parts(tests.Command).Own, OwnReports)] };
     }
 
     /// <inheritdoc/>
@@ -170,19 +202,16 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Its own runner's filters taken off with their values (<see cref="XunitFilter.Unfiltered"/>), and its report
-    /// (<see cref="Unreported"/>); none on the testing platform's command line, whose filter options each take several
-    /// values, nor where its tests are given by their ids, in its file of arguments or by a VSTest filter, which are not read
-    /// here.
+    /// Its own runner's filters taken off with their values (<see cref="XunitFilter.Unfiltered"/>), the ids of tests among them, and its report
+    /// (<see cref="Unreported"/>), its file of arguments read in its place (<see cref="Words"/>); none on the testing platform's command line, whose filter options each take several
+    /// values, nor where its tests are given by a VSTest filter or as xUnit serialized them (<c>-run</c>), which are not read here.
     /// </remarks>
     TestCommand? IReadsItsFilter.Unfiltered(SplitTests tests)
     {
         ArgumentNullException.ThrowIfNull(tests);
 
-        var (before, own) = Parts(tests.Command);
-
-        return !OnPlatform(tests) && XunitFilter.Unfiltered(own) is { } kept
-            ? tests.Command with { Arguments = [.. before, .. DotnetOptions.Without(kept, OwnReports)] }
+        return !OnPlatform(tests) && Words(tests) is { } own && XunitFilter.Unfiltered(own) is { } kept
+            ? tests.Command with { Arguments = [.. Parts(tests.Command).Before, .. DotnetOptions.Without(kept, OwnReports)] }
             : null;
     }
 
@@ -204,7 +233,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     /// <remarks>
     /// The entry's own filters, read and matched as its runner reads and matches them (<see cref="XunitFilter"/>), against
     /// each test of the program's listing (<see cref="XunitCases"/>); the classes of the tests they choose. A filter of whole
-    /// names - of classes, methods, display names or namespaces - is looked up; any other is asked of every test.
+    /// names - of classes, methods, display names or namespaces - is looked up, as ids are; any other is asked of every test.
     /// </remarks>
     Func<SplitTests, IReadOnlySet<string>?> IReadsItsFilter.Chooser(SplitTests program, TestListing listing)
     {
@@ -215,7 +244,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
             ? XunitCases.Of(listed, program.Platform)
             : null;
 
-        return tests => cases is not null && !OnPlatform(tests) && XunitFilter.Read(Parts(tests.Command).Own) is { } filter
+        return tests => cases is not null && !OnPlatform(tests) && Words(tests) is { } own && XunitFilter.Read(own) is { } filter
             ? cases.Chosen(filter)
             : null;
     }
@@ -262,17 +291,16 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
         ArgumentNullException.ThrowIfNull(next);
         ArgumentOutOfRangeException.ThrowIfZero(units.Count);
 
-        var run = next();
-        var (before, own) = Parts(run.Command);
-
         if (OnPlatform(tests))
         {
-            var handed = Handed(tests, own);
-            IReadOnlyList<string> results = DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName).Count == 0 ? [DotnetOptions.ResultsDirectory, run.Results] : [];
+            var handed = Handed(tests, Parts(tests.Command).Own);
+            var placed = DotnetTest.OptionValues(handed, DotnetOptions.ResultsDirectoryName).Count > 0;
 
-            return [TestApplications.Given(tests, listing, units, run, [.. run.Command.Arguments, .. results], handed)];
+            return TestApplications.Given(tests, listing, units, next, run => placed ? run.Command.Arguments : [.. run.Command.Arguments, DotnetOptions.ResultsDirectory, run.Results], handed);
         }
 
+        var run = next();
+        var (before, own) = Parts(run.Command);
         IEnumerable<string> ids = units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).SelectMany(id => new[] { ById, id });
         IReadOnlyList<string> report = listing.About is [var option] ? [option, Path.Combine(run.Results, ReportName)] : [];
 

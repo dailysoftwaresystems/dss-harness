@@ -231,7 +231,7 @@ public sealed class HostAgentServiceTests
         input.Write("\n" + cut + " \n" + HostAgentProtocol.AnswerLine(Nonce, "second", "told again") + "\n");
 
         // Its answers are all it waits for, so one that never reached it fails here rather than hang the suite.
-        Assert.Equal(HarnessExit.Success, await serving.WaitAsync(TimeSpan.FromMinutes(1), token));
+        Assert.Equal(HarnessExit.Success, await serving.WaitAsync(TestBound.Hang, token));
         Assert.Equal([answered, "told again"], read!);
     }
 
@@ -1365,7 +1365,7 @@ public sealed class HostAgentServiceTests
 
         // The look of a step lands as the step ends, after it: waited for, so the ten steps were all looked at before
         // the run is released to answer as it ends - a look still owed would read as one that never happened.
-        await Until(() => lastResort.Looks >= 10);
+        await TestWaits.UntilAsync(() => lastResort.Looks >= 10, TestContext.Current.CancellationToken);
 
         release.SetResult(HarnessExit.Cancelled);
 
@@ -1374,39 +1374,20 @@ public sealed class HostAgentServiceTests
         Assert.True(lastResort.Looks >= 10);
     }
 
-    /// <summary>Waits until <paramref name="condition"/> holds, failing the test where it never does (<see cref="TestBound.Hang"/>).</summary>
-    private static async Task Until(Func<bool> condition)
-    {
-        var bound = DateTime.UtcNow + TestBound.Hang;
-
-        while (!condition())
-        {
-            Assert.True(DateTime.UtcNow < bound, "the condition never came to hold");
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-    }
-
     /// <summary>
     /// What a synchronized writer holds once <paramref name="last"/> ends it: what the agent says as it ends is written from
     /// another thread, so that a line nobody reads holds nothing up, and is read here once it is all there.
     /// </summary>
-    private static async Task<string> SaidAsync(TextWriter synchronized, StringWriter written, string last, CancellationToken cancellationToken)
+    private static Task<string> SaidAsync(TextWriter synchronized, StringWriter written, string last, CancellationToken cancellationToken)
     {
-        while (true)
-        {
-            string said;
+        return TestWaits.FoundAsync(() => Said() is var said && said.EndsWith(last + Environment.NewLine, StringComparison.Ordinal) ? said : null, cancellationToken, seen: Said);
 
+        string Said()
+        {
             lock (synchronized)
             {
-                said = written.ToString();
+                return written.ToString();
             }
-
-            if (said.EndsWith(last + Environment.NewLine, StringComparison.Ordinal))
-            {
-                return said;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
         }
     }
 
@@ -1851,13 +1832,13 @@ public sealed class HostAgentServiceTests
 
         public override Task WriteAsync(string? value)
         {
-            Assert.True(_read.Wait(TestBound.Hang), "what was written was never read");
+            Assert.True(_read.Wait(TestBound.Hang.Span), "what was written was never read");
             return base.WriteAsync(value);
         }
 
         public override Task FlushAsync(CancellationToken cancellationToken)
         {
-            Assert.True(_read.Wait(TestBound.Hang), "what was written was never read");
+            Assert.True(_read.Wait(TestBound.Hang.Span), "what was written was never read");
             return base.FlushAsync(cancellationToken);
         }
     }
@@ -1942,7 +1923,7 @@ public sealed class HostAgentServiceTests
             }
 
             _held.TrySetResult();
-            Assert.True(_take.Wait(TestBound.Hang), "what was written was never taken");
+            Assert.True(_take.Wait(TestBound.Hang.Span), "what was written was never taken");
             Note("taken");
             _taken.TrySetResult();
 

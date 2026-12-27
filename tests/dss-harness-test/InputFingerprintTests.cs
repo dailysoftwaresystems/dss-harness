@@ -956,20 +956,6 @@ public sealed class InputFingerprintTests
     /// delivered by the operating system when it gets to them, so the wait is generous and its
     /// failure is a real one: an edit that was never noticed is the failure this exists to catch.
     /// </summary>
-    private static async Task WaitForAsync(InputWatch watch, string path, CancellationToken cancellationToken)
-    {
-        var deadline = Stopwatch.StartNew();
-
-        while (deadline.Elapsed < TimeSpan.FromSeconds(30))
-        {
-            if (watch.Changed.Contains(path))
-            {
-                return;
-            }
-
-            await Task.Delay(50, cancellationToken);
-        }
-
-        Assert.Fail($"The watch never noticed '{path}' changing.");
-    }
+    private static Task WaitForAsync(InputWatch watch, string path, CancellationToken cancellationToken)
+        => TestWaits.UntilAsync(() => watch.Changed.Contains(path), cancellationToken, seen: () => $"The watch never noticed '{path}' changing.");
 }

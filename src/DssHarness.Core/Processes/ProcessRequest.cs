@@ -187,6 +187,9 @@ public sealed record ProcessRequest
     /// </summary>
     public TimeSpan? Timeout { get; init; }
 
+    /// <summary>The time <see cref="Timeout"/> does not count, from the child's start: it stands still while this is held. Null where it counts every moment.</summary>
+    public Waiting.HeldTime? Held { get; init; }
+
     /// <summary>
     /// Whether the child is contained: what it starts is ended with it, at its own end as at a stop,
     /// and a signal to this process does not reach it. Held through a container it is in before it

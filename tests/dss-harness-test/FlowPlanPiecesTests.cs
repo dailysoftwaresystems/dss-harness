@@ -20,7 +20,7 @@ namespace DssHarness.Tests;
 public sealed class FlowPlanPiecesTests
 {
     /// <summary>Every bound a test of a session waits for: a session that hangs fails the test rather than the run's minutes.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -189,13 +189,6 @@ public sealed class FlowPlanPiecesTests
         }
 
         private readonly Dictionary<string, Func<FlowStepRun, CancellationToken, Task<FlowStepResult>>> _withToken = new(StringComparer.Ordinal);
-
-        /// <summary>Answers <paramref name="step"/> after <paramref name="after"/>, so other steps start beside it.</summary>
-        public FakeRunner OnIn(string step, TimeSpan after, FlowStepResult result)
-        {
-            _slow[step] = _ => Task.Delay(after).ContinueWith(_ => result, TaskScheduler.Default);
-            return this;
-        }
 
         /// <summary>Holds <paramref name="step"/> open until the test completes it, or a stop cancels it.</summary>
         public StepStarts.Gate<FlowStepResult> Hold(string step)
@@ -1299,21 +1292,12 @@ public sealed class FlowPlanPiecesTests
         => new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
 
     /// <summary>Waits, within the test's bound, until the run's records on disk hold what <paramref name="holds"/> looks for.</summary>
-    private static async Task<FlowFile> UntilAsync(HarnessFactory harness, OrchestratorLayout layout, Func<FlowFile, bool> holds)
-    {
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        bound.CancelAfter(Bound);
-
-        while (true)
-        {
-            if (harness.OrchestrationStore.ReadSpeltFlow(layout) is { } flow && holds(flow))
-            {
-                return flow;
-            }
-
-            await Task.Delay(10, bound.Token);
-        }
-    }
+    private static Task<FlowFile> UntilAsync(HarnessFactory harness, OrchestratorLayout layout, Func<FlowFile, bool> holds, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(holds))] string what = "")
+        => TestWaits.FoundAsync(
+            () => harness.OrchestrationStore.ReadSpeltFlow(layout) is { } flow && holds(flow) ? flow : null,
+            Token,
+            seen: () => $"the run's records hold {string.Join(", ", (harness.OrchestrationStore.ReadSpeltFlow(layout)?.Steps ?? []).Select(step => $"{step.Instance} {step.State}"))}",
+            what: what);
 
     /// <summary>
     /// An instance ended for an update stays ended: its record says so - stopped, ended for the update - and no session
@@ -2336,23 +2320,12 @@ public sealed class FlowPlanPiecesTests
             await runner.StartedAsync("rounds.items[0].recover.mend");
             Assert.Equal(FlowHandedOver.Taken, (await coordinator.Weighed(coordinator.OfferAmendmentAsync("the one item is different"))).How);
 
-            using (var bound = CancellationTokenSource.CreateLinkedTokenSource(Token))
-            {
-                bound.CancelAfter(Bound);
-
-                while (harness.OrchestrationStore.ReadSpeltQuestions(layout)!.Questions.SingleOrDefault(AgreedAgain) is not { } asked
-                    || FlowAnswerRules.OwesRecommendation(asked.Kind, asked.Recommendation, 0))
-                {
-                    await Task.Delay(10, bound.Token);
-                }
-
-                mended.TrySetResult();
-
-                while (!crashing.Ended)
-                {
-                    await Task.Delay(10, bound.Token);
-                }
-            }
+            await TestWaits.UntilAsync(
+                () => harness.OrchestrationStore.ReadSpeltQuestions(layout)!.Questions.SingleOrDefault(AgreedAgain) is { } asked
+                    && !FlowAnswerRules.OwesRecommendation(asked.Kind, asked.Recommendation, 0),
+                Token);
+            mended.TrySetResult();
+            await TestWaits.UntilAsync(() => crashing.Ended, Token);
 
             coordinator.RequestStop();
             _ = await coordinator.Ends(session);
@@ -4231,19 +4204,8 @@ public sealed class FlowPlanPiecesTests
 
                 // Asked: the other is looked for asked too, until it is - one asked after this turn ended never is.
                 var other = run.Spelling == First ? Second : First;
-                var asked = false;
-
-                for (var waited = System.Diagnostics.Stopwatch.StartNew(); waited.Elapsed < TestBound.Hang && !asked;)
-                {
-                    asked = inFlight.TryGetValue(other, out var theOther) && theOther.Telling?.Asked is not null;
-
-                    if (!asked)
-                    {
-                        await Task.Delay(10, Token);
-                    }
-                }
-
-                sawTheOtherAsked[run.Spelling] = asked;
+                await TestWaits.UntilAsync(() => inFlight.TryGetValue(other, out var theOther) && theOther.Telling?.Asked is not null, Token);
+                sawTheOtherAsked[run.Spelling] = true;
                 return FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off") with { AnswersTheStop = true };
             });
 
@@ -5908,6 +5870,147 @@ public sealed class FlowPlanPiecesTests
     }
 
     /// <summary>
+    /// A handler inside an always group whose failure ended the run is decided in the always phase, as the group's other
+    /// members are: the session that takes the run up reads no <c>when</c> of it at its start, over the run as it stood before
+    /// its work - one that reads a step whose failure stopped the run would fail again before that step ran again, and stop
+    /// every session - nor runs it beside the member it handles, which the phase runs again; that member's new ending raises it
+    /// anew, once.
+    /// </summary>
+    [Theory]
+    [InlineData("        when: work.ok\n")]
+    [InlineData("")]
+    public async Task AHandlerInAnAlwaysGroupWhoseFailureEndedTheRun_IsRaisedAnewInTheAlwaysPhase_AndTheRunGoesOn(string when)
+    {
+        using var temp = new TempDirectory();
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\ninputs:\n  - name: request\nsteps:\n"
+            + "  - name: work\n    type: reason\n    onFailure: stop\n    prompt: work.md\n    outputs: out.json\n"
+            + "  - name: tidy\n    always: true\n    steps:\n"
+            + "      - name: note\n        type: orient\n"
+            + "      - name: fix\n        type: orient\n        on: {step: note, outcome: failure}\n" + when + "        onFailure: stop\n");
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var (works, fixes) = (0, 0);
+        var runner = new FakeRunner()
+            .On("work", _ => Interlocked.Increment(ref works) == 1
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the work broke before it wrote anything")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["ok"] = true }))
+            .On("note", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the note broke"))
+            .On("fix", _ => Interlocked.Increment(ref fixes) == 1 && when.Length == 0
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the fix broke")
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        using var counting = new SessionSteps(runner, Token);
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, counting, records, harness, layout);
+            var end = await counting.EndedAsync(coordinator, when.Length == 0 ? ["work", "tidy.note", "tidy.fix"] : ["work", "tidy.note"]);
+            Assert.True(FlowRunStatus.Failed == end.Status, end.Summary);
+        }
+
+        var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+        using (resumedRecords)
+        {
+            var resumed = CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition));
+            var end = await counting.EndedAsync(resumed, "work", "tidy.note+2", "tidy.fix+2");
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+        }
+
+        Assert.Equal(
+            [
+                ("work", nameof(FlowInstanceState.Done), null),
+                ("tidy", nameof(FlowInstanceState.Done), null),
+                ("tidy.note", nameof(FlowInstanceState.Failed), null),
+                ("tidy.fix", nameof(FlowInstanceState.Failed), null),
+                ("tidy.note+2", nameof(FlowInstanceState.Failed), null),
+                ("tidy.fix+2", nameof(FlowInstanceState.Done), (string?)null),
+            ],
+            harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Select(step => (step.Instance, step.State, step.Failure)));
+    }
+
+    /// <summary>
+    /// A repeat that stands on its bound's question while an always step of its last iteration fails takes that failure, as
+    /// that step's record says: whatever the answer, in the session that asked or in one that takes the run up, the repeat
+    /// ends failed with it, its own <c>onFailure</c> deciding - never done, the failure said nowhere.
+    /// </summary>
+    [Theory]
+    [InlineData("accept", false)]
+    [InlineData("accept", true)]
+    [InlineData("more", false)]
+    [InlineData("more", true)]
+    public async Task ARepeatThatWaitsAtItsBound_WhoseAlwaysMemberFails_EndsFailedOnceAnswered(string answer, bool resumed)
+    {
+        using var temp = new TempDirectory();
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            inputs:
+              - name: request
+            steps:
+              - name: cycle
+                onFailure: continue
+                repeat:
+                  until: check.ok
+                  maxIterations: 1
+                steps:
+                  - name: check
+                    type: reason
+                    prompt: check.md
+                    outputs: out.json
+                  - name: tidy
+                    type: orient
+                    always: true
+              - name: after
+                type: orient
+                dependsOn: [cycle]
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = new FakeRunner()
+            .On("check", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["ok"] = false }))
+            .On("tidy", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the tidying broke"));
+
+        using (records)
+        {
+            var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+            Assert.Equal(FlowFailure.TakenByGroup, coordinator.Instances["cycle#1.tidy"].Failure);
+
+            if (!resumed)
+            {
+                await AnswerAsync(coordinator);
+            }
+        }
+
+        if (resumed)
+        {
+            var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+            using (resumedRecords)
+            {
+                await AnswerAsync(CoordinatorOf(definition, runner, resumedRecords, harness, layout, ResumeOf(harness, layout, definition)));
+            }
+        }
+
+        async Task AnswerAsync(FlowCoordinator coordinator)
+        {
+            Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, answer, null, out var refused), refused);
+            var end = await coordinator.EndsAsync(Token);
+
+            Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
+            Assert.Equal(["cycle"], end.PassedOver);
+        }
+
+        Assert.Equal(["cycle#1.check", "cycle#1.tidy", "after"], runner.Started);
+        Assert.Equal(
+            [
+                ("cycle", nameof(FlowInstanceState.Failed), "the tidying broke"),
+                ("cycle#1", nameof(FlowInstanceState.Done), null),
+                ("cycle#1.check", nameof(FlowInstanceState.Done), null),
+                ("cycle#1.tidy", nameof(FlowInstanceState.Failed), "the tidying broke"),
+                ("after", nameof(FlowInstanceState.Done), (string?)null),
+            ],
+            harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Select(step => (step.Instance, step.State, step.Error)));
+    }
+
+    /// <summary>
     /// An always step whose failure asks - its <c>when</c> reading a step whose failure stopped the run, its own policy
     /// <c>pause</c> - is decided once, by the answer: a session that takes the run up before the question is answered runs
     /// the failed step again and never draws the always step again beside its open question, and a <c>retry</c> answered -
@@ -6769,10 +6872,15 @@ public sealed class FlowPlanPiecesTests
     /// A work item done again, given to an instance that waits for an agent while the rounds loop decides at a pause
     /// beside it, is left with every instance of its round once the loop ends there before any began: its place drawn as
     /// a place the run runs is - the step that carries it under the add step's name and the other alternative beside it -
-    /// never run, the loop having decided, and no record of the add step's own.
+    /// never run, the loop having decided, and no record of the add step's own - and just so where a session ended as the
+    /// loop asked and the next one takes the run up: its start leaves no place of a scope the loop holds, as the schedule
+    /// draws none there.
     /// </summary>
-    [Fact]
-    public async Task AChangedItemsPlaceALoopEndsBeforeItsRoundBegan_IsDrawnAsOneItRuns_WithNoRecordOfTheAddStepsOwn()
+    /// <param name="resumed">Whether the answer is given at the start of a session that takes the run up.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AChangedItemsPlaceALoopEndsBeforeItsRoundBegan_IsDrawnAsOneItRuns_WithNoRecordOfTheAddStepsOwn(bool resumed)
     {
         using var temp = new TempDirectory();
         const string Round = "  - name: rounds\n    dependsOn: [planning]\n    steps:\n      - name: item-check\n        type: validate-plan\n        items: 'planning.plan.latest.items'\n";
@@ -6805,7 +6913,25 @@ public sealed class FlowPlanPiecesTests
             // The update and its check: the item done again is given to the instance that waits, in the place of its own.
             await AmendAsync(coordinator, counting, "do the one item differently", 2);
 
-            // The loop ends at its decision: nothing of the round had begun, and nothing of it runs.
+            if (!resumed)
+            {
+                await StopAsync(coordinator);
+            }
+        }
+
+        if (resumed)
+        {
+            var (_, _, resumedRecords) = Records("r1", temp.Path, definition);
+
+            using (resumedRecords)
+            {
+                await StopAsync(CoordinatorOf(definition, counting, resumedRecords, harness, layout, ResumeOf(harness, layout, definition)));
+            }
+        }
+
+        // The loop ends at its decision: nothing of the round had begun, and nothing of it runs.
+        async Task StopAsync(FlowCoordinator coordinator)
+        {
             Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(asked => asked.AskedBy(coordinator).EndsWith(".decide", StringComparison.Ordinal)).Id, "stop", null, out var refused), refused);
             _ = await counting.EndedAsync(coordinator, 0);
         }
@@ -7950,7 +8076,9 @@ public sealed class FlowPlanPiecesTests
         await harness.InitializeHarnessAsync(repository.Path, Token);
         await harness.CommitAllAsync(repository.Path, "initial", Token);
 
-        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", AuditedRounds) with
+        // Each item's work is folded, so the planner is told what the one built before the update really took.
+        var folding = AuditedRounds.ReplaceLineEndings("\n").Replace("          - name: rebuild\n", "          - name: hand\n            type: create-agent\n            agent: builder\n          - name: take\n            type: delete-agent\n            of: hand\n            dependsOn: [hand, build]\n          - name: rebuild\n", StringComparison.Ordinal);
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", folding) with
         {
             Amend = new FlowAmend("request", 5, null, "planning.plan-update", "check", "planning.plan.latest.scope", "rounds.items.build", "rounds.items.rebuild", "rounds.items.undo", null),
         };
@@ -7981,6 +8109,7 @@ public sealed class FlowPlanPiecesTests
             .On("plan", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(WholeItem("one", "src/one/**"))))
             .OnAsync("check", Checked)
             .OnAsync("item-check", Checked)
+            .On("take", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: FlowItemSizesTests.Folded(["src/one/a.cs"], [], 12, 3)))
             .On("audit", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Interlocked.Increment(ref audits) == 1
                 ? new JsonObject { ["clean"] = false, ["items"] = new JsonArray(WholeItem("three", "src/shared/**"), WholeItem("four", "src/shared/**")) }
                 : new JsonObject { ["clean"] = true, ["items"] = new JsonArray() }))
@@ -8029,7 +8158,7 @@ public sealed class FlowPlanPiecesTests
         Assert.DoesNotContain(harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps, step => step.Instance.StartsWith("planning#2", StringComparison.Ordinal));
 
         // The planner was shown the round the check opens among the work of the run, each of its items not begun.
-        Assert.Equal("work: 'one' of rounds#1.items: ended; 'three' of the round 'rounds#2.item-check' opens: not begun; 'four' of the round 'rounds#2.item-check' opens: not begun", work);
+        Assert.Equal("work: 'one' of rounds#1.items: ended - it took 1 file(s), 12 line(s) added and 3 taken out, 1 test(s) named; 'three' of the round 'rounds#2.item-check' opens: not begun; 'four' of the round 'rounds#2.item-check' opens: not begun", work);
 
         // The second round built the audit's item, and the one the update changed by the step its piece's kind names, in
         // the add step's place and under its name.
@@ -9235,16 +9364,10 @@ public sealed class FlowPlanPiecesTests
 
                 // The steps that end as they start have ended in the run before the update is handed, whatever the threads'
                 // timing: the look at the records is no step of the run's, and is held to the test's bound.
-                using (var bound = CancellationTokenSource.CreateLinkedTokenSource(Token))
-                {
-                    bound.CancelAfter(Bound);
-
-                    while (!DssHarness.Core.Work.Uncounted(() => harness.OrchestrationStore.ReadSpeltFlow(layout) is { } flow
-                        && asides.Except(besides).All(aside => flow.Steps.Any(step => step.Instance == $"planning.{aside}" && step.State == nameof(FlowInstanceState.Done)))))
-                    {
-                        await Task.Delay(TimeSpan.FromMilliseconds(5), bound.Token);
-                    }
-                }
+                await TestWaits.UntilAsync(
+                    () => DssHarness.Core.Work.Uncounted(() => harness.OrchestrationStore.ReadSpeltFlow(layout) is { } flow
+                        && asides.Except(besides).All(aside => flow.Steps.Any(step => step.Instance == $"planning.{aside}" && step.State == nameof(FlowInstanceState.Done)))),
+                    Token);
 
                 Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("build one more")));
                 var end = await coordinator.Ends(session);

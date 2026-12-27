@@ -784,6 +784,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Execution\ILineMask.cs|MostReference"] = "E6: WHATWG's longest named character reference is 32 characters with its semicolon",
         [@"DssHarness.Core\Git\GitMerge.cs|MostConflictsCounted"] = "E5: git-merge-file's exit code is truncated at 127, so the conflicts are counted in the text",
         [@"DssHarness.Core\FileSystem\TreeMirror.cs|MaximumIncludeDepth"] = "git's own MAX_INCLUDE_DEPTH: it follows configuration includes ten deep and refuses the eleventh",
+        [@"DssHarness.Core\Testing\Shards\MochaShards.cs|Most"] = "mocha ends with how many failures it counted, 255 for any more: a run that ended so says no count to hold to its report's",
         [@"DssHarness.Core\Json\JsonPathParser.cs|MostInteger"] = "E7: JSON and JSONPath integers are exact only up to 2^53-1 (I-JSON)",
         [@"DssHarness.Core\Mutations\PristineJudge.cs|LongestBound"] = "E8: .NET's timer maximum of uint.MaxValue-1 milliseconds",
         [@"DssHarness.Core\Platform\HostPlatform.cs|WindowsMaxPath"] = "E9: Windows MAX_PATH is 260",

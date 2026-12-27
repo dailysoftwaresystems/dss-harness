@@ -141,6 +141,10 @@ public sealed class NodeTestShards : ITestShardStrategy
     public string Runner => "node --test";
 
     /// <inheritdoc/>
+    /// <remarks>Read of Node.js 26.15.1's own code (<c>test_runner/runner</c>, <c>test_runner/test</c>): the process of a test file that ends otherwise than 0 fails the file, as its tests' failure where one of them failed, whatever else ended it so.</remarks>
+    public string? Untold => "Node.js ends 1 wherever its test run failed - a test, a coverage threshold, an error outside its tests - and tells a test file whose own process failed beside a red test of it as that test's failure alone, so neither its code nor its events tell a run that failed by its red tests alone from one that failed beside them too";
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Node];
 
     /// <inheritdoc/>
@@ -360,11 +364,14 @@ public sealed class NodeTestShards : ITestShardStrategy
 
         var version = Version.Parse(line.Groups["version"].Value);
 
-        return version >= Oldest && version.Major != NotSplit ? version
-            : throw new HarnessException(
-                HarnessExit.CommandFailed,
-                $"node says it is {version.ToString(3)}, and node --test is split with Node {Oldest.ToString(3)} or a later one of 22, or with 24 or later: install one of them. No test was run.");
+        return Unsplit(version) is not { } unsplit ? version : throw new HarnessException(HarnessExit.CommandFailed, $"{unsplit} No test was run.");
     }
+
+    /// <summary>Why the tests of a Node of <paramref name="version"/> are not split; null where they are.</summary>
+    /// <param name="version">The version Node says it is.</param>
+    internal static string? Unsplit(Version version)
+        => version >= Oldest && version.Major != NotSplit ? null
+            : $"node says it is {version.ToString(3)}, and node --test is split with Node {Oldest.ToString(3)} or a later one of 22, or with 24 or later: install one of them.";
 
     /// <summary>
     /// The reporter Node prints a run with where it is given none, its output being no terminal, as the whole run's is: in

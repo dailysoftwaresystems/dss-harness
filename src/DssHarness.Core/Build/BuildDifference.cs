@@ -7,7 +7,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Build;
 
 /// <summary>
-/// What of a ninja build of CMake's comes to be otherwise between two configures of it, as its manifests and what each configure wrote say it: each step whose command or inputs are
+/// What of a build of CMake's that ninja or make makes comes to be otherwise between two configures of it, as its manifests and what each configure wrote say it: each step whose command or inputs are
 /// not what they were, or that was none, each file a configure wrote otherwise, each step of the project's own that takes in a changed file, and what is made of any of those, however far on. A step for each edge, file and symbol read.
 /// </summary>
 /// <remarks>
@@ -156,7 +156,7 @@ internal sealed class BuildDifference
         IReadOnlyList<string>? others = null,
         IReadOnlyList<string>? programs = null)
     {
-        var (was, made) = (NinjaManifest.Read(files, before.Build, system), NinjaManifest.Read(files, now.Build, system));
+        var (was, made) = (NinjaManifest.Of(files, before.Build, system), NinjaManifest.Of(files, now.Build, system));
 
         if (was.PassedOver.Concat(made.PassedOver).FirstOrDefault() is { File: { } passed } over)
         {

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Mutations;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 
@@ -212,18 +213,7 @@ public sealed class AffectedProofTests
 
         var harness = new HarnessFactory();
 
-        BuildTools.Need(harness.ProcessRunner, "a real build of a test program", "dotnet");
-
-        await harness.InitializeHarnessAsync(temp.Path, TestContext.Current.CancellationToken, Config(harness));
-
-        foreach (var (path, text) in Files)
-        {
-            temp.WriteFile(path, text + "\n");
-        }
-
-        // Ignored, as a repository ignores its builds: committed, a build's own files would be inputs it changes.
-        File.AppendAllText(temp.Combine(".gitignore"), "build/\nbin/\nobj/\n");
-        await harness.CommitAllAsync(temp.Path, "a shop and its arms", TestContext.Current.CancellationToken);
+        await ShopAsync(harness, temp);
 
         var proved = await CliRunner.RunAsync(["prove-affected-tests", "--json", "-C", temp.Path], TestContext.Current.CancellationToken);
 
@@ -271,14 +261,70 @@ public sealed class AffectedProofTests
         }
 
         // The tree is only ever read; the arms run nowhere else.
-        foreach (var (path, text) in Files)
-        {
-            Assert.Equal(text + "\n", File.ReadAllText(temp.Combine(path)));
-        }
+        HoldsItsFiles(temp);
 
         var tested = await CliRunner.RunAsync(["test", "--json", "-C", temp.Path], TestContext.Current.CancellationToken);
 
         Assert.True(tested.ExitCode == HarnessExit.Success, tested.StandardError + tested.StandardOutput);
+    }
+
+    /// <summary>
+    /// A host sent a leg by another machine (--here) proves it, in the tree it was sent it in - the copy that machine made
+    /// for it - and in no copy of that: the arm asked for alone is made there, asked of the graph of that tree, caught by the
+    /// one unit it selects, and put back; and the records it keeps there are said to be that host's.
+    /// </summary>
+    [Fact]
+    public async Task ALegAnotherMachineSentHere_IsProvedInTheTreeItWasSent_ItsFilesPutBack()
+    {
+        using var temp = new TempDirectory();
+        using var clock = new ClockWatch();
+
+        await ShopAsync(new HarnessFactory(), temp);
+
+        var proved = await CliRunner.RunAsync(
+            ["prove-affected-tests", "--legs=debug", "--json", "--here=ssh far", "--arms=report-line", "-C", temp.Path],
+            TestContext.Current.CancellationToken);
+
+        Assert.True(proved.ExitCode == HarnessExit.Success, proved.StandardError + proved.StandardOutput);
+
+        using var document = JsonDocument.Parse(proved.StandardOutput);
+        var proof = Assert.Single(Assert.Single(document.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("proofs").EnumerateArray());
+
+        Assert.Equal(
+            ("report-line", ProofVerdicts.Caught, 4),
+            (proof.GetProperty("arm").GetString(), proof.GetProperty("verdict").GetString(), proof.GetProperty("listed").GetInt32()));
+        Assert.Equal(["Shop.ReportTests"], Strings(proof, "selected"));
+        Assert.Equal(["Shop.ReportTests.ALine_SaysTheTotal"], Strings(proof, "red"));
+
+        Assert.Contains("prove-affected-tests: records on ssh far: '", proved.StandardError, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetDirectories(temp.Combine(HarnessLayout.LegsDirectoryName)));
+        HoldsItsFiles(temp);
+    }
+
+    /// <summary>Makes <paramref name="temp"/> the shop's repository, its files and its arms committed; skipped where no dotnet builds it.</summary>
+    private static async Task ShopAsync(HarnessFactory harness, TempDirectory temp)
+    {
+        BuildTools.Need(harness.ProcessRunner, "a real build of a test program", "dotnet");
+
+        await harness.InitializeHarnessAsync(temp.Path, TestContext.Current.CancellationToken, Config(harness));
+
+        foreach (var (path, text) in Files)
+        {
+            temp.WriteFile(path, text + "\n");
+        }
+
+        // Ignored, as a repository ignores its builds: committed, a build's own files would be inputs it changes.
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\nbin/\nobj/\n");
+        await harness.CommitAllAsync(temp.Path, "a shop and its arms", TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Every file of the shop is in <paramref name="temp"/> as it was written.</summary>
+    private static void HoldsItsFiles(TempDirectory temp)
+    {
+        foreach (var (path, text) in Files)
+        {
+            Assert.Equal(text + "\n", File.ReadAllText(temp.Combine(path)));
+        }
     }
 
     /// <summary>The repository's configuration: one leg of the shop, its tests run by its own program through its shard form, and its arms.</summary>

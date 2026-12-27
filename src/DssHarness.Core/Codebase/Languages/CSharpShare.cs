@@ -135,7 +135,7 @@ internal sealed class CSharpShares(ICompilerLoader loader, IFileSystem fileSyste
     public int? PlaceOf(string project) => _bind!.Value.Compiling.PlaceOf(project);
 
     /// <inheritdoc/>
-    public CompilerWriting WritingOf(string project, string path) => _bind!.Value.Compiling.WritingOf(project, path);
+    public CompilerWriting WritingOf(string project, string path, bool marked, string? framework) => _bind!.Value.Compiling.WritingOf(project, path, marked, framework);
 
     /// <inheritdoc/>
     public string? Unfit(string folder) => At(folder).Why;

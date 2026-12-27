@@ -541,6 +541,9 @@ internal sealed class NoHostCopies : IHostCopyRemover
 
     public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
         => Task.FromResult(HostCopyRemoval.None);
+
+    public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
+        => Task.FromResult(HostCopyRemoval.None);
 }
 
 /// <summary>

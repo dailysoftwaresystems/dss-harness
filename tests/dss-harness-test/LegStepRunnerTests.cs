@@ -1972,6 +1972,40 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// What a sweep's legs left of its copy on hosts goes once the copy here is gone, asked by the copy's place; each copy
+    /// there is said.
+    /// </summary>
+    [Fact]
+    public async Task WhatASweepsCopyLeftOnHosts_GoesOnceTheCopyIsGone()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var commit = (await harness.GitClient.ResolveCommitAsync(repository.Path, "HEAD", Token))!;
+        var step = new WorkflowStep { Name = "item-arms", Type = "check-mutations", Base = commit };
+        var worktrees = NSubstitute.Substitute.For<DssHarness.Core.Worktrees.IWorktreeService>();
+        var asked = new List<(string Directory, bool Stands)>();
+        _ = NSubstitute.SubstituteExtensions.Returns(
+            worktrees.CreateCopyAsync(NSubstitute.Arg.Any<string>(), NSubstitute.Arg.Any<string>(), NSubstitute.Arg.Any<string>(), NSubstitute.Arg.Any<CancellationToken>()),
+            call => harness.WorktreeService.CreateCopyAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<string>(2), call.ArgAt<CancellationToken>(3)));
+        _ = NSubstitute.SubstituteExtensions.Returns(
+            worktrees.RemoveCopyAsync(NSubstitute.Arg.Any<string>(), NSubstitute.Arg.Any<string>()),
+            call => harness.WorktreeService.RemoveCopyAsync(call.ArgAt<string>(0), call.ArgAt<string>(1)));
+        _ = NSubstitute.SubstituteExtensions.Returns(
+            worktrees.RemoveCopiesOnHostsAsync(NSubstitute.Arg.Any<HarnessContext>(), NSubstitute.Arg.Any<string>(), NSubstitute.Arg.Any<Core.Worktrees.RemovalRecords>(), NSubstitute.Arg.Any<CancellationToken>()),
+            call =>
+            {
+                asked.Add((call.ArgAt<string>(1), Directory.Exists(call.ArgAt<string>(1))));
+                return Task.FromResult<IReadOnlyList<string>>(["ssh pi: removed its copy"]);
+            });
+        var legs = new FakeLegs();
+        var runner = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), worktrees, harness.GraphSyncs);
+
+        var swept = await runner.RunAsync(Run(step, repository.Path, instance: "rounds#1.items[0].item-arms"), Token);
+
+        Assert.True(swept.Passed, swept.Error);
+        Assert.Equal([(legs.Asked.Single().Directory, false)], asked);
+    }
+
+    /// <summary>
     /// A copy an earlier release left of a sweep of a run it began - under the step's dotted instance id, a stop, a pause or
     /// a crash before it was taken away - is where the sweep's attempt runs now: taken away first, made again there, and
     /// taken away after, nothing left of it or of git's record, and nothing made under the step's key beside it.

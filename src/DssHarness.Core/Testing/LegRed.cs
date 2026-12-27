@@ -28,7 +28,7 @@ public sealed record LegRedTest([property: JsonRequired] string Name, string? Un
     /// </summary>
     public string? Source { get; init; }
 
-    /// <summary>The project of its runner's that ran it, where its report names one, as Playwright's does.</summary>
+    /// <summary>The project of its runner's that ran it, where its report names one: Playwright's, and a TRX's, the program that holds it.</summary>
     public string? Project { get; init; }
 
     /// <summary>
@@ -58,15 +58,21 @@ public sealed record LegRedTest([property: JsonRequired] string Name, string? Un
         return new LegRedTest(test.Full, unit, shard) { Class = test.Class, Source = test.Source, Project = test.Project };
     }
 
-    /// <summary>The test as a line names it: its name, then the unit that holds it and the shard that ran it, where it has them.</summary>
+    /// <summary>
+    /// The test as a line names it: its name, then the project that ran it where its name does not say it - one of a class,
+    /// which several projects may each have - the unit that holds it and the shard that ran it, where it has them.
+    /// </summary>
     public string Describe()
-        => (Unit, Shard) switch
-        {
-            ({ } unit, { } shard) => $"{Name} (unit '{unit}', shard {shard})",
-            ({ } unit, null) => $"{Name} (unit '{unit}')",
-            (null, { } shard) => $"{Name} (shard {shard})",
-            _ => Name,
-        };
+    {
+        IReadOnlyList<string> of =
+        [
+            .. Class is not null && Project is { Length: > 0 } project ? [$"project '{project}'"] : Array.Empty<string>(),
+            .. Unit is { } unit ? [$"unit '{unit}'"] : Array.Empty<string>(),
+            .. Shard is { } shard ? [string.Create(System.Globalization.CultureInfo.InvariantCulture, $"shard {shard}")] : Array.Empty<string>(),
+        ];
+
+        return of.Count == 0 ? Name : $"{Name} ({string.Join(", ", of)})";
+    }
 }
 
 /// <summary>

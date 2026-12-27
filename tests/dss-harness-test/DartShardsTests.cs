@@ -1,5 +1,7 @@
 using System.Text.Json;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Shards;
@@ -356,6 +358,158 @@ public sealed class DartShardsTests : IDisposable
     /// <summary>Where the runner is asked to write what it loaded.</summary>
     private static string ListOf(TestCommand command)
         => command.Arguments.Single(argument => argument.StartsWith("--file-reporter=json:", StringComparison.Ordinal))["--file-reporter=json:".Length..];
+
+    /// <summary>
+    /// A failed run's failure is its red tests' alone where its runner ended 1, the JSON report its own command names was
+    /// written by a release whose code is read and ends by saying that every test ended and one did not pass, and - of
+    /// Flutter's, whose report names no version - Flutter says it is such a release, was asked for no coverage and no way of
+    /// its own to run them, and said no error of its own on stderr. Anything else leaves it untold, naming what.
+    /// </summary>
+    /// <param name="command">What started it, <c>{results}</c> its results directory.</param>
+    /// <param name="exitCode">What it ended with.</param>
+    /// <param name="version">The version its report names, as JSON writes it.</param>
+    /// <param name="end">The report's last line; empty where it has none.</param>
+    /// <param name="flutter">What Flutter answers asked its version; none where nothing is asked.</param>
+    /// <param name="beyond">Why it may have failed beyond its red tests, after what it ends 1 for; empty where it did not.</param>
+    [Theory]
+    [InlineData("dart|test", 1, "\"1.31.1\"", Done, null, "")]
+    [InlineData("dart|run|test", 1, "\"1.30.0\"", Done, null, "")]
+    [InlineData("dart|test", 1, "\"1.29.0\"", Done, null, "its report was written by test 1.29.0, a version whose rules are not read here: those of its final releases from 1.30.0 through 1.31 are")]
+    [InlineData("dart|test", 1, "\"1.32.0\"", Done, null, "its report was written by test 1.32.0, a version whose rules are not read here: those of its final releases from 1.30.0 through 1.31 are")]
+    [InlineData("dart|test", 1, "null", Done, null, "its report names no version of what wrote it")]
+    [InlineData("dart|test", 1, "\"1.31.1\"", "", null, "its report does not end by saying its run is done, as that of a run ended as its tests ran does not")]
+    [InlineData("dart|test", 1, "\"1.31.1\"", """{"success":null,"type":"done","time":9}""", null, "its report does not end by saying that every test ended and one did not pass, as that of a run closed before its last test does not")]
+    [InlineData("dart|test", 1, "\"1.31.1\"", """{"success":true,"type":"done","time":9}""", null, "its report does not end by saying that every test ended and one did not pass, as that of a run closed before its last test does not")]
+    [InlineData("flutter|test", 1, "null", Done, "3.47.2", "")]
+    [InlineData("fvm|flutter|test", 1, "null", Done, "3.44.0", "")]
+    [InlineData("flutter|test", 1, "null", Done, "3.41.0", "it is Flutter 3.41.0, a version whose rules are not read here: those of its final releases from 3.44.0 through 3.47 are")]
+    [InlineData("flutter|test", 1, "null", Done, "3.48.0-1.0.pre", "it is Flutter 3.48.0-1.0.pre, a version whose rules are not read here: those of its final releases from 3.44.0 through 3.47 are")]
+    [InlineData("flutter|test", 1, "null", Done, "", "Flutter did not say its version, asked: it exited 1: no")]
+    [InlineData("flutter|test|--coverage", 1, "null", Done, null, "it was given --coverage, by which it may end 1 too")]
+    [InlineData("flutter|test|--branch-coverage|--experimental-faster-testing", 1, "null", Done, null, "it was given --branch-coverage, by which it may end 1 too; it was given --experimental-faster-testing, by which it may end 1 too")]
+    public async Task ARunsFailure_IsItsRedTestsAlone_WhereItsReportEndsSo(string command, int exitCode, string version, string end, string? flutter, string beyond)
+    {
+        var asked = new List<string>();
+        var runner = command.Contains("flutter", StringComparison.Ordinal) ? (ITestShardStrategy)new FlutterShards() : new DartShards();
+
+        Assert.Equal(
+            beyond.Length == 0 ? null : $"{runner.Runner} ends 1 where a test did not pass, and {beyond}",
+            await runner.BeyondAsync(Red(command, exitCode, version, end, asked, flutter), TestContext.Current.CancellationToken));
+        Assert.Equal(flutter is null ? [] : [$"{command.Replace("|test", string.Empty, StringComparison.Ordinal).Replace('|', ' ')} --version --machine"], asked);
+    }
+
+    /// <summary>
+    /// What else says a run may have failed beyond its red tests: another code than a test's, each file it was dealt not
+    /// reported, a command that names no file for the report, and of Flutter's a crash of its own on stderr, in either of its
+    /// words, or a stderr not kept apart. Flutter is asked nothing then.
+    /// </summary>
+    [Fact]
+    public async Task ARunEndedOtherwise_MayHaveFailedBeyondItsRedTests()
+    {
+        ITestShardStrategy dart = new DartShards();
+        ITestShardStrategy flutter = new FlutterShards();
+        var asked = new List<string>();
+        var whole = Red("dart|test", 1, "\"1.31.1\"", Done, asked);
+        var app = Red("flutter|test", 1, "null", Done, asked);
+
+        Assert.Equal("dart test ended 70, and it ends 1 where a test did not pass", await dart.BeyondAsync(whole with { ExitCode = 70 }, TestContext.Current.CancellationToken));
+        Assert.Equal("flutter test ended otherwise than with a code of its own, and it ends 1 where a test did not pass", await flutter.BeyondAsync(app with { ExitCode = null }, TestContext.Current.CancellationToken));
+
+        // A leg's one process is listed nothing it was dealt, and its report says itself that every test ended.
+        Assert.Null(await dart.BeyondAsync(whole with { Reported = null }, TestContext.Current.CancellationToken));
+        Assert.Equal(
+            "dart test ends 1 where a test did not pass, and its report does not hold a test of each file it was dealt, or could not be read whole",
+            await dart.BeyondAsync(whole with { Reported = false }, TestContext.Current.CancellationToken));
+        Assert.Equal(
+            "dart test ends 1 where a test did not pass, and its command names no file for its JSON report, by '--file-reporter=json:' and a path, so how it says its run ended is not read",
+            await dart.BeyondAsync(whole with { Command = whole.Command with { Arguments = ["test"] } }, TestContext.Current.CancellationToken));
+
+        foreach (var crash in new[] { "Oops; flutter has exited unexpectedly: \"Bad state\".", "Feature flags enabled: cli-animations" })
+        {
+            Assert.Equal(
+                "flutter test ends 1 where a test did not pass, and it wrote to stderr what it writes where an error of its own ends it",
+                await flutter.BeyondAsync(app with { Output = PhaseOutput.Of(crash, crash) }, TestContext.Current.CancellationToken));
+        }
+
+        Assert.Equal(
+            "flutter test ends 1 where a test did not pass, and what it wrote to stderr was not kept apart from what it wrote to stdout, so whether an error of its own ended it is not read",
+            await flutter.BeyondAsync(app with { Output = PhaseOutput.Of("printed") }, TestContext.Current.CancellationToken));
+
+        // A report its tests took away leaves it untold: no failure of the harness's, which would lose the red tests read elsewhere.
+        foreach (var (runner, run, report) in new[] { (dart, whole, "dart.jsonl"), (flutter, app, "flutter.jsonl") })
+        {
+            File.Delete(Path.Combine(run.Tests.Results, report));
+
+            Assert.Equal(
+                $"{runner.Runner} ends 1 where a test did not pass, and its report is not there, so what that says of its run is not read",
+                await runner.BeyondAsync(run, TestContext.Current.CancellationToken));
+        }
+
+        Assert.Empty(asked);
+    }
+
+    /// <summary>
+    /// A Flutter the system would not start to say its version leaves the run untold, and one whose question the harness
+    /// refused: neither takes its red tests away. A defect passes as it came.
+    /// </summary>
+    [Fact]
+    public async Task AFlutterThatCannotBeAskedItsVersion_LeavesItsRunUntold()
+    {
+        ITestShardStrategy flutter = new FlutterShards();
+        var app = Red("flutter|test", 1, "null", Done, []);
+
+        foreach (var raised in new Exception[] { new ProgramStartException("flutter", "no process left"), new HarnessException(HarnessExit.CommandFailed, "it went quiet") })
+        {
+            Assert.Equal(
+                "flutter test ends 1 where a test did not pass, and Flutter could not be asked its version, so whether its code was read is not known",
+                await flutter.BeyondAsync(app with { Tests = app.Tests with { Ask = (_, _) => throw raised } }, TestContext.Current.CancellationToken));
+        }
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => flutter.BeyondAsync(app with { Tests = app.Tests with { Ask = (_, _) => throw new InvalidOperationException("a defect") } }, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>How help says each tells it, whole.</summary>
+    [Fact]
+    public void Each_says_what_tells_that_its_red_tests_alone_failed_it()
+    {
+        Assert.Equal(
+            "its exit code 1, which it ends with where a test did not pass, a file's loading among them - and with none of its other codes: 64, 65 and 66 for what it was "
+                + "given, 70 at an error of its own, 79 where it found no test - where the JSON report its command has it write to a file names a final release of test from "
+                + "1.30.0 through 1.31 as what wrote it and ends by saying that every test ended and one did not pass",
+            new DartShards().Tells);
+        Assert.Equal(
+            "its exit code 1, which it ends with where Dart's runner, which it runs, ends so, a test of it having not passed, where the JSON report its command has it write to a "
+                + "file ends by saying that every test ended and one did not pass, it says it is a final release of Flutter from 3.44.0 through 3.47, asked with --version, nothing it "
+                + "was given has it collect coverage or run by --experimental-faster-testing, either of which may end it so too, and what it wrote to stderr, kept apart from its "
+                + "stdout, holds neither Oops; flutter has exited unexpectedly nor Feature flags enabled:, one of which it writes where an error of its own ends it",
+            new FlutterShards().Tells);
+    }
+
+    /// <summary>How the JSON stream ends of a run all of whose tests ended, one not passed.</summary>
+    private const string Done = """{"success":false,"type":"done","time":928}""";
+
+    /// <summary>
+    /// A run of <paramref name="command"/> that wrote the captured report of <c>test</c> 1.31.1, a test of it red, begun and
+    /// ended as is said, to the file its command names; Flutter's version asked is kept, and answered <paramref name="flutter"/>.
+    /// </summary>
+    private RedRunEnded Red(string command, int exitCode, string version, string end, List<string> asked, string? flutter = null)
+    {
+        var tests = Tests($"{command}|--file-reporter=json:{{results}}/{command.Split('|')[0]}.jsonl", new Answers((question, _) =>
+        {
+            asked.Add(Line(question));
+
+            return flutter is { Length: > 0 } ? new ShardAnswer(0, $"{{\n  \"frameworkVersion\": \"{flutter}\",\n  \"channel\": \"stable\"\n}}\n", string.Empty) : new ShardAnswer(1, string.Empty, "no\n");
+        }));
+        var written = ShardFixtures.Text("dart", "report.jsonl")
+            .Replace("\"runnerVersion\":\"1.31.1\"", $"\"runnerVersion\":{version}", StringComparison.Ordinal)
+            .Replace("{\"testID\":9,\"result\":\"success\"", "{\"testID\":9,\"result\":\"failure\"", StringComparison.Ordinal)
+            .Replace("{\"success\":true,\"type\":\"done\",\"time\":928}", end, StringComparison.Ordinal);
+
+        File.WriteAllText(Path.Combine(tests.Results, $"{command.Split('|')[0]}.jsonl"), written);
+
+        return Shards.Ended(exitCode, "printed", tests) with { Reported = true };
+    }
 
     private void Write(params string[] files)
     {

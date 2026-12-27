@@ -382,6 +382,16 @@ public sealed class CExtractorTests : CodeGraphExtractorContractTests<CExtractor
         Assert.Empty(Node(extract, "c:util").Modifiers);
     }
 
+    /// <summary>A guard's macro that has a text is a value the file gives where nothing gave one before: a node as any macro is, what it guards marked no conditional all the same.</summary>
+    [Fact]
+    public void AnIncludeGuardsMacro_ThatHasAText_IsANode()
+    {
+        var extract = Read("users.h", "#ifndef MAX_USERS\n#define MAX_USERS 100\nint users(void);\n#endif\n");
+
+        Assert.Equal(["c:MAX_USERS", "c:users"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.All(extract.Nodes, node => Assert.Empty(node.Modifiers));
+    }
+
     /// <summary>A name written as a macro is, alone on its line before a declaration that names its own type, is a macro standing there: marked, and no part of that declaration.</summary>
     [Fact]
     public void AMacroAloneOnItsLine_BeforeADeclaration_IsNoPartOfIt()

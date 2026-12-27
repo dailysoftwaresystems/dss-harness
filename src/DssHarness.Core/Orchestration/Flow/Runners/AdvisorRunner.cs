@@ -12,6 +12,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Secrets;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -33,8 +34,12 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="harnessOutput">Writes output the copies of a continuation record name, and the warning of what a prompt is not told.</param>
 /// <param name="isolation">Decides the operating system's isolation the advice's agent runs under.</param>
 /// <param name="owner">Tells the run's engine, as the run's own question's record - the run's facts - says it.</param>
+/// <param name="worktrees">Makes the copy of the main tree's HEAD the advice reads where the asking step works in no agent's tree.</param>
+/// <param name="gitClient">Asks the main checkout for its HEAD, and for what it holds in no commit.</param>
 /// <param name="updates">Finds the Claude Code the advice's order starts, where it holds the client that starts one; null where nothing does.</param>
 /// <param name="clock">The moment the run's facts are read at; the system's where none is given.</param>
+/// <param name="treeRooms">Claims the room on the disk that copy takes; null where none is asked for.</param>
+/// <param name="legTools">Runs the tests it asks for in a tree of its own (<see cref="AdvisorTests"/>); null where it is given none.</param>
 public sealed class AdvisorRunner(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
@@ -45,11 +50,18 @@ public sealed class AdvisorRunner(
     Output.IHarnessOutput harnessOutput,
     Agents.Isolation.IAgentIsolation isolation,
     FlowRunOwner owner,
+    Worktrees.IWorktreeService worktrees,
+    Git.IGitClient gitClient,
     Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null,
-    TimeProvider? clock = null) : IFlowAdvisorRunner
+    TimeProvider? clock = null,
+    Worktrees.AgentTreeRooms? treeRooms = null,
+    FlowLegTools? legTools = null) : IFlowAdvisorRunner
 {
     /// <summary>The directory under the asking step's own that holds its advices, one numbered directory for each.</summary>
     public const string AdviceDirectoryName = "advice";
+
+    /// <summary>The copies of the main tree's HEAD the advices read (<see cref="AdvisorCopies"/>).</summary>
+    private readonly AdvisorCopies _copies = new(worktrees, fileSystem, harnessOutput);
 
     /// <summary>Held while an advice's number is chosen and its directory made, so two askings at once never take one number.</summary>
     private static readonly Lock Numbering = new();
@@ -131,7 +143,7 @@ public sealed class AdvisorRunner(
         // asking needs is.
         var advices = Path.Combine(layout.InstanceDirectory(fileSystem, call.Instance, call.Agent), AdviceDirectoryName);
 
-        if (AnsweredBefore(advices, call, providers) is { } answered)
+        if (AnsweredBefore(advices, call, providers, context) is { } answered)
         {
             return answered;
         }
@@ -166,8 +178,10 @@ public sealed class AdvisorRunner(
 
         // The asking step's agent decides where the advice works: its tree - at the path its record resolves, as every
         // launch's is, an agent that only reads having one of its own as every agent has - else the advice's own work
-        // directory; the advice only reads either way, the main checkout too, its own work directory the one place it
-        // writes. The tree is never brought to the main checkout's HEAD here, and no step's start brings it elsewhere while
+        // directory; the advice only reads either way, its own work directory the one place it writes. In the tree of an
+        // agent that only reads it reads of the main checkout what a step at a named commit does, the run's records and the
+        // legs' logs: it holds nothing of the main tree, whose files a fold may write while it advises, and the commit that
+        // tree stands at says the rest. The tree is never brought to the main checkout's HEAD here, and no step's start brings it elsewhere while
         // the advice runs: the engine holds read on it for the advice until the loop has read its end (Advising.Ended), or lets it go once it has read the bound's passing first (FlowClaims.OfAdvice). Its records sit under the asking step's own directory, whichever agent it names, in
         // the next number after the advices that directory holds already: a session before this one may have left some.
         var working = call.Agent;
@@ -175,14 +189,146 @@ public sealed class AdvisorRunner(
 
         var directory = call.Left.Make(fileSystem, advices, new FlowAdviceAsked(1, call.QuestionId, call.Idea?.Place), made, cancellationToken);
         var workspace = launch.Workspace(agentRecord, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout, store.MadeAt(layout));
+        var at = agentRecord is { Reads: true } ? agentRecord.Base : null;
+        string? reads = null;
+        string? unread = null;
+        string? reading = null;
+        IReadOnlyList<string> changed = [];
+
+        // A step that works in no agent's tree is advised over a copy of the main tree's HEAD, which no fold writes; a commit
+        // step's own question over the live main checkout, held for it (FlowClaims.OfAdvice).
+        await using var copy = workspace.Worktree is null && !FlowClaims.AdvisedOnMain(TypeOf(layout, call))
+            ? await CopyAsync().ConfigureAwait(false)
+            : null;
+
+        if (copy is not null)
+        {
+            workspace = workspace with { Worktree = copy.Path, WorkingDirectory = copy.Path, OnlyReads = true };
+        }
+        else if (workspace.Worktree is null)
+        {
+            reads ??= $"The main checkout, '{Output.ReportText.Printable(workspace.MainCheckout)}', as it stands, with its changes in no commit.";
+        }
+
+        async Task<AdvisorCopies.Held?> CopyAsync()
+        {
+            var main = context.Layout.MainCheckoutRoot;
+
+            // What it is held to where no copy can be made: the run's records and the legs' logs, never the live main checkout.
+            at = "HEAD";
+            Worktrees.TreeRoomShort? lacks = null;
+
+            try
+            {
+                if (await gitClient.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false) is not { } head)
+                {
+                    throw new HarnessException(HarnessExit.Refused, "the main checkout has no commit yet");
+                }
+
+                changed = [.. (await gitClient.GetStatusAsync(main, cancellationToken).ConfigureAwait(false)).SelectMany(change => change.Paths).Select(path => path.Quoted).Distinct(StringComparer.Ordinal)];
+                var held = await _copies.TakeAsync(
+                    layout,
+                    main,
+                    head,
+                    treeRooms is null ? null : async (place, stop) =>
+                    {
+                        var asked = await treeRooms.ForACopyAsync(context, layout.Name, "advisor", place, head, "the copy the advisor reads", why => harnessOutput.Warn("advisor", why), stop).ConfigureAwait(false);
+                        lacks = asked.Short;
+                        return asked;
+                    },
+                    cancellationToken).ConfigureAwait(false);
+
+                at = head;
+                reads = $"The main tree at commit {Output.ReportText.Commit(head)}, in your working directory. ";
+                return held;
+            }
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.Untold is null)
+            {
+                harnessOutput.Warn("advisor", $"question '{call.QuestionId}' of '{call.Spelling}' is advised without the repository's files: {Output.ReportText.Sentence(ex.Message)}");
+                // Who holds the room is told to the person alone, above: the recommendation's words are given to an advisor too.
+                unread = lacks is null ? ex.Message : $"there is no room for one on the disk, where {lacks.Unnamed}";
+                reads = $"No file of the repository, as no copy of its HEAD could be made: {Output.ReportText.Sentence(unread)} Say in your answer that you could not look.";
+                Read($"it read no file of the repository: {unread}");
+                return null;
+            }
+        }
+
         var ground = AgentStepGround.Of(
             context.Config,
             definition,
-            new WorkflowStep { Name = "advisor", Type = "reason" },
+            new WorkflowStep { Name = "advisor", Type = "reason", Commit = at },
             workspace,
             webSearchGiven: false,
             await launch.HiddenAsync(context.Config, context.Layout, cancellationToken).ConfigureAwait(false),
             readsOnly: true);
+
+        if (copy is not null)
+        {
+            // Named as its tools would name them: one it may not read is counted alone.
+            var places = Agents.Runtime.DecidedPlaces.On(fileSystem, platform, ground);
+            // An untracked directory is one path, ended by its separator: a rule of what lies beneath it never matches it, so a name in it is asked.
+            var named = changed.Where(path => places.Read(Path.Combine(copy.Path, path.EndsWith('/') ? $"{path}any" : path)).Full is not null).ToList();
+            var untold = changed.Count == named.Count ? string.Empty : $"{(named.Count == 0 ? string.Empty : ", and ")}{Output.ReportText.Counted(changed.Count - named.Count, "path")} you may not read";
+            reads += changed.Count == 0
+                ? "Every change in the main checkout is committed."
+                : $"The main checkout holds changes in no commit, which you cannot read; where your answer rests on one, say so: {(named.Count == 0 ? string.Empty : Output.Names.All(named))}{untold}.";
+        }
+
+        // What it tests is what it reads: of a commit's copy the same commit, in a worktree of its own; of a tree that may hold changes in no commit, the
+        // legs' own copy of that tree; and nothing where it reads no tree.
+        var tests = await TestsAsync().ConfigureAwait(false);
+        await using var tested = tests.Tests;
+
+        if (tests.Legs is not null)
+        {
+            ground = tests.Ground;
+        }
+
+        async Task<(AdvisorTests? Tests, AgentLegs? Legs, AgentPolicyGround Ground, string? Told, HeldTime? Held)> TestsAsync()
+        {
+            if (legTools is null || context.Config.Legs.Count == 0 || unread is not null)
+            {
+                return (null, null, ground, null, null);
+            }
+
+            var aside = ground with { TestsAside = true };
+            var held = new HeldTime(clock ?? TimeProvider.System);
+            var tree = copy is null ? workspace.Worktree ?? workspace.MainCheckout : AdvisorTests.Place(layout);
+            var code = copy is null ? $"'{Output.ReportText.Printable(tree)}' as it stands, with its changes in no commit" : $"commit {Output.ReportText.Commit(at!)}";
+            var made = new AdvisorTests(
+                legTools,
+                worktrees,
+                treeRooms,
+                fileSystem,
+                platform,
+                harnessOutput,
+                clock ?? TimeProvider.System,
+                new AdvisorTestGround(
+                    new FlowLegToolsGround(context, tree, LocalCopy: copy is null, aside, directory, layout.CommittedDirectory, $"the advisor asked question '{call.QuestionId}'", "advisor", RedLogs: true) { Scratch = copy is not null },
+                    copy is null ? null : at,
+                    code,
+                    layout.Name,
+                    context.Layout.MainCheckoutRoot,
+                    held,
+                    call.Waits));
+
+            AgentLegs? legs = null;
+
+            try
+            {
+                legs = await made.LegsAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (legs is null)
+                {
+                    await made.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+
+            return legs is null ? (null, null, ground, null, null)
+                : (made, legs, aside, $"## What you may test\n\nLook first at what the run's records and its legs' logs already show. Only where they do not answer, ask for a tree with {Agents.Runtime.AgentTools.RequestTestTree}, find the tests with {AgentLegCalls.ListTestsToolName} and run the few that answer with {AgentMeasureSupport.ToolName}. They test {code}. The run says itself which tests you ran and what each came to.", held);
+        }
 
         // The advisor advises on any machine: a launch that starts Claude Code's process starts it inside the mechanism,
         // or with none where this machine has none, said as it starts; one on an API client starts none, and nothing is
@@ -200,7 +346,13 @@ public sealed class AdvisorRunner(
                 : await RecordOfAsync(layout, call, directory, ground, cancellationToken).ConfigureAwait(false)),
         };
 
-        var prompt = PromptOf(files, context.Layout, call, new RedHands(fileSystem, platform, layout, directory, ground));
+        var prompt = PromptOf(files, context.Layout, call, new RedHands(fileSystem, platform, layout, directory, ground), (reads, tests.Told) switch
+        {
+            (null, null) => null,
+            ({ } read, null) => $"## What you read of the repository\n\n{read}",
+            (null, { } test) => test,
+            ({ } read, { } test) => $"## What you read of the repository\n\n{read}\n\n{test}",
+        });
 
         // The advice's records and its own conversations are its directory's, named on the request, so no path is
         // spelt of an agent the asking step does not name: the request's agent is the asking step's, or the advisor's
@@ -232,11 +384,12 @@ public sealed class AdvisorRunner(
                 definition.MaxBudgetUsd,
                 definition.MaxMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null,
                 definition.StallSeconds,
-                place.Definition.HandoffSeconds),
+                place.Definition.HandoffSeconds) { Held = tests.Held },
             Mask: launch.Mask(context.Layout, providers))
         {
             Ground = ground,
             Isolation = isolated,
+            Legs = tests.Legs,
             Credential = order.FirstOrDefault(entry => entry.Usable)?.Credential,
             Withheld = [.. providers.Appointed().Select(appointed => appointed.Name)],
             Order = order,
@@ -252,7 +405,16 @@ public sealed class AdvisorRunner(
         var spend = new AgentRunSpend(providers, resolution.Serving.Model);
         counting(spend);
 
+        // A commit step's advisor reads the live main checkout, which a fold may change meanwhile: one at work as it began, or one let through while it waited for room.
+        var live = workspace.Worktree is null && FlowClaims.AdvisedOnMain(TypeOf(layout, call)) ? workspace.MainCheckout : null;
+        var stood = live is null ? null : await LegTreeStand.OfAsync(gitClient, live, cancellationToken).ConfigureAwait(false);
+
         var result = await runner.RunAsync(request, spend, cancellationToken).ConfigureAwait(false);
+
+        if (live is not null && !(await LegTreeStand.OfAsync(gitClient, live, cancellationToken).ConfigureAwait(false) is { } stands && stands.HoldsAs(stood)))
+        {
+            Read("the main checkout changed while it advised, or git could not say that it did not: it may have read files as they were before");
+        }
 
         if (result.Problem() is { } wrong)
         {
@@ -263,7 +425,14 @@ public sealed class AdvisorRunner(
 
         return advice is null
             ? NotObtained(result.Error ?? "the advisor's run ended without an answer")
-            : SpentBy(advice with { Model = result.Model, Directory = directory }, spend);
+            : SpentBy(advice with { Model = result.Model, Directory = directory, Tests = TestsIn(directory, context), Reading = reading }, spend);
+
+        // Kept beside the advice too, for one read back after a crash.
+        void Read(string said)
+        {
+            reading = said;
+            fileSystem.WriteAllTextAtomic(Path.Combine(directory, ReadingFileName), said, cancellationToken);
+        }
 
         FlowAdvice NotObtained(string why)
             => SpentBy(new(Answer: null, Why: null, Text: null, Model: result.Model, Directory: directory, NotObtained: why), spend);
@@ -273,8 +442,15 @@ public sealed class AdvisorRunner(
             => new(Answer: null, Why: null, Text: null, NotObtained: why);
     }
 
+    /// <summary>The tests an advice ran, by the records its directory keeps of them; null where it is given none to run.</summary>
+    private IReadOnlyList<FlowAdviceTest>? TestsIn(string directory, HarnessContext context)
+        => legTools is null || context.Config.Legs.Count == 0 ? null : AdvisorTests.Ran(fileSystem, directory);
+
     /// <summary>What an advice's directory says it was asked for, written before its advisor is asked: <see cref="FlowAdviceAsked"/>.</summary>
     public const string AskedFileName = "asked.json";
+
+    /// <summary>What an advice's directory says is to be known of what its advisor read (<see cref="FlowAdvice.Reading"/>); none where there is nothing.</summary>
+    public const string ReadingFileName = "reading.txt";
 
     /// <summary>
     /// The advice of the newest asking for the very thing <paramref name="call"/> asks - its question's recommendation, or the
@@ -285,7 +461,8 @@ public sealed class AdvisorRunner(
     /// <param name="advices">The directory that holds the asking step's advices.</param>
     /// <param name="call">The asking.</param>
     /// <param name="providers">The providers whose prices the turns are counted at.</param>
-    private FlowAdvice? AnsweredBefore(string advices, FlowAdvisorCall call, AgentProviders providers)
+    /// <param name="context">The repository, whose legs it may have tested.</param>
+    private FlowAdvice? AnsweredBefore(string advices, FlowAdvisorCall call, AgentProviders providers, HarnessContext context)
     {
         foreach (var directory in call.Left.Of(fileSystem, advices, call.QuestionId, call.Idea?.Place).Reverse())
         {
@@ -293,7 +470,8 @@ public sealed class AdvisorRunner(
             {
                 if (ResultIn(directory) is { } result && result.Problem() is null && AdviceOf(result, call) is { } read)
                 {
-                    var advice = read with { Model = result.Model, Directory = directory };
+                    var reading = Path.Combine(directory, ReadingFileName);
+                    var advice = read with { Model = result.Model, Directory = directory, Tests = TestsIn(directory, context), Reading = fileSystem.IsFileOrUnlooked(reading) ? fileSystem.ReadAllText(reading) : null };
                     return call.Charged.Contains(directory, StringComparer.Ordinal) ? advice : SpentBy(advice, SpendIn(directory, providers));
                 }
             }
@@ -425,6 +603,12 @@ public sealed class AdvisorRunner(
         }
     }
 
+    /// <summary>The asking step's type, as the run's record of it says; null for the run's own question, and where no record says it.</summary>
+    /// <param name="layout">The run's own paths.</param>
+    /// <param name="call">The asking.</param>
+    private string? TypeOf(OrchestratorLayout layout, FlowAdvisorCall call)
+        => call.Instance == FlowQuestions.RunsOwn ? null : store.ReadFlow(layout)?.Steps.FirstOrDefault(step => step.Instance == call.Instance)?.Type;
+
     /// <summary>
     /// What the run stored of the asking step, rendered as a continuation record renders a step - the question's own
     /// record, read by <c>{question.record}</c>: whole where it is one page, else its first page and how <c>read_result</c>
@@ -468,7 +652,7 @@ public sealed class AdvisorRunner(
         }
 
         var facts = FlowStatus.Facts(
-            FlowPlaced.Of(read.Flow, definition, layout),
+            FlowPlaced.Of(FlowPlaced.ForAModel(read.Flow), definition, layout),
             store.ReadFlowQuestions(layout),
             store.ReadFlowUpdates(layout),
             read.Engine,
@@ -542,7 +726,8 @@ public sealed class AdvisorRunner(
     /// <param name="layout">The repository's layout.</param>
     /// <param name="call">The asking.</param>
     /// <param name="hands">How the advisor's conversation is handed red entries.</param>
-    private string PromptOf(WorkflowNamedFiles files, HarnessLayout layout, FlowAdvisorCall call, RedHands hands)
+    /// <param name="reads">What of the repository it reads, where the asking step works in no agent's tree, and what it may test: said after the prompt's words; null where there is neither.</param>
+    private string PromptOf(WorkflowNamedFiles files, HarnessLayout layout, FlowAdvisorCall call, RedHands hands, string? reads)
     {
         var template = call.Prompt.Text
             ?? throw new HarnessException(HarnessExit.ConfigInvalid, $"the advisor's prompt '{call.Advisor.Prompt}' was not read where question '{call.QuestionId}' was raised: the run reads no workflow files");
@@ -592,7 +777,7 @@ public sealed class AdvisorRunner(
         var told = hands.Told(fills, new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { [Key] = values }, call.Reds);
 
         return RedHands.Said(
-            $"{FlowTemplate.Joined(told.Prompts.GetValueOrDefault(Key) ?? pieces).TrimEnd()}\n\n{FlowAdviceWords.After(call)}",
+            $"{FlowTemplate.Joined(told.Prompts.GetValueOrDefault(Key) ?? pieces).TrimEnd()}{(reads is null ? string.Empty : $"\n\n{reads}")}\n\n{FlowAdviceWords.After(call)}",
             [.. hands.Keep(told.Reds), .. told.Untold.GetValueOrDefault(Key) ?? []],
             why => harnessOutput.Warn("advisor", $"question '{call.QuestionId}' of '{call.Spelling}': {why}"));
     }

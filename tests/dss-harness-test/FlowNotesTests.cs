@@ -254,10 +254,7 @@ public sealed class FlowNotesTests
             Assert.Equal("n2", (await TakenAsync(build)).Id);
 
             // The loop took both before it recorded the one that was written.
-            while (harness.OrchestrationStore.ReadSpeltTold(layout, $"{One}.build") is not { Count: > 0 })
-            {
-                await Task.Delay(10, Token);
-            }
+            await TestWaits.UntilAsync(() => harness.OrchestrationStore.ReadSpeltTold(layout, $"{One}.build") is { Count: > 0 }, Token);
 
             Assert.Equal([("n1", null, "waiting"), ("n2", $"{One}.build", "given")], Fates(harness, layout, notes));
 
@@ -301,10 +298,7 @@ public sealed class FlowNotesTests
             _ = await TakenAsync(build);
 
             // The crash, both written to the agent at work.
-            while (harness.OrchestrationStore.ReadSpeltTold(layout, $"{One}.build") is not { Count: 2 })
-            {
-                await Task.Delay(10, Token);
-            }
+            await TestWaits.UntilAsync(() => harness.OrchestrationStore.ReadSpeltTold(layout, $"{One}.build") is { Count: 2 }, Token);
         }
 
         var cut = reads ? new FlowCutAttempt(new FlowStepAttempt(1), [], At) { MessagesRead = new HashSet<string>(["n1"], StringComparer.Ordinal) } : FlowCutAttempt.NotRead("it is torn");

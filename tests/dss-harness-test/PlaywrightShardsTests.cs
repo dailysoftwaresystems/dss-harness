@@ -163,12 +163,14 @@ public sealed class PlaywrightShardsTests : IDisposable
     /// never read as no tests, and nothing is run by a list it may not read.
     /// </summary>
     [Theory]
-    [InlineData(0, "1.55.1", "1.55.1 reads no list of the tests it runs from a file, as 1.56 and later do")]
-    [InlineData(0, null, "of no version it says reads no list of the tests it runs from a file, as 1.56 and later do")]
+    [InlineData(0, "1.55.1", "1.55.1 is not known to take a file whole in its list of the tests it runs, as 1.59 and later do")]
+    [InlineData(0, null, "of no version it says is not known to take a file whole in its list of the tests it runs, as 1.59 and later do")]
     [InlineData(1, "1.65.1", "could not list its tests as JSON: it exited 1: Error: no tests found")]
     [InlineData(0, "none", "could not list its tests as JSON: it exited 0: Error: no tests found")]
     [InlineData(0, "{}", "wrote a listing that could not be read: it is no report of Playwright's")]
-    [InlineData(0, "1.56.0", null)]
+    [InlineData(0, "1.56.0", "1.56.0 is not known to take a file whole in its list of the tests it runs, as 1.59 and later do")]
+    [InlineData(0, "1.58.2", "1.58.2 is not known to take a file whole in its list of the tests it runs, as 1.59 and later do")]
+    [InlineData(0, "1.59.0", null)]
     [InlineData(0, "2.0.0-alpha-1", null)]
     public async Task One_that_lists_nothing_that_reads_or_reads_no_file_is_refused(int exit, string? version, string? why)
     {
@@ -283,6 +285,45 @@ public sealed class PlaywrightShardsTests : IDisposable
                 tests = new[] { new { projectName = test.Project, expectedStatus = test.Skipped ? "skipped" : "passed", results = Array.Empty<object>() } },
             };
         });
+
+    /// <summary>
+    /// A failed run's failure is its red tests' alone where Playwright ended 1, its JSON report was written by a release whose
+    /// code was read, holds each test it was dealt, names no error outside a test and counts no flaky one, and its command
+    /// names no reporter that may fail it; anything else leaves it untold, naming what.
+    /// </summary>
+    /// <param name="exitCode">What it ended with.</param>
+    /// <param name="command">What started it.</param>
+    /// <param name="was">What of the captured report is changed; empty where nothing is.</param>
+    /// <param name="now">What stands in its place.</param>
+    /// <param name="beyond">Why it may have failed beyond its red tests, after what it ends 1 for; empty where it did not.</param>
+    [Theory]
+    [InlineData(1, "playwright|test|--reporter=list,json", "", "", "")]
+    [InlineData(1, "npx|playwright|test|--reporter=json", "\n  \"errors\": [],", "\n  \"errors\": [{ \"message\": \"teardown\" }],", "its report names 1 error(s) outside its tests")]
+    [InlineData(1, "playwright|test|--reporter=json", "\"flaky\": 0", "\"flaky\": 2", "its report counts 2 flaky test(s), which Playwright may be asked to fail for")]
+    [InlineData(1, "playwright|test|--reporter=json", "\"version\": \"1.65.1\"", "\"version\": \"1.64.0\"", "its report was written by Playwright 1.64.0, a version whose rules are not read here: those of its final releases of 1.59, 1.60, 1.62, 1.65 are")]
+    [InlineData(1, "playwright|test|--reporter=html,json|--add-reporter=./own.ts", "", "", "its command names the reporter 'html', which may fail its run too; its command names the reporter './own.ts', which may fail its run too")]
+    [InlineData(130, "playwright|test|--reporter=json", "", "", "130")]
+    public async Task ARunsFailure_IsItsRedTestsAlone_WhereItsReportNamesNoErrorOutsideThem(int exitCode, string command, string was, string now, string beyond)
+    {
+        var whole = ShardFixtures.Text("playwright", "report.json").ReplaceLineEndings("\n");
+
+        Assert.Contains(was, whole, StringComparison.Ordinal);
+
+        var report = _temp.WriteFile("red.json", was.Length == 0 ? whole : whole.Replace(was, now, StringComparison.Ordinal));
+
+        Assert.Equal(
+            beyond.Length == 0 ? null : beyond == "130" ? "Playwright ended 130, and it ends 1 where a test did not pass" : $"Playwright ends 1 where a test did not pass, and {beyond}",
+            await new PlaywrightShards().BeyondAsync(Shards.Ended(exitCode, tests: Tests(command)) with { Reported = true, Report = report }, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>How help says Playwright tells it, whole.</summary>
+    [Fact]
+    public void Playwright_says_what_tells_that_its_red_tests_alone_failed_it()
+        => Assert.Equal(
+            "its exit code 1, which it ends with where a test did not pass, where its JSON report was written by a final release of 1.59, 1.60, 1.62, 1.65, holds an outcome of each test it was "
+                + "dealt, names no error outside a test - a worker's, a global setup's or teardown's, the whole run's time run out - and counts no flaky test, which it may be asked to fail for, and its "
+                + "command names no reporter but list, line, dot, null, github, json, for another may fail its run too",
+            new PlaywrightShards().Tells);
 
     private SplitTests Tests(string command, Answers? answers = null)
     {

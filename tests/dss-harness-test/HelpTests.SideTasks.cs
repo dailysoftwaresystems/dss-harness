@@ -179,7 +179,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A side-task whose turn outgrew the model's context - a chat's, or a one shot's - keeps no stored conversation to go "
+            "A side-task whose turn outgrew the model's context - a chat's, or a one shot's, which is asked for a handoff before it does and prints it ('help agent-clients') - keeps no stored conversation to go "
                 + "on with, for handed again it would meet the same wall: its next message, in the chat or in a --resume, begins a "
                 + "new conversation from the engine's compaction of it, made as a step's conversation is - the whole conversation "
                 + "since the last compaction, the person's messages as they were said - and said once, as the turn given it begins.",

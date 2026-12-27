@@ -298,6 +298,59 @@ public sealed class ClangFrameworkTests
     }
 
     /// <summary>
+    /// A constructor is run where clang says a value is made by it, in whatever form code asks for the value: a change of it chooses each test that comes to such a place, and none that only
+    /// names its class - a pointer to one, a reference, what runs another of its constructors.
+    /// </summary>
+    [Fact]
+    public void AChangedConstructor_ChoosesTheTestsThatRunIt_AndNoneThatOnlyNameItsClass()
+    {
+        // Each way of making one, and whether it runs the constructor of no arguments.
+        (string Name, bool Runs, string Code)[] ways =
+        [
+            ("Declared", true, "TEST(Declared, Is) { Cart cart; (void)cart; }"),
+            ("Braced", true, "TEST(Braced, Is) { Cart cart{}; (void)cart; }"),
+            ("Temporary", true, "TEST(Temporary, Is) { Cart(); }"),
+            ("New", true, "TEST(New, Is) { delete new Cart; }"),
+            ("Array", true, "TEST(Array, Is) { Cart carts[2]; (void)carts; }"),
+            ("Library", true, "TEST(Library, Is) { testing::Pair<Cart> both; (void)both; }"),
+            ("Template", true, "template <class T> T made() { return T(); }\nTEST(Template, Is) { made<Cart>(); }"),
+            ("Deep", true, "template <class T> struct Held { T one; };\ntemplate <class T> void hold() { Held<T> held; (void)held; }\nTEST(Deep, Is) { hold<Cart>(); }"),
+            ("Alias", true, "using Trolley = Cart;\nTEST(Alias, Is) { Trolley cart; (void)cart; }"),
+            ("Auto", true, "TEST(Auto, Is) { auto cart = Cart{}; (void)cart; }"),
+            ("Returned", true, "static Cart give() { return {}; }\nTEST(Returned, Is) { give(); }"),
+            ("Default", true, "static int take(const Cart& cart = Cart()) { return 1; }\nTEST(Default, Is) { take(); }"),
+            ("Given", true, "static int taken(Cart) { return 1; }\nTEST(Given, Is) { taken({}); }"),
+            ("Field", true, "struct Order { Cart cart; };\nTEST(Field, Is) { Order order; (void)order; }"),
+            ("Written", true, "struct Kept { Cart cart; Kept() {} };\nTEST(Written, Is) { Kept kept; (void)kept; }"),
+            ("Filled", true, "struct Full { Cart* cart = new Cart; };\nTEST(Filled, Is) { Full full; (void)full; }"),
+            ("Built", true, "struct Large : Cart { int more; };\nTEST(Built, Is) { Large large; (void)large; }"),
+            ("Inherits", true, "struct Wide : Cart { using Cart::Cart; };\nTEST(Inherits, Is) { Wide wide; (void)wide; }"),
+            ("Chained", true, "TEST(Chained, Is) { Cart cart(1, 2); (void)cart; }"),
+            ("Static", true, "static Cart& one() { static Cart cart; return cart; }\nTEST(Static, Is) { one(); }"),
+            ("Lambda", true, "TEST(Lambda, Is) { auto make = [] { return Cart(); }; make(); }"),
+            ("Fixture", true, "struct Fixture : testing::Test, Cart {};\nTEST_F(Fixture, Is) { EXPECT_EQ(1, 1); }"),
+            ("Copied", false, "TEST(Copied, Is) { static Cart* one; Cart other = *one; Cart all[] = {{*one}}; (void)other; (void)all; }"),
+            ("Fielded", true, "struct Fielded : testing::Test { Cart cart; };\nTEST_F(Fielded, Is) { EXPECT_EQ(1, 1); }"),
+            ("Based", true, "struct Lower : testing::Test { Cart cart; };\nstruct Based : Lower {};\nTEST_F(Based, Is) { EXPECT_EQ(1, 1); }"),
+            ("Pointer", false, "TEST(Pointer, Is) { Cart* cart = nullptr; (void)cart; }"),
+            ("Reference", false, "static int size(const Cart& cart) { return cart.size; }\nTEST(Reference, Is) { int (*sized)(const Cart&) = &size; (void)sized; }"),
+            ("Sized", false, "TEST(Sized, Is) { EXPECT_EQ(4, (int)sizeof(Cart)); }"),
+            ("Other", false, "TEST(Other, Is) { Cart cart(1); (void)cart; }"),
+            ("Typed", false, "struct Row { Cart* cart; };\nTEST(Typed, Is) { Row row{}; (void)row; }"),
+        ];
+        var tree = AffectedTree.Of(
+            ("cart.hpp", "#pragma once\nstruct Cart {\n  int size;\n  Cart();\n  explicit Cart(int size);\n  Cart(int one, int other);\n};\n"),
+            ("cart.cpp", "#include \"cart.hpp\"\nCart::Cart() { size = 0; }\nCart::Cart(int size) : size(size) {}\nCart::Cart(int one, int other) : Cart() { size = one + other; }\n"),
+            ("tests/test.cpp", $"#include <gtest/gtest.h>\n#include \"../cart.hpp\"\n{string.Join('\n', ways.Select(way => way.Code))}\n"));
+
+        // Said as one text, so that one that fails says every way at once.
+        Assert.Equal(string.Join(' ', ways.Where(way => way.Runs).Select(way => $"{way.Name}.Is").Order(StringComparer.Ordinal)), string.Join(' ', Tests(tree, "cart.cpp", "cpp:Cart.Cart()")));
+
+        // A type that takes the constructors of its base over names each of them.
+        Assert.Equal(["Inherits.Is", "Other.Is"], Tests(tree, "cart.cpp", "cpp:Cart.Cart(int)"));
+    }
+
+    /// <summary>
     /// A change of a template, or of what its member does, chooses the test that uses what is made of it, and not the one that uses a specialization code
     /// writes, which holds nothing of it; and the other way.
     /// </summary>
@@ -1021,6 +1074,107 @@ public sealed class ClangFrameworkTests
         Assert.Equal(["Of.One"], one.Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name));
         Assert.Empty(tree.Queries.NotBound.Of(new("cpp") { Names = ["one"], Reached = ["cpp:one()"], MayRead = _ => true }));
         Assert.Empty(tree.Queries.NotBound.Of(new("cpp") { Names = ["GUARDED_HPP"], MayRead = _ => true, IsNone = true }));
+    }
+
+    /// <summary>
+    /// A guard's macro that has a text is what uses it is linked to, so a change of its value chooses the test that does; one of a file no reader of the graph reads is said to be none the graph holds.
+    /// </summary>
+    [Fact]
+    public void AGuardsMacroThatHasAText_IsLinkedToWhatUsesIt()
+    {
+        var tree = AffectedTree.Of(
+            ("users.hpp", "#ifndef MAX_USERS\n#define MAX_USERS 100\n#endif\n"),
+            ("tests/test.cpp", """
+                #include <gtest/gtest.h>
+                #include "../users.hpp"
+                static int most() { return MAX_USERS; }
+                TEST(Of, Users) { EXPECT_EQ(100, most()); }
+                TEST(Of, None) { EXPECT_EQ(1, 1); }
+                """));
+
+        Assert.Equal(["Of.Users"], Tests(tree, "users.hpp", "cpp:MAX_USERS"));
+        Assert.Empty(tree.Queries.ExtractOf("tests/test.cpp")!.Dynamic);
+    }
+
+    /// <summary>What an answer says of macros some use of which is not told is read of their file once, however many of them it reaches.</summary>
+    [Fact]
+    public void TheUntoldUsesOfAFilesMacros_AreToldInWorkLinearInThem()
+    {
+        var steps = new[] { 20, 200 }.Select(count =>
+        {
+            var macros = Enumerable.Range(0, count).ToList();
+            var queries = AffectedTree.Of(
+                ("levels.hpp", $"#pragma once\n#define LEVEL(name) LEVEL_##name\n#define KEPT(name) 1\n{string.Concat(macros.Select(at => $"#define LEVEL_w{at} {at}\n"))}"),
+                ("a.cpp", $"#include \"levels.hpp\"\nint all() {{ return {string.Join(" + ", macros.Select(at => $"KEPT(w{at})"))}; }}\n")).Queries;
+            string[] reached = [.. macros.Select(at => $"cpp:LEVEL_w{at}")];
+
+            Assert.All(reached, id => Assert.Single(queries.UntoldUses(id)));
+            _ = queries.NotBound.Of(new("cpp") { Reached = reached, MayRead = _ => true });
+
+            // Asked again of a view that keeps what it read.
+            return DssHarness.Core.Work.Counted(() => Assert.StartsWith($"'LEVEL_w0' of levels.hpp (and {count - 1} macro(s) more): ", Assert.Single(queries.NotBound.Of(new("cpp") { Reached = reached, MayRead = _ => true })), StringComparison.Ordinal));
+        }).ToList();
+
+        Assert.InRange(steps[1], 1, steps[0] * 15);
+    }
+
+    /// <summary>What a compiler asks of the standard library for a coroutine, and one that gives nothing.</summary>
+    private const string Coroutines = """
+        namespace std {
+        template <class R, class... A> struct coroutine_traits { using promise_type = typename R::promise_type; };
+        template <class P = void> struct coroutine_handle;
+        template <> struct coroutine_handle<void> { static coroutine_handle from_address(void*) noexcept { return {}; } };
+        template <class P> struct coroutine_handle { static coroutine_handle from_address(void*) noexcept { return {}; } operator coroutine_handle<>() const noexcept { return {}; } };
+        struct suspend_never { bool await_ready() noexcept { return true; } void await_suspend(coroutine_handle<>) noexcept {} void await_resume() noexcept {} };
+        }
+        struct Task {
+          struct promise_type {
+            Task get_return_object() { return {}; }
+            std::suspend_never initial_suspend() noexcept { return {}; }
+            std::suspend_never final_suspend() noexcept { return {}; }
+            void return_void() {}
+            void unhandled_exception() {}
+          };
+        };
+        """;
+
+    /// <summary>
+    /// The constructor that copies a value is run where code copies one and writes no word of it - what a lambda holds of what is around it, what a handler catches, what a loop goes over, what braces are
+    /// given - and a change of it chooses each such test, and none that names the value by reference.
+    /// </summary>
+    [Fact]
+    public void ACopyNoWordSays_ChoosesTheTestsThatMakeIt()
+    {
+        (string Name, bool Runs, string Code)[] ways =
+        [
+            ("All", true, "TEST(All, Is) { Cart cart; auto size = [=] { return cart.size; }; size(); }"),
+            ("Named", true, "TEST(Named, Is) { Cart cart; auto size = [cart] { return cart.size; }; size(); }"),
+            ("Renamed", true, "TEST(Renamed, Is) { Cart cart; auto size = [held = cart] { return held.size; }; size(); }"),
+            ("Unread", true, "TEST(Unread, Is) { Cart cart; auto size = [held = cart] { return 1; }; size(); }"),
+            ("Within", true, "TEST(Within, Is) { Cart cart; auto size = [&] { return [=] { return cart.size; }(); }; size(); }"),
+            ("Of", true, "template <class T> int sized() { T one; auto size = [=] { return one.size; }; return size(); }\nTEST(Of, Is) { sized<Cart>(); }"),
+            ("Object", true, "struct Kept { Cart cart; int size() { return [*this] { return cart.size; }(); } };\nTEST(Object, Is) { Kept kept; kept.size(); }"),
+            ("Caught", true, "TEST(Caught, Is) { try { throw 1; } catch (Cart cart) { (void)cart; } catch (int) { } }"),
+            ("Looped", true, "TEST(Looped, Is) { Cart carts[2]; for (Cart cart : carts) { (void)cart; } }"),
+            ("Passed", true, "static int taken(Cart cart) { return cart.size; }\nTEST(Passed, Is) { Cart cart; taken(cart); }"),
+            ("Thrown", true, "TEST(Thrown, Is) { Cart cart; try { throw cart; } catch (const Cart&) { } }"),
+            ("Braced", true, "struct Row { Cart cart; };\nTEST(Braced, Is) { Cart cart; Row row{cart}; (void)row; }"),
+            ("Kept", true, "static Task keep(Cart cart) { co_return; }\nTEST(Kept, Is) { keep(Cart()); }"),
+            ("Moved", true, "template <class T> Task move(T one) { co_return; }\nTEST(Moved, Is) { move<Cart>(Cart()); }"),
+            ("Run", true, "TEST(Run, Is) { auto run = [](Cart cart) -> Task { co_return; }; run(Cart()); }"),
+            ("Parted", true, "struct Two { Cart cart; int count; };\nTEST(Parted, Is) { auto [cart, count] = Two(); auto size = [=] { return cart.size; }; size(); }"),
+            ("Seen", false, "TEST(Seen, Is) { Cart cart; auto size = [&] { return cart.size; }; size(); }"),
+            ("Pointed", false, "TEST(Pointed, Is) { Cart cart; auto size = [&cart] { return cart.size; }; size(); }"),
+            ("Own", false, "TEST(Own, Is) { auto size = [=] { Cart cart; return cart.size; }; size(); }"),
+            ("Handled", false, "TEST(Handled, Is) { try { throw 1; } catch (const Cart& cart) { (void)cart; } catch (int) { } }"),
+            ("Gone", false, "TEST(Gone, Is) { Cart carts[2]; for (Cart& cart : carts) { (void)cart; } }"),
+        ];
+        var tree = AffectedTree.Of(
+            ("cart.hpp", "#pragma once\nstruct Cart {\n  int size;\n  Cart();\n  Cart(const Cart& other);\n};\n"),
+            ("cart.cpp", "#include \"cart.hpp\"\nCart::Cart() { size = 0; }\nCart::Cart(const Cart& other) { size = other.size; }\n"),
+            ("tests/test.cpp", $"#include <gtest/gtest.h>\n#include \"../cart.hpp\"\n{Coroutines}\n{string.Join('\n', ways.Select(way => way.Code))}\n"));
+
+        Assert.Equal(string.Join(' ', ways.Where(way => way.Runs).Select(way => $"{way.Name}.Is").Order(StringComparer.Ordinal)), string.Join(' ', Tests(tree, "cart.cpp", "cpp:Cart.Cart(const Cart&)")));
     }
 
     /// <summary>A macro another joins the name of, where no thing of the code stands for it, chooses every test of what includes its file, though another use of it is told.</summary>

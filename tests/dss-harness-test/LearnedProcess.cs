@@ -63,7 +63,7 @@ internal readonly record struct LearnedProcess(int Id, string? Stamp)
     /// <summary>Whether it is gone, looking for as long as a container or a session takes to end it.</summary>
     public bool AwaitGone()
     {
-        for (var waited = TimeSpan.Zero; waited < TimeSpan.FromSeconds(10); waited += TimeSpan.FromMilliseconds(100))
+        for (var waited = TimeSpan.Zero; waited < TestBound.Hang.Span; waited += TimeSpan.FromMilliseconds(100))
         {
             if (!Running)
             {

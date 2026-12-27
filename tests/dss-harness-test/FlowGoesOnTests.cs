@@ -23,7 +23,7 @@ public sealed class FlowGoesOnTests
             outputs: work.json
         """);
 
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 

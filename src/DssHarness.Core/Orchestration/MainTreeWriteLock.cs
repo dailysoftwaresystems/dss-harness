@@ -133,6 +133,20 @@ public static class MainTreeWriteLock
         => await ToldAsync(mainCheckoutRoot, WaitedOutOn, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken);
 
     /// <summary>
+    /// Takes the tree's lock where nobody holds it, for work the engine would rather leave undone than wait with: the taking away of a copy that another run of it, or the
+    /// run's deletion, takes away as well.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The tree the lock is named for.</param>
+    /// <returns>The hold; null at once where another holds it.</returns>
+    /// <exception cref="Results.HarnessException">The mutex could not be opened, as <see cref="MachineWideMutex.Open(string, string)"/> says.</exception>
+    public static MachineWideHold? TakeIfFree(string mainCheckoutRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
+
+        return MachineWideMutex.TryHold(NameFor(mainCheckoutRoot), $"the main tree '{mainCheckoutRoot}'");
+    }
+
+    /// <summary>
     /// What a side-task's chat says of its write's or leg's wait for the lock, where it waited - the one form of it on
     /// every client: the seconds to a tenth, in the invariant culture, or "a moment" for a wait shorter than a tenth would
     /// show; null where it did not wait.

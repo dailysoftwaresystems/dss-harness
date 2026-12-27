@@ -62,6 +62,12 @@ internal sealed record ClangUnitRecord(string Stands, string Main, IReadOnlySet<
     /// <summary>Each suite a test of its files is of, with the file.</summary>
     public IReadOnlyList<(string Suite, string Path)> Suites { get; init; } = [];
 
+    /// <summary>Each of its files that holds what may be a test.</summary>
+    public IReadOnlyList<string> Tests { get; init; } = [];
+
+    /// <summary>Each of its files that holds what runs around every test of a program (<see cref="ClangBinding.IsAround"/>).</summary>
+    public IReadOnlyList<string> Around { get; init; } = [];
+
     /// <summary>The graph's files it read, or, of one that read none, the one it compiles.</summary>
     public IEnumerable<string> Files => Shares.Select(share => share.Path).Concat(Problem is null ? [] : Read).Concat(Main.Length > 0 ? [Main] : []).Distinct(StringComparer.Ordinal);
 }
@@ -280,6 +286,8 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
             Defines = shared?.Defines ?? [],
             Gives = shared?.Gives ?? [],
             Suites = [.. (shared?.Shares ?? []).SelectMany(share => share.Share.References.SelectMany(reference => reference.Suites).Distinct(StringComparer.Ordinal).Select(suite => (suite, share.Path)))],
+            Tests = shared?.Tests ?? [],
+            Around = shared?.Around ?? [],
         };
     }
 
@@ -439,6 +447,8 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
         ClangUnit.WriteTexts(writer, "missing", record.Missing);
         ClangUnit.WriteTexts(writer, "asked", record.Asked);
         ClangUnit.WriteTexts(writer, "askedOutside", record.AskedOutside);
+        ClangUnit.WriteTexts(writer, "tests", record.Tests);
+        ClangUnit.WriteTexts(writer, "around", record.Around);
         Rows("links", record.Links.Select(link => new[] { link.Name, link.Path }));
         Rows("shares", record.Shares.Select(share => new[] { share.Path, share.Share, share.Opens, share.Bodies }));
         Rows("defines", record.Defines.Select(defines => new[] { defines.Symbol, defines.Node, defines.Path }));
@@ -470,6 +480,8 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
             Missing = ClangUnit.TextsOf(record, "missing"),
             Asked = ClangUnit.TextsOf(record, "asked"),
             AskedOutside = ClangUnit.TextsOf(record, "askedOutside"),
+            Tests = ClangUnit.TextsOf(record, "tests"),
+            Around = ClangUnit.TextsOf(record, "around"),
             Links = [.. Rows("links").Select(row => (row[0], row[1]))],
             Shares = [.. Rows("shares").Select(row => new ClangKeptShare(row[0], row[1], row[2], row[3]))],
             Defines = [.. Rows("defines").Select(row => new ClangDefines(row[0], row[1], row[2]))],

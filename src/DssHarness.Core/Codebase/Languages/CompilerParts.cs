@@ -160,7 +160,9 @@ internal interface ICompilerBinds
     /// <summary>The build of a planned project whose output the file at <paramref name="path"/> is or copies, as the bind's one plan says it, or why none stands for it.</summary>
     /// <param name="project">The project's file, by its full path: one planned already.</param>
     /// <param name="path">The file's full path.</param>
-    CompilerWriting WritingOf(string project, string path);
+    /// <param name="marked">Whether the build tool marked the reference with the project, built as it is by itself.</param>
+    /// <param name="framework">The framework it says the reference is to; null where it says none.</param>
+    CompilerWriting WritingOf(string project, string path, bool marked, string? framework);
 
     /// <summary>Why the compiler at <paramref name="folder"/> compiles nothing; null where it compiles.</summary>
     /// <param name="folder">The folder a project's build names its compiler in.</param>

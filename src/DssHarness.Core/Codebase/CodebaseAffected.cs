@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
 using DssHarness.Core.Output;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Codebase;
@@ -74,6 +75,12 @@ public sealed class CodebaseAffected
     /// <summary>Each other path of the tree that leads to a changed file, by that file's (<see cref="CodebaseAffectedIndex.PathsTo"/>): no change of its own, what comes to it is the file's.</summary>
     private readonly Dictionary<string, List<string>> _ledTo;
 
+    /// <summary>
+    /// Of each link or submodule the change moved or took away (<see cref="GraphAffectedDoubt.Below"/>), the files that build by what is below it, wherever they stand (<see cref="BuildingBelow"/>): what is built by such a file is built
+    /// anew, as where that file changed.
+    /// </summary>
+    private readonly Dictionary<string, IReadOnlyList<string>> _buildingBelow;
+
     private CodebaseAffected(CodebaseGraphQueries queries, IReadOnlyList<GraphAffecting> changes, IReadOnlyList<GraphBefore> before, IReadOnlyList<GraphAffectedDoubt> untold)
     {
         // A change of a file comes to what each path of the tree that leads to it does too: a build that reads it through a link reads what changed.
@@ -83,15 +90,16 @@ public sealed class CodebaseAffected
 
         _queries = queries;
         Changes = changes;
+        _buildingBelow = BuildingBelow(queries, [.. untold.Where(doubt => doubt.Below).Select(doubt => doubt.Path).Distinct(StringComparer.Ordinal)]);
 
         _lacking = (changes.Count == 0 ? [] : queries.Affecting.Lacking).SelectMany(lack => lack.Files).ToHashSet(StringComparer.Ordinal);
 
         // A record of another build is kept as none: its places may name what this build never made.
         _theirs = [.. before.Where(one => !one.OfThisBuild())];
-        var unread = changes.Count == 0 ? [] : CodebaseAffectedLacks.Unread(queries.Affecting, changes, [.. _ledTo.Values.SelectMany(led => led)], untold);
+        var unread = changes.Count == 0 ? [] : CodebaseAffectedLacks.Unread(queries, queries.Affecting, changes, [.. _ledTo.Values.SelectMany(led => led)], untold);
         _notReadIn = unread.SelectMany(lack => lack.Files).SelectMany(queries.Affecting.BuildersOf).ToHashSet(StringComparer.Ordinal);
         _places = new CodebaseAffectedPlaces(queries, [.. before.Where(one => one.OfThisBuild())], unread);
-        var began = new CodebaseAffectedWalk(_places, [.. changes.Select(change => (IReadOnlyList<GraphStep>)[.. AlongLinks(change).SelectMany(at => _places.Began(at).Concat(_places.BeganLacked(at)).Concat(_places.BeganFailed(at)))])]);
+        var began = new CodebaseAffectedWalk(_places, [.. changes.Select(change => (IReadOnlyList<GraphStep>)[.. Beginnings(change).SelectMany(at => _places.Began(at).Concat(_places.BeganLacked(at)).Concat(_places.BeganFailed(at)))])]);
         _walk = began.Gated(IsListed);
         _files = new(() => Unbounded!.Count > 0 ? ([], []) : FilesOf(began.Gated(place => IsListed(place) || EndOf(place) is not null)));
 
@@ -270,7 +278,7 @@ public sealed class CodebaseAffected
             // Each place as the view with the changes names it: a function a second file defines now is its own file's there.
             var at = now.Named(place, then);
             var known = after.KindOfNode(CodebaseAffectedPlaces.IdOf(at)) is null ? [] : now.Steps(at).Select(step => step.To).ToHashSet(StringComparer.Ordinal);
-            var gone = then.Steps(place).Where(step => !IsRun(step.To)).Select(Now).Where(step => !known.Contains(step.To)).ToList();
+            var gone = then.Steps(place).Where(step => !IsRun(step.To) && !IsMade(step.To)).Select(Now).Where(step => !known.Contains(step.To)).ToList();
 
             if (gone.Count > 0)
             {
@@ -350,6 +358,12 @@ public sealed class CodebaseAffected
         => change.Id is { } id ? queries.KindOfNode(id) is not null : queries.Files.ContainsKey(change.Path);
 
     private static bool IsRun(string place) => CodebaseAffectedPlaces.Parsed(place).As == CodebaseAffectedPlaces.Run;
+
+    /// <summary>
+    /// Whether <paramref name="place"/> is what a function makes for its callers, the tests it makes among them: what calls
+    /// it no more runs none of them, and those it makes for another caller run there as they did.
+    /// </summary>
+    private static bool IsMade(string place) => CodebaseAffectedPlaces.Parsed(place).As == CodebaseAffectedPlaces.Made;
 
     /// <summary>
     /// Whether <paramref name="place"/> is of a test a runner's unit may be told to hold: not one made in a function nothing
@@ -470,7 +484,7 @@ public sealed class CodebaseAffected
 
         for (var change = 0; change < Changes.Count; change++)
         {
-            foreach (var step in AlongLinks(Changes[change]).SelectMany(_places.Began))
+            foreach (var step in Beginnings(Changes[change]).SelectMany(_places.Began))
             {
                 Work.Step();
                 Into(began, step.To).Add((change, step));
@@ -764,6 +778,90 @@ public sealed class CodebaseAffected
     private IEnumerable<GraphAffecting> AlongLinks(GraphAffecting change)
         => change.Rebound || !_ledTo.TryGetValue(change.Path, out var led) ? [change] : [change, .. led.Select(path => new GraphAffecting(path))];
 
+    /// <summary><paramref name="change"/> and that of each other path that leads to its file (<see cref="AlongLinks"/>), then one of each file that builds by what is below it (<see cref="BuildingBelow"/>): what its tests are chosen by.</summary>
+    private IEnumerable<GraphAffecting> Beginnings(GraphAffecting change)
+        => change.Rebound || !_buildingBelow.TryGetValue(change.Path, out var files) ? AlongLinks(change) : AlongLinks(change).Concat(files.Select(path => new GraphAffecting(path)));
+
+    /// <summary>
+    /// Of each of <paramref name="folders"/>, paths what is below which the view holds nothing of, the project files, and the files projects import, that build by a place below it: whose build references a project there
+    /// (<see cref="ExtractBuilt.Elsewhere"/>, or a reference the view holds no more of) or compiles a file there (<see cref="ExtractBuilt.Files"/>), or that say they take in files of a language there (<see cref="CodeFileSet.Named(string, FileExtract)"/>), by a glob that may match one too - of a file that stands above the place itself only
+    /// one that names it, for what its project takes in where it stands is told as of any file there. In order.
+    /// </summary>
+    private static Dictionary<string, IReadOnlyList<string>> BuildingBelow(CodebaseGraphQueries queries, IReadOnlyList<string> folders)
+    {
+        if (folders.Count == 0)
+        {
+            return [];
+        }
+
+        var comparison = queries.Root.Paths.Equals("a", "A") ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var comparer = StringComparer.FromComparison(comparison);
+
+        // Each place a file builds by, as its path is written with a separator after it, in order, so those below a folder stand together; and by its folder each glob, which may match a file below one it does not name.
+        var places = new List<(string Place, string File)>();
+        var globs = new Dictionary<string, List<(GlobPattern Glob, string File)>>(comparer);
+
+        foreach (var path in Work.Each(queries.NodesOf(CodeNodeKinds.Project).SelectMany(queries.PartsOf).Select(part => part.Path).Concat(queries.Files.Where(SaysWhatProjectsTakeIn).Select(file => file.Key)).Distinct(StringComparer.Ordinal)))
+        {
+            if (queries.ExtractOf(path) is not { } extract)
+            {
+                continue;
+            }
+
+            places.AddRange((extract.Built?.Elsewhere ?? []).Concat(extract.Built?.Files ?? []).Concat((extract.Built?.References ?? []).Where(at => queries.ExtractOf(at) is null)).Select(at => (at + "/", path)));
+
+            foreach (var set in CodeFileSet.Named(path, extract).Where(set => queries.Affecting.LanguagesOf(set.Pattern).Count > 0))
+            {
+                places.Add((set.Directory + "/", path));
+
+                if (GlobPattern.IsPattern(set.Pattern))
+                {
+                    (globs.TryGetValue(set.Directory, out var those) ? those : globs[set.Directory] = []).Add((GlobPattern.OfFiles(set.Pattern), path));
+                }
+            }
+        }
+
+        places.Sort((one, other) => comparer.Compare(one.Place, other.Place));
+        return folders.ToDictionary(folder => folder, folder => (IReadOnlyList<string>)[.. Of(folder).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], StringComparer.Ordinal);
+
+        // As the implementation that read the file says of it.
+        static bool SaysWhatProjectsTakeIn(KeyValuePair<string, CodeGraphFileEntry> file)
+            => file.Value.Language is { } language && CodeGraphExtractors.OfThisBuild.Find(language)?.SaysWhatProjectsTakeIn(file.Key) == true;
+
+        IEnumerable<string> Of(string folder)
+        {
+            var (begins, first, past) = ($"{folder}/", 0, places.Count);
+
+            while (first < past)
+            {
+                Work.Step();
+                var middle = first + ((past - first) / 2);
+                (first, past) = comparer.Compare(places[middle].Place, begins) < 0 ? (middle + 1, past) : (first, middle);
+            }
+
+            for (; first < places.Count && places[first].Place.StartsWith(begins, comparison); first++)
+            {
+                Work.Step();
+                yield return places[first].File;
+            }
+
+            var below = GlobPattern.Below(folder);
+
+            for (var above = folder; above.Length > 0;)
+            {
+                above = CodeGraphIds.DirectoryOf(above);
+
+                foreach (var (glob, file) in Work.Each(globs.GetValueOrDefault(above) ?? []))
+                {
+                    if (CodeGraphIds.DirectoryOf(file) is { Length: > 0 } stands && !begins.StartsWith($"{stands}/", comparison) && glob.Overlaps(below, comparison))
+                    {
+                        yield return file;
+                    }
+                }
+            }
+        }
+    }
+
     /// <summary>The doubt of <paramref name="path"/>, which leads to the changed file <paramref name="file"/>.</summary>
     private static GraphAffectedDoubt LedDoubt(string path, string file)
         => new(GraphAffectedDoubts.NotRead, path, $"it leads to '{file}', which changed, by a link the graph does not follow");
@@ -781,7 +879,7 @@ public sealed class CodebaseAffected
             return [];
         }
 
-        var taken = new CodeFilesTakenOut(gone, _queries.Files.Keys.ToList(), _queries.ExtractOf, path => _queries.Affecting.BuildersOf(path).Count > 0);
+        var taken = new CodeFilesTakenOut(gone, CodebaseAffectedLacks.Standing(_queries), path => _queries.Affecting.BuildersOf(path).Count > 0);
         return CodeGraphExtractors.OfThisBuild.All.SelectMany(extractor => extractor.CompiledByNone(taken)).Select(file => new GraphAffectedDoubt(GraphAffectedDoubts.Unheld, file.Path, file.Why));
     }
 
@@ -1200,9 +1298,9 @@ public static class GraphAffectedDoubts
 /// <param name="Why">Why, as a clause that follows the name of what it is of.</param>
 public sealed record GraphAffectedDoubt(string Kind, string Path, string Why)
 {
-    /// <summary>Whether it is of a link the change took away, which no view holds any more: what the projects it stood in build may have read through it. Never kept.</summary>
+    /// <summary>Whether what the change moved or took away there stood for what is below it, which the projects it stands in may compile and no view holds: a link, or a submodule. Never kept.</summary>
     [JsonIgnore]
-    public bool Link { get; init; }
+    public bool Below { get; init; }
 
     /// <summary>The declaration it is of, by id; <see langword="null"/> where it is of the file.</summary>
     public string? Id { get; init; }

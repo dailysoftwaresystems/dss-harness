@@ -6948,6 +6948,20 @@ public sealed partial class FlowCoordinator
     private static string? ItemNameOf(Scope scope)
         => scope.Item.IsMissing ? null : FlowWorkItems.NameOf(scope.Item.ToNode());
 
+    /// <summary>The name of the work item <paramref name="scope"/> stands in, its own or that of one around it; null where none has one.</summary>
+    private static string? WorkItemNameOf(Scope scope)
+    {
+        for (var at = scope; at is not null; at = at.Parent)
+        {
+            if (ItemNameOf(at) is { } name)
+            {
+                return name;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// The nearest <c>repeat</c> instance around <paramref name="round"/>, an instance of the work-item group: the loop
     /// whose next iteration work is owed to once that round has ended; null where no repeat is around it.
@@ -6988,11 +7002,30 @@ public sealed partial class FlowCoordinator
     {
         loop.Children.Add(item);
 
-        if (WorkItemGroupOf(loop) && ItemNameOf(item) is { } name)
+        if (ItemNameOf(item) is not { } name)
+        {
+            return;
+        }
+
+        if (_workGroup is null)
+        {
+            _itemsNamed[name] = item;
+        }
+        else if (WorkItemGroupOf(loop))
         {
             _rounds.Join(name, item);
         }
     }
+
+    /// <summary>
+    /// Of a flow that takes no updates of its plan, whose rounds are not told apart (<see cref="_rounds"/>) and which visits no item again in an older one: the item of each name a loop
+    /// took last.
+    /// </summary>
+    private readonly Dictionary<string, Scope> _itemsNamed = new(StringComparer.Ordinal);
+
+    /// <summary>The newest item of the name <paramref name="name"/>, in any flow: what an audit names a work item by (<see cref="WorkflowStep.NamesTests"/>); null where none is made.</summary>
+    /// <param name="name">The name.</param>
+    private Scope? WorkItemNamed(string name) => _workGroup is null ? _itemsNamed.GetValueOrDefault(name) : _rounds.ItemNamed(name);
 
     /// <summary>
     /// Whether <paramref name="piece"/> makes one more work item though <paramref name="item"/> carries one of its name:
@@ -7699,6 +7732,7 @@ public sealed partial class FlowCoordinator
             : LastAnsweredByAPerson() is { } last && last.Id != set.Id
                 ? $"question '{held.Question}' is not the last a person answered any more: '{last.Id}' is"
                 : FlowAnswerRules.ChangedAlready(_runName, set.Id, set.Given.FirstOrDefault(given => given.ReplacedAt is not null)?.ReplacedAt, _updates.Changing(set.Id), taking: held.Id)
+                    ?? TooLateForARound(set, held.ToAnswer!)
                     ?? GatesRefused(FlowUpdateCauses.ChangedAnswer);
 
         if (set is null || problem is not null)
@@ -7837,7 +7871,20 @@ public sealed partial class FlowCoordinator
         => FlowAnswerTaken.Of(set, answer, text).Answer == "abort"
             ? $"'{answer}' would stop the run, and a changed answer does not: a run is ended by stop-orchestrator, and one that ended so is gone on with by resume-orchestrator"
             : FlowQuestions.LeavesItOpen(set.Kind, answer) ? $"'{answer}' leaves its question open, for a person to decide by the plan, and '{set.Id}' is decided: the answer stands"
+            : TooLateForARound(set, answer) is { } late ? late
             : FlowAnswerRules.ChangedAlready(_runName, set.Id, set.Given.FirstOrDefault(given => given.ReplacedAt is not null)?.ReplacedAt, _updates.Changing(set.Id));
+
+    /// <summary>
+    /// Why <paramref name="answer"/>, which gives the loop of <paramref name="set"/> another round, comes too late to change its
+    /// answer: that loop ended by the answer that stands, and nothing would make the round. Null where it does not, and where an
+    /// answer before gave the round already.
+    /// </summary>
+    /// <param name="set">The question whose answer is changed.</param>
+    /// <param name="answer">The new answer.</param>
+    private string? TooLateForARound(FlowQuestion set, string answer)
+        => set.Loop is { } id && _instances.GetValueOrDefault(id) is { } loop && FlowInstance.HasEnded(loop.State) && set.GivesARound(answer) && !set.Given.Any(given => set.GivesARound(given.Answer))
+            ? $"'{answer}' gives '{loop.Spelling}' another round, and it has ended by the answer '{set.Given[^1].Shown}', which stands. To have more built, amend the run's request: amend-orchestrator-request {_runName} \"<what to build>\""
+            : null;
 
     /// <summary>
     /// Takes a change of an answer the rules let be made, as an update: queued behind one under way; else recorded before
@@ -7999,6 +8046,7 @@ public sealed partial class FlowCoordinator
         {
             set.Change(standing, update.ToAnswer!, update.Text, update.Through, update.TakenAt, update.Id, update.Inbox, NextAnswerOrder(), idea ?? IdeaOf(update));
             _ = _toChange.Remove(set);
+            GrantTheRound(set);
             WriteQuestions();
 
             if (EndsHere)
@@ -8374,6 +8422,7 @@ public sealed partial class FlowCoordinator
         // What the answer grants past a bound is granted first, by the one owner of what each answer grants: what the
         // answer then does - iterate, raise, take the recovery - goes by the bound it widened.
         Grant(instance, asked, answer);
+        GrantTheRound(asked);
 
         if (answer == FlowQuestions.Fix && FlowQuestions.CarriesASolution(asked.Kind))
         {
@@ -8435,6 +8484,20 @@ public sealed partial class FlowCoordinator
                 var place = PlaceOf(scope, handler);
                 loop.ExtraVisits[place] = loop.ExtraVisits.GetValueOrDefault(place) + 1;
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Grants the loop of <paramref name="asked"/> the round its newest answer gives (<see cref="FlowQuestion.GivesARound"/>): one
+    /// for the question, so an answer changed to another that gives one grants no second, and one changed to none takes none
+    /// back - the round it gave may be made. Counted back at a resume (<see cref="CountTheAnswers"/>).
+    /// </summary>
+    /// <param name="asked">The question, answered.</param>
+    private void GrantTheRound(FlowQuestion asked)
+    {
+        if (asked.Loop is { } loop && asked.GivesARound(asked.Given[^1].Answer) && !asked.Given.SkipLast(1).Any(before => asked.GivesARound(before.Answer)))
+        {
+            _instances[loop].ExtraIterations++;
         }
     }
 
@@ -8939,7 +9002,7 @@ public sealed partial class FlowCoordinator
     /// <param name="failed">The step that failed.</param>
     private void RunAgainAtTheResume(FlowInstance failed)
     {
-        if (failed is { IsAlways: true, Step.On: null })
+        if (failed.IsAlways)
         {
             // An always step's when is read in the always phase and nowhere else - never here, over the run as it stood
             // before the session's work: one that reads a step whose failure stopped the run would fail again before that
@@ -9157,12 +9220,13 @@ public sealed partial class FlowCoordinator
     /// it says so (<see cref="FlowInstance.Retried"/>), so a session cut off before the always phase leaves the new visit
     /// owed, which the next resume draws. The one owner of it, for a failure that ended the run, which the session that
     /// takes the run up meets (<see cref="GoOnWhereTheRunStood"/>), and for a failure answered <c>retry</c>
-    /// (<see cref="AnswerFailure"/>).
+    /// (<see cref="AnswerFailure"/>). A handler in an always group is drawn by no schedule: its failure is settled alone, and
+    /// the new visit of the step it handles, which the always phase draws, raises it anew by its own ending.
     /// </summary>
     /// <param name="failed">The always step that failed.</param>
     private void LeaveToTheAlwaysPhase(FlowInstance failed)
     {
-        if (failed.DeclaredScope is { } scope && NameHeldBy(failed) is { } name && ScopeDraws(scope, failed.Step))
+        if (failed.Step.On is null && failed.DeclaredScope is { } scope && NameHeldBy(failed) is { } name && ScopeDraws(scope, failed.Step))
         {
             failed.Retried = true;
             OpenAgain(scope, name, failed);
@@ -9443,7 +9507,9 @@ public sealed partial class FlowCoordinator
                     End(last, FlowInstanceState.Done, null, null);
                 }
 
-                // A loop ends on what its last iteration left, with its leftover said where it names one.
+                // A loop ends on what its last iteration left, with its leftover said where it names one - open again until
+                // it does, so one that fails there, or took a failure while it was asked, ends failed as any group does.
+                instance.State = FlowInstanceState.Running;
                 EndLoop(instance, leaving: true);
                 break;
         }
@@ -13905,10 +13971,16 @@ public sealed partial class FlowCoordinator
     /// what its leftover expression says it left is kept in its record, and where the repeat is a use its declared
     /// outputs are read from its last iteration (<see cref="UseOutputs"/>). A leftover or an output that cannot be read
     /// fails the repeat instead, which then ends failed as any failing group does, for what a loop left is never dropped
-    /// unsaid.
+    /// unsaid. One that took a failure while it stood on its bound's question - an always step's of its last iteration, which
+    /// runs once that iteration has ended - is left to end failed with it too (<see cref="EndGroup"/>), never done over it.
     /// </summary>
     private void EndLoop(FlowInstance instance, bool leaving)
     {
+        if (instance.Failing is not null)
+        {
+            return;
+        }
+
         var last = instance.Children.Count > 0 ? instance.Children[^1] : null;
 
         if (leaving && instance.Step.Repeat?.Leftover is { } leftover && last is not null)
@@ -14235,11 +14307,13 @@ public sealed partial class FlowCoordinator
     /// <summary>
     /// The group a failure of <paramref name="member"/> is handed to first: its own, or - where it runs after its group's
     /// ending (<see cref="RunsAfterItsGroup"/>), an always step of a group that is not - the one around that, for its own
-    /// had ended as the failure came. Null where none is around it.
+    /// had ended as the failure came. For a step of an iteration or of an item that is the loop, which its own ended in and
+    /// which may be at work still: a repeat on its bound's question, or a <c>forEach</c> with items left. Null where none is
+    /// around it.
     /// </summary>
     /// <param name="member">A step or a group of the run.</param>
     private static FlowInstance? HandedTo(FlowInstance member)
-        => member.DeclaredScope is { } scope && RunsAfterItsGroup(member.Step, scope) ? member.GroupOf?.GroupOf : member.GroupOf;
+        => member.DeclaredScope is { LoopOf: null } scope && RunsAfterItsGroup(member.Step, scope) ? member.GroupOf?.GroupOf : member.GroupOf;
 
     /// <summary>
     /// The visit whose ending decided <paramref name="group"/>'s failure: the group itself, or, where it handed its failure
@@ -14402,6 +14476,13 @@ public sealed partial class FlowCoordinator
             return true;
         }
 
+        if (!owed && EndedByItsAnswer(last))
+        {
+            // An answer a pause step of the iteration took ends the loop with its until still false, so what it left is said.
+            EndLoop(instance, leaving: true);
+            return true;
+        }
+
         if (!decided && instance.Step.Repeat!.Rounds is { } rounds && IterationsCounted(instance) >= rounds)
         {
             // Past the rounds another iteration is created only while blocking holds: whether what is left has to be
@@ -14452,6 +14533,16 @@ public sealed partial class FlowCoordinator
         NextIteration(instance.DeclaredScope!, instance.Step, instance);
         return true;
     }
+
+    /// <summary>
+    /// Whether a <c>pause</c> step of <paramref name="body"/>, an iteration that ended, was answered with an option that ends
+    /// its loop as it stands (<c>endsTheLoop</c>), as its newest visit says it.
+    /// </summary>
+    /// <param name="body">The iteration's body scope.</param>
+    private static bool EndedByItsAnswer(Scope body)
+        => Core.Work.Each(body.Members.Values).Any(step => step is { State: FlowInstanceState.Done, Step.EndsTheLoop: { Count: > 0 } ending }
+            && TextOf(step.Output?["answer"]) is { } answer
+            && ending.Contains(answer, StringComparer.Ordinal));
 
     /// <summary>
     /// Whether <paramref name="loop"/>, whose <c>until</c> reads false - or whose <c>blocking</c> holds past its rounds -
@@ -15773,7 +15864,7 @@ public sealed partial class FlowCoordinator
     /// <param name="pending">The asking, begun.</param>
     private void HoldTheAdvice(Advising pending)
     {
-        var claims = FlowClaims.OfAdvice(AdvisedTreeOf(pending.Instance));
+        var claims = FlowClaims.OfAdvice(AdvisedTreeOf(pending.Instance), pending.Instance?.Step.Type);
         pending.Holds = claims;
         _room.Hold(claims);
         TreesTurned(claims);
@@ -15789,6 +15880,37 @@ public sealed partial class FlowCoordinator
                 TrackHeld(asking, kept: true);
             }
         }
+    }
+
+    /// <summary>
+    /// Has an asking that waits for room on the disk hold nothing of the main tree meanwhile (<see cref="FlowClaims.AdvisedOnMain"/>), for the folds it would hold back free
+    /// some; it holds it again as it goes on, as it began to: beside a fold at work then. The tree of an agent it works in stays held, whose files it stands among.
+    /// </summary>
+    /// <param name="pending">The asking.</param>
+    /// <param name="waits">Whether it waits.</param>
+    private void LetFoldsGoOnWhileTheAdviceWaits(Advising pending, bool waits)
+    {
+        var claims = pending.Holds;
+
+        if (claims is null || !FlowClaims.AdvisedOnMain(pending.Instance?.Step.Type) || AdvisedTreeOf(pending.Instance) is not null || waits == pending.LetsFoldsGoOn)
+        {
+            return;
+        }
+
+        pending.LetsFoldsGoOn = waits;
+
+        if (waits)
+        {
+            pending.Holds = [];
+            _room.Hold(claims, -1);
+        }
+        else
+        {
+            pending.Holds = claims = FlowClaims.OfAdvice(tree: null, pending.Instance?.Step.Type);
+            _room.Hold(claims);
+        }
+
+        TreesTurned(claims);
     }
 
     /// <summary>
@@ -16627,7 +16749,7 @@ public sealed partial class FlowCoordinator
 
             if (step.Type == "reason")
             {
-                holds = HeldToBoth(HoldsOf(instance), JudgementHeld(instance));
+                holds = HeldToBoth(HeldToBoth(HoldsOf(instance), JudgementHeld(instance)), NamesHeld(instance));
 
                 // A share of the run's dollars the grants of more moved past the largest number a cost is counted in holds the
                 // agent to no bound a cost can be counted against: the step is refused, naming the key, no runner asked
@@ -16751,7 +16873,22 @@ public sealed partial class FlowCoordinator
             SayKeptNowhere(instance, nowhere);
         }
 
-        var unkept = result.Named is [_, ..] checkNamed ? KeepNamed(instance, checkNamed) : null;
+        var unkept = result.Named is [_, ..] checkNamed ? KeepNamed(instance, checkNamed, RunItems.ItemOf(instance.Id)) : null;
+
+        // What an audit named is each named item's own, run at the next gate, whatever of the item is still to run: an item built before the audit of a plan update has no test step to
+        // start again. One the run has not made yet takes what the audits of its plan named as its first test step starts (PlanAuditsNamed).
+        if (instance.Step.NamesTests is { } audit && result.Passed)
+        {
+            foreach (var item in FlowTestNames.OfAudit(result.Output, audit))
+            {
+                if (WorkItemNamed(item.Item) is { } carries && RunItems.ItemOf(carries.Id) is { } made)
+                {
+                    unkept = KeepNamed(instance, item.Named, made) ?? unkept;
+                }
+            }
+        }
+
+        KeepNamedRan(result.NamedRan);
 
         if (unkept is not null && (instance.Draining || instance.PastTimeLimit || instance.HandedOff))
         {
@@ -16962,7 +17099,8 @@ public sealed partial class FlowCoordinator
         {
             // A reason step at a limit of its own asks and is no failure. Its question is raised however the step's
             // onFailure reads, for the step has not failed. The engine writes the attempt's handoff before the question
-            // is raised - one line saying why, for the agent's run had ended and cannot answer - so the answer `retry`
+            // is raised - what its agent left as its conversation came near its context, else one line saying why, for the
+            // agent's run had ended and cannot answer - so the answer `retry`
             // begins the next attempt with it, as a pause's next attempt begins with the agent's. `more` is offered
             // only where a stored conversation of the attempt can be handed, for more of the same conversation could
             // not help anywhere else.
@@ -16978,9 +17116,10 @@ public sealed partial class FlowCoordinator
                 LetTheOthersGo(instance);
             }
 
-            instance.Handoff ??= EngineHandoffOf(instance, $"'{instance.Spelling}' reached its {limit}");
+            instance.Handoff ??= result.LimitHandoff is { } left ? new FlowHandoff(left, "agent") : EngineHandoffOf(instance, $"'{instance.Spelling}' reached its {limit}");
             Record(FlowChangeKind.Handoff, instance, detail: instance.Handoff.By);
-            _ = Ask(instance, kind, $"'{instance.Spelling}' {result.LimitSaid}", options);
+            var stands = kind == "contextLimit" && NewestConversationOf(instance) is { CameFurther: false } ? $"; {FlowStepConversation.CameNoFurther}" : string.Empty;
+            _ = Ask(instance, kind, $"'{instance.Spelling}' {result.LimitSaid}{stands}", options);
             return;
         }
 
@@ -22328,6 +22467,7 @@ public sealed partial class FlowCoordinator
             Held = takes,
             Type = type,
             Handler = subject,
+            Loop = takes.Any(option => option.Round == true) ? LoopAround(instance)?.Id : null,
             AgentQuestions = agentQuestions ?? [],
             RaisedBy = agent is { } ? new FlowQuestionRaisedBy("step", instance.Id, agent) : new FlowQuestionRaisedBy("step", instance.Id),
             Recommendation = recommendation is not null ? recommendation : agentQuestions is [{ }, ..]
@@ -22575,6 +22715,22 @@ public sealed partial class FlowCoordinator
         // The asking's own end, held to nothing else: it is ended only where it is marked ended first (Advising.Drop), so
         // an advice that returns no recommendation is said ended only where it was.
         var cancel = new CancellationTokenSource();
+        Advising? itself = null;
+
+        if (recommends)
+        {
+            call = call with
+            {
+                Waits = why =>
+                {
+                    if (Volatile.Read(ref itself) is { } waiting)
+                    {
+                        _ = PostToTheLoop(new Message(null!, null, null, Advice: waiting, AdviceWaits: true, AdviceWaitsFor: why));
+                    }
+                },
+            };
+        }
+
         var task = StartAsking(moment.Over ? () => _advisor!.AdviseAsync(call, cancel.Token) : async () =>
         {
             await moment.PassedAsync(_clock, cancel.Token).ConfigureAwait(false);
@@ -22583,6 +22739,7 @@ public sealed partial class FlowCoordinator
         var pending = new Advising(asked, instance, advisor, cancel, task, place, call.Agent, moment);
         _advising.Add(pending);
         _seeking[asked.Id] = pending;
+        Volatile.Write(ref itself, pending);
         HoldTheAdvice(pending);
 
         // The asking's end reaches the loop as a message of its own, in the order of what else arrives, and only so
@@ -22901,12 +23058,38 @@ public sealed partial class FlowCoordinator
             pending.Instance,
             detail: $"{pending.Asked.Id} let go: the advisor's runner did not end within {PointOfNoReturn.SafePauseDrain.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} s of its end, and what it spent is counted only where it ends");
 
+    /// <summary>
+    /// Has a question say what its advisor waits for before it can go on, or, for null, that it is sought as before: while that very asking is under way
+    /// and the question still holds what it began with or was so told, so no wait read late comes over a recommendation, an answer or another asking's; written where the words turn alone.
+    /// </summary>
+    /// <param name="pending">The asking.</param>
+    /// <param name="waitsFor">What it waits for; null once it goes on.</param>
+    private void SayWhatTheAdviceWaitsFor(Advising pending, string? waitsFor)
+    {
+        var asked = pending.Asked;
+
+        if (pending.Ended || pending.Dropped || pending.Taken || pending.LetGoOf || pending.Idea is not null || !_open.Contains(asked.Id) || !ReferenceEquals(asked.Recommendation, pending.LeftWith))
+        {
+            return;
+        }
+
+        var why = waitsFor ?? "a recommendation is being sought from the advisor";
+
+        if (asked.Recommendation.Why == why)
+        {
+            return;
+        }
+
+        pending.Leave(new FlowRecommendation("sought", Why: why));
+        WriteQuestions();
+    }
+
     /// <summary>The recommendation an asking obtained, as its question is given it: who gave it, and where its records are.</summary>
     /// <param name="pending">The asking.</param>
     /// <param name="advice">What it answered.</param>
     /// <param name="answer">The answer it recommends.</param>
     private static FlowRecommendation Given(Advising pending, FlowAdvice advice, string answer)
-        => new("given", answer, advice.Text, advice.Why, "advisor", pending.Advisor.Agent, advice.Model, advice.Directory, advice.Days, advice.Workaround);
+        => new("given", answer, advice.Text, advice.Why, "advisor", pending.Advisor.Agent, advice.Model, advice.Directory, advice.Days, advice.Workaround) { Tests = advice.Tests, Reading = advice.Reading };
 
     /// <summary>
     /// What one asking that has ended answered, its spend counted against the run's budget: the one place an advice's
@@ -23444,10 +23627,14 @@ public sealed partial class FlowCoordinator
             return null;
         }
 
-        var (answer, counted) = configured.Entry.After(AnswersGiven(kind, instance?.Id, instance, subject));
+        var (answer, counted) = configured.Entry.After(AnswersGiven(kind, instance?.Id, instance, subject), NewestConversationOf(instance)?.CameFurther == true);
 
         return answer is { } atOnce && (options.Contains(atOnce, StringComparer.Ordinal) || atOnce == "abort") ? (atOnce, configured.Where, counted) : null;
     }
+
+    /// <summary>The newest conversation of <paramref name="instance"/>'s attempt, as its record keeps it; null where it held none.</summary>
+    private static FlowStepConversation? NewestConversationOf(FlowInstance? instance)
+        => instance?.Measure?.EntryOf(instance.Attempt)?.Conversations is [.., var newest] ? newest : null;
 
     /// <summary>How many times a configuration gave a counted answer to a question of <paramref name="kind"/>, where that is counted (<see cref="CountedAt"/>, and with its visits for a recovery's bound, <see cref="SpentOn"/>).</summary>
     private int AnswersGiven(string kind, string? id, FlowInstance? instance, string? subject)
@@ -24721,6 +24908,13 @@ public sealed partial class FlowCoordinator
         if (message.Notes is { } notes)
         {
             NotesArrived(notes);
+            return;
+        }
+
+        if (message is { AdviceWaits: true, Advice: { } waiting })
+        {
+            LetFoldsGoOnWhileTheAdviceWaits(waiting, message.AdviceWaitsFor is not null);
+            SayWhatTheAdviceWaitsFor(waiting, message.AdviceWaitsFor);
             return;
         }
 
@@ -26125,6 +26319,9 @@ public sealed partial class FlowCoordinator
             "notRun" => FlowChecks.NotRun(_ids, Core.Work.Each(_kept.Checks).Select(CheckOf), PendingChecks(check => true, _kept.Ended), passedOver: false),
             "red" => FlowChecks.Red(_ids, Core.Work.Each(_kept.Checks).Select(CheckOf), reads: prompt),
 
+            WorkflowExpressions.RunRedLogs => FlowChecks.RedLogs(_ids, Core.Work.Each(_kept.Checks).Select(CheckOf)),
+            WorkflowExpressions.RunTried => TriedText(scope),
+
             // What the run's class-closure checks and routings say of its items' classes, gathered by their one owner: each
             // item's record as its newest check judged it - whole for the self-audit's instance-closure lens, and each
             // class's claim alone, as the report says it (FlowClosureRecords.ClaimsOf) - the hotspots those checks named, the
@@ -26177,6 +26374,22 @@ public sealed partial class FlowCoordinator
     /// </summary>
     /// <param name="scope">The scope the read is made in; null where it is made of the run as a whole.</param>
     private string EarlierItemsText(Scope? scope)
+        => ItemLines(scope, thisRound: false, (_, item) => $"- {TextOf(item["name"])}: {(item["done"] ?? new JsonArray()).ToText(DssHarness.Core.Agents.AgentEnvelope.Written)}");
+
+    /// <summary>
+    /// The work items every iteration so far was given, the one <paramref name="scope"/> stands in among them
+    /// (<see cref="WorkflowExpressions.RunTried"/>), read as <see cref="EarlierItemsText"/> reads them: one to a line, its round,
+    /// its name and its title. None outside every loop.
+    /// </summary>
+    /// <param name="scope">The scope the read is made in; null where it is made of the run as a whole.</param>
+    private string TriedText(Scope? scope)
+        => ItemLines(scope, thisRound: true, (round, item) => $"- round {round.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {TextOf(item["name"])}{(TextOf(item["title"]) is { Length: > 0 } title ? $": {title}" : string.Empty)}");
+
+    /// <summary>The work items the iterations of the loop around <paramref name="scope"/> were given, each as <paramref name="said"/> says it with its iteration, one to a line; none in no loop.</summary>
+    /// <param name="scope">The scope the read is made in; null where it is made of the run as a whole.</param>
+    /// <param name="thisRound">Whether the iteration <paramref name="scope"/> stands in is among them.</param>
+    /// <param name="said">An item's line, of its iteration and the item as its plan check passed it.</param>
+    private string ItemLines(Scope? scope, bool thisRound, Func<int, JsonObject, string> said)
     {
         var round = scope;
 
@@ -26193,11 +26406,10 @@ public sealed partial class FlowCoordinator
         var given = _tree.MembersOf(round.Place)
             .Where(member => member.Step.Type == "validate-plan")
             .SelectMany(member => Core.Work.Each(_kept.DoneMade(member.Step))
-                .Where(check => check.LeftBy is null && check.DeclaredScope is { Iteration: { } earlier } at && earlier < now && ReferenceEquals(at.Place, round.Place) && ReferenceEquals(at.Parent, round.Parent))
+                .Where(check => check.LeftBy is null && check.DeclaredScope is { Iteration: { } earlier } at && (earlier < now || (thisRound && earlier == now)) && ReferenceEquals(at.Place, round.Place) && ReferenceEquals(at.Parent, round.Parent))
                 .GroupBy(check => check.DeclaredScope!.Iteration!.Value)
                 .Select(checks => checks.Last()))
-            .SelectMany(check => check.Output is JsonObject { } passed && passed["items"] is JsonArray items ? items.OfType<JsonObject>() : [])
-            .Select(item => $"- {(item["name"] is JsonValue named && named.TryGetValue<string>(out var name) ? name : string.Empty)}: {(item["done"] ?? new JsonArray()).ToText(DssHarness.Core.Agents.AgentEnvelope.Written)}")
+            .SelectMany(check => check.Output is JsonObject { } passed && passed["items"] is JsonArray items ? items.OfType<JsonObject>().Select(item => said(check.DeclaredScope!.Iteration!.Value, item)) : [])
             .ToList();
 
         return given.Count > 0 ? string.Join('\n', given) : FlowChecks.None;
@@ -26334,7 +26546,8 @@ public sealed partial class FlowCoordinator
     /// <summary>
     /// The work of the run, as the planning step's prompt reads it: each work item of the work-item group - the loop
     /// around the step <c>whenAddScope</c> names - in every round, by its name, with whether it waits, is under way
-    /// (and then which of its steps are in flight) or has ended and what it left; each item of the round the check that
+    /// (and then which of its steps are in flight) or has ended and what it left, with what it measurably took once it was
+    /// folded (<see cref="FlowItemSizes"/>); each item of the round the check that
     /// raised the update under way opens, which has not begun (<see cref="OpeningUnderWay"/>); and each other step in
     /// flight, by its spelling.
     /// </summary>
@@ -26345,6 +26558,13 @@ public sealed partial class FlowCoordinator
         if (_workGroup is not null)
         {
             var items = _kept.VisitsOf(_workGroup);
+            var sizes = FlowItemSizes.Of(_instances.Values.Select(instance => new FlowItemSizes.Step(
+                RunItems.KnownItemOf(instance.Id),
+                instance.Step.Name,
+                instance.Step.IsGroup ? null : instance.Step.Type,
+                instance.State == FlowInstanceState.Done,
+                instance.Output,
+                instance.Measure?.Attempts)));
 
             foreach (var round in items)
             {
@@ -26373,7 +26593,8 @@ public sealed partial class FlowCoordinator
                         how = "waits";
                     }
 
-                    lines.Add($"'{name}' of {round.Spelling}: {how}");
+                    var size = sizes.GetValueOrDefault(RunItems.KnownItemOf(item.Id));
+                    lines.Add($"'{name}' of {round.Spelling}: {how}{(size is null ? string.Empty : $" - it took {size.Said(item.Item.IsMissing ? null : item.Item.ToNode())}")}");
                 }
             }
 
@@ -27044,9 +27265,17 @@ public sealed partial class FlowCoordinator
         // found one item with it since (EntriesOf): found by name in each leg's listing where the step chooses by its item's
         // changes, and at the gate - never given as a filter.
         var item = RunItems.ItemOf(instance.Id);
+
+        if (item is not null && from != WorkflowStep.FilterFromItems && instance.DeclaredScope is { } itemScope && PlanAuditsNamed(WorkItemNameOf(itemScope)) is [_, ..] audited
+            && Testing.Affected.AffectedNamed.Each(EntriesOf(item).SelectMany(held => held.Named)) is var holds && Testing.Affected.AffectedNamed.Each([.. holds, .. audited]).Count > holds.Count
+            && KeepNamed(instance, audited, item) is { } unkept)
+        {
+            return Unread("affected", unkept);
+        }
+
         IReadOnlyList<Testing.Affected.AffectedNamed> checks = item is null
             ? []
-            : [.. EntriesOf(item).SelectMany(held => held.Named).Where(one => one.By == Testing.Affected.AffectedNamers.Check).DistinctBy(one => one.Unit, StringComparer.Ordinal)];
+            : [.. EntriesOf(item).SelectMany(held => held.Named).Where(one => Testing.Affected.AffectedNamers.IsCheck(one.By)).DistinctBy(one => one.Unit, StringComparer.Ordinal)];
 
         // A step whose units are its work item's changes' owes the item a choice, kept before anything of it runs as none
         // made on any leg yet: so a step that ends before it answers - refused, stopped past its time limit, thrown - leaves
@@ -27362,7 +27591,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Keeps <paramref name="named"/>, units a check of <paramref name="by"/> named, in the run's record of affected tests
-    /// under the work item <paramref name="by"/> is a step of (<see cref="FlowItems.ItemOf"/>), as a test step of it reads
+    /// under <paramref name="item"/> - the one <paramref name="by"/> is a step of (<see cref="FlowItems.ItemOf"/>), or the one an audit names -, as a test step of it reads
     /// its item: joined to the item's entry, all else of it left as it is (<see cref="FlowAffectedTests.Naming"/>), or added
     /// after the others as an entry that gives them every leg; a step of no work item keeps them under itself, given every
     /// leg the same way. Writes the entry to the record. Its keeper and time are the engine's. Kept nowhere where that key holds
@@ -27374,18 +27603,93 @@ public sealed partial class FlowCoordinator
     /// </summary>
     /// <param name="by">The step whose check named them.</param>
     /// <param name="named">The units, each once.</param>
+    /// <param name="item">The work item they are named for; null for a step of none.</param>
     /// <returns>Why none is kept, where another owner's entry the key holds: <see langword="null"/> where they are kept.</returns>
-    private string? KeepNamed(FlowInstance by, IReadOnlyList<Testing.Affected.AffectedNamed> named)
+    private string? KeepNamed(FlowInstance by, IReadOnlyList<Testing.Affected.AffectedNamed> named, string? item)
     {
-        var item = RunItems.ItemOf(by.Id);
         var key = item ?? by.Id;
         var now = _clock.GetUtcNow();
 
         // An entry made here holds no ask of the item's changes: it says nothing of them (FlowAffectedTests.Unasked).
-        return Join(key, item, (held, items) => held.Naming(named, item, by.Id, now, items), () => new FlowAffectedTests(key, [], by.Id, now) { Item = item, Named = [.. named.DistinctBy(one => one.Unit, StringComparer.Ordinal)], Unasked = item is not null }) is not { } another
+        return Join(key, item, (held, items) => held.Naming(named, item, by.Id, now, items), () => new FlowAffectedTests(key, [], by.Id, now) { Item = item, Named = Testing.Affected.AffectedNamed.Each(named), Unasked = item is not null }) is not { } another
             ? null
             : $"its check named {string.Join(", ", named.Select(one => one.Unit).Distinct(StringComparer.Ordinal))} for {(item is null ? "this step, of no work item, kept under the step itself" : $"work item '{_ids.Said(item)}', kept under the item itself")}, '{_ids.Said(key)}', "
                 + $"under which the run's record of affected tests keeps the units '{_ids.Said(another.By)}' kept, of {OwnerSaid(another)}: {OneOwnerPerKey} - none of them is kept, and '{_ids.Said(another.By)}' fills a key of its own";
+    }
+
+    /// <summary>Keeps what a gate found of the units it was given by name, and how those a name alone chose came out, with each work item a check named them for (<see cref="FlowAffectedTests.RanByName"/>).</summary>
+    /// <param name="ran">The units and whether each came out red, null of one more than its name chose; null or empty where it found none.</param>
+    private void KeepNamedRan(IReadOnlyDictionary<string, bool?>? ran)
+    {
+        if (ran is null or { Count: 0 })
+        {
+            return;
+        }
+
+        var told = _affected.All.Select(held => (Held: held, Now: held.RanByName(ran))).Where(entry => !ReferenceEquals(entry.Held, entry.Now)).ToList();
+
+        foreach (var (_, now) in told)
+        {
+            _affected.Put(now with { KeptIn = ++_order }, RunItems);
+        }
+
+        if (told.Count > 0)
+        {
+            WriteAffected();
+        }
+    }
+
+    /// <summary>The steps that audit plans and name tests, as the flow declares them, found the first time an item's test step starts.</summary>
+    private IReadOnlyList<FlowScope.Placed>? _planAudits;
+
+    /// <summary>
+    /// The units the audits of plans named for the work item named <paramref name="name"/>: those of every one that ended, for the audit of a plan update judges a plan that keeps its
+    /// other items, and is not told what an earlier one named for them. The audit stands before the item is made, so they are the item's once a test step of it starts.
+    /// </summary>
+    /// <param name="name">The item's name; null where it has none.</param>
+    private IReadOnlyList<Testing.Affected.AffectedNamed> PlanAuditsNamed(string? name)
+        => name is null ? [] : Testing.Affected.AffectedNamed.Each((_planAudits ??= [.. _tree.OfType("reason").Where(placed => placed.Step.NamesTests == Testing.Affected.AffectedNamers.PlanAudit)])
+            .SelectMany(audit => _kept.VisitsOf(audit).Newest.Where(visit => visit.State == FlowInstanceState.Done))
+            .SelectMany(audit => NamedIn(audit).GetValueOrDefault(name) ?? []));
+
+    /// <summary>What each plan's audit asked of so far named, by the item, with the answer it was read from: each answer is read once, however many items ask.</summary>
+    private readonly Dictionary<FlowInstance, (JsonNode? Answer, IReadOnlyDictionary<string, IReadOnlyList<Testing.Affected.AffectedNamed>> Named)> _auditsRead = [];
+
+    /// <summary>The units <paramref name="audit"/>'s answer names, by the item.</summary>
+    private IReadOnlyDictionary<string, IReadOnlyList<Testing.Affected.AffectedNamed>> NamedIn(FlowInstance audit)
+    {
+        if (!_auditsRead.TryGetValue(audit, out var read) || !ReferenceEquals(read.Answer, audit.Output))
+        {
+            _auditsRead[audit] = read = (audit.Output, FlowTestNames.OfAudit(audit.Output, Testing.Affected.AffectedNamers.PlanAudit).ToDictionary(item => item.Item, item => item.Named, StringComparer.Ordinal));
+        }
+
+        return read.Named;
+    }
+
+    /// <summary>
+    /// What the answer of a step that names tests is held to (<see cref="FlowTestNames.Problems"/>), over the work items it may name as it starts: those the run has begun, and, for the
+    /// audit of a plan, those the newest plan checks passed, which it judges. Null for every other step.
+    /// </summary>
+    /// <param name="instance">The step about to start.</param>
+    private Func<JsonNode, IReadOnlyList<string>>? NamesHeld(FlowInstance instance)
+    {
+        if (instance.Step.NamesTests is not { } by)
+        {
+            return null;
+        }
+
+        var items = Work.Each(_workGroup is null ? _itemsNamed.Keys : _rounds.Names).ToHashSet(StringComparer.Ordinal);
+
+        if (by == Testing.Affected.AffectedNamers.PlanAudit)
+        {
+            items.UnionWith(_tree.OfType("validate-plan")
+                .Select(check => _kept.VisitsOf(check).Newest.FirstOrDefault(visit => visit.State == FlowInstanceState.Done)?.Output?["items"] as JsonArray)
+                .SelectMany(checkedItems => checkedItems ?? [])
+                .Select(FlowWorkItems.NameOf)
+                .OfType<string>());
+        }
+
+        return answer => FlowTestNames.Problems(answer, items);
     }
 
     /// <summary>
@@ -27844,7 +28148,7 @@ public sealed partial class FlowCoordinator
                         {
                             var walked = key.Answers.Where(answer => answer.Later == later).ToDictionary(answer => answer.Path, answer => answer.Walked, StringComparer.Ordinal);
 
-                            return new FlowAnswerRead(key.Key, output => ReadOfAnswer(key.Key, key.Expression, key.MayReadNothing, key.Yields, walked, output));
+                            return new FlowAnswerRead(key.Key, (output, unread) => ReadOfAnswer(key.Key, key.Expression, key.MayReadNothing, key.Yields, walked, output, unread));
                         }),
                 ];
 
@@ -28000,9 +28304,9 @@ public sealed partial class FlowCoordinator
     /// <paramref name="output"/>, reads at the check's own start, by the one reading that start makes - the run's evaluator,
     /// then what the key yields (<see cref="AsYielded"/>) - each path of <paramref name="walked"/> read from the output. Null
     /// where the answer does not decide it: the reading met a path the answer does not hold - another step's, a fact of the
-    /// engine's - or could not be read, which the check's own start says.
+    /// engine's -, a member of <paramref name="unread"/> or the output whole where there is one, or could not be read, which the check's own start says.
     /// </summary>
-    private static FlowValue? ReadOfAnswer(string key, string expression, bool mayReadNothing, StartRead yields, IReadOnlyDictionary<string, int> walked, JsonNode output)
+    private static FlowValue? ReadOfAnswer(string key, string expression, bool mayReadNothing, StartRead yields, IReadOnlyDictionary<string, int> walked, JsonNode output, IReadOnlySet<string> unread)
     {
         var answer = FlowValue.Of(output);
         var decided = true;
@@ -28013,6 +28317,11 @@ public sealed partial class FlowCoordinator
             {
                 if (walked.TryGetValue(path.Whole, out var steps))
                 {
+                    if (unread.Count > 0 && (path.Steps.Count <= steps || path.Steps[steps].Key is not { } member || unread.Contains(member)))
+                    {
+                        decided = false;
+                    }
+
                     return new(answer, steps);
                 }
 
@@ -30029,7 +30338,7 @@ public sealed partial class FlowCoordinator
                 }
             }
 
-            foreach (var (group, failing) in failedByThemselves.Where(failed => failed.Group.State is FlowInstanceState.Running or FlowInstanceState.Stopped))
+            foreach (var (group, failing) in failedByThemselves.Where(failed => failed.Group.State is FlowInstanceState.Running or FlowInstanceState.Stopped or FlowInstanceState.Paused))
             {
                 // A group still open that failed by itself - a round past a cap, a value of its own that could not be read
                 // - fails again as its own record says, whatever ended the session that failed it: no member's record
@@ -30062,7 +30371,7 @@ public sealed partial class FlowCoordinator
 
                 taker.TookTheFailureOf(member);
 
-                if (taker.State is FlowInstanceState.Running or FlowInstanceState.Stopped)
+                if (taker.State is FlowInstanceState.Running or FlowInstanceState.Stopped or FlowInstanceState.Paused)
                 {
                     FailGroup(taker, member.Exit ?? HarnessExit.InternalError, member.Error, member.Place, member.EndedByQuestion, readBack: true);
                 }
@@ -30921,6 +31230,13 @@ public sealed partial class FlowCoordinator
             var about = _instances.GetValueOrDefault(asked.Instance);
             var carried = _carryAtStart.Holds(asked.Id);
 
+            if (asked.Loop is { } loop
+                && asked.Given.FirstOrDefault(given => asked.GivesARound(given.Answer)) is { } round
+                && !(carried && ReferenceEquals(round, asked.Given[^1])))
+            {
+                _instances[loop].ExtraIterations++;
+            }
+
             foreach (var given in asked.Given)
             {
                 if (given.By == "configuration" && WorkflowValidator.GoesOn.Contains(given.Answer, StringComparer.Ordinal))
@@ -30959,9 +31275,9 @@ public sealed partial class FlowCoordinator
     /// limit it came from, so that of a run that has answered already says nothing - a look of an agent's at the issues the run holds, which
     /// speaks of no step (<see cref="IssueSearch"/>), or the end of an asking of the advisor, which the loop takes from
     /// the moment it reads it (<see cref="Advising.Ended"/>) - or, where <c>AdviceBound</c>, the passing of the drain's
-    /// bound of that asking's ending (<see cref="Advising.BoundFirst"/>).
+    /// bound of that asking's ending (<see cref="Advising.BoundFirst"/>), or, where <c>AdviceWaits</c>, what its advisor waits for.
     /// </summary>
-    private readonly record struct Message(FlowInstance Instance, FlowStepResult? Result, FlowLegEvent? Leg, FlowTurnSpend? Turn = null, int Attempt = 0, Offer? Offered = null, bool HandoffTaken = false, ArmedTimeLimit? TimeLimit = null, IssueSearch? Searched = null, FlowTelling? Telling = null, IReadOnlyList<string>? PlanTold = null, Advising? Advice = null, bool AdviceBound = false, FlowNotesFile? Notes = null, string? Written = null);
+    private readonly record struct Message(FlowInstance Instance, FlowStepResult? Result, FlowLegEvent? Leg, FlowTurnSpend? Turn = null, int Attempt = 0, Offer? Offered = null, bool HandoffTaken = false, ArmedTimeLimit? TimeLimit = null, IssueSearch? Searched = null, FlowTelling? Telling = null, IReadOnlyList<string>? PlanTold = null, Advising? Advice = null, bool AdviceBound = false, bool AdviceWaits = false, string? AdviceWaitsFor = null, FlowNotesFile? Notes = null, string? Written = null);
 
     /// <summary>One look an agent asked for of the issues the run holds, which the loop alone answers (<see cref="IssueSearchFor"/>).</summary>
     /// <param name="Asking">The triages whose issues the visit that looks checks, for each of whom only those taken before its own are given; none for a step that reports issues.</param>
@@ -31188,6 +31504,9 @@ public sealed partial class FlowCoordinator
         /// (<see cref="HoldTheAdvice"/>): the trees it works in; null once given back (<see cref="GiveBackTheAdvice"/>).
         /// </summary>
         public IReadOnlyList<FlowClaim>? Holds { get; set; }
+
+        /// <summary>Whether it waits for room on the disk, and holds nothing of the main tree it reads meanwhile (<see cref="LetFoldsGoOnWhileTheAdviceWaits"/>).</summary>
+        public bool LetsFoldsGoOn { get; set; }
 
         /// <summary>
         /// Whether the asking was ended - an answer was given, the run stopped, or its session ended - and its advice is not

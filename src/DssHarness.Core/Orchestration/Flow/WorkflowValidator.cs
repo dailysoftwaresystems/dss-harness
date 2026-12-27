@@ -1919,6 +1919,12 @@ public static class WorkflowValidator
                 }
             }
 
+            // The engine reads the tests an audit names from its answer: one whose schema lets them be left out would answer with none, unsaid.
+            if (step is { NamesTests: { } audit, Outputs: { } answered } && SchemaOf(answered, step.WorkflowOf) is { } answers && !answers.Requires(FlowTestNames.TestsMember, "array"))
+            {
+                _problems.Add($"{where} says namesTests: {audit}, and its schema '{answered}' does not require '{FlowTestNames.TestsMember}' as a list; the tests it names are read there");
+            }
+
             // The issues a step files are its conversation's to file: a step that goes on with it is given what it is given, and
             // what one files is folded with the work of the agent it writes as.
             if (step.FilesIssues is not null && resumesAnother)
@@ -2643,6 +2649,45 @@ public static class WorkflowValidator
                 _problems.Add($"{where} says the option '{text}' takes a text, and offers no such option");
             }
 
+            foreach (var end in step.EndsTheLoop.Where(option => !options.Contains(option)))
+            {
+                _problems.Add($"{where} says the option '{end}' ends the loop, and offers no such option");
+            }
+
+            foreach (var both in step.EndsTheLoop.Where(option => step.AnotherRound.Contains(option, StringComparer.Ordinal)))
+            {
+                _problems.Add($"{where} says the option '{both}' both gives the loop another round and ends it");
+            }
+
+            if (step.EndsTheLoop.Count > 0 && entry.Parent?.Step.Repeat is not { DecideAfter: null })
+            {
+                _problems.Add($"{where} says endsTheLoop, and is no step of a group that repeats and reads its until at each iteration's end; only such a loop is ended by what one of its steps was answered");
+            }
+
+            if (step.AnotherRound.Count > 0)
+            {
+                foreach (var round in step.AnotherRound.Where(option => !options.Contains(option)))
+                {
+                    _problems.Add($"{where} says the option '{round}' gives another round, and offers no such option");
+                }
+
+                if (RepeatAround(entry) is null)
+                {
+                    _problems.Add($"{where} says anotherRound, and no group around it repeats; there is no loop to go round once more");
+                }
+
+                // Only a person's word goes past a loop's bound: an answer given beforehand would be given again in each round it makes.
+                if (step.Person is not true)
+                {
+                    _problems.Add($"{where} says anotherRound without person: true; an answer a configuration gives beforehand would be given in every round it makes, and the loop would never end");
+                }
+
+                foreach (var before in step.PreAnswer.Where(before => step.AnotherRound.Contains(before.Answer, StringComparer.Ordinal)))
+                {
+                    _problems.Add($"{where} is answered beforehand with '{before.Answer}', which gives another round (anotherRound); it would be given in every round it makes, and the loop would never end");
+                }
+            }
+
             if (step.Questions is not null)
             {
                 Expression(entry, step.Questions, "questions");
@@ -2867,9 +2912,27 @@ public static class WorkflowValidator
                 _problems.Add($"{where} answers '{kind}' with plan, and no step of the flow's top level says raised: {WorkflowStep.RaisedByPlan}; that step makes the plan, and a question is never offered plan without it");
             }
 
-            if (answer.Times is null && GoesOn.Contains(answer.Answer, StringComparer.Ordinal))
+            var moves = kind == "contextLimit" && answer.Answer == "compact";
+
+            if (answer.While is { } moving)
             {
-                _problems.Add($"{where} answers '{kind}' with {answer.Answer} and no times: say how many times, from 1 to 20");
+                if (!moves)
+                {
+                    _problems.Add($"{where} answers '{kind}' with {answer.Answer} while {moving}; while is read of 'contextLimit' answered compact alone, whose conversations are measured by what each came to");
+                }
+                else if (moving != StepProgress.Word)
+                {
+                    _problems.Add($"{where} answers '{kind}' while '{moving}'; the one thing it is given while is '{StepProgress.Word}'");
+                }
+
+                if (answer.Times is not null)
+                {
+                    _problems.Add($"{where} answers '{kind}' with times and while: it is given a number of times, or as long as the work moves, never both");
+                }
+            }
+            else if (answer.Times is null && GoesOn.Contains(answer.Answer, StringComparer.Ordinal))
+            {
+                _problems.Add($"{where} answers '{kind}' with {answer.Answer} and no times: say how many times, from 1 to 20{(moves ? $", or while: {StepProgress.Word}" : string.Empty)}");
             }
 
             if (answer.Answer == "skip" || answer.Then == "skip")
@@ -2896,7 +2959,7 @@ public static class WorkflowValidator
 
             if (answer.Then is { } then)
             {
-                if (answer.Times is null)
+                if (answer.Times is null && answer.While is null)
                 {
                     _problems.Add($"{where} answers '{kind}' then {then} with no times; then is what is answered once the counted answers are spent");
                 }
@@ -4188,6 +4251,11 @@ public static class WorkflowValidator
                 // The times the answer gives, as its key holds them - in range or not - so said as the number, which no
                 // count's word says (ReportText.Times).
                 _problems.Add($"{where} answers 'pause' with {answer.Answer} {answer.Times} times; times count an answer after which the same question can come again - {string.Join(", ", GoesOn.SkipLast(1))} or {GoesOn[^1]} - and a pause step's answer ends the matter");
+            }
+
+            if (answer.While is not null)
+            {
+                _problems.Add($"{where} answers 'pause' with {answer.Answer} while {answer.While}; while is read of 'contextLimit' answered compact alone, and a pause step's answer ends the matter");
             }
 
             if (answer.Then is not null)

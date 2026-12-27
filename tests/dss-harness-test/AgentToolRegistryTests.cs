@@ -24,10 +24,10 @@ public sealed class AgentToolRegistryTests
                 (AgentTools.ViewFile, false), (AgentTools.FindFiles, false), (AgentTools.SearchFiles, false), (AgentTools.ReadResult, false), (AgentTools.GitHistory, false), (AgentTools.HarnessRead, false),
                 (AgentTools.CreateFile, false), (AgentTools.ReplaceInFile, false), (AgentTools.InsertInFile, false), (AgentTools.CreateDirectory, false),
                 (AgentTools.DeleteFile, false), (AgentTools.DeleteDirectory, false), (AgentTools.MovePath, false),
-                (AgentTools.WebFetch, false), (AgentTools.WebDownload, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentMeasureSupport.ToolName, true),
+                (AgentTools.WebFetch, false), (AgentTools.WebDownload, false), (AgentTools.WebSearch, false), (AgentGraphSupport.ToolName, true), (AgentTools.RequestTestTree, true), (AgentMeasureSupport.ToolName, true),
                 (AgentLegCalls.ListTestsToolName, true), (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, true),
                 (AgentProgramCalls.ToolName, true), (AgentProgramCalls.ListToolName, true), (AgentTools.SearchIssues, true), (AgentTools.ListSlices, true),
-                (AgentTools.NoteSlice, true), (AgentTools.FileIssue, true), (AgentTools.AmendIssue, true), (AgentTools.CloseIssue, true),
+                (AgentTools.NoteSlice, true), (AgentTools.FileIssue, true), (AgentTools.AmendIssue, true), (AgentTools.CloseIssue, true), (AgentTools.KeepStanding, true),
             ],
             AgentTools.Registry.Select(tool => (tool.Name, tool.OfTheRun)));
     }
@@ -157,8 +157,8 @@ public sealed class AgentToolRegistryTests
     }
 
     /// <summary>
-    /// The run's graph and its search_issues are each offered wherever the run gives it, whatever the step's capabilities
-    /// - the graph's operations chosen by them already, and search_issues reading the run's state, never a file, so a
+    /// The run's graph, its search_issues and its keep_standing are each offered wherever the run gives it, whatever the step's capabilities
+    /// - the graph's operations chosen by them already, and search_issues reading the run's state, never a file, keep_standing touching nothing, so a
     /// reporter or a triage whose agent names no read still looks up the issues its prompt sends it to - as before there
     /// was one registry; every other tool on a ground of its capability alone.
     /// </summary>
@@ -166,14 +166,14 @@ public sealed class AgentToolRegistryTests
     public void TheGraphAndTheIssues_AreOfferedWhereverTheRunGivesThem_WhateverTheStepsCapabilities()
     {
         using var root = new TempDirectory();
-        var given = new AgentToolOffer { Graph = CodebaseGraphTool.Operations(write: false, narrow: false), Issues = true };
+        var given = new AgentToolOffer { Graph = CodebaseGraphTool.Operations(write: false, narrow: false), Issues = true, Standing = true };
 
         foreach (var capability in AgentPolicyGround.EveryCapability)
         {
             var ground = PolicyGrounds.Of(root.Path, [root.Path], [root.Path], [], [], [], capabilities: [capability]);
 
             Assert.Equal(
-                [AgentGraphSupport.ToolName, AgentTools.SearchIssues],
+                [AgentGraphSupport.ToolName, AgentTools.SearchIssues, AgentTools.KeepStanding],
                 AgentTools.Offered(ground, given).Where(tool => tool.OfTheRun).Select(tool => tool.Name));
             Assert.DoesNotContain(AgentTools.Offered(ground, new AgentToolOffer()), tool => tool.OfTheRun);
             Assert.All(AgentTools.Offered(ground, given).Where(tool => !tool.OfTheRun && tool.Name != AgentTools.ReadResult), tool => Assert.Equal(capability, tool.Needs));

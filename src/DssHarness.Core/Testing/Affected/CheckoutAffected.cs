@@ -149,7 +149,8 @@ public sealed class CheckoutAffected(
             // What the tree holds beneath a directory that took a file's place is listed by its own names.
             if (before is { IsSubmodule: true } || (kind == PathKind.Directory && blob is null))
             {
-                untold.Add(new FlowOwnDoubt(path, OwnRepository));
+                // Every name here is one git tracks: what the projects around a submodule compile of it moved with it.
+                untold.Add(new FlowOwnDoubt(path, OwnRepository) { Below = true });
                 continue;
             }
 

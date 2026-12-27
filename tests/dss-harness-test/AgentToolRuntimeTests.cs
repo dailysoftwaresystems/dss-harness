@@ -10,6 +10,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.FileSystem;
@@ -1707,11 +1708,10 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Write("slow/a.txt", new string('a', 1_000_000) + "!\n");
         var runtime = Open();
 
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        var none = await Call(runtime, AgentTools.SearchFiles, ("pattern", "(a+)+b"), ("path", "slow"));
+        // Backtracking, it would not end while this machine stands.
+        var none = await Task.Run(() => Call(runtime, AgentTools.SearchFiles, ("pattern", "(a+)+b"), ("path", "slow")), Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((true, "no line matches, in 1 file(s) read"), (none.Ok, none.Text));
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(30), $"a linear match took {started.Elapsed}");
 
         var back = await Call(runtime, AgentTools.SearchFiles, ("pattern", "(a)\\1"), ("path", "slow"));
         Assert.Equal((false, false), (back.Ok, back.Ran));
@@ -1831,7 +1831,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             (await Bounded(() => Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("path", "pipes")))).Text);
 
         // Run beside the test, so a call that waits on the pipe fails the test rather than holding it.
-        static Task<AgentToolCallResult> Bounded(Func<Task<AgentToolCallResult>> call) => Task.Run(call, Token).WaitAsync(TimeSpan.FromSeconds(30), Token);
+        static Task<AgentToolCallResult> Bounded(Func<Task<AgentToolCallResult>> call) => Task.Run(call, Token).WaitAsync(TestBound.Hang, Token);
     }
 
     /// <summary>
@@ -1875,6 +1875,56 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         Assert.Equal("names/plain.txt\nnames/x\\..\\y.txt\n[1 file(s) whose names no pattern reads were left out: it holds a name of white space alone]", (await Call(runtime, AgentTools.FindFiles, ("pattern", "*.txt"), ("path", "names"))).Text);
         Assert.Equal("names/plain.txt:1: beta\nnames/x\\..\\y.txt:1: beta\n[1 file(s) whose names no pattern reads were left out: it holds a name of white space alone]", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("path", "names"))).Text);
+    }
+
+    /// <summary>
+    /// git lists a repository of its own in the tree, a submodule or a clone, as itself: a listing and a search over the tree
+    /// name each they did not look in, and look in one given as their path. A submodule never fetched, an empty directory, is
+    /// not named, as nothing is there to look in. Red where they answer that no line matches and say no more.
+    /// </summary>
+    [Fact]
+    public async Task ARepositoryOfItsOwnInTheTree_IsSaidNotLookedIn_AndIsLookedInWhereItIsThePath()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+
+        foreach (var name in new[] { "deps/lib", "clone" })
+        {
+            var at = Directory.CreateDirectory(Path.Combine(_worktree, name)).FullName;
+            await _harness.InitializeGitRepositoryAsync(at, Token);
+            File.WriteAllText(Path.Combine(at, "inner.txt"), "gamma\n");
+            await _harness.CommitAllAsync(at, "its file", Token);
+        }
+
+        await _harness.GitClient.RunAsync(_worktree, ["add", "deps/lib"], cancellationToken: Token);
+        var commit = (await _harness.GitClient.RunAsync(Path.Combine(_worktree, "deps", "lib"), ["rev-parse", "HEAD"], cancellationToken: Token)).StandardOutput.Trim();
+        await _harness.GitClient.RunAsync(_worktree, ["update-index", "--add", "--cacheinfo", $"160000,{commit},deps/unfetched"], cancellationToken: Token);
+        Directory.CreateDirectory(Path.Combine(_worktree, "deps", "unfetched"));
+        Write("deps/own.txt", "beta");
+        var runtime = Open();
+
+        const string Said = "[not looked in, as each is a repository of its own: clone, deps/lib; find_files and search_files look in one given as path]";
+        Assert.EndsWith("\n" + Said, (await Call(runtime, AgentTools.FindFiles, ("pattern", "inner.txt"))).Text, StringComparison.Ordinal);
+        Assert.EndsWith("\n" + Said, (await Call(runtime, AgentTools.SearchFiles, ("pattern", "gamma"))).Text, StringComparison.Ordinal);
+        Assert.Equal(
+            "deps/own.txt\n[not looked in, as each is a repository of its own: deps/lib; find_files and search_files look in one given as path]",
+            (await Call(runtime, AgentTools.FindFiles, ("pattern", "*.txt"), ("path", "deps"))).Text);
+        Assert.Equal("deps/lib/inner.txt:1: gamma", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "gamma"), ("path", "deps/lib"))).Text);
+
+        // One the agent may not read is counted and never named; one among the harness's own files is told with those.
+        var own = Directory.CreateDirectory(Path.Combine(_worktree, HarnessLayout.DirectoryName, "kept")).FullName;
+        await _harness.InitializeGitRepositoryAsync(own, Token);
+
+        foreach (var (rule, tool, pattern) in from rule in new[] { "Read(clone)", "Read(clone/**)" }
+                                              from asked in new[] { (AgentTools.FindFiles, "inner.txt"), (AgentTools.SearchFiles, "gamma") }
+                                              select (rule, asked.Item1, asked.Item2))
+        {
+            var held = Open(restrictions: [Restriction(rule)]);
+            Assert.EndsWith(
+                "\n[1 path(s) you may not read were left out]\n[not looked in, as each is a repository of its own: deps/lib; find_files and search_files look in one given as path]"
+                + $"\n[1 file(s) of the harness's own left out: path '{HarnessLayout.DirectoryName}' reaches them]",
+                (await Call(held, tool, ("pattern", pattern))).Text,
+                StringComparison.Ordinal);
+        }
     }
 
     /// <summary>A recursive delete that stops at what it cannot remove says how much is gone, and what is gone is a write.</summary>
@@ -2525,10 +2575,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var result = await Call(runtime, AgentTools.WebSearch, ("query", "flexbox"));
 
         // The fill runs on after the search: waited for until it has asked the sitemap, then stopped.
-        for (var waited = 0; endpoint.Asked.Count < 2 && waited < 3000; waited++)
-        {
-            await Task.Delay(10, Token);
-        }
+        await TestWaits.UntilAsync(() => endpoint.Asked.Count >= 2, Token);
 
         _indexes!.Dispose();
 
@@ -3490,6 +3537,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         IAgentIssues? keptIssues = null,
         Func<CancellationToken, Task<IReadOnlyList<string>>>? slices = null,
         IAgentNotes? notes = null,
+        bool standing = false,
         IReadOnlyList<string>? slots = null,
         AgentStepStart? stepStart = null,
         string? working = null,
@@ -3534,7 +3582,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             Self = self ?? (() => (TestHost.DotnetExecutable, ["exec", CliRunner.CliAssemblyPath])),
         };
         var run = AgentRuns.Of(_step, working, mask, ground, limits, child, withheld, webSearch);
-        var runtime = host.Open(run with { Workspace = workspace ?? run.Workspace, NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs, Issues = issues, KeptIssues = keptIssues, Slices = slices, Notes = notes, Calls = calls }, _events, native);
+        var runtime = host.Open(run with { Workspace = workspace ?? run.Workspace, NativeSearch = native is null ? null : new NoWire(), Graph = graph, Legs = legs, Issues = issues, KeptIssues = keptIssues, Slices = slices, Notes = notes, KeepsStanding = standing, Calls = calls }, _events, native);
 
         _opened.Add(fetch);
         _opened.Add(runtime);

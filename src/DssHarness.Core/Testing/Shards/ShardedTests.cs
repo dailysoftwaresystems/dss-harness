@@ -40,6 +40,9 @@ internal sealed record ShardedLeg
     /// </summary>
     public required Func<TestCommand, IReadOnlyDictionary<string, string?>> Variables { get; init; }
 
+    /// <summary>Whether <c>dotnet test</c> gives each of its test applications a folder of its own (<see cref="DotnetTest.LaysOutAsync"/>), so a process's run beside each other on its cores.</summary>
+    public bool LaysOut { get; init; }
+
     /// <summary>
     /// Each test application a process of the given phase started, with what MSBuild said, as it was about to start it,
     /// that bears on how a session of it can end (<see cref="Build.MSBuildWitness.Applications"/>); <see langword="null"/>
@@ -333,7 +336,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     }
 
     /// <summary><paramref name="tests"/>, asking their runner as the leg's tests are asked (<see cref="AskAsync"/>), each question numbered after every one before it.</summary>
-    private SplitTests Asking(ShardedLeg leg, SplitTests tests) => tests with { Ask = (command, token) => AskAsync(leg, command, ++_asked, token) };
+    internal SplitTests Asking(ShardedLeg leg, SplitTests tests) => tests with { Ask = (command, token) => AskAsync(leg, command, Interlocked.Increment(ref _asked), token) };
 
     /// <summary>
     /// The strategy that serves <paramref name="tests"/> (<see cref="TestShardStrategies.Serving"/>), refused where none does
@@ -434,7 +437,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         bool Alone(TestUnit unit) => oneAtATime is not null || (unit.Alone && shards.Count > 1);
 
         Part Given(IEnumerable<TestUnit> chosen, Func<ShardRun> next)
-            => chosen.ToList() is { Count: > 0 } units ? new Part(units, [.. leg.Strategy.Give(tests, listing, units, next).Select(run => Started(leg, run))]) : new Part([], []);
+            => chosen.ToList() is { Count: > 0 } units ? new Part(units, [.. leg.Strategy.Give(tests, listing, units, next).Select(run => Started(leg, run, cores))]) : new Part([], []);
 
         LegShards Fact(IEnumerable<LegShard> ran, LegWhole? whole) => FactOf(leg, listing, ran, oneAtATime, whole);
 
@@ -506,12 +509,12 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// <summary>
     /// <paramref name="run"/> as it is started, whatever strategy gave it: a <c>dotnet test</c> on Microsoft.Testing.Platform
     /// whose test applications write xUnit v3's own report - the one a listing chose, the command's, a shard form's - runs
-    /// them one at a time, and another number of them at once is refused before any test runs (<see cref="DotnetTest.Started"/>).
+    /// them beside each other on <paramref name="cores"/>, each with a folder of its own, or one at a time, and another number of them at once is refused before any test runs (<see cref="DotnetTest.Started"/>).
     /// </summary>
-    private static ShardRun Started(ShardedLeg leg, ShardRun run)
+    private static ShardRun Started(ShardedLeg leg, ShardRun run, int cores)
         => run with
         {
-            Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, leg.Tests.ApplicationsStart, leg.Tests.Tree, leg.Applications, leg.Variables, HarnessExit.CommandFailed),
+            Command = DotnetTest.Started(run.Command, leg.Tests.Invocation, leg.Tests.Files, leg.Tests.Start, leg.Tests.ApplicationsStart, leg.Tests.Tree, leg.Applications, leg.Variables, HarnessExit.CommandFailed, leg.LaysOut && cores > 1 ? cores : null),
         };
 
     /// <summary>
@@ -794,7 +797,8 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         var run = Started(
             leg,
             leg.Strategy.Whole(leg.Tests, new ShardRun(leg.Command(results, leg.Cores), results))
-                ?? throw new InvalidOperationException("Shards are held to a whole command only where their strategy has one."));
+                ?? throw new InvalidOperationException("Shards are held to a whole command only where their strategy has one."),
+            leg.Cores);
 
         RefuseReread(leg, run.Command);
 
@@ -957,6 +961,23 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         return null;
     }
 
+    /// <summary>
+    /// How a test a report names is found in <paramref name="listing"/>: the first name <paramref name="strategy"/> says its
+    /// runner lists it by (<see cref="ITestShardStrategy.ListedAs"/>) that the listing holds - a unit's (<see cref="UnitsOf"/>), or one its runner runs of its own accord
+    /// (<see cref="TestListing.Needed"/>) - its source file named by <paramref
+    /// name="sources"/>, as the listing names one; <see langword="null"/> where it holds none.
+    /// </summary>
+    internal static Func<ReportedTest, string?> FoundIn(TestListing listing, ITestShardStrategy strategy, SourceFiles sources)
+    {
+        var unitOf = UnitsOf(listing);
+
+        return test =>
+        {
+            var named = test.Source is { } source ? test with { Source = sources.Name(source) } : test;
+            return strategy.ListedAs(named).FirstOrDefault(name => unitOf.ContainsKey(name) || listing.Needed.Contains(name));
+        };
+    }
+
     /// <summary>Counts <paramref name="test"/> among <paramref name="told"/>, unless it is none, or one its runner runs of its own accord wherever it is needed.</summary>
     private static void Add(Dictionary<Told, int> told, ShardedLeg leg, TestListing listing, ReportedTest test)
     {
@@ -1082,10 +1103,11 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// <param name="leg">The leg.</param>
     /// <param name="process">The process.</param>
     /// <param name="reported">Whether each test it was dealt reported an outcome.</param>
-    private static RedRunEnded EndedAs(ShardedLeg leg, Process process, bool reported)
-        => new(process.Phase.ProgramExit, process.Phase.Output, process.Run.Command, leg.Tests)
+    private RedRunEnded EndedAs(ShardedLeg leg, Process process, bool reported)
+        => new(process.Phase.ProgramExit, process.Phase.Output, process.Run.Command, Asking(leg, leg.Tests))
         {
             Reported = reported,
+            Report = process.Run.Report,
             Variables = leg.Variables(process.Run.Command),
             Started = leg.Started(PhaseOf(leg.Phase, process.Run.Results)),
         };
@@ -1253,13 +1275,24 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// Answers a question a strategy asks its runner: run as the leg's tests run - in their environment, inside what isolates
     /// them, and stopped where it goes quiet as long as they may - its whole output kept, and its log among the run's own.
     /// </summary>
-    private async Task<ShardAnswer> AskAsync(ShardedLeg leg, TestCommand command, int number, CancellationToken cancellationToken)
+    private Task<ShardAnswer> AskAsync(ShardedLeg leg, TestCommand command, int number, CancellationToken cancellationToken)
     {
         RefuseReread(leg, command);
 
+        return AnswerAsync(string.Create(CultureInfo.InvariantCulture, $"{leg.Phase}.{Listing}{(number == 1 ? string.Empty : $".{number}")}"), leg.Starts, command, "listed the leg's tests", cancellationToken);
+    }
+
+    /// <summary>Answers a question of the leg's runner, run as its tests run (<see cref="ShardedLeg.Starts"/>), under a phase of its own.</summary>
+    /// <param name="phase">The phase's name.</param>
+    /// <param name="starts">A phase of the name given that starts the command given, as the leg's tests start.</param>
+    /// <param name="command">The question.</param>
+    /// <param name="doing">What it did where it was stopped, to end <c>as it</c>.</param>
+    /// <param name="cancellationToken">Stops it.</param>
+    internal async Task<ShardAnswer> AnswerAsync(string phase, Func<string, TestCommand, PhaseRequest> starts, TestCommand command, string doing, CancellationToken cancellationToken)
+    {
         var output = new StringBuilder();
         var error = new StringBuilder();
-        var asked = leg.Starts(string.Create(CultureInfo.InvariantCulture, $"{leg.Phase}.{Listing}{(number == 1 ? string.Empty : $".{number}")}"), command) with
+        var asked = starts(phase, command) with
         {
             SuccessPattern = null,
             TimingPatterns = [],
@@ -1275,7 +1308,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         return ended.Stopped == PhaseStop.None
             ? new ShardAnswer(ended.ExitCode, output.ToString(), error.ToString())
-            : throw new HarnessException(HarnessExit.CommandFailed, $"{ended.Verdict().Detail}, as it listed the leg's tests. No test was run.");
+            : throw new HarnessException(HarnessExit.CommandFailed, $"{ended.Verdict().Detail}, as it {doing}. No test was run.");
 
         // Each stream's lines come on a thread of their own, and never more than one at once of either.
         static void Keep(StringBuilder stream, string line) => stream.Append(line).Append('\n');

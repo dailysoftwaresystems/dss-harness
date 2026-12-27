@@ -2297,7 +2297,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
     /// <summary>
     /// What the rows an item filed changed was before them is told between the registry as the main tree held it when they
     /// were weighed and as they leave it - never as the agent's worktree holds it, which no row is filed in and which holds
-    /// what the agent's base did: here the main tree's registry took a section of its own and another item's row since, and
+    /// what the agent's base did: here the main tree's registry took a section inside the rows' own and another item's row since, and
     /// this item's row changes a cell of it. The section it changes tells no lines, unfolded or folded, for those are the
     /// main tree's file's. Red where the view after the changes is the worktree's, which holds no such section.
     /// </summary>
@@ -2310,9 +2310,13 @@ public sealed class ItemChangesTests : AsTheEngineRuns
         _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
         _ = await items.AgentAsync(ItemSteps.One, "a1");
 
-        // Since the agent's base, the main tree's registry took a section of its own, which the agent's worktree never holds,
-        // and another item's row.
-        Edit(kit.Main, AnchorSettings.DefaultPendingAnchorsPath, ("## Anchors", "## Since\n\nWhat the main tree took after the agent's base.\n\n## Anchors"));
+        // Since the agent's base, the main tree's registry took a section inside the one the rows are in, which the agent's
+        // worktree never holds, and another item's row. What the rows' section declares is told with it, so a view that lacks
+        // the inner one tells it as gone; beside it, no step of what changed would reach it.
+        OrchestrationKit.Write(
+            kit.Main,
+            AnchorSettings.DefaultPendingAnchorsPath,
+            OrchestrationKit.Read(kit.Main, AnchorSettings.DefaultPendingAnchorsPath).TrimEnd() + "\n\n### Since\n\nWhat the main tree took after the agent's base.\n");
         await kit.Harness.CommitAllAsync(kit.Main, "a section since", Token);
         _ = await items.AgentAsync(ItemSteps.Two, "a2");
         FileRow(kit, "a2");
@@ -2341,6 +2345,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
         Assert.Equal([(AnchorSettings.DefaultPendingAnchorsPath, CodeNodeKinds.Section, CodeChanges.Changed)], unfolded.Declarations.Select(node => (node.Path, node.Kind, node.Change)));
         Assert.All(unfolded.Declarations.Concat(folded.Declarations), node => Assert.Empty(node.Lines));
         Assert.NotNull(kept.Before);
+        Assert.Empty(kept.Before.Steps);
         Assert.Equal(Json(CodebaseAffected.Before(then, now, [.. kept.Before.Changes.Select(was => was.Change)])), Json(kept.Before));
 
         static string Json(GraphBefore made) => System.Text.Json.JsonSerializer.Serialize(made, DssHarness.Core.FileSystem.JsonStateFile.Options);

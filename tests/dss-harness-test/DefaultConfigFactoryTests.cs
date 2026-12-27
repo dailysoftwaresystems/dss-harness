@@ -267,6 +267,36 @@ public sealed class DefaultConfigFactoryTests
             Assert.Single(config.Projects).Test?.All?.Args);
     }
 
+    /// <summary>
+    /// A package that takes the Flutter SDK is given <c>flutter test</c>, on a leg of each system by the program that system
+    /// starts it by, whichever system wrote the file, which legs of all three share; and whatever else <c>dart test</c> is
+    /// given, which both read alike.
+    /// </summary>
+    /// <param name="written">The system <c>init</c> runs on.</param>
+    [Theory]
+    [InlineData("windows")]
+    [InlineData("linux")]
+    [InlineData("macos")]
+    public void AFlutterPackage_RunsFlutterTest_OnALegOfEachSystem(string written)
+    {
+        var dart = DefaultConfigFactory.Create([new DetectedProject("dart", ".", "pubspec.yaml")], written, "x86_64").Projects[0].Test!;
+        var flutter = DefaultConfigFactory.Create([new DetectedProject("dart", ".", "pubspec.yaml") { Flutter = true }], written, "x86_64").Projects[0].Test!;
+
+        Assert.Null(dart.Windows);
+
+        foreach (var (os, runner) in new[] { ("windows", "flutter.bat"), ("linux", "flutter"), ("macos", "flutter") })
+        {
+            var given = TestInvocationResolver.Resolve(dart, os);
+            var resolved = TestInvocationResolver.Resolve(flutter, os);
+
+            Assert.Equal(("dart", runner), (given.Runner, resolved.Runner));
+            Assert.Equal(given.Args, resolved.Args);
+            Assert.Equal(given.CoresArgs, resolved.CoresArgs);
+            Assert.Equal(given.Results, resolved.Results);
+            Assert.Equal((given.FilterArg, given.SuccessPattern, given.CountPattern), (resolved.FilterArg, resolved.SuccessPattern, resolved.CountPattern));
+        }
+    }
+
     [Fact]
     public void ADartProject_RunsDartTest()
     {

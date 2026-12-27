@@ -45,6 +45,9 @@ public sealed record HostCopyRemoval(
     /// </summary>
     public HarnessException? ClaimLeft { get; init; }
 
+    /// <summary>How many recorded copies the interruption left not asked about, each still recorded; none where nothing interrupted it.</summary>
+    public int NotAsked { get; init; }
+
     /// <summary>
     /// Every place a host answered a sweep or a run still running there holds, in a copy the removal left for it - a mutation
     /// worker, a leg copy, the copy itself: whatever else keeps that copy, each named so whoever asks who holds the worktree is
@@ -249,6 +252,21 @@ public interface IHostCopyRemover
         string host,
         bool measureOnly,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Asks each host this machine records holding a copy of a tree at <paramref name="directory"/>, or inside it, to remove
+    /// it, once the tree is gone from this machine - each as <see cref="RemoveGoneAsync"/> removes one: what is left on hosts
+    /// of the trees a run made in its own directory. One whose tree is still there is left, its line saying so; where none is
+    /// recorded, no host is asked.
+    /// </summary>
+    /// <param name="context">The repository.</param>
+    /// <param name="directory">The directory, a whole path of this machine.</param>
+    /// <param name="records">What the deletion this is part of has read already, for it and every tree it deletes.</param>
+    /// <param name="cancellationToken">
+    /// Stops the asking, which then answers with what it had done: a copy not yet asked about stays recorded.
+    /// </param>
+    /// <exception cref="HarnessException">The record of which hosts hold a copy cannot be read: refused.</exception>
+    Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default);
 }
 
 /// <inheritdoc cref="IHostCopyRemover"/>
@@ -421,6 +439,18 @@ public sealed class HostCopyRemover(
         return DealWithEachAsync(context, gone, tree: null, treeConfig: null, measureOnly, cancellationToken);
     }
 
+    public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        var under = _record.Under(context.Layout, directory, records);
+
+        return under.Count == 0
+            ? Task.FromResult(HostCopyRemoval.None)
+            : DealWithEachAsync(context, under, tree: null, treeConfig: null, measureOnly: false, cancellationToken);
+    }
+
     /// <summary>
     /// The copies the record holds of trees that are not on this machine, told by the tree each is recorded of - a name a
     /// worktree here bears now never reaches one: each seen to be gone, which the clean removes, and each whose tree cannot
@@ -554,7 +584,12 @@ public sealed class HostCopyRemover(
                 }
             }
 
-            return new HostCopyRemoval(lines, unfinished, interrupted, [.. leftFor.Distinct()]) { ClaimLeft = tookMet, Held = [.. slots.SelectMany(slot => slot.Held)] };
+            return new HostCopyRemoval(lines, unfinished, interrupted, [.. leftFor.Distinct()])
+            {
+                ClaimLeft = tookMet,
+                NotAsked = interrupted ? slots.Count(slot => slot.Said is null) : 0,
+                Held = [.. slots.SelectMany(slot => slot.Held)],
+            };
         }
 
         // One step of the removal that can fail, for the copies it concerns: what it meets - the record or a lock that could

@@ -358,16 +358,11 @@ public sealed class AnchorRegistryServiceTests
     }
 
     /// <summary>Waits until <paramref name="harness"/>'s output holds <paramref name="line"/>.</summary>
-    private static async Task UntilSaidAsync(HarnessFactory harness, string line, CancellationToken cancellationToken)
-    {
-        var waited = System.Diagnostics.Stopwatch.StartNew();
-
-        while (!(harness.StandardOutput.ToString() + harness.StandardError.ToString()).Contains(line, StringComparison.Ordinal))
-        {
-            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(60), $"'{line}' was never said");
-            await Task.Delay(20, cancellationToken);
-        }
-    }
+    private static Task UntilSaidAsync(HarnessFactory harness, string line, CancellationToken cancellationToken)
+        => TestWaits.UntilAsync(
+            () => (harness.StandardOutput.ToString() + harness.StandardError.ToString()).Contains(line, StringComparison.Ordinal),
+            cancellationToken,
+            seen: () => $"'{line}' was never said");
 
     [Fact]
     public async Task AChange_RefusesWhenAnotherHoldsTheLockTooLong_AndWritesNothing()

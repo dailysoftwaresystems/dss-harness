@@ -5,6 +5,7 @@
     "findings",
     "unchecked",
     "closure",
+    "tests",
     "preExisting"
   ],
   "properties": {
@@ -51,6 +52,36 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      }
+    },
+    "tests": {
+      "type": "array",
+      "description": "Tests that come to an item's change by a way the engine's own choice does not see - one that starts the program, reads a file by its path, or finds the code by a name in a text - and that the item does not name: they run with the item's. Empty where you found none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "tests",
+          "why"
+        ],
+        "properties": {
+          "item": {
+            "type": "string",
+            "description": "The work item, by its name, exactly."
+          },
+          "tests": {
+            "type": "array",
+            "description": "Each a unit's or one test's name, exactly as a leg's runner lists it, never a pattern.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "why": {
+            "type": "string",
+            "description": "What brings the tests to the item's change: what of it they run, read or start."
           }
         }
       }

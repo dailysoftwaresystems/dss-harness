@@ -1108,6 +1108,7 @@ public sealed class GlobPattern
             else if (_segments[at] == "**")
             {
                 spelled.Add("*");
+                spelled.Add(null);
             }
             else
             {

@@ -234,8 +234,8 @@ public sealed class CodebaseGraphAnsweredTests
 
     /// <summary>
     /// The node operation's answer says what its resolver could not bind of the node: that no build binds its file, or that a
-    /// build of it does not, with why; each place in its lines its resolver found in error, with the resolver's words; nothing
-    /// of a mark of any other kind.
+    /// build of it does not, with why; each place in its lines its resolver found in error, with the resolver's words, and each
+    /// its reader could not bind, with the reader's; nothing of a place in another node's lines.
     /// </summary>
     [Fact]
     public void WhatAResolverCouldNotBindOfANode_IsSaidWithWhy()
@@ -249,7 +249,7 @@ public sealed class CodebaseGraphAnsweredTests
 
         Assert.Equal(["src/loose.toy is bound by no build: no build of it names it"], queries.UnreadOf(queries.Card("toy:Kept")));
         Assert.Equal(["line 1: E1: the name 'Gone' does not exist"], queries.UnreadOf(queries.Card("toy:Wrong")));
-        Assert.Empty(queries.UnreadOf(queries.Card("toy:Right")));
+        Assert.Equal(["line 3: a call through a pointer"], queries.UnreadOf(queries.Card("toy:Right")));
         Assert.Equal(["src/part.toy is bound in part: its build for old is not compiled: gone"], queries.UnreadOf(queries.Card("toy:Late")));
     }
 

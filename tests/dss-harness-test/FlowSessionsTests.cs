@@ -2478,7 +2478,7 @@ public sealed class FlowSessionsTests
             }
         })).ToList();
 
-        Assert.All(threads, thread => Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "a thread did not end within a minute"));
+        Assert.All(threads, thread => Assert.True(thread.Join(TestBound.Hang.Span), "a thread never ended"));
 
         return results;
     }

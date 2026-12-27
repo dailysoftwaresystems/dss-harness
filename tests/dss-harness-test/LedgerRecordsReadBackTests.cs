@@ -5,6 +5,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Mutations;
 using DssHarness.Core.SetUps;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Testing.Affected;
@@ -60,6 +61,24 @@ public sealed class LedgerRecordsReadBackTests
         [
             new ArmEntry { Arm = "A-ONE", Verdict = LegVerdict.Passed, Detail = "held", Key = "k1", Held = new ArmHeld("20261011-101500-0a1b2c3d", new DateTimeOffset(2026, 10, 11, 10, 20, 0, TimeSpan.Zero)) },
             new ArmEntry { Arm = "A-TWO", Verdict = LegVerdict.Survived, Detail = "no test failed", Key = "k2", Pending = new ArmPending("files-moved", "its files moved") },
+        ],
+        Proofs =
+        [
+            new ProofEntry
+            {
+                Arm = "P-ONE",
+                Verdict = ProofVerdicts.Missed,
+                Detail = "1 red test(s) the selection did not run",
+                Listed = 4,
+                Selected = ["Shop.CartTests"],
+                Red = ["Shop.CartTests.Adds", "Shop.RateTests.Reads"],
+                Missed = [new ProofMiss("Shop.RateTests.Reads", "'tests/RateTests.cs' line 5"), new ProofMiss("Shop.Unread.Runs", null)],
+                Reached = [new ProofReach("Shop.CartTests.Adds", ["Shop.Cart.Add changed", "Shop.CartTests.Adds calls it"])],
+                SelectedSeconds = 1.5,
+                WholeSeconds = 9,
+                Records = "/runs/r1/proof/linux/P-ONE",
+            },
+            new ProofEntry { Arm = "P-TWO", Verdict = ProofVerdicts.Unjudged, Detail = "the selection ran the leg whole", WholeBecause = "its runner lists nothing" },
         ],
         PendingSweep = new PendingSweep(1, 1),
         Controls = [new ControlEntry("ctest", "failed", "1 case failed", ["charge"], "/runs/r1/linux/control", new CtestControl(null, null, [new CtestTestLine("charge_tests", ["charge"], [new NotApplied("ENVIRONMENT", ["TZ"])])]))],
@@ -223,9 +242,26 @@ public sealed class LedgerRecordsReadBackTests
         Assert.Equivalent(Whole.Red, line.Red, strict: true);
         Assert.Equal(Whole.Again, line.Again);
         Assert.Equal(Whole.Arms.Select(arm => (arm.Held, arm.Pending)), line.Arms.Select(arm => (arm.Held, arm.Pending)));
+        Assert.Equivalent(Whole.Proofs, line.Proofs, strict: true);
         Assert.Equal(Whole.PendingSweep, line.PendingSweep);
         Assert.Equivalent(Whole.Controls, line.Controls, strict: true);
         Assert.Equal(Whole.Logs, line.Logs);
+    }
+
+    /// <summary>
+    /// A proof whose verdict is no word of a proof's is read as one that could not be judged, saying the word: never as a
+    /// verdict nobody here can stand on.
+    /// </summary>
+    [Fact]
+    public void AProofOfAnUnknownVerdict_IsReadAsUnjudged_SayingTheWord()
+    {
+        var document = JsonNode.Parse(Written)!;
+
+        At(document, "$.legs[0].proofs[0]")["verdict"] = "nearly";
+
+        var proof = LedgerDocument.Read(document.ToJsonString())!.Legs!.Single().Entry(said => said).Proofs[0];
+
+        Assert.Equal((ProofVerdicts.Unjudged, "its line says 'nearly' of it, which is no verdict of a proof"), (proof.Verdict, proof.Detail));
     }
 
     /// <summary>
@@ -316,6 +352,16 @@ public sealed class LedgerRecordsReadBackTests
     [InlineData("$.legs[0].arms[0].held", "at")]
     [InlineData("$.legs[0].arms[1].pending", "code")]
     [InlineData("$.legs[0].arms[1].pending", "said")]
+    [InlineData("$.legs[0].proofs[0]", "arm")]
+    [InlineData("$.legs[0].proofs[0]", "verdict")]
+    [InlineData("$.legs[0].proofs[0]", "detail")]
+    [InlineData("$.legs[0].proofs[0]", "selected")]
+    [InlineData("$.legs[0].proofs[0]", "red")]
+    [InlineData("$.legs[0].proofs[0]", "missed")]
+    [InlineData("$.legs[0].proofs[0]", "reached")]
+    [InlineData("$.legs[0].proofs[0].missed[0]", "test")]
+    [InlineData("$.legs[0].proofs[0].reached[0]", "test")]
+    [InlineData("$.legs[0].proofs[0].reached[0]", "path")]
     [InlineData("$.legs[0].pendingSweep", "held")]
     [InlineData("$.legs[0].pendingSweep", "swept")]
     [InlineData("$.legs[0].controls[0].ctest.tests[0]", "test")]

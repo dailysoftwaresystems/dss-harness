@@ -100,6 +100,25 @@ public sealed class ItemAffectedTests
         Assert.Empty(affected.Unbounded);
     }
 
+    /// <summary>
+    /// A link the item took away inside a project runs every test of what builds it, as an ask over a checkout does: no view holds it any more, and its name says no language. Red where the item's doubt does not say that what
+    /// went stood for what was below it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALinkTheItemTookAway_RunsTheTestsOfTheProjectItStoodIn(bool below)
+    {
+        var gone = CodeGraphIds.In(CodeGraphIds.DirectoryOf(Cart), "Linked");
+        var own = Own(doubts: [new ItemDoubt(gone, "the agent's base holds a symbolic link there", null, "a1") { Below = below }]);
+
+        var (changes, _, untold) = ItemAffected.Affecting(own, Tree.Queries);
+        var affected = CodebaseAffected.Of(Tree.Queries, changes, [Tree.Before(Tree, [.. changes])], untold);
+
+        Assert.Equal(below ? ["csharp:ShopTests.Shops()"] : [], AffectedTree.Named(affected.Tests));
+        Assert.Contains(affected.Doubts, doubt => doubt.Path == gone && doubt.Kind == GraphAffectedDoubts.Untold);
+    }
+
     /// <summary>A doubt of no one file - any may have changed - is one no project bounds: every test is in doubt.</summary>
     [Fact]
     public void ADoubtOfNoFile_IsOneNoProjectBounds()

@@ -640,10 +640,10 @@ public sealed class ClaudeCodeUpdateServiceTests
 
             // The clock is moved only once the following stands stalled and the wait on it is armed; the path is let go
             // only once the wait has been told.
-            Assert.True(kit.Files.Reached.Wait(TestBound.Hang, Token), "The stalling path was never followed.");
+            Assert.True(kit.Files.Reached.Wait(TestBound.Hang.Span, Token), "The stalling path was never followed.");
             await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
             clock.Advance(DssHarness.Core.Waiting.Waits.SaidEvery);
-            Assert.True(SpinWait.SpinUntil(() => harness.StandardOutput.ToString().Contains(told, StringComparison.Ordinal), TimeSpan.FromSeconds(30)), "The wait was never told.");
+            TestWaits.Until(() => harness.StandardOutput.ToString().Contains(told, StringComparison.Ordinal), () => "The wait was never told.");
             kit.Files.Released.Set();
             var answer = await asked.WaitAsync(TestBound.Hang, Token);
 
@@ -1357,7 +1357,7 @@ public sealed class ClaudeCodeUpdateServiceTests
             if (string.Equals(path, Stalls, StringComparison.Ordinal))
             {
                 Reached.Set();
-                Assert.True(Released.Wait(TestBound.Hang), "the stalling path was never let go");
+                Assert.True(Released.Wait(TestBound.Hang.Span), "the stalling path was never let go");
             }
 
             return Leads.TryGetValue(path, out var leads) ? leads : base.ResolveLinks(path);

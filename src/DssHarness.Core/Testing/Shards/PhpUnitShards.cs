@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -112,6 +113,135 @@ public sealed class PhpUnitShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "PHPUnit";
+
+    /// <summary>The releases of PHPUnit whose own code was read for what a run of it ends with.</summary>
+    private static readonly RunnerReleases Releases = RunnerReleases.Lines("PHPUnit", new Version(11, 5), new Version(12, 5), new Version(13, 4));
+
+    /// <summary>What PHPUnit ends with where a test failed and none errored, and where one errored.</summary>
+    private const int Failed = 1, Errored = 2;
+
+    /// <summary>What PHPUnit counts at its end of a run that failed: its tests, its assertions, and whatever else there was.</summary>
+    private static readonly Regex Counts = LinearRegex.Compile(@"^Tests: [0-9]+, Assertions: [0-9]+(?:, [A-Za-z ]+: [0-9]+)*\.$");
+
+    /// <summary>The version its banner names.</summary>
+    private static readonly Regex VersionLine = LinearRegex.Compile("^PHPUnit (?<version>[^ ]+) by Sebastian Bergmann");
+
+    private const string Errors = "Errors";
+    private const string Failures = "Failures";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of PHPUnit's own code, 11.5.58, 12.5.45 and 13.4.8 (<c>ShellExitCodeCalculator</c>, <c>SummaryPrinter</c>,
+    /// <c>JunitXmlLogger</c>): it ends 2 where something errored, 1 where a test failed, and 1 too where there was a warning, a
+    /// notice, a deprecation, a risky, a skipped or an incomplete test and it is asked to fail for one - by an option, by its
+    /// configuration, or by its own default. It counts each at its end, and what a class set up or took down that errored among
+    /// the errors, which its JUnit report does not count: so the two counts are held to one another.
+    /// </remarks>
+    public string? Tells
+        => $"its exit code {Failed} where a test failed, {Errored} where one errored, where its output begins by naming a final release {Releases.Said} and counts at its end nothing but tests, assertions, "
+            + "errors and failures - no warning, notice or deprecation, no risky, skipped or incomplete test, each of which it may be asked to fail for - and as many errors and failures as its JUnit "
+            + "report, which holds an outcome of each test it was dealt and counts none of what a class set up or took down";
+
+    /// <inheritdoc/>
+    public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
+
+    /// <summary>Why a run that failed, as <paramref name="ended"/> says, may have failed beyond its red tests; <see langword="null"/> where it did not (<see cref="Tells"/>).</summary>
+    private static string? Beyond(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (ended.ExitCode is not (Failed or Errored))
+        {
+            return $"PHPUnit ended {ended.Code}, and it ends {Failed} where a test failed and {Errored} where one errored";
+        }
+
+        var why = new List<string>();
+
+        if (ended.Unreported is { } unreported)
+        {
+            why.Add(unreported);
+        }
+
+        string? version = null;
+        string? counted = null;
+
+        try
+        {
+            foreach (var line in ended.Output.Lines())
+            {
+                version ??= VersionLine.Match(line) is { Success: true } banner ? banner.Groups["version"].Value : null;
+                counted = Counts.IsMatch(line.TrimEnd()) ? line.Trim() : counted;
+            }
+        }
+        catch (Execution.PhaseOutputUnreadException ex)
+        {
+            why.Add($"its output could not be read: {ex.Message.TrimEnd('.')}");
+        }
+
+        if (version is null)
+        {
+            why.Add("its output names no version of PHPUnit");
+        }
+        else if (Releases.Unknown(version) is { } unknown)
+        {
+            why.Add($"it is {unknown}");
+        }
+
+        if (counted is null)
+        {
+            why.Add("its output shows no count of how its tests came out");
+        }
+        else
+        {
+            var counts = counted.TrimEnd('.').Split(", ").Skip(2).Select(one => one.Split(": ")).Select(one => (Name: one[0], Count: one[1])).ToList();
+            var others = counts.Where(one => one.Name is not (Errors or Failures)).Select(one => $"{one.Name}: {one.Count}").ToList();
+
+            if (others.Count > 0)
+            {
+                why.Add($"it counts at its end what it may be asked to fail for too, {string.Join(", ", others)}");
+            }
+
+            var said = Of(Errors) + Of(Failures);
+            long reported = 0;
+
+            if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream => reported = Red(stream)) is { } unread)
+            {
+                why.Add(unread);
+            }
+            else if (said != reported)
+            {
+                why.Add($"it counts {said.ToString(CultureInfo.InvariantCulture)} errors and failures at its end and {reported.ToString(CultureInfo.InvariantCulture)} in its report, which counts none of what a class set up or took down");
+            }
+
+            if (ended.ExitCode != (Of(Errors) > 0 ? Errored : Failed))
+            {
+                why.Add($"it ended {ended.Code} where it counts {Of(Errors).ToString(CultureInfo.InvariantCulture)} errors");
+            }
+
+            long Of(string name) => counts.Where(one => one.Name == name).Sum(one => long.TryParse(one.Count, NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : 0);
+        }
+
+        return why.Count == 0 ? null : $"PHPUnit ends {Failed} where a test failed and {Errored} where one errored, and {ReportText.Apart(why)}";
+
+        // The errors and the failures the outermost suites of its report count, each of what stands in it too.
+        static long Red(Stream report)
+        {
+            using var reader = JUnitReport.ReaderOf(new StreamReader(report, Encoding.UTF8));
+            long red = 0;
+
+            while (reader.Read())
+            {
+                if (reader is { NodeType: XmlNodeType.Element, Depth: 1, LocalName: "testsuite" })
+                {
+                    red += Count("errors") + Count("failures");
+                }
+            }
+
+            return red;
+
+            long Count(string name) => long.TryParse(reader.GetAttribute(name), NumberStyles.None, CultureInfo.InvariantCulture, out var count) ? count : 0;
+        }
+    }
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.PhpUnit];

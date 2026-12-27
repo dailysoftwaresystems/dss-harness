@@ -661,7 +661,7 @@ public sealed class EntryLogTests
     /// <summary>
     /// A change that waits for a program holding its record's log waits outside the gate a read of this process takes: a read
     /// of the record outside every section, made from another thread while the change waits, is answered at once, never kept
-    /// waiting for the holder the change waits on. Red on revert once the read has waited a minute.
+    /// waiting for the holder the change waits on. Red on revert once the read has waited to the bound.
     /// </summary>
     [Fact]
     public void AReadWhileAChangeWaitsForItsLogsHolder_IsAnsweredAtOnce()
@@ -686,7 +686,7 @@ public sealed class EntryLogTests
                         _ = store!.ReadFolds(run);
                         answered.Set();
                     });
-                    atOnce = answered.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+                    atOnce = answered.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken);
                 }
 
                 return new AppendFileHeldException("another writer holds its claim.", new IOException("held"));

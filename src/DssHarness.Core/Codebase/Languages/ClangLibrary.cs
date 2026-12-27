@@ -241,7 +241,7 @@ internal sealed class ClangLibrary
         internal const int Struct = 2, Union = 3, Class = 4, Enum = 5, Field = 6, EnumConstant = 7, Function = 8, Variable = 9, Parameter = 10, Typedef = 20, Method = 21,
             Namespace = 22, Constructor = 24, Destructor = 25, Conversion = 26, TypeParameter = 27, ValueParameter = 28, TemplateParameter = 29, FunctionTemplate = 30,
             ClassTemplate = 31, PartialSpecialization = 32, NamespaceAlias = 33, Using = 35, TypeAlias = 36, TypeRef = 43, Base = 44, TemplateRef = 45, NamespaceRef = 46, MemberRef = 47,
-            LabelRef = 48, OverloadedRef = 49, VariableRef = 50, NameUse = 101, MemberUse = 102, Call = 103, InitializerList = 119, FirstExpression = 100, LastExpression = 199,
+            LabelRef = 48, OverloadedRef = 49, VariableRef = 50, NameUse = 101, MemberUse = 102, Call = 103, InitializerList = 119, Lambda = 144, FirstExpression = 100, LastExpression = 199,
             Label = 201, Compound = 202, FirstAttribute = 400, LastAttribute = 499, RangeFor = 225, MacroDefinition = 501, MacroUse = 502, Inclusion = 503, AliasTemplate = 601, Concept = 604;
 
         /// <summary>One libclang gives no kind of its own: the variable a template of one declares, and what a structured binding does.</summary>

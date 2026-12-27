@@ -690,7 +690,7 @@ public sealed class ArtifactCarryTests
         var carriage = await WithAHostAsync(temp, cancellationToken, throughAnAgent: throughAnAgent);
         var worktrees = temp.Combine(".harness-config", "worktrees");
         var worktree = Path.Combine(worktrees, "aside");
-        var copy = HostCopies.ForWorktree(carriage.Copy, HostCopies.NameOf(worktrees, worktree, StringComparison.Ordinal));
+        var copy = HostCopies.ForWorktree(carriage.Copy, HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), worktrees, worktree, StringComparison.Ordinal));
 
         await carriage.Harness.RunGitAsync(temp.Path, ["worktree", "add", "--quiet", "-b", "aside", worktree], cancellationToken);
         Assert.True(File.Exists(Path.Combine(worktree, ".git")));

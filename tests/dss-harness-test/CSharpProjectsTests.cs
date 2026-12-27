@@ -3309,7 +3309,8 @@ public sealed class CSharpProjectsTests
         Assert.DoesNotContain(failed.Compilation!.References, reference => string.Equals(reference.Display, libOut, StringComparison.OrdinalIgnoreCase));
         Assert.Contains(failed.Compilation.GetDiagnostics(TestContext.Current.CancellationToken), diagnostic => diagnostic.Id == "CS0103");
         var libDll = temp.Combine("Lib", "bin", "Debug", "net10.0", "Lib.dll");
-        Assert.Equal([(lib, "none of its builds writes 'Lib/obj/Debug/net10.0/ref/Lib.dll'")], Left(Compiled(new CSharpBuild("net10.0", [.. referenced, "Gone.cs"], []) { Outputs = [libDll] }).Unreferenced));
+        // Its only build stands for a file none of its builds writes, for the build tool names the project; of several, the one of the framework it names does, and none where it names none of them.
+        Assert.Equal([(lib, "its build for net10.0 is not compiled: its source 'Lib/Gone.cs' is not there")], Left(Compiled(new CSharpBuild("net10.0", [.. referenced, "Gone.cs"], []) { Outputs = [libDll] }).Unreferenced));
         Assert.Equal(
             [(lib, "none of its builds writes 'Lib/obj/Debug/net10.0/ref/Lib.dll'; its build for net8.0 is not compiled: the build tool gives no compiler command line of it")],
             Left(Compiled(CSharpBuild.Unread("net8.0", "the build tool gives no compiler command line of it"), new CSharpBuild("net10.0", [.. referenced, "Gone.cs"], []) { Outputs = [libDll] }).Unreferenced));

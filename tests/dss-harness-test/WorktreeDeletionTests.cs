@@ -711,7 +711,7 @@ public sealed class WorktreeDeletionTests
         }
 
         // A git that waits is stopped, and the test fails, rather than holding it for ever.
-        stop.CancelAfter(TimeSpan.FromSeconds(60));
+        stop.CancelAfter(TestBound.Hang.Span);
 
         var outcome = await harness.WorktreeService.DeleteAsync(temp.Path, "planted", force: false, deleteEvidence: false, cancellationToken: stop.Token);
 

@@ -41,6 +41,7 @@ namespace DssHarness.Core.Agents;
 [JsonDerivedType(typeof(PermissionDenied), "permissionDenied")]
 [JsonDerivedType(typeof(WebRequested), "webRequested")]
 [JsonDerivedType(typeof(UsageReported), "usageReported")]
+[JsonDerivedType(typeof(ContextFill), "contextFill")]
 [JsonDerivedType(typeof(WaitingToRetry), "waitingToRetry")]
 [JsonDerivedType(typeof(TurnRestarted), "turnRestarted")]
 [JsonDerivedType(typeof(FallbackStarted), "fallbackStarted")]
@@ -641,7 +642,26 @@ public sealed record WebRequested(string QueryOrAddress, AgentToolRunner Runner,
 /// <param name="Cumulative">The run's, as it stands.</param>
 /// <param name="Unsaid">Why more was used than is said here, how much not known: a request left, or an answer cut, before its provider said all it used; null where this is all of it.</param>
 /// <param name="Model">The model that used it, where it is none that serves the run: one a client's program asked beside its agent; null for the one serving.</param>
-public sealed record UsageReported(AgentUsage Turn, AgentUsage Cumulative, string? Unsaid = null, string? Model = null) : AgentEvent;
+public sealed record UsageReported(AgentUsage Turn, AgentUsage Cumulative, string? Unsaid = null, string? Model = null) : AgentEvent
+{
+    /// <summary>
+    /// Whether <see cref="Turn"/> is all that one answer of the agent's own conversation used - what its request sent and
+    /// what it wrote - and so what the conversation then held (<see cref="AgentContextFill"/>). False for a search a provider
+    /// ran, another model a client's program asked, an answer cut before its usage was said, and a sum over several. Never
+    /// written: the <see cref="ContextFill"/> that follows says it.
+    /// </summary>
+    [JsonIgnore]
+    public bool OfAnswer { get; init; }
+}
+
+/// <summary>
+/// How full the agent's conversation is after an answer of it, by the provider's own count, said by the runner after the
+/// answer's <see cref="UsageReported"/>, alike for every client (<see cref="AgentContextFill"/>).
+/// </summary>
+/// <param name="Tokens">What the conversation holds: all the answer's request sent and what it wrote.</param>
+/// <param name="Context">What the context of the model that wrote it holds.</param>
+/// <param name="Growth">The most one answer has added to this conversation so far; null while only one was measured.</param>
+public sealed record ContextFill(long Tokens, long Context, long? Growth = null) : AgentEvent;
 
 /// <summary>A failure that will be retried, after a delay.</summary>
 /// <param name="Cause">What failed.</param>
@@ -792,10 +812,10 @@ public sealed record OutputCorrection(int Round, IReadOnlyList<string> Problems)
 /// <param name="SizeAfter">Its size after.</param>
 public sealed record Compacted(string Why, string Left, string Began, int KeptWordForWord, int Reduced, long SizeBefore, long SizeAfter) : AgentEvent;
 
-/// <summary>The engine raised the handoff: the run is pausing, and the agent is asked what it leaves.</summary>
-/// <param name="Why">Why the run is pausing.</param>
-/// <param name="Bound">How long the agent has to answer.</param>
-public sealed record HandoffAsked(string Why, TimeSpan Bound) : AgentEvent;
+/// <summary>The agent is asked for a handoff: the run is pausing, or its conversation is nearly full (<see cref="AgentContextFill.NearlyFull"/>).</summary>
+/// <param name="Why">Why it is asked.</param>
+/// <param name="Bound">How long the agent has to answer; null where nothing but the step's own bounds holds it - a conversation nearly full.</param>
+public sealed record HandoffAsked(string Why, TimeSpan? Bound = null) : AgentEvent;
 
 /// <summary>The handoff turn ended.</summary>
 /// <param name="Answered">Whether the agent answered.</param>
@@ -852,7 +872,12 @@ public sealed record Notice(string Text) : AgentEvent
 /// with an answer - whether the attempt before it ended or was killed.
 /// </remarks>
 /// <param name="Attempt">Which attempt of the step the run is, from one.</param>
-public sealed record RunStarted(int Attempt) : AgentEvent;
+public sealed record RunStarted(int Attempt) : AgentEvent
+{
+    /// <summary>What the step's tree held as the run began, one mark of it: what a conversation the run begins is measured from. Null for a run that goes on in a conversation, and for a step that writes in no tree.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Tree { get; init; }
+}
 
 /// <summary>
 /// The run of a step ended: the last event of every run, whatever the end - written by the runner, never by a client,

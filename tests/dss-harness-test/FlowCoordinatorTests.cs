@@ -438,11 +438,11 @@ public sealed partial class FlowCoordinatorTests
 
         if (expected is { } status)
         {
-            Assert.Equal(status, (await session.WaitAsync(TimeSpan.FromSeconds(30), cancel)).Status);
+            Assert.Equal(status, (await session.WaitAsync(TestBound.Hang, cancel)).Status);
         }
         else
         {
-            _ = await Assert.ThrowsAnyAsync<Exception>(() => session.WaitAsync(TimeSpan.FromSeconds(30), cancel));
+            _ = await Assert.ThrowsAnyAsync<Exception>(() => session.WaitAsync(TestBound.Hang, cancel));
         }
 
         var log = records.Log;
@@ -498,7 +498,7 @@ public sealed partial class FlowCoordinatorTests
             beforeTheDriveEnds: () => second ??= coordinator.RunAsync(cancel));
 
         var first = await coordinator.EndsAsync(cancel);
-        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => second!.WaitAsync(TimeSpan.FromSeconds(30), cancel));
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => second!.WaitAsync(TestBound.Hang, cancel));
 
         Assert.Equal("A session of this run is already being driven; the coordinator owns one at a time.", refused.Message);
         Assert.Equal(FlowRunStatus.Done, first.Status);
@@ -2483,7 +2483,7 @@ public sealed partial class FlowCoordinatorTests
         second.Done();
         await runner.StartedAsync("second");
         first.Done();
-        _ = await session.WaitAsync(TimeSpan.FromSeconds(30), token);
+        _ = await session.WaitAsync(TestBound.Hang, token);
 
         Assert.Equal(["first", "second", "quick", "making", "late"], runner.Started);
     }
@@ -2553,7 +2553,7 @@ public sealed partial class FlowCoordinatorTests
 
         more.Done();
         apart.Done();
-        _ = await session.WaitAsync(TimeSpan.FromSeconds(30), token);
+        _ = await session.WaitAsync(TestBound.Hang, token);
 
         Assert.Equal(["think", "again", "apart", "more"], runner.Started);
     }
@@ -2599,7 +2599,7 @@ public sealed partial class FlowCoordinatorTests
 
         think.Done();
         await runner.StartedAsync("items[1].think");
-        _ = await session.WaitAsync(TimeSpan.FromSeconds(30), token);
+        _ = await session.WaitAsync(TestBound.Hang, token);
 
         var first = coordinator.Instances["items[0].think"];
         var second = coordinator.Instances["items[1].think"];
@@ -2734,7 +2734,7 @@ public sealed partial class FlowCoordinatorTests
         var cancel = TestContext.Current.CancellationToken;
 
         var session = coordinator.RunAsync(cancel);
-        await said.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await said.Task.WaitAsync(TestBound.Hang, cancel);
 
         // An answer the run refuses is read after every event before it, and after the admission those events led to.
         await coordinator.SettledAsync(cancel);
@@ -2804,7 +2804,7 @@ public sealed partial class FlowCoordinatorTests
         var cancel = TestContext.Current.CancellationToken;
 
         var session = coordinator.RunAsync(cancel);
-        await secondBegan.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await secondBegan.Task.WaitAsync(TestBound.Hang, cancel);
 
         // The fold is drawn while the second attempt still runs in its copy, and goes in at once.
         keeper.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
@@ -2899,7 +2899,7 @@ public sealed partial class FlowCoordinatorTests
 
         var session = coordinator.RunAsync(cancel);
 
-        await dropping.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await dropping.Task.WaitAsync(TestBound.Hang, cancel);
         await coordinator.SettledAsync(cancel);
 
         // Four agents are open while the first deletion is held - the fifth making waits for a slot - and no second
@@ -2907,7 +2907,7 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal((4, 1), (Count(".maker"), Count(".drop")));
 
         drops.Done();
-        var end = await session.WaitAsync(TimeSpan.FromSeconds(60), cancel);
+        var end = await session.WaitAsync(TestBound.Hang, cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal((30, 30), (Count(".maker"), Count(".drop")));
@@ -3140,7 +3140,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(2));
 
         // The second attempt has its own limit, counted from its start and armed before it.
@@ -3186,7 +3186,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(2));
 
         var end = await coordinator.Ends(session);
@@ -3220,7 +3220,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
 
         var end = await coordinator.Ends(session);
@@ -3262,7 +3262,7 @@ public sealed partial class FlowCoordinatorTests
         Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "allow", out _));
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(59));
         answered.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
@@ -3294,11 +3294,11 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
 
         // Its runner was told to stop, and runs on: the drain's bound is armed.
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         Assert.True(TokenOf(runner, "gate").IsCancellationRequested);
         clock.Advance(TimeSpan.FromSeconds(90));
 
@@ -3407,13 +3407,13 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestStop();
 
         // The stop arms its own drain's bound; the time limit's, taken off the wakes, waits on the clock unread.
-        await clock.WaitingAsync(2).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync(2).WaitAsync(TestBound.Hang, cancel);
         gate.Done();
 
         var end = await coordinator.Ends(session);
@@ -3502,7 +3502,7 @@ public sealed partial class FlowCoordinatorTests
         var session = coordinator.RunAsync(cancel);
 
         // The retry's wait is armed once the loop has read the first attempt's answer.
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestStop();
 
         var end = await coordinator.Ends(session);
@@ -3589,7 +3589,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(2));
         await runner.StartedAsync("gate@2");
         clock.Advance(TimeSpan.FromMinutes(2));
@@ -3667,7 +3667,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
 
         if (drained)
         {
@@ -3778,7 +3778,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
 
         if (drained)
         {
@@ -4104,7 +4104,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(TimedOthers(), runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
 
         var end = await coordinator.Ends(session);
@@ -4136,9 +4136,9 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(TimedOthers(), runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
 
         var end = await coordinator.Ends(session);
@@ -4214,9 +4214,9 @@ public sealed partial class FlowCoordinatorTests
         // Each target's turn passes its minute, and its runner the drain's bound of the stop that made.
         foreach (var _ in gates)
         {
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
             clock.Advance(TimeSpan.FromMinutes(1));
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
             clock.Advance(TimeSpan.FromSeconds(90));
         }
 
@@ -4460,9 +4460,9 @@ public sealed partial class FlowCoordinatorTests
             && (step.State == FlowInstanceState.Running || step.WaitsOn is [var word] && word is not ("gate" or FlowWaits.NotWeighed))));
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
         var next = (await after).Steps.Single(step => step.Instance == "next");
 
@@ -4629,7 +4629,7 @@ public sealed partial class FlowCoordinatorTests
         // The walk after tick's end begins with the main tree written: b1 meets it, and the queue waits on it whole. What that
         // walk turned is told as write ends.
         tick.Done();
-        await walkedAfterTick.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await walkedAfterTick.Task.WaitAsync(TestBound.Hang, cancel);
         write.Done();
         var second = await closed;
 
@@ -4757,7 +4757,7 @@ public sealed partial class FlowCoordinatorTests
         // and b-y says the limit its queue was closed on - told against what the run's waits say of the place.
         var freed = records.SeenAsync(snapshot => snapshot.Steps.Any(step => step is { Instance: "hog", State: FlowInstanceState.Done }));
         think.Done();
-        await walkedAfterThink.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await walkedAfterThink.Task.WaitAsync(TestBound.Hang, cancel);
         hog.Done();
         var lifted = await freed;
 
@@ -4886,7 +4886,7 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal([FlowWaits.ReasoningAgents], full.WaitsOn);
 
         blocker.Done();
-        await walkedAfterBlocker.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await walkedAfterBlocker.Task.WaitAsync(TestBound.Hang, cancel);
         Assert.DoesNotContain("second", runner.Started.ToArray());
         first.Done();
         var second = (await freed).Steps.Single(step => step.Instance == "second");
@@ -4948,7 +4948,7 @@ public sealed partial class FlowCoordinatorTests
         var most = 0L;
         var coordinator = TestAdvice.Coordinator(Parse(flow.ToString()), runner, new RunnerFacts(), new JumpingClock(), walkCounted: work => most = Math.Max(most, work));
 
-        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(size + 1, runner.Started.Count);
@@ -5164,9 +5164,9 @@ public sealed partial class FlowCoordinatorTests
         var after = records.SeenAsync(snapshot => snapshot.Steps.Any(step => step.Instance == "next-0" && step.WaitsOn.Contains(FlowWaits.Claim)));
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
         var next = (await after).Steps.Single(step => step.Instance == "next-0");
 
@@ -5216,9 +5216,9 @@ public sealed partial class FlowCoordinatorTests
         var advised = records.SaidAsync(FlowChangeKind.Advised, "q1 left without a recommendation");
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
         _ = await paused;
 
@@ -6610,7 +6610,7 @@ public sealed partial class FlowCoordinatorTests
 
         // The first attempt's runner ends at last, failed: the run is on the second attempt, which it says nothing of.
         _ = first.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the first attempt's late end"));
-        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await secondStarted.Task.WaitAsync(TestBound.Hang, cancel);
         _ = second.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
         var end = await coordinator.Ends(session);
@@ -7561,7 +7561,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(29));
         Assert.Equal([1], runner.Runs.Select(run => run.Attempt));
         clock.Advance(TimeSpan.FromMinutes(1));
@@ -7763,7 +7763,7 @@ public sealed partial class FlowCoordinatorTests
 
         // The session is driven from a thread of its own, so the loop is held on its own thread and never on the test's.
         var session = Task.Run(() => coordinator.RunAsync(cancel), cancel);
-        await records.Held.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await records.Held.Task.WaitAsync(TestBound.Hang, cancel);
 
         Assert.Equal((FlowRunStatus.Running, FlowRunStatus.Running), (records.Written, coordinator.Status));
 
@@ -7824,7 +7824,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(Parse(TwoQuestions), AskingOnce(), new RunnerFacts(), new JumpingClock(), records: records);
 
         var session = Task.Run(() => coordinator.RunAsync(cancel), cancel);
-        await records.Held.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await records.Held.Task.WaitAsync(TestBound.Hang, cancel);
 
         var instances = coordinator.Instances;
         var questions = coordinator.Questions;

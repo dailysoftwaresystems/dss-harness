@@ -23,7 +23,7 @@ public sealed class FlowStepMeasureTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>Every bound a test of a session waits for: a session that hangs fails the test rather than the run's minutes.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     /// <summary>The fixed time every measure of these tests begins at.</summary>
     private static readonly DateTimeOffset Began = new(2026, 11, 22, 9, 0, 0, TimeSpan.Zero);

@@ -52,7 +52,7 @@ internal sealed record DartPackage(string Folder, bool Named, DartSdk? Sdk, Dart
     public string Tag => (Lack is null ? DartResolver.BoundTag : DartResolver.UnboundTag) + State + ":";
 
     /// <summary>Its project's file, from the tree's root.</summary>
-    public string Project => CodeGraphIds.In(Folder, DartPackages.Pubspec);
+    public string Project => CodeGraphIds.In(Folder, Pubspec.FileName);
 }
 
 /// <summary>
@@ -62,9 +62,6 @@ internal sealed record DartPackage(string Folder, bool Named, DartSdk? Sdk, Dart
 /// </summary>
 internal sealed class DartPackages
 {
-    /// <summary>The name of a package's own file.</summary>
-    internal const string Pubspec = "pubspec.yaml";
-
     /// <summary>The name of the analyzer's own configuration, of which only the experiments change what a name is bound to.</summary>
     internal const string Options = "analysis_options.yaml";
 
@@ -123,7 +120,7 @@ internal sealed class DartPackages
             Work.Step();
             asked.Add(folder);
 
-            if (folder.Length == 0 || _tree.Entries.ContainsKey(CodeGraphIds.In(folder, Pubspec)))
+            if (folder.Length == 0 || _tree.Entries.ContainsKey(CodeGraphIds.In(folder, Pubspec.FileName)))
             {
                 holder = folder;
                 break;
@@ -156,8 +153,8 @@ internal sealed class DartPackages
     /// <summary>The package in <paramref name="folder"/>, bound to nothing as <paramref name="why"/> says.</summary>
     private DartPackage Lacking(string folder, string why)
     {
-        var named = _tree.Entries.ContainsKey(CodeGraphIds.In(folder, Pubspec));
-        var lack = new ExtractLack(DartExtractor.Name, why) { Project = named ? CodeGraphIds.In(folder, Pubspec) : null };
+        var named = _tree.Entries.ContainsKey(CodeGraphIds.In(folder, Pubspec.FileName));
+        var lack = new ExtractLack(DartExtractor.Name, why) { Project = named ? CodeGraphIds.In(folder, Pubspec.FileName) : null };
         return new DartPackage(folder, named, null, null, lack, new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal), StateOf(why));
     }
 
@@ -166,7 +163,7 @@ internal sealed class DartPackages
 
     private DartPackage Told(string folder)
     {
-        var named = _tree.Entries.ContainsKey(CodeGraphIds.In(folder, Pubspec));
+        var named = _tree.Entries.ContainsKey(CodeGraphIds.In(folder, Pubspec.FileName));
         var config = ConfigOf(folder);
         var found = _sdks.Of(_tree.Root, folder, config);
         var experiments = _options[folder].Append(CodeGraphIds.In(folder, Options)).Distinct(StringComparer.Ordinal)
@@ -280,7 +277,7 @@ internal sealed class DartPackages
 
                 // A package of the tree named by another checkout's copy, as pub writes a dependency given by its whole path. What the tree holds none of there is
                 // no source of it: a cache kept in that checkout, or an SDK.
-                if (_checkouts.Of(Path.Combine(Path.GetFullPath(root.LocalPath), Pubspec)) is { Here: false } stand && _tree.Entries.ContainsKey(stand.Path))
+                if (_checkouts.Of(Path.Combine(Path.GetFullPath(root.LocalPath), Pubspec.FileName)) is { Here: false } stand && _tree.Entries.ContainsKey(stand.Path))
                 {
                     moved[name] = Whole(CodeGraphIds.DirectoryOf(stand.Path));
                     root = new Uri(Path.TrimEndingDirectorySeparator(moved[name]) + Path.DirectorySeparatorChar);
@@ -395,7 +392,7 @@ internal sealed class DartPackages
     /// <summary>Whether <paramref name="package"/> is one of the tree's own, whose <c>pubspec.yaml</c> it holds: not a cache's or an SDK's that stands in it and no graph links.</summary>
     /// <param name="package">A package a configuration lists.</param>
     public bool IsOwn(DartListedPackage package)
-        => _own.TryGetValue(package.Folder, out var own) ? own : _own[package.Folder] = _root.PathOf(Path.Combine(package.Folder, Pubspec)) is { } path && _tree.Entries.ContainsKey(path);
+        => _own.TryGetValue(package.Folder, out var own) ? own : _own[package.Folder] = _root.PathOf(Path.Combine(package.Folder, Pubspec.FileName)) is { } path && _tree.Entries.ContainsKey(path);
 
     /// <summary>Where pub keeps what it fetched, as it finds it itself, for a configuration that does not say.</summary>
     private static string? CacheOf(IReadOnlyDictionary<string, string?> sees, PlatformId system)

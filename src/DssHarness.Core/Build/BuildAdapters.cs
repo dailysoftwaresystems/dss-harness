@@ -1616,13 +1616,58 @@ public sealed class DartAdapter : IBuildAdapter
     public bool PicksItsOwnCompiler => true;
 
     /// <inheritdoc/>
-    public string Program => "dart";
+    public string Program => DartProgram;
 
     /// <summary>What a build's own command has <c>dart compile</c> write, below the build directory, on every system.</summary>
     private const string Output = "out";
 
-    /// <summary>What a build makes: the one file its command names (<see cref="Phases"/>).</summary>
-    internal static BuildMakes Makes { get; } = new([Output], null, "dart compile's own command");
+    /// <summary>Flutter's own program, as <paramref name="os"/> starts it by name: a batch file on Windows, which is named whole there.</summary>
+    /// <param name="os">The operating system it is started on.</param>
+    internal static string FlutterProgram(string os) => PlatformNames.Same(os, PlatformNames.Windows) ? "flutter.bat" : "flutter";
+
+    /// <summary>
+    /// The program every phase of a build of <paramref name="project"/> starts: Flutter's where it has nothing to compile
+    /// (<see cref="Compiles"/>) and its package takes the Flutter SDK, whose packages no other Dart SDK resolves and whose
+    /// own <c>dart</c> is a batch file on Windows; <c>dart</c> otherwise.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <param name="takesFlutter">Whether its package takes the Flutter SDK (<see cref="TakesFlutter"/>).</param>
+    /// <param name="os">The operating system it is built on.</param>
+    internal static string ProgramOf(ProjectConfig project, bool takesFlutter, string os) => takesFlutter && !Compiles(project) ? FlutterProgram(os) : DartProgram;
+
+    /// <summary>
+    /// Whether <paramref name="project"/>, built from the tree at <paramref name="treeRoot"/>, has nothing to compile and is a
+    /// package that takes the Flutter SDK (<see cref="Pubspec.TakesFlutter"/>), which its build starts <c>flutter</c> for
+    /// (<see cref="ProgramOf"/>). Its pubspec is not read where it names targets, and one that is not there is pub's to say.
+    /// </summary>
+    /// <param name="fileSystem">Reads it.</param>
+    /// <param name="treeRoot">The tree's root.</param>
+    /// <param name="project">The project, a Dart one.</param>
+    internal static bool TakesFlutter(IFileSystem fileSystem, string treeRoot, ProjectConfig project)
+    {
+        if (Compiles(project))
+        {
+            return false;
+        }
+
+        var pubspec = Path.Combine(treeRoot, project.Path, Pubspec.FileName);
+
+        return fileSystem.IsFileOrUnlooked(pubspec) && Pubspec.TakesFlutter(fileSystem.ReadAllText(pubspec));
+    }
+
+    private const string DartProgram = "dart";
+
+    /// <summary>
+    /// What a build makes: the one file its command names (<see cref="Phases"/>), or nothing, saying so, where the project
+    /// names no program to compile (<see cref="Compiles"/>).
+    /// </summary>
+    /// <param name="request">The leg's build.</param>
+    internal static BuildMakes Makes(BuildRequest request)
+        => Compiles(request.Project) ? new([Output], null, "dart compile's own command")
+            : new([], null, string.Empty) { Uncompiled = $"compiled nothing, for project '{request.Project.Name}' names no targets: {ProgramOf(request.Project, request.TakesFlutter, request.PlatformKey)} pub get was all of it" };
+
+    /// <summary>Whether <paramref name="project"/> names a program to compile, which a package of libraries and tests alone has none of.</summary>
+    private static bool Compiles(ProjectConfig project) => project.Targets is { Count: > 0 };
 
     /// <inheritdoc/>
     /// <remarks>The project's own directory, where its pubspec is.</remarks>
@@ -1635,15 +1680,18 @@ public sealed class DartAdapter : IBuildAdapter
 
     /// <inheritdoc/>
     /// <remarks>
-    /// What its own phases start - <c>dart compile</c>, and <c>dart pub get</c> - and <c>dart run</c>, which compiles the
-    /// program before it runs it, nothing telling it not to: a build for as long as it runs, as dotnet's <c>run</c> is.
+    /// What its own phases start - <c>dart compile</c>, and <c>dart pub get</c> or <c>flutter pub get</c> - and <c>dart run</c>,
+    /// which compiles the program before it runs it, nothing telling it not to: a build for as long as it runs, as dotnet's
+    /// <c>run</c> is.
     /// </remarks>
     public bool Builds(string program, IReadOnlyList<string> arguments)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
-        return BuildAdapters.Is(program, Program)
-            && arguments.Where(argument => !argument.StartsWith('-')).Take(2).ToList() is ["compile", ..] or ["pub", "get"] or ["run", ..];
+        var words = arguments.Where(argument => !argument.StartsWith('-')).Take(2).ToList();
+
+        return BuildAdapters.Is(program, Program) ? words is ["compile", ..] or ["pub", "get"] or ["run", ..]
+            : BuildAdapters.Is(program, "flutter") && words is ["pub", "get"];
     }
 
     /// <inheritdoc/>
@@ -1756,13 +1804,19 @@ public sealed class DartAdapter : IBuildAdapter
         {
             Leg = request.Leg,
             Phase = "pub-get",
-            FileName = Program,
+            FileName = ProgramOf(request.Project, request.TakesFlutter, request.PlatformKey),
             Arguments = ["pub", "get"],
             WorkingDirectory = project,
             Environment = environment,
             LogFile = BuildAdapters.LogFor(request, "pub-get"),
             ProgramDirectories = request.ProgramDirectories,
         };
+
+        // A package of libraries and tests has no program: dart compile, given none, fails.
+        if (!Compiles(request.Project))
+        {
+            yield break;
+        }
 
         var arguments = new List<string> { "compile", "exe" };
 

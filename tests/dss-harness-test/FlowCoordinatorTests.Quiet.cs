@@ -559,7 +559,7 @@ public sealed partial class FlowCoordinatorTests
             var beside = TestThread.Start(() => engine!.RequestPause("command"), background: true);
 
             // It has nothing to wait for but the guard: held here, it would wait for as long as this look goes on.
-            askedBeside = beside.Join(FlowServiceTests.Bound);
+            askedBeside = beside.Join(FlowServiceTests.Bound.Span);
         }
 
         engine = TestAdvice.Held(runner, (kept, looks) => new FlowCoordinator(definition, kept, new RunnerFacts(), new JumpingClock(), advisor: TestAdvice.None, records: records)

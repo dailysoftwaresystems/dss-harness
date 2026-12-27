@@ -14,6 +14,13 @@ public interface IFlowStepTypeRunner
     /// <summary>The step type it runs, as a workflow spells it.</summary>
     string Type { get; }
 
+    /// <summary>
+    /// Whether the runner says where its step begins to write (<see cref="FlowStepRun.Write"/>), so one the machine did not
+    /// answer before is run again as a step that only reads is (<see cref="FlowStepRunners"/>); false for a runner that says
+    /// nothing of it, whose step ends by what the runner raised.
+    /// </summary>
+    bool TellsItsWrite => false;
+
     /// <summary>Runs one instance of a step of its type.</summary>
     /// <param name="run">The step, the instance, the run it belongs to and what the engine read for it.</param>
     /// <param name="cancellationToken">Stops the work, as <see cref="IFlowStepRunner.RunAsync"/> says.</param>
@@ -47,7 +54,8 @@ public interface IFlowAnswerCheckRunner
 /// where it starts, before its runner is asked; and a reason step whose answer the flow's checks judge is handed, before
 /// its runner is asked, what those checks find wrong with an answer, each asked of the runner of its own type
 /// (<see cref="IFlowAnswerCheckRunner"/>). A step of a type that only reads (<see cref="WorkflowStepTypes.StepType.OnlyReads"/>)
-/// and that the machine did not answer ends unmeasured, to be run again, whatever it was asking (<see cref="Unanswered.Ending"/>).
+/// and that the machine did not answer ends unmeasured, to be run again, whatever it was asking (<see cref="Unanswered.Ending"/>),
+/// and so does one that writes, until it begins to, where its runner says so (<see cref="IFlowStepTypeRunner.TellsItsWrite"/>).
 /// </summary>
 public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 {
@@ -117,18 +125,21 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
             run = run with { AnswerCorrections = corrections };
         }
 
+        var runner = run.Step.Type is { } type ? _byType.GetValueOrDefault(type) : null;
         var onlyReads = run.Step.Type is { } asked && WorkflowStepTypes.Find(asked) is { OnlyReads: true };
+
+        // This attempt's own: what one before it wrote is no write of this one's.
+        var write = new FlowStepWrite();
+        run = run with { Write = write };
 
         try
         {
-            return await (run.Step.Type is { } type && _byType.TryGetValue(type, out var runner)
-                ? runner.RunAsync(run, cancellationToken)
-                : _none.RunAsync(run, cancellationToken)).ConfigureAwait(false);
+            return await (runner?.RunAsync(run, cancellationToken) ?? _none.RunAsync(run, cancellationToken)).ConfigureAwait(false);
         }
-        catch (Exception raised) when (onlyReads
+        catch (Exception raised) when ((onlyReads || (runner?.TellsItsWrite == true && !write.Begun))
             && (KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is { } ending)
         {
-            // Whichever of its questions it was, the step had changed nothing: it says nothing of the work, and is run again.
+            // Whichever of its questions it was, the step had written nothing: it says nothing of the work, and is run again.
             throw ending;
         }
     }
@@ -137,14 +148,14 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     /// What <paramref name="checks"/> find wrong with an answer's output: each check run, as at its own start, by the runner
     /// of its type (<see cref="IFlowAnswerCheckRunner"/>), its read holding, under each key it reads of the answer, what the
     /// output holds there (<see cref="FlowAnswerCheck.ReadOf"/>) - one that reads what the answer does not decide finds
-    /// nothing here, and is left to its own start - and its view of the codebase graph synced first where its
+    /// nothing here, and is left to its own start, as is one that reads a member of the answer's that does not read - and its view of the codebase graph synced first where its
     /// type reads one where it starts - the tree as the answer leaves it - every problem any of them finds, in their order,
     /// each said once. Null where no runner of their types judges answers.
     /// </summary>
     /// <param name="checks">The checks that judge the answer.</param>
     /// <param name="turnsDown">Whether an answer holds no plan to judge (<see cref="FlowStepRun.AnswerTurnsDown"/>); null where every answer is judged.</param>
     /// <param name="cancellationToken">Stops the checks: the reason step's own.</param>
-    private Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? CorrectionsOf(IReadOnlyList<FlowAnswerCheck> checks, Func<System.Text.Json.Nodes.JsonNode, bool>? turnsDown, CancellationToken cancellationToken)
+    private Func<Agents.AgentOutputJudged, Task<IReadOnlyList<string>>>? CorrectionsOf(IReadOnlyList<FlowAnswerCheck> checks, Func<System.Text.Json.Nodes.JsonNode, bool>? turnsDown, CancellationToken cancellationToken)
     {
         List<(FlowAnswerCheck Check, IFlowAnswerCheckRunner Runner)> judging =
         [
@@ -159,9 +170,10 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
             return null;
         }
 
-        return async output =>
+        return async answer =>
         {
-            if (turnsDown?.Invoke(output) is true)
+            // Whether an answer holds a plan is told by what it says of it, which one that does not read whole may not say.
+            if (turnsDown is not null && (answer.Unread.Count > 0 || turnsDown(answer.Output)))
             {
                 return [];
             }
@@ -170,7 +182,7 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 
             foreach (var (check, runner) in judging)
             {
-                if (check.ReadOf(output) is not { } read)
+                if (check.ReadOf(answer.Output, answer.Unread) is not { } read)
                 {
                     continue;
                 }
@@ -206,6 +218,18 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
         => run.Step.Type is { } type && _byType.TryGetValue(type, out var runner) && runner is IFlowHandoffRunner handoff
             ? await handoff.AttemptOf(run, cancellationToken).ConfigureAwait(false)
             : null;
+
+    /// <summary>
+    /// A step's ending where a call that finishes what one before it left, or that wrote nothing, did not succeed:
+    /// unmeasured, to be tried again, where git did not answer it (<see cref="Unanswered.Ending"/>), else as the call ended
+    /// (<see cref="FlowStepResult.Failed"/>).
+    /// </summary>
+    /// <param name="outcome">What the call answered.</param>
+    /// <param name="error">What the step says of it; null for the answer's own words.</param>
+    internal static FlowStepResult Ended(CommandOutcome outcome, string? error = null)
+        => outcome.GitFailed && Unanswered.Ending(KnownCauses.RefusalOf(outcome, error ?? outcome.Message)) is { } ending
+            ? FlowStepResult.Refused(ending)
+            : FlowStepResult.Failed(outcome, error);
 
     /// <summary>
     /// The run <paramref name="run"/>'s step belongs to, and the repository's context loaded from its main checkout, as
